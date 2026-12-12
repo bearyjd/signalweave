@@ -1,0 +1,265 @@
+"use strict";
+// Data is only ever written with textContent / SVG attributes, never parsed as markup.
+const $ = (s) => document.querySelector(s);
+const el = (tag, text, cls) => {
+  const n = document.createElement(tag);
+  if (text !== undefined && text !== null) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+};
+const svg = (tag, attrs) => {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+};
+let me = null, tab = "Overview", timer = null;
+
+async function api(path, options = {}) {
+  const r = await fetch(path, { ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
+  // every response body is read: an unread one leaves the request open in the browser
+  if (r.status === 401 && path !== "/api/login") { await r.text(); showLogin(); throw new Error("signed out"); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.headers.get("content-type").includes("json") ? r.json() : r.text();
+}
+
+function table(node, head, rows) {
+  node.replaceChildren();
+  const tr = el("tr");
+  head.forEach((h) => tr.append(el("th", h)));
+  node.append(tr);
+  for (const row of rows) {
+    const r = el("tr");
+    row.forEach((c) => r.append(c instanceof Node ? c : el("td", c)));
+    node.append(r);
+  }
+  if (!rows.length) { const r = el("tr"); const d = el("td", "No data yet.", "muted"); d.colSpan = head.length; r.append(d); node.append(r); }
+}
+const when = (t) => t.slice(0, 19).replace("T", " ") + "Z";
+const stat = (label, value) => { const c = el("div", null, "card"); c.append(el("span", label, "muted"), el("b", value)); return c; };
+
+function describe(e) {
+  const m = e.metadata;
+  if (e.event_type.startsWith("vision.vehicle")) return [m.color, m.category].filter(Boolean).join(" ");
+  if (e.event_type === "sensor.health") return m.state;
+  if (e.event_type === "audit.privacy_drop") return m.reason;
+  if (e.event_type === "weather.observation") return `${m.temp_c} °C${m.raining ? ", rain" : ""}`;
+  return m.direction || m.name || "";
+}
+
+function drawZones(zones) {
+  $("#zonecard").hidden = !zones.length;
+  const box = $("#zones-map"), W = 640, H = 360;
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Property zones", class: "zonemap" });
+  s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
+  zones.filter((z) => z.polygon.length >= 3).forEach((z, i) => {
+    s.append(svg("polygon", { points: z.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: `zone z${i % 4}` }));
+    const label = svg("text", { x: z.polygon[0][0] * W + 6, y: z.polygon[0][1] * H + 16 });
+    label.textContent = z.zone; s.append(label);
+  });
+  box.replaceChildren(s);
+}
+
+async function overview() {
+  const [sensors, vision, health, audits, summary] = await Promise.all([
+    api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300"),
+    api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1")]);
+  const list = Object.entries(sensors);
+  const present = summary.vehicles_present;
+  $("#stats").replaceChildren(
+    stat("Sensors reporting", `${list.filter(([, s]) => !s.stale).length} of ${list.length}`),
+    stat("Arrivals, last 24 h", Object.values(summary.arrivals_by_day).reduce((a, b) => a + b, 0)),
+    stat("Vehicles present", present),
+    stat("Median visit", summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`));
+  table($("#sensors"), ["Sensor", "State", "Last seen", "Poll"], list.map(([id, s]) => {
+    const state = s.stale ? "silent" : s.reported_state;
+    return [id, el("td", state, ["ok", "recovered"].includes(state) ? "good" : "bad"), when(s.last_seen),
+      s.poll_ms == null ? "" : `${s.poll_ms} ms`];
+  }));
+  const feed = [...vision, ...health.filter((e) => e.metadata.state !== "ok"), ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
+  table($("#feed"), ["Time", "Event", "Zone", "Detail"],
+    feed.map((e) => [when(e.timestamp), e.event_type, e.zone || "", describe(e)]));
+  if (me.role !== "viewer") {
+    drawZones(await api("/api/zones"));
+    const home = await api("/api/presence");
+    $("#presencecard").hidden = !home.length;
+    table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]));
+    const r = await fetch("/api/preview");
+    $("#previewcard").hidden = !r.ok;
+    const frame = await r.blob();
+    if (r.ok) { URL.revokeObjectURL($("#preview").src); $("#preview").src = URL.createObjectURL(frame); }
+  }
+}
+
+function bars(node, entries) {
+  const W = 1000, H = 180, max = Math.max(1, ...entries.map(([, v]) => v)), w = W / Math.max(1, entries.length);
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": "Arrivals per day" });
+  entries.forEach(([k, v], i) => {
+    const h = (H - 30) * v / max, r = svg("rect", { x: i * w + 1, y: H - h - 16, width: Math.max(1, w - 2), height: h });
+    const t = svg("title", {}); t.textContent = `${k}: ${v}`; r.append(t); s.append(r);
+  });
+  const first = svg("text", { x: 0, y: H - 3 }), last = svg("text", { x: W, y: H - 3, "text-anchor": "end" });
+  first.textContent = entries.length ? entries[0][0] : ""; last.textContent = entries.length ? entries.at(-1)[0] : "";
+  const top = svg("text", { x: 0, y: 11 }); top.textContent = `max ${max}`;
+  s.append(first, last, top); node.replaceChildren(s);
+}
+
+async function activity() {
+  const s = await api("/api/summary?days=90");
+  bars($("#arrivals"), Object.entries(s.arrivals_by_day));
+  table($("#weeks"), ["Week", "Arrivals", "Departures"], Object.entries(s.arrivals_by_week).reverse().slice(0, 8)
+    .map(([w, n]) => [w, n, s.departures_by_week[w] ?? 0]));
+  const wx = s.weather;
+  table($("#weather"), ["Days", "Count", "Median arrivals"], [["Wet", wx.wet.days, wx.wet.median ?? "–"], ["Dry", wx.dry.days, wx.dry.median ?? "–"]]);
+  $("#weathernote").textContent = wx.enough_data
+    ? "An association only: weekdays and season are not accounted for."
+    : "Not enough wet and dry days yet to compare (needs 3 of each).";
+  table($("#zones"), ["Zone", "Visits"], Object.entries(s.zones));
+  const heat = $("#heatmap"), max = Math.max(1, ...s.heatmap.flat());
+  heat.replaceChildren();
+  const head = el("tr"); head.append(el("th", s.timezone));
+  for (let h = 0; h < 24; h++) head.append(el("th", h % 3 ? "" : h));
+  heat.append(head);
+  ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].forEach((day, i) => {
+    const tr = el("tr"); tr.append(el("th", day));
+    s.heatmap[i].forEach((v, h) => {
+      const td = el("td", v || ""); td.title = `${day} ${h}:00, ${v}`;
+      td.style.background = `color-mix(in srgb, var(--accent) ${Math.round(80 * v / max)}%, transparent)`;
+      tr.append(td);
+    });
+    heat.append(tr);
+  });
+  const odd = s.anomalies.filter((a) => a.status !== "normal" && a.status !== "insufficient_data").reverse();
+  table($("#anomalies"), ["Day", "Arrivals", "Usual", "Verdict"], odd.map((a) => [a.day, a.value, a.baseline, a.status.replaceAll("_", " ")]));
+  const waiting = s.anomalies.filter((a) => a.status === "insufficient_data").length;
+  $("#coverage").textContent = `${waiting} day(s) lack enough history to judge (needs 3 earlier same weekdays). ` +
+    `${s.incomplete_days.length} day(s) have incomplete data.`;
+}
+
+function line(points) {
+  const W = 1000, H = 180, ys = points.map((p) => p[1]), lo = Math.min(...ys) - 1, hi = Math.max(...ys) + 1;
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": "Band power" });
+  const d = points.map((p, i) => `${i ? "L" : "M"}${(i / Math.max(1, points.length - 1) * W).toFixed(1)} ${(H - (p[1] - lo) / (hi - lo) * H).toFixed(1)}`).join("");
+  s.append(svg("path", { d, "vector-effect": "non-scaling-stroke" }));
+  const a = svg("text", { x: 2, y: 11 }), b = svg("text", { x: 2, y: H - 3 });
+  a.textContent = `${hi.toFixed(0)} dBm`; b.textContent = `${lo.toFixed(0)} dBm`; s.append(a, b);
+  return s;
+}
+
+function waterfall(rows) {
+  const c = el("canvas"); c.width = rows[0][1].length; c.height = rows.length;
+  const values = rows.flatMap((r) => r[1]), lo = Math.min(...values), hi = Math.max(...values);
+  const ctx = c.getContext("2d"), img = ctx.createImageData(c.width, c.height);
+  rows.slice().reverse().forEach(([, bins], y) => bins.forEach((v, x) => {
+    const k = (v - lo) / Math.max(1, hi - lo), i = (y * c.width + x) * 4;
+    img.data.set([255 * Math.min(1, 2 * k), 255 * Math.max(0, 2 * k - 1), 255 * Math.max(0, 0.6 - k), 255], i);
+  }));
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+async function radio() {
+  const data = await api("/api/rf?hours=24"), box = $("#rf");
+  const cards = [];
+  for (const band of new Set([...Object.keys(data.band_power), ...Object.keys(data.spectrum)])) {
+    const card = el("div", null, "card"), points = data.band_power[band] || [];
+    card.append(el("h2", band));
+    if (points.length) {
+      const chart = el("div", null, "chart"); chart.append(line(points));
+      card.append(chart, el("p", `Channel occupancy now: ${Math.round(points.at(-1)[3] * 100)} %`, "muted"));
+    }
+    const rows = data.spectrum[band];
+    if (rows?.length) card.append(el("p", "Waterfall, newest at top", "muted"), waterfall(rows));
+    cards.push(card);
+  }
+  box.replaceChildren(...(cards.length ? cards : [el("p", "No radio data yet.", "muted")]));
+}
+
+async function admin() {
+  $("#lab").textContent = me.profile === "lab"
+    ? "This is the LAB profile: synthetic identifier events are accepted."
+    : "Production profile. The lab is a separate deployment with its own data.";
+  document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
+  if (me.role === "viewer") { $("#storage").replaceChildren(el("caption", "Requires the operator role.")); return; }
+  const [storage, days, adapters] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters")]);
+  table($("#adapters"), ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"], adapters.map((a) => [
+    a.node_id, a.sensor_id, a.adapter, a.version, a.synthetic ? "simulated" : "real", a.requires_hardware ? "needed" : "no",
+    el("td", a.state, ["ok", "recovered"].includes(a.state) ? "good" : "bad")]));
+  table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
+    ...Object.entries(storage.events_by_type)]);
+  if (storage.database_bytes > storage.warn_bytes) {
+    $("#storage").append(el("caption", `Over the ${(storage.warn_bytes / 1e6).toFixed(0)} MB warning size: shorten retention.`, "bad"));
+  }
+  const form = $("#retention");
+  if (!form.contains(document.activeElement)) {
+    form.replaceChildren(...Object.entries(days).map(([k, v]) => {
+      const l = el("label", k + " "), i = el("input");
+      Object.assign(i, { type: "number", min: 1, max: 3650, name: k, value: v, disabled: me.role !== "admin" });
+      l.append(i); return l;
+    }));
+    if (me.role === "admin") form.append(el("button", "Save"));
+  }
+  if (me.role !== "admin") return;
+  const log = await api("/api/audit?limit=100");
+  $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
+  $("#chain").className = log.chain_intact ? "good" : "bad";
+  table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
+}
+
+const TABS = { Overview: overview, Activity: activity, Radio: radio, Admin: admin };
+
+async function show(name) {
+  tab = name;
+  clearInterval(timer);
+  document.querySelectorAll("section[data-tab]").forEach((s) => (s.hidden = s.dataset.tab !== name));
+  document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-current", b.textContent === name ? "page" : "false"));
+  await TABS[name]();
+  if (name !== "Admin") timer = setInterval(() => TABS[tab]().catch(() => {}), 10000);
+}
+
+function showLogin() {
+  clearInterval(timer);
+  me = null;
+  $("#login").hidden = false; $("#tabs").hidden = true; $("#who").hidden = true;
+  document.querySelectorAll("section[data-tab]").forEach((s) => (s.hidden = true));
+}
+
+function signedIn(user) {
+  me = user;
+  $("#login").hidden = true; $("#tabs").hidden = false; $("#who").hidden = false;
+  $("#whoname").textContent = `${user.name} (${user.role})`;
+  show("Overview");
+}
+
+$("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => show(name); return b; }));
+$("#login").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
+    ev.target.reset(); $("#loginerror").textContent = "";
+    signedIn(await api("/api/me"));
+  } catch (e) { $("#loginerror").textContent = e.message; }
+};
+$("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }); showLogin(); };
+$("#retention").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const days = Object.fromEntries([...new FormData(ev.target)].map(([k, v]) => [k, Number(v)]));
+  try { await api("/api/retention", { method: "PUT", body: JSON.stringify(days) }); $("#retentionmsg").textContent = "Saved."; }
+  catch (e) { $("#retentionmsg").textContent = e.message; }
+};
+function range() {
+  const f = $("#data");
+  if (!f.reportValidity()) return null;
+  return { since: `${f.since.value}T00:00:00Z`, until: `${f.until.value}T00:00:00Z` };
+}
+$("#export").onclick = () => { const r = range(); if (r) location.href = `/api/export?${new URLSearchParams(r)}`; };
+$("#delete").onclick = async () => {
+  const r = range();
+  if (!r || !confirm(`Permanently delete all events from ${r.since} up to ${r.until}?`)) return;
+  try {
+    const out = await api("/api/delete", { method: "POST", body: JSON.stringify({ ...r, confirm: "delete" }) });
+    $("#datamsg").textContent = `Deleted ${out.removed} events.`;
+  } catch (e) { $("#datamsg").textContent = e.message; }
+};
+
+api("/api/me").then(signedIn).catch(showLogin);

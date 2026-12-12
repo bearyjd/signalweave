@@ -1,0 +1,38 @@
+# Authored but never executed on GitHub. Verify each job on first push.
+name: ci
+on: [push, pull_request]
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv .venv
+      - run: uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"
+      - run: .venv/bin/ruff check .
+      - run: .venv/bin/python -m pytest tests
+      - run: node --check apps/api/signalweave_api/static/app.js
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv .venv && uv pip install -p .venv/bin/python -e ".[mqtt,api,vision]"
+      - run: uv pip freeze -p .venv/bin/python --exclude-editable > frozen.txt && uvx pip-audit -r frozen.txt --no-deps --disable-pip
+  stack:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - run: ENGINE=docker COMPOSE="docker compose" BROKER_RESTART=1 tests/compose_smoke.sh
+      - run: ENGINE=docker COMPOSE="docker compose" tests/compose_secure_smoke.sh
+  image:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      # Builds both architectures; publishing is a release decision and is not configured.
+      - run: docker buildx build --platform linux/amd64,linux/arm64 -f infrastructure/docker/Dockerfile.python .

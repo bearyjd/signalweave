@@ -1,0 +1,110 @@
+# Deployment
+
+## Profiles
+
+| File / profile | Contents | Verified |
+|---|---|---|
+| `docker-compose.yml` `sim` | plaintext broker, core, simulated edge (development only) | rootless podman, amd64 |
+| `compose.secure.yml` `full` | TLS broker, core, API + dashboard, edge | rootless podman, amd64 |
+| `compose.secure.yml` `server` | broker, core, API (edges connect from elsewhere) | `compose_profiles_smoke.sh`: separate stacks on **one** host |
+| `compose.secure.yml` `edge` | edge node only (the Pi) | same; buffers until the server is reachable. Not across a real LAN |
+| `compose.secure.yml` `monitoring` | Prometheus scraping `/metrics` | same: scrapes over TLS |
+| `compose.secure.yml` `lab` | isolated lab container | runs; loopback only |
+
+Docker and arm64 are untried.
+
+## Single host
+
+```bash
+python3 scripts/init_secrets.py secrets --node node-a
+podman-compose -f compose.secure.yml --profile full up -d --build
+podman exec -it signalweave_api_1 python -m signalweave_api.users add admin --role admin   # name may differ: `podman ps`
+```
+Open `https://localhost:8443` and trust `secrets/ca.crt`. Ports bind 127.0.0.1 unless
+`SW_API_BIND` / `SW_MQTT_BIND` say otherwise.
+
+## Server plus Pi
+1. Server: `init_secrets.py secrets --node porch --host server.lan`, then `SW_MQTT_BIND=<LAN IP>
+   SW_API_BIND=<LAN IP> SW_HOSTNAME=server.lan ... --profile server up -d`.
+2. Pi: copy `secrets/ca.crt` and `secrets/porch.password` (only these) into `./secrets/`, then
+   `SW_NODE_ID=porch SW_MQTT_HOST=server.lan ... --profile edge up -d`.
+
+Add a node later with `init_secrets.py secrets --node <id>`. Revoke one with `--revoke <id>`. Rotate a
+password by deleting `<id>.password` and running the script again (then copy the new file to that
+node). Restart the broker after any of these. Certificates last 825 days; there is no automatic
+rotation.
+
+## Home Assistant
+Start core with `SW_HOMEASSISTANT=1`. In Home Assistant add the MQTT integration: broker = the server,
+port 8883, user `homeassistant`, password from `secrets/homeassistant.password`, and under advanced
+settings a custom CA certificate, `secrets/ca.crt`. Checked once against Home Assistant 2026.12.2 on
+the same container network: counts and a presence entity appeared, updated, and the presence entity
+was removed on withdrawal.
+
+## Limits
+`SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;
+nothing is lost. `SW_DB_WARN_MB` (default 2048) makes the dashboard and the core log warn when the
+database is larger.
+
+## Real sensors
+Replace blocks in `infrastructure/docker/edge.toml`, grant the matching `devices:`, and build with
+`--build-arg EXTRAS="numpy opencv-python-headless onnxruntime"` for camera or SDR. None of this has
+been run with hardware.
+
+```toml
+[[adapter]]
+type = "gpsd"
+id = "gps"
+host = "172.17.0.1"        # gpsd on the host
+
+[[adapter]]
+type = "camera"
+id = "cam"                 # ids ending "-cam" are used to judge data completeness
+source = 0                 # or "/dev/video0", an rtsp:// URL, or a file
+detector = "yolox"         # or "motion"
+model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
+preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
+zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
+masks = [{ name = "neighbour", polygon = [[0, 0], [0.2, 0], [0.2, 1], [0, 1]] }]
+
+[[adapter]]
+type = "sdr"
+id = "rf"
+source = "soapy"
+driver = "driver=bladerf"  # SoapySDR and its bladeRF module are system packages, not in the image
+
+[[adapter]]
+type = "presence"
+id = "lan"
+enrollments = "/data/enrollments.json" # python -m signalweave_adapter_env.presence enroll ...
+```
+The presence adapter runs `ip -s neigh show` (package `iproute2`) against the host's neighbour table.
+The image has no `iproute2`, so run it on bare metal (`infrastructure/systemd/`), or add the package and
+host networking. Presence is judged by how recently the kernel confirmed the device; phones that sleep
+deeply may show as away. Raise `away_after_s` (default 600) if they do.
+
+Zone names (letters, digits, space, `_`, `-`, starting with a letter) and band names (lower case) are
+checked at startup. When zones overlap, the first one listed wins, so list inner zones first. A camera
+that cannot be reached is retried with a delay that grows to one minute.
+
+## Backups
+Back up the `core-data` volume (events, accounts). Backups are copies that retention and deletion
+cannot reach: encrypt them and expire them on the same schedule.
+
+## Ubuntu hosts: AppArmor confines the containerised broker
+Ubuntu ships a profile attached to `/usr/sbin/mosquitto`, and it also applies inside rootless
+containers:
+1. Config outside `/etc/mosquitto/` is unreadable. Handled: the compose files mount it there.
+2. The container runtime cannot signal the broker, so `stop`/`down` hang and leave it running. A
+   host admin can allow it (this relaxes a host security profile) by adding to
+   `/etc/apparmor.d/local/mosquitto`:
+
+```
+signal (receive) peer=crun,
+signal (receive) peer=podman,
+```
+then `sudo apparmor_parser -r /etc/apparmor.d/mosquitto`. With this on one Ubuntu host, stop works.
+
+## Not done
+Disk encryption, log rotation, chrony setup, image signing, automatic certificate rotation,
+resource limits (set them after measuring real workloads).

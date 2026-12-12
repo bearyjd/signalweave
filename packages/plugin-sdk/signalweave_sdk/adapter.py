@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+import abc
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from signalweave_events import Event
+
+SDK_API_VERSION = "1"
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    event_types: tuple[str, ...]
+    timestamp_precision_ms: float
+    requires_hardware: bool = False
+    notes: str = ""
+
+
+@dataclass
+class AdapterHealth:
+    state: str = "stopped"  # stopped | running | degraded | failed
+    last_error: str | None = None
+    consecutive_failures: int = 0
+    events_emitted: int = 0
+    resource: dict[str, float] = field(default_factory=dict)
+
+
+class SensorAdapter(abc.ABC):
+    """Contract every sensor adapter implements.
+
+    Adapters must never block the supervisor indefinitely and must not assume other
+    adapters are healthy. Raising from `poll` marks only this adapter degraded/failed.
+    """
+
+    sdk_api_version = SDK_API_VERSION
+    adapter_name = "unnamed"
+    adapter_version = "0.0.1"
+    synthetic = False  # True for adapters that invent their data
+
+    def __init__(self, sensor_id: str, node_id: str, config: dict[str, Any] | None = None):
+        self.sensor_id = sensor_id
+        self.node_id = node_id
+        self.config = dict(config or {})
+        self.health = AdapterHealth()
+
+    @abc.abstractmethod
+    def capabilities(self) -> Capabilities: ...
+
+    def start(self) -> None:
+        self.health.state = "running"
+
+    def stop(self) -> None:
+        self.health.state = "stopped"
+
+    def describe_zones(self) -> list[tuple[str, list[float]]]:
+        """Property zones this adapter reports on, as (name, [x1, y1, x2, y2, ...]) in 0..1 image
+        coordinates. Privacy masks must never be listed here."""
+        return []
+
+    @abc.abstractmethod
+    def poll(self, now: datetime) -> list[Event]:
+        """Return events observed up to `now` (UTC, aware). May raise on hardware faults."""

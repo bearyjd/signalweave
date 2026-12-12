@@ -1,0 +1,131 @@
+"""GPS adapter reading from a running gpsd over its JSON protocol.
+
+Tested only against a fake server written from the gpsd_json documentation; never against a real
+gpsd or receiver. Protocol: https://gpsd.gitlab.io/gpsd/gpsd_json.html
+
+The adapter reports time quality; it does not discipline the system clock (that is chrony's job).
+`clock_offset_ms` is system clock minus GPS time, and is only present when gpsd reports PPS.
+"""
+from __future__ import annotations
+
+import json
+import socket
+from datetime import datetime
+
+from signalweave_events import make_event, parse_ts
+from signalweave_sdk import Capabilities, SensorAdapter, not_after, seconds_since
+
+WATCH = b'?WATCH={"enable":true,"json":true,"pps":true};\n'
+MAX_BUFFER = 256 * 1024
+
+
+class GpsdGps(SensorAdapter):
+    """config: host, port, period_s (min seconds between events), stale_after_s."""
+
+    adapter_name = "gpsd"
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._sock: socket.socket | None = None
+        self._reset()
+
+    def _reset(self) -> None:
+        self._buf = b""
+        self._tpv: dict | None = None
+        self._pps: dict | None = None
+        self._satellites: int | None = None
+        self._last_tpv_at: datetime | None = None
+        self._connected_at: datetime | None = None
+        self._last_emit: datetime | None = None
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(("gps.fix",), timestamp_precision_ms=1000.0, requires_hardware=True)
+
+    def stop(self) -> None:
+        self._close()
+        super().stop()
+
+    def _close(self) -> None:
+        if self._sock:
+            self._sock.close()
+        self._sock = None
+        self._reset()
+
+    def _connect(self, now: datetime) -> None:
+        sock = socket.create_connection(
+            (self.config.get("host", "127.0.0.1"), int(self.config.get("port", 2947))), timeout=2)
+        sock.sendall(WATCH)
+        sock.setblocking(False)
+        self._sock, self._connected_at = sock, now
+
+    def _drain(self, now: datetime) -> None:
+        assert self._sock
+        # Bounded so a chatty server cannot hold up the other adapters.
+        for _ in range(64):
+            try:
+                chunk = self._sock.recv(4096)
+            except BlockingIOError:
+                break
+            if not chunk:
+                self._close()
+                raise ConnectionError("gpsd closed the connection")
+            self._buf += chunk
+            *lines, self._buf = self._buf.split(b"\n")
+            for line in lines:
+                self._handle(line, now)
+            if len(self._buf) > MAX_BUFFER:
+                self._close()
+                raise ValueError("gpsd sent an oversized line")
+
+    def _handle(self, line: bytes, now: datetime) -> None:
+        try:
+            msg = json.loads(line)
+            cls = msg.get("class")
+        except (ValueError, AttributeError):
+            return  # tolerate noise; staleness detection catches a stream that is all noise
+        if cls == "TPV":
+            self._tpv, self._last_tpv_at = msg, now
+        elif cls == "SKY" and "uSat" in msg:
+            self._satellites = msg["uSat"]
+        elif cls == "PPS" and {"real_sec", "real_nsec", "clock_sec", "clock_nsec"} <= msg.keys():
+            self._pps = msg
+
+    def poll(self, now: datetime):
+        if self._sock is None:
+            self._connect(now)
+        self._drain(now)
+        stale_after = float(self.config.get("stale_after_s", 10))
+        self._last_tpv_at = not_after(self._last_tpv_at, now)
+        self._connected_at = not_after(self._connected_at, now)
+        if seconds_since(now, self._last_tpv_at or self._connected_at) > stale_after:
+            self._close()
+            raise TimeoutError(f"no position report from gpsd for over {stale_after:g}s")
+        period = float(self.config.get("period_s", 60))
+        if self._tpv is None or seconds_since(now, self._last_emit) < period:
+            return []
+        self._last_emit = now
+        self.health.events_emitted += 1
+        return [self._event(self._tpv, now)]
+
+    def _event(self, tpv: dict, now: datetime):
+        mode = tpv.get("mode", 0)
+        locked = mode >= 2 and "time" in tpv  # without a fix the receiver's time may be random
+        meta: dict = {"fix": {2: "2d", 3: "3d"}.get(mode, "none"), "pps": self._pps is not None}
+        if locked:
+            meta.update({k: tpv[k] for k in ("lat", "lon") if k in tpv})
+        if self._satellites is not None:
+            meta["satellites"] = self._satellites
+        if self._pps:
+            p = self._pps
+            meta["clock_offset_ms"] = round((p["clock_sec"] - p["real_sec"]) * 1e3
+                                            + (p["clock_nsec"] - p["real_nsec"]) / 1e6, 6)
+            self._pps = None  # report a pulse once; pps=False if none arrived since
+        ept = tpv.get("ept")
+        return make_event(
+            sensor_id=self.sensor_id, node_id=self.node_id, event_type="gps.fix",
+            when=parse_ts(tpv["time"]) if locked else now,
+            adapter=self.adapter_name, adapter_version=self.adapter_version,
+            confidence=1.0 if locked else 0.0, quality_score=1.0 if locked else 0.2,
+            quality_flags=[] if locked else ["no_fix"],
+            timestamp_uncertainty_ms=ept * 1000.0 if locked and ept is not None else 1000.0,
+            privacy_class="sensitive", metadata=meta)

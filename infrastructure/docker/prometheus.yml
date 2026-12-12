@@ -1,0 +1,7 @@
+scrape_configs:
+  - job_name: signalweave
+    scrape_interval: 60s
+    scheme: https
+    tls_config: { ca_file: /etc/prometheus/ca.crt }
+    authorization: { credentials_file: /etc/prometheus/metrics-token }
+    static_configs: [{ targets: ["api:8080"] }]

@@ -1,0 +1,47 @@
+"""Edge node process: python -m signalweave_edge.main [config.toml]"""
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .config import build_adapters, load
+from .node import EdgeNode
+from .privacy import PrivacyFilter, PrivacyPolicy
+from .spool import Spool
+from .transport import MqttTransport
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    env = os.environ
+    cfg = load(sys.argv[1] if len(sys.argv) > 1 else env.get("SW_EDGE_CONFIG"), dict(env))
+    password = env.get("SW_MQTT_PASSWORD_FILE")
+    transport = MqttTransport(
+        env.get("SW_MQTT_HOST", "mqtt"), int(env.get("SW_MQTT_PORT", "1883")), client_id=cfg.node_id,
+        username=env.get("SW_MQTT_USER"), password=Path(password).read_text().strip() if password else None,
+        cafile=env.get("SW_MQTT_CAFILE"), ack_topic=f"signalweave/v1/{cfg.node_id}/acks")
+    node = EdgeNode(cfg.node_id, build_adapters(cfg),
+                    PrivacyFilter(PrivacyPolicy(cfg.profile, frozenset(cfg.masked_zones)), cfg.node_id),
+                    Spool(env.get("SW_SPOOL_PATH", "/data/spool.db")), transport, require_ack=True)
+    node.start()
+    stop: list[int] = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    sim_now = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    while not stop:
+        if cfg.clock == "real":
+            node.tick(datetime.now(timezone.utc))
+            time.sleep(cfg.tick_s)
+        else:
+            node.tick(sim_now)
+            sim_now += timedelta(seconds=60)
+            time.sleep(60 / cfg.sim_speed)
+    node.stop(sim_now if cfg.clock == "sim" else datetime.now(timezone.utc))
+
+
+if __name__ == "__main__":
+    main()

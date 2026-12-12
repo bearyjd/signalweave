@@ -1,0 +1,144 @@
+# TLS deployments. First: python scripts/init_secrets.py secrets --node node-a
+# Profiles: full (one host) | server (broker, core, API) | edge (a Pi reporting to a server) |
+#           monitoring (add Prometheus) | lab (isolated research stack).
+# Example: podman-compose -f compose.secure.yml --profile full up -d --build
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-app: &app
+  <<: *hardening
+  build: { context: ., dockerfile: infrastructure/docker/Dockerfile.python }
+  image: signalweave:local
+
+x-broker: &broker
+  <<: *hardening
+  image: docker.io/library/eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+  user: "1883:1883"
+  # /etc/mosquitto paths are required by Ubuntu's AppArmor profile (docs/DEPLOYMENT.md)
+  command: ["/usr/sbin/mosquitto", "-c", "/etc/mosquitto/mosquitto.conf"]
+  healthcheck:
+    test: ["CMD", "nc", "-z", "127.0.0.1", "8883"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+
+services:
+  mqtt:
+    <<: *broker
+    profiles: ["full", "server"]
+    ports: ["${SW_MQTT_BIND:-127.0.0.1}:${SW_MQTT_PORT:-8883}:8883"]
+    volumes:
+      - ./infrastructure/docker/mosquitto.secure.conf:/etc/mosquitto/mosquitto.conf:ro
+      - ${SW_SECRETS:-./secrets}/passwd:/etc/mosquitto/passwd:ro
+      - ${SW_SECRETS:-./secrets}/acl:/etc/mosquitto/acl:ro
+      - ${SW_SECRETS:-./secrets}/ca.crt:/etc/mosquitto/certs/ca.crt:ro
+      - ${SW_SECRETS:-./secrets}/broker.crt:/etc/mosquitto/certs/broker.crt:ro
+      - ${SW_SECRETS:-./secrets}/broker.key:/etc/mosquitto/certs/broker.key:ro
+      - broker-data:/var/lib/mosquitto
+
+  core:
+    <<: *app
+    profiles: ["full", "server"]
+    command: ["python", "-m", "signalweave_core.mqtt_ingest"]
+    environment: &core-env
+      SW_MQTT_HOST: mqtt
+      SW_MQTT_PORT: "8883"
+      SW_MQTT_CAFILE: /run/sw/ca.crt
+      SW_MQTT_USER: core
+      SW_MQTT_PASSWORD_FILE: /run/sw/password
+      SW_DB_PATH: /data/core.db
+      SW_PROFILE: production
+      SW_HOMEASSISTANT: "${SW_HOMEASSISTANT:-0}"
+      SW_TIMEZONE: "${SW_TIMEZONE:-UTC}"
+      SW_NODE_RATE: "${SW_NODE_RATE:-50}"     # messages per second accepted from one node; 0 = no limit
+      SW_DB_WARN_MB: "${SW_DB_WARN_MB:-2048}"
+    volumes:
+      - core-data:/data
+      - ${SW_SECRETS:-./secrets}/ca.crt:/run/sw/ca.crt:ro
+      - ${SW_SECRETS:-./secrets}/core.password:/run/sw/password:ro
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/sw-core-ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    depends_on: { mqtt: { condition: service_healthy } }
+
+  api:
+    <<: *app
+    profiles: ["full", "server"]
+    command: ["python", "-m", "signalweave_api.main"]
+    ports: ["${SW_API_BIND:-127.0.0.1}:${SW_API_PORT:-8443}:8080"]
+    environment:
+      SW_DB_PATH: /data/core.db
+      SW_AUTH_DB: /data/auth.db
+      SW_API_HOST: 0.0.0.0
+      SW_TLS_CERT: /run/sw/api.crt
+      SW_TLS_KEY: /run/sw/api.key
+      SW_ALLOWED_HOSTS: "localhost,127.0.0.1,api,${SW_HOSTNAME:-localhost}"
+      SW_TIMEZONE: "${SW_TIMEZONE:-UTC}"
+      SW_METRICS_TOKEN_FILE: /run/sw/metrics-token
+      SW_DB_WARN_MB: "${SW_DB_WARN_MB:-2048}"
+    volumes:
+      - core-data:/data
+      - ${SW_SECRETS:-./secrets}/api.crt:/run/sw/api.crt:ro
+      - ${SW_SECRETS:-./secrets}/api.key:/run/sw/api.key:ro
+      - ${SW_SECRETS:-./secrets}/ca.crt:/run/sw/ca.crt:ro
+      - ${SW_SECRETS:-./secrets}/metrics-token:/run/sw/metrics-token:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl,urllib.request as u; u.urlopen('https://127.0.0.1:8080/api/health', context=ssl.create_default_context(cafile='/run/sw/ca.crt'), timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on: { core: { condition: service_healthy } }
+
+  edge:
+    <<: *app
+    profiles: ["full", "edge"]
+    command: ["python", "-m", "signalweave_edge.main", "/etc/signalweave/edge.toml"]
+    environment:
+      SW_NODE_ID: "${SW_NODE_ID:-node-a}"
+      SW_MQTT_HOST: "${SW_MQTT_HOST:-mqtt}"
+      SW_MQTT_PORT: "${SW_MQTT_REMOTE_PORT:-8883}"
+      SW_MQTT_CAFILE: /run/sw/ca.crt
+      SW_MQTT_USER: "${SW_NODE_ID:-node-a}"
+      SW_MQTT_PASSWORD_FILE: /run/sw/password
+      SW_SPOOL_PATH: /data/spool.db
+    volumes:
+      - edge-data:/data
+      - ./infrastructure/docker/edge.toml:/etc/signalweave/edge.toml:ro
+      - ${SW_SECRETS:-./secrets}/ca.crt:/run/sw/ca.crt:ro
+      - ${SW_SECRETS:-./secrets}/${SW_NODE_ID:-node-a}.password:/run/sw/password:ro
+    # Real sensors: grant specific devices only, never `privileged`. For example:
+    # devices: ["/dev/signalweave/cam0:/dev/video0", "/dev/bus/usb"]
+
+  prometheus:
+    <<: *hardening
+    profiles: ["monitoring"]
+    image: docker.io/prom/prometheus:latest@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./infrastructure/docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${SW_SECRETS:-./secrets}/ca.crt:/etc/prometheus/ca.crt:ro
+      - ${SW_SECRETS:-./secrets}/metrics-token:/etc/prometheus/metrics-token:ro
+      - prometheus-data:/prometheus
+
+  # --- Lab: separate network, volumes and secrets; no route to the production stack ---
+  lab-core:
+    <<: *app
+    profiles: ["lab"]
+    command: ["sleep", "infinity"]   # run experiments with `exec`; nothing listens
+    network_mode: none
+    environment: { SW_PROFILE: lab }
+    volumes: ["lab-data:/data"]
+
+volumes:
+  broker-data:
+  core-data:
+  edge-data:
+  prometheus-data:
+  lab-data:

@@ -1,0 +1,63 @@
+# Privacy Impact Assessment (draft v1)
+
+Not legal advice. **LEGAL-VERIFY** items need a qualified attorney in the deployment jurisdiction
+before the capability is enabled.
+
+## Data inventory
+
+| Data | Purpose | Class | Retention | Notes |
+|---|---|---|---|---|
+| Vehicle/person/animal events (zone, random per-visit track id, category, colour, direction, dwell) | Activity statistics | sensitive | 90d | No plates, faces or embeddings are computed. |
+| Latest camera frame (optional) | Operator preview | sensitive | overwritten continuously | Masked before writing. People outside masks are visible. |
+| Band power, occupancy; coarse spectrum | RF environment | public | 90d; 7d | IQ samples never leave the adapter. |
+| GPS fix, clock offset | Location and time quality | sensitive | 90d | Viewers do not see coordinates. |
+| Enrolled device presence (label, home/away) | Household presence | sensitive | 7d, erased on withdrawal | Only enrolled devices; consent recorded. |
+| Enrollment file (label, keyed hash, consent note) | Matching | sensitive | until withdrawn | The hash key sits in the same file: anyone who can read it can test guesses. |
+| Sensor description and property-zone outlines (adapter name, version, zone polygons) | Dashboard map and adapter list | operational | 7d, operators only | Privacy masks are never reported. |
+| Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |
+| Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
+| Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
+
+## Enforced in code (tested)
+- Allowlist of event types, metadata keys and value shapes (no free text); forbidden keys; identifier-shaped values blocked, at edge and core.
+- Camera masks applied to pixels before detection and preview; events in masked zones are dropped at the
+  edge and only counted, so no record says when masked activity happened.
+- The edge erases an event's content once core confirms it; the preview file is removed when the camera closes.
+- Track ids are random per visit: a returning vehicle is not recognised.
+- Presence discards unknown addresses immediately. Withdrawal applies on the next poll, and core then
+  deletes that person's stored presence history (backups excepted). Core keeps the label and the time
+  of withdrawal so that a late copy of older data cannot bring it back.
+- Core caps retention per event type, so a node cannot ask for data to be kept longer.
+- Presence history and current presence are shown to operators and admins only, not viewers.
+  (Home Assistant, if enabled, receives current presence.)
+- Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).
+- Local only: no telemetry or cloud calls; the dashboard loads nothing external.
+
+## Limits
+- A value pattern cannot catch every identifier (for example a MAC written without separators). The allowlist is the main control; short labels (zone, band and enrollment names) are the residual risk, so do not name them after people.
+- To check an enrolled device is still there, the presence adapter sends it an empty UDP datagram. Nothing is sent to other devices.
+- Withdrawal notices reach core only while the presence adapter runs and can reach it.
+- Camera preview and any video source you configure can show people; keep preview off unless needed.
+- Deletion does not reach backups, filesystem snapshots or SSD remanence.
+- Data about a household can identify its members even without identifiers.
+
+## Prohibited by design
+Persistent identities for unknown people, vehicles or devices; identity graphs; communication
+payloads; subscriber or equipment identifiers in production; transmission; automatic biometric
+identification of unknown visitors.
+
+## Lab
+Synthetic fixtures (non-assignable ranges), consent records with purpose and expiry, withdrawal
+deletes observations. No capture code. **Facial and plate recognition experiments are not built**:
+they await legal review (item 3) and an explicit decision.
+
+## Legal questions requiring independent verification (**LEGAL-VERIFY**)
+1. Camera coverage of public road, neighbours and shared drives.
+2. What notice or consent each modality needs. Signage and ownership do **not** authorise every modality.
+3. Biometric processing statutes, even with consenting participants.
+4. Radio reception rules: measuring power versus decoding; interception statutes.
+5. Audio recording laws (no audio capture exists today).
+6. Notice to guests, staff or tenants; access and deletion requests.
+7. Cross-border transfer if the server is hosted elsewhere.
+8. Spectrum and equipment regulations for the SDR and antennas.
+9. Presence logging of household members, including children, and of anyone who later withdraws.

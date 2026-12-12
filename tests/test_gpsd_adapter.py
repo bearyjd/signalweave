@@ -1,0 +1,114 @@
+import json
+import socket
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from signalweave_adapter_gps import GpsdGps
+from signalweave_events import validate_event
+
+NOW = datetime(2026, 1, 5, 12, 0, 0, tzinfo=timezone.utc)
+TPV = {"class": "TPV", "mode": 3, "time": "2026-01-05T11:59:59.000Z", "ept": 0.005, "lat": 40.0, "lon": -75.0}
+
+
+class FakeGpsd:
+    def __init__(self):
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        self.conn = None
+
+    def adapter(self, **config):
+        a = GpsdGps("gps", "node", {"port": self.port, **config})
+        return a
+
+    def accept(self):
+        self.conn, _ = self.server.accept()
+        self.conn.settimeout(2)
+        return self.conn.recv(200)
+
+    def send(self, *msgs):
+        self.conn.sendall(b"".join(m if isinstance(m, bytes) else json.dumps(m).encode() + b"\n" for m in msgs))
+
+    def close(self):
+        if self.conn:
+            self.conn.close()
+        self.server.close()
+
+
+@pytest.fixture
+def gpsd():
+    g = FakeGpsd()
+    yield g
+    g.close()
+
+
+def connect(gpsd, adapter):
+    assert adapter.poll(NOW) == []  # connected, nothing received yet
+    assert gpsd.accept().startswith(b'?WATCH={"enable":true,"json":true,"pps":true}')
+
+
+def poll_until_event(adapter, now):
+    for _ in range(200):
+        if events := adapter.poll(now):
+            return events
+        socket.socket().close()  # yield to the loopback stack
+    raise AssertionError("no event")
+
+
+def test_fix_with_pps_becomes_a_valid_event(gpsd):
+    a = gpsd.adapter()
+    connect(gpsd, a)
+    pps = {"class": "PPS", "real_sec": 100, "real_nsec": 0, "clock_sec": 100, "clock_nsec": 2_000_000}
+    gpsd.send({"class": "VERSION"}, b"garbage\n", {"class": "SKY", "uSat": 9}, pps, TPV)
+    [e] = poll_until_event(a, NOW + timedelta(seconds=1))
+    assert validate_event(e.to_dict()) == []
+    assert e.timestamp == "2026-01-05T11:59:59Z" and e.timestamp_uncertainty_ms == 5.0
+    assert e.metadata == {"fix": "3d", "pps": True, "lat": 40.0, "lon": -75.0, "satellites": 9,
+                          "clock_offset_ms": 2.0}
+    assert e.provenance["synthetic"] is False and e.privacy_class == "sensitive"
+    a.stop()
+
+
+def test_no_fix_does_not_trust_receiver_time_or_position(gpsd):
+    a = gpsd.adapter()
+    connect(gpsd, a)
+    gpsd.send({**TPV, "mode": 1, "time": "1999-01-01T00:00:00Z"})
+    [e] = poll_until_event(a, NOW)
+    assert e.timestamp == "2026-01-05T12:00:00Z" and "lat" not in e.metadata
+    assert e.quality["flags"] == ["no_fix"] and e.confidence == 0.0
+    a.stop()
+
+
+def test_emits_at_most_once_per_period(gpsd):
+    a = gpsd.adapter(period_s=60)
+    connect(gpsd, a)
+    gpsd.send(TPV)
+    poll_until_event(a, NOW)
+    gpsd.send(TPV)
+    assert a.poll(NOW + timedelta(seconds=5)) == []
+    a.stop()
+
+
+def test_silent_gpsd_is_reported_as_a_failure(gpsd):
+    a = gpsd.adapter(stale_after_s=10)
+    connect(gpsd, a)
+    with pytest.raises(TimeoutError):
+        a.poll(NOW + timedelta(seconds=11))
+
+
+def test_dropped_connection_raises_then_reconnects(gpsd):
+    a = gpsd.adapter()
+    connect(gpsd, a)
+    gpsd.conn.close()
+    with pytest.raises(ConnectionError):
+        for _ in range(200):
+            a.poll(NOW)
+    connect(gpsd, a)
+    a.stop()
+
+
+def test_unreachable_gpsd_raises_for_the_supervisor():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    with pytest.raises(OSError):
+        GpsdGps("gps", "node", {"port": port}).poll(NOW)

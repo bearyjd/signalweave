@@ -1,0 +1,66 @@
+# Profiles: sim (simulated end-to-end), minimal-pi / full / distributed / lab are planned (docs/DEPLOYMENT.md).
+# STATUS: `sim` run with rootless podman-compose (amd64). Not yet run with Docker or on arm64.
+# Smoke test: tests/compose_smoke.sh   Ubuntu AppArmor caveat: docs/DEPLOYMENT.md
+services:
+  mqtt:
+    image: docker.io/library/eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+    user: "1883:1883"   # run unprivileged: the entrypoint cannot chown/setuid with all caps dropped
+    profiles: ["sim"]
+    restart: unless-stopped
+    volumes:
+      # Distro-standard paths: Ubuntu's AppArmor profile for /usr/sbin/mosquitto also applies to
+      # rootless containers and denies config/persistence anywhere else.
+      - ./infrastructure/docker/mosquitto.conf:/etc/mosquitto/mosquitto.conf:ro
+      - mqtt-data:/var/lib/mosquitto
+    command: ["/usr/sbin/mosquitto", "-c", "/etc/mosquitto/mosquitto.conf"]
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -h localhost -t '$$SYS/broker/uptime' -C 1 -W 3 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    read_only: true
+    cap_drop: [ALL]
+
+  core:
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.python }
+    profiles: ["sim"]
+    restart: unless-stopped
+    command: ["python", "-m", "signalweave_core.mqtt_ingest"]
+    environment:
+      SW_MQTT_HOST: mqtt
+      SW_DB_PATH: /data/core.db
+      SW_PROFILE: production
+      SW_MAX_FUTURE_S: "315360000"   # the simulated clock runs 60x ahead of real time
+    volumes: ["core-data:/data"]
+    healthcheck:   # ready only after the subscription is confirmed
+      test: ["CMD", "test", "-f", "/tmp/sw-core-ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    depends_on: { mqtt: { condition: service_healthy } }
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  edge-sim:
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.python }
+    profiles: ["sim"]
+    restart: unless-stopped
+    command: ["python", "-m", "signalweave_edge.main"]
+    environment:
+      SW_MQTT_HOST: mqtt
+      SW_NODE_ID: node-sim
+      SW_SPOOL_PATH: /data/spool.db
+      SW_SIM_SPEED: "60"   # simulated seconds per wall second
+    volumes: ["edge-data:/data"]
+    depends_on: { core: { condition: service_healthy } }
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  mqtt-data:
+  core-data:
+  edge-data:

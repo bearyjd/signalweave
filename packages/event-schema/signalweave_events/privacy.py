@@ -1,0 +1,172 @@
+"""Production privacy and content policy shared by edge and core. Fails closed.
+
+1. Allowlist: registered event types only, with their registered metadata keys; every value is a
+   number, a boolean, a member of a fixed list, or a short label of a fixed shape. There is no
+   free-text field.
+2. Denylist (backstop): forbidden key names and values shaped like device/subscriber identifiers.
+"""
+from __future__ import annotations
+
+import math
+import re
+from typing import Any
+
+FORBIDDEN_KEYS = frozenset({
+    "mac", "bssid", "ble_addr", "imsi", "imei", "tmsi", "tpms_id", "plate", "license_plate",
+    "face_embedding", "face_id", "payload", "ssid_list",
+})
+
+# MAC/BD_ADDR (separated) and bare 14-16 digit runs (IMEI/IMSI).
+IDENTIFIER_RE = re.compile(
+    r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])|(?<![0-9A-Za-z])\d{14,16}(?![0-9A-Za-z])")
+GENERATED_ID_RE = re.compile(r"(audit-)?[0-9a-f]{32}")
+
+NUM, BOOL, NUMS = "number", "bool", "number[]"
+LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+TRACK = re.compile(r"[a-z0-9]{1,16}")
+EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{8,64}")
+NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+ZONE = re.compile(r"[A-Za-z][A-Za-z0-9 _-]{0,31}")
+COMPONENT = re.compile(r"[A-Za-z0-9@_.-]{1,80}")
+ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,59}")  # exception class name, never its message
+TYPE_NAME = re.compile(r"[a-z][a-z0-9_.]{2,63}")
+VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}([-+][0-9A-Za-z.]{1,12})?")
+
+DIRECTIONS = frozenset({"left", "right", "up", "down", "stationary", "inbound", "outbound", "unknown"})
+VEHICLES = frozenset({"bicycle", "car", "motorcycle", "bus", "truck", "sedan", "suv", "pickup", "van"})
+COLORS = frozenset({"white", "black", "gray", "silver", "red", "orange", "yellow", "green", "blue",
+                    "purple", "unknown"})
+ANIMALS = frozenset({"bird", "cat", "dog"})
+DROP_REASONS = frozenset({"identifier_blocked", "unregistered_event_type", "unregistered_metadata",
+                          "invalid_label"})
+
+_TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
+_VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
+_ANIMAL = {**_TRACKED, "category": ANIMALS}
+
+EVENT_TYPES: dict[str, dict[str, Any]] = {
+    "gps.fix": {"fix": frozenset({"none", "2d", "3d"}), "pps": BOOL, "lat": NUM, "lon": NUM,
+                "satellites": NUM, "clock_offset_ms": NUM},
+    "rf.band_power": {"band": LABEL, "center_hz": NUM, "bandwidth_hz": NUM, "noise_floor_dbm": NUM,
+                      "power_dbm": NUM, "occupancy": NUM},
+    "rf.spectrum": {"band": LABEL, "center_hz": NUM, "span_hz": NUM, "bins_dbm": NUMS},
+    "weather.observation": {"temp_c": NUM, "raining": BOOL, "humidity_pct": NUM},
+    "contact.state": {"name": LABEL, "open": BOOL},
+    "presence.enrolled_device": {"enrollment_ref": LABEL, "present": BOOL, "withdrawn": BOOL},
+    "vision.motion.detected": {"area_fraction": NUM},
+    "vision.vehicle.entered": _VEHICLE,
+    "vision.vehicle.exited": _VEHICLE,
+    "vision.person.detected": _TRACKED,
+    "vision.person.entered": _TRACKED,
+    "vision.person.exited": _TRACKED,
+    "vision.animal.entered": _ANIMAL,
+    "vision.animal.exited": _ANIMAL,
+    "vision.package.entered": _TRACKED,
+    "vision.package.exited": _TRACKED,
+    "sensor.health": {"state": frozenset({"ok", "degraded", "failed", "recovered"}), "error": ERROR_TYPE,
+                      "consecutive_failures": NUM, "started": BOOL, "poll_ms": NUM},
+    # what this sensor is (shown in the dashboard) and the property zones it watches; never masks
+    "sensor.adapter": {"adapter": LABEL, "version": VERSION, "synthetic": BOOL, "requires_hardware": BOOL,
+                       "timestamp_precision_ms": NUM},
+    "sensor.zones": {"polygon": NUMS},
+    "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,
+                           "dropped_event_id": EVENT_ID},
+}
+
+# Keys consumers rely on: an event without them is not usable.
+REQUIRED: dict[str, tuple[str, ...]] = {
+    "gps.fix": ("fix",),
+    "rf.band_power": ("band", "power_dbm", "noise_floor_dbm", "occupancy"),
+    "rf.spectrum": ("band", "bins_dbm"),
+    "weather.observation": ("temp_c",),
+    "contact.state": ("name", "open"),
+    "presence.enrolled_device": ("enrollment_ref", "present"),
+    "sensor.health": ("state",),
+    "sensor.adapter": ("adapter", "synthetic"),
+    "sensor.zones": ("polygon",),
+    **{t: ("track_id",) for t in EVENT_TYPES if t.startswith("vision.") and t != "vision.motion.detected"},
+}
+
+
+def redact(text: str) -> str:
+    return IDENTIFIER_RE.sub("[redacted]", text)
+
+
+def _number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) < 1e13
+
+
+def _value_ok(value: Any, kind: Any) -> bool:
+    if value is None:
+        return True  # optional and unknown; required keys are checked separately
+    if kind == BOOL:
+        return isinstance(value, bool)
+    if kind == NUM:
+        return _number(value)
+    if kind == NUMS:
+        return isinstance(value, list) and 0 < len(value) <= 2048 and all(_number(v) for v in value)
+    if not isinstance(value, str):
+        return False
+    return value in kind if isinstance(kind, frozenset) else bool(kind.fullmatch(value))
+
+
+def _walk(obj: Any):
+    """Yield ('key', k) and ('value', v) for every nested key and string."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield "key", str(k).lower()
+            yield from _walk(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _walk(v)
+    elif isinstance(obj, str):
+        yield "value", obj
+
+
+def _envelope_ok(event: dict[str, Any]) -> bool:
+    zone, prov = event.get("zone"), event.get("provenance", {})
+    texts = [prov.get("adapter"), prov.get("adapter_version"), *prov.get("chain", [])]
+    return bool(
+        EVENT_ID.fullmatch(event.get("event_id", ""))
+        and NAME.fullmatch(event.get("sensor_id", "")) and NAME.fullmatch(event.get("node_id", ""))
+        and (zone is None or ZONE.fullmatch(zone))
+        and all(isinstance(t, str) and COMPONENT.fullmatch(t) for t in texts)
+        and all(LABEL.fullmatch(f) for f in event.get("quality", {}).get("flags", [])))
+
+
+def _polygon_ok(event: dict[str, Any]) -> bool:
+    """A zone has a name and at least three corners, as x,y pairs."""
+    flat = event.get("metadata", {}).get("polygon")
+    return bool(event.get("zone")) and isinstance(flat, list) and len(flat) >= 6 and len(flat) % 2 == 0
+
+
+def violation(event: dict[str, Any]) -> str | None:
+    """Reason this event may not enter production storage, or None. `event` is schema-shaped."""
+    metadata = event.get("metadata", {})
+    texts = [event.get(k) for k in ("sensor_id", "node_id", "zone", "event_id")]
+    for kind, item in _walk([metadata, texts, event.get("quality"), event.get("provenance")]):
+        if kind == "key" and item in FORBIDDEN_KEYS:
+            return "identifier_blocked"
+        # generated hex ids can contain long digit runs
+        if kind == "value" and IDENTIFIER_RE.search(item) and not GENERATED_ID_RE.fullmatch(item):
+            return "identifier_blocked"
+    if event.get("privacy_class") == "identifier":
+        return "identifier_blocked"
+    event_type = event.get("event_type")
+    allowed = EVENT_TYPES.get(event_type)
+    if allowed is None:
+        return "unregistered_event_type"
+    if event_type == "sensor.zones" and not _polygon_ok(event):
+        return "unregistered_metadata"
+    if (any(k not in allowed or not _value_ok(v, allowed[k]) for k, v in metadata.items())
+            or any(metadata.get(k) is None for k in REQUIRED.get(event_type, ()))):
+        return "unregistered_metadata"
+    return None if _envelope_ok(event) else "invalid_label"
+
+
+def permitted(event: dict[str, Any], profile: str) -> str | None:
+    """Like violation(), honouring the lab exemption for synthetic data only."""
+    reason = violation(event)
+    if reason and profile == "lab" and event.get("provenance", {}).get("synthetic") is True:
+        return None
+    return reason

@@ -1,0 +1,344 @@
+"""FastAPI application. Every data route needs a session; mutating routes also need the
+X-SignalWeave header (which a cross-site page cannot send) and an adequate role."""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from statistics import median
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from signalweave_analytics import (
+    arrivals_by_day,
+    detect_anomalies,
+    dwell_durations,
+    hour_of_week_heatmap,
+    incomplete_days,
+    occupancy_series,
+    weather_effect,
+    weekly,
+    zone_counts,
+)
+from signalweave_core import CoreService
+from signalweave_events import format_ts, parse_ts
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .auth import ROLES, SESSION_S, AuthStore
+
+COOKIE = "sw_session"
+MAX_BODY = 16 * 1024
+PREVIEW_MAX_AGE_S = 60
+RF_POINTS = 720
+STATIC = Path(__file__).parent / "static"
+HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; "
+                               "base-uri 'none'; form-action 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter")
+
+
+def create_app(db_path: str, auth_path: str, *, profile: str = "production", secure_cookie: bool = True,
+               allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1"), tz_name: str = "UTC",
+               metrics_token: str | None = None, preview_path: str | None = None,
+               db_warn_bytes: int = 2_048_000_000) -> FastAPI:
+    auth = AuthStore(auth_path)
+    tz = ZoneInfo(tz_name)
+    CoreService(db_path, profile=profile).close()  # create schema up front
+    # Interactive docs are off: they load assets from a CDN.
+    app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        # nothing here needs a large body; refuse before reading one
+        length = request.headers.get("content-length")
+        if "chunked" in request.headers.get("transfer-encoding", "").lower():
+            return PlainTextResponse("length required", status_code=411, headers=HEADERS)
+        if length and (not length.isdigit() or int(length) > MAX_BODY):
+            return PlainTextResponse("request too large", status_code=413, headers=HEADERS)
+        response = await call_next(request)
+        response.headers.update(HEADERS)
+        return response
+
+    def core():
+        c = CoreService(db_path, profile=profile, check_same_thread=False)
+        try:
+            yield c
+        finally:
+            c.close()
+
+    def require(role: str):
+        def check(request: Request):
+            who = auth.session(request.cookies.get(COOKIE, ""))
+            if not who:
+                raise HTTPException(401, "not signed in")
+            name, have = who
+            if ROLES.index(have) < ROLES.index(role):
+                raise HTTPException(403, f"requires {role}")
+            if request.method not in ("GET", "HEAD") and request.headers.get("x-signalweave") != "1":
+                raise HTTPException(403, "missing X-SignalWeave header")
+            return {"name": name, "role": have}
+        return check
+
+    viewer, operator, admin = require("viewer"), require("operator"), require("admin")
+
+    def now() -> datetime:
+        return datetime.now(timezone.utc)
+
+    def reference(c: CoreService) -> datetime:
+        """Wall-clock now. Only a simulated clock running far ahead moves it: ordinary skew on one
+        node must not make the others look silent (core refuses timestamps over an hour ahead)."""
+        latest = c.latest_ts()
+        if latest and parse_ts(latest) > now() + timedelta(hours=1):
+            return parse_ts(latest)
+        return now()
+
+    def window(c: CoreService, hours: float) -> str:
+        return format_ts(reference(c) - timedelta(hours=hours))
+
+    def zone(name: str | None) -> ZoneInfo:
+        try:
+            return ZoneInfo(name) if name else tz
+        except (ZoneInfoNotFoundError, ValueError):
+            raise HTTPException(422, "unknown time zone") from None
+
+    def ts(value: str) -> str:
+        try:
+            return format_ts(parse_ts(value))
+        except ValueError:
+            raise HTTPException(422, "timestamps must be RFC 3339 UTC") from None
+
+    # -- session -----------------------------------------------------------
+    @app.get("/api/health")
+    def health():
+        return {"ok": True}
+
+    @app.post("/api/login")
+    def login(request: Request, response: Response, body: dict = Body(...), c: CoreService = Depends(core)):
+        if request.headers.get("x-signalweave") != "1":
+            raise HTTPException(403, "missing X-SignalWeave header")
+        name, password = str(body.get("username", ""))[:64], str(body.get("password", ""))[:256]
+        ip = request.client.host if request.client else "?"
+        if not auth.attempt(ip, name):
+            raise HTTPException(429, "too many attempts; try again later")
+        token = auth.login(name, password, ip)
+        # the supplied name is not recorded on failure: people type passwords into that box
+        c.audit(now(), "auth.login" if token else "auth.failed", {"user": name} if token else {"from": ip})
+        if not token:
+            raise HTTPException(401, "wrong user name or password")
+        response.set_cookie(COOKIE, token, max_age=SESSION_S, httponly=True, samesite="strict",
+                            secure=secure_cookie, path="/")
+        return {"name": name, "role": auth.session(token)[1]}
+
+    @app.post("/api/logout")
+    def logout(request: Request, response: Response, who=Depends(viewer)):
+        auth.logout(request.cookies.get(COOKIE, ""))
+        response.delete_cookie(COOKIE, path="/")
+        return {"ok": True}
+
+    @app.get("/api/me")
+    def me(who=Depends(viewer)):
+        return {**who, "profile": profile, "timezone": tz_name}
+
+    # -- data --------------------------------------------------------------
+    def hide_location(events: list[dict], role: str) -> list[dict]:
+        if role == "viewer":
+            for e in events:
+                e["metadata"].pop("lat", None)
+                e["metadata"].pop("lon", None)
+        return events
+
+    @app.get("/api/events")
+    def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
+               who=Depends(viewer), c: CoreService = Depends(core)):
+        found = c.events(type, prefix=prefix, limit=limit)
+        if who["role"] == "viewer":  # who is at home, and how the sensors are laid out, are for operators
+            found = [e for e in found if not e["event_type"].startswith(OPERATOR_ONLY)]
+        return hide_location(found, who["role"])
+
+    @app.get("/api/summary")
+    def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
+                who=Depends(viewer), c: CoreService = Depends(core)):
+        z, since = zone(tz_override), window(c, days * 24)
+        evs = c.events(prefix="vision.", since=since) + c.events("sensor.health", since=since)
+        daily = arrivals_by_day(evs, z)
+        departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
+        weather = c.events("weather.observation", since=since)
+        dwell = dwell_durations(evs)
+        skip = incomplete_days(evs, z, now=reference(c))
+        occupancy = occupancy_series(evs, tz=z)
+        return {
+            "timezone": str(z),
+            "arrivals_by_day": daily,
+            "departures_by_day": departures,
+            "arrivals_by_week": weekly(daily),
+            "departures_by_week": weekly(departures),
+            "weather": weather_effect(daily, weather, z, skip=skip),
+            "zones": zone_counts(evs),
+            "heatmap": hour_of_week_heatmap(evs, tz=z),
+            "dwell_median_s": median(dwell) if dwell else None,
+            "vehicles_present": c.vehicles_present(reference(c)),
+            "visits": len(dwell),
+            "occupancy": dict(list(occupancy.items())[-48:]),
+            "busiest_hours": sorted(occupancy.items(), key=lambda kv: -kv[1])[:5],
+            "anomalies": detect_anomalies(daily, incomplete_days=skip),
+            "incomplete_days": sorted(skip & set(daily)),
+        }
+
+    @app.get("/api/sensors")
+    def sensors(who=Depends(viewer), c: CoreService = Depends(core)):
+        return c.sensor_status(reference(c))
+
+    @app.get("/api/presence")
+    def presence(who=Depends(operator), c: CoreService = Depends(core)):
+        """Latest known state of each enrolled device. Withdrawn enrollments are not listed."""
+        latest: dict[tuple[str, str], dict] = {}
+        for e in c.events("presence.enrolled_device"):
+            latest[e["node_id"], e["metadata"]["enrollment_ref"]] = e
+        return [{"ref": ref, "node_id": node, "present": e["metadata"]["present"], "since": e["timestamp"]}
+                for (node, ref), e in sorted(latest.items()) if not e["metadata"].get("withdrawn")]
+
+    @app.get("/api/adapters")
+    def adapters(who=Depends(operator), c: CoreService = Depends(core)):
+        """What each sensor is, as it last described itself. Read-only: settings live on the node."""
+        state = {(v["node_id"], k.rsplit("/", 1)[-1]): v for k, v in c.sensor_status(reference(c)).items()}
+        latest: dict[tuple[str, str], dict] = {}
+        for e in c.events("sensor.adapter"):
+            latest[e["node_id"], e["sensor_id"]] = e
+
+        def health(n, s):
+            if (n, s) not in state:
+                return "unknown"
+            return "silent" if state[n, s]["stale"] else state[n, s]["reported_state"]
+
+        return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s)}
+                for (n, s), e in sorted(latest.items())]
+
+    @app.get("/api/zones")
+    def zones(who=Depends(operator), c: CoreService = Depends(core)):
+        """Property zones as last reported by each camera. Privacy masks are never reported."""
+        latest: dict[tuple[str, str, str], dict] = {}
+        # only recent descriptions: a zone that was since masked or removed must not linger
+        for e in c.events("sensor.zones", since=window(c, 2)):
+            if e["zone"]:
+                latest[e["node_id"], e["sensor_id"], e["zone"]] = e
+        out = []
+        for (node, sensor, name), e in sorted(latest.items()):
+            flat = e["metadata"]["polygon"]
+            if len(flat) < 6:
+                continue
+            out.append({"node_id": node, "sensor_id": sensor, "zone": name, "described": e["timestamp"],
+                        "polygon": [flat[i:i + 2] for i in range(0, len(flat) - 1, 2)]})
+        return out
+
+    @app.get("/api/rf")
+    def rf(hours: float = Query(24, gt=0, le=24 * 7), who=Depends(viewer), c: CoreService = Depends(core)):
+        since = window(c, hours)
+
+        def thin(rows: list) -> list:
+            """At most RF_POINTS rows spread over the whole window, always including the newest."""
+            step = -(-len(rows) // RF_POINTS) or 1
+            return rows[::-1][::step][::-1]
+
+        power: dict[str, list] = {}
+        for e in c.events("rf.band_power", since=since):
+            m = e["metadata"]
+            power.setdefault(m["band"], []).append(
+                [e["timestamp"], m["power_dbm"], m["noise_floor_dbm"], m["occupancy"]])
+        spectrum: dict[str, list] = {}
+        for e in c.events("rf.spectrum", since=since):
+            m = e["metadata"]
+            spectrum.setdefault(m["band"], []).append([e["timestamp"], m["bins_dbm"]])
+        return {"band_power": {k: thin(v) for k, v in power.items()},
+                "spectrum": {k: thin(v) for k, v in spectrum.items()}}
+
+    @app.get("/api/storage")
+    def storage(who=Depends(operator), c: CoreService = Depends(core)):
+        return {**c.storage_stats(), "warn_bytes": db_warn_bytes}
+
+    @app.get("/api/preview")
+    def preview(who=Depends(operator)):
+        """Latest camera frame. The camera adapter writes it with privacy masks already applied."""
+        path = Path(preview_path) if preview_path else None
+        if not path or not path.is_file() or time.time() - path.stat().st_mtime > PREVIEW_MAX_AGE_S:
+            raise HTTPException(404, "no preview available")
+        return FileResponse(preview_path, media_type="image/jpeg")
+
+    # -- administration ----------------------------------------------------
+    @app.get("/api/audit")
+    def audit(limit: int = Query(200, ge=1, le=2000), who=Depends(admin), c: CoreService = Depends(core)):
+        return {"chain_intact": c.verify_audit(), "records": c.audit_log(limit)[::-1]}
+
+    @app.get("/api/retention")
+    def retention(who=Depends(operator), c: CoreService = Depends(core)):
+        return c.retention.days
+
+    @app.put("/api/retention")
+    def set_retention(days: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        try:
+            return c.set_retention(days, now(), who["name"]).days
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/export")
+    def export(since: str, until: str, who=Depends(admin), c: CoreService = Depends(core)):
+        rows = c.events(since=ts(since), until=ts(until))
+        c.audit(now(), "data.exported", {"by": who["name"], "since": since, "until": until, "rows": len(rows)})
+        return PlainTextResponse("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows),
+                                 media_type="application/x-ndjson",
+                                 headers={"Content-Disposition": "attachment; filename=signalweave.jsonl"})
+
+    @app.post("/api/delete")
+    def delete(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        if body.get("confirm") != "delete":
+            raise HTTPException(422, "set confirm to 'delete'")
+        removed = c.delete_events(now(), who["name"], since=ts(str(body.get("since"))),
+                                  until=ts(str(body.get("until"))), prefix=str(body.get("prefix", ""))[:64])
+        return {"removed": removed}
+
+    @app.get("/metrics")
+    def metrics(request: Request, c: CoreService = Depends(core)):
+        given = request.headers.get("authorization", "").encode()
+        if not metrics_token or not hmac.compare_digest(given, f"Bearer {metrics_token}".encode()):
+            raise HTTPException(404)
+        s = c.storage_stats()
+        lines = [f"signalweave_database_bytes {s['database_bytes']}",
+                 f"signalweave_database_warn_bytes {db_warn_bytes}",
+                 f"signalweave_audit_records {s['audit_records']}"]
+        lines += [f'signalweave_events{{event_type="{k}"}} {v}' for k, v in s["events_by_type"].items()]
+        stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values())
+        lines.append(f"signalweave_sensors_stale {stale}")
+        return PlainTextResponse("\n".join(lines) + "\n")
+
+    # -- dashboard ---------------------------------------------------------
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    return app
+
+
+def app_from_env() -> FastAPI:
+    env = os.environ
+    token_file = env.get("SW_METRICS_TOKEN_FILE")
+    return create_app(
+        env.get("SW_DB_PATH", "/data/core.db"), env.get("SW_AUTH_DB", "/data/auth.db"),
+        profile=env.get("SW_PROFILE", "production"),
+        secure_cookie=env.get("SW_COOKIE_INSECURE") != "1",
+        allowed_hosts=tuple(h.strip() for h in env.get("SW_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")),
+        tz_name=env.get("SW_TIMEZONE", "UTC"),
+        metrics_token=Path(token_file).read_text().strip() if token_file else None,
+        preview_path=env.get("SW_PREVIEW_PATH"),
+        db_warn_bytes=int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000)

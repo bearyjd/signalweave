@@ -1,0 +1,25 @@
+# Edge node configuration. Starts with simulated sensors; replace [[adapter]] blocks with real ones
+# (see docs/DEPLOYMENT.md) and add the matching `devices:` entries in compose.secure.yml.
+[node]
+clock = "real"
+tick_s = 1.0
+
+[privacy]
+profile = "production"
+masked_zones = ["neighbor_masked"]
+
+[[adapter]]
+type = "sim-gps"
+id = "gps"
+
+[[adapter]]
+type = "sim-sdr"
+id = "sdr"
+
+[[adapter]]
+type = "sim-vision"
+id = "cam"
+
+[[adapter]]
+type = "sim-weather"
+id = "wx"

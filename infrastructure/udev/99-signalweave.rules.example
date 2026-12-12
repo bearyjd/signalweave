@@ -1,0 +1,4 @@
+# PLACEHOLDER. Capture real IDs with `udevadm info -a -n /dev/ttyACM0` and replace XXXX.
+# SUBSYSTEM=="tty", ATTRS{idVendor}=="XXXX", ATTRS{idProduct}=="XXXX", ATTRS{serial}=="XXXX", SYMLINK+="signalweave/gps0", MODE="0660", GROUP="signalweave"
+# SUBSYSTEM=="video4linux", ATTRS{idVendor}=="XXXX", ATTRS{serial}=="XXXX", ATTR{index}=="0", SYMLINK+="signalweave/cam0", GROUP="signalweave"
+# bladeRF: use Nuand's packaged rules (libbladeRF) and add GROUP="signalweave".

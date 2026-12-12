@@ -1,0 +1,71 @@
+# Event schema v1
+
+Machine-readable: `packages/event-schema/signalweave_events/schemas/event.v1.json` (JSON Schema 2020-12,
+`additionalProperties: false` at the top level; type-specific data lives in `metadata`).
+
+| Field | Notes |
+|---|---|
+| `event_id` | Unique; dedupe key. Deterministic in simulations; UUID4 hex otherwise. |
+| `schema_version` | `"1.0"`. Older payloads pass through `migrate()` first. |
+| `sensor_id`, `node_id` | Source adapter instance and edge node. |
+| `event_type` | Dotted lower_snake, e.g. `vision.vehicle.entered`, `rf.band_power`, `gps.fix`. |
+| `timestamp` | RFC 3339 UTC with `Z`. |
+| `timestamp_uncertainty_ms` | Clock-quality bound (GPS+PPS ~1 ms; unsynced much larger). |
+| `zone` | Property zone name or null. Masked zones are dropped at the edge. |
+| `confidence` | 0..1 detection confidence. |
+| `quality` | `{score 0..1, flags[]}` e.g. `no_fix`. |
+| `stage` | `raw | normalized | derived | aggregate | audit`. |
+| `retention_category` | `ephemeral(1d) | short(7d) | standard(90d) | long(730d) | audit(365d)`; defaults configurable. |
+| `privacy_class` | `public | operational | sensitive | identifier`. **`identifier` is rejected in production.** |
+| `provenance` | `{adapter, adapter_version, synthetic, chain[]}`. Chain grows as stages transform an event (not yet populated beyond the origin). |
+| `metadata` | Type-specific; allowlisted per event type at the edge and in core. |
+
+## Registered event types
+
+Production accepts only these, with only these metadata keys
+(`signalweave_events/privacy.py` is the source of truth). **There is no free-text field:** every value is
+a finite number, a boolean, a member of a fixed list (state, direction, category, colour) or a short
+label of a fixed shape. Zone, sensor and node names have their own fixed shapes.
+
+Required keys, without which an event is refused: `fix` (gps.fix); `band`, `power_dbm`,
+`noise_floor_dbm`, `occupancy` (rf.band_power); `band`, `bins_dbm` (rf.spectrum); `temp_c`
+(weather); `name`, `open` (contact); `enrollment_ref`, `present` (presence); `state` (sensor.health);
+`track_id` (vision, except motion).
+
+| Type | Metadata |
+|---|---|
+| `gps.fix` | fix, pps, lat, lon, satellites, clock_offset_ms |
+| `rf.band_power` | band, center_hz, bandwidth_hz, noise_floor_dbm, power_dbm, occupancy |
+| `rf.spectrum` | band, center_hz, span_hz, bins_dbm[] |
+| `weather.observation` | temp_c, raining, humidity_pct |
+| `contact.state` | name, open |
+| `presence.enrolled_device` | enrollment_ref, present, withdrawn (core then erases that ref's history) |
+| `vision.motion.detected` | area_fraction |
+| `vision.{vehicle,person,animal,package}.{entered,exited}` | track_id, direction, dwell_s; vehicle: category, color; animal: category |
+| `vision.person.detected` | track_id, direction, dwell_s |
+| `sensor.health` | state (ok, degraded, failed, recovered), error (exception class name), consecutive_failures, started (first heartbeat after a restart), poll_ms (time the last poll took) |
+| `sensor.adapter` | adapter, version, synthetic, requires_hardware, timestamp_precision_ms; sent at start and hourly |
+| `sensor.zones` | polygon (flat x,y list in 0..1 image coordinates); envelope `zone` is the zone name. One per zone, hourly. Privacy masks are never sent |
+| `audit.privacy_drop` | reason, dropped_event_type, dropped_event_id |
+
+`*_dbm` values are only absolute if the SDR is calibrated; otherwise they are dBFS and carry the
+`uncalibrated` quality flag. To add a type, add it to `EVENT_TYPES` with a test.
+
+## Compatibility rules
+1. Adding a type or optional metadata key needs no version bump; changing the envelope does.
+2. Each bump ships a `MIGRATIONS` entry (see `0.9 -> 1.0`).
+3. Unknown versions are rejected and audited.
+4. Upgrade core before edges that send new types: older cores reject them.
+
+## What core overrides
+- `retention_category` is capped per type (`rf.spectrum` and presence: short; most others: standard;
+  health: long), whatever the sender asks for.
+- Timestamps more than `SW_MAX_FUTURE_S` (default 1 h) ahead are not stored and **not acknowledged**: the
+  edge keeps the event and offers it again, so a wrong clock delays data instead of losing it.
+- After a presence withdrawal, older presence events for that ref are refused.
+- A node sending faster than `SW_NODE_RATE` is likewise not acknowledged until it slows.
+- The dedupe key is (`node_id`, `event_id`), so one node cannot suppress another's events.
+
+## Separation of data stages
+One envelope, distinguished by `stage` and retention category. Separate physical tables per stage
+are deferred until query patterns require them.

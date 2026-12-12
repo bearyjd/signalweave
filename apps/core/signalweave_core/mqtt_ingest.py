@@ -1,0 +1,121 @@
+"""Core MQTT subscriber.
+
+For every event it has dealt with, core publishes `signalweave/v1/<node>/acks`. The edge keeps an
+event until it sees that acknowledgement, so delivery does not depend on broker queueing. The
+node identity comes from the topic (enforced by broker ACLs), not from the payload.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import signal
+import ssl
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import homeassistant
+from .service import MAX_PAYLOAD, CoreService
+
+SESSION_EXPIRY_S = 7 * 24 * 3600
+SWEEP_EVERY_S = 3600
+READY_FILE = Path("/tmp/sw-core-ready")
+log = logging.getLogger("signalweave.core")
+
+
+def handle(core: CoreService, topic: str, payload: bytes, now: datetime) -> tuple[str, bytes] | None:
+    """Ingest one message; return the (topic, payload) acknowledgement to publish, if possible."""
+    parts = topic.split("/")
+    if len(parts) != 4 or parts[0] != "signalweave" or parts[3] != "events":
+        return None
+    node = parts[2]
+    outcome = core.ingest(payload, now, source_node=node)
+    if outcome == "deferred" or len(payload) > MAX_PAYLOAD:  # no ack: the edge keeps and retries
+        return None
+    try:
+        event_id = json.loads(payload)["event_id"]
+        event_id.encode()
+    except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
+        return None
+    if not isinstance(event_id, str):
+        return None
+    return f"signalweave/v1/{node}/acks", json.dumps({"event_id": event_id, "outcome": outcome}).encode()
+
+
+def main() -> None:
+    import paho.mqtt.client as mqtt
+    from paho.mqtt.packettypes import PacketTypes
+    from paho.mqtt.properties import Properties
+
+    env = os.environ
+    core = CoreService(env.get("SW_DB_PATH", "/data/core.db"), profile=env.get("SW_PROFILE", "production"),
+                       max_future_s=float(env.get("SW_MAX_FUTURE_S", "3600")),
+                       node_rate=float(env.get("SW_NODE_RATE", "50")))
+    warn_bytes = int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000
+    READY_FILE.unlink(missing_ok=True)
+    c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="sw-core", protocol=mqtt.MQTTv5)
+    if env.get("SW_MQTT_USER"):
+        c.username_pw_set(env["SW_MQTT_USER"], Path(env["SW_MQTT_PASSWORD_FILE"]).read_text().strip())
+    if env.get("SW_MQTT_CAFILE"):
+        c.tls_set(ca_certs=env["SW_MQTT_CAFILE"], tls_version=ssl.PROTOCOL_TLS_CLIENT)
+
+    def on_connect(client, *_a):
+        client.subscribe("signalweave/v1/+/events", qos=1)
+
+    def on_subscribe(*_a):
+        READY_FILE.touch()
+
+    def on_disconnect(*_a):
+        READY_FILE.unlink(missing_ok=True)
+
+    def on_message(client, _u, msg):
+        # Runs on the loop thread, as does the sweep below, so the SQLite connection stays on one thread.
+        try:
+            ack = handle(core, msg.topic, msg.payload, datetime.now(timezone.utc))
+        except Exception:  # noqa: BLE001 - stay up; unacknowledged events are published again
+            log.exception("could not store an event")
+            return
+        if ack:
+            client.publish(ack[0], ack[1], qos=1)
+
+    c.on_connect, c.on_subscribe = on_connect, on_subscribe
+    c.on_disconnect, c.on_message = on_disconnect, on_message
+    c.reconnect_delay_set(min_delay=1, max_delay=5)
+    props = Properties(PacketTypes.CONNECT)
+    props.SessionExpiryInterval = SESSION_EXPIRY_S
+    c.connect(env.get("SW_MQTT_HOST", "mqtt"), int(env.get("SW_MQTT_PORT", "1883")),
+              clean_start=False, properties=props)
+    stop: list[int] = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    next_sweep = next_publish = 0.0
+    home_assistant = env.get("SW_HOMEASSISTANT") == "1"
+    while not stop:
+        if time.monotonic() >= next_sweep:  # automatic deletion
+            core.apply_retention(datetime.now(timezone.utc))
+            if (size := core.storage_stats()["database_bytes"]) > warn_bytes:
+                log.warning("database is %d MB, over SW_DB_WARN_MB", size // 1_000_000)
+            next_sweep = time.monotonic() + SWEEP_EVERY_S
+        if home_assistant and c.is_connected() and time.monotonic() >= next_publish:
+            try:
+                for topic, body in homeassistant.messages(core, datetime.now(timezone.utc),
+                                                          ZoneInfo(env.get("SW_TIMEZONE", "UTC"))):
+                    c.publish(topic, body, qos=1, retain=True)
+            except Exception:  # noqa: BLE001 - an optional integration must not stop ingest
+                log.exception("Home Assistant publish failed")
+            next_publish = time.monotonic() + 60
+        if c.loop(timeout=1.0) != mqtt.MQTT_ERR_SUCCESS and not stop:
+            READY_FILE.unlink(missing_ok=True)
+            time.sleep(1)
+            try:
+                c.reconnect()
+            except OSError:
+                pass
+    c.disconnect()
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

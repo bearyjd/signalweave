@@ -1,0 +1,160 @@
+"""Browser test of a running dashboard. Not collected by pytest: it needs Playwright and Chromium.
+
+    SW_URL=http://localhost:8080 SW_USER=me SW_PASSWORD=... python tests/dashboard_smoke.py
+
+Needs an admin account and data from the last 90 days. SW_CHROMIUM picks a browser binary other than
+Playwright's default. It only reads and exports, unless
+SW_WRITE_TESTS=1: that also saves retention settings and DELETES the exported day, so use it on a
+throwaway copy of the database only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+URL = os.environ.get("SW_URL", "http://localhost:8080").rstrip("/")
+USER, PASSWORD = os.environ.get("SW_USER", "me"), os.environ["SW_PASSWORD"]
+WRITE = os.environ.get("SW_WRITE_TESTS") == "1"
+# each tab and something that exists only once its data has been drawn
+TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "Radio": "#rf > *", "Admin": "#audit tr td"}
+
+results: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, detail: object = "") -> None:
+    results.append((name, bool(ok), str(detail)))
+    print(f"{'ok  ' if ok else 'FAIL'} {name}" + (f"  ({detail})" if detail != "" else ""))
+
+
+def main() -> None:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
+        page = browser.new_page(viewport={"width": 1100, "height": 900}, accept_downloads=True)
+        page_errors: list[str] = []
+        bad_responses: list[tuple[int, str]] = []
+        external: list[str] = []
+        page.on("pageerror", lambda e: page_errors.append(str(e)))
+        page.on("response", lambda r: r.status >= 400 and bad_responses.append((r.status, r.url[len(URL):])))
+        page.on("request", lambda r: r.url.startswith((URL, "blob:", "data:")) or external.append(r.url))
+
+        def tab(name: str) -> None:
+            page.click(f"#tabs button:text-is('{name}')")
+            page.wait_for_selector(TABS[name])
+
+        def rows(selector: str) -> int:
+            return page.locator(f"{selector} tr:has(td)").count()
+
+        for path in ("/api/summary", "/api/events", "/api/audit", "/api/export"):
+            status = page.request.get(URL + path).status
+            check(f"signed out: {path} is refused", status in (401, 422), status)
+
+        page.goto(URL + "/")
+        page.fill("input[name=username]", USER)
+        page.fill("input[name=password]", PASSWORD + "-wrong")
+        page.click("#login button")
+        expect(page.locator("#loginerror")).not_to_be_empty()
+        check("wrong password is refused", page.locator("#tabs").is_hidden(), page.inner_text("#loginerror"))
+
+        page.fill("input[name=password]", PASSWORD)
+        page.click("#login button")
+        page.wait_for_selector(TABS["Overview"])
+        check("sign in", page.inner_text("#whoname") == f"{USER} (admin)", page.inner_text("#whoname"))
+        cookie = next(c for c in page.context.cookies() if c["httpOnly"])
+        check("session cookie is HttpOnly and SameSite=Strict", cookie["sameSite"] == "Strict")
+
+        stats = page.locator("#stats .card")
+        check("overview: four summary cards", stats.count() == 4,
+              "; ".join(" ".join(t.split()) for t in stats.all_inner_texts()))
+        check("overview: sensors listed", rows("#sensors") >= 1, rows("#sensors"))
+        check("overview: events listed", rows("#feed") >= 1, rows("#feed"))
+        zones = page.locator("#zones-map polygon")
+        check("overview: property zones drawn from the camera's report",
+              zones.count() >= 1 and page.locator("#zonecard").is_visible(), zones.count())
+        check("overview: sensors show how long a poll takes", "ms" in page.inner_text("#sensors"))
+
+        tab("Activity")
+        bars = page.locator("#arrivals rect").count()
+        check("activity: arrivals chart has a bar per day", bars >= 1, f"{bars} bars")
+        check("activity: heat map covers seven days", page.locator("#heatmap tr").count() == 8)
+        check("activity: coverage note shown", page.inner_text("#coverage") != "", page.inner_text("#coverage"))
+
+        check("activity: weekly totals", rows("#weeks") >= 1, rows("#weeks"))
+        check("activity: wet and dry comparison", rows("#weather") == 2, page.inner_text("#weathernote"))
+        check("activity: visits by zone", rows("#zones") >= 1, rows("#zones"))
+
+        tab("Radio")
+        paths = page.locator("#rf svg path").count()
+        waterfalls = page.locator("#rf canvas").count()
+        check("radio: a power chart per band", paths >= 1, f"{paths} charts, {waterfalls} waterfalls")
+        check("radio: a waterfall per band", waterfalls == paths, f"{waterfalls} of {paths}")
+
+        tab("Admin")
+        check("admin: storage listed", rows("#storage") >= 2, rows("#storage"))
+        check("admin: audit chain intact", page.inner_text("#chain") == "Hash chain intact.", page.inner_text("#chain"))
+        check("admin: adapters listed", rows("#adapters") >= 1, rows("#adapters"))
+        check("admin: audit records listed", rows("#audit") >= 1, rows("#audit"))
+
+        # export the oldest day that has arrivals
+        summary = page.request.get(URL + "/api/summary?days=90").json()
+        day = min(d for d, n in summary["arrivals_by_day"].items() if n)
+        until = page.evaluate("d => new Date(Date.parse(d) + 86400000).toISOString().slice(0, 10)", day)
+        page.fill("input[name=since]", day)
+        page.fill("input[name=until]", until)
+        with page.expect_download() as info:
+            page.click("#export")
+        lines = Path(info.value.path()).read_text().splitlines()
+        inside = all(day <= json.loads(x)["timestamp"] < until for x in lines)
+        check("admin: export gives JSON lines for the chosen day only", lines and inside,
+              f"{len(lines)} events from {day}")
+
+        for width in (1100, 390):
+            page.set_viewport_size({"width": width, "height": 800})
+            for name in TABS:
+                tab(name)
+                over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+                check(f"layout: {name} fits {width}px", over <= 0, f"overflow {over}px" if over > 0 else "")
+        page.set_viewport_size({"width": 1100, "height": 900})
+
+        if WRITE:
+            tab("Admin")
+            page.fill("#retention input[name=short]", "5")
+            page.click("#retention button")
+            expect(page.locator("#retentionmsg")).to_have_text("Saved.")
+            check("write: retention is saved", page.request.get(URL + "/api/retention").json()["short"] == 5)
+            page.once("dialog", lambda d: d.dismiss())
+            page.click("#delete")
+            page.wait_for_timeout(1000)
+            check("write: cancelling the delete keeps the data", page.inner_text("#datamsg") == "")
+            page.once("dialog", lambda d: d.accept())
+            page.click("#delete")
+            expect(page.locator("#datamsg")).to_contain_text("Deleted")
+            gone = page.request.get(f"{URL}/api/export?since={day}T00:00:00Z&until={until}T00:00:00Z").text()
+            check("write: confirmed delete removes that day", gone.strip() == "", page.inner_text("#datamsg"))
+
+        page.click("#logout")
+        expect(page.locator("#login")).to_be_visible()
+        status = page.request.get(URL + "/api/me").status
+        check("sign out ends the session", status == 401, status)
+
+        # expected: the signed-out probe, the wrong password, and no camera preview
+        expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview")}
+        unexpected = sorted(set(bad_responses) - expected)
+        check("no unexpected failed requests", not unexpected, unexpected or "")
+        check("no script errors", not page_errors, page_errors or "")
+        check("nothing loaded from outside the server", not external, external or "")
+        browser.close()
+
+    if report := os.environ.get("SW_REPORT"):
+        Path(report).write_text(json.dumps(
+            [{"name": n, "status": "passed" if ok else "failed", "message": d} for n, ok, d in results]))
+    failed = sum(not ok for _, ok, _ in results)
+    print(f"{len(results) - failed} passed, {failed} failed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

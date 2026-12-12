@@ -1,0 +1,400 @@
+"""Core ingest + storage (SQLite for the MVP; TimescaleDB is a later ADR-gated option)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import sqlite3
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Iterable
+
+from signalweave_events import format_ts, migrate, parse_ts, validate_event
+from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, permitted, redact
+
+MAX_PAYLOAD = 64 * 1024
+KNOWN_FIELDS = frozenset({"<root>", "event_id", "schema_version", "sensor_id", "node_id", "event_type",
+                          "timestamp", "timestamp_uncertainty_ms", "zone", "confidence", "quality", "stage",
+                          "retention_category", "privacy_class", "provenance", "metadata"})
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+  event_id TEXT NOT NULL, ts TEXT NOT NULL, node_id TEXT NOT NULL, sensor_id TEXT NOT NULL,
+  event_type TEXT NOT NULL, stage TEXT NOT NULL, zone TEXT, retention TEXT NOT NULL,
+  privacy TEXT NOT NULL, synthetic INTEGER NOT NULL, received_at TEXT NOT NULL, body TEXT NOT NULL,
+  PRIMARY KEY (node_id, event_id));
+CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL,
+  detail TEXT NOT NULL, hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS presence_withdrawals (
+  node_id TEXT NOT NULL, ref TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (node_id, ref));
+"""
+
+MIN_AUDIT_DAYS = 30
+DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
+# The longest category core will honour per event type, whatever the sender asks for.
+RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short",
+                 "presence.enrolled_device": "short", "sensor.health": "long",
+                 "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
+log = logging.getLogger("signalweave.core")
+
+
+def capped_retention(event_type: str, wanted: str) -> str:
+    cap = RETENTION_CAP.get(event_type, "standard")
+    return min((wanted, cap), key=DEFAULT_RETENTION.__getitem__)
+
+
+def _event_ref(event_id: Any) -> str | None:
+    """How a rejected event is named in the audit log: never with text the sender chose."""
+    if not isinstance(event_id, str):
+        return None
+    if GENERATED_ID_RE.fullmatch(event_id):
+        return event_id
+    return "sha256:" + hashlib.sha256(event_id.encode(errors="replace")).hexdigest()[:16]
+
+
+@dataclass
+class RetentionPolicy:
+    days: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_RETENTION))
+
+
+def sort_key(ts: str) -> str:
+    """Fixed-width form of a schema timestamp, so that text order is time order."""
+    head, _, frac = ts.rstrip("Z").partition(".")
+    return f"{head}.{frac:<06}Z".replace(" ", "0")
+
+
+class CoreService:
+    def __init__(self, db_path: str = ":memory:", *, profile: str = "production",
+                 retention: RetentionPolicy | None = None, check_same_thread: bool = True,
+                 max_future_s: float = 3600.0, node_rate: float = 50.0, node_burst: int = 5000):
+        self.db = sqlite3.connect(db_path, timeout=10, check_same_thread=check_same_thread)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not just unlinked
+        self.db.executescript(SCHEMA)
+        self.profile = profile
+        self.max_future = timedelta(seconds=max_future_s)
+        self._retention = retention
+        self.counters = {"accepted": 0, "duplicate": 0, "rejected": 0, "deferred": 0}
+        self._deferred_noted: dict[tuple[str, str], datetime] = {}
+        if not (math.isfinite(node_rate) and node_rate >= 0 and node_burst >= 1):
+            raise ValueError("node_rate must be a finite number >= 0 and node_burst >= 1")
+        self.node_rate, self.node_burst = node_rate, node_burst  # messages/s per node; rate 0 disables
+        self._buckets: dict[str, tuple[float, datetime]] = {}
+
+    @property
+    def retention(self) -> RetentionPolicy:
+        """Explicit policy, else the stored setting (editable through the API), else defaults."""
+        if self._retention:
+            return self._retention
+        row = self.db.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()
+        return RetentionPolicy({**DEFAULT_RETENTION, **json.loads(row[0])} if row else dict(DEFAULT_RETENTION))
+
+    def set_retention(self, days: dict[str, int], now: datetime, actor: str) -> RetentionPolicy:
+        for k, v in days.items():
+            if k not in DEFAULT_RETENTION or not isinstance(v, int) or not 1 <= v <= 3650:
+                raise ValueError(f"invalid retention setting {k!r}")
+            if k == "audit" and v < MIN_AUDIT_DAYS:  # a hijacked session must not be able to erase its tracks
+                raise ValueError(f"audit records must be kept at least {MIN_AUDIT_DAYS} days")
+        merged = {**self.retention.days, **days}
+        self.db.execute("INSERT OR REPLACE INTO settings VALUES ('retention_days', ?)", (json.dumps(merged),))
+        self.audit(now, "retention.changed", {"by": actor, "days": merged})
+        return RetentionPolicy(merged)
+
+    # -- ingest ------------------------------------------------------------
+    def ingest(self, payload: bytes | str, now: datetime, *, source_node: str | None = None) -> str:
+        """Returns 'accepted' | 'duplicate' | 'rejected' | 'deferred'. Never raises on bad input.
+
+        'deferred' (timestamp too far ahead, usually a wrong clock) must not be acknowledged, so
+        that the sender keeps the event and offers it again.
+
+        source_node: the node identity vouched for by the transport (topic ACL), if any.
+        """
+        try:
+            return self._ingest(payload, now, source_node)
+        except sqlite3.OperationalError:
+            raise  # transient (disk full, locked): do not acknowledge, the edge will retry
+        except Exception as exc:  # noqa: BLE001 - no input may stop core
+            log.warning("rejected an event that raised %s", type(exc).__name__)
+            self.db.rollback()
+            return self._reject(now, "invalid", {"error": type(exc).__name__})
+
+    def _admit(self, node: str, now: datetime) -> bool:
+        """Token bucket, so that one node cannot fill the database or audit log faster than a set rate."""
+        if not self.node_rate:
+            return True
+        if len(self._buckets) > 1000:
+            self._buckets.clear()
+        tokens, last = self._buckets.get(node, (float(self.node_burst), now))
+        tokens = min(self.node_burst, tokens + max(0.0, (now - last).total_seconds()) * self.node_rate)
+        admitted = tokens >= 1
+        self._buckets[node] = (tokens - admitted, now)
+        return admitted
+
+    def _ingest(self, payload: bytes | str, now: datetime, source_node: str | None) -> str:
+        if source_node is not None and not self._admit(source_node, now):
+            return self._defer(now, source_node, "rate_limit")
+        if len(payload) > MAX_PAYLOAD:
+            return self._reject(now, "oversized", {"bytes": len(payload)})
+        try:
+            d = json.loads(payload)
+            if not isinstance(d, dict):
+                raise ValueError("payload is not an object")
+        except (ValueError, TypeError, RecursionError) as exc:
+            return self._reject(now, "unparseable", {"error": type(exc).__name__})
+        d = migrate(d)
+        errs = validate_event(d)
+        if errs:
+            # known field names only: validator messages quote the offending value
+            fields = sorted({f if f in KNOWN_FIELDS else "<other>" for f in (e.split(":", 1)[0] for e in errs)})
+            return self._reject(now, "schema_invalid", {"fields": fields}, d.get("event_id"))
+        if source_node is not None and d["node_id"] != source_node:
+            return self._reject(now, "node_mismatch", {"source": redact(source_node)[:64]}, d["event_id"])
+        # Defence in depth: core re-enforces the privacy policy independent of the edge.
+        reason = permitted(d, self.profile)
+        kind = d["event_type"] if d["event_type"] in EVENT_TYPES else "unregistered"
+        if reason:
+            return self._reject(now, reason, {"event_type": kind}, d["event_id"])
+        if parse_ts(d["timestamp"]) > now + self.max_future:
+            # a forged or broken clock must not outlive retention or move the dashboard's "now"
+            return self._defer(now, d["node_id"], "future_timestamp", event_type=kind)
+        presence = d["event_type"] == "presence.enrolled_device"
+        if presence and d["metadata"].get("withdrawn") is not True:
+            row = self.db.execute("SELECT ts FROM presence_withdrawals WHERE node_id=? AND ref=?",
+                                  (d["node_id"], d["metadata"]["enrollment_ref"])).fetchone()
+            if row and sort_key(d["timestamp"]) <= row[0]:  # sent late, from before consent ended
+                return self._reject(now, "withdrawn", {"event_type": kind}, d["event_id"])
+        d["retention_category"] = capped_retention(d["event_type"], d["retention_category"])
+        removed = 0
+        with self.db:  # one transaction: a withdrawal notice is never stored without the erasure
+            cur = self.db.execute(
+                "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (d["event_id"], sort_key(d["timestamp"]), d["node_id"], d["sensor_id"], d["event_type"],
+                 d["stage"], d["zone"], d["retention_category"], d["privacy_class"],
+                 int(d["provenance"]["synthetic"]), format_ts(now), json.dumps(d)))
+            if presence and d["metadata"].get("withdrawn") is True:  # also on redelivery
+                removed = self._erase_presence(d)
+        if removed:
+            self.audit(now, "presence.withdrawn", {"node": d["node_id"], "removed": removed})
+            self._truncate_wal()
+        outcome = "accepted" if cur.rowcount else "duplicate"
+        self.counters[outcome] += 1
+        return outcome
+
+    def _erase_presence(self, d: dict) -> int:
+        """Consent withdrawn: delete that person's presence history up to the notice, and remember
+        the time so that late copies of older events are refused."""
+        node, ref, ts = d["node_id"], d["metadata"]["enrollment_ref"], sort_key(d["timestamp"])
+        self.db.execute("INSERT INTO presence_withdrawals VALUES (?,?,?) ON CONFLICT(node_id, ref) "
+                        "DO UPDATE SET ts=max(ts, excluded.ts)", (node, ref, ts))
+        return self.db.execute(
+            "DELETE FROM events WHERE node_id=? AND event_type='presence.enrolled_device' AND event_id!=? "
+            "AND ts<=? AND json_extract(body, '$.metadata.enrollment_ref')=?",
+            (node, d["event_id"], ts, ref)).rowcount
+
+    def _defer(self, now: datetime, node: str, reason: str, **detail: str) -> str:
+        if len(self._deferred_noted) > 1000:
+            self._deferred_noted.clear()
+        last = self._deferred_noted.get((node, reason))
+        if last is None or not timedelta(0) <= now - last < timedelta(hours=1):  # not once per retry
+            self._deferred_noted[node, reason] = now
+            self.audit(now, f"defer.{reason}", {"node": redact(node)[:64], **detail})
+        self.counters["deferred"] += 1
+        return "deferred"
+
+    def _reject(self, now: datetime, reason: str, detail: dict, event_id: Any = None) -> str:
+        self.audit(now, f"reject.{reason}", {"event_id": _event_ref(event_id), **detail})
+        self.counters["rejected"] += 1
+        return "rejected"
+
+    def replay(self, lines: Iterable[str], now: datetime) -> dict[str, int]:
+        """Replay JSONL events through the normal ingest path (idempotent)."""
+        before = dict(self.counters)
+        for line in lines:
+            if line.strip():
+                self.ingest(line, now)
+        return {k: self.counters[k] - before[k] for k in self.counters}
+
+    # -- audit -------------------------------------------------------------
+    def audit(self, now: datetime, kind: str, detail: dict) -> None:
+        at, body = format_ts(now), json.dumps(detail, sort_keys=True)
+        with self.db:  # IMMEDIATE so two processes cannot chain from the same predecessor
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+            prev = row[0] if row else self._audit_anchor()
+            digest = hashlib.sha256("\0".join([prev, at, kind, body]).encode()).hexdigest()
+            self.db.execute("INSERT INTO audit(at, kind, detail, hash) VALUES (?,?,?,?)",
+                            (at, kind, body, digest))
+
+    def _audit_anchor(self) -> str:
+        """Hash of the newest pruned record: where the remaining chain starts."""
+        row = self.db.execute("SELECT value FROM settings WHERE key='audit_anchor'").fetchone()
+        return row[0] if row else ""
+
+    def _prune_audit(self, now: datetime) -> int:
+        """Delete the oldest run of expired audit records, keeping the chain verifiable."""
+        cutoff = sort_key(format_ts(now - timedelta(days=self.retention.days["audit"])))
+        last = None
+        for row_id, at, digest in self.db.execute("SELECT id, at, hash FROM audit ORDER BY id"):
+            if sort_key(at) >= cutoff:
+                break
+            last = (row_id, digest)
+        if last is None:
+            return 0
+        with self.db:
+            removed = self.db.execute("DELETE FROM audit WHERE id<=?", (last[0],)).rowcount
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('audit_anchor', ?)", (last[1],))
+        self.audit(now, "audit.pruned", {"removed": removed})
+        return removed
+
+    def verify_audit(self) -> bool:
+        """False if any record was edited or removed from the middle. Does not detect truncation of the
+        tail; export the latest hash off-box for that."""
+        for _ in range(3):  # a prune between reading the anchor and the rows looks like damage: look again
+            anchor = prev = self._audit_anchor()
+            ok = True
+            for at, kind, body, digest in self.db.execute("SELECT at, kind, detail, hash FROM audit ORDER BY id"):
+                if hashlib.sha256("\0".join([prev, at, kind, body]).encode()).hexdigest() != digest:
+                    ok = False
+                    break
+                prev = digest
+            if ok or self._audit_anchor() == anchor:
+                return ok
+        return False
+
+    def audit_log(self, limit: int | None = None) -> list[tuple[str, str, dict]]:
+        q, args = "SELECT at, kind, detail FROM audit ORDER BY id", ()
+        if limit:
+            q, args = "SELECT at, kind, detail FROM audit ORDER BY id DESC LIMIT ?", (limit,)
+        rows = self.db.execute(q, args).fetchall()
+        return [(a, k, json.loads(d)) for a, k, d in (rows[::-1] if limit else rows)]
+
+    # -- queries -----------------------------------------------------------
+    def events(self, event_type: str | None = None, since: str | None = None,
+               include_synthetic: bool = True, *, until: str | None = None, prefix: str | None = None,
+               limit: int | None = None) -> list[dict[str, Any]]:
+        """Oldest first. With `limit`, the most recent `limit` matches."""
+        q, args = "SELECT body FROM events WHERE 1=1", []
+        if event_type:
+            q += " AND event_type=?"
+            args.append(event_type)
+        if prefix:
+            q += " AND substr(event_type, 1, ?)=?"
+            args += [len(prefix), prefix]
+        if since:
+            q += " AND ts>=?"
+            args.append(sort_key(since))
+        if until:
+            q += " AND ts<?"
+            args.append(sort_key(until))
+        if not include_synthetic:
+            q += " AND synthetic=0"
+        if limit:
+            q += " ORDER BY ts DESC, event_id DESC LIMIT ?"
+            args.append(limit)
+            return [json.loads(r[0]) for r in self.db.execute(q, args)][::-1]
+        return [json.loads(r[0]) for r in self.db.execute(q + " ORDER BY ts, event_id", args)]
+
+    def sensor_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15)) -> dict:
+        """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
+        # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
+        rows = self.db.execute("SELECT node_id, sensor_id, MAX(ts) FROM events WHERE stage!='audit' "
+                               "AND event_type NOT IN ('sensor.adapter', 'sensor.zones') "
+                               "GROUP BY node_id, sensor_id").fetchall()
+        names = Counter(sid for _, sid, _ in rows)
+        out = {}
+        for node, sid, last in rows:
+            row = self.db.execute(
+                "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
+                "ORDER BY ts DESC LIMIT 1", (node, sid)).fetchone()
+            health = json.loads(row[0])["metadata"] if row else {}
+            state = health.get("state", "ok")
+            # one node cannot shadow another's sensor by reusing its name
+            key = sid if names[sid] == 1 else f"{node}/{sid}"
+            out[key] = {"node_id": node, "last_seen": last, "reported_state": state,
+                        "poll_ms": health.get("poll_ms"),
+                        "stale": now - parse_ts(last) > stale_after}
+        return out
+
+    def vehicles_present(self, now: datetime, max_age: timedelta = timedelta(days=7)) -> int:
+        """Entries with no matching exit. A failed camera's vehicles are unknown until it recovers;
+        after a node restart earlier entries are dropped for good (their exits will never come), as
+        are entries older than `max_age`."""
+        rows = self.db.execute(
+            "SELECT node_id, sensor_id, event_type, json_extract(body,'$.metadata.track_id'),"
+            " json_extract(body,'$.metadata.state'), json_extract(body,'$.metadata.started') FROM events "
+            "WHERE ts>=? AND event_type IN ('vision.vehicle.entered','vision.vehicle.exited','sensor.health') "
+            # at one instant: health, then exits, then entries (a zone change is an exit plus an entry)
+            "ORDER BY ts, CASE event_type WHEN 'sensor.health' THEN 0 WHEN 'vision.vehicle.exited' THEN 1 "
+            "ELSE 2 END", (sort_key(format_ts(now - max_age)),))
+        inside: dict[tuple[str, str], set[str]] = {}  # (node, camera) -> tracks present
+        failed: set[tuple[str, str]] = set()
+        for node, sensor, kind, track, state, started in rows:
+            camera = (node, sensor)
+            if kind == "vision.vehicle.entered":
+                inside.setdefault(camera, set()).add(track)
+            elif kind == "vision.vehicle.exited":
+                inside.get(camera, set()).discard(track)
+            elif started:
+                inside.pop(camera, None)
+            if state == "failed":  # a brief fault ('degraded') changes nothing
+                failed.add(camera)
+            else:
+                failed.discard(camera)
+        return sum(len(tracks) for camera, tracks in inside.items() if camera not in failed)
+
+    def storage_stats(self) -> dict:
+        (pages,) = self.db.execute("PRAGMA page_count").fetchone()
+        (size,) = self.db.execute("PRAGMA page_size").fetchone()
+        return {"database_bytes": pages * size,
+                "events_by_type": dict(self.db.execute(
+                    "SELECT event_type, COUNT(*) FROM events GROUP BY event_type ORDER BY 1")),
+                "audit_records": self.db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]}
+
+    def latest_ts(self) -> str | None:
+        return self.db.execute("SELECT MAX(ts) FROM events").fetchone()[0]
+
+    def close(self) -> None:
+        self.db.close()
+
+    # -- retention and deletion --------------------------------------------
+    def _truncate_wal(self) -> None:
+        # secure_delete cleans the database file; old row images linger in the WAL until truncated
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def apply_retention(self, now: datetime) -> int:
+        removed = 0
+        for cat, days in self.retention.days.items():
+            cutoff = sort_key(format_ts(now - timedelta(days=days)))
+            removed += self.db.execute(
+                "DELETE FROM events WHERE retention=? AND ts<?", (cat, cutoff)).rowcount
+        # a late copy of a withdrawn device's events would be swept by its own retention, so the notice can go too
+        self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
+            now - timedelta(days=self.retention.days["short"] + 1))),))
+        self.db.commit()
+        if removed:
+            self.audit(now, "retention.sweep", {"removed": removed})
+        self._prune_audit(now)
+        self._truncate_wal()
+        return removed
+
+    def delete_events(self, now: datetime, actor: str, *, since: str, until: str,
+                      prefix: str = "") -> int:
+        removed = self.db.execute(
+            "DELETE FROM events WHERE ts>=? AND ts<? AND substr(event_type,1,?)=?",
+            (sort_key(since), sort_key(until), len(prefix), prefix)).rowcount
+        if "presence.enrolled_device".startswith(prefix):
+            self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
+                            (sort_key(since), sort_key(until)))
+        self.db.commit()
+        self.audit(now, "data.deleted", {"by": actor, "since": since, "until": until,
+                                         "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
+                                         "removed": removed})
+        self._truncate_wal()
+        return removed

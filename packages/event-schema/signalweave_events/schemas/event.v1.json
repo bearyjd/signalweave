@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signalweave.invalid/schemas/event.v1.json",
+  "title": "SignalWeave event v1",
+  "type": "object",
+  "required": [
+    "event_id", "schema_version", "sensor_id", "node_id", "event_type", "timestamp",
+    "timestamp_uncertainty_ms", "zone", "confidence", "quality", "stage",
+    "retention_category", "privacy_class", "provenance", "metadata"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "event_id": { "type": "string", "minLength": 8, "maxLength": 64 },
+    "schema_version": { "const": "1.0" },
+    "sensor_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "node_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "event_type": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+    "timestamp": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$" },
+    "timestamp_uncertainty_ms": { "type": "number", "minimum": 0 },
+    "zone": { "type": ["string", "null"] },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "quality": {
+      "type": "object",
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "flags": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["score", "flags"],
+      "additionalProperties": false
+    },
+    "stage": { "enum": ["raw", "normalized", "derived", "aggregate", "audit"] },
+    "retention_category": { "enum": ["ephemeral", "short", "standard", "long", "audit"] },
+    "privacy_class": { "enum": ["public", "operational", "sensitive", "identifier"] },
+    "provenance": {
+      "type": "object",
+      "required": ["adapter", "adapter_version", "synthetic", "chain"],
+      "properties": {
+        "adapter": { "type": "string" },
+        "adapter_version": { "type": "string" },
+        "synthetic": { "type": "boolean" },
+        "chain": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "metadata": { "type": "object" }
+  }
+}

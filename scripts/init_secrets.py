@@ -1,0 +1,146 @@
+"""Create the secrets a TLS deployment needs: a private CA, server certificates, per-client MQTT
+passwords, broker ACLs and a metrics token. Needs `openssl` on PATH.
+
+    python scripts/init_secrets.py secrets --node node-a --host signalweave.lan
+
+Existing files are kept, so adding a node later is safe. To rotate a password, delete
+<node>.password and run again; to remove a node use --revoke. Restart the broker after either.
+The directory is mode 0700. Files inside are world-readable so that unprivileged container users
+can read their bind mounts; the directory is what keeps other host users out. Keep ca.key offline
+once the certificates are issued.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import subprocess
+from pathlib import Path
+
+NODE_RE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
+
+
+def openssl(*args: str) -> None:
+    subprocess.run(["openssl", *args], check=True, capture_output=True)
+
+
+def mosquitto_hash(password: str) -> str:
+    """Mosquitto 2.x `$7$` password-file entry (PBKDF2-SHA512)."""
+    salt = os.urandom(64)
+    digest = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, 1000, 64)
+    return f"$7$1000${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
+
+
+def _matches(password: str, entry: str) -> bool:
+    _, _, rounds, salt, digest = entry.split("$")
+    got = hashlib.pbkdf2_hmac("sha512", password.encode(), base64.b64decode(salt), int(rounds), 64)
+    return base64.b64encode(got).decode() == digest
+
+
+def revoke(root: Path, node: str) -> None:
+    state = root / "clients.json"
+    users = json.loads(state.read_text())
+    if node in ("core", "homeassistant") or users.pop(node, None) is None:
+        raise SystemExit(f"no such node: {node!r}")
+    write(state, json.dumps(users, indent=1), 0o600)
+    (root / f"{node}.password").unlink(missing_ok=True)
+
+
+def write(path: Path, text: str, mode: int = 0o644) -> None:
+    path.write_text(text)
+    path.chmod(mode)
+
+
+def make_ca(root: Path) -> None:
+    if (root / "ca.crt").exists():
+        return
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-keyout", str(root / "ca.key"), "-out", str(root / "ca.crt"), "-days", "1825",
+            "-subj", "/CN=SignalWeave local CA", "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    (root / "ca.key").chmod(0o600)
+    (root / "ca.crt").chmod(0o644)
+
+
+def make_cert(root: Path, name: str, hosts: list[str]) -> None:
+    if (root / f"{name}.crt").exists():
+        return
+    sans = []
+    for h in hosts:
+        try:
+            ipaddress.ip_address(h)
+            sans.append(f"IP:{h}")
+        except ValueError:
+            sans.append(f"DNS:{h}")
+    ext = root / f"{name}.ext"
+    ext.write_text(f"subjectAltName={','.join(sans)}\nextendedKeyUsage=serverAuth\n"
+                   "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                   "authorityKeyIdentifier=keyid,issuer\n")
+    openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-keyout", str(root / f"{name}.key"), "-out", str(root / f"{name}.csr"), "-subj", f"/CN={hosts[0]}")
+    openssl("x509", "-req", "-in", str(root / f"{name}.csr"), "-CA", str(root / "ca.crt"),
+            "-CAkey", str(root / "ca.key"), "-CAcreateserial", "-days", "825", "-extfile", str(ext),
+            "-out", str(root / f"{name}.crt"))
+    for p in (ext, root / f"{name}.csr"):
+        p.unlink()
+    (root / f"{name}.key").chmod(0o644)  # see module docstring
+    (root / f"{name}.crt").chmod(0o644)
+
+
+def init(root: Path, nodes: list[str], hosts: list[str]) -> None:
+    for n in nodes:
+        if not NODE_RE.match(n) or n in ("core", "homeassistant", "state"):
+            raise SystemExit(f"invalid node id {n!r}")
+    root.mkdir(parents=True, exist_ok=True)
+    root.chmod(0o700)
+    make_ca(root)
+    make_cert(root, "broker", ["mqtt", "localhost", "127.0.0.1", *hosts])
+    make_cert(root, "api", ["localhost", "127.0.0.1", "api", *hosts])
+
+    state = root / "clients.json"
+    users: dict[str, str] = json.loads(state.read_text()) if state.exists() else {}
+    for user in ["core", "homeassistant", *nodes, *users]:
+        password = _password(root, user)
+        if user not in users or not _matches(password, users[user]):  # new, or password file replaced
+            users[user] = mosquitto_hash(password)
+    write(state, json.dumps(users, indent=1), 0o600)
+    write(root / "passwd", "".join(f"{u}:{h}\n" for u, h in users.items()))
+
+    acl = ["user core", "topic read signalweave/v1/+/events", "topic write signalweave/v1/+/acks",
+           "topic write homeassistant/#", "topic write signalweave/v1/state/#", "",
+           "user homeassistant", "topic read homeassistant/#", "topic read signalweave/v1/state/#"]
+    for node in users:
+        if node not in ("core", "homeassistant"):  # each node is confined to its own subtree
+            acl += ["", f"user {node}", f"topic write signalweave/v1/{node}/events",
+                    f"topic read signalweave/v1/{node}/acks"]
+    write(root / "acl", "\n".join(acl) + "\n")
+    _password(root, "metrics-token", name="metrics-token")
+
+
+def _password(root: Path, user: str, name: str | None = None) -> str:
+    path = root / (name or f"{user}.password")
+    if not path.exists():
+        write(path, secrets.token_urlsafe(32) + "\n")
+    return path.read_text().strip()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("dir", type=Path)
+    ap.add_argument("--node", action="append", default=[])
+    ap.add_argument("--host", action="append", default=[], help="extra DNS name or IP for the certificates")
+    ap.add_argument("--revoke", action="append", default=[], help="remove a node's access")
+    a = ap.parse_args()
+    for node in a.revoke:
+        revoke(a.dir, node)
+    init(a.dir, a.node or ([] if a.revoke else ["node-a"]), a.host)
+    print(f"secrets written to {a.dir}/ (never commit this directory)")
+
+
+if __name__ == "__main__":
+    main()

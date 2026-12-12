@@ -1,0 +1,16 @@
+# PLACEHOLDER for bare-metal edge installs; not tested.
+[Unit]
+Description=SignalWeave edge node
+After=network-online.target chrony.service
+
+[Service]
+User=signalweave
+ExecStart=/opt/signalweave/.venv/bin/python -m signalweave_edge.main
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+StateDirectory=signalweave
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

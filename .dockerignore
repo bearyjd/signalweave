@@ -1,0 +1,8 @@
+**
+!pyproject.toml
+!infrastructure/docker/constraints.txt
+!packages
+!apps
+!adapters
+!simulations
+**/__pycache__

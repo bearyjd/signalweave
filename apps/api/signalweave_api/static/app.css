@@ -1,0 +1,33 @@
+:root { --bg:#f6f7f9; --card:#fff; --fg:#17202a; --muted:#5d6b7a; --line:#dde2e8; --accent:#1c64d9; --bad:#b3261e; --good:#1e7d46; }
+@media (prefers-color-scheme: dark) { :root { --bg:#10151b; --card:#19212a; --fg:#e6ebf0; --muted:#98a6b5; --line:#2b3642; --accent:#6ea8fe; --bad:#ff8a80; --good:#6fdc9c; } }
+* { box-sizing: border-box; }
+body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+header { display:flex; gap:1rem; align-items:center; flex-wrap:wrap; padding:.6rem 1rem; border-bottom:1px solid var(--line); }
+h1 { font-size:1.15rem; margin:0; } h2 { font-size:1rem; margin:0 0 .6rem; }
+main { max-width:1100px; margin:0 auto; padding:1rem; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:1rem; margin-bottom:1rem; }
+.narrow { max-width:340px; margin:3rem auto; } .narrow label { display:block; margin-bottom:.7rem; } .narrow input { width:100%; }
+input, button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:.35rem .6rem; }
+button { cursor:pointer; background:var(--accent); border-color:var(--accent); color:var(--card); }
+button.quiet, nav button { background:none; color:var(--fg); border-color:var(--line); }
+nav button[aria-current="page"] { border-color:var(--accent); color:var(--accent); }
+button.danger { background:var(--bad); border-color:var(--bad); }
+#who { margin-left:auto; }
+table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+th, td { text-align:left; padding:.25rem .6rem .25rem 0; border-bottom:1px solid var(--line); vertical-align:top; }
+.scroll { overflow:auto; } .tall { max-height:360px; }
+.stats { display:flex; gap:1rem; flex-wrap:wrap; } .stats .card { flex:1; min-width:160px; }
+.stats b { display:block; font-size:1.6rem; }
+.muted { color:var(--muted); } .error, .bad { color:var(--bad); } .good { color:var(--good); }
+.row { display:flex; gap:.8rem; flex-wrap:wrap; align-items:end; } .row input[type=number] { width:6rem; }
+.chart svg { width:100%; height:180px; display:block; } .chart rect { fill:var(--accent); } .chart path { fill:none; stroke:var(--accent); stroke-width:1.5; }
+.chart text { fill:var(--muted); font-size:11px; }
+.heat td { width:3.8%; padding:0; height:20px; border:1px solid var(--bg); text-align:center; font-size:11px; }
+canvas, #preview { width:100%; display:block; border-radius:6px; } canvas { height:200px; image-rendering:pixelated; }
+
+.zonemap { width: 100%; max-width: 640px; height: auto; display: block; }
+.zonemap .frame { fill: var(--card, #fff); stroke: var(--line, #ccd); }
+.zonemap .zone { fill-opacity: 0.25; stroke-width: 2; }
+.zonemap .z0 { fill: #1f6feb; stroke: #1f6feb; } .zonemap .z1 { fill: #2da44e; stroke: #2da44e; }
+.zonemap .z2 { fill: #bf8700; stroke: #bf8700; } .zonemap .z3 { fill: #8250df; stroke: #8250df; }
+.zonemap text { font-size: 14px; fill: currentColor; }
