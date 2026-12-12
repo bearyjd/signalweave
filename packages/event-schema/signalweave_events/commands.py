@@ -1,0 +1,101 @@
+"""Settings commands from the server to a node (ADR-0010): format, signature and the allowed vocabulary.
+
+A command is a JSON object signed with HMAC-SHA256 under a key shared by core and one node. The same
+`validate_settings` runs in the API, in core and on the node, so none of them trusts the others to have
+checked. The vocabulary is closed on purpose: it can switch adapters the node already has on or off and
+replace camera zones. It cannot add adapters, name sources, change masks, the profile or retention.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+from typing import Any
+
+from .privacy import IDENTIFIER_RE, NAME, ZONE
+
+COMMAND_VERSION = 1
+MAX_COMMAND_BYTES = 16384
+MIN_KEY_LENGTH = 32
+MAX_ADAPTERS, MAX_ZONE_SETS, MAX_ZONES, MAX_POINTS = 16, 8, 16, 32
+SETTING_KEYS = ("adapters", "zones")
+_DOC_KEYS = {"v", "id", "node", "seq", "expires", "set"}
+
+
+def _coord(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 1
+
+
+def _zone_ok(zone: Any) -> bool:
+    if not isinstance(zone, dict) or set(zone) != {"name", "polygon"}:
+        return False
+    name, poly = zone["name"], zone["polygon"]
+    if not isinstance(name, str) or not ZONE.fullmatch(name) or IDENTIFIER_RE.search(name):
+        return False
+    return (isinstance(poly, list) and 3 <= len(poly) <= MAX_POINTS
+            and all(isinstance(p, list) and len(p) == 2 and all(_coord(v) for v in p) for p in poly))
+
+
+def validate_settings(settings: Any) -> str | None:
+    """None if `settings` is within the vocabulary, else a short reason. Never raises."""
+    if not isinstance(settings, dict) or not settings or not set(settings) <= set(SETTING_KEYS):
+        return "unknown or empty settings"
+    adapters, zones = settings.get("adapters", {}), settings.get("zones", {})
+    if not isinstance(adapters, dict) or not isinstance(zones, dict) or not (adapters or zones):
+        return "adapters and zones must be non-empty objects"
+    if len(adapters) > MAX_ADAPTERS or len(zones) > MAX_ZONE_SETS:
+        return "too many entries"
+    for sensor, change in adapters.items():
+        if not isinstance(sensor, str) or not NAME.fullmatch(sensor):
+            return "bad sensor id"
+        if not isinstance(change, dict) or set(change) != {"enabled"} or not isinstance(change["enabled"], bool):
+            return "an adapter change is {enabled: true|false} and nothing else"
+    for sensor, listed in zones.items():
+        if not isinstance(sensor, str) or not NAME.fullmatch(sensor):
+            return "bad sensor id"
+        if not isinstance(listed, list) or not 1 <= len(listed) <= MAX_ZONES or not all(map(_zone_ok, listed)):
+            return "zones: 1-16 of {name, polygon of 3-32 points in 0..1}"
+        names = [z["name"] for z in listed]
+        if len(set(names)) != len(names):
+            return "zone names must be unique"
+    return None
+
+
+def canonical(doc: dict[str, Any]) -> bytes:
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def sign(key: bytes, doc: dict[str, Any]) -> bytes:
+    """The wire form of a command: the document plus its MAC."""
+    if len(key) < MIN_KEY_LENGTH:
+        raise ValueError("command key too short")
+    mac = hmac.new(key, canonical(doc), hashlib.sha256).hexdigest()
+    return json.dumps({**doc, "mac": mac}, sort_keys=True, separators=(",", ":")).encode()
+
+
+def open_command(key: bytes, raw: bytes, node_id: str) -> tuple[dict[str, Any] | None, str]:
+    """(document, "ok") for a genuine command for this node, else (None, reason).
+
+    Reasons: bad_format, bad_signature, wrong_node. Expiry and replay are the caller's, because they
+    depend on its clock and on what it has already applied."""
+    if len(key) < MIN_KEY_LENGTH or len(raw) > MAX_COMMAND_BYTES:
+        return None, "bad_format"
+    try:
+        wire = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None, "bad_format"
+    if not isinstance(wire, dict) or not isinstance(wire.get("mac"), str):
+        return None, "bad_format"
+    doc = {k: v for k, v in wire.items() if k != "mac"}
+    expected = hmac.new(key, canonical(doc), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(wire["mac"].encode(errors="replace"), expected.encode()):
+        return None, "bad_signature"
+    if set(doc) != _DOC_KEYS or doc["v"] != COMMAND_VERSION:
+        return None, "bad_format"
+    if not (isinstance(doc["seq"], int) and not isinstance(doc["seq"], bool) and doc["seq"] > 0
+            and isinstance(doc["id"], str) and isinstance(doc["expires"], str) and isinstance(doc["node"], str)):
+        return None, "bad_format"
+    if doc["node"] != node_id:
+        return None, "wrong_node"
+    return doc, "ok"

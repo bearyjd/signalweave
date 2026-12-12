@@ -63,12 +63,15 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "vision.animal.exited": _ANIMAL,
     "vision.package.entered": _TRACKED,
     "vision.package.exited": _TRACKED,
-    "sensor.health": {"state": frozenset({"ok", "degraded", "failed", "recovered"}), "error": ERROR_TYPE,
+    "sensor.health": {"state": frozenset({"ok", "degraded", "failed", "recovered", "disabled"}), "error": ERROR_TYPE,
                       "consecutive_failures": NUM, "started": BOOL, "poll_ms": NUM},
     # what this sensor is (shown in the dashboard) and the property zones it watches; never masks
     "sensor.adapter": {"adapter": LABEL, "version": VERSION, "synthetic": BOOL, "requires_hardware": BOOL,
                        "timestamp_precision_ms": NUM},
     "sensor.zones": {"polygon": NUMS},
+    # the node's answer to a settings command from the server (ADR-0010)
+    "node.command": {"seq": NUM, "result": frozenset({"applied", "rejected"}),
+                     "reason": frozenset({"invalid_setting", "unsupported", "expired", "failed"})},
     "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,
                            "dropped_event_id": EVENT_ID},
 }
@@ -84,6 +87,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "sensor.health": ("state",),
     "sensor.adapter": ("adapter", "synthetic"),
     "sensor.zones": ("polygon",),
+    "node.command": ("seq", "result"),
     **{t: ("track_id",) for t in EVENT_TYPES if t.startswith("vision.") and t != "vision.motion.detected"},
 }
 

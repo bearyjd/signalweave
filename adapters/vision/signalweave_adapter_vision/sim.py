@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 from signalweave_sdk import Capabilities
 from signalweave_sdk.simulated import SimulatedAdapter
 
+from .zones import parse_zones
+
 # Relative arrival weight by UTC hour (a commuter-ish household).
 HOUR_WEIGHT = [0.1] * 6 + [1, 3, 4, 1, 1, 1, 2, 1, 1, 2, 3, 4, 3, 2, 1, 0.5, 0.3, 0.2]
 CATEGORIES = ["sedan", "suv", "pickup", "van", "motorcycle"]
@@ -31,8 +33,22 @@ class SimVision(SimulatedAdapter):
             ("vision.vehicle.entered", "vision.vehicle.exited", "vision.person.detected"),
             timestamp_precision_ms=200.0, notes="simulated; no identity, no plates")
 
+    remote_settings = frozenset({"zones"})
+    _DEFAULT_ZONES = (("driveway", [0, 0.5, 1, 0.5, 1, 1, 0, 1]), ("walkway", [0.6, 0.2, 0.9, 0.2, 0.9, 0.5, 0.6, 0.5]))
+
+    def check_remote(self, key, value):
+        if key != "zones":
+            raise ValueError(f"{key} cannot be changed remotely")
+        parse_zones(value)
+
+    def apply_remote(self, key, value):
+        self.check_remote(key, value)
+        kept = [z for z in self.describe_zones() if z[0] in self.protected_zones]
+        self._zones = kept + [(z.name, [v for p in z.polygon for v in p]) for z in parse_zones(value)
+                              if z.name not in self.protected_zones]
+
     def describe_zones(self):
-        return [("driveway", [0, 0.5, 1, 0.5, 1, 1, 0, 1]), ("walkway", [0.6, 0.2, 0.9, 0.2, 0.9, 0.5, 0.6, 0.5])]
+        return list(getattr(self, "_zones", self._DEFAULT_ZONES))
 
     def _plan_day(self, day) -> None:
         if day in self._planned_days:

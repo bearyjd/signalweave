@@ -51,6 +51,7 @@ services:
       SW_MQTT_USER: core
       SW_MQTT_PASSWORD_FILE: /run/sw/password
       SW_DB_PATH: /data/core.db
+      SW_COMMAND_KEYS_DIR: /run/sw/commands   # signs the settings the dashboard pushes to nodes (ADR-0010)
       SW_PROFILE: production
       SW_HOMEASSISTANT: "${SW_HOMEASSISTANT:-0}"
       SW_TIMEZONE: "${SW_TIMEZONE:-UTC}"
@@ -60,6 +61,7 @@ services:
       - core-data:/data
       - ${SW_SECRETS:-./secrets}/ca.crt:/run/sw/ca.crt:ro
       - ${SW_SECRETS:-./secrets}/core.password:/run/sw/password:ro
+      - ${SW_SECRETS:-./secrets}/commands:/run/sw/commands:ro
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/sw-core-ready"]
       interval: 2s
@@ -107,11 +109,15 @@ services:
       SW_MQTT_USER: "${SW_NODE_ID:-node-a}"
       SW_MQTT_PASSWORD_FILE: /run/sw/password
       SW_SPOOL_PATH: /data/spool.db
+      # Off unless SW_COMMAND_KEY points at this node's key (secrets/commands/<node>.key), see docs/DEPLOYMENT.md.
+      SW_COMMAND_KEY_FILE: /run/sw/command.key
+      SW_REMOTE_STATE: /data/remote.json
     volumes:
       - edge-data:/data
       - ./infrastructure/docker/edge.toml:/etc/signalweave/edge.toml:ro
       - ${SW_SECRETS:-./secrets}/ca.crt:/run/sw/ca.crt:ro
       - ${SW_SECRETS:-./secrets}/${SW_NODE_ID:-node-a}.password:/run/sw/password:ro
+      - ${SW_COMMAND_KEY:-/dev/null}:/run/sw/command.key:ro
     # Real sensors: grant specific devices only, never `privileged`. For example:
     # devices: ["/dev/signalweave/cam0:/dev/video0", "/dev/bus/usb"]
 

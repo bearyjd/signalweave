@@ -6,16 +6,22 @@ node identity comes from the topic (enforced by broker ACLs), not from the paylo
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import ssl
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 from zoneinfo import ZoneInfo
+
+from signalweave_events import parse_ts
+from signalweave_events.commands import COMMAND_VERSION, MIN_KEY_LENGTH, sign
 
 from . import homeassistant
 from .service import MAX_PAYLOAD, CoreService
@@ -23,6 +29,8 @@ from .service import MAX_PAYLOAD, CoreService
 SESSION_EXPIRY_S = 7 * 24 * 3600
 SWEEP_EVERY_S = 3600
 READY_FILE = Path("/tmp/sw-core-ready")
+COMMAND_EVERY_S = 10
+NODE_NAME = re.compile(r"[a-z][a-z0-9-]{0,40}")
 log = logging.getLogger("signalweave.core")
 
 
@@ -45,6 +53,34 @@ def handle(core: CoreService, topic: str, payload: bytes, now: datetime) -> tupl
     return f"signalweave/v1/{node}/acks", json.dumps({"event_id": event_id, "outcome": outcome}).encode()
 
 
+def publish_commands(core: CoreService, keys_dir: Path | None, publish: Callable[[str, bytes], None],
+                     now: datetime) -> int:
+    """Sign and publish the commands that are due (new, or not yet answered after 30 s). A node without a
+    key file cannot be commanded: that command is closed as rejected, so nothing waits for nothing."""
+    sent = 0
+    for cmd in core.due_commands(now):
+        node, seq = cmd["node_id"], cmd["seq"]
+        key = None
+        if keys_dir and NODE_NAME.fullmatch(node):
+            try:
+                key = (keys_dir / f"{node}.key").read_text().strip().encode()
+            except OSError:
+                key = None
+        if key is None or len(key) < MIN_KEY_LENGTH:
+            core.fail_command(node, seq, "no_key", now)
+            continue
+        doc = {"v": COMMAND_VERSION, "id": hashlib.sha1(f"{node}:{seq}".encode()).hexdigest()[:32], "node": node,
+               "seq": seq, "expires": parse_ts(cmd["expires"]).strftime("%Y-%m-%dT%H:%M:%SZ"), "set": cmd["settings"]}
+        try:
+            publish(f"signalweave/v1/{node}/commands", sign(key, doc))
+        except Exception:  # noqa: BLE001 - published again in 30 s
+            log.warning("could not publish a command to %s", node)
+            continue
+        core.mark_published(node, seq, now)
+        sent += 1
+    return sent
+
+
 def main() -> None:
     import paho.mqtt.client as mqtt
     from paho.mqtt.packettypes import PacketTypes
@@ -56,6 +92,7 @@ def main() -> None:
                        node_rate=float(env.get("SW_NODE_RATE", "50")))
     warn_bytes = int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000
     READY_FILE.unlink(missing_ok=True)
+    keys_dir = Path(env["SW_COMMAND_KEYS_DIR"]) if env.get("SW_COMMAND_KEYS_DIR") else None
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="sw-core", protocol=mqtt.MQTTv5)
     if env.get("SW_MQTT_USER"):
         c.username_pw_set(env["SW_MQTT_USER"], Path(env["SW_MQTT_PASSWORD_FILE"]).read_text().strip())
@@ -90,7 +127,7 @@ def main() -> None:
               clean_start=False, properties=props)
     stop: list[int] = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
-    next_sweep = next_publish = 0.0
+    next_sweep = next_publish = next_commands = 0.0
     home_assistant = env.get("SW_HOMEASSISTANT") == "1"
     while not stop:
         if time.monotonic() >= next_sweep:  # automatic deletion
@@ -98,6 +135,12 @@ def main() -> None:
             if (size := core.storage_stats()["database_bytes"]) > warn_bytes:
                 log.warning("database is %d MB, over SW_DB_WARN_MB", size // 1_000_000)
             next_sweep = time.monotonic() + SWEEP_EVERY_S
+        if c.is_connected() and time.monotonic() >= next_commands:
+            try:
+                publish_commands(core, keys_dir, lambda t, p: c.publish(t, p, qos=1), datetime.now(timezone.utc))
+            except Exception:  # noqa: BLE001 - a settings problem must not stop ingest
+                log.exception("could not publish commands")
+            next_commands = time.monotonic() + COMMAND_EVERY_S
         if home_assistant and c.is_connected() and time.monotonic() >= next_publish:
             try:
                 for topic, body in homeassistant.messages(core, datetime.now(timezone.utc),
