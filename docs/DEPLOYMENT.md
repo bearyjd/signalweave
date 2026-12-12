@@ -27,12 +27,41 @@ Open `https://localhost:8443` and trust `secrets/ca.crt`. Ports bind 127.0.0.1 u
 1. Server: `init_secrets.py secrets --node porch --host server.lan`, then `SW_MQTT_BIND=<LAN IP>
    SW_API_BIND=<LAN IP> SW_HOSTNAME=server.lan ... --profile server up -d`.
 2. Pi: copy `secrets/ca.crt` and `secrets/porch.password` (only these) into `./secrets/`, then
-   `SW_NODE_ID=porch SW_MQTT_HOST=server.lan ... --profile edge up -d`.
+   `SW_NODE_ID=porch SW_MQTT_HOST=server.lan ... --profile edge up -d`. To let the dashboard change this node's
+   settings, also copy `secrets/commands/porch.key` and add `SW_COMMAND_KEY=./secrets/porch.command.key`
+   (see "Settings pushed from the dashboard").
 
 Add a node later with `init_secrets.py secrets --node <id>`. Revoke one with `--revoke <id>`. Rotate a
 password by deleting `<id>.password` and running the script again (then copy the new file to that
 node). Restart the broker after any of these. Certificates last 825 days; there is no automatic
 rotation.
+
+**One connection per account.** The broker sets each client's id to its username
+(`use_username_as_clientid`), so another node's credentials cannot take over a node's session by choosing
+its client id (T20). The price: two clients using the same account disconnect each other. Give every node,
+Home Assistant and any tool of yours its own account, and do not run a second copy of a node with the same
+id. On upgrade, core's MQTT session id changes from `sw-core` to `core`; the old persistent session stays on
+the broker until it expires (7 days) and the edges re-send anything unacknowledged, so nothing is lost.
+
+## Settings pushed from the dashboard
+An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
+a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
+sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
+nodes". A command that is not answered within an hour expires.
+- **Upgrading an existing deployment:** run `scripts/init_secrets.py secrets` again on the server (it only adds
+  the new keys and ACL lines), then restart the broker and recreate core and the API. Core now mounts
+  `secrets/commands`, so it will not start until that directory exists.
+- **Turn it on for a node:** copy `secrets/commands/<node>.key` to that node and start it with
+  `SW_COMMAND_KEY=<path to that file>`. Without it the node takes no settings from the server, which is the
+  default. A single-host stack: `SW_COMMAND_KEY=./secrets/commands/node-a.key`.
+- **Turn it off for a node:** start it without `SW_COMMAND_KEY`. It then ignores every command. To cut a node
+  off for good, revoke it with `--revoke`.
+- **Reset a key:** delete `secrets/commands/<node>.key`, run `init_secrets.py`, restart core and copy the new
+  key to the node.
+- The node keeps what it was told in `/data/remote.json` (its `edge-data` volume) and applies it again after a
+  restart. Delete that file on the node to go back to what `edge.toml` says.
+- Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
+  `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
 
 ## Home Assistant
 Start core with `SW_HOMEASSISTANT=1`. In Home Assistant add the MQTT integration: broker = the server,

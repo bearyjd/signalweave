@@ -111,3 +111,79 @@ power cut is not reported as an unusually quiet day.
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
 - Whether to move detection to a server and ship frames over the LAN (privacy cost) or keep it on the Pi.
+
+### ADR-0010: The server pushes settings to nodes
+Accepted (2026-12-12, by the project owner: "direct push"). An admin can change a node's settings from
+the dashboard and they apply at once, with no approval step on the node.
+
+**Mechanism.** The API writes a command to core's database; core signs it and publishes it to
+`signalweave/v1/<node>/commands` (core may write, only that node may read, per the broker ACL). The node
+checks the signature, applies the change, and answers with a `node.command` event. Core publishes again
+every 30 s until it sees the answer or the command expires (1 h), so a node that is offline or restarting
+still gets it, and the node ignores repeats by sequence number.
+
+**Controls that stay**, because a hijacked admin login or a stolen broker password should not be able to
+widen collection beyond what the node's owner set up on the node:
+- Off by default: a node with no command key file accepts nothing. The key is made by
+  `scripts/init_secrets.py`, one per node, and starting the node without it turns the feature off there.
+- Commands carry an HMAC-SHA256 over the whole body (node, sequence, expiry, settings). The node refuses
+  a wrong node, a bad signature, an expired command and any sequence number it has already seen.
+- Only an admin can push; every push and every result is in the audit log.
+- Closed vocabulary, validated on both sides, applied all or nothing: **enable or disable an adapter that is
+  already in the node's config**, and **replace a camera's property zones**.
+- Not pushable, only changed on the node: adding adapters or adapter types, device paths, URLs and other
+  sources, camera privacy masks, `masked_zones`, the production/lab profile, retention, credentials. So a
+  push can switch an adapter the owner provisioned on or off, but cannot add a new kind of collection, point
+  it at a new source, or loosen a mask. Zone names that equal a masked zone are refused, and replacing a
+  camera's zones always keeps the masked zones, first in the list, so a pushed zone cannot take over a masked
+  area (the tracker gives a track to the first zone that holds it).
+- Bounded: at most 5 unanswered commands per node (100 in all); the API answers 429 beyond that. Expiry is
+  judged on the node's wall clock, and an expiry more than 25 h away is refused.
+- The node keeps what it applied in `/data/remote.json` and restores it on restart. A disabled adapter is
+  reported (`sensor.health` state `disabled`, repeated as a heartbeat), so it does not look like a failure.
+
+**Cost of reversing.** Low for the code (delete the key files); the protocol is versioned (`v`).
+**Residual risk.** Whoever holds an admin session can turn provisioned sensors on or off. The key per node
+is shared with core, so a compromise of core can sign commands. A stolen node password can publish a false
+"applied" answer for that node's own commands (it can already publish any event as that node). See T19.
+
+### ADR-0011: Third-party adapters run in a confined process
+Accepted (2026-12-12, by the project owner's standing instruction to continue the backlog). Status:
+**experimental**: verified on one kernel (Linux 7.0, x86_64, Landlock ABI 8) with a test plugin, never with a
+real third-party plugin or on a Pi. It also passes inside the project image under rootless podman on amd64 with the
+compose hardening (read-only root, no capabilities, no-new-privileges, non-root): `tests/container_plugin_smoke.sh`.
+A runtime whose default seccomp profile blocks the Landlock calls would make isolated plugins refuse to start
+(fail closed), not run unconfined.
+
+**Decision.** An adapter you did not write is configured as `type = "isolated"` with an `entry`. The
+supervisor starts it in a child process (`python -m signalweave_sdk.child`) and talks to it in JSON lines over
+a pipe. The built-in adapters stay in-process: they are reviewed with the project, and several need devices
+and shared libraries that a sandbox would have to be told about one by one.
+
+**What the child is allowed**, applied before any plugin code is imported (`signalweave_sdk/sandbox.py`):
+- Files (Landlock): read the Python install, `sys.path`, the plugin's `read_paths`; read and write one private
+  scratch directory, deleted when the process ends; open the `devices` listed (under `/dev`). Nothing else:
+  not `/data`, not `/run/secrets`, not the spool.
+- Network (seccomp): any socket that is not `AF_UNIX` fails; so do `ptrace`, `process_vm_*`, `bpf`,
+  `perf_event_open` and `io_uring`. Landlock also denies TCP bind/connect and, on kernels with ABI 6, signals
+  to processes outside the sandbox. Calls from a foreign ABI (x32, 32-bit) kill the process.
+- Memory, open files and file size limits; no core files; an empty environment (no `SW_*` values, no keys);
+  its own session; stdout redirected so that a stray `print` cannot corrupt the protocol.
+- Fail closed: the child reports which layers took effect and the supervisor refuses a plugin when a layer in
+  `require` (default: all three) is missing. A kernel without Landlock or seccomp means no isolated plugins.
+
+**What the supervisor checks on every event** the plugin returns: the event schema, that `sensor_id` and
+`node_id` are the ones it gave the plugin, that `event_type` was declared in the plugin's capabilities, and a
+cap on events per reply. A violation fails the adapter (the event is never released). Events then pass the
+same privacy filter as any adapter's, so identifiers are still stopped there.
+
+**Never blocks.** `poll` sends a request, returns what has arrived, and a plugin that does not answer within
+`poll_timeout_s` is killed. A dead plugin is restarted no sooner than `restart_after_s` (30 s). Failures reach
+the normal degraded/failed handling with the exception type only, never text from the plugin.
+
+**What it does not give you.** It does not limit CPU use; it does not stop the plugin reading what the allow
+list includes (a wide `read_paths` defeats it, and `/` is refused); it does not hide what the plugin senses
+from the plugin; a device in `devices` is fully usable by it; and it cannot stop a plugin from emitting
+plausible but false readings. Linux only. Reviewing a plugin's code is still the first control.
+
+**Cost of reversing.** Low: the type is additive and nothing else depends on it.

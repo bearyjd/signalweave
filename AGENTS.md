@@ -30,6 +30,8 @@
   Chromium, not in the project extras). Run after changing `static/` or API routes.
 - Stacks: `BROKER_RESTART=1 tests/compose_smoke.sh`, `tests/compose_secure_smoke.sh`,
   `tests/compose_profiles_smoke.sh` (podman). Run them after changing transport, spool, core ingest or compose files.
+- Two-host split (server and edge as separate projects): `tests/two_host/*.sh` (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: all five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
+- Isolated plugins: `tests/container_plugin_smoke.sh` (podman). Run it after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 
 ## Known limitations
 - Containers verified only with rootless podman on amd64. Delivery design is ADR-0002.
