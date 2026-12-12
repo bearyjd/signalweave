@@ -18,9 +18,15 @@
 ## Software
 - [ ] Run CI; Docker and arm64 builds; package hashes and image signing.
 - [x] Read-only property zones map and adapters list in the dashboard (reported by the nodes; masks never shown).
-- [ ] Zones drawn on the camera preview image; enabling/disabling adapters from the dashboard (needs a decision: the server would push configuration to the node).
-- [ ] Test the server/edge split across two physical hosts.
-- [ ] Zone editor in the dashboard.
-- [ ] Out-of-process plugins with permissions (threat T6).
-- [ ] Pre-aggregated rollups for long-range queries; seasonality and weather in baselines.
+- [x] Settings pushed from the dashboard (ADR-0010): enable/disable adapters, zone editor on the map. Not yet: zones drawn on the camera preview image; adding adapters or changing sources remotely (kept off on purpose).
+- [x] Server/edge split tested as two separate compose projects joined only through the LAN address and a published port (tests/two_host/*.sh: baseline, partition and heal, impaired link, identity and ACL, settings pushes). One machine, not two: this host's rootless networking lets containers on different networks reach each other, so those checks are counted as skips. Still not tested: two physical machines, a real router/NIC/MTU, tc-style loss.
+- [ ] Findings from those tests to decide on:
+  - [x] Another node's credentials could take over a node's MQTT session by using its client id (T20): fixed with `use_username_as_clientid true`, covered by tests/compose_secure_smoke.sh (fails without it) and the two-host identity test.
+  - [ ] On a slow link the edge sends one message per round trip and polls sensors while flushing: at 600 ms round trip it delivered about 1.6 events/s of about 4/s produced, the backlog grew without loss, and polling stalled during long flushes. Pipelining publishes would change delivery (ADR-0002).
+  - [ ] An edge with a wrong or missing CA retries silently: no log line says why. The count of refused settings commands is in memory only and replays are not logged; a node without a command key ignores pushes with no sign, so a push shows as pending for an hour.
+  - [ ] After the link goes silent the edge needs about 22 s (1.45 x the 15 s keepalive) to notice; measured, not a defect.
+  - [ ] The simulators derive event ids from the node id, so two edges given the same node id collide silently in core.
+- [x] Out-of-process plugins (ADR-0011, experimental): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh). Not yet: Docker, a plugin in the full compose stack, CPU limit, a real third-party plugin, testing on the Pi's kernel and arm64, plugin manifests and signing, confining the built-in adapters.
+- [x] Summary reads only camera health and the rain flag instead of every heartbeat and observation: same answers, about 3.5x faster (synthetic, one host: 35 days 0.98 s to 0.32 s, 365 days 12.7 s to 3.6 s).
+- [ ] Rollups for long-range queries: a year still takes about 3.6 s, mostly the rain flag (525k rows). Stored rollups must be deleted with the day they come from (privacy), so they need their own tests. Seasonality and weather in baselines.
 - [ ] PostgreSQL option.

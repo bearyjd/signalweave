@@ -75,6 +75,14 @@ def main() -> None:
         check("overview: property zones drawn from the camera's report",
               zones.count() >= 1 and page.locator("#zonecard").is_visible(), zones.count())
         check("overview: sensors show how long a poll takes", "ms" in page.inner_text("#sensors"))
+        check("overview: an admin gets the zone editor", page.locator("#zonetools").is_visible())
+        page.click("#zoneedit")
+        for x, y in ((80, 80), (240, 80), (160, 200)):
+            page.locator("#zones-map svg").click(position={"x": x, "y": y})
+        check("overview: clicking the map places corners", page.locator("#zones-map circle").count() == 3,
+              page.locator("#zones-map circle").count())
+        page.click("#zonecancel")
+        check("overview: cancelling leaves the editor", not page.locator("#zonedraft").is_visible())
 
         tab("Activity")
         bars = page.locator("#arrivals rect").count()
@@ -96,6 +104,9 @@ def main() -> None:
         check("admin: storage listed", rows("#storage") >= 2, rows("#storage"))
         check("admin: audit chain intact", page.inner_text("#chain") == "Hash chain intact.", page.inner_text("#chain"))
         check("admin: adapters listed", rows("#adapters") >= 1, rows("#adapters"))
+        check("admin: an admin can switch adapters", page.locator("#adapters button").count() >= 1,
+              page.locator("#adapters button").count())
+        check("admin: the settings history is shown", page.locator("#commands").is_visible())
         check("admin: audit records listed", rows("#audit") >= 1, rows("#audit"))
 
         # export the oldest day that has arrivals
@@ -134,6 +145,24 @@ def main() -> None:
             expect(page.locator("#datamsg")).to_contain_text("Deleted")
             gone = page.request.get(f"{URL}/api/export?since={day}T00:00:00Z&until={until}T00:00:00Z").text()
             check("write: confirmed delete removes that day", gone.strip() == "", page.inner_text("#datamsg"))
+
+        if WRITE:  # pushes settings: they stay pending here, because no node is connected
+            tab("Admin")
+            page.click("#adapters button:has-text('Disable')")
+            expect(page.locator("#cmdmsg")).to_contain_text("Sent")
+            expect(page.locator("#commands")).to_contain_text("pending")
+            tab("Overview")
+            page.click("#zoneedit")
+            for x, y in ((80, 80), (240, 80), (160, 200)):
+                page.locator("#zones-map svg").click(position={"x": x, "y": y})
+            page.fill("#zonename", "smoke zone")
+            page.click("#zoneadd")
+            page.click("#zonesend")
+            expect(page.locator("#zonemsg")).to_contain_text("Sent")
+            sent = page.request.get(URL + "/api/commands").json()
+            kinds = sorted(k for c in sent for k in c["settings"])
+            check("write: switching an adapter and sending zones queue two commands",
+                  kinds == ["adapters", "zones"] and all(c["state"] == "pending" for c in sent), kinds)
 
         page.click("#logout")
         expect(page.locator("#login")).to_be_visible()

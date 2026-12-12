@@ -38,6 +38,10 @@ class SensorAdapter(abc.ABC):
     adapter_name = "unnamed"
     adapter_version = "0.0.1"
     synthetic = False  # True for adapters that invent their data
+    remote_settings: frozenset[str] = frozenset()  # setting names the server may change, e.g. {"zones"}
+    # Zone names the node masks. The supervisor sets this; replacing zones remotely must keep them, so that
+    # a push cannot uncover an area the owner masked.
+    protected_zones: frozenset[str] = frozenset()
 
     def __init__(self, sensor_id: str, node_id: str, config: dict[str, Any] | None = None):
         self.sensor_id = sensor_id
@@ -58,6 +62,15 @@ class SensorAdapter(abc.ABC):
         """Property zones this adapter reports on, as (name, [x1, y1, x2, y2, ...]) in 0..1 image
         coordinates. Privacy masks must never be listed here."""
         return []
+
+    def check_remote(self, key: str, value: Any) -> None:
+        """Raise ValueError if `value` is not acceptable for `key`. Called for every change in a command
+        before any of them is applied, so a bad one leaves the node untouched."""
+        raise ValueError(f"{key} cannot be changed remotely")
+
+    def apply_remote(self, key: str, value: Any) -> None:
+        """Apply a value that `check_remote` accepted. Must not raise for such a value."""
+        raise ValueError(f"{key} cannot be changed remotely")
 
     @abc.abstractmethod
     def poll(self, now: datetime) -> list[Event]:

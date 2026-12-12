@@ -236,3 +236,25 @@ def test_viewers_cannot_read_zones_through_the_events_route_and_old_zones_fade(t
     assert [z["zone"] for z in client("operator").get("/api/zones").json()] == ["fresh"]
     assert client("viewer").get("/metrics", headers={"authorization": "Bearer é".encode("latin-1")}).status_code == 404
     assert client("viewer").get("/metrics", headers={"authorization": "Bearer tok"}).status_code == 200
+
+
+def test_summary_queries_read_only_what_the_analytics_use():
+    """The long-range summary loads camera health and the rain flag only; the answers must not change."""
+    core = CoreService()
+    now = T0 + timedelta(days=3)
+    sent = [{**doc("sensor.health", {"state": "ok", "poll_ms": 1.0}, T0 + timedelta(hours=h)), "sensor_id": sid}
+            for h in range(4) for sid in ("front-cam", "gps-1", "x_cam")]
+    sent += [{**doc("sensor.health", {"state": "failed"}, T0 + timedelta(hours=9)), "sensor_id": "front-cam"},
+             rain(0, True), rain(1, False), doc("weather.observation", {"temp_c": 5}, T0 + timedelta(days=2))]
+    for i, e in enumerate(sent):
+        e["event_id"] = f"event-{i:04d}"
+        assert core.ingest(json.dumps(e), now) == "accepted"
+    since = T0.isoformat().replace("+00:00", "Z")
+    health = core.camera_health(since)
+    assert {e["sensor_id"] for e in health} == {"front-cam"} and len(health) == 5  # "x_cam" has no "-cam" suffix
+    assert health == [e for e in core.events("sensor.health", since=since) if e["sensor_id"] == "front-cam"]
+    rains = core.rain_observations(since)
+    assert [r["metadata"]["raining"] for r in rains] == [True, False]  # the observation without a flag is left out
+    assert core.rain_observations((T0 + timedelta(days=1)).isoformat().replace("+00:00", "Z")) == rains[1:]
+    assert weather_effect({"2026-01-05": 3, "2026-01-06": 9}, rains) == weather_effect(
+        {"2026-01-05": 3, "2026-01-06": 9}, core.events("weather.observation", since=since))

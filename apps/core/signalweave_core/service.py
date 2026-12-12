@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any, Iterable
 
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
+from signalweave_events.commands import validate_settings
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, permitted, redact
 
 MAX_PAYLOAD = 64 * 1024
@@ -31,6 +32,10 @@ CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL,
   detail TEXT NOT NULL, hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS node_commands (
+  seq INTEGER NOT NULL, node_id TEXT NOT NULL, settings TEXT NOT NULL, issued TEXT NOT NULL,
+  expires TEXT NOT NULL, actor TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, published_at TEXT,
+  PRIMARY KEY (node_id, seq));
 CREATE TABLE IF NOT EXISTS presence_withdrawals (
   node_id TEXT NOT NULL, ref TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (node_id, ref));
 """
@@ -41,7 +46,12 @@ DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "a
 RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short",
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
+MAX_PENDING_PER_NODE, MAX_PENDING_TOTAL = 5, 100
 log = logging.getLogger("signalweave.core")
+
+
+class TooManyCommands(ValueError):
+    """Too many settings commands are waiting for answers."""
 
 
 def capped_retention(event_type: str, wanted: str) -> str:
@@ -182,9 +192,86 @@ class CoreService:
         if removed:
             self.audit(now, "presence.withdrawn", {"node": d["node_id"], "removed": removed})
             self._truncate_wal()
+        if d["event_type"] == "node.command":  # also on redelivery: closing is idempotent, and a crash between
+            self._command_result(d, now)      # the insert above and this line must not leave it pending
         outcome = "accepted" if cur.rowcount else "duplicate"
         self.counters[outcome] += 1
         return outcome
+
+    # -- commands to nodes (ADR-0010) ---------------------------------------
+    def node_known(self, node: str) -> bool:
+        return self.db.execute("SELECT 1 FROM events WHERE node_id=? LIMIT 1", (node,)).fetchone() is not None
+
+    def queue_command(self, node: str, settings: dict, now: datetime, actor: str, ttl_s: int = 3600) -> int:
+        """Record a settings command for a node; core signs and publishes it. Returns its sequence number,
+        which rises with every command, and with the clock so that wiping this database cannot make
+        a node refuse every later command as a replay."""
+        reason = validate_settings(settings)
+        if reason:
+            raise ValueError(reason)
+        if not 60 <= ttl_s <= 24 * 3600:
+            raise ValueError("ttl_s must be between 1 minute and 24 hours")
+        with self.db:
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            pending = self.db.execute("SELECT COUNT(*), SUM(node_id=?) FROM node_commands WHERE state='pending' "
+                                      "AND expires>?", (node, sort_key(format_ts(now)))).fetchone()
+            if (pending[1] or 0) >= MAX_PENDING_PER_NODE or pending[0] >= MAX_PENDING_TOTAL:
+                raise TooManyCommands("too many commands are waiting for answers; wait for the node or for expiry")
+            (last,) = self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM node_commands WHERE node_id=?",
+                                      (node,)).fetchone()
+            seq = max(last + 1, int(now.timestamp()))
+            self.db.execute("INSERT INTO node_commands VALUES (?,?,?,?,?,?,'pending',NULL,NULL)",
+                            (seq, node, json.dumps(settings, sort_keys=True), sort_key(format_ts(now)),
+                             sort_key(format_ts(now + timedelta(seconds=ttl_s))), actor))
+        # sensor ids and zone names are label-shaped (validated), so they can be kept: the table is pruned sooner
+        self.audit(now, "node.command.queued", {
+            "by": actor, "node": redact(node)[:64], "seq": seq,
+            "adapters": {s: c["enabled"] for s, c in settings.get("adapters", {}).items()},
+            "zones": {s: [z["name"] for z in zs] for s, zs in settings.get("zones", {}).items()}})
+        return seq
+
+    def commands(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT seq, node_id, settings, issued, expires, actor, state, reason FROM node_commands "
+            "ORDER BY issued DESC, seq DESC LIMIT ?", (limit,))
+        return [{"seq": r[0], "node_id": r[1], "settings": json.loads(r[2]), "issued": r[3], "expires": r[4],
+                 "actor": r[5], "state": r[6], "reason": r[7]} for r in rows]
+
+    def due_commands(self, now: datetime, every_s: float = 30.0) -> list[dict[str, Any]]:
+        """Pending commands to (re)publish now. Commands past their expiry are closed here."""
+        for node, seq in self.db.execute("SELECT node_id, seq FROM node_commands WHERE state='pending' "
+                                         "AND expires<=?", (sort_key(format_ts(now)),)).fetchall():
+            self._close_command(node, seq, "expired", None, now)
+        out = []
+        for r in self.db.execute("SELECT seq, node_id, settings, expires, published_at FROM node_commands "
+                                 "WHERE state='pending' ORDER BY seq").fetchall():
+            if r[4] is None or now - parse_ts(r[4]) >= timedelta(seconds=every_s):
+                out.append({"seq": r[0], "node_id": r[1], "settings": json.loads(r[2]), "expires": r[3]})
+        return out
+
+    def mark_published(self, node: str, seq: int, now: datetime) -> None:
+        with self.db:
+            self.db.execute("UPDATE node_commands SET published_at=? WHERE node_id=? AND seq=? AND state='pending'",
+                            (format_ts(now), node, seq))
+
+    def fail_command(self, node: str, seq: int, reason: str, now: datetime) -> None:
+        self._close_command(node, seq, "rejected", reason, now)
+
+    def _command_result(self, d: dict, now: datetime) -> None:
+        meta = d["metadata"]
+        # the node's word is final, even if core gave up waiting a moment before it arrived
+        self._close_command(d["node_id"], int(meta["seq"]), meta["result"], meta.get("reason"), now, late_ok=True)
+
+    def _close_command(self, node: str, seq: int, state: str, reason: str | None, now: datetime, *,
+                       late_ok: bool = False) -> None:
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE node_commands SET state=?, reason=? WHERE node_id=? AND seq=? AND state IN ('pending', ?)",
+                (state, reason, node, seq, "expired" if late_ok else "pending")).rowcount
+        if changed:
+            self.audit(now, "node.command.result", {"node": redact(node)[:64], "seq": seq, "result": state,
+                                                    "reason": reason})
 
     def _erase_presence(self, d: dict) -> int:
         """Consent withdrawn: delete that person's presence history up to the notice, and remember
@@ -301,11 +388,30 @@ class CoreService:
             return [json.loads(r[0]) for r in self.db.execute(q, args)][::-1]
         return [json.loads(r[0]) for r in self.db.execute(q + " ORDER BY ts, event_id", args)]
 
+    def camera_health(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
+        """Health events of sensors whose id ends in `suffix`, oldest first. The summary needs only
+        these to judge which days are complete, and reading every heartbeat of every sensor over a
+        long window is slow."""
+        like = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rows = self.db.execute("SELECT body FROM events WHERE event_type='sensor.health' AND ts>=? "
+                               "AND sensor_id LIKE ? ESCAPE '\\' ORDER BY ts, event_id", (sort_key(since), "%" + like))
+        return [json.loads(r[0]) for r in rows]
+
+    def rain_observations(self, since: str) -> list[dict[str, Any]]:
+        """Only the rain flag of each weather observation, shaped like the event so `weather_effect`
+        reads it unchanged. Skips parsing the rest of every observation."""
+        rows = self.db.execute(
+            "SELECT json_extract(body, '$.timestamp'), json_extract(body, '$.metadata.raining') FROM events "
+            "WHERE event_type='weather.observation' AND ts>=? "
+            "AND json_extract(body, '$.metadata.raining') IS NOT NULL ORDER BY ts, event_id", (sort_key(since),))
+        return [{"event_type": "weather.observation", "timestamp": t, "metadata": {"raining": bool(r)}}
+                for t, r in rows]
+
     def sensor_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15)) -> dict:
         """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
         rows = self.db.execute("SELECT node_id, sensor_id, MAX(ts) FROM events WHERE stage!='audit' "
-                               "AND event_type NOT IN ('sensor.adapter', 'sensor.zones') "
+                               "AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command') "
                                "GROUP BY node_id, sensor_id").fetchall()
         names = Counter(sid for _, sid, _ in rows)
         out = {}
@@ -343,7 +449,7 @@ class CoreService:
                 inside.get(camera, set()).discard(track)
             elif started:
                 inside.pop(camera, None)
-            if state == "failed":  # a brief fault ('degraded') changes nothing
+            if state in ("failed", "disabled"):  # a brief fault ('degraded') changes nothing
                 failed.add(camera)
             else:
                 failed.discard(camera)
@@ -377,6 +483,8 @@ class CoreService:
         # a late copy of a withdrawn device's events would be swept by its own retention, so the notice can go too
         self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
             now - timedelta(days=self.retention.days["short"] + 1))),))
+        self.db.execute("DELETE FROM node_commands WHERE state!='pending' AND issued<?", (sort_key(format_ts(
+            now - timedelta(days=self.retention.days["standard"]))),))
         self.db.commit()
         if removed:
             self.audit(now, "retention.sweep", {"removed": removed})

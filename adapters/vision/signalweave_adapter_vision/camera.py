@@ -99,6 +99,21 @@ class CameraAdapter(SensorAdapter):
         return Capabilities(tuple(f"vision.{k}" for k in kinds), timestamp_precision_ms=200.0,
                             requires_hardware=True, notes="no identity, plates or faces")
 
+    remote_settings = frozenset({"zones"})
+
+    def check_remote(self, key, value):
+        if key != "zones":
+            raise ValueError(f"{key} cannot be changed remotely")
+        parse_zones(value)
+
+    def apply_remote(self, key, value):
+        self.check_remote(key, value)
+        # Masked zones stay, and stay first: the tracker picks the first zone that holds a track, so a pushed
+        # zone covering a masked area never takes its activity. Tracks in a removed zone leave through the
+        # usual debounce.
+        kept = [z for z in self.tracker.zones if z.name in self.protected_zones]
+        self.tracker.zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
+
     def describe_zones(self):
         return [(z.name, [round(v, 4) for p in z.polygon for v in p]) for z in self.tracker.zones]
 

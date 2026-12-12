@@ -14,6 +14,7 @@ before the capability is enabled.
 | Enrolled device presence (label, home/away) | Household presence | sensitive | 7d, erased on withdrawal | Only enrolled devices; consent recorded. |
 | Enrollment file (label, keyed hash, consent note) | Matching | sensitive | until withdrawn | The hash key sits in the same file: anyone who can read it can test guesses. |
 | Sensor description and property-zone outlines (adapter name, version, zone polygons) | Dashboard map and adapter list | operational | 7d, operators only | Privacy masks are never reported. |
+| Settings commands (which adapters were switched, zone names, who sent them, result) | Accountability and delivery | operational | 90d; also in the audit log | Admin only to send; operators can read them. Carry no sensor data. |
 | Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |
 | Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
@@ -31,6 +32,9 @@ before the capability is enabled.
 - Presence history and current presence are shown to operators and admins only, not viewers.
   (Home Assistant, if enabled, receives current presence.)
 - Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).
+- Settings pushed from the dashboard are limited to switching adapters the node already has and replacing
+  camera zones. The node checks each command (key, node, expiry, order) and refuses the rest; masks,
+  `masked_zones`, the profile and retention cannot be changed this way, and a zone cannot reuse a masked name.
 - Local only: no telemetry or cloud calls; the dashboard loads nothing external.
 
 ## Limits

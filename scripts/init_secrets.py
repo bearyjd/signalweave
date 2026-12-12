@@ -3,6 +3,8 @@ passwords, broker ACLs and a metrics token. Needs `openssl` on PATH.
 
     python scripts/init_secrets.py secrets --node node-a --host signalweave.lan
 
+Each node also gets a command key, commands/<node>.key, shared with core: it signs the settings the
+dashboard pushes to that node (ADR-0010). A node only takes commands if it is given its key file.
 Existing files are kept, so adding a node later is safe. To rotate a password, delete
 <node>.password and run again; to remove a node use --revoke. Restart the broker after either.
 The directory is mode 0700. Files inside are world-readable so that unprivileged container users
@@ -49,6 +51,7 @@ def revoke(root: Path, node: str) -> None:
         raise SystemExit(f"no such node: {node!r}")
     write(state, json.dumps(users, indent=1), 0o600)
     (root / f"{node}.password").unlink(missing_ok=True)
+    (root / "commands" / f"{node}.key").unlink(missing_ok=True)
 
 
 def write(path: Path, text: str, mode: int = 0o644) -> None:
@@ -111,13 +114,17 @@ def init(root: Path, nodes: list[str], hosts: list[str]) -> None:
     write(state, json.dumps(users, indent=1), 0o600)
     write(root / "passwd", "".join(f"{u}:{h}\n" for u, h in users.items()))
 
+    (root / "commands").mkdir(exist_ok=True)
+    (root / "commands").chmod(0o755)  # inside the 0700 directory; see the module docstring
     acl = ["user core", "topic read signalweave/v1/+/events", "topic write signalweave/v1/+/acks",
+           "topic write signalweave/v1/+/commands",
            "topic write homeassistant/#", "topic write signalweave/v1/state/#", "",
            "user homeassistant", "topic read homeassistant/#", "topic read signalweave/v1/state/#"]
     for node in users:
         if node not in ("core", "homeassistant"):  # each node is confined to its own subtree
+            _password(root, node, name=f"commands/{node}.key")
             acl += ["", f"user {node}", f"topic write signalweave/v1/{node}/events",
-                    f"topic read signalweave/v1/{node}/acks"]
+                    f"topic read signalweave/v1/{node}/acks", f"topic read signalweave/v1/{node}/commands"]
     write(root / "acl", "\n".join(acl) + "\n")
     _password(root, "metrics-token", name="metrics-token")
 

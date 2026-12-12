@@ -4,13 +4,16 @@ import hashlib
 import json
 import logging
 import time
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 
-from signalweave_events import Event, make_event
+from signalweave_events import Event, make_event, parse_ts
+from signalweave_events.commands import open_command, validate_settings
 from signalweave_events.privacy import redact
 from signalweave_sdk import SensorAdapter, not_after, seconds_since
 
 from .privacy import PrivacyFilter
+from .remote import RemoteControl
 from .spool import Spool
 from .transport import Transport
 
@@ -27,8 +30,16 @@ class EdgeNode:
 
     def __init__(self, node_id: str, adapters: list[SensorAdapter], privacy: PrivacyFilter,
                  spool: Spool, transport: Transport, *, require_ack: bool = False,
-                 retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0):
+                 retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
+                 remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None):
         self.node_id, self.adapters = node_id, adapters
+        # A command's expiry is judged on the wall clock, not on a simulated tick clock.
+        self.command_clock = command_clock or (lambda: datetime.now(timezone.utc))
+        for a in adapters:
+            a.protected_zones = privacy.policy.masked_zones
+        self.remote = remote  # None: this node takes no settings from the server
+        self.disabled: set[str] = set()
+        self.remote_refused: dict[str, int] = {}
         self.privacy, self.spool, self.transport = privacy, spool, transport
         self.require_ack, self.retry_after = require_ack, retry_after
         self.heartbeat_s = heartbeat_s
@@ -39,8 +50,19 @@ class EdgeNode:
         self.topic = f"signalweave/v1/{node_id}/events"
 
     def start(self) -> None:
+        if self.remote:  # what the server last set, before anything starts
+            by_id = {a.sensor_id: a for a in self.adapters}
+            for sensor, zones in self.remote.state.zones.items():
+                a = by_id.get(sensor)
+                if a and "zones" in a.remote_settings and not self._masked_names(zones):
+                    try:
+                        a.apply_remote("zones", zones)
+                    except ValueError:
+                        log.warning("saved zones for %s are not valid any more", sensor)
+            self.disabled = {s for s, enabled in self.remote.state.adapters.items() if not enabled and s in by_id}
         for a in self.adapters:
-            a.start()
+            if a.sensor_id not in self.disabled:
+                a.start()
 
     def stop(self, now: datetime) -> None:
         for a in self.adapters:
@@ -49,8 +71,18 @@ class EdgeNode:
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []
+        for raw in self.transport.drain_commands():
+            try:
+                collected.extend(self._on_command(raw, now))
+            except Exception as exc:  # noqa: BLE001 - a bad command must never stop the node
+                log.warning("could not handle a settings command: %s", type(exc).__name__)
         for a in self.adapters:
             collected.extend(self._describe(a, now))
+            if a.sensor_id in self.disabled:  # off on purpose: say so, so that silence is not read as a fault
+                if self.heartbeat_s and seconds_since(now, self._beats.get(a.sensor_id)) >= self.heartbeat_s:
+                    self._beats[a.sensor_id] = now
+                    collected.append(self._health_event(a, now, "disabled"))
+                continue
             began = time.perf_counter()
             try:
                 events = a.poll(now)
@@ -77,6 +109,109 @@ class EdgeNode:
         for e in self.privacy.apply(collected, now):
             self.spool.enqueue(e)
         self.flush()
+
+    # -- settings from the server (ADR-0010) ---------------------------------
+    def _masked_names(self, zones: list[dict]) -> list[str]:
+        masked = self.privacy.policy.masked_zones
+        return [z["name"] for z in zones if z["name"] in masked]
+
+    def _on_command(self, raw: bytes, now: datetime) -> list[Event]:
+        rc = self.remote
+        if rc is None:
+            return []
+        doc, why = open_command(rc.key, raw, self.node_id)
+        if doc is None:  # not from core, or not for us: no answer, only a count
+            self.remote_refused[why] = self.remote_refused.get(why, 0) + 1
+            if self.remote_refused[why] == 1:
+                log.warning("refused a settings command: %s", why)
+            return []
+        state, seq = rc.state, doc["seq"]
+        if seq < state.last_seq:
+            self.remote_refused["replay"] = self.remote_refused.get("replay", 0) + 1
+            return []
+        if seq == state.last_seq:  # core is asking again: repeat the answer
+            return [self._command_result(now, seq, state.last_result, state.last_reason)]
+        events: list[Event] = []
+        try:
+            wall = self.command_clock()
+            expires = parse_ts(doc["expires"])
+            expired = wall > expires or expires - wall > timedelta(hours=25)  # core never issues more than 24 h
+        except ValueError:
+            expired = True
+        if expired:
+            result, reason = "rejected", "expired"
+        else:
+            try:
+                result, reason = self._apply_settings(doc["set"], now, events)
+            except Exception as exc:  # noqa: BLE001 - answer instead of crashing, or core would send it again forever
+                log.warning("settings command %d failed: %s", seq, type(exc).__name__)
+                result, reason = "rejected", "failed"
+        state.last_seq, state.last_result, state.last_reason = seq, result, reason
+        try:
+            state.save()
+        except OSError as exc:  # kept in memory; the node answers either way
+            log.warning("could not save remote settings: %s", type(exc).__name__)
+        log.warning("settings command %d: %s%s", seq, result, f" ({reason})" if reason else "")
+        events.append(self._command_result(now, seq, result, reason))
+        return events
+
+    def _apply_settings(self, settings: dict, now: datetime, events: list[Event]) -> tuple[str, str | None]:
+        """All or nothing: every change is checked first, so a bad one leaves the node untouched."""
+        if validate_settings(settings):
+            return "rejected", "invalid_setting"
+        by_id = {a.sensor_id: a for a in self.adapters}
+        adapters, zones = settings.get("adapters", {}), settings.get("zones", {})
+        if any(s not in by_id for s in (*adapters, *zones)):  # only adapters this node already has
+            return "rejected", "invalid_setting"
+        for sensor, listed in zones.items():
+            a = by_id[sensor]
+            if "zones" not in a.remote_settings:
+                return "rejected", "unsupported"
+            if self._masked_names(listed):  # a zone must not reuse the name of a masked one
+                return "rejected", "invalid_setting"
+            try:
+                a.check_remote("zones", listed)
+            except ValueError:
+                return "rejected", "invalid_setting"
+        state = self.remote.state  # type: ignore[union-attr]
+        for sensor, change in adapters.items():
+            events.extend(self._set_enabled(by_id[sensor], change["enabled"], now))
+            state.adapters[sensor] = change["enabled"]
+        for sensor, listed in zones.items():
+            by_id[sensor].apply_remote("zones", listed)
+            state.zones[sensor] = listed
+            self._described.pop(sensor, None)  # report the new zones now, not in an hour
+        return "applied", None
+
+    def _set_enabled(self, a: SensorAdapter, enabled: bool, now: datetime) -> list[Event]:
+        off = a.sensor_id in self.disabled
+        if enabled == (not off):
+            return []
+        self._beats[a.sensor_id] = now
+        if enabled:
+            self.disabled.discard(a.sensor_id)
+            a.health.consecutive_failures, a.health.last_error = 0, None
+            try:
+                a.start()
+            except Exception as exc:  # noqa: BLE001 - polling will report it like any other fault
+                log.warning("adapter %s did not start: %s", a.sensor_id, type(exc).__name__)
+            return [self._health_event(a, now, "ok", started=True)]
+        try:
+            a.stop()
+        except Exception as exc:  # noqa: BLE001 - it is switched off either way
+            log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
+        self.disabled.add(a.sensor_id)
+        a.health.consecutive_failures, a.health.last_error = 0, None
+        return [self._health_event(a, now, "disabled")]
+
+    def _command_result(self, now: datetime, seq: int, result: str, reason: str | None) -> Event:
+        key = f"{self.node_id}:command:{seq}:{result}:{reason}"
+        return make_event(
+            sensor_id=f"{self.node_id}-supervisor", node_id=self.node_id, event_type="node.command", when=now,
+            adapter="edge-supervisor", stage="normalized", retention_category="standard",
+            privacy_class="operational", synthetic=all(a.synthetic for a in self.adapters),
+            event_id=hashlib.sha1(key.encode()).hexdigest()[:32],
+            metadata={"seq": seq, "result": result, "reason": reason})
 
     def _describe(self, a: SensorAdapter, now: datetime) -> list[Event]:
         """What this sensor is and which zones it watches, once an hour. Not a sign of life: core
@@ -125,7 +260,8 @@ class EdgeNode:
     def _health_event(self, a: SensorAdapter, now: datetime, state: str, *, started: bool = False) -> Event:
         return make_event(
             sensor_id=a.sensor_id, node_id=self.node_id, event_type="sensor.health", when=now,
-            adapter="edge-supervisor", stage="normalized", retention_category="standard" if state == "ok" else "long",
+            adapter="edge-supervisor", stage="normalized",
+            retention_category="standard" if state in ("ok", "disabled") else "long",
             privacy_class="operational", confidence=1.0, synthetic=a.synthetic,
             event_id=hashlib.sha1(f"{a.sensor_id}:{state}:{int(now.timestamp())}".encode()).hexdigest()[:32],
             # the class name only: messages can carry addresses, names or credentials. Detail is logged here.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,12 +27,15 @@ from signalweave_analytics import (
     zone_counts,
 )
 from signalweave_core import CoreService
+from signalweave_core.service import TooManyCommands
 from signalweave_events import format_ts, parse_ts
+from signalweave_events.commands import validate_settings
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .auth import ROLES, SESSION_S, AuthStore
 
 COOKIE = "sw_session"
+NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secrets.py allows
 MAX_BODY = 16 * 1024
 PREVIEW_MAX_AGE_S = 60
 RF_POINTS = 720
@@ -45,7 +49,7 @@ HEADERS = {
 }
 
 
-OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter")
+OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command")
 
 
 def create_app(db_path: str, auth_path: str, *, profile: str = "production", secure_cookie: bool = True,
@@ -171,10 +175,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                 who=Depends(viewer), c: CoreService = Depends(core)):
         z, since = zone(tz_override), window(c, days * 24)
-        evs = c.events(prefix="vision.", since=since) + c.events("sensor.health", since=since)
+        evs = c.events(prefix="vision.", since=since) + c.camera_health(since)
         daily = arrivals_by_day(evs, z)
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
-        weather = c.events("weather.observation", since=since)
+        weather = c.rain_observations(since)
         dwell = dwell_durations(evs)
         skip = incomplete_days(evs, z, now=reference(c))
         occupancy = occupancy_series(evs, tz=z)
@@ -222,17 +226,47 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 return "unknown"
             return "silent" if state[n, s]["stale"] else state[n, s]["reported_state"]
 
-        return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s)}
-                for (n, s), e in sorted(latest.items())]
+        def enabled(n, s):  # judged on what the node last said, so a silent node does not look switched on
+            return (n, s) not in state or state[n, s]["reported_state"] != "disabled"
+
+        return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s),
+                 "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items())]
+
+    @app.post("/api/nodes/{node}/settings")
+    def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
+        Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones."""
+        if not NODE_ID.fullmatch(node) or not c.node_known(node):  # only ids that can hold a command key
+            raise HTTPException(404, "unknown node")
+        problem = validate_settings(settings)
+        if problem:
+            raise HTTPException(422, problem)
+        known = {e["sensor_id"] for e in c.events("sensor.adapter") if e["node_id"] == node}
+        unknown = sorted((set(settings.get("adapters", {})) | set(settings.get("zones", {}))) - known)
+        if unknown:
+            raise HTTPException(422, "unknown sensor on that node")
+        try:
+            return {"seq": c.queue_command(node, settings, now(), who["name"]), "state": "pending"}
+        except TooManyCommands as exc:
+            raise HTTPException(429, str(exc)) from None
+
+    @app.get("/api/commands")
+    def commands(who=Depends(operator), c: CoreService = Depends(core)):
+        """Recent settings commands and whether the node has applied them."""
+        return c.commands(50)
 
     @app.get("/api/zones")
     def zones(who=Depends(operator), c: CoreService = Depends(core)):
         """Property zones as last reported by each camera. Privacy masks are never reported."""
-        latest: dict[tuple[str, str, str], dict] = {}
-        # only recent descriptions: a zone that was since masked or removed must not linger
-        for e in c.events("sensor.zones", since=window(c, 2)):
-            if e["zone"]:
-                latest[e["node_id"], e["sensor_id"], e["zone"]] = e
+        # Only the newest report of each camera, and only recent ones: a zone that was removed, masked or
+        # replaced must not linger. A report's zones all share one timestamp.
+        newest: dict[tuple[str, str], str] = {}
+        recent = [e for e in c.events("sensor.zones", since=window(c, 2)) if e["zone"]]
+        for e in recent:
+            key = e["node_id"], e["sensor_id"]
+            newest[key] = max(newest.get(key, ""), e["timestamp"])
+        latest = {(e["node_id"], e["sensor_id"], e["zone"]): e for e in recent
+                  if e["timestamp"] == newest[e["node_id"], e["sensor_id"]]}
         out = []
         for (node, sensor, name), e in sorted(latest.items()):
             flat = e["metadata"]["polygon"]

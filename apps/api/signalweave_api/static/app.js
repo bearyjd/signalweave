@@ -46,8 +46,10 @@ function describe(e) {
   return m.direction || m.name || "";
 }
 
+let zoneDraft = null;  // {node, sensor, zones: [{zone, polygon}], points: []} while an admin edits zones
+
 function drawZones(zones) {
-  $("#zonecard").hidden = !zones.length;
+  $("#zonecard").hidden = !zones.length && !zoneDraft;
   const box = $("#zones-map"), W = 640, H = 360;
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Property zones", class: "zonemap" });
   s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
@@ -56,8 +58,68 @@ function drawZones(zones) {
     const label = svg("text", { x: z.polygon[0][0] * W + 6, y: z.polygon[0][1] * H + 16 });
     label.textContent = z.zone; s.append(label);
   });
+  if (zoneDraft) {  // corners placed so far
+    s.classList.add("editing");
+    const pts = zoneDraft.points;
+    if (pts.length > 1) s.append(svg("polyline", { points: pts.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: "draft" }));
+    pts.forEach(([x, y]) => s.append(svg("circle", { cx: x * W, cy: y * H, r: 4 })));
+    s.onclick = (ev) => {
+      const r = s.getBoundingClientRect(), clamp = (v) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
+      zoneDraft.points.push([clamp((ev.clientX - r.left) / r.width), clamp((ev.clientY - r.top) / r.height)]);
+      showDraft();
+    };
+  }
   box.replaceChildren(s);
 }
+
+function showDraft() {
+  $("#zonedraft").hidden = !zoneDraft;
+  if (!zoneDraft) return;
+  drawZones(zoneDraft.zones);
+  $("#zonelist").replaceChildren(...zoneDraft.zones.map((z, i) => {
+    const li = el("li", z.zone), b = el("button", "Remove", "quiet"); b.type = "button";
+    b.onclick = () => { zoneDraft.zones.splice(i, 1); showDraft(); };
+    li.append(b); return li;
+  }));
+}
+
+// Admins only. The editor is only for the camera chosen; the node checks every zone again before applying.
+function zoneTools(zones) {
+  const cams = [...new Map(zones.map((z) => [`${z.node_id}/${z.sensor_id}`, z])).keys()];
+  $("#zonetools").hidden = me.role !== "admin" || !cams.length;
+  const pick = $("#zonecam");
+  if (!zoneDraft && [...pick.options].map((o) => o.value).join() !== cams.join()) {
+    pick.replaceChildren(...cams.map((c) => Object.assign(el("option", c), { value: c })));
+  }
+}
+
+$("#zoneedit").onclick = () => {
+  const [node, sensor] = $("#zonecam").value.split("/");
+  api("/api/zones").then((all) => {
+    zoneDraft = { node, sensor, points: [], zones: all.filter((z) => z.node_id === node && z.sensor_id === sensor)
+      .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
+    $("#zonemsg").textContent = ""; showDraft();
+  });
+};
+$("#zoneadd").onclick = () => {
+  const name = $("#zonename").value.trim();
+  if (!/^[A-Za-z][A-Za-z0-9 _-]{0,31}$/.test(name)) { $("#zonemsg").textContent = "A name: letters, digits, space, _ or -, starting with a letter."; return; }
+  if (zoneDraft.points.length < 3) { $("#zonemsg").textContent = "Click at least three corners on the map first."; return; }
+  if (zoneDraft.zones.some((z) => z.zone === name)) { $("#zonemsg").textContent = "That name is already used."; return; }
+  zoneDraft.zones.push({ zone: name, polygon: zoneDraft.points }); zoneDraft.points = [];
+  $("#zonename").value = ""; $("#zonemsg").textContent = ""; showDraft();
+};
+$("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
+$("#zonecancel").onclick = () => { zoneDraft = null; $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; overview(); };
+$("#zonesend").onclick = async () => {
+  if (!zoneDraft.zones.length) { $("#zonemsg").textContent = "Add at least one zone."; return; }
+  try {
+    const out = await api(`/api/nodes/${encodeURIComponent(zoneDraft.node)}/settings`, { method: "POST", body: JSON.stringify({
+      zones: { [zoneDraft.sensor]: zoneDraft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } }) });
+    zoneDraft = null; $("#zonedraft").hidden = true;
+    $("#zonemsg").textContent = `Sent (command ${out.seq}). The map updates when the node confirms.`;
+  } catch (e) { $("#zonemsg").textContent = e.message; }
+};
 
 async function overview() {
   const [sensors, vision, health, audits, summary] = await Promise.all([
@@ -72,14 +134,16 @@ async function overview() {
     stat("Median visit", summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`));
   table($("#sensors"), ["Sensor", "State", "Last seen", "Poll"], list.map(([id, s]) => {
     const state = s.stale ? "silent" : s.reported_state;
-    return [id, el("td", state, ["ok", "recovered"].includes(state) ? "good" : "bad"), when(s.last_seen),
+    return [id, el("td", state, ["ok", "recovered"].includes(state) ? "good" : state === "disabled" ? "muted" : "bad"), when(s.last_seen),
       s.poll_ms == null ? "" : `${s.poll_ms} ms`];
   }));
-  const feed = [...vision, ...health.filter((e) => e.metadata.state !== "ok"), ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
+  const feed = [...vision, ...health.filter((e) => !["ok", "disabled"].includes(e.metadata.state)), ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
   table($("#feed"), ["Time", "Event", "Zone", "Detail"],
     feed.map((e) => [when(e.timestamp), e.event_type, e.zone || "", describe(e)]));
   if (me.role !== "viewer") {
-    drawZones(await api("/api/zones"));
+    const zones = await api("/api/zones");
+    if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
+    zoneTools(zones);
     const home = await api("/api/presence");
     $("#presencecard").hidden = !home.length;
     table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]));
@@ -181,9 +245,25 @@ async function admin() {
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
   if (me.role === "viewer") { $("#storage").replaceChildren(el("caption", "Requires the operator role.")); return; }
   const [storage, days, adapters] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters")]);
-  table($("#adapters"), ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"], adapters.map((a) => [
-    a.node_id, a.sensor_id, a.adapter, a.version, a.synthetic ? "simulated" : "real", a.requires_hardware ? "needed" : "no",
-    el("td", a.state, ["ok", "recovered"].includes(a.state) ? "good" : "bad")]));
+  const commands = await api("/api/commands");
+  const head = ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"];
+  if (me.role === "admin") head.push("");
+  table($("#adapters"), head, adapters.map((a) => {
+    const off = !a.enabled;
+    const row = [a.node_id, a.sensor_id, a.adapter, a.version, a.synthetic ? "simulated" : "real", a.requires_hardware ? "needed" : "no",
+      el("td", a.state, ["ok", "recovered"].includes(a.state) ? "good" : a.state === "disabled" ? "muted" : "bad")];
+    if (me.role === "admin") {
+      const b = el("button", off ? "Enable" : "Disable", off ? "" : "quiet"); b.type = "button";
+      b.onclick = () => setAdapter(a, off);
+      const td = el("td"); td.append(b); row.push(td);
+    }
+    return row;
+  }));
+  const change = (s) => [...Object.entries(s.adapters || {}).map(([k, v]) => `${k}: ${v.enabled ? "on" : "off"}`),
+    ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`)].join("; ");
+  table($("#commands"), ["Time", "Node", "By", "Change", "State"], commands.map((c) => [when(c.issued), c.node_id, c.actor, change(c.settings),
+    el("td", c.reason ? `${c.state} (${c.reason.replaceAll("_", " ")})` : c.state, c.state === "applied" ? "good" : c.state === "pending" ? "muted" : "bad")]));
+  if (commands.some((c) => c.state === "pending")) setTimeout(() => { if (tab === "Admin" && me) admin().catch(() => {}); }, 3000);
   table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
     ...Object.entries(storage.events_by_type)]);
   if (storage.database_bytes > storage.warn_bytes) {
@@ -203,6 +283,16 @@ async function admin() {
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
   table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
+}
+
+async function setAdapter(a, enable) {
+  if (enable && !confirm(`Enable ${a.sensor_id} on ${a.node_id}? It starts collecting as soon as the node receives the command.`)) return;
+  try {
+    const out = await api(`/api/nodes/${encodeURIComponent(a.node_id)}/settings`, { method: "POST",
+      body: JSON.stringify({ adapters: { [a.sensor_id]: { enabled: enable } } }) });
+    $("#cmdmsg").textContent = `Sent (command ${out.seq}); waiting for the node.`;
+  } catch (e) { $("#cmdmsg").textContent = e.message; }
+  admin().catch(() => {});
 }
 
 const TABS = { Overview: overview, Activity: activity, Radio: radio, Admin: admin };

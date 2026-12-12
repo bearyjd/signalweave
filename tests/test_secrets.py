@@ -56,3 +56,19 @@ def test_a_password_can_be_rotated_and_a_node_revoked(tmp_path):
     assert run(d, "--revoke", "node-b").returncode == 0
     assert "node-b" not in (d / "passwd").read_text() + (d / "acl").read_text()
     assert not (d / "node-b.password").exists() and run(d, "--revoke", "core").returncode != 0
+
+
+def test_each_node_gets_its_own_command_key_and_may_only_read_its_own_commands(tmp_path):
+    d = tmp_path / "s"
+    assert run(d, "--node", "node-a", "--node", "node-b").returncode == 0
+    keys = {n: (d / "commands" / f"{n}.key").read_text().strip() for n in ("node-a", "node-b")}
+    assert all(len(k) >= 32 for k in keys.values()) and keys["node-a"] != keys["node-b"]
+    acl = (d / "acl").read_text()
+    assert "topic write signalweave/v1/+/commands" in acl.split("user node-a")[0]  # core signs and sends
+    block = acl.split("user node-a\n")[1].split("user ")[0]
+    assert "topic read signalweave/v1/node-a/commands" in block and "write signalweave/v1/node-a/commands" not in block
+    assert "node-b" not in block
+    assert run(d).returncode == 0 and (d / "commands" / "node-a.key").read_text().strip() == keys["node-a"]
+    (d / "commands" / "node-a.key").unlink()  # a deployment from before this feature gets a key on the next run
+    assert run(d).returncode == 0 and (d / "commands" / "node-a.key").exists()
+    assert run(d, "--revoke", "node-b").returncode == 0 and not (d / "commands" / "node-b.key").exists()

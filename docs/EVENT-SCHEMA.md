@@ -43,8 +43,9 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `vision.motion.detected` | area_fraction |
 | `vision.{vehicle,person,animal,package}.{entered,exited}` | track_id, direction, dwell_s; vehicle: category, color; animal: category |
 | `vision.person.detected` | track_id, direction, dwell_s |
-| `sensor.health` | state (ok, degraded, failed, recovered), error (exception class name), consecutive_failures, started (first heartbeat after a restart), poll_ms (time the last poll took) |
+| `sensor.health` | state (ok, degraded, failed, recovered, disabled: switched off from the dashboard, repeated as a heartbeat), error (exception class name), consecutive_failures, started (first heartbeat after a restart), poll_ms (time the last poll took) |
 | `sensor.adapter` | adapter, version, synthetic, requires_hardware, timestamp_precision_ms; sent at start and hourly |
+| `node.command` | seq, result (applied, rejected), reason (invalid_setting, unsupported, expired, failed). The node's answer to a settings command; core closes the command with it |
 | `sensor.zones` | polygon (flat x,y list in 0..1 image coordinates); envelope `zone` is the zone name. One per zone, hourly. Privacy masks are never sent |
 | `audit.privacy_drop` | reason, dropped_event_type, dropped_event_id |
 

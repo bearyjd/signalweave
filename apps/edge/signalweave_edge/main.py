@@ -12,6 +12,7 @@ from pathlib import Path
 from .config import build_adapters, load
 from .node import EdgeNode
 from .privacy import PrivacyFilter, PrivacyPolicy
+from .remote import RemoteControl, RemoteState, load_key
 from .spool import Spool
 from .transport import MqttTransport
 
@@ -21,13 +22,21 @@ def main() -> None:
     env = os.environ
     cfg = load(sys.argv[1] if len(sys.argv) > 1 else env.get("SW_EDGE_CONFIG"), dict(env))
     password = env.get("SW_MQTT_PASSWORD_FILE")
+    key = load_key(env.get("SW_COMMAND_KEY_FILE"))  # without a key this node takes no settings from the server
+    key_file = env.get("SW_COMMAND_KEY_FILE")
+    if key_file and key is None and os.path.exists(key_file) and os.path.getsize(key_file) > 0:
+        logging.getLogger("signalweave.edge").warning("SW_COMMAND_KEY_FILE is unreadable or too short: "
+                                                      "remote settings are off")
+    remote = RemoteControl(key, RemoteState(env.get("SW_REMOTE_STATE", "/data/remote.json"))) if key else None
     transport = MqttTransport(
         env.get("SW_MQTT_HOST", "mqtt"), int(env.get("SW_MQTT_PORT", "1883")), client_id=cfg.node_id,
         username=env.get("SW_MQTT_USER"), password=Path(password).read_text().strip() if password else None,
-        cafile=env.get("SW_MQTT_CAFILE"), ack_topic=f"signalweave/v1/{cfg.node_id}/acks")
+        cafile=env.get("SW_MQTT_CAFILE"), ack_topic=f"signalweave/v1/{cfg.node_id}/acks",
+        command_topic=f"signalweave/v1/{cfg.node_id}/commands" if remote else None)
     node = EdgeNode(cfg.node_id, build_adapters(cfg),
                     PrivacyFilter(PrivacyPolicy(cfg.profile, frozenset(cfg.masked_zones)), cfg.node_id),
-                    Spool(env.get("SW_SPOOL_PATH", "/data/spool.db")), transport, require_ack=True)
+                    Spool(env.get("SW_SPOOL_PATH", "/data/spool.db")), transport, require_ack=True,
+                    remote=remote)  # command expiry uses the wall clock
     node.start()
     stop: list[int] = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))

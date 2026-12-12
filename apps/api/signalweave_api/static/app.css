@@ -31,3 +31,9 @@ canvas, #preview { width:100%; display:block; border-radius:6px; } canvas { heig
 .zonemap .z0 { fill: #1f6feb; stroke: #1f6feb; } .zonemap .z1 { fill: #2da44e; stroke: #2da44e; }
 .zonemap .z2 { fill: #bf8700; stroke: #bf8700; } .zonemap .z3 { fill: #8250df; stroke: #8250df; }
 .zonemap text { font-size: 14px; fill: currentColor; }
+.zonemap.editing { cursor: crosshair; }
+.zonemap .draft { fill: none; stroke: currentColor; stroke-dasharray: 4 3; stroke-width: 2; }
+.zonemap circle { fill: currentColor; }
+#zonelist { padding-left: 1.2rem; margin: .3rem 0; }
+#zonelist button { margin-left: .5rem; padding: 0 .4rem; }
+td button { padding: .1rem .5rem; }

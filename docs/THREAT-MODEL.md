@@ -16,7 +16,7 @@ Sensors | edge host | LAN | broker | core/DB | API clients | lab.
 | T3 | Malformed or oversized events | Size limits at broker and core; schema; value rules; future timestamps refused; no input stops core; reject and audit | Done |
 | T4 | Compromised edge sends identifiers | Core re-applies the allowlist policy | Done |
 | T5 | Event or audit flood from a valid node | Dedupe; per-node rate limit; size warning; audit retention | Rate is bounded, total size is not: 50 msg/s sustained still fills a disk, so watch the warning |
-| T6 | Malicious adapter/plugin | Runs in the edge process with its privileges | **Open**: review plugins as code |
+| T6 | Malicious adapter/plugin | Built-in adapters run in the edge process. Third-party adapters run as `type = "isolated"` (ADR-0011): own process, Landlock file allow-list, no non-Unix sockets (seccomp), resource limits, empty environment; every event it returns is checked against schema, sensor/node id and declared types, then the privacy filter; fails closed if a layer is missing | **Partly open**: experimental, one kernel and rootless podman on amd64 tested; no CPU limit; a plugin can still read what its `read_paths` and `devices` allow and report false readings; built-in adapters are unconfined; Linux only. Review plugin code first |
 | T7 | Container escape | Non-root, no capabilities, read-only root, specific devices only | Done in compose |
 | T8 | Lab/production mixing | No network, separate volume, no shared code path | Done at container level |
 | T9 | Data outlives retention | Per-type retention caps, hourly sweep, secure_delete, WAL truncation, edge erases delivered content | Done; backups not covered |
@@ -29,6 +29,8 @@ Sensors | edge host | LAN | broker | core/DB | API clients | lab.
 | T16 | Supply chain | Images pinned by index digest, Python versions pinned, pip-audit job; model checksum | Partial: no package hashes, no image signing |
 | T17 | Re-identification from aggregates | No cross-modal joins on unknown subjects | Policy only |
 | T18 | Secrets disclosure from the deploy directory | 0700 directory, gitignored | Files inside are world-readable; keep `ca.key` offline |
+| T19 | Forged or replayed settings command, or a hijacked admin turning collection on | Admin role only and audited; HMAC per node; node-side check of node, expiry, sequence; closed vocabulary (switch existing adapters, replace zones; no new adapters or sources, masks and profile untouched); off unless the node has its key | A hijacked admin session can still switch provisioned sensors on or off; core holds every node's key, so a compromised core can sign commands; a stolen node password can publish a false "applied" answer for its own node |
+| T20 | A node's valid credentials used to disturb another node | Per-node topic ACL (a node publishes and reads only its own topics, checked from outside the server's network by tests/two_host/identity-and-acl.sh); the broker sets client id = username, so no one can take over another node's session (tests/compose_secure_smoke.sh holds a node connected, then connects another valid account with its client id) | An account holds one session, so a stolen password still lets its holder disconnect that one node by connecting as it (the thief can already publish as that node); revoke it |
 
 ## Review history
 One security review and one correctness review by separate AI agents (December 2026), 12 findings
