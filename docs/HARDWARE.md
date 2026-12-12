@@ -51,3 +51,5 @@ site questions in docs/PRIVACY.md are settled for that place.
 5. **bladeRF (B1-B3)**: identify, then short receive-only runs at rising sample rates, counting overruns.
 6. **All together (B4)**: camera, GPS and SDR at once for several hours; then pull a USB device and kill the
    broker (B10).
+
+A fill-in version of this order, with pass criteria, is in docs/PI-CHECKLIST.md; `scripts/pi_preflight.py` collects the starting facts without opening any device.
