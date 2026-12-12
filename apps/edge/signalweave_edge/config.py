@@ -21,6 +21,7 @@ def _registry() -> dict[str, type[SensorAdapter]]:
         "camera": ("signalweave_adapter_vision", "CameraAdapter"),
         "sim-weather": ("signalweave_adapter_env", "SimWeather"),
         "presence": ("signalweave_adapter_env.presence", "PresenceAdapter"),
+        "isolated": ("signalweave_sdk.isolated", "IsolatedAdapter"),  # a plugin in a confined process (ADR-0011)
     }
     return {k: _Lazy(importlib, *v) for k, v in names.items()}  # type: ignore[misc]
 
