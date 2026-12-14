@@ -3,7 +3,7 @@
     SW_URL=http://localhost:8080 SW_USER=me SW_PASSWORD=... python tests/dashboard_smoke.py
 
 Needs an admin account and data from the last 90 days. SW_CHROMIUM picks a browser binary other than
-Playwright's default. It only reads and exports, unless
+Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a private CA. It only reads and exports, unless
 SW_WRITE_TESTS=1: that also saves retention settings and DELETES the exported day, so use it on a
 throwaway copy of the database only.
 """
@@ -33,7 +33,9 @@ def check(name: str, ok: bool, detail: object = "") -> None:
 def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
-        page = browser.new_page(viewport={"width": 1100, "height": 900}, accept_downloads=True)
+        context = browser.new_context(viewport={"width": 1100, "height": 900}, accept_downloads=True,
+                                      ignore_https_errors=os.environ.get("SW_IGNORE_TLS") == "1")
+        page = context.new_page()
         page_errors: list[str] = []
         bad_responses: list[tuple[int, str]] = []
         external: list[str] = []
@@ -109,6 +111,7 @@ def main() -> None:
 
         tab("Admin")
         check("admin: storage listed", rows("#storage") >= 2, rows("#storage"))
+        check("admin: nodes listed", rows("#nodes") >= 1, rows("#nodes"))
         check("admin: audit chain intact", page.inner_text("#chain") == "Hash chain intact.", page.inner_text("#chain"))
         check("admin: adapters listed", rows("#adapters") >= 1, rows("#adapters"))
         check("admin: an admin can switch adapters", page.locator("#adapters button").count() >= 1,

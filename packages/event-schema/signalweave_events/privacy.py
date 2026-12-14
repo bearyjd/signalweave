@@ -72,6 +72,10 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     # the node's answer to a settings command from the server (ADR-0010)
     "node.command": {"seq": NUM, "result": frozenset({"applied", "rejected"}),
                      "reason": frozenset({"invalid_setting", "unsupported", "expired", "failed"})},
+    # the edge supervisor's own state, so that the server can tell "settings pushes off" from "offline"
+    "node.status": {"remote_settings": BOOL, "commands_refused": NUM, "refused_bad_signature": NUM,
+                    "refused_bad_format": NUM, "refused_wrong_node": NUM, "refused_replay": NUM,
+                    "spool_backlog": NUM, "spool_evicted": NUM, "privacy_dropped": NUM, "started": BOOL},
     "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,
                            "dropped_event_id": EVENT_ID},
 }
@@ -88,6 +92,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "sensor.adapter": ("adapter", "synthetic"),
     "sensor.zones": ("polygon",),
     "node.command": ("seq", "result"),
+    "node.status": ("remote_settings", "commands_refused"),
     **{t: ("track_id",) for t in EVENT_TYPES if t.startswith("vision.") and t != "vision.motion.detected"},
 }
 

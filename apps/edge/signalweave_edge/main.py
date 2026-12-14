@@ -36,7 +36,8 @@ def main() -> None:
     node = EdgeNode(cfg.node_id, build_adapters(cfg),
                     PrivacyFilter(PrivacyPolicy(cfg.profile, frozenset(cfg.masked_zones)), cfg.node_id),
                     Spool(env.get("SW_SPOOL_PATH", "/data/spool.db")), transport, require_ack=True,
-                    remote=remote)  # command expiry uses the wall clock
+                    remote=remote,  # command expiry uses the wall clock
+                    status_s=300)  # the server learns whether pushes are on, refusals and backlog
     node.start()
     stop: list[int] = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))

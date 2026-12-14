@@ -78,9 +78,15 @@ was removed on withdrawal.
   connection is back". It never prints a password or key.
 - A settings command the node refuses (bad signature, wrong node, expired, replayed) is logged at the first
   refusal and at the 10th, 100th, and so on, with the count. The counts are also in the node's `status()`.
-- On the dashboard, a settings command nobody has answered for two minutes reads "pending N min: no answer (node
-  offline, or its settings pushes are off)". The server cannot tell the two apart: a node started without
-  `SW_COMMAND_KEY` ignores commands without saying so to the server.
+- Each edge process reports about itself (`node.status`) at start and every 5 minutes: whether it takes settings
+  pushes, refused commands, and its spool backlog. The dashboard's Nodes table (Admin, operators and admins) shows
+  the latest report, and marks it silent after 15 minutes.
+- So a pending settings command reads "this node has settings pushes switched off" (started without
+  `SW_COMMAND_KEY`: it ignores commands without answering) or "node silent since ..." (offline, or it cannot
+  reach the broker). For a node that has never reported (an older edge) the server cannot tell the two apart, and a
+  command unanswered for two minutes reads "no answer (node offline, or its settings pushes are off)".
+- Upgrade core before edges: an older core rejects `node.status` and records each one in its audit log; other
+  data is not affected.
 
 ## Limits
 `SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;

@@ -117,7 +117,9 @@ $("#zonesend").onclick = async () => {
     const out = await api(`/api/nodes/${encodeURIComponent(zoneDraft.node)}/settings`, { method: "POST", body: JSON.stringify({
       zones: { [zoneDraft.sensor]: zoneDraft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } }) });
     zoneDraft = null; $("#zonedraft").hidden = true;
-    $("#zonemsg").textContent = `Sent (command ${out.seq}). The map updates when the node confirms.`;
+    $("#zonemsg").textContent = out.pushes === "off"
+      ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
+      : `Sent (command ${out.seq}). The map updates when the node confirms.`;
   } catch (e) { $("#zonemsg").textContent = e.message; }
 };
 
@@ -247,9 +249,14 @@ async function admin() {
     : "Production profile. The lab is a separate deployment with its own data.";
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
   if (me.role === "viewer") { $("#storage").replaceChildren(el("caption", "Requires the operator role.")); return; }
-  const [storage, days, adapters] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters")]);
+  const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
+    api("/api/nodes")]);
   const commands = await api("/api/commands");
   if (!me) return;  // signed out while this refresh was loading
+  table($("#nodes"), ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog"], nodes.map((n) => [n.node_id,
+    el("td", n.reported ? `${when(n.reported)}${n.stale ? " (silent)" : ""}` : "never", n.stale ? "bad" : n.reported ? "good" : "muted"),
+    n.remote_settings === null ? "unknown" : n.remote_settings ? "on" : "off",
+    n.commands_refused ?? "unknown", n.spool_backlog ?? "unknown"]));
   const head = ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"];
   if (me.role === "admin") head.push("");
   table($("#adapters"), head, adapters.map((a) => {
@@ -263,10 +270,16 @@ async function admin() {
     }
     return row;
   }));
-  // A command nobody has answered for two minutes usually means the node is offline or has remote settings
-  // switched off (it has no command key): the server cannot tell which, so say both.
-  const pendingText = (c) => c.state === "pending" && c.waiting_s >= 120
-    ? `pending ${Math.round(c.waiting_s / 60)} min: no answer (node offline, or its settings pushes are off)` : "";
+  // Say why a command may be unanswered when the node's own report tells; if it never reported, a command
+  // unanswered for two minutes means it is offline or has settings pushes off, and the server cannot tell which.
+  const pendingText = (c) => {
+    if (c.state !== "pending") return "";
+    const n = nodes.find((x) => x.node_id === c.node_id);
+    if (n?.stale) return `pending: node silent since ${when(n.reported)}`;
+    if (n?.remote_settings === false) return "pending: this node has settings pushes switched off";
+    if (c.waiting_s < 120) return "";
+    return `pending ${Math.round(c.waiting_s / 60)} min: no answer (${n?.reported ? "the node reports pushes on" : "node offline, or its settings pushes are off"})`;
+  };
   const change = (s) => [...Object.entries(s.adapters || {}).map(([k, v]) => `${k}: ${v.enabled ? "on" : "off"}`),
     ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`)].join("; ");
   table($("#commands"), ["Time", "Node", "By", "Change", "State"], commands.map((c) => [when(c.issued), c.node_id, c.actor, change(c.settings),
@@ -300,7 +313,9 @@ async function setAdapter(a, enable) {
   try {
     const out = await api(`/api/nodes/${encodeURIComponent(a.node_id)}/settings`, { method: "POST",
       body: JSON.stringify({ adapters: { [a.sensor_id]: { enabled: enable } } }) });
-    $("#cmdmsg").textContent = `Sent (command ${out.seq}); waiting for the node.`;
+    $("#cmdmsg").textContent = out.pushes === "off"
+      ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
+      : `Sent (command ${out.seq}); waiting for the node.`;
   } catch (e) { $("#cmdmsg").textContent = e.message; }
   admin().catch(() => {});
 }
