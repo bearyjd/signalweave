@@ -34,6 +34,8 @@
 - [ ] Findings from those tests to decide on:
   - [x] Another node's credentials could take over a node's MQTT session by using its client id (T20): fixed with `use_username_as_clientid true`, covered by tests/compose_secure_smoke.sh (fails without it) and the two-host identity test.
   - [ ] On a slow link the edge sends one message per round trip and polls sensors while flushing: at 600 ms round trip it delivered about 1.6 events/s of about 4/s produced, the backlog grew without loss, and polling stalled during long flushes. Pipelining publishes would change delivery (ADR-0002).
+    Tried 2026-12-14 (branch `feature/pipelined-publishing`, ADR-0012, not merged): all tests passed except the slow-link
+    measurement, which showed no gain (70 events in 45 s against 69). Next: find why a window of 16 behaves like 1 there.
   - [x] An edge that cannot reach its broker now logs why (name, refused, timeout, certificate not accepted, login refused); refused settings commands are counted and logged at powers of ten and shown in `status()`; the dashboard says a command is unanswered after two minutes.
   - [x] The server sees whether a node takes pushes and how many commands it refused: `node.status` events, `/api/nodes` and the dashboard's Nodes table.
   - [ ] After the link goes silent the edge needs about 22 s (1.45 x the 15 s keepalive) to notice; measured, not a defect.

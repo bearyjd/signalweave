@@ -74,7 +74,7 @@ preview frame may be written, if enabled).
 | 0009 | Heartbeats distinguish quiet from blind | accepted |
 | 0010 | The server pushes settings to nodes | accepted |
 | 0011 | Third-party adapters run in a confined process | accepted; the feature is experimental |
-| 0012 | (number reserved; no record in this file yet) | - |
+| 0012 | The edge publishes a window of events without waiting for each one | proposed (code not merged) |
 | 0013 | Package hashes, image signing and pinned CI actions | proposed; not implemented |
 | 0014 | A container per plugin where the kernel has no Landlock | proposed; not implemented |
 | 0015 | Rain is rolled up per 15 minutes, and triggers keep the rollup in step with deletion | accepted |
@@ -223,6 +223,85 @@ from the plugin; a device in `devices` is fully usable by it; and it cannot stop
 plausible but false readings. Linux only. Reviewing a plugin's code is still the first control.
 
 **Cost of reversing.** Low: the type is additive and nothing else depends on it.
+
+### ADR-0012: The edge publishes a window of events without waiting for each one
+Proposed (2026-12-14). Becomes "Accepted" when the code merges, which needs every two-host test and the three stack
+tests to pass. Until then ADR-0002 describes what runs.
+
+**State 2026-12-14.** The code is on the unmerged branch `feature/pipelined-publishing`. Every suite passed except the
+flaky-link delay phase, where it delivered no more than the code without it (see Consequences).
+
+**Problem.** The edge published one event, waited up to 5 s for the broker's acknowledgement (PUBACK), then published
+the next, and it did this for up to 500 spooled events inside the same loop that polls the sensors. Measured in
+`tests/two_host/flaky-link.sh` with a 600 ms round trip: about 1.6 events/s delivered of about 4/s produced, a backlog
+that grew for as long as the link stayed slow, and no sensor polled while a long flush ran. Nothing was lost, but a
+slow link turned into late data and missed polls.
+
+**Decision.**
+1. *Publishing never waits.* `publish` hands the event to the MQTT client and returns. While the node is not connected
+   it raises at once, as before, so the spool stays the durable buffer; the client holds at most one window in flight.
+2. *A bounded window.* At most `SW_PUBLISH_WINDOW` events (default 16, at most 20, which is the MQTT client's default
+   in-flight limit, so the client never holds back a message counted as sent) may be waiting for a PUBACK. When the
+   window is full the flush stops and tries again a moment later. A PUBACK that refuses the message still frees its
+   place (counted as `publish_refused`); the event is offered again after the normal 30 s.
+3. *A stall guard.* While the oldest unacknowledged publish is more than 2 s old, nothing new is sent. On a fast link
+   this never triggers. On a slow or throttled one it turns the window into "send a batch, wait for it", so the node
+   cannot pile data into a link that is not moving, and keepalive traffic is not stuck behind a queue.
+4. *What counts as delivered does not change.* An event is finished only when **core** confirms it (ADR-0002). The
+   PUBACK is used for two things only: to free a place in the window, and to start the 30 s timer after which an event
+   core has not confirmed is published again. That timer starts at the PUBACK, as it did before, not at the send.
+5. *Events in flight are not sent twice.* An event that has been handed over and has no PUBACK yet is skipped by the
+   next flush. The stall (2 s) and stale (90 s) clocks run only while connected. On reconnect every entry's clock
+   restarts, because the MQTT client sends them all again with the same message id, and a reconnect frees no place in
+   the window. If no PUBACK comes for 90 s an entry is given up on: it becomes eligible again, a counter (`stalled`)
+   goes up, and the window is halved once per flush that finds stale entries, however many (never below 1). Each PUBACK
+   that arrives within 2 s of its send widens the window by one again.
+6. *Flushing is decoupled from polling.* Sensors are polled on the tick as before. Between ticks the node flushes about
+   every 100 ms. A flush costs two small spool queries and no network wait, so a tick takes the same time on a slow
+   link as on a fast one.
+7. *The acknowledgement mode is required with MQTT.* Without it a hand-over would count as delivery, which would be
+   at-most-once. The node refuses to start that way. The in-memory transport used by tests and simulation is
+   unchanged.
+
+**What stays as it is.** At-least-once delivery with dedupe in core on (`node_id`, `event_id`); the spool, its eviction
+limit and its erasure of delivered content; the 15 s keepalive and the roughly 22 s it takes to notice a dead link;
+QoS 1; the broker configuration; core; the rate limit per node (core still defers what exceeds it, and the edge still
+retries). Arrival order was never guaranteed, because retries already reorder events, and nothing in core depends on it.
+
+**Consequences.**
+- On a link with a 600 ms round trip the edge can deliver up to a window per round trip instead of one event.
+  Measured 2026-12-14 in that test (one run each, podman on one workstation, 300 ms each way, 45 s): **no gain**. The
+  branch stored 70 events (about 1.6/s) with a peak backlog of 84 at 939 B/s; without it, 69 events, peak backlog 84, at
+  936 B/s. The design's expected throughput is therefore not shown, and the cause has not been found.
+- A dead link that has not been noticed yet now receives up to one window of events instead of one. They stay in the
+  spool and the client sends them again when it reconnects, so each reconnect can produce up to one window of
+  duplicates. Core answers them as duplicates.
+- A node killed with events in flight sends them again at the next start; core dedupes.
+- On a link slower than about one window per 90 s (roughly 90 bytes/s with the default window and typical events) the
+  window settles lower; it reaches 1 only below about one event per 90 s. Each stale step sends some events twice.
+  Still no loss.
+- Between ticks a flush hands over at most one window each 100 ms (about 160 events/s). That is above core's limit of
+  50 events/s per node, which therefore still sets the sustained rate.
+- Memory is bounded: the MQTT client queue is limited to twice the configured window. Events are at most 64 KiB where
+  the broker enforces it (the secure profile), about 2 MiB at peak.
+- New numbers in the node's `status()`: `in_flight`, `publish_window`, `stalled`, `publish_refused`.
+
+**Alternatives considered.** Publishing from a second thread with the old blocking call: sensor polling would be free,
+but throughput would still be one event per round trip and the spool would need to be shared between threads.
+Batching several events into one MQTT message: fewer round trips, but it changes the wire format, core's ingest and
+the per-event acknowledgement, and one bad event would affect its neighbours. QoS 2: no duplicates between edge and
+broker, but it does not prove storage in core, which is what ADR-0002 is about, and it doubles the round trips.
+An unbounded window: fastest on a good link, and it overruns a throttled one.
+
+**Tests** (on that branch). `tests/test_pipelined_delivery.py` (a flush never waits; nothing in flight is resent; stall and stale
+rules; a simulated 600 ms link keeps up with four sensors and no tick exceeds 50 ms; loss, duplication and reordering
+end with every event stored once). `tests/test_mqtt_transport.py`: the dead-link test now asserts no wait at all and
+at most one window handed over, with nothing more after a
+reconnect until PUBACKs free places, in place of "one publish, one wait". `tests/two_host/flaky-link.sh`: the delay phase
+now requires 0.6 of the nominal rate, up from 0.2.
+
+**Cost of reversing.** Low. `SW_PUBLISH_WINDOW=1` gives one event at a time again (still without blocking the polls);
+the wire format, the spool and core are untouched, so the previous transport can be restored without a migration.
 
 ### ADR-0013: Package hashes, image signing and pinned CI actions
 **Status: proposed.** A recommendation only; none of it is implemented. No image has been published.
@@ -400,3 +479,4 @@ new to core once.
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
 - Whether to move detection to a server and ship frames over the LAN (privacy cost) or keep it on the Pi.
+
