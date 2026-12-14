@@ -21,7 +21,7 @@ simulated data, video files, synthetic samples or fake servers.
 | Analytics: arrivals, dwell, occupancy, heatmap, anomalies | Tested on synthetic data only |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
 | Camera detection (YOLOX-nano), zones, tracking | Video files and one sample image; **no camera** |
-| SDR aggregate spectrum | Synthetic samples; **experimental** on one bladeRF (padded sample blocks, 5 MSPS reads time out) |
+| SDR aggregate spectrum | Synthetic samples; **experimental** on one bladeRF (padded sample blocks; 5 MSPS reads sometimes stall, cause unknown) |
 | GPS through `gpsd` | Fake server; **no receiver** |
 | Home Assistant discovery, Prometheus, separate server and edge stacks | Tested once on one host with synthetic data |
 | Raspberry Pi 5 | A simulated edge (not in a container) delivered to a server over the LAN, through broker stops and an edge kill |

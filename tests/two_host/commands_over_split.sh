@@ -25,6 +25,8 @@
 #   node-d / node-c    the takeover probe: a held connection by node-d, then node-c asking for client id "node-d"
 # A negative control runs the takeover probe against a scratch broker (own container, config copy without the option).
 #
+# Run it as: tests/two_host_run.sh tests/two_host/commands_over_split.sh (builds the image from this tree; run directly, it tests
+# whatever is tagged signalweave:local).
 # Checks that cannot run on this host are reported as SKIP and counted; the last line says how many.
 # Touches only containers, networks and volumes named sw2h-cmd-srv* / sw2h-cmd-edge*. Ports: MQTT 28105, API 28115.
 set -euo pipefail

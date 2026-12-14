@@ -46,14 +46,20 @@
     The "no gain" first measured came from running a stale `signalweave:local` image.
   - [ ] Two-host scripts run whatever image is tagged `signalweave:local`. Use `tests/two_host_run.sh`, which builds it
     first. The two-host results recorded for `main` on 2026-12-14 (final pass) ran an image built from the pipelining
-    branch, so they need repeating for `main` as it was. AGENTS.md still names the scripts directly.
-  - [ ] `flaky-link.sh`, acks-lost phase, fails when its cut falls near a keepalive ping (2 of 3 runs on 2026-12-14):
-    paho 2.2.0 sends PINGREQ every 15 s even while publishing, the lost PINGRESP makes the edge reconnect 15 s after
-    the cut, and the new connection's bytes are counted as "reached the edge although cut". The script cuts about 15 s
-    after a reconnect. Count only the muted connection's bytes, or cut at a fixed point away from the ping.
+    branch, so they need repeating for `main` as it was.
+  - [x] `flaky-link.sh`, acks-lost phase, failed when its cut fell just after a keepalive ping (2 of 3 runs on
+    2026-12-14). Proven with a diagnostic copy that placed the cut at set times after a logged PINGREQ: paho 2.2.0
+    pings every 15 s even while publishing (a completed write does not reset its outbound timer), the lost PINGRESP
+    ends the connection 15 s after the ping, the edge reconnects about 1 s later, and the new, uncut connection
+    delivered 2357 B inside the window (the failed runs: 2357 and 2359 B). The proxy now cuts new connections too.
   - [x] An edge that cannot reach its broker now logs why (name, refused, timeout, certificate not accepted, login refused); refused settings commands are counted and logged at powers of ten and shown in `status()`; the dashboard says a command is unanswered after two minutes.
   - [x] The server sees whether a node takes pushes and how many commands it refused: `node.status` events, `/api/nodes` and the dashboard's Nodes table.
-  - [ ] After the link goes silent the edge needs about 22 s (1.45 x the 15 s keepalive) to notice; measured, not a defect.
+  - [ ] `flaky-link.sh`, acks-lost phase: in all three passing runs the first cut swallowed nothing and the second
+    attempt (of 4 allowed) was used. Likely cause, not proven: the swallowed-bytes counter is first read about 2 s after
+    the cut, when publishing has all but stopped (ADR-0012 stall guard). Reading it just before the cut would count
+    every byte the cut loses. The printed count for new connections is also summed over attempts.
+  - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
+    due (seen: about 15, 16, 22 and 23 s); measured, not a defect.
   - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.
   - [ ] `node_conflict` and `_note_conflict` in apps/core/signalweave_core/service.py subtract timestamps directly; AGENTS.md says to measure intervals with `seconds_since`.
 - [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh); CPU limit and `plugin.toml` manifest added, and a plugin in the full TLS compose stack passed once (tests/compose_plugin_smoke.sh, amd64). Not yet: Docker, a real third-party plugin, testing on arm64, plugin signing, confining the built-in adapters.

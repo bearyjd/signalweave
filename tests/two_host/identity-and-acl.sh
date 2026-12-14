@@ -6,6 +6,8 @@
 # EDGE hosts  = compose projects sw2h-acl-edgea / sw2h-acl-edgeb (profile edge, own secrets dirs holding
 #               only ca.crt and <node>.password). Edges reach the broker ONLY via <LAN IP>:<published port>.
 # CLIENT host = throwaway probe containers on a third network (sw2h-acl-client-net), LAN IP + port only.
+# Run it as: tests/two_host_run.sh tests/two_host/identity-and-acl.sh (builds the image from this tree; run directly, it tests
+# whatever is tagged signalweave:local).
 # Everything created here starts with sw2h-acl- (or pod_sw2h-acl-) and is removed on exit. Nothing is built or pulled.
 #
 # Rules this script follows:

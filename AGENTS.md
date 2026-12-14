@@ -38,7 +38,10 @@
   (`--dry-run` prints the commands; `--sdr sim` without a radio). Uses ports 28301/28311 and the `sw-int-srv` project.
 - Stacks: `BROKER_RESTART=1 tests/compose_smoke.sh`, `tests/compose_secure_smoke.sh`,
   `tests/compose_profiles_smoke.sh` (podman). Run them after changing transport, spool, core ingest or compose files.
-- Two-host split (server and edge as separate projects): `tests/two_host/*.sh` (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: all five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
+- Two-host split (server and edge as separate projects): `tests/two_host_run.sh` (all five) or
+  `tests/two_host_run.sh tests/two_host/<scenario>.sh`. It builds `signalweave:local` from this tree first; the scripts in
+  `tests/two_host/` never build, so run directly they test whatever image carries that tag. Files starting with `_` are
+  skipped. (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: all five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
 - Pi hardware run (unattended, from the workstation over SSH): `python scripts/pi_overnight.py --host user@<pi>` (about 5.5 h;
   `--quick` rehearses it in about 10 min). Receive-only; records measurements to `research/overnight/<run id>/` and never edits
   the benchmark log. Uses ports 28201/28211 and the `sw-pio-srv` compose project. Needs `scripts/pi/rxbench.c` built on the Pi
@@ -52,6 +55,8 @@
 - research/EXISTING-PROJECTS.md: only licence and last activity are checked upstream.
 - The arm64 image has never been built, and the CI workflow has never run.
 - SDR (experimental): the bladeRF tried pads its stream with held sample blocks (cause unknown, block continuity
-  untested), 5 MSPS reads time out through SoapySDR, and `SoapyIq.read` can block `poll` for 2 s or more on a stall.
+  untested), and reads through SoapySDR sometimes stall at 5 MSPS (cause unknown; the adapter reopens the radio after a
+  failed read). `poll` does not wait for the radio (a worker thread reads it), but a driver call that never returns
+  cannot be interrupted: the sensor turns degraded, then failed, until the call returns or the edge is restarted.
 - Stock Raspberry Pi OS has no Landlock, so isolated plugins refuse to start there (ADR-0014 is only proposed).
 - Quality flags are a closed list (docs/EVENT-SCHEMA.md): an event with any other flag is dropped.

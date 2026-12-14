@@ -29,7 +29,8 @@
 # The numbers are single-machine emulation numbers, not hardware benchmarks (research/HARDWARE-BENCHMARKS.md).
 # Destroys only projects/containers/networks/volumes named sw2h-part*. Never builds an image.
 #
-#   tests/two_host/partition_and_heal.sh
+#   tests/two_host_run.sh tests/two_host/partition_and_heal.sh   (builds the image from this tree first;
+#   run directly, the script tests whatever is tagged signalweave:local)
 #   env: CUT_S (default 100, minimum 90), DRAIN_MAX (default 5), HEAL_MAX_S (default 60), FLAT_MAX_S (default 10)
 set -uo pipefail
 cd "$(dirname "$0")/../.."

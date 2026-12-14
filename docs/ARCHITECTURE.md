@@ -231,7 +231,12 @@ plausible but false readings. Linux only. Reviewing a plugin's code is still the
 events in 45 s (3.9 to 4.2/s, all that the four simulated sensors produce) against 69 in 45 s without it. The other
 four two-host tests and the three stack tests passed, run once each on one machine. Of the three runs of
 `flaky-link.sh` one passed as a whole; the other two passed the delay phase and then failed the acks-lost phase
-on a timing fault in the test (see BACKLOG.md).
+on a fault in the test. The MQTT client sends a PINGREQ every 15 s even while publishing, so a PINGRESP lost to
+the cut ends the connection 15 s after that ping; the edge's next connection was not cut, and about 2.4 kB of
+handshake and replies reached it inside the measuring window. Reproduced on purpose on 2026-12-14 by placing the
+cut just after a ping (2 of 2 trials; 7 s and 14 s after a ping, 4 of 4, nothing arrived in the window). The test
+now cuts broker->edge on new connections too, and with that change it passed three
+times in a row (2026-12-14, one machine).
 
 **Problem.** The edge published one event, waited up to 5 s for the broker's acknowledgement (PUBACK), then published
 the next, and it did this for up to 500 spooled events inside the same loop that polls the sensors. Measured in
