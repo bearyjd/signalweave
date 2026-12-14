@@ -3,10 +3,13 @@
     python scripts/pi_preflight.py
 
 It lists what is present. It does NOT open a camera, record audio or video, receive or transmit radio,
-or touch the network. It is not a benchmark: nothing here makes a feature `proven`.
+or touch the network. It is not a benchmark: nothing here makes a feature `proven`. The one command that
+could look like a change is `sudo -n true`, which never prompts and changes nothing: it only shows whether
+sudo would ask for a password.
 """
 from __future__ import annotations
 
+import ctypes
 import glob
 import os
 import platform
@@ -53,6 +56,64 @@ def memory_mb() -> str:
     return "unknown"
 
 
+def landlock() -> str:
+    """Whether isolated plugins (ADR-0011) can run here. Asks the kernel for its Landlock version; changes nothing."""
+    if platform.system() != "Linux":
+        return "not Linux: isolated plugins unsupported"
+    try:
+        abi = ctypes.CDLL(None, use_errno=True).syscall(444, None, 0, 1)  # landlock_create_ruleset(.., VERSION)
+    except (OSError, AttributeError):
+        abi = -1
+    if abi >= 1:
+        return f"available (ABI {abi}): isolated plugins can run"
+    return "NOT available in this kernel: isolated plugins will refuse to start (ADR-0011)"
+
+
+def seccomp() -> str:
+    line = next((x for x in (read("/proc/self/status") or "").splitlines() if x.startswith("Seccomp:")), None)
+    return "available" if line else "not reported by this kernel"
+
+
+def sudo() -> str:
+    if shutil.which("sudo") is None:
+        return "sudo is not installed"
+    try:
+        done = subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return "no password needed" if done.returncode == 0 else "needs a password (installs must be run by you)"
+
+
+def supply() -> str:
+    """The power supply the Pi negotiated (Pi 5): `max_current` in mA and the 5 V rail, both read-only."""
+    raw = None
+    try:
+        raw = Path("/proc/device-tree/chosen/power/max_current").read_bytes()
+    except OSError:
+        pass
+    ma = f"{int.from_bytes(raw, 'big')} mA" if raw and len(raw) == 4 else "an unreported current"
+    rail = (run("vcgencmd", "pmic_read_adc", "EXT5V_V") or "").strip()
+    volts = rail.split("=")[-1] if "=" in rail else "not reported"
+    return f"supply allows {ma}; 5 V input {volts} (27 W supply = 5000 mA)"
+
+
+def displays() -> str:
+    out = []
+    for status in sorted(glob.glob("/sys/class/drm/card*-HDMI-A-*/status")):
+        base = status.rsplit("/", 1)[0]
+        state = read(status) or "unknown"
+        modes = (read(base + "/modes") or "").splitlines()[:2]
+        out.append(f"{base.rsplit('/', 1)[1].split('-', 1)[1]}: {state}" + (f" ({', '.join(modes)})" if modes else ""))
+    return "; ".join(out) or "no HDMI connectors listed"
+
+
+def tools() -> str:
+    names = ("gpsd", "chronyc", "bladeRF-cli", "SoapySDRUtil", "v4l2-ctl", "lsusb", "python3")
+    have = [n for n in names if shutil.which(n) or (n == "gpsd" and Path("/usr/sbin/gpsd").exists())]
+    missing = [n for n in names if n not in have]
+    return f"present: {', '.join(have) or 'none'}; missing: {', '.join(missing) or 'none'}"
+
+
 def rows() -> list[tuple[str, str]]:
     disk = shutil.disk_usage(".")
     usb = run("lsusb")
@@ -69,7 +130,19 @@ def rows() -> list[tuple[str, str]]:
         ("Video devices (existence only)", ", ".join(sorted(glob.glob("/dev/video*"))) or "none"),
         ("Stable device names",
          ", ".join(sorted(glob.glob("/dev/signalweave/*"))) or "none (udev rules not installed)"),
+        ("Boot media", run("findmnt", "-no", "SOURCE", "/") or "unknown"),
+        ("Security modules (LSM)", read("/sys/kernel/security/lsm") or "not readable"),
+        ("Landlock (isolated plugins)", landlock()),
+        ("Seccomp", seccomp()),
+        ("sudo", sudo()),
+        ("Power supply", supply()),
+        ("HDMI displays", displays()),
         ("USB devices", usb.replace("\n", "; ") if usb else "lsusb not available"),
+        ("USB speeds (480M = USB 2, 5000M = USB 3)",
+         "; ".join(x.strip() for x in (run("lsusb", "-t") or "lsusb not available").splitlines()
+                   if "root_hub" not in x) or "nothing attached"),
+        ("Serial devices (GPS)", ", ".join(sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))) or "none"),
+        ("Tools", tools()),
         ("gpsd running (B7)", "yes" if run("pgrep", "-x", "gpsd") else "no"),
         ("chrony tracking (B7)", (run("chronyc", "tracking") or "chronyc not available").split("\n")[0]),
         ("bladeRF probe (B1)", run("bladeRF-cli", "-p") or "bladeRF-cli not available or no device"),
