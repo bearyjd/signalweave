@@ -53,13 +53,91 @@ read_paths = ["/opt/plugins/acme_tank"]  # its code and data, read-only; never "
 devices = ["/dev/ttyUSB1"]               # opened read/write; nothing else under /dev
 settings = { interval_s = 30 }           # becomes the plugin's `config`
 ```
-The plugin is written exactly like an in-process adapter. Differences it will notice: no network (only
-`AF_UNIX` sockets), writes only to its working directory (private, deleted at exit), no environment
-variables, `print` goes to stderr, 256 MB of address space (`memory_mb`), and `poll` runs while the
+The plugin is written exactly like an in-process adapter. Differences it will notice: **no sockets** (see
+below), writes only to its working directory (private, deleted at exit), no environment
+variables, `print` goes to stderr, 256 MB of address space per process (`memory_mb`), a CPU limit (below), and
+`poll` runs while the
 supervisor carries on, so a slow `poll` is answered on a later tick. Its events must carry the `sensor_id` and
 `node_id` it was constructed with and an `event_type` listed in `capabilities()`; anything else fails the
 adapter. `node.*` and `audit.*` types are the supervisor's alone and are refused even if listed, and no adapter
 may have the id `supervisor`. Tests: `tests/test_isolated_plugins.py` and `tests/plugins/probe_plugin.py`.
+
+### CPU limit (experimental)
+| Setting | Default | Meaning |
+|---|---|---|
+| `cpu_percent` | 50 | average the plugin may use, in percent of **one** core |
+| `cpu_window_s` | 30 | the period averaged over, 1 to 3600 |
+| `cpu_seconds_max` | off | lifetime cap per plugin process (`RLIMIT_CPU`); it kills a healthy long-runner too |
+
+Three layers. The plugin runs at nice 10. The node adds up, every 5 s, the CPU time of every process and
+thread the plugin started, including ones that have exited, and kills all of them when the average is over the
+limit; the adapter fails with "the plugin used more CPU than it is allowed" and is started again
+`restart_after_s` after the kill. Seccomp stops a plugin from moving processes out of that count. The window
+spans restarts, so exiting on purpose does not reset it. In practice a plugin may use `cpu_percent` x
+`cpu_window_s` (15 CPU seconds by default) in a burst; a plugin spinning on one core was killed after 15 s
+with the defaults.
+
+### What a plugin cannot do
+`socket()` fails for every family, so that a plugin cannot connect to a socket file that the node's user can
+open (Landlock does not stop that). `socket.socketpair()` still works, for stream and seqpacket pairs only; its
+ends are already connected and cannot be pointed elsewhere. What this breaks:
+- syslog through `/dev/log` (Python's `SysLogHandler` drops the records without an error);
+- D-Bus clients, including Bluetooth libraries that talk to BlueZ, and clients of any other local daemon;
+- `multiprocessing` managers, and the `forkserver` start method (Python's default on Linux from 3.14).
+  `Pool`, `ProcessPoolExecutor` and `multiprocessing` locks also fail, because `/dev/shm` is not in the file
+  list. Threads, `fork`, `subprocess` and `asyncio` subprocesses work.
+
+It also fails to: leave its process group (`setsid`, `setpgid`, `start_new_session=True`, `process_group=`);
+install a `SIGCHLD` handler or ignore the signal; set a scheduling policy or I/O priority; set CPU affinity,
+scheduling parameters or resource limits for any process id but 0 (so also not for one of its own threads by
+id); change the priority of anything but itself and its group, or raise its priority (`os.nice(1)` works).
+
+**Known breakage:** in a shell script run through `/bin/sh` where that is dash, `wait` for a background job
+**hangs**, because dash needs the `SIGCHLD` handler (bash is not affected). Orphaned grandchildren stay as
+zombies until the plugin process ends.
+
+**Not caught:**
+- What happens between two samples when the plugin process ends: CPU time of its processes that had already
+  exited unwaited, or were orphaned, since the last sample is lost. That is at most 5 s on every core, once per
+  restart. A burst inside one sample interval is also seen only afterwards.
+- Kernel work that is not charged to the plugin's processes.
+- The limit is per plugin, not for all plugins together, and restarting the node clears the count.
+- The node measures from its own polling loop; if that loop is blocked, the check is late.
+- With `seccomp` removed from `require` on a host that lacks it, a plugin can leave the count easily.
+- Number of processes (a fork bomb), disk traffic, and memory across processes (the limit is per process)
+  are not limited. `cpu_seconds_max` is per process: each `fork` starts again from zero.
+- Whether nice 10 keeps the node responsive on a loaded machine has not been measured.
+
+### Manifest (`plugin.toml`)
+Optional, shipped beside the plugin's code. Name it in the node's config instead of `entry`:
+```toml
+[[adapter]]
+type = "isolated"
+id = "tank"
+manifest = "/opt/plugins/acme_tank/plugin.toml"   # absolute path; do not also give `entry`
+read_paths = ["/opt/plugins/acme_tank"]           # still the only thing that grants anything
+devices = ["/dev/ttyUSB1"]
+```
+```toml
+# /opt/plugins/acme_tank/plugin.toml
+name = "acme_tank"                 # lower-case label; must equal adapter_name
+version = "1.2"                    # must equal adapter_version
+sdk = "1"
+entry = "acme_tank:TankAdapter"
+event_types = ["contact.state"]    # every one registered; the plugin may declare only these
+requires_hardware = true
+synthetic = false
+devices = ["/dev/ttyUSB1"]         # optional: what it needs under /dev
+read_paths = ["/opt/plugins/acme_tank"]   # optional: directories it needs to read
+```
+The first seven keys are required, any other key is an error, the file is at most 16 KiB and each list at most
+32 entries. A manifest **never grants anything**: if it needs a device or a path the node's config does not
+give (a path must be inside a listed `read_paths` entry), the plugin is not started. It does not reduce what
+the config grants either: the plugin gets exactly the config's `read_paths` and `devices`. It is also refused if
+what runs reports another name, version, SDK version, `synthetic` or `requires_hardware`, or declares an event
+type the manifest does not list. A refused plugin shows as a failed adapter with a fixed message; the rest of
+the node runs. A manifest is **not a signature**: the plugin reports its own name and version, so this catches
+mix-ups and undeclared behaviour, not a hostile author.
 
 ## Supervision
 `EdgeNode.tick` wraps every `poll`. 1 failure -> `degraded`; 5 without recovery -> `failed`. Recovery
@@ -74,4 +152,5 @@ with timeouts or on your own thread (the camera's live reader does).
 `signalweave_sdk.simulated.SimulatedAdapter` (seeded, scripted outages) and `PeriodicMixin`.
 
 ## Not yet defined
-Manifests, signing and per-plugin permission prompts (isolated plugins have fixed rules), analytics plugins, configuration schemas.
+Signing (a manifest has no signature field until ADR-0013 settles how images and code are signed, and a
+signature nothing verifies would mislead), per-plugin permission prompts (isolated plugins have fixed rules), analytics plugins, configuration schemas.
