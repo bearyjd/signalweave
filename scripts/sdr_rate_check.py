@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timezone
 
 import numpy as np
-from signalweave_adapter_sdr.spectrum import SoapyIq, SpectrumAdapter, repeat_structure
+from signalweave_adapter_sdr.spectrum import SoapyIq, SpectrumAdapter, repeat_structure, undo_repeats
 
 CENTER_HZ = 915e6
 RATES = (1e6, 2e6, 5e6)
@@ -26,7 +26,8 @@ def describe(iq: np.ndarray) -> dict:
     """Numbers about how samples repeat. Nothing here can be turned back into samples."""
     same = iq[1:] == iq[:-1]
     changes = np.flatnonzero(~same) + 1
-    factor, phase, suspect = repeat_structure(iq)
+    _, phase, _ = repeat_structure(iq)
+    kept, factor, suspect, period = undo_repeats(iq)
     runs = np.diff(np.concatenate(([0], changes, [len(iq)])))[:64]  # the first run may be a partial one
     lengths, counts = np.unique(runs, return_counts=True)
     whole = np.diff(changes)  # every complete run in the buffer
@@ -36,7 +37,9 @@ def describe(iq: np.ndarray) -> dict:
         "adjacent_equal_share": round(float(same.mean()), 4) if len(same) else 0.0,
         "gcd": int(np.gcd.reduce(np.diff(changes))) if len(changes) > 1 else 0,
         "factor": factor,
-        "phase": phase,
+        "phase": phase if factor > 1 and not period else 0,
+        "held_block_period": period,
+        "kept_share": round(len(kept) / len(iq), 4),
         "suspect": suspect,
         "run_lengths_first_64": {int(length): int(count) for length, count in zip(lengths, counts, strict=True)},
         "runs_not_multiple_of_mode": int(np.count_nonzero(whole % mode)) if mode else 0,
