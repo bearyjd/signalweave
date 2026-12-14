@@ -6,9 +6,17 @@
   SDR adapter detects and removes the copies (`rate_corrected`, experimental; checked once on the radio).
 - [ ] SDR: the cause of the padded blocks is unknown (libbladeRF 2.5.0 with firmware 2.6.0? FPGA 0.14.0 vs a newer image?).
 - [ ] SDR: whether the kept blocks are contiguous in time is untested.
-- [ ] SDR: 5 MSPS reads time out through SoapySDR.
-- [ ] SDR: `SoapyIq.read` can hold `poll` for 2 s or more when the radio stalls (its deadline is at least 2 s, per read,
-  and there is a read per band). AGENTS.md says `poll` must not block.
+- [ ] SDR: reads through SoapySDR sometimes stall at 5 MSPS, cause unknown. After `Transfer timed out` /
+  `wait_for_buffer: Timed out` the stream delivers part of the request (2k to 240k samples) and then nothing on the same
+  device handle; closing and reopening recovers, which the adapter does after any failed read. Intermittent (2 of 30
+  three-read trials with default settings; four of four after a session at 1 or 10 MSPS in an earlier run). `buflen`,
+  `buffers` and `transfers` stream settings changed the sample count but 1 to 3 failures in 30 with each, so none is shown to help
+  and nothing was changed. Not tried: a newer libbladeRF or FPGA image, a C client doing the same sequence.
+- [x] SDR: `poll` no longer waits for the radio: a SoapySDR source is opened, read and evaluated on a worker thread
+  (poll at most 0.4 ms on the Pi, 2026-12-14). A driver call that never returns cannot be interrupted: the sensor turns
+  degraded, then failed, and stays so until it returns or the edge is restarted.
+- [ ] SDR: a failed read of one band drops the events of the bands measured before it in the same round.
+- [ ] SDR: the first heartbeat of a radio now says `ok` before the first measurement has finished.
 - [ ] SDR: very quiet input, whose quantised samples repeat by chance, comes out flagged `rate_suspect`.
 - [ ] Monitor (QDTECH MPI7002): the Pi detects it at the right mode; the user reported that it needs its own power feed (not measured).
 - [ ] gpsd adapter against a real receiver; chrony offset/jitter as clock-quality input.
