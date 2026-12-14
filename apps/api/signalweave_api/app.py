@@ -253,7 +253,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/commands")
     def commands(who=Depends(operator), c: CoreService = Depends(core)):
         """Recent settings commands and whether the node has applied them."""
-        return c.commands(50)
+        out = c.commands(50)
+        at = now()
+        for cmd in out:  # how long a pending one has gone unanswered, so the dashboard can say what that may mean
+            if cmd["state"] == "pending":
+                cmd["waiting_s"] = max(0, int((at - parse_ts(cmd["issued"])).total_seconds()))
+        return out
 
     @app.get("/api/zones")
     def zones(who=Depends(operator), c: CoreService = Depends(core)):

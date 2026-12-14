@@ -38,7 +38,14 @@ def main() -> None:
         bad_responses: list[tuple[int, str]] = []
         external: list[str] = []
         page.on("pageerror", lambda e: page_errors.append(str(e)))
-        page.on("response", lambda r: r.status >= 400 and bad_responses.append((r.status, r.url[len(URL):])))
+        signed_out = [False]
+
+        def on_response(r) -> None:
+            # a refresh that was already loading when the user signed out gets a 401: expected, not a fault
+            if r.status >= 400 and not (r.status == 401 and signed_out[0]):
+                bad_responses.append((r.status, r.url[len(URL):]))
+
+        page.on("response", on_response)
         page.on("request", lambda r: r.url.startswith((URL, "blob:", "data:")) or external.append(r.url))
 
         def tab(name: str) -> None:
@@ -164,6 +171,7 @@ def main() -> None:
             check("write: switching an adapter and sending zones queue two commands",
                   kinds == ["adapters", "zones"] and all(c["state"] == "pending" for c in sent), kinds)
 
+        signed_out[0] = True
         page.click("#logout")
         expect(page.locator("#login")).to_be_visible()
         status = page.request.get(URL + "/api/me").status
