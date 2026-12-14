@@ -75,7 +75,8 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     # the edge supervisor's own state, so that the server can tell "settings pushes off" from "offline"
     "node.status": {"remote_settings": BOOL, "commands_refused": NUM, "refused_bad_signature": NUM,
                     "refused_bad_format": NUM, "refused_wrong_node": NUM, "refused_replay": NUM,
-                    "spool_backlog": NUM, "spool_evicted": NUM, "privacy_dropped": NUM, "started": BOOL},
+                    "spool_backlog": NUM, "spool_evicted": NUM, "privacy_dropped": NUM, "started": BOOL,
+                    "instance": NUM, "session_takeovers": NUM},
     "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,
                            "dropped_event_id": EVENT_ID},
 }

@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS events (
   PRIMARY KEY (node_id, event_id));
 CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
+CREATE INDEX IF NOT EXISTS ix_events_status ON events(node_id, sensor_id) WHERE event_type='node.status';
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL,
   detail TEXT NOT NULL, hash TEXT NOT NULL);
@@ -47,6 +48,8 @@ RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapte
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
 MAX_PENDING_PER_NODE, MAX_PENDING_TOTAL = 5, 100
+# two installs sharing a node id (ADR-0016)
+CONFLICT_REPORTS, CONFLICT_WINDOW, CONFLICT_RETURNS = 12, timedelta(minutes=30), 2
 log = logging.getLogger("signalweave.core")
 
 
@@ -71,6 +74,18 @@ def _event_ref(event_id: Any) -> str | None:
 @dataclass
 class RetentionPolicy:
     days: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_RETENTION))
+
+
+def instance_returns(instances: list) -> int:
+    """How often an instance number shows up again after a different one: A,B,A,B is 2, A,A,B,B is 0."""
+    seen: set = set()
+    returns, last = 0, None
+    for n in instances:
+        if n != last:
+            returns += n in seen
+            seen.add(n)
+            last = n
+    return returns
 
 
 def sort_key(ts: str) -> str:
@@ -194,9 +209,31 @@ class CoreService:
             self._truncate_wal()
         if d["event_type"] == "node.command":  # also on redelivery: closing is idempotent, and a crash between
             self._command_result(d, now)      # the insert above and this line must not leave it pending
+        if cur.rowcount and d["event_type"] == "node.status" and d["sensor_id"] == f"{d['node_id']}-supervisor":
+            self._note_conflict(d["node_id"], now)
         outcome = "accepted" if cur.rowcount else "duplicate"
         self.counters[outcome] += 1
         return outcome
+
+    # -- two installs with one node id (ADR-0016) ---------------------------
+    def node_conflict(self, node: str, now: datetime) -> bool:
+        """True if the node's recent reports, in arrival order, alternate between install numbers. Flags
+        only: nothing from the node is refused. `now` is compared with when the reports arrived."""
+        rows = self.db.execute("SELECT body, received_at FROM events WHERE node_id=? AND sensor_id=? AND "
+                               "event_type='node.status' ORDER BY rowid DESC LIMIT ?",
+                               (node, f"{node}-supervisor", CONFLICT_REPORTS)).fetchall()
+        instances = [json.loads(body)["metadata"].get("instance") for body, received in reversed(rows)
+                     if now - parse_ts(received) <= CONFLICT_WINDOW]
+        return instance_returns([n for n in instances if n]) >= CONFLICT_RETURNS
+
+    def _note_conflict(self, node: str, now: datetime) -> None:
+        if not self.node_conflict(node, now):
+            return
+        detail = {"node": redact(node)[:64]}
+        row = self.db.execute("SELECT at FROM audit WHERE kind='node.conflict' AND detail=? ORDER BY id DESC "
+                              "LIMIT 1", (json.dumps(detail, sort_keys=True),)).fetchone()
+        if row is None or not timedelta(0) <= now - parse_ts(row[0]) < timedelta(hours=1):
+            self.audit(now, "node.conflict", detail)
 
     # -- commands to nodes (ADR-0010) ---------------------------------------
     def node_known(self, node: str) -> bool:
@@ -433,9 +470,12 @@ class CoreService:
                         "stale": now - parse_ts(last) > stale_after}
         return out
 
-    def node_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15)) -> list[dict[str, Any]]:
+    def node_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15), *,
+                    arrived_by: datetime | None = None) -> list[dict[str, Any]]:
         """Every node seen in the stored events, with what its supervisor last reported about itself.
-        All report fields are None for a node that never reported: unknown is not the same as off."""
+        All report fields are None for a node that never reported: unknown is not the same as off.
+        `conflict`: two installs seem to use the node id, judged on arrival times against `arrived_by`
+        (default `now`; a caller whose `now` is data time passes the wall clock)."""
         out = []
         for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
             # The supervisor's own, latest to arrive: the node's clock may step back, and another of its
@@ -447,6 +487,7 @@ class CoreService:
             meta = event["metadata"] if event else {}
             out.append({"node_id": node, "reported": event["timestamp"] if event else None,
                         "stale": now - parse_ts(event["timestamp"]) > stale_after if event else None,
+                        "conflict": self.node_conflict(node, arrived_by or now),
                         **{key: meta.get(key) for key in EVENT_TYPES["node.status"]}})
         return out
 

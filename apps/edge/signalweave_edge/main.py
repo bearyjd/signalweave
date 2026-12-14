@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import build_adapters, load
+from .instance import load_instance
 from .node import EdgeNode
 from .privacy import PrivacyFilter, PrivacyPolicy
 from .remote import RemoteControl, RemoteState, load_key
@@ -33,11 +34,14 @@ def main() -> None:
         username=env.get("SW_MQTT_USER"), password=Path(password).read_text().strip() if password else None,
         cafile=env.get("SW_MQTT_CAFILE"), ack_topic=f"signalweave/v1/{cfg.node_id}/acks",
         command_topic=f"signalweave/v1/{cfg.node_id}/commands" if remote else None)
-    node = EdgeNode(cfg.node_id, build_adapters(cfg),
+    spool_path = env.get("SW_SPOOL_PATH", "/data/spool.db")
+    instance = load_instance(env.get("SW_INSTANCE_FILE")
+                             or (None if spool_path == ":memory:" else f"{spool_path}.instance"))
+    node = EdgeNode(cfg.node_id, build_adapters(cfg, instance),
                     PrivacyFilter(PrivacyPolicy(cfg.profile, frozenset(cfg.masked_zones)), cfg.node_id),
-                    Spool(env.get("SW_SPOOL_PATH", "/data/spool.db")), transport, require_ack=True,
+                    Spool(spool_path), transport, require_ack=True,
                     remote=remote,  # command expiry uses the wall clock
-                    status_s=300)  # the server learns whether pushes are on, refusals and backlog
+                    status_s=300, instance=instance)  # the server learns whether pushes are on, refusals and backlog
     node.start()
     stop: list[int] = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))

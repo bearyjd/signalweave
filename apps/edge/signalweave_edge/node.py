@@ -33,8 +33,9 @@ class EdgeNode:
                  spool: Spool, transport: Transport, *, require_ack: bool = False,
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
                  remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None,
-                 status_s: float = 0.0):
+                 status_s: float = 0.0, instance: int = 0):
         self.node_id, self.adapters = node_id, adapters
+        self.instance = instance  # this install's number (ADR-0016); 0: none
         # A command's expiry is judged on the wall clock, not on a simulated tick clock.
         self.command_clock = command_clock or (lambda: datetime.now(timezone.utc))
         for a in adapters:
@@ -223,13 +224,19 @@ class EdgeNode:
         a.health.consecutive_failures, a.health.last_error = 0, None
         return [self._health_event(a, now, "disabled")]
 
+    def _event_id(self, key: str) -> str:
+        """An id for the supervisor's own events: the same for the same install and key."""
+        if self.instance:
+            key = f"{key}:{self.instance}"
+        return hashlib.sha1(key.encode()).hexdigest()[:32]
+
     def _command_result(self, now: datetime, seq: int, result: str, reason: str | None) -> Event:
         key = f"{self.node_id}:command:{seq}:{result}:{reason}"
         return make_event(
             sensor_id=f"{self.node_id}-supervisor", node_id=self.node_id, event_type="node.command", when=now,
             adapter="edge-supervisor", stage="normalized", retention_category="standard",
             privacy_class="operational", synthetic=all(a.synthetic for a in self.adapters),
-            event_id=hashlib.sha1(key.encode()).hexdigest()[:32],
+            event_id=self._event_id(key),
             metadata={"seq": seq, "result": result, "reason": reason})
 
     def _status_event(self, now: datetime, *, started: bool, backlog: int) -> Event:
@@ -240,14 +247,15 @@ class EdgeNode:
             sensor_id=f"{self.node_id}-supervisor", node_id=self.node_id, event_type="node.status", when=now,
             adapter="edge-supervisor", stage="aggregate", retention_category="short",
             privacy_class="operational", synthetic=all(a.synthetic for a in self.adapters),
-            event_id=hashlib.sha1(key.encode()).hexdigest()[:32],
+            event_id=self._event_id(key),
             metadata={"remote_settings": self.remote is not None, "commands_refused": sum(refused.values()),
                       **{f"refused_{why}": refused.get(why, 0)
                          for why in ("bad_signature", "bad_format", "wrong_node", "replay")},
                       "spool_backlog": backlog, "spool_evicted": self.spool.evicted,
                       # never the masked-zone drops: a count over time would say when masked activity happened
                       "privacy_dropped": sum(v for why, v in self.privacy.dropped.items() if why != "masked_zone"),
-                      "started": started})
+                      "started": started, "instance": self.instance,
+                      "session_takeovers": self.transport.session_takeovers})
 
     def _describe(self, a: SensorAdapter, now: datetime) -> list[Event]:
         """What this sensor is and which zones it watches, once an hour. Not a sign of life: core
@@ -263,7 +271,7 @@ class EdgeNode:
                 sensor_id=a.sensor_id, node_id=self.node_id, event_type=event_type, when=now, zone=zone,
                 adapter="edge-supervisor", stage="normalized", retention_category="standard",
                 privacy_class="operational", synthetic=a.synthetic, metadata=metadata,
-                event_id=hashlib.sha1(key.encode()).hexdigest()[:32])
+                event_id=self._event_id(key))
 
         try:  # a plugin that cannot describe itself must never disturb polling
             caps = a.capabilities()
@@ -299,7 +307,7 @@ class EdgeNode:
             adapter="edge-supervisor", stage="normalized",
             retention_category="standard" if state in ("ok", "disabled") else "long",
             privacy_class="operational", confidence=1.0, synthetic=a.synthetic,
-            event_id=hashlib.sha1(f"{a.sensor_id}:{state}:{int(now.timestamp())}".encode()).hexdigest()[:32],
+            event_id=self._event_id(f"{a.sensor_id}:{state}:{int(now.timestamp())}"),
             # the class name only: messages can carry addresses, names or credentials. Detail is logged here.
             metadata={"state": state, "error": (a.health.last_error or "").split(":")[0] or None,
                       "consecutive_failures": a.health.consecutive_failures,
@@ -325,6 +333,7 @@ class EdgeNode:
         return {"node_id": self.node_id, "backlog": self.spool.backlog(),
                 "commands_refused": dict(self.remote_refused),
                 "broker_problem": getattr(self.transport, "problem", None),
+                "instance": self.instance, "session_takeovers": self.transport.session_takeovers,
                 "spool_evicted": self.spool.evicted, "privacy_dropped": dict(self.privacy.dropped),
                 "adapters": {a.sensor_id: json.loads(json.dumps(vars(a.health)))
                              for a in self.adapters}}

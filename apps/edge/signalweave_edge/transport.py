@@ -13,6 +13,12 @@ from typing import Callable
 log = logging.getLogger("signalweave.edge.transport")
 
 
+SESSION_TAKEN_OVER = 142  # MQTT v5 reason code
+TAKEOVERS, TAKEOVER_WINDOW_S = 3, 300.0
+TAKEN_OVER_PROBLEM = ("another client is using this node's account (a second edge with this node id, "
+                      "or a stolen password)")
+
+
 def diagnose(host: str, port: int, cafile: str | None, timeout: float = 4.0) -> str:
     """Why can this node not reach its broker? One short label, found by trying the steps in order: the name,
     the TCP connection, the TLS handshake with the node's own CA. It talks only to the configured broker, sends no
@@ -47,6 +53,8 @@ def diagnose(host: str, port: int, cafile: str | None, timeout: float = 4.0) -> 
 
 
 class Transport(abc.ABC):
+    session_takeovers = 0  # times the broker gave this node's session to another client
+
     @abc.abstractmethod
     def publish(self, topic: str, payload: bytes) -> None:
         """Deliver payload or raise. Must not silently drop."""
@@ -113,21 +121,45 @@ class MqttTransport(Transport):
         self._c.on_message = self._on_message
         self._c.on_connect = self._on_connect
         self._c.on_connect_fail = self._on_connect_fail
+        self._c.on_disconnect = self._on_disconnect
         self._where = (host, port, cafile)
-        self.problem: str | None = None  # the latest reason the broker could not be reached, None when it can
+        self._problem: str | None = None  # the latest reason the broker could not be reached, None when it can
+        self._takeovers: deque[float] = deque(maxlen=TAKEOVERS)  # when the latest ones happened
+        self._takeover_said = False
         self._diagnosing = threading.Event()
         self._last_diagnosis = 0.0
         self._c.reconnect_delay_set(min_delay=1, max_delay=5)  # LAN broker: retry often
         self._c.connect_async(host, port, keepalive=15)
         self._c.loop_start()
 
+    def _taken_over(self) -> bool:
+        times = self._takeovers
+        return len(times) == TAKEOVERS and time.monotonic() - times[0] <= TAKEOVER_WINDOW_S
+
+    @property
+    def problem(self) -> str | None:
+        """Why the broker cannot be used, or None. A takeover fight outlasts each reconnect, so it is
+        not cleared by one."""
+        return TAKEN_OVER_PROBLEM if self._taken_over() else self._problem
+
+    def _on_disconnect(self, _c=None, _u=None, _f=None, reason=None, *_a) -> None:
+        if getattr(reason, "value", reason) != SESSION_TAKEN_OVER:
+            return
+        if not self._taken_over():
+            self._takeover_said = False  # a new episode
+        self.session_takeovers += 1
+        self._takeovers.append(time.monotonic())
+        if self._taken_over() and not self._takeover_said:
+            self._takeover_said = True
+            log.warning("cannot use the broker: %s", TAKEN_OVER_PROBLEM)
+
     def _report(self, problem: str | None) -> None:
-        if problem != self.problem:  # say it when it changes, not on every retry
+        if problem != self._problem:  # say it when it changes, not on every retry
             if problem:
                 log.warning("cannot use the broker: %s", problem)
             else:
                 log.warning("the broker connection is back")
-            self.problem = problem
+            self._problem = problem
 
     def _on_connect_fail(self, *_a) -> None:
         # paho does not say why, so look once in a while, off the network thread
