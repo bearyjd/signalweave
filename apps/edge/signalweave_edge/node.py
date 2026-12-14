@@ -115,19 +115,24 @@ class EdgeNode:
         masked = self.privacy.policy.masked_zones
         return [z["name"] for z in zones if z["name"] in masked]
 
+    def _refused(self, why: str) -> None:
+        """Count a refused command and say so at the first one and at every power of ten after it, so that a
+        stale key or a replaying attacker is visible in the log without filling it."""
+        n = self.remote_refused[why] = self.remote_refused.get(why, 0) + 1
+        if n in (1, 10, 100, 1000, 10_000, 100_000):
+            log.warning("refused a settings command: %s (%d so far)", why, n)
+
     def _on_command(self, raw: bytes, now: datetime) -> list[Event]:
         rc = self.remote
         if rc is None:
             return []
         doc, why = open_command(rc.key, raw, self.node_id)
         if doc is None:  # not from core, or not for us: no answer, only a count
-            self.remote_refused[why] = self.remote_refused.get(why, 0) + 1
-            if self.remote_refused[why] == 1:
-                log.warning("refused a settings command: %s", why)
+            self._refused(why)
             return []
         state, seq = rc.state, doc["seq"]
         if seq < state.last_seq:
-            self.remote_refused["replay"] = self.remote_refused.get("replay", 0) + 1
+            self._refused("replay")
             return []
         if seq == state.last_seq:  # core is asking again: repeat the answer
             return [self._command_result(now, seq, state.last_result, state.last_reason)]
@@ -287,6 +292,8 @@ class EdgeNode:
 
     def status(self) -> dict:
         return {"node_id": self.node_id, "backlog": self.spool.backlog(),
+                "commands_refused": dict(self.remote_refused),
+                "broker_problem": getattr(self.transport, "problem", None),
                 "spool_evicted": self.spool.evicted, "privacy_dropped": dict(self.privacy.dropped),
                 "adapters": {a.sensor_id: json.loads(json.dumps(vars(a.health)))
                              for a in self.adapters}}

@@ -140,8 +140,10 @@ async function overview() {
   const feed = [...vision, ...health.filter((e) => !["ok", "disabled"].includes(e.metadata.state)), ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
   table($("#feed"), ["Time", "Event", "Zone", "Detail"],
     feed.map((e) => [when(e.timestamp), e.event_type, e.zone || "", describe(e)]));
+  if (!me) return;  // signed out while the page was loading
   if (me.role !== "viewer") {
     const zones = await api("/api/zones");
+    if (!me) return;
     if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
     zoneTools(zones);
     const home = await api("/api/presence");
@@ -239,6 +241,7 @@ async function radio() {
 }
 
 async function admin() {
+  if (!me) return;
   $("#lab").textContent = me.profile === "lab"
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
@@ -246,6 +249,7 @@ async function admin() {
   if (me.role === "viewer") { $("#storage").replaceChildren(el("caption", "Requires the operator role.")); return; }
   const [storage, days, adapters] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters")]);
   const commands = await api("/api/commands");
+  if (!me) return;  // signed out while this refresh was loading
   const head = ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"];
   if (me.role === "admin") head.push("");
   table($("#adapters"), head, adapters.map((a) => {
@@ -259,10 +263,15 @@ async function admin() {
     }
     return row;
   }));
+  // A command nobody has answered for two minutes usually means the node is offline or has remote settings
+  // switched off (it has no command key): the server cannot tell which, so say both.
+  const pendingText = (c) => c.state === "pending" && c.waiting_s >= 120
+    ? `pending ${Math.round(c.waiting_s / 60)} min: no answer (node offline, or its settings pushes are off)` : "";
   const change = (s) => [...Object.entries(s.adapters || {}).map(([k, v]) => `${k}: ${v.enabled ? "on" : "off"}`),
     ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`)].join("; ");
   table($("#commands"), ["Time", "Node", "By", "Change", "State"], commands.map((c) => [when(c.issued), c.node_id, c.actor, change(c.settings),
-    el("td", c.reason ? `${c.state} (${c.reason.replaceAll("_", " ")})` : c.state, c.state === "applied" ? "good" : c.state === "pending" ? "muted" : "bad")]));
+    el("td", pendingText(c) || (c.reason ? `${c.state} (${c.reason.replaceAll("_", " ")})` : c.state),
+      c.state === "applied" ? "good" : c.state === "pending" ? "muted" : "bad")]));
   if (commands.some((c) => c.state === "pending")) setTimeout(() => { if (tab === "Admin" && me) admin().catch(() => {}); }, 3000);
   table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
     ...Object.entries(storage.events_by_type)]);
@@ -280,6 +289,7 @@ async function admin() {
   }
   if (me.role !== "admin") return;
   const log = await api("/api/audit?limit=100");
+  if (!me) return;
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
   table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));

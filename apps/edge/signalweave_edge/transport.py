@@ -2,8 +2,48 @@ from __future__ import annotations
 
 import abc
 import json
+import logging
+import socket
+import ssl
+import threading
+import time
 from collections import deque
 from typing import Callable
+
+log = logging.getLogger("signalweave.edge.transport")
+
+
+def diagnose(host: str, port: int, cafile: str | None, timeout: float = 4.0) -> str:
+    """Why can this node not reach its broker? One short label, found by trying the steps in order: the name,
+    the TCP connection, the TLS handshake with the node's own CA. It talks only to the configured broker, sends no
+    MQTT and no credentials, and the label never contains a secret."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return f"cannot resolve the broker name {host!r}"
+    try:
+        sock = socket.create_connection(infos[0][4][:2], timeout=timeout)
+    except ConnectionRefusedError:
+        return f"connection refused at {host}:{port} (is the broker running, and is this the right port?)"
+    except TimeoutError:
+        return f"no answer from {host}:{port} (timed out: firewall, wrong address or the broker is down)"
+    except OSError as exc:
+        return f"cannot reach {host}:{port} ({exc.strerror or type(exc).__name__})"
+    with sock:
+        if not cafile:
+            return f"the TCP connection to {host}:{port} works; the broker closed the MQTT session (check the login)"
+        try:
+            ctx = ssl.create_default_context(cafile=cafile)
+        except (OSError, ssl.SSLError):
+            return f"the CA file {cafile!r} cannot be read or is not a certificate"
+        try:
+            with ctx.wrap_socket(sock, server_hostname=host):
+                pass
+        except ssl.SSLCertVerificationError as exc:
+            return f"the broker's TLS certificate is not accepted: {exc.verify_message}"
+        except (ssl.SSLError, OSError) as exc:
+            return f"the TLS handshake failed ({getattr(exc, 'reason', None) or type(exc).__name__})"
+    return f"TLS to {host}:{port} works; the broker closed the MQTT session (check the login and the ACL)"
 
 
 class Transport(abc.ABC):
@@ -72,11 +112,45 @@ class MqttTransport(Transport):
         self._acks: deque[str] = deque()  # appended by the network thread, drained by the node
         self._c.on_message = self._on_message
         self._c.on_connect = self._on_connect
+        self._c.on_connect_fail = self._on_connect_fail
+        self._where = (host, port, cafile)
+        self.problem: str | None = None  # the latest reason the broker could not be reached, None when it can
+        self._diagnosing = threading.Event()
+        self._last_diagnosis = 0.0
         self._c.reconnect_delay_set(min_delay=1, max_delay=5)  # LAN broker: retry often
         self._c.connect_async(host, port, keepalive=15)
         self._c.loop_start()
 
-    def _on_connect(self, *_a) -> None:
+    def _report(self, problem: str | None) -> None:
+        if problem != self.problem:  # say it when it changes, not on every retry
+            if problem:
+                log.warning("cannot use the broker: %s", problem)
+            else:
+                log.warning("the broker connection is back")
+            self.problem = problem
+
+    def _on_connect_fail(self, *_a) -> None:
+        # paho does not say why, so look once in a while, off the network thread
+        if self._diagnosing.is_set() or time.monotonic() - self._last_diagnosis < 30:
+            return
+        self._diagnosing.set()
+
+        def work() -> None:
+            try:
+                self._report(diagnose(*self._where))
+            except Exception:  # noqa: BLE001 - a diagnosis must never harm the connection
+                pass
+            finally:
+                self._last_diagnosis = time.monotonic()
+                self._diagnosing.clear()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_connect(self, _c=None, _u=None, _f=None, reason=None, *_a) -> None:
+        if reason is not None and getattr(reason, "is_failure", False):
+            self._report(f"the broker refused the login or the connection: {reason}")
+            return
+        self._report(None)
         self._unacked = None  # a new connection gets a fresh attempt
         if self._ack_topic:
             self._c.subscribe(self._ack_topic, qos=1)

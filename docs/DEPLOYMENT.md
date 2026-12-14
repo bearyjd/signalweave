@@ -70,6 +70,18 @@ settings a custom CA certificate, `secrets/ca.crt`. Checked once against Home As
 the same container network: counts and a presence entity appeared, updated, and the presence entity
 was removed on withdrawal.
 
+## When a node does not report
+- The edge log (`journalctl -u signalweave-edge`, or `podman logs`) says why it cannot use the broker, once, and
+  again when the reason changes: the name does not resolve, the connection is refused or times out, the broker's
+  certificate is not accepted (wrong CA file, or an address the certificate does not list: the reason is quoted),
+  or the TLS handshake works and the broker then refuses the login. When it recovers it says "the broker
+  connection is back". It never prints a password or key.
+- A settings command the node refuses (bad signature, wrong node, expired, replayed) is logged at the first
+  refusal and at the 10th, 100th, and so on, with the count. The counts are also in the node's `status()`.
+- On the dashboard, a settings command nobody has answered for two minutes reads "pending N min: no answer (node
+  offline, or its settings pushes are off)". The server cannot tell the two apart: a node started without
+  `SW_COMMAND_KEY` ignores commands without saying so to the server.
+
 ## Limits
 `SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;
 nothing is lost. `SW_DB_WARN_MB` (default 2048) makes the dashboard and the core log warn when the

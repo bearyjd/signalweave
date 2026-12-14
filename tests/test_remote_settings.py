@@ -339,7 +339,9 @@ def test_only_an_admin_can_push_and_only_known_nodes_and_sensors(tmp_path):
         assert admin.post("/api/nodes/n/settings", json=bad, headers=h).status_code == 422
     done = admin.post("/api/nodes/n/settings", json=body, headers=h)
     assert done.status_code == 200 and done.json()["state"] == "pending"
-    assert [(c["actor"], c["state"]) for c in client("operator").get("/api/commands").json()] == [("admin", "pending")]
+    listed = client("operator").get("/api/commands").json()
+    assert [(c["actor"], c["state"]) for c in listed] == [("admin", "pending")]
+    assert 0 <= listed[0]["waiting_s"] < 60  # the dashboard says "no answer" only after two minutes
     assert client("viewer").get("/api/commands").status_code == 403
 
 

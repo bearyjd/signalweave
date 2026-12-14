@@ -181,6 +181,11 @@ same privacy filter as any adapter's, so identifiers are still stopped there.
 `poll_timeout_s` is killed. A dead plugin is restarted no sooner than `restart_after_s` (30 s). Failures reach
 the normal degraded/failed handling with the exception type only, never text from the plugin.
 
+**Not available on stock Raspberry Pi OS.** Measured on a Pi 5 (kernel 6.18.65+rpt, 2026-12-13): the kernel has no
+Landlock (`CONFIG_SECURITY_LANDLOCK` is not set), so isolated plugins refuse to start there (fail closed). Seccomp is present. Options: a
+kernel with Landlock (Ubuntu's Pi kernel probably has it; not checked), a custom Pi kernel, or confining plugins another
+way (a container per plugin).
+
 **What it does not give you.** It does not limit CPU use; it does not stop the plugin reading what the allow
 list includes (a wide `read_paths` defeats it, and `/` is refused); it does not hide what the plugin senses
 from the plugin; a device in `devices` is fully usable by it; and it cannot stop a plugin from emitting
