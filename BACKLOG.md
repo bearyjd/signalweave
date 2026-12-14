@@ -54,6 +54,10 @@
     delivered 2357 B inside the window (the failed runs: 2357 and 2359 B). The proxy now cuts new connections too.
   - [x] An edge that cannot reach its broker now logs why (name, refused, timeout, certificate not accepted, login refused); refused settings commands are counted and logged at powers of ten and shown in `status()`; the dashboard says a command is unanswered after two minutes.
   - [x] The server sees whether a node takes pushes and how many commands it refused: `node.status` events, `/api/nodes` and the dashboard's Nodes table.
+  - [ ] `flaky-link.sh`, acks-lost phase: in all three passing runs the first cut swallowed nothing and the second
+    attempt (of 4 allowed) was used. Likely cause, not proven: the swallowed-bytes counter is first read about 2 s after
+    the cut, when publishing has all but stopped (ADR-0012 stall guard). Reading it just before the cut would count
+    every byte the cut loses. The printed count for new connections is also summed over attempts.
   - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
     due (seen: about 15, 16, 22 and 23 s); measured, not a defect.
   - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.
