@@ -80,7 +80,9 @@ was removed on withdrawal.
   refusal and at the 10th, 100th, and so on, with the count. The counts are also in the node's `status()`.
 - Each edge process reports about itself (`node.status`) at start and every 5 minutes: whether it takes settings
   pushes, refused commands, and its spool backlog. The dashboard's Nodes table (Admin, operators and admins) shows
-  the latest report, and marks it silent after 15 minutes.
+  the latest report, and marks it silent after 15 minutes. Silence is judged on the report's own timestamp, so a
+  node whose clock is more than 15 minutes slow reads "silent" while it is running. After 7 days without a report
+  retention removes the last one, and the node reads "unknown" again.
 - So a pending settings command reads "this node has settings pushes switched off" (started without
   `SW_COMMAND_KEY`: it ignores commands without answering) or "node silent since ..." (offline, or it cannot
   reach the broker). For a node that has never reported (an older edge) the server cannot tell the two apart, and a

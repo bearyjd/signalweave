@@ -248,7 +248,11 @@ async function admin() {
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
-  if (me.role === "viewer") { $("#storage").replaceChildren(el("caption", "Requires the operator role.")); return; }
+  if (me.role === "viewer") {
+    $("#storage").replaceChildren(el("caption", "Requires the operator role."));
+    ["#nodes", "#adapters", "#commands"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
+    return;
+  }
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
   const commands = await api("/api/commands");

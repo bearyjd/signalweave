@@ -365,8 +365,9 @@ class CoreService:
     # -- queries -----------------------------------------------------------
     def events(self, event_type: str | None = None, since: str | None = None,
                include_synthetic: bool = True, *, until: str | None = None, prefix: str | None = None,
-               limit: int | None = None) -> list[dict[str, Any]]:
-        """Oldest first. With `limit`, the most recent `limit` matches."""
+               limit: int | None = None, exclude: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        """Oldest first. With `limit`, the most recent `limit` matches. `exclude`: event type prefixes to leave
+        out, before the limit is applied."""
         q, args = "SELECT body FROM events WHERE 1=1", []
         if event_type:
             q += " AND event_type=?"
@@ -374,6 +375,9 @@ class CoreService:
         if prefix:
             q += " AND substr(event_type, 1, ?)=?"
             args += [len(prefix), prefix]
+        for hidden in exclude:
+            q += " AND substr(event_type, 1, ?)!=?"
+            args += [len(hidden), hidden]
         if since:
             q += " AND ts>=?"
             args.append(sort_key(since))
@@ -434,8 +438,11 @@ class CoreService:
         All report fields are None for a node that never reported: unknown is not the same as off."""
         out = []
         for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
-            row = self.db.execute("SELECT body FROM events WHERE node_id=? AND event_type='node.status' "
-                                  "ORDER BY ts DESC LIMIT 1", (node,)).fetchone()
+            # The supervisor's own, latest to arrive: the node's clock may step back, and another of its
+            # sensor ids (a plugin) must not speak for it.
+            row = self.db.execute("SELECT body FROM events WHERE node_id=? AND sensor_id=? AND "
+                                  "event_type='node.status' ORDER BY rowid DESC LIMIT 1",
+                                  (node, f"{node}-supervisor")).fetchone()
             event = json.loads(row[0]) if row else None
             meta = event["metadata"] if event else {}
             out.append({"node_id": node, "reported": event["timestamp"] if event else None,

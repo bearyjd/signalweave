@@ -187,3 +187,19 @@ def test_a_push_says_when_the_node_reports_pushes_off_and_is_queued_anyway(tmp_p
                                        headers=H)
     assert answer.status_code == 200 and answer.json()["state"] == "pending"
     assert answer.json().get("pushes") == said
+
+
+def test_hidden_events_do_not_use_up_a_viewers_limit(tmp_path):
+    from signalweave_events import make_event
+
+    app = node_reports(tmp_path, remote=True)
+    core = CoreService(str(tmp_path / "nodes.db"))
+    later = datetime.now(timezone.utc) + timedelta(seconds=30)
+    for i in range(3):  # newer than everything a viewer may see
+        hidden = make_event(sensor_id="n-supervisor", node_id="n", event_type="node.status",
+                            when=later + timedelta(seconds=i), adapter="edge-supervisor", synthetic=True,
+                            metadata={"remote_settings": True, "commands_refused": 0})
+        assert core.ingest(json.dumps(hidden.to_dict()), later) == "accepted"
+    core.close()
+    seen = client(app, "viewer").get("/api/events?limit=2").json()
+    assert len(seen) == 2 and all(e["event_type"] != "node.status" for e in seen)

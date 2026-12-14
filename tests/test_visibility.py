@@ -15,12 +15,13 @@ from pathlib import Path
 import pytest
 from signalweave_adapter_env import SimWeather
 from signalweave_core import CoreService
+from signalweave_edge.config import EdgeConfig, build_adapters
 from signalweave_edge.node import EdgeNode
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.remote import RemoteControl, RemoteState
 from signalweave_edge.spool import Spool
 from signalweave_edge.transport import MemoryTransport, MqttTransport, diagnose
-from signalweave_events import format_ts, validate_event
+from signalweave_events import format_ts, make_event, validate_event
 from signalweave_events.commands import sign
 from signalweave_events.privacy import violation
 from signalweave_sim import Scenario, run_scenario
@@ -167,7 +168,8 @@ def test_a_node_says_whether_it_takes_settings_at_start_and_then_every_interval(
     assert (first["sensor_id"], first["stage"], first["privacy_class"], first["retention_category"]) == (
         "n-supervisor", "aggregate", "operational", "short")
     assert first["provenance"]["synthetic"] is True
-    assert first["event_id"] == hashlib.sha1(f"n:status:{int(T0.timestamp())}:True".encode()).hexdigest()[:32]
+    key = f"n:status:{node._status_run}:1:{int(T0.timestamp())}:True"
+    assert first["event_id"] == hashlib.sha1(key.encode()).hexdigest()[:32]
 
 
 def test_status_is_off_unless_asked_for():
@@ -192,7 +194,7 @@ def test_the_next_status_counts_refused_commands_by_reason():
 def test_the_status_reports_the_spool_and_what_the_privacy_filter_dropped():
     node, transport = status_node()
     transport.up = False
-    node.privacy.dropped.update({"masked_zone": 2, "invalid_label": 1})
+    node.privacy.dropped.update({"invalid_label": 1, "unregistered_metadata": 2})
     node.spool.evicted = 4
     node.tick(T0)
     node.tick(T0 + timedelta(seconds=300))
@@ -243,3 +245,76 @@ def test_core_keeps_the_latest_report_marks_it_stale_and_does_not_count_it_as_a_
     assert report["node_id"] == "n" and report["reported"] == format_ts(T0 + timedelta(seconds=300))
     assert report["remote_settings"] is False and report["stale"] is False and report["commands_refused"] == 0
     assert core.node_status(T0 + timedelta(seconds=1201))[0]["stale"] is True
+
+
+class Emits(SimWeather):
+    """A weather sensor that, instead, reports whatever it is told to on each poll."""
+
+    def __init__(self, **event):
+        super().__init__("n-wx", "n", {"seed": 1})
+        self.event = event
+
+    def poll(self, now):
+        args = dict(sensor_id="n-wx", node_id="n", event_type="weather.observation", when=now, adapter="sim-weather",
+                    synthetic=True, metadata={"temp_c": 1.0})
+        return [make_event(**{**args, **self.event})]
+
+
+@pytest.mark.parametrize("event,dropped", [({"zone": "hidden"}, 0), ({"metadata": {"temp_c": "warm"}}, 1)])
+def test_the_status_counts_this_ticks_privacy_drops_but_never_those_in_masked_zones(event, dropped):
+    transport = MemoryTransport()
+    node = EdgeNode("n", [Emits(**event)], PrivacyFilter(PrivacyPolicy("production", frozenset({"hidden"})), "n"),
+                    Spool(), transport, status_s=300)
+    node.start()
+    node.tick(T0)
+    assert sum(node.privacy.dropped.values()) == 1
+    assert sent_statuses(transport)[0]["metadata"]["privacy_dropped"] == dropped
+
+
+def test_events_already_acknowledged_are_not_counted_as_backlog():
+    transport = MemoryTransport()
+    node = EdgeNode("n", [SimWeather("n-wx", "n", {"seed": 1})],
+                    PrivacyFilter(PrivacyPolicy("production", frozenset()), "n"), Spool(), transport,
+                    require_ack=True, status_s=300)
+    node.start()
+    node.tick(T0)
+    transport.drain_acks = lambda: [json.loads(p)["event_id"] for _, p in transport.log]  # they arrive just now
+    node.tick(T0 + timedelta(seconds=300))
+    assert sent_statuses(transport)[-1]["metadata"]["spool_backlog"] == 0
+
+
+def test_status_ids_differ_when_the_clock_repeats_a_second():
+    node, transport = status_node()
+    for seconds in (0, -600, 0):  # the clock steps back and comes by the same second again
+        node.tick(T0 + timedelta(seconds=seconds))
+    other, after_restart = status_node()
+    other.tick(T0)
+    ids = [e["event_id"] for e in sent_statuses(transport) + sent_statuses(after_restart)]
+    assert len(ids) == 4 and len(set(ids)) == 4
+
+
+def status_event(sensor, when, *, remote):
+    return json.dumps(make_event(
+        sensor_id=sensor, node_id="n", event_type="node.status", when=when, adapter="edge-supervisor",
+        synthetic=True, stage="aggregate", retention_category="short",
+        metadata={"remote_settings": remote, "commands_refused": 0}).to_dict())
+
+
+def test_the_report_that_arrived_last_wins_even_with_an_earlier_timestamp():
+    core = CoreService()
+    for when, remote in ((T0, True), (T0 - timedelta(hours=1), False)):  # the node's clock stepped back
+        assert core.ingest(status_event("n-supervisor", when, remote=remote), T0) == "accepted"
+    (report,) = core.node_status(T0)
+    assert report["remote_settings"] is False and report["reported"] == format_ts(T0 - timedelta(hours=1))
+
+
+def test_only_the_supervisors_own_report_counts():
+    core = CoreService()
+    assert core.ingest(status_event("n-supervisor", T0, remote=False), T0) == "accepted"
+    assert core.ingest(status_event("n-tank", T0 + timedelta(seconds=1), remote=True), T0) == "accepted"
+    assert core.node_status(T0)[0]["remote_settings"] is False
+
+
+def test_no_adapter_may_take_the_supervisors_id():
+    with pytest.raises(ValueError, match="reserved"):
+        build_adapters(EdgeConfig(adapters=[{"type": "sim-weather", "id": "supervisor"}]))

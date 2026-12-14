@@ -166,10 +166,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/events")
     def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
                who=Depends(viewer), c: CoreService = Depends(core)):
-        found = c.events(type, prefix=prefix, limit=limit)
-        if who["role"] == "viewer":  # who is at home, and how the sensors are laid out, are for operators
-            found = [e for e in found if not e["event_type"].startswith(OPERATOR_ONLY)]
-        return hide_location(found, who["role"])
+        # who is at home, and how the sensors are laid out, are for operators
+        hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
+        return hide_location(c.events(type, prefix=prefix, limit=limit, exclude=hidden), who["role"])
 
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
