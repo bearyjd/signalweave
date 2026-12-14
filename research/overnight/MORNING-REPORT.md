@@ -78,7 +78,7 @@ repository or using the Pi.
 ## Open measurements
 GPS offset and jitter; camera frame rate and detector accuracy; SDR level and frequency calibration; whether the padded
 blocks are contiguous in time; 5 MSPS reads through SoapySDR (they time out); cable pull and power cycle; arm64 build;
-idle-machine summary benchmark; pipelined publishing's gain.
+  pipelined publishing's gain.
 
 ## Commands for you
 ```bash
