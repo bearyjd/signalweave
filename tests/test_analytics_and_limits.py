@@ -132,7 +132,7 @@ def test_a_camera_describes_itself_and_its_zones_once_an_hour_but_never_its_mask
     assert all(CoreService().ingest(json.dumps(e), T0) == "accepted" for e in sent)
 
 
-def test_a_sensor_that_cannot_describe_itself_still_polls():
+def test_a_sensor_that_cannot_describe_itself_still_polls(caplog):
     from signalweave_sdk import SensorAdapter
 
     class Mute(SensorAdapter):
@@ -142,7 +142,10 @@ def test_a_sensor_that_cannot_describe_itself_still_polls():
         def poll(self, now):
             return []
 
+    caplog.set_level("DEBUG", logger="signalweave.edge")
     assert _described(Mute("m", "n", {}), times=(0, 10)) == []
+    said = [r.getMessage() for r in caplog.records if "describe itself" in r.getMessage()]
+    assert said == ["sensor m cannot describe itself yet: NotImplementedError"]  # once, not every tick
 
 
 def test_a_sensor_that_is_not_ready_on_the_first_tick_is_described_on_a_later_one():

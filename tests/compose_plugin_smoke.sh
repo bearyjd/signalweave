@@ -14,7 +14,7 @@ tmp=$(mktemp -d)
 # Set everything compose.secure.yml reads, so that nothing from the caller's environment changes the stack.
 export SW_SECRETS=$tmp/secrets SW_MQTT_PORT=28401 SW_API_PORT=28402 SW_MQTT_BIND=127.0.0.1 SW_API_BIND=127.0.0.1
 export SW_NODE_ID=node-a SW_MQTT_HOST=mqtt SW_MQTT_REMOTE_PORT=8883 SW_COMMAND_KEY=/dev/null
-export SW_HOSTNAME=localhost SW_HOMEASSISTANT=0
+export SW_HOSTNAME=localhost SW_HOMEASSISTANT=0 SW_TIMEZONE=UTC SW_NODE_RATE=50 SW_DB_WARN_MB=2048
 dc() { $COMPOSE -p $P -f compose.secure.yml -f tests/compose.plugin.yml --profile full "$@"; }
 cleanup() {
   dc down -v >/dev/null 2>&1 || true
@@ -26,7 +26,7 @@ cid() { $ENGINE ps -aq --filter "label=com.docker.compose.project=$P" --filter "
 ok() { echo "ok: $1"; }
 die() {  # keep full logs: the stack is destroyed on exit
   echo "FAIL: $1"
-  local log=${SW_SMOKE_LOG:-/tmp/sw-plugin-smoke.log}
+  local log=${SW_SMOKE_LOG:-$(mktemp "${TMPDIR:-/tmp}/sw-plugin-smoke-log.XXXXXX")}  # outside $tmp, which is removed
   for s in mqtt core edge api; do echo "--- $s"; $ENGINE ps -a --filter "id=$(cid $s)" --format '{{.Status}}'; $ENGINE logs "$(cid $s)" 2>&1; done > "$log" || true
   echo "container logs saved to $log"; exit 1
 }
@@ -67,9 +67,18 @@ api -H 'content-type: application/json' -d '{"username":"smoke","password":"smok
   && grep -q admin "$tmp/login" || die "login"
 
 # Each plugin is listed with what it says it is. It is not ready on the node's first tick, so the node has to
-# describe it on a later one. The description is queued before the plugin's first events, which have arrived.
-listed=$(api "$url/adapters" | python3 -c 'import json,sys
-print(*sorted(a["sensor_id"] for a in json.load(sys.stdin) if a["adapter"] == "probe"))') || die "cannot list adapters"
+# describe it on a later one. Poll: the node can publish a description before core has subscribed, and what core
+# does not acknowledge is sent again only after 30 s.
+probes() {
+  api "$url/adapters" | python3 -c 'import json,sys
+print(*sorted(a["sensor_id"] for a in json.load(sys.stdin) if a["adapter"] == "probe"))'
+}
+listed=""
+for _ in $(seq 35); do
+  listed=$(probes 2>/dev/null || true)
+  [ "$listed" = "node-a-plugin node-a-spinner" ] && break
+  sleep 2
+done
 [ "$listed" = "node-a-plugin node-a-spinner" ] && ok "both plugins are listed by /api/adapters" || die "adapters listed: $listed"
 
 # The spinner, as the API shows it. It alternates: killed (degraded until it returns data again, at least the
@@ -90,12 +99,16 @@ grep -qF 'adapter node-a-spinner failed: RuntimeError: the plugin used more CPU 
   && ok "it was killed by the CPU limit" || die "no CPU-limit kill in the edge log"
 
 others="node-a-gps:gps.fix node-a-sdr:rf.band_power node-a-wx:weather.observation node-a-plugin:weather.observation"
-declare -A before
-for o in $others; do before[$o]=$(events_of "${o%%:*}" "${o#*:}") || die "cannot count ${o%%:*}"; done
+# Only events stamped after this moment count: a backlog delivered late proves nothing. Same clock as the edge's
+# (one host), and the same fixed-width form as core's ts column.
+since=$($ENGINE exec "$(cid core)" python -c \
+  'from datetime import datetime,timezone; print(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))') \
+  || die "cannot read the time"
 sleep 30  # more than one further kill and restart of the spinner
 for o in $others; do
-  now=$(events_of "${o%%:*}" "${o#*:}") || die "cannot count ${o%%:*}"
-  [ "$now" -gt "${before[$o]}" ] && ok "${o%%:*} keeps reporting (${before[$o]} -> $now)" || die "${o%%:*} stopped at $now"
+  new=$(count "select count(*) from events where sensor_id='${o%%:*}' and event_type='${o#*:}' and ts>'$since'") \
+    || die "cannot count ${o%%:*}"
+  [ "$new" -gt 0 ] && ok "${o%%:*} keeps reporting ($new new)" || die "${o%%:*} stopped reporting"
 done
 [ "$(count "select count(*) from events where event_type='sensor.health' and sensor_id in ('node-a-gps','node-a-sdr','node-a-wx','node-a-plugin') and json_extract(body,'\$.metadata.state') in ('degraded','failed')")" = 0 ] \
   && ok "none of the others was ever degraded or failed" || die "another adapter faulted"
