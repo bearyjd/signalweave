@@ -1,0 +1,16 @@
+2026-12-14T09:09:49Z starting sw-int-srv (building localhost/signalweave:sw-int)
+2026-12-14T09:10:07Z edge running; measuring for 30 minutes
+2026-12-14T09:15:08Z sample: {"alive": true, "rows": 716, "backlog": 0, "rss_mib": 56.9, "cpu_percent_of_one_core": 3.28, "throttled": "0x0", "temp": "47.7'C"}
+2026-12-14T09:20:08Z sample: {"alive": true, "rows": 750, "backlog": 0, "rss_mib": 56.9, "cpu_percent_of_one_core": 3.14, "throttled": "0x0", "temp": "46.1'C"}
+2026-12-14T09:25:09Z sample: {"alive": true, "rows": 777, "backlog": 1, "rss_mib": 56.9, "cpu_percent_of_one_core": 3.2, "throttled": "0x0", "temp": "47.7'C"}
+2026-12-14T09:30:09Z sample: {"alive": true, "rows": 813, "backlog": 0, "rss_mib": 56.9, "cpu_percent_of_one_core": 3.15, "throttled": "0x0", "temp": "47.2'C"}
+2026-12-14T09:35:10Z sample: {"alive": true, "rows": 844, "backlog": 0, "rss_mib": 56.9, "cpu_percent_of_one_core": 3.19, "throttled": "0x0", "temp": "47.7'C"}
+2026-12-14T09:40:08Z sample: {"alive": true, "rows": 874, "backlog": 0, "rss_mib": 56.9, "cpu_percent_of_one_core": 3.16, "throttled": "0x0", "temp": "47.7'C"}
+2026-12-14T09:40:08Z check 1: pass (reported 2026-12-14T09:40:06.903281Z, stale False, remote_settings True)
+2026-12-14T09:40:23Z check 4: pass (disabled: command applied, sensor disabled; ok: command applied, sensor ok)
+2026-12-14T09:40:27Z check 5: pass (43 passed, 0 failed)
+2026-12-14T09:40:27Z check 6: pass (880 rows in the spool, 880 marked sent, 0 of those not in core, 0 rows not in core at all, backlog 0)
+2026-12-14T09:40:28Z sample: {"alive": true, "rows": 880, "backlog": 0, "rss_mib": 56.9, "cpu_percent_of_one_core": 3.18, "throttled": "0x0", "temp": "47.7'C"}
+2026-12-14T09:40:28Z check 2: pass (30 events (need 25), 0 not from the real radio, 0 without the uncalibrated flag)
+2026-12-14T09:40:28Z check 3: pass (801 events from simulated adapters, 0 not marked synthetic)
+2026-12-14T09:40:33Z evidence in /home/user/workspace/bearyjd/signalweave/research/overnight/20261214T090948Z-w8

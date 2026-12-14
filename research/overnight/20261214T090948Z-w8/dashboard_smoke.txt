@@ -1,0 +1,45 @@
+ok   signed out: /api/summary is refused  (401)
+ok   signed out: /api/events is refused  (401)
+ok   signed out: /api/audit is refused  (401)
+ok   signed out: /api/export is refused  (401)
+ok   wrong password is refused  (wrong user name or password)
+ok   sign in  (admin (admin))
+ok   session cookie is HttpOnly and SameSite=Strict
+ok   overview: four summary cards  (Sensors reporting 4 of 4; Arrivals, last 24 h 301; Vehicles present 9; Median visit 10 min)
+ok   overview: sensors listed  (4)
+ok   overview: events listed  (40)
+ok   overview: property zones drawn from the camera's report  (2)
+ok   overview: sensors show how long a poll takes
+ok   overview: an admin gets the zone editor
+ok   overview: clicking the map places corners  (3)
+ok   overview: cancelling leaves the editor
+ok   activity: arrivals chart has a bar per day  (1 bars)
+ok   activity: heat map covers seven days
+ok   activity: coverage note shown  (1 day(s) lack enough history to judge (needs 3 earlier same weekdays). 1 day(s) have incomplete data.)
+ok   activity: weekly totals  (1)
+ok   activity: wet and dry comparison  (Not enough wet and dry days yet to compare (needs 3 of each).)
+ok   activity: visits by zone  (2)
+ok   radio: a power chart per band  (1 charts, 1 waterfalls)
+ok   radio: a waterfall per band  (1 of 1)
+ok   admin: storage listed  (13)
+ok   admin: nodes listed  (['node-pi'])
+ok   admin: audit chain intact  (Hash chain intact.)
+ok   admin: adapters listed  (4)
+ok   admin: an admin can switch adapters  (4)
+ok   admin: the settings history is shown
+ok   admin: audit records listed  (8)
+ok   admin: export gives JSON lines for the chosen day only  (880 events from 2026-12-14)
+ok   layout: Overview fits 1100px
+ok   layout: Activity fits 1100px
+ok   layout: Radio fits 1100px
+ok   layout: Admin fits 1100px
+ok   layout: Overview fits 390px
+ok   layout: Activity fits 390px
+ok   layout: Radio fits 390px
+ok   layout: Admin fits 390px
+ok   sign out ends the session  (401)
+skip handover to a viewer: SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set
+ok   no unexpected failed requests
+ok   no script errors
+ok   nothing loaded from outside the server
+43 passed, 0 failed

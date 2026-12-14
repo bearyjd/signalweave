@@ -1,0 +1,1112 @@
+1797239393: Note: It is recommended to replace `message_size_limit` with `max_packet_size`.
+1797239393: Info: running mosquitto as user: mosquitto.
+1797239393: mosquitto version 2.1.4 starting
+1797239393: Config loaded from /etc/mosquitto/mosquitto.conf.
+1797239393: Bridge support available.
+1797239393: Persistence support available.
+1797239393: TLS support available.
+1797239393: TLS-PSK support available.
+1797239393: Websockets support available.
+1797239393: Warning: File /etc/mosquitto/passwd has world readable permissions. Future versions will refuse to load this file.
+To fix this, use `chmod 0700 /etc/mosquitto/passwd`.
+
+1797239393: Warning: File /etc/mosquitto/passwd owner is not mosquitto. Future versions will refuse to load this file.To fix this, use `chown mosquitto /etc/mosquitto/passwd`.
+
+1797239393: Warning: File /etc/mosquitto/passwd group is not mosquitto. Future versions will refuse to load this file.
+
+1797239393: Plugin builtin-security has registered to receive 'basic-auth' events.
+1797239393: Warning: File /etc/mosquitto/acl has world readable permissions. Future versions will refuse to load this file.
+To fix this, use `chmod 0700 /etc/mosquitto/acl`.
+
+1797239393: Warning: File /etc/mosquitto/acl owner is not mosquitto. Future versions will refuse to load this file.To fix this, use `chown mosquitto /etc/mosquitto/acl`.
+
+1797239393: Warning: File /etc/mosquitto/acl group is not mosquitto. Future versions will refuse to load this file.
+
+1797239393: Plugin builtin-security has registered to receive 'acl-check' events.
+1797239393: Opening ipv4 listen socket on port 8883.
+1797239393: Opening ipv6 listen socket on port 8883.
+1797239393: mosquitto version 2.1.4 running
+1797239393: New connection from 127.0.0.1:38169 on port 8883.
+1797239393: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239393: Client 127.0.0.1 [127.0.0.1:38169] disconnected: Protocol error.
+1797239394: New connection from 10.89.0.3:51725 on port 8883.
+1797239394: New client connected from 10.89.0.3:51725 as core (p5, c0, k60, u'core').
+1797239394: Client core negotiated TLSv1.3 cipher TLS_AES_256_GCM_SHA384
+1797239398: New connection from 127.0.0.1:43891 on port 8883.
+1797239398: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239398: Client 127.0.0.1 [127.0.0.1:43891] disconnected: Protocol error.
+1797239402: New connection from 10.89.0.2:38504 on port 8883.
+1797239402: New client connected from 10.89.0.2:38504 as node-pi (p5, c1, k15, u'node-pi').
+1797239402: Client node-pi negotiated TLSv1.3 cipher TLS_AES_256_GCM_SHA384
+1797239404: New connection from 127.0.0.1:43267 on port 8883.
+1797239404: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239404: Client 127.0.0.1 [127.0.0.1:43267] disconnected: Protocol error.
+1797239410: New connection from 127.0.0.1:43995 on port 8883.
+1797239410: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239410: Client 127.0.0.1 [127.0.0.1:43995] disconnected: Protocol error.
+1797239416: New connection from 127.0.0.1:46841 on port 8883.
+1797239416: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239416: Client 127.0.0.1 [127.0.0.1:46841] disconnected: Protocol error.
+1797239422: New connection from 127.0.0.1:36007 on port 8883.
+1797239422: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239422: Client 127.0.0.1 [127.0.0.1:36007] disconnected: Protocol error.
+1797239423: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239428: New connection from 127.0.0.1:44931 on port 8883.
+1797239428: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239428: Client 127.0.0.1 [127.0.0.1:44931] disconnected: Protocol error.
+1797239433: New connection from 127.0.0.1:45233 on port 8883.
+1797239433: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239433: Client 127.0.0.1 [127.0.0.1:45233] disconnected: Protocol error.
+1797239439: New connection from 127.0.0.1:33917 on port 8883.
+1797239439: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239439: Client 127.0.0.1 [127.0.0.1:33917] disconnected: Protocol error.
+1797239444: New connection from 127.0.0.1:32817 on port 8883.
+1797239444: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239444: Client 127.0.0.1 [127.0.0.1:32817] disconnected: Protocol error.
+1797239450: New connection from 127.0.0.1:33307 on port 8883.
+1797239450: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239450: Client 127.0.0.1 [127.0.0.1:33307] disconnected: Protocol error.
+1797239454: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239456: New connection from 127.0.0.1:34135 on port 8883.
+1797239456: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239456: Client 127.0.0.1 [127.0.0.1:34135] disconnected: Protocol error.
+1797239462: New connection from 127.0.0.1:46825 on port 8883.
+1797239462: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239462: Client 127.0.0.1 [127.0.0.1:46825] disconnected: Protocol error.
+1797239467: New connection from 127.0.0.1:37647 on port 8883.
+1797239467: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239467: Client 127.0.0.1 [127.0.0.1:37647] disconnected: Protocol error.
+1797239473: New connection from 127.0.0.1:33579 on port 8883.
+1797239473: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239473: Client 127.0.0.1 [127.0.0.1:33579] disconnected: Protocol error.
+1797239478: New connection from 127.0.0.1:45051 on port 8883.
+1797239478: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239478: Client 127.0.0.1 [127.0.0.1:45051] disconnected: Protocol error.
+1797239484: New connection from 127.0.0.1:39773 on port 8883.
+1797239484: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239484: Client 127.0.0.1 [127.0.0.1:39773] disconnected: Protocol error.
+1797239485: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239489: New connection from 127.0.0.1:40905 on port 8883.
+1797239489: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239489: Client 127.0.0.1 [127.0.0.1:40905] disconnected: Protocol error.
+1797239495: New connection from 127.0.0.1:39419 on port 8883.
+1797239495: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239495: Client 127.0.0.1 [127.0.0.1:39419] disconnected: Protocol error.
+1797239500: New connection from 127.0.0.1:46865 on port 8883.
+1797239500: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239500: Client 127.0.0.1 [127.0.0.1:46865] disconnected: Protocol error.
+1797239506: New connection from 127.0.0.1:33215 on port 8883.
+1797239506: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239506: Client 127.0.0.1 [127.0.0.1:33215] disconnected: Protocol error.
+1797239512: New connection from 127.0.0.1:42859 on port 8883.
+1797239512: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239512: Client 127.0.0.1 [127.0.0.1:42859] disconnected: Protocol error.
+1797239516: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239517: New connection from 127.0.0.1:41837 on port 8883.
+1797239517: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239517: Client 127.0.0.1 [127.0.0.1:41837] disconnected: Protocol error.
+1797239523: New connection from 127.0.0.1:39501 on port 8883.
+1797239523: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239523: Client 127.0.0.1 [127.0.0.1:39501] disconnected: Protocol error.
+1797239529: New connection from 127.0.0.1:41023 on port 8883.
+1797239529: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239529: Client 127.0.0.1 [127.0.0.1:41023] disconnected: Protocol error.
+1797239534: New connection from 127.0.0.1:34217 on port 8883.
+1797239534: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239534: Client 127.0.0.1 [127.0.0.1:34217] disconnected: Protocol error.
+1797239540: New connection from 127.0.0.1:46785 on port 8883.
+1797239540: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239540: Client 127.0.0.1 [127.0.0.1:46785] disconnected: Protocol error.
+1797239546: New connection from 127.0.0.1:38423 on port 8883.
+1797239546: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239546: Client 127.0.0.1 [127.0.0.1:38423] disconnected: Protocol error.
+1797239547: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239552: New connection from 127.0.0.1:46661 on port 8883.
+1797239552: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239552: Client 127.0.0.1 [127.0.0.1:46661] disconnected: Protocol error.
+1797239557: New connection from 127.0.0.1:38159 on port 8883.
+1797239557: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239557: Client 127.0.0.1 [127.0.0.1:38159] disconnected: Protocol error.
+1797239563: New connection from 127.0.0.1:39463 on port 8883.
+1797239563: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239563: Client 127.0.0.1 [127.0.0.1:39463] disconnected: Protocol error.
+1797239568: New connection from 127.0.0.1:43463 on port 8883.
+1797239568: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239568: Client 127.0.0.1 [127.0.0.1:43463] disconnected: Protocol error.
+1797239574: New connection from 127.0.0.1:42299 on port 8883.
+1797239574: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239574: Client 127.0.0.1 [127.0.0.1:42299] disconnected: Protocol error.
+1797239578: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239579: New connection from 127.0.0.1:32837 on port 8883.
+1797239579: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239579: Client 127.0.0.1 [127.0.0.1:32837] disconnected: Protocol error.
+1797239584: New connection from 127.0.0.1:41991 on port 8883.
+1797239584: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239584: Client 127.0.0.1 [127.0.0.1:41991] disconnected: Protocol error.
+1797239590: New connection from 127.0.0.1:38849 on port 8883.
+1797239590: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239590: Client 127.0.0.1 [127.0.0.1:38849] disconnected: Protocol error.
+1797239595: New connection from 127.0.0.1:39843 on port 8883.
+1797239595: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239595: Client 127.0.0.1 [127.0.0.1:39843] disconnected: Protocol error.
+1797239600: New connection from 127.0.0.1:34871 on port 8883.
+1797239600: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239600: Client 127.0.0.1 [127.0.0.1:34871] disconnected: Protocol error.
+1797239605: New connection from 127.0.0.1:35277 on port 8883.
+1797239605: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239605: Client 127.0.0.1 [127.0.0.1:35277] disconnected: Protocol error.
+1797239609: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239611: New connection from 127.0.0.1:34459 on port 8883.
+1797239611: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239611: Client 127.0.0.1 [127.0.0.1:34459] disconnected: Protocol error.
+1797239616: New connection from 127.0.0.1:34143 on port 8883.
+1797239616: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239616: Client 127.0.0.1 [127.0.0.1:34143] disconnected: Protocol error.
+1797239622: New connection from 127.0.0.1:46051 on port 8883.
+1797239622: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239622: Client 127.0.0.1 [127.0.0.1:46051] disconnected: Protocol error.
+1797239627: New connection from 127.0.0.1:43823 on port 8883.
+1797239627: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239627: Client 127.0.0.1 [127.0.0.1:43823] disconnected: Protocol error.
+1797239632: New connection from 127.0.0.1:45309 on port 8883.
+1797239632: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239632: Client 127.0.0.1 [127.0.0.1:45309] disconnected: Protocol error.
+1797239638: New connection from 127.0.0.1:37499 on port 8883.
+1797239638: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239638: Client 127.0.0.1 [127.0.0.1:37499] disconnected: Protocol error.
+1797239640: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239643: New connection from 127.0.0.1:46809 on port 8883.
+1797239643: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239643: Client 127.0.0.1 [127.0.0.1:46809] disconnected: Protocol error.
+1797239648: New connection from 127.0.0.1:33489 on port 8883.
+1797239648: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239648: Client 127.0.0.1 [127.0.0.1:33489] disconnected: Protocol error.
+1797239653: New connection from 127.0.0.1:46439 on port 8883.
+1797239653: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239653: Client 127.0.0.1 [127.0.0.1:46439] disconnected: Protocol error.
+1797239659: New connection from 127.0.0.1:38813 on port 8883.
+1797239659: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239659: Client 127.0.0.1 [127.0.0.1:38813] disconnected: Protocol error.
+1797239664: New connection from 127.0.0.1:39549 on port 8883.
+1797239664: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239664: Client 127.0.0.1 [127.0.0.1:39549] disconnected: Protocol error.
+1797239670: New connection from 127.0.0.1:40799 on port 8883.
+1797239670: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239670: Client 127.0.0.1 [127.0.0.1:40799] disconnected: Protocol error.
+1797239671: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239675: New connection from 127.0.0.1:39045 on port 8883.
+1797239675: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239675: Client 127.0.0.1 [127.0.0.1:39045] disconnected: Protocol error.
+1797239681: New connection from 127.0.0.1:33795 on port 8883.
+1797239681: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239681: Client 127.0.0.1 [127.0.0.1:33795] disconnected: Protocol error.
+1797239687: New connection from 127.0.0.1:33587 on port 8883.
+1797239687: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239687: Client 127.0.0.1 [127.0.0.1:33587] disconnected: Protocol error.
+1797239692: New connection from 127.0.0.1:44631 on port 8883.
+1797239692: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239692: Client 127.0.0.1 [127.0.0.1:44631] disconnected: Protocol error.
+1797239698: New connection from 127.0.0.1:43885 on port 8883.
+1797239698: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239698: Client 127.0.0.1 [127.0.0.1:43885] disconnected: Protocol error.
+1797239702: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239703: New connection from 127.0.0.1:38047 on port 8883.
+1797239703: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239703: Client 127.0.0.1 [127.0.0.1:38047] disconnected: Protocol error.
+1797239709: New connection from 127.0.0.1:40383 on port 8883.
+1797239709: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239709: Client 127.0.0.1 [127.0.0.1:40383] disconnected: Protocol error.
+1797239715: New connection from 127.0.0.1:35461 on port 8883.
+1797239715: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239715: Client 127.0.0.1 [127.0.0.1:35461] disconnected: Protocol error.
+1797239720: New connection from 127.0.0.1:40275 on port 8883.
+1797239720: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239720: Client 127.0.0.1 [127.0.0.1:40275] disconnected: Protocol error.
+1797239726: New connection from 127.0.0.1:43303 on port 8883.
+1797239726: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239726: Client 127.0.0.1 [127.0.0.1:43303] disconnected: Protocol error.
+1797239731: New connection from 127.0.0.1:46207 on port 8883.
+1797239731: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239731: Client 127.0.0.1 [127.0.0.1:46207] disconnected: Protocol error.
+1797239733: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239737: New connection from 127.0.0.1:46049 on port 8883.
+1797239737: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239737: Client 127.0.0.1 [127.0.0.1:46049] disconnected: Protocol error.
+1797239743: New connection from 127.0.0.1:43835 on port 8883.
+1797239743: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239743: Client 127.0.0.1 [127.0.0.1:43835] disconnected: Protocol error.
+1797239749: New connection from 127.0.0.1:40067 on port 8883.
+1797239749: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239749: Client 127.0.0.1 [127.0.0.1:40067] disconnected: Protocol error.
+1797239755: New connection from 127.0.0.1:43431 on port 8883.
+1797239755: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239755: Client 127.0.0.1 [127.0.0.1:43431] disconnected: Protocol error.
+1797239761: New connection from 127.0.0.1:43709 on port 8883.
+1797239761: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239761: Client 127.0.0.1 [127.0.0.1:43709] disconnected: Protocol error.
+1797239764: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239767: New connection from 127.0.0.1:33005 on port 8883.
+1797239767: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239767: Client 127.0.0.1 [127.0.0.1:33005] disconnected: Protocol error.
+1797239772: New connection from 127.0.0.1:44525 on port 8883.
+1797239772: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239772: Client 127.0.0.1 [127.0.0.1:44525] disconnected: Protocol error.
+1797239777: New connection from 127.0.0.1:37799 on port 8883.
+1797239777: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239777: Client 127.0.0.1 [127.0.0.1:37799] disconnected: Protocol error.
+1797239783: New connection from 127.0.0.1:35333 on port 8883.
+1797239783: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239783: Client 127.0.0.1 [127.0.0.1:35333] disconnected: Protocol error.
+1797239788: New connection from 127.0.0.1:35115 on port 8883.
+1797239788: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239788: Client 127.0.0.1 [127.0.0.1:35115] disconnected: Protocol error.
+1797239794: New connection from 127.0.0.1:37513 on port 8883.
+1797239794: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239794: Client 127.0.0.1 [127.0.0.1:37513] disconnected: Protocol error.
+1797239795: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239799: New connection from 127.0.0.1:35879 on port 8883.
+1797239799: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239799: Client 127.0.0.1 [127.0.0.1:35879] disconnected: Protocol error.
+1797239805: New connection from 127.0.0.1:39283 on port 8883.
+1797239805: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239805: Client 127.0.0.1 [127.0.0.1:39283] disconnected: Protocol error.
+1797239810: New connection from 127.0.0.1:35451 on port 8883.
+1797239810: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239810: Client 127.0.0.1 [127.0.0.1:35451] disconnected: Protocol error.
+1797239816: New connection from 127.0.0.1:39773 on port 8883.
+1797239816: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239816: Client 127.0.0.1 [127.0.0.1:39773] disconnected: Protocol error.
+1797239822: New connection from 127.0.0.1:43739 on port 8883.
+1797239822: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239822: Client 127.0.0.1 [127.0.0.1:43739] disconnected: Protocol error.
+1797239826: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239828: New connection from 127.0.0.1:33071 on port 8883.
+1797239828: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239828: Client 127.0.0.1 [127.0.0.1:33071] disconnected: Protocol error.
+1797239834: New connection from 127.0.0.1:41681 on port 8883.
+1797239834: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239834: Client 127.0.0.1 [127.0.0.1:41681] disconnected: Protocol error.
+1797239839: New connection from 127.0.0.1:34595 on port 8883.
+1797239839: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239839: Client 127.0.0.1 [127.0.0.1:34595] disconnected: Protocol error.
+1797239844: New connection from 127.0.0.1:39695 on port 8883.
+1797239844: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239844: Client 127.0.0.1 [127.0.0.1:39695] disconnected: Protocol error.
+1797239849: New connection from 127.0.0.1:45039 on port 8883.
+1797239849: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239849: Client 127.0.0.1 [127.0.0.1:45039] disconnected: Protocol error.
+1797239855: New connection from 127.0.0.1:43035 on port 8883.
+1797239855: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239855: Client 127.0.0.1 [127.0.0.1:43035] disconnected: Protocol error.
+1797239857: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239860: New connection from 127.0.0.1:38209 on port 8883.
+1797239860: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239860: Client 127.0.0.1 [127.0.0.1:38209] disconnected: Protocol error.
+1797239866: New connection from 127.0.0.1:34809 on port 8883.
+1797239866: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239866: Client 127.0.0.1 [127.0.0.1:34809] disconnected: Protocol error.
+1797239872: New connection from 127.0.0.1:37753 on port 8883.
+1797239872: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239872: Client 127.0.0.1 [127.0.0.1:37753] disconnected: Protocol error.
+1797239878: New connection from 127.0.0.1:39675 on port 8883.
+1797239878: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239878: Client 127.0.0.1 [127.0.0.1:39675] disconnected: Protocol error.
+1797239883: New connection from 127.0.0.1:42743 on port 8883.
+1797239883: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239883: Client 127.0.0.1 [127.0.0.1:42743] disconnected: Protocol error.
+1797239888: New connection from 127.0.0.1:33025 on port 8883.
+1797239888: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239888: Client 127.0.0.1 [127.0.0.1:33025] disconnected: Protocol error.
+1797239888: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239893: New connection from 127.0.0.1:40169 on port 8883.
+1797239893: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239893: Client 127.0.0.1 [127.0.0.1:40169] disconnected: Protocol error.
+1797239898: New connection from 127.0.0.1:44425 on port 8883.
+1797239898: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239898: Client 127.0.0.1 [127.0.0.1:44425] disconnected: Protocol error.
+1797239903: New connection from 127.0.0.1:45139 on port 8883.
+1797239903: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239903: Client 127.0.0.1 [127.0.0.1:45139] disconnected: Protocol error.
+1797239909: New connection from 127.0.0.1:39957 on port 8883.
+1797239909: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239909: Client 127.0.0.1 [127.0.0.1:39957] disconnected: Protocol error.
+1797239914: New connection from 127.0.0.1:37073 on port 8883.
+1797239914: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239914: Client 127.0.0.1 [127.0.0.1:37073] disconnected: Protocol error.
+1797239919: New connection from 127.0.0.1:46305 on port 8883.
+1797239919: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239919: Client 127.0.0.1 [127.0.0.1:46305] disconnected: Protocol error.
+1797239919: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239924: New connection from 127.0.0.1:42517 on port 8883.
+1797239924: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239924: Client 127.0.0.1 [127.0.0.1:42517] disconnected: Protocol error.
+1797239929: New connection from 127.0.0.1:37407 on port 8883.
+1797239929: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239929: Client 127.0.0.1 [127.0.0.1:37407] disconnected: Protocol error.
+1797239934: New connection from 127.0.0.1:38617 on port 8883.
+1797239934: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239934: Client 127.0.0.1 [127.0.0.1:38617] disconnected: Protocol error.
+1797239939: New connection from 127.0.0.1:42455 on port 8883.
+1797239939: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239939: Client 127.0.0.1 [127.0.0.1:42455] disconnected: Protocol error.
+1797239945: New connection from 127.0.0.1:43839 on port 8883.
+1797239945: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239945: Client 127.0.0.1 [127.0.0.1:43839] disconnected: Protocol error.
+1797239950: New connection from 127.0.0.1:44505 on port 8883.
+1797239950: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239950: Client 127.0.0.1 [127.0.0.1:44505] disconnected: Protocol error.
+1797239950: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239955: New connection from 127.0.0.1:43315 on port 8883.
+1797239955: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239955: Client 127.0.0.1 [127.0.0.1:43315] disconnected: Protocol error.
+1797239961: New connection from 127.0.0.1:35251 on port 8883.
+1797239961: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239961: Client 127.0.0.1 [127.0.0.1:35251] disconnected: Protocol error.
+1797239967: New connection from 127.0.0.1:41065 on port 8883.
+1797239967: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239967: Client 127.0.0.1 [127.0.0.1:41065] disconnected: Protocol error.
+1797239973: New connection from 127.0.0.1:35681 on port 8883.
+1797239973: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239973: Client 127.0.0.1 [127.0.0.1:35681] disconnected: Protocol error.
+1797239978: New connection from 127.0.0.1:35719 on port 8883.
+1797239978: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239978: Client 127.0.0.1 [127.0.0.1:35719] disconnected: Protocol error.
+1797239981: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797239984: New connection from 127.0.0.1:40821 on port 8883.
+1797239984: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239984: Client 127.0.0.1 [127.0.0.1:40821] disconnected: Protocol error.
+1797239989: New connection from 127.0.0.1:43091 on port 8883.
+1797239989: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239989: Client 127.0.0.1 [127.0.0.1:43091] disconnected: Protocol error.
+1797239995: New connection from 127.0.0.1:41603 on port 8883.
+1797239995: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797239995: Client 127.0.0.1 [127.0.0.1:41603] disconnected: Protocol error.
+1797240000: New connection from 127.0.0.1:42225 on port 8883.
+1797240000: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240000: Client 127.0.0.1 [127.0.0.1:42225] disconnected: Protocol error.
+1797240005: New connection from 127.0.0.1:34569 on port 8883.
+1797240005: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240005: Client 127.0.0.1 [127.0.0.1:34569] disconnected: Protocol error.
+1797240011: New connection from 127.0.0.1:40355 on port 8883.
+1797240011: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240011: Client 127.0.0.1 [127.0.0.1:40355] disconnected: Protocol error.
+1797240012: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240016: New connection from 127.0.0.1:33741 on port 8883.
+1797240016: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240016: Client 127.0.0.1 [127.0.0.1:33741] disconnected: Protocol error.
+1797240022: New connection from 127.0.0.1:40957 on port 8883.
+1797240022: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240022: Client 127.0.0.1 [127.0.0.1:40957] disconnected: Protocol error.
+1797240028: New connection from 127.0.0.1:34827 on port 8883.
+1797240028: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240028: Client 127.0.0.1 [127.0.0.1:34827] disconnected: Protocol error.
+1797240034: New connection from 127.0.0.1:35119 on port 8883.
+1797240034: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240034: Client 127.0.0.1 [127.0.0.1:35119] disconnected: Protocol error.
+1797240040: New connection from 127.0.0.1:45423 on port 8883.
+1797240040: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240040: Client 127.0.0.1 [127.0.0.1:45423] disconnected: Protocol error.
+1797240043: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240045: New connection from 127.0.0.1:32883 on port 8883.
+1797240045: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240045: Client 127.0.0.1 [127.0.0.1:32883] disconnected: Protocol error.
+1797240051: New connection from 127.0.0.1:39459 on port 8883.
+1797240051: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240051: Client 127.0.0.1 [127.0.0.1:39459] disconnected: Protocol error.
+1797240056: New connection from 127.0.0.1:38609 on port 8883.
+1797240056: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240056: Client 127.0.0.1 [127.0.0.1:38609] disconnected: Protocol error.
+1797240062: New connection from 127.0.0.1:40047 on port 8883.
+1797240062: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240062: Client 127.0.0.1 [127.0.0.1:40047] disconnected: Protocol error.
+1797240067: New connection from 127.0.0.1:33639 on port 8883.
+1797240067: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240067: Client 127.0.0.1 [127.0.0.1:33639] disconnected: Protocol error.
+1797240073: New connection from 127.0.0.1:34769 on port 8883.
+1797240073: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240073: Client 127.0.0.1 [127.0.0.1:34769] disconnected: Protocol error.
+1797240074: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240078: New connection from 127.0.0.1:33931 on port 8883.
+1797240078: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240078: Client 127.0.0.1 [127.0.0.1:33931] disconnected: Protocol error.
+1797240083: New connection from 127.0.0.1:40525 on port 8883.
+1797240083: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240083: Client 127.0.0.1 [127.0.0.1:40525] disconnected: Protocol error.
+1797240088: New connection from 127.0.0.1:35945 on port 8883.
+1797240088: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240088: Client 127.0.0.1 [127.0.0.1:35945] disconnected: Protocol error.
+1797240093: New connection from 127.0.0.1:45255 on port 8883.
+1797240093: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240093: Client 127.0.0.1 [127.0.0.1:45255] disconnected: Protocol error.
+1797240099: New connection from 127.0.0.1:35737 on port 8883.
+1797240099: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240099: Client 127.0.0.1 [127.0.0.1:35737] disconnected: Protocol error.
+1797240104: New connection from 127.0.0.1:33751 on port 8883.
+1797240104: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240104: Client 127.0.0.1 [127.0.0.1:33751] disconnected: Protocol error.
+1797240105: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240109: New connection from 127.0.0.1:40367 on port 8883.
+1797240109: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240109: Client 127.0.0.1 [127.0.0.1:40367] disconnected: Protocol error.
+1797240114: New connection from 127.0.0.1:33113 on port 8883.
+1797240114: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240114: Client 127.0.0.1 [127.0.0.1:33113] disconnected: Protocol error.
+1797240120: New connection from 127.0.0.1:38149 on port 8883.
+1797240120: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240120: Client 127.0.0.1 [127.0.0.1:38149] disconnected: Protocol error.
+1797240125: New connection from 127.0.0.1:45983 on port 8883.
+1797240125: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240125: Client 127.0.0.1 [127.0.0.1:45983] disconnected: Protocol error.
+1797240130: New connection from 127.0.0.1:39113 on port 8883.
+1797240130: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240130: Client 127.0.0.1 [127.0.0.1:39113] disconnected: Protocol error.
+1797240136: New connection from 127.0.0.1:39667 on port 8883.
+1797240136: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240136: Client 127.0.0.1 [127.0.0.1:39667] disconnected: Protocol error.
+1797240136: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240141: New connection from 127.0.0.1:41361 on port 8883.
+1797240141: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240141: Client 127.0.0.1 [127.0.0.1:41361] disconnected: Protocol error.
+1797240146: New connection from 127.0.0.1:45335 on port 8883.
+1797240146: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240146: Client 127.0.0.1 [127.0.0.1:45335] disconnected: Protocol error.
+1797240151: New connection from 127.0.0.1:38565 on port 8883.
+1797240151: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240151: Client 127.0.0.1 [127.0.0.1:38565] disconnected: Protocol error.
+1797240156: New connection from 127.0.0.1:37583 on port 8883.
+1797240156: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240156: Client 127.0.0.1 [127.0.0.1:37583] disconnected: Protocol error.
+1797240162: New connection from 127.0.0.1:37219 on port 8883.
+1797240162: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240162: Client 127.0.0.1 [127.0.0.1:37219] disconnected: Protocol error.
+1797240167: New connection from 127.0.0.1:34753 on port 8883.
+1797240167: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240167: Client 127.0.0.1 [127.0.0.1:34753] disconnected: Protocol error.
+1797240167: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240172: New connection from 127.0.0.1:44627 on port 8883.
+1797240172: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240172: Client 127.0.0.1 [127.0.0.1:44627] disconnected: Protocol error.
+1797240177: New connection from 127.0.0.1:34971 on port 8883.
+1797240177: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240177: Client 127.0.0.1 [127.0.0.1:34971] disconnected: Protocol error.
+1797240183: New connection from 127.0.0.1:37001 on port 8883.
+1797240183: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240183: Client 127.0.0.1 [127.0.0.1:37001] disconnected: Protocol error.
+1797240188: New connection from 127.0.0.1:36031 on port 8883.
+1797240188: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240188: Client 127.0.0.1 [127.0.0.1:36031] disconnected: Protocol error.
+1797240193: New connection from 127.0.0.1:35643 on port 8883.
+1797240193: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240193: Client 127.0.0.1 [127.0.0.1:35643] disconnected: Protocol error.
+1797240198: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240199: New connection from 127.0.0.1:34305 on port 8883.
+1797240199: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240199: Client 127.0.0.1 [127.0.0.1:34305] disconnected: Protocol error.
+1797240204: New connection from 127.0.0.1:44751 on port 8883.
+1797240204: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240204: Client 127.0.0.1 [127.0.0.1:44751] disconnected: Protocol error.
+1797240210: New connection from 127.0.0.1:37689 on port 8883.
+1797240210: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240210: Client 127.0.0.1 [127.0.0.1:37689] disconnected: Protocol error.
+1797240215: New connection from 127.0.0.1:45241 on port 8883.
+1797240215: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240215: Client 127.0.0.1 [127.0.0.1:45241] disconnected: Protocol error.
+1797240220: New connection from 127.0.0.1:43777 on port 8883.
+1797240220: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240220: Client 127.0.0.1 [127.0.0.1:43777] disconnected: Protocol error.
+1797240225: New connection from 127.0.0.1:36295 on port 8883.
+1797240225: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240225: Client 127.0.0.1 [127.0.0.1:36295] disconnected: Protocol error.
+1797240229: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240230: New connection from 127.0.0.1:42267 on port 8883.
+1797240230: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240230: Client 127.0.0.1 [127.0.0.1:42267] disconnected: Protocol error.
+1797240235: New connection from 127.0.0.1:33845 on port 8883.
+1797240235: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240235: Client 127.0.0.1 [127.0.0.1:33845] disconnected: Protocol error.
+1797240241: New connection from 127.0.0.1:38217 on port 8883.
+1797240241: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240241: Client 127.0.0.1 [127.0.0.1:38217] disconnected: Protocol error.
+1797240246: New connection from 127.0.0.1:38883 on port 8883.
+1797240246: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240246: Client 127.0.0.1 [127.0.0.1:38883] disconnected: Protocol error.
+1797240251: New connection from 127.0.0.1:36381 on port 8883.
+1797240251: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240251: Client 127.0.0.1 [127.0.0.1:36381] disconnected: Protocol error.
+1797240256: New connection from 127.0.0.1:37899 on port 8883.
+1797240256: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240256: Client 127.0.0.1 [127.0.0.1:37899] disconnected: Protocol error.
+1797240260: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240261: New connection from 127.0.0.1:34163 on port 8883.
+1797240261: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240261: Client 127.0.0.1 [127.0.0.1:34163] disconnected: Protocol error.
+1797240266: New connection from 127.0.0.1:39215 on port 8883.
+1797240266: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240266: Client 127.0.0.1 [127.0.0.1:39215] disconnected: Protocol error.
+1797240272: New connection from 127.0.0.1:34767 on port 8883.
+1797240272: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240272: Client 127.0.0.1 [127.0.0.1:34767] disconnected: Protocol error.
+1797240277: New connection from 127.0.0.1:43963 on port 8883.
+1797240277: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240277: Client 127.0.0.1 [127.0.0.1:43963] disconnected: Protocol error.
+1797240283: New connection from 127.0.0.1:33487 on port 8883.
+1797240283: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240283: Client 127.0.0.1 [127.0.0.1:33487] disconnected: Protocol error.
+1797240289: New connection from 127.0.0.1:43759 on port 8883.
+1797240289: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240289: Client 127.0.0.1 [127.0.0.1:43759] disconnected: Protocol error.
+1797240291: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240294: New connection from 127.0.0.1:33863 on port 8883.
+1797240294: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240294: Client 127.0.0.1 [127.0.0.1:33863] disconnected: Protocol error.
+1797240299: New connection from 127.0.0.1:43793 on port 8883.
+1797240299: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240299: Client 127.0.0.1 [127.0.0.1:43793] disconnected: Protocol error.
+1797240305: New connection from 127.0.0.1:40251 on port 8883.
+1797240305: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240305: Client 127.0.0.1 [127.0.0.1:40251] disconnected: Protocol error.
+1797240310: New connection from 127.0.0.1:33477 on port 8883.
+1797240310: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240310: Client 127.0.0.1 [127.0.0.1:33477] disconnected: Protocol error.
+1797240315: New connection from 127.0.0.1:37649 on port 8883.
+1797240315: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240315: Client 127.0.0.1 [127.0.0.1:37649] disconnected: Protocol error.
+1797240321: New connection from 127.0.0.1:34861 on port 8883.
+1797240321: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240321: Client 127.0.0.1 [127.0.0.1:34861] disconnected: Protocol error.
+1797240322: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240326: New connection from 127.0.0.1:36551 on port 8883.
+1797240326: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240326: Client 127.0.0.1 [127.0.0.1:36551] disconnected: Protocol error.
+1797240332: New connection from 127.0.0.1:39611 on port 8883.
+1797240332: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240332: Client 127.0.0.1 [127.0.0.1:39611] disconnected: Protocol error.
+1797240338: New connection from 127.0.0.1:39769 on port 8883.
+1797240338: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240338: Client 127.0.0.1 [127.0.0.1:39769] disconnected: Protocol error.
+1797240343: New connection from 127.0.0.1:37487 on port 8883.
+1797240343: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240343: Client 127.0.0.1 [127.0.0.1:37487] disconnected: Protocol error.
+1797240349: New connection from 127.0.0.1:37087 on port 8883.
+1797240349: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240349: Client 127.0.0.1 [127.0.0.1:37087] disconnected: Protocol error.
+1797240353: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240354: New connection from 127.0.0.1:39613 on port 8883.
+1797240354: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240354: Client 127.0.0.1 [127.0.0.1:39613] disconnected: Protocol error.
+1797240360: New connection from 127.0.0.1:44119 on port 8883.
+1797240360: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240360: Client 127.0.0.1 [127.0.0.1:44119] disconnected: Protocol error.
+1797240365: New connection from 127.0.0.1:35589 on port 8883.
+1797240365: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240365: Client 127.0.0.1 [127.0.0.1:35589] disconnected: Protocol error.
+1797240370: New connection from 127.0.0.1:44779 on port 8883.
+1797240370: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240370: Client 127.0.0.1 [127.0.0.1:44779] disconnected: Protocol error.
+1797240376: New connection from 127.0.0.1:46345 on port 8883.
+1797240376: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240376: Client 127.0.0.1 [127.0.0.1:46345] disconnected: Protocol error.
+1797240381: New connection from 127.0.0.1:44329 on port 8883.
+1797240381: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240381: Client 127.0.0.1 [127.0.0.1:44329] disconnected: Protocol error.
+1797240384: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240386: New connection from 127.0.0.1:41769 on port 8883.
+1797240386: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240386: Client 127.0.0.1 [127.0.0.1:41769] disconnected: Protocol error.
+1797240392: New connection from 127.0.0.1:43021 on port 8883.
+1797240392: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240392: Client 127.0.0.1 [127.0.0.1:43021] disconnected: Protocol error.
+1797240398: New connection from 127.0.0.1:39219 on port 8883.
+1797240398: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240398: Client 127.0.0.1 [127.0.0.1:39219] disconnected: Protocol error.
+1797240404: New connection from 127.0.0.1:43521 on port 8883.
+1797240404: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240404: Client 127.0.0.1 [127.0.0.1:43521] disconnected: Protocol error.
+1797240410: New connection from 127.0.0.1:36789 on port 8883.
+1797240410: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240410: Client 127.0.0.1 [127.0.0.1:36789] disconnected: Protocol error.
+1797240415: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240415: New connection from 127.0.0.1:36399 on port 8883.
+1797240415: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240415: Client 127.0.0.1 [127.0.0.1:36399] disconnected: Protocol error.
+1797240421: New connection from 127.0.0.1:37413 on port 8883.
+1797240421: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240421: Client 127.0.0.1 [127.0.0.1:37413] disconnected: Protocol error.
+1797240427: New connection from 127.0.0.1:33121 on port 8883.
+1797240427: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240427: Client 127.0.0.1 [127.0.0.1:33121] disconnected: Protocol error.
+1797240432: New connection from 127.0.0.1:33659 on port 8883.
+1797240432: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240432: Client 127.0.0.1 [127.0.0.1:33659] disconnected: Protocol error.
+1797240437: New connection from 127.0.0.1:35009 on port 8883.
+1797240437: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240437: Client 127.0.0.1 [127.0.0.1:35009] disconnected: Protocol error.
+1797240442: New connection from 127.0.0.1:46535 on port 8883.
+1797240442: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240442: Client 127.0.0.1 [127.0.0.1:46535] disconnected: Protocol error.
+1797240446: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240448: New connection from 127.0.0.1:42607 on port 8883.
+1797240448: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240448: Client 127.0.0.1 [127.0.0.1:42607] disconnected: Protocol error.
+1797240453: New connection from 127.0.0.1:37091 on port 8883.
+1797240453: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240453: Client 127.0.0.1 [127.0.0.1:37091] disconnected: Protocol error.
+1797240458: New connection from 127.0.0.1:33833 on port 8883.
+1797240458: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240458: Client 127.0.0.1 [127.0.0.1:33833] disconnected: Protocol error.
+1797240463: New connection from 127.0.0.1:43733 on port 8883.
+1797240463: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240463: Client 127.0.0.1 [127.0.0.1:43733] disconnected: Protocol error.
+1797240469: New connection from 127.0.0.1:34741 on port 8883.
+1797240469: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240469: Client 127.0.0.1 [127.0.0.1:34741] disconnected: Protocol error.
+1797240474: New connection from 127.0.0.1:36605 on port 8883.
+1797240474: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240474: Client 127.0.0.1 [127.0.0.1:36605] disconnected: Protocol error.
+1797240477: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240480: New connection from 127.0.0.1:35183 on port 8883.
+1797240480: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240480: Client 127.0.0.1 [127.0.0.1:35183] disconnected: Protocol error.
+1797240485: New connection from 127.0.0.1:33277 on port 8883.
+1797240485: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240485: Client 127.0.0.1 [127.0.0.1:33277] disconnected: Protocol error.
+1797240490: New connection from 127.0.0.1:40631 on port 8883.
+1797240490: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240490: Client 127.0.0.1 [127.0.0.1:40631] disconnected: Protocol error.
+1797240495: New connection from 127.0.0.1:41061 on port 8883.
+1797240495: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240495: Client 127.0.0.1 [127.0.0.1:41061] disconnected: Protocol error.
+1797240500: New connection from 127.0.0.1:36019 on port 8883.
+1797240500: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240500: Client 127.0.0.1 [127.0.0.1:36019] disconnected: Protocol error.
+1797240506: New connection from 127.0.0.1:33159 on port 8883.
+1797240506: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240506: Client 127.0.0.1 [127.0.0.1:33159] disconnected: Protocol error.
+1797240508: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240512: New connection from 127.0.0.1:43691 on port 8883.
+1797240512: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240512: Client 127.0.0.1 [127.0.0.1:43691] disconnected: Protocol error.
+1797240517: New connection from 127.0.0.1:43177 on port 8883.
+1797240517: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240517: Client 127.0.0.1 [127.0.0.1:43177] disconnected: Protocol error.
+1797240523: New connection from 127.0.0.1:34735 on port 8883.
+1797240523: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240523: Client 127.0.0.1 [127.0.0.1:34735] disconnected: Protocol error.
+1797240528: New connection from 127.0.0.1:40043 on port 8883.
+1797240528: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240528: Client 127.0.0.1 [127.0.0.1:40043] disconnected: Protocol error.
+1797240533: New connection from 127.0.0.1:35893 on port 8883.
+1797240533: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240533: Client 127.0.0.1 [127.0.0.1:35893] disconnected: Protocol error.
+1797240538: New connection from 127.0.0.1:34973 on port 8883.
+1797240538: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240538: Client 127.0.0.1 [127.0.0.1:34973] disconnected: Protocol error.
+1797240539: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240544: New connection from 127.0.0.1:34535 on port 8883.
+1797240544: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240544: Client 127.0.0.1 [127.0.0.1:34535] disconnected: Protocol error.
+1797240550: New connection from 127.0.0.1:46087 on port 8883.
+1797240550: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240550: Client 127.0.0.1 [127.0.0.1:46087] disconnected: Protocol error.
+1797240556: New connection from 127.0.0.1:38537 on port 8883.
+1797240556: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240556: Client 127.0.0.1 [127.0.0.1:38537] disconnected: Protocol error.
+1797240561: New connection from 127.0.0.1:33707 on port 8883.
+1797240561: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240561: Client 127.0.0.1 [127.0.0.1:33707] disconnected: Protocol error.
+1797240566: New connection from 127.0.0.1:36465 on port 8883.
+1797240566: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240566: Client 127.0.0.1 [127.0.0.1:36465] disconnected: Protocol error.
+1797240570: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240571: New connection from 127.0.0.1:40701 on port 8883.
+1797240571: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240571: Client 127.0.0.1 [127.0.0.1:40701] disconnected: Protocol error.
+1797240577: New connection from 127.0.0.1:45607 on port 8883.
+1797240577: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240577: Client 127.0.0.1 [127.0.0.1:45607] disconnected: Protocol error.
+1797240582: New connection from 127.0.0.1:34487 on port 8883.
+1797240582: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240582: Client 127.0.0.1 [127.0.0.1:34487] disconnected: Protocol error.
+1797240587: New connection from 127.0.0.1:33209 on port 8883.
+1797240587: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240587: Client 127.0.0.1 [127.0.0.1:33209] disconnected: Protocol error.
+1797240592: New connection from 127.0.0.1:39207 on port 8883.
+1797240592: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240592: Client 127.0.0.1 [127.0.0.1:39207] disconnected: Protocol error.
+1797240598: New connection from 127.0.0.1:44991 on port 8883.
+1797240598: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240598: Client 127.0.0.1 [127.0.0.1:44991] disconnected: Protocol error.
+1797240601: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240603: New connection from 127.0.0.1:43721 on port 8883.
+1797240603: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240603: Client 127.0.0.1 [127.0.0.1:43721] disconnected: Protocol error.
+1797240608: New connection from 127.0.0.1:35257 on port 8883.
+1797240608: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240608: Client 127.0.0.1 [127.0.0.1:35257] disconnected: Protocol error.
+1797240613: New connection from 127.0.0.1:36461 on port 8883.
+1797240613: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240613: Client 127.0.0.1 [127.0.0.1:36461] disconnected: Protocol error.
+1797240619: New connection from 127.0.0.1:33319 on port 8883.
+1797240619: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240619: Client 127.0.0.1 [127.0.0.1:33319] disconnected: Protocol error.
+1797240625: New connection from 127.0.0.1:38293 on port 8883.
+1797240625: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240625: Client 127.0.0.1 [127.0.0.1:38293] disconnected: Protocol error.
+1797240630: New connection from 127.0.0.1:34701 on port 8883.
+1797240630: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240630: Client 127.0.0.1 [127.0.0.1:34701] disconnected: Protocol error.
+1797240632: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240635: New connection from 127.0.0.1:38123 on port 8883.
+1797240635: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240635: Client 127.0.0.1 [127.0.0.1:38123] disconnected: Protocol error.
+1797240641: New connection from 127.0.0.1:33763 on port 8883.
+1797240641: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240641: Client 127.0.0.1 [127.0.0.1:33763] disconnected: Protocol error.
+1797240646: New connection from 127.0.0.1:39615 on port 8883.
+1797240646: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240646: Client 127.0.0.1 [127.0.0.1:39615] disconnected: Protocol error.
+1797240651: New connection from 127.0.0.1:42645 on port 8883.
+1797240651: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240651: Client 127.0.0.1 [127.0.0.1:42645] disconnected: Protocol error.
+1797240657: New connection from 127.0.0.1:34021 on port 8883.
+1797240657: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240657: Client 127.0.0.1 [127.0.0.1:34021] disconnected: Protocol error.
+1797240663: New connection from 127.0.0.1:45947 on port 8883.
+1797240663: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240663: Client 127.0.0.1 [127.0.0.1:45947] disconnected: Protocol error.
+1797240663: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240668: New connection from 127.0.0.1:38591 on port 8883.
+1797240668: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240668: Client 127.0.0.1 [127.0.0.1:38591] disconnected: Protocol error.
+1797240673: New connection from 127.0.0.1:45247 on port 8883.
+1797240673: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240673: Client 127.0.0.1 [127.0.0.1:45247] disconnected: Protocol error.
+1797240679: New connection from 127.0.0.1:45205 on port 8883.
+1797240679: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240679: Client 127.0.0.1 [127.0.0.1:45205] disconnected: Protocol error.
+1797240684: New connection from 127.0.0.1:34527 on port 8883.
+1797240684: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240684: Client 127.0.0.1 [127.0.0.1:34527] disconnected: Protocol error.
+1797240690: New connection from 127.0.0.1:37153 on port 8883.
+1797240690: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240690: Client 127.0.0.1 [127.0.0.1:37153] disconnected: Protocol error.
+1797240694: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240695: New connection from 127.0.0.1:39827 on port 8883.
+1797240695: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240695: Client 127.0.0.1 [127.0.0.1:39827] disconnected: Protocol error.
+1797240700: New connection from 127.0.0.1:35755 on port 8883.
+1797240700: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240700: Client 127.0.0.1 [127.0.0.1:35755] disconnected: Protocol error.
+1797240705: New connection from 127.0.0.1:34117 on port 8883.
+1797240705: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240705: Client 127.0.0.1 [127.0.0.1:34117] disconnected: Protocol error.
+1797240711: New connection from 127.0.0.1:40763 on port 8883.
+1797240711: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240711: Client 127.0.0.1 [127.0.0.1:40763] disconnected: Protocol error.
+1797240716: New connection from 127.0.0.1:42643 on port 8883.
+1797240716: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240716: Client 127.0.0.1 [127.0.0.1:42643] disconnected: Protocol error.
+1797240721: New connection from 127.0.0.1:39151 on port 8883.
+1797240721: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240721: Client 127.0.0.1 [127.0.0.1:39151] disconnected: Protocol error.
+1797240725: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240726: New connection from 127.0.0.1:44311 on port 8883.
+1797240726: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240726: Client 127.0.0.1 [127.0.0.1:44311] disconnected: Protocol error.
+1797240732: New connection from 127.0.0.1:36685 on port 8883.
+1797240732: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240732: Client 127.0.0.1 [127.0.0.1:36685] disconnected: Protocol error.
+1797240737: New connection from 127.0.0.1:39163 on port 8883.
+1797240737: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240737: Client 127.0.0.1 [127.0.0.1:39163] disconnected: Protocol error.
+1797240742: New connection from 127.0.0.1:46013 on port 8883.
+1797240742: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240742: Client 127.0.0.1 [127.0.0.1:46013] disconnected: Protocol error.
+1797240747: New connection from 127.0.0.1:38429 on port 8883.
+1797240747: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240747: Client 127.0.0.1 [127.0.0.1:38429] disconnected: Protocol error.
+1797240753: New connection from 127.0.0.1:46447 on port 8883.
+1797240753: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240753: Client 127.0.0.1 [127.0.0.1:46447] disconnected: Protocol error.
+1797240756: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240758: New connection from 127.0.0.1:38387 on port 8883.
+1797240758: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240758: Client 127.0.0.1 [127.0.0.1:38387] disconnected: Protocol error.
+1797240764: New connection from 127.0.0.1:44521 on port 8883.
+1797240764: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240764: Client 127.0.0.1 [127.0.0.1:44521] disconnected: Protocol error.
+1797240769: New connection from 127.0.0.1:33031 on port 8883.
+1797240769: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240769: Client 127.0.0.1 [127.0.0.1:33031] disconnected: Protocol error.
+1797240775: New connection from 127.0.0.1:40031 on port 8883.
+1797240775: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240775: Client 127.0.0.1 [127.0.0.1:40031] disconnected: Protocol error.
+1797240780: New connection from 127.0.0.1:40383 on port 8883.
+1797240780: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240780: Client 127.0.0.1 [127.0.0.1:40383] disconnected: Protocol error.
+1797240786: New connection from 127.0.0.1:35261 on port 8883.
+1797240786: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240786: Client 127.0.0.1 [127.0.0.1:35261] disconnected: Protocol error.
+1797240787: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240791: New connection from 127.0.0.1:41359 on port 8883.
+1797240791: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240791: Client 127.0.0.1 [127.0.0.1:41359] disconnected: Protocol error.
+1797240796: New connection from 127.0.0.1:34377 on port 8883.
+1797240796: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240796: Client 127.0.0.1 [127.0.0.1:34377] disconnected: Protocol error.
+1797240801: New connection from 127.0.0.1:42169 on port 8883.
+1797240801: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240801: Client 127.0.0.1 [127.0.0.1:42169] disconnected: Protocol error.
+1797240807: New connection from 127.0.0.1:35065 on port 8883.
+1797240807: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240807: Client 127.0.0.1 [127.0.0.1:35065] disconnected: Protocol error.
+1797240812: New connection from 127.0.0.1:41103 on port 8883.
+1797240812: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240812: Client 127.0.0.1 [127.0.0.1:41103] disconnected: Protocol error.
+1797240818: New connection from 127.0.0.1:42431 on port 8883.
+1797240818: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240818: Client 127.0.0.1 [127.0.0.1:42431] disconnected: Protocol error.
+1797240818: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240823: New connection from 127.0.0.1:43627 on port 8883.
+1797240823: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240823: Client 127.0.0.1 [127.0.0.1:43627] disconnected: Protocol error.
+1797240828: New connection from 127.0.0.1:33013 on port 8883.
+1797240828: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240828: Client 127.0.0.1 [127.0.0.1:33013] disconnected: Protocol error.
+1797240833: New connection from 127.0.0.1:41169 on port 8883.
+1797240833: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240833: Client 127.0.0.1 [127.0.0.1:41169] disconnected: Protocol error.
+1797240838: New connection from 127.0.0.1:38199 on port 8883.
+1797240838: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240838: Client 127.0.0.1 [127.0.0.1:38199] disconnected: Protocol error.
+1797240844: New connection from 127.0.0.1:34143 on port 8883.
+1797240844: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240844: Client 127.0.0.1 [127.0.0.1:34143] disconnected: Protocol error.
+1797240849: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240849: New connection from 127.0.0.1:33485 on port 8883.
+1797240849: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240849: Client 127.0.0.1 [127.0.0.1:33485] disconnected: Protocol error.
+1797240855: New connection from 127.0.0.1:36357 on port 8883.
+1797240855: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240855: Client 127.0.0.1 [127.0.0.1:36357] disconnected: Protocol error.
+1797240860: New connection from 127.0.0.1:44943 on port 8883.
+1797240860: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240860: Client 127.0.0.1 [127.0.0.1:44943] disconnected: Protocol error.
+1797240865: New connection from 127.0.0.1:43031 on port 8883.
+1797240865: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240865: Client 127.0.0.1 [127.0.0.1:43031] disconnected: Protocol error.
+1797240870: New connection from 127.0.0.1:37033 on port 8883.
+1797240870: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240870: Client 127.0.0.1 [127.0.0.1:37033] disconnected: Protocol error.
+1797240876: New connection from 127.0.0.1:38279 on port 8883.
+1797240876: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240876: Client 127.0.0.1 [127.0.0.1:38279] disconnected: Protocol error.
+1797240880: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240881: New connection from 127.0.0.1:33743 on port 8883.
+1797240881: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240881: Client 127.0.0.1 [127.0.0.1:33743] disconnected: Protocol error.
+1797240886: New connection from 127.0.0.1:39823 on port 8883.
+1797240886: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240886: Client 127.0.0.1 [127.0.0.1:39823] disconnected: Protocol error.
+1797240891: New connection from 127.0.0.1:41395 on port 8883.
+1797240891: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240891: Client 127.0.0.1 [127.0.0.1:41395] disconnected: Protocol error.
+1797240897: New connection from 127.0.0.1:32911 on port 8883.
+1797240897: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240897: Client 127.0.0.1 [127.0.0.1:32911] disconnected: Protocol error.
+1797240903: New connection from 127.0.0.1:44379 on port 8883.
+1797240903: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240903: Client 127.0.0.1 [127.0.0.1:44379] disconnected: Protocol error.
+1797240909: New connection from 127.0.0.1:38465 on port 8883.
+1797240909: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240909: Client 127.0.0.1 [127.0.0.1:38465] disconnected: Protocol error.
+1797240911: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240915: New connection from 127.0.0.1:45969 on port 8883.
+1797240915: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240915: Client 127.0.0.1 [127.0.0.1:45969] disconnected: Protocol error.
+1797240920: New connection from 127.0.0.1:44513 on port 8883.
+1797240920: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240920: Client 127.0.0.1 [127.0.0.1:44513] disconnected: Protocol error.
+1797240925: New connection from 127.0.0.1:38091 on port 8883.
+1797240925: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240925: Client 127.0.0.1 [127.0.0.1:38091] disconnected: Protocol error.
+1797240930: New connection from 127.0.0.1:44425 on port 8883.
+1797240930: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240930: Client 127.0.0.1 [127.0.0.1:44425] disconnected: Protocol error.
+1797240935: New connection from 127.0.0.1:44425 on port 8883.
+1797240935: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240935: Client 127.0.0.1 [127.0.0.1:44425] disconnected: Protocol error.
+1797240941: New connection from 127.0.0.1:32929 on port 8883.
+1797240941: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240941: Client 127.0.0.1 [127.0.0.1:32929] disconnected: Protocol error.
+1797240942: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240947: New connection from 127.0.0.1:43291 on port 8883.
+1797240947: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240947: Client 127.0.0.1 [127.0.0.1:43291] disconnected: Protocol error.
+1797240952: New connection from 127.0.0.1:46057 on port 8883.
+1797240952: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240952: Client 127.0.0.1 [127.0.0.1:46057] disconnected: Protocol error.
+1797240957: New connection from 127.0.0.1:34971 on port 8883.
+1797240957: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240957: Client 127.0.0.1 [127.0.0.1:34971] disconnected: Protocol error.
+1797240963: New connection from 127.0.0.1:45031 on port 8883.
+1797240963: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240963: Client 127.0.0.1 [127.0.0.1:45031] disconnected: Protocol error.
+1797240968: New connection from 127.0.0.1:34169 on port 8883.
+1797240968: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240968: Client 127.0.0.1 [127.0.0.1:34169] disconnected: Protocol error.
+1797240973: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797240973: New connection from 127.0.0.1:46835 on port 8883.
+1797240973: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240973: Client 127.0.0.1 [127.0.0.1:46835] disconnected: Protocol error.
+1797240979: New connection from 127.0.0.1:43643 on port 8883.
+1797240979: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240979: Client 127.0.0.1 [127.0.0.1:43643] disconnected: Protocol error.
+1797240984: New connection from 127.0.0.1:40485 on port 8883.
+1797240984: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240984: Client 127.0.0.1 [127.0.0.1:40485] disconnected: Protocol error.
+1797240990: New connection from 127.0.0.1:45825 on port 8883.
+1797240990: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240990: Client 127.0.0.1 [127.0.0.1:45825] disconnected: Protocol error.
+1797240995: New connection from 127.0.0.1:35073 on port 8883.
+1797240995: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797240995: Client 127.0.0.1 [127.0.0.1:35073] disconnected: Protocol error.
+1797241000: New connection from 127.0.0.1:43965 on port 8883.
+1797241000: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241000: Client 127.0.0.1 [127.0.0.1:43965] disconnected: Protocol error.
+1797241004: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797241006: New connection from 127.0.0.1:37903 on port 8883.
+1797241006: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241006: Client 127.0.0.1 [127.0.0.1:37903] disconnected: Protocol error.
+1797241012: New connection from 127.0.0.1:38117 on port 8883.
+1797241012: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241012: Client 127.0.0.1 [127.0.0.1:38117] disconnected: Protocol error.
+1797241017: New connection from 127.0.0.1:43311 on port 8883.
+1797241017: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241017: Client 127.0.0.1 [127.0.0.1:43311] disconnected: Protocol error.
+1797241022: New connection from 127.0.0.1:38723 on port 8883.
+1797241022: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241022: Client 127.0.0.1 [127.0.0.1:38723] disconnected: Protocol error.
+1797241028: New connection from 127.0.0.1:34099 on port 8883.
+1797241028: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241028: Client 127.0.0.1 [127.0.0.1:34099] disconnected: Protocol error.
+1797241033: New connection from 127.0.0.1:37809 on port 8883.
+1797241033: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241033: Client 127.0.0.1 [127.0.0.1:37809] disconnected: Protocol error.
+1797241035: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797241039: New connection from 127.0.0.1:41189 on port 8883.
+1797241039: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241039: Client 127.0.0.1 [127.0.0.1:41189] disconnected: Protocol error.
+1797241044: New connection from 127.0.0.1:44381 on port 8883.
+1797241044: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241044: Client 127.0.0.1 [127.0.0.1:44381] disconnected: Protocol error.
+1797241050: New connection from 127.0.0.1:38831 on port 8883.
+1797241050: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241050: Client 127.0.0.1 [127.0.0.1:38831] disconnected: Protocol error.
+1797241055: New connection from 127.0.0.1:33837 on port 8883.
+1797241055: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241055: Client 127.0.0.1 [127.0.0.1:33837] disconnected: Protocol error.
+1797241061: New connection from 127.0.0.1:36505 on port 8883.
+1797241061: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241061: Client 127.0.0.1 [127.0.0.1:36505] disconnected: Protocol error.
+1797241066: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797241066: New connection from 127.0.0.1:39265 on port 8883.
+1797241066: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241066: Client 127.0.0.1 [127.0.0.1:39265] disconnected: Protocol error.
+1797241072: New connection from 127.0.0.1:36489 on port 8883.
+1797241072: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241072: Client 127.0.0.1 [127.0.0.1:36489] disconnected: Protocol error.
+1797241078: New connection from 127.0.0.1:45435 on port 8883.
+1797241078: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241078: Client 127.0.0.1 [127.0.0.1:45435] disconnected: Protocol error.
+1797241083: New connection from 127.0.0.1:38845 on port 8883.
+1797241083: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241083: Client 127.0.0.1 [127.0.0.1:38845] disconnected: Protocol error.
+1797241088: New connection from 127.0.0.1:42969 on port 8883.
+1797241088: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241088: Client 127.0.0.1 [127.0.0.1:42969] disconnected: Protocol error.
+1797241094: New connection from 127.0.0.1:37257 on port 8883.
+1797241094: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241094: Client 127.0.0.1 [127.0.0.1:37257] disconnected: Protocol error.
+1797241097: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797241099: New connection from 127.0.0.1:36571 on port 8883.
+1797241099: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241099: Client 127.0.0.1 [127.0.0.1:36571] disconnected: Protocol error.
+1797241104: New connection from 127.0.0.1:39281 on port 8883.
+1797241104: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241104: Client 127.0.0.1 [127.0.0.1:39281] disconnected: Protocol error.
+1797241109: New connection from 127.0.0.1:42987 on port 8883.
+1797241109: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241109: Client 127.0.0.1 [127.0.0.1:42987] disconnected: Protocol error.
+1797241115: New connection from 127.0.0.1:44331 on port 8883.
+1797241115: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241115: Client 127.0.0.1 [127.0.0.1:44331] disconnected: Protocol error.
+1797241120: New connection from 127.0.0.1:34635 on port 8883.
+1797241120: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241120: Client 127.0.0.1 [127.0.0.1:34635] disconnected: Protocol error.
+1797241126: New connection from 127.0.0.1:39953 on port 8883.
+1797241126: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241126: Client 127.0.0.1 [127.0.0.1:39953] disconnected: Protocol error.
+1797241128: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797241131: New connection from 127.0.0.1:40585 on port 8883.
+1797241131: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241131: Client 127.0.0.1 [127.0.0.1:40585] disconnected: Protocol error.
+1797241137: New connection from 127.0.0.1:45437 on port 8883.
+1797241137: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241137: Client 127.0.0.1 [127.0.0.1:45437] disconnected: Protocol error.
+1797241142: New connection from 127.0.0.1:34915 on port 8883.
+1797241142: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241142: Client 127.0.0.1 [127.0.0.1:34915] disconnected: Protocol error.
+1797241148: New connection from 127.0.0.1:40531 on port 8883.
+1797241148: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241148: Client 127.0.0.1 [127.0.0.1:40531] disconnected: Protocol error.
+1797241153: New connection from 127.0.0.1:38355 on port 8883.
+1797241153: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241153: Client 127.0.0.1 [127.0.0.1:38355] disconnected: Protocol error.
+1797241159: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797241159: New connection from 127.0.0.1:42455 on port 8883.
+1797241159: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241159: Client 127.0.0.1 [127.0.0.1:42455] disconnected: Protocol error.
+1797241165: New connection from 127.0.0.1:44833 on port 8883.
+1797241165: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241165: Client 127.0.0.1 [127.0.0.1:44833] disconnected: Protocol error.
+1797241170: New connection from 127.0.0.1:46825 on port 8883.
+1797241170: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241170: Client 127.0.0.1 [127.0.0.1:46825] disconnected: Protocol error.
+1797241175: New connection from 127.0.0.1:45051 on port 8883.
+1797241175: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241175: Client 127.0.0.1 [127.0.0.1:45051] disconnected: Protocol error.
+1797241180: New connection from 127.0.0.1:40381 on port 8883.
+1797241180: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241180: Client 127.0.0.1 [127.0.0.1:40381] disconnected: Protocol error.
+1797241186: New connection from 127.0.0.1:33235 on port 8883.
+1797241186: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241186: Client 127.0.0.1 [127.0.0.1:33235] disconnected: Protocol error.
+1797241190: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797241191: New connection from 127.0.0.1:46737 on port 8883.
+1797241191: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241191: Client 127.0.0.1 [127.0.0.1:46737] disconnected: Protocol error.
+1797241197: New connection from 127.0.0.1:45043 on port 8883.
+1797241197: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241197: Client 127.0.0.1 [127.0.0.1:45043] disconnected: Protocol error.
+1797241202: New connection from 127.0.0.1:35583 on port 8883.
+1797241202: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241202: Client 127.0.0.1 [127.0.0.1:35583] disconnected: Protocol error.
+1797241208: New connection from 127.0.0.1:44193 on port 8883.
+1797241208: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241208: Client 127.0.0.1 [127.0.0.1:44193] disconnected: Protocol error.
+1797241213: New connection from 127.0.0.1:36331 on port 8883.
+1797241213: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241213: Client 127.0.0.1 [127.0.0.1:36331] disconnected: Protocol error.
+1797241219: New connection from 127.0.0.1:37979 on port 8883.
+1797241219: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241219: Client 127.0.0.1 [127.0.0.1:37979] disconnected: Protocol error.
+1797241221: Saving in-memory database to /var/lib/mosquitto//mosquitto.db.
+1797241224: New connection from 127.0.0.1:41411 on port 8883.
+1797241224: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241224: Client 127.0.0.1 [127.0.0.1:41411] disconnected: Protocol error.
+1797241229: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241229: Client node-pi [10.89.0.2:38504] disconnected: connection closed by client.
+1797241230: New connection from 127.0.0.1:45859 on port 8883.
+1797241230: OpenSSL Error while trying to get the error[0]: error:0A000126:SSL routines::unexpected eof while reading
+1797241230: Client 127.0.0.1 [127.0.0.1:45859] disconnected: Protocol error.

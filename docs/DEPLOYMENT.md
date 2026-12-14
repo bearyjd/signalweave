@@ -59,8 +59,11 @@ permissions: until then its event ids are made without it. Deleting it, or the `
 number. Upgrading changes the simulated sensors' event ids once, so a simulated node restarted right after the
 upgrade stores the current simulated day a second time.
 
-## Pi edge quick start (not yet run)
-**Status: a draft. Neither these commands nor `scripts/pi_quickstart.py` has been run against a Pi.** A server on
+## Pi edge quick start (experimental)
+**Status: experimental.** `scripts/pi_quickstart.py` ran once against a Pi 5 and passed its six checks
+(2026-12-14, research/HARDWARE-BENCHMARKS.md). The **steps by hand below have not been run as written**. In that run
+`python3-soapysdr` was not installed: its files were unpacked into the home directory
+(`apt-get download python3-soapysdr && dpkg -x`) and passed with `--pi-pythonpath`; the `~/sw-venv` already existed. A server on
 a Linux workstation, one edge node on a Raspberry Pi 5 with a bladeRF 2.0 micro (receive only, one 2 MSPS band at
 915 MHz) and simulated GPS, camera and weather sensors. No camera device is opened.
 
