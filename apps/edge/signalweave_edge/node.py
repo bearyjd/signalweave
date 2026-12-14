@@ -54,6 +54,7 @@ class EdgeNode:
         self.settle_s = settle_s
         self._failed_at: dict[str, datetime] = {}
         self._described: dict[str, datetime] = {}
+        self._not_ready: set[str] = set()  # logged once
         self.topic = f"signalweave/v1/{node_id}/events"
 
     def start(self) -> None:
@@ -263,6 +264,13 @@ class EdgeNode:
         ignores these when judging whether a sensor is silent."""
         if seconds_since(now, not_after(self._described.get(a.sensor_id), now)) < 3600:
             return []
+        try:
+            caps = a.capabilities()
+        except Exception as exc:  # noqa: BLE001 - not ready (a plugin still starting): ask again next tick
+            if a.sensor_id not in self._not_ready:
+                self._not_ready.add(a.sensor_id)
+                log.debug("sensor %s cannot describe itself yet: %s", a.sensor_id, type(exc).__name__)
+            return []
         self._described[a.sensor_id] = now
         hour = int(now.timestamp()) // 3600
 
@@ -275,7 +283,6 @@ class EdgeNode:
                 event_id=self._event_id(key))
 
         try:  # a plugin that cannot describe itself must never disturb polling
-            caps = a.capabilities()
             out = [make("sensor.adapter", {
                 "adapter": a.adapter_name, "version": a.adapter_version, "synthetic": a.synthetic,
                 "requires_hardware": caps.requires_hardware,
