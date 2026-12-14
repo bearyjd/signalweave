@@ -52,12 +52,33 @@ def diagnose(host: str, port: int, cafile: str | None, timeout: float = 4.0) -> 
     return f"TLS to {host}:{port} works; the broker closed the MQTT session (check the login and the ACL)"
 
 
+class Backpressure(ConnectionError):
+    """Nothing more can be handed over right now: the publish window is full or the link is not moving."""
+
+
 class Transport(abc.ABC):
+    pipelined = False  # True: publish() only hands over; drain_published() reports what the broker acknowledged
+    confirms_delivery = True  # False: an accepted publish proves nothing, so core's acknowledgement is required
+    publish_window = 500
+    stalled = 0
+    publish_refused = 0
     session_takeovers = 0  # times the broker gave this node's session to another client
 
     @abc.abstractmethod
-    def publish(self, topic: str, payload: bytes) -> None:
-        """Deliver payload or raise. Must not silently drop."""
+    def publish(self, topic: str, payload: bytes, token: int | None = None) -> None:
+        """Deliver payload or raise. Must not silently drop. `token` names it in in_flight/drain_published."""
+
+    def window_free(self) -> int:
+        """How many more publishes may be handed over now."""
+        return self.publish_window
+
+    def in_flight(self) -> set[int]:
+        """Tokens handed over and not yet reported by drain_published: not to be handed over again."""
+        return set()
+
+    def drain_published(self) -> list[int]:
+        """Tokens the broker has acknowledged since the last call (pipelined transports only)."""
+        return []
 
     def drain_acks(self) -> list[str]:
         """Event ids core has confirmed since the last call (empty if acks are not used)."""
@@ -86,7 +107,7 @@ class MemoryTransport(Transport):
         out, self.acks = self.acks, []
         return out
 
-    def publish(self, topic: str, payload: bytes) -> None:
+    def publish(self, topic: str, payload: bytes, token: int | None = None) -> None:
         if not self.up:
             raise ConnectionError("simulated network outage")
         self.log.append((topic, payload))
@@ -98,13 +119,23 @@ class MqttTransport(Transport):
     """MQTT v5 publisher (QoS 1). Connects in the background, so an unreachable broker never
     blocks the node; publish() raises until connected and the spool retries.
 
-    A dead link is only noticed when the keepalive expires. Until then publish() waits once for
-    an acknowledgement, then fails immediately while that message is outstanding, so sensor
-    polling is not slowed by the outage."""
+    publish() never waits (ADR-0012). At most `publish_window` messages may be without a PUBACK, and nothing
+    new is handed over while the oldest of them is older than `stall_s`, so a dead link that the keepalive
+    has not noticed yet takes at most one window.
+
+    Threads: paho holds its own mutex while it calls on_publish and takes the same mutex inside publish(), so
+    no lock of ours may be held across publish(). The callbacks therefore only append to `_events`; every
+    other piece of window state belongs to the node thread."""
+
+    pipelined = True
+    confirms_delivery = False  # a PUBACK says the broker has it, not that core stored it
+    MAX_WINDOW = 20  # paho's default in-flight limit: beyond it the client holds messages back
+    stall_s = 2.0
+    stale_s = 90.0
 
     def __init__(self, host: str, port: int = 8883, *, client_id: str, username: str | None = None,
                  password: str | None = None, cafile: str | None = None,
-                 ack_topic: str | None = None, command_topic: str | None = None) -> None:
+                 ack_topic: str | None = None, command_topic: str | None = None, window: int = 16) -> None:
         import paho.mqtt.client as mqtt  # optional dependency (extra: mqtt)
 
         self._c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id,
@@ -113,7 +144,18 @@ class MqttTransport(Transport):
             self._c.username_pw_set(username, password)
         if cafile:
             self._c.tls_set(ca_certs=cafile)
-        self._unacked = None
+        self._configured_window = min(max(window, 1), self.MAX_WINDOW)
+        self.publish_window = self._configured_window  # shrinks when entries go stale, grows back on PUBACKs
+        self._c.max_queued_messages_set(2 * self._configured_window)
+        self._clock = time.monotonic
+        # From the network thread, in order: (mid, reason code, time) for a PUBACK,
+        # (None, "up" or "down", time) for the connection.
+        self._events: deque[tuple] = deque()
+        self._sent: dict[int, tuple[int | None, float]] = {}  # mid -> (token, sent_at)
+        self._published: list[int] = []  # acknowledged tokens not yet drained
+        self._halved_at = float("-inf")  # when stale entries last narrowed the window
+        self._down = False
+        self._queue_full_rc = mqtt.MQTT_ERR_QUEUE_SIZE
         self._ack_topic = ack_topic
         self._command_topic = command_topic
         self._commands: deque[bytes] = deque(maxlen=8)  # core sends again until it is answered
@@ -122,6 +164,7 @@ class MqttTransport(Transport):
         self._c.on_connect = self._on_connect
         self._c.on_connect_fail = self._on_connect_fail
         self._c.on_disconnect = self._on_disconnect
+        self._c.on_publish = self._on_publish
         self._where = (host, port, cafile)
         self._problem: str | None = None  # the latest reason the broker could not be reached, None when it can
         self._takeovers: deque[float] = deque(maxlen=TAKEOVERS)  # when the latest ones happened
@@ -143,6 +186,7 @@ class MqttTransport(Transport):
         return TAKEN_OVER_PROBLEM if self._taken_over() else self._problem
 
     def _on_disconnect(self, _c=None, _u=None, _f=None, reason=None, *_a) -> None:
+        self._events.append((None, "down", self._clock()))  # first, whatever the reason: stops the window's clocks
         if getattr(reason, "value", reason) != SESSION_TAKEN_OVER:
             return
         if not self._taken_over():
@@ -183,11 +227,15 @@ class MqttTransport(Transport):
             self._report(f"the broker refused the login or the connection: {reason}")
             return
         self._report(None)
-        self._unacked = None  # a new connection gets a fresh attempt
+        self._events.append((None, "up", self._clock()))  # paho sends the unacknowledged ones again, same mid
         if self._ack_topic:
             self._c.subscribe(self._ack_topic, qos=1)
         if self._command_topic:
             self._c.subscribe(self._command_topic, qos=1)
+
+    def _on_publish(self, _c, _u, mid: int, reason_code=0, *_a) -> None:
+        # paho's mutex is held here: take no lock and call no paho method.
+        self._events.append((mid, getattr(reason_code, "value", reason_code), self._clock()))
 
     def drain_commands(self) -> list[bytes]:
         return [self._commands.popleft() for _ in range(len(self._commands))]
@@ -206,16 +254,73 @@ class MqttTransport(Transport):
     def drain_acks(self) -> list[str]:
         return [self._acks.popleft() for _ in range(len(self._acks))]
 
-    def publish(self, topic: str, payload: bytes) -> None:
+    # -- the publish window: everything below runs on the node thread ----------
+    def _collect(self) -> None:
+        while self._events:
+            mid, what, at = self._events.popleft()
+            if mid is None:
+                self._down = what == "down"
+                if not self._down:  # the stall and stale clocks restart; no place in the window is freed
+                    self._sent = {m: (token, max(sent_at, at)) for m, (token, sent_at) in self._sent.items()}
+                continue
+            entry = self._sent.pop(mid, None)
+            if entry is None:  # not ours, or already given up on
+                continue
+            token = entry[0]
+            if what >= 0x80:  # refused: the place is free, the spool offers the event again after retry_after
+                self.publish_refused += 1
+            else:  # however late: on a link slower than stall_s the window must still grow back
+                self.publish_window = min(self.publish_window + 1, self._configured_window)
+            if token is not None:
+                self._published.append(token)
+
+    def _running(self) -> bool:
+        """The stall and stale clocks run only while connected."""
+        return not self._down and self._c.is_connected()
+
+    def _expire(self) -> None:
+        if not self._running():
+            return
+        now = self._clock()
+        old = [mid for mid, (_, sent_at) in self._sent.items() if now - sent_at > self.stale_s]
+        if not old:
+            return
+        for mid in old:
+            del self._sent[mid]
+        self.stalled += len(old)
+        # One stall expires the entries over several flushes: halve once for all of them.
+        if now - self._halved_at >= self.stale_s:
+            self._halved_at = now
+            self.publish_window = max(1, self.publish_window // 2)
+
+    def window_free(self) -> int:
+        self._collect()
+        if self._sent and self._running():
+            if self._clock() - min(sent_at for _, sent_at in self._sent.values()) > self.stall_s:
+                return 0
+        return max(0, self.publish_window - len(self._sent))
+
+    def in_flight(self) -> set[int]:
+        # includes what is acknowledged but not drained yet, or the caller would send it again
+        return {token for token, _ in self._sent.values() if token is not None} | set(self._published)
+
+    def drain_published(self) -> list[int]:
+        self._collect()
+        self._expire()
+        out, self._published = self._published, []
+        return out
+
+    def publish(self, topic: str, payload: bytes, token: int | None = None) -> None:
         # Refuse while offline: paho would queue the message itself and every spool retry would
         # add another copy to that in-memory queue.
         if not self._c.is_connected():
             raise ConnectionError("MQTT not connected")
-        if self._unacked is not None and not self._unacked.is_published():
-            raise ConnectionError("MQTT still waiting for an earlier acknowledgement")
-        self._unacked = None
-        info = self._c.publish(topic, payload, qos=1)
-        info.wait_for_publish(timeout=5)
-        if not info.is_published():
-            self._unacked = info
-            raise ConnectionError("MQTT publish not acknowledged")
+        if not self.window_free():
+            raise Backpressure("MQTT publish window is full or the link is not moving")
+        sent_at = self._clock()
+        info = self._c.publish(topic, payload, qos=1)  # no lock of ours is held here
+        if info.rc == self._queue_full_rc:
+            raise Backpressure("MQTT client queue is full")
+        # Any other result, "no connection" included, means paho has kept the message and will send it.
+        # A PUBACK that is already in `_events` is matched at the next _collect.
+        self._sent[info.mid] = (token, sent_at)

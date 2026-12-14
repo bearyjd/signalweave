@@ -66,6 +66,13 @@ class Spool:
         self.db.execute("UPDATE spool SET published_at=? WHERE seq=?", (time.time(), seq))
         self.db.commit()
 
+    def mark_published_many(self, seqs: Iterable[int]) -> None:
+        now = time.time()
+        rows = [(now, seq) for seq in seqs]
+        if rows:  # one transaction
+            self.db.executemany("UPDATE spool SET published_at=? WHERE seq=?", rows)
+            self.db.commit()
+
     def mark_sent(self, seq: int) -> None:
         self.db.execute("UPDATE spool SET sent=1, payload='' WHERE seq=?", (seq,))
         self._after_finishing(1)

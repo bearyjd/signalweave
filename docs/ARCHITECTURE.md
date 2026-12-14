@@ -37,6 +37,7 @@ sequenceDiagram
   B->>E: ack
   E->>E: mark done
   Note over E: no ack within 30 s: publish again (core dedupes)
+  Note over E,B: up to a window of events is published without waiting in between (ADR-0012)
 ```
 
 ## Components
@@ -93,6 +94,7 @@ restart and broker SIGKILL (one host). Remaining limits: the spool evicts the ol
 timestamped too far ahead, which is left unacknowledged for a later retry.
 A dead link is noticed by the 15 s keepalive; meanwhile one publish stays outstanding so sensor
 polling is not slowed. Full-bandwidth IQ is never published.
+ADR-0012 replaces that one outstanding publish with a bounded window of unacknowledged ones.
 
 ### ADR-0003: SQLite first
 Accepted. Enough for one property. Move to PostgreSQL (partitioned) when concurrent writers or
@@ -225,11 +227,11 @@ plausible but false readings. Linux only. Reviewing a plugin's code is still the
 **Cost of reversing.** Low: the type is additive and nothing else depends on it.
 
 ### ADR-0012: The edge publishes a window of events without waiting for each one
-Proposed (2026-12-14). Becomes "Accepted" when the code merges, which needs every two-host test and the three stack
-tests to pass. Until then ADR-0002 describes what runs.
-
-**State 2026-12-14.** The code is on the unmerged branch `feature/pipelined-publishing`. Every suite passed except the
-flaky-link delay phase, where it delivered no more than the code without it (see Consequences).
+**Status: accepted** (2026-12-14). In `tests/two_host/flaky-link.sh` with 300 ms each way it delivered 176 to 188
+events in 45 s (3.9 to 4.2/s, all that the four simulated sensors produce) against 69 in 45 s without it. The other
+four two-host tests and the three stack tests passed, run once each on one machine. Of the three runs of
+`flaky-link.sh` one passed as a whole; the other two passed the delay phase and then failed the acks-lost phase
+on a timing fault in the test (see BACKLOG.md).
 
 **Problem.** The edge published one event, waited up to 5 s for the broker's acknowledgement (PUBACK), then published
 the next, and it did this for up to 500 spooled events inside the same loop that polls the sensors. Measured in
@@ -254,8 +256,8 @@ slow link turned into late data and missed polls.
    next flush. The stall (2 s) and stale (90 s) clocks run only while connected. On reconnect every entry's clock
    restarts, because the MQTT client sends them all again with the same message id, and a reconnect frees no place in
    the window. If no PUBACK comes for 90 s an entry is given up on: it becomes eligible again, a counter (`stalled`)
-   goes up, and the window is halved once per flush that finds stale entries, however many (never below 1). Each PUBACK
-   that arrives within 2 s of its send widens the window by one again.
+   goes up, and the window is halved, at most once per 90 s however many entries one stall expires (never below 1).
+   Each successful PUBACK for an entry that was not given up on widens the window by one.
 6. *Flushing is decoupled from polling.* Sensors are polled on the tick as before. Between ticks the node flushes about
    every 100 ms. A flush costs two small spool queries and no network wait, so a tick takes the same time on a slow
    link as on a fast one.
@@ -270,9 +272,14 @@ retries). Arrival order was never guaranteed, because retries already reorder ev
 
 **Consequences.**
 - On a link with a 600 ms round trip the edge can deliver up to a window per round trip instead of one event.
-  Measured 2026-12-14 in that test (one run each, podman on one workstation, 300 ms each way, 45 s): **no gain**. The
-  branch stored 70 events (about 1.6/s) with a peak backlog of 84 at 939 B/s; without it, 69 events, peak backlog 84, at
-  936 B/s. The design's expected throughput is therefore not shown, and the cause has not been found.
+  Measured 2026-12-14 in that test, unchanged, on podman on one workstation (300 ms each way, 45 s), three runs: 184,
+  188 and 176 events stored (4.09, 4.18 and 3.91/s; baseline 4.14, 3.92 and 4.11/s), peak backlog 4, 8 and 4. A
+  run of code without the change stored 69, with a peak backlog of 84. This shows that the edge keeps up with about
+  4 events/s on that link, not how much more the window could carry.
+- **An earlier "no gain" result (70 events, peak backlog 84) was wrong.** The two-host scripts never build: they run
+  whatever carries the tag `signalweave:local`. That run used an image built before the change (its `transport.py`
+  has no publish window); the first image holding the change was built by the stack test that ran just after it.
+  `tests/two_host_run.sh` now builds from the tree before running them.
 - A dead link that has not been noticed yet now receives up to one window of events instead of one. They stay in the
   spool and the client sends them again when it reconnects, so each reconnect can produce up to one window of
   duplicates. Core answers them as duplicates.
@@ -293,7 +300,7 @@ the per-event acknowledgement, and one bad event would affect its neighbours. Qo
 broker, but it does not prove storage in core, which is what ADR-0002 is about, and it doubles the round trips.
 An unbounded window: fastest on a good link, and it overruns a throttled one.
 
-**Tests** (on that branch). `tests/test_pipelined_delivery.py` (a flush never waits; nothing in flight is resent; stall and stale
+**Tests.** `tests/test_pipelined_delivery.py` (a flush never waits; nothing in flight is resent; stall and stale
 rules; a simulated 600 ms link keeps up with four sensors and no tick exceeds 50 ms; loss, duplication and reordering
 end with every event stored once). `tests/test_mqtt_transport.py`: the dead-link test now asserts no wait at all and
 at most one window handed over, with nothing more after a
