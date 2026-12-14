@@ -3,9 +3,9 @@
 ## Needs hardware
 - [ ] Run benchmarks B1-B10 on the Pi 5 (research/HARDWARE-BENCHMARKS.md). Done 2026-12-14: B1, B2 (fails at 30 MSPS), B3, B9, B8/B10 broker stop and edge kill, partial B4. Left: B5 webcam, B6 detector, B7 GPS, cable pull and power cycle, B4 with camera and GPS.
 - [ ] bladeRF delivers 4.00x the requested rate (508 real samples, then 1524 held copies) and USB 3 caps at ~92 MSPS. The
-  SDR adapter detects and removes the copies (`rate_corrected`, experimental; one rate check at 1 and 2 MSPS saw blocks
-  of 508 real samples). The cause is open: libbladeRF 2.5.0 with firmware 2.6.0? FPGA 0.14.0 vs a newer image?
-- [ ] SDR: the cause of the padded blocks is unknown, and whether the kept blocks are contiguous in time is untested.
+  SDR adapter detects and removes the copies (`rate_corrected`, experimental; checked once on the radio).
+- [ ] SDR: the cause of the padded blocks is unknown (libbladeRF 2.5.0 with firmware 2.6.0? FPGA 0.14.0 vs a newer image?).
+- [ ] SDR: whether the kept blocks are contiguous in time is untested.
 - [ ] SDR: 5 MSPS reads time out through SoapySDR.
 - [ ] SDR: `SoapyIq.read` can hold `poll` for 2 s or more when the radio stalls (its deadline is at least 2 s, per read,
   and there is a read per band). AGENTS.md says `poll` must not block.
