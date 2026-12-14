@@ -1,12 +1,25 @@
+import importlib.util
+import json
+import logging
 import sys
 import types
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 np = pytest.importorskip("numpy")
 
-from signalweave_adapter_sdr.spectrum import SoapyIq, SpectrumAdapter, SyntheticIq, db, measure, power_spectrum
+from signalweave_adapter_sdr import spectrum
+from signalweave_adapter_sdr.spectrum import (
+    SoapyIq,
+    SpectrumAdapter,
+    SyntheticIq,
+    db,
+    measure,
+    power_spectrum,
+    repeat_structure,
+)
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
 
@@ -69,3 +82,242 @@ def test_soapy_source_only_ever_uses_the_receive_direction(monkeypatch):
                   if name in ("setGain", "setupStream", "setSampleRate", "setFrequency")]
     assert directions == ["rx"] * 4
     assert FakeDevice.calls[-1][0] == "deactivateStream"
+
+
+class FixedIq:
+    """The same stream for a band on every read, so that how much is asked for does not change it."""
+
+    def __init__(self, make=None):
+        self.make = make or (lambda rate: SyntheticIq(tones=[(250e3, 0.05)], seed=3).read(0, rate, 300_000)[0])
+        self.streams: dict = {}
+        self.reads: list[int] = []
+
+    def read(self, center_hz, sample_rate, n):
+        self.reads.append(n)
+        if (center_hz, sample_rate) not in self.streams:
+            self.streams[center_hz, sample_rate] = self.make(sample_rate)
+        return self.streams[center_hz, sample_rate][:n].copy(), False
+
+    def close(self):
+        pass
+
+
+class RepeatingIq:
+    """Test only: every sample of `inner` k times, the first `phase` of those cut off."""
+
+    def __init__(self, inner, k: int, phase: int):
+        self.inner, self.k, self.phase = inner, k, phase
+        self.reads: list[int] = []
+
+    def read(self, center_hz, sample_rate, n):
+        self.reads.append(n)
+        iq, overflow = self.inner.read(center_hz, sample_rate, (n + self.phase) // self.k + 1)
+        return np.repeat(iq, self.k)[self.phase:self.phase + n], overflow
+
+    def close(self):
+        pass
+
+
+def poll(source, **config):
+    adapter = SpectrumAdapter("sdr", "n", {"period_s": 60, **config}, source=source)
+    return adapter, adapter.poll(T0)
+
+
+@pytest.mark.parametrize("k, phase", [(k, p) for k in (2, 3, 4, 8) for p in (0, k - 1)])
+def test_repeated_samples_are_removed_and_flagged(k, phase):
+    source = RepeatingIq(FixedIq(), k, phase)
+    adapter, got = poll(source)
+    _, want = poll(FixedIq())
+    assert [e.event_type for e in got] == [e.event_type for e in want] and len(got) == 4
+    for g, w in zip(got, want, strict=True):
+        assert g.quality == {"score": 0.8, "flags": ["uncalibrated", "rate_corrected"]}
+        assert validate_event(g.to_dict()) == [] and violation(g.to_dict()) is None
+        assert set(g.metadata) == set(w.metadata)
+        for key, value in w.metadata.items():
+            if key in ("power_dbm", "noise_floor_dbm", "bins_dbm"):
+                assert np.allclose(g.metadata[key], value, rtol=0, atol=0.05), key  # phase > 0 costs a sample
+            else:
+                assert g.metadata[key] == value
+    n = 1024 * 64
+    assert source.reads == [n, n * k] * 2  # one retry per band
+    assert adapter.health.resource["repeat_factor"] == k
+    source.reads.clear()
+    assert adapter.poll(T0 + timedelta(seconds=60)) and source.reads == [n * k] * 2  # learned
+
+
+def test_factor_changes_are_logged_once_per_band_and_forgotten_when_the_stream_recovers(caplog):
+    source = RepeatingIq(FixedIq(), 4, 0)
+    with caplog.at_level(logging.WARNING, logger="signalweave.sdr"):
+        adapter, _ = poll(source)
+        adapter.poll(T0 + timedelta(seconds=60))
+        assert len(caplog.records) == 2  # one for each of the two bands
+        source.k = 1
+        events = adapter.poll(T0 + timedelta(seconds=120))
+        assert len(caplog.records) == 4
+    assert all(e.quality == {"score": 1.0, "flags": ["uncalibrated"]} for e in events)
+    assert "repeat_factor" not in adapter.health.resource
+
+
+def noise(n=65536, scale=1.0, seed=0):
+    rng = np.random.default_rng(seed)
+    return (scale * (rng.standard_normal(n) + 1j * rng.standard_normal(n))).astype(np.complex64)
+
+
+@pytest.mark.parametrize("stream", [
+    noise(),
+    SyntheticIq(tones=[(250e3, 0.5)]).read(0, 2e6, 65536)[0],
+    np.full(65536, 0.1, np.complex64),
+    # low-level noise in 1 LSB steps: many equalities by chance, no structure
+    (np.round(noise(scale=0.45)) / 2048).astype(np.complex64),
+], ids=["noise", "tone", "constant", "quantised"])
+def test_ordinary_streams_are_left_alone(stream):
+    assert repeat_structure(stream) == (1, 0, False)
+    _, events = poll(FixedIq(lambda rate: stream))
+    assert events and all(e.quality == {"score": 1.0, "flags": ["uncalibrated"]} for e in events)
+
+
+def test_the_quantised_case_really_has_chance_equalities():
+    q = np.round(noise(scale=0.45))
+    assert 0.25 < (q[1:] == q[:-1]).mean() < 0.6
+
+
+def test_repeats_with_a_slip_are_reported_and_not_decimated(monkeypatch):
+    broken = np.delete(np.repeat(noise(20_000, 0.01), 4), 32_769)[:65536]  # one sample lost mid-buffer
+    assert repeat_structure(broken) == (1, 0, True)
+    seen = []
+    monkeypatch.setattr(spectrum, "power_spectrum", lambda iq, fft: seen.append(len(iq)) or power_spectrum(iq, fft))
+    adapter, events = poll(FixedIq(lambda rate: broken))
+    assert seen == [65536] * 2
+    assert all(e.quality == {"score": 0.5, "flags": ["uncalibrated", "rate_suspect"]} for e in events)
+    assert all(violation(e.to_dict()) is None for e in events)
+    assert "repeat_factor" not in adapter.health.resource
+
+
+def test_too_few_distinct_samples_is_an_error():
+    class Growing(FixedIq):  # 4-fold at first, 16-fold on the retry
+        def read(self, center_hz, sample_rate, n):
+            self.reads.append(n)
+            return np.repeat(noise(n // 2, 0.01), 4 if len(self.reads) == 1 else 16)[:n], False
+
+    with pytest.raises(TimeoutError):
+        poll(Growing(), averages=16)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+
+def fake_soapy(monkeypatch, device):
+    fake = types.SimpleNamespace(Device=device, SOAPY_SDR_RX="rx", SOAPY_SDR_TX="tx", SOAPY_SDR_CF32="CF32",
+                                 SOAPY_SDR_OVERFLOW=-4, SOAPY_SDR_TIMEOUT=-1)
+    monkeypatch.setitem(sys.modules, "SoapySDR", fake)
+
+
+def slow_device(clock, timeouts):
+    """Each read takes 200 ms; the first `timeouts` of them bring nothing."""
+    class Device(FakeDevice):
+        reads = 0
+
+        def readStream(self, stream, buffs, n, timeoutUs=0):
+            clock.now += timeoutUs / 1e6
+            Device.reads += 1
+            if Device.reads <= timeouts:
+                return types.SimpleNamespace(ret=-1)
+            buffs[0][:8192] = 0.1
+            return types.SimpleNamespace(ret=8192)
+
+    return Device
+
+
+def test_soapy_read_waits_through_empty_reads(monkeypatch):
+    clock = Clock()
+    fake_soapy(monkeypatch, slow_device(clock, 5))
+    monkeypatch.setattr(spectrum, "time", clock)
+    iq, overflow = SoapyIq().read(915e6, 2e6, 20_000)
+    assert len(iq) == 20_000 and not overflow
+
+
+@pytest.mark.parametrize("n, rate, limit", [(65536, 2e6, 2.0), (1_000_000, 1e6, 5.0)])
+def test_soapy_read_gives_up_at_the_deadline(monkeypatch, n, rate, limit):
+    clock = Clock()
+    FakeDevice.calls = []
+    fake_soapy(monkeypatch, slow_device(clock, float("inf")))
+    monkeypatch.setattr(spectrum, "time", clock)
+    with pytest.raises(TimeoutError):
+        SoapyIq().read(915e6, rate, n)
+    assert limit <= clock.now < limit + 0.3
+    assert FakeDevice.calls[-1][0] == "deactivateStream"
+
+
+def test_rate_check_script_reports_the_structure_and_no_samples(monkeypatch, capsys):
+    class Repeating(FakeDevice):
+        def readStream(self, stream, buffs, n, timeoutUs=0):
+            buffs[0][:n] = np.repeat(noise(n // 4, 0.01), 4)
+            return types.SimpleNamespace(ret=n)
+
+    fake_soapy(monkeypatch, Repeating)
+    FakeDevice.calls = []
+    path = Path(__file__).resolve().parents[1] / "scripts" / "sdr_rate_check.py"
+    spec = importlib.util.spec_from_file_location("sdr_rate_check", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    assert script.main([]) == 0
+    out = capsys.readouterr().out
+    records = [json.loads(line) for line in out.splitlines()]
+    assert [r["step"] for r in records] == ["read"] * 3 + ["adapter_poll"]
+    for r in records[:3]:
+        assert (r["samples"], r["factor"], r["phase"], r["overflow"]) == (262144, 4, 0, False)
+        assert r["run_lengths_first_64"] == {"4": 64} and r["runs_not_multiple_of_mode"] == 0
+    assert records[3]["repeat_factor"] == 4 and "rate_corrected" in records[3]["events"][0]["quality"]["flags"]
+    assert len(out) < 4000  # aggregates only
+    used = {name for name, _ in FakeDevice.calls}
+    assert used <= {"setSampleRate", "setFrequency", "setupStream", "activateStream", "deactivateStream",
+                    "closeStream"}
+
+
+def clipped_tone(period, n=300_000, amplitude=20.0):
+    """A CW tone at fs/period, driven so far past full scale that each quadrant is one flat run of
+    period / 4 samples: the same picture as a clean (period / 4)-fold repetition."""
+    x = amplitude * np.exp(2j * np.pi * (np.arange(n) % period + 0.5) / period)
+    return (np.clip(x.real, -1, 1) + 1j * np.clip(x.imag, -1, 1)).astype(np.complex64)
+
+
+@pytest.mark.parametrize("period", [8, 12, 16])
+def test_a_clipped_tone_is_never_decimated(period):
+    stream = clipped_tone(period)
+    factor, phase, _ = repeat_structure(stream[:65536])
+    assert (factor, phase) == (1, 0)
+    _, events = poll(FixedIq(lambda rate: stream))
+    assert events and all("rate_corrected" not in e.quality["flags"] for e in events)
+
+
+def four_fold(*lost):
+    return np.delete(np.repeat(noise(20_000, 0.01), 4), list(lost))[:65536]
+
+
+@pytest.mark.parametrize("stream", [
+    four_fold(32_769, 32_770),  # two copies of one group: the gcd of the distances drops to 2
+    four_fold(32_769, 40_001),  # one copy of each of two groups
+    np.delete(np.repeat(noise(40_000, 0.01), 2), 32_769)[:65536],  # 2-fold: the repeat share is only one half
+    np.repeat(noise(4096, 0.01), 32)[:65536],  # more repeats than can be undone
+], ids=["4x-lost-2-of-a-group", "4x-lost-2-apart", "2x-slip", "32x"])
+def test_repeats_that_cannot_be_undone_are_suspect(stream):
+    assert repeat_structure(stream) == (1, 0, True)
+    _, events = poll(FixedIq(lambda rate: stream))
+    assert all(e.quality == {"score": 0.5, "flags": ["uncalibrated", "rate_suspect"]} for e in events)
+
+
+def test_a_recording_too_short_for_the_longer_read_is_reported_not_failed(tmp_path):
+    n = 1024 * 64
+    path = tmp_path / "short.cf32"
+    np.repeat(noise(n // 2, 0.01), 4)[:n + 1000].tofile(path)  # one measurement, not four
+    adapter = SpectrumAdapter("sdr", "n", {"source": "file", "path": str(path), "period_s": 60})
+    for i in range(2):
+        events = adapter.poll(T0 + timedelta(seconds=60 * i))
+        assert len(events) == 4  # both bands
+        assert all(e.quality == {"score": 0.5, "flags": ["uncalibrated", "rate_suspect"]} for e in events)
+    assert "repeat_factor" not in adapter.health.resource

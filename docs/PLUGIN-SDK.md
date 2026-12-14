@@ -22,6 +22,8 @@ Rules for adapter authors:
 3. No identifiers in production event types. Identifier-class events are for the lab profile and need `provenance.synthetic=true`.
 4. RF adapters are **receive-only** and publish aggregates, not IQ, by default.
 5. Declare capabilities truthfully (`requires_hardware`).
+6. Use only the quality flags listed in [EVENT-SCHEMA.md](EVENT-SCHEMA.md#quality-flags). Any other flag
+   gets the event dropped (`invalid_label`).
 
 ## Settings from the server
 The dashboard can switch any configured adapter on or off, and replace the zones of an adapter that lists

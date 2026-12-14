@@ -39,6 +39,8 @@ COLORS = frozenset({"white", "black", "gray", "silver", "red", "orange", "yellow
 ANIMALS = frozenset({"bird", "cat", "dog"})
 DROP_REASONS = frozenset({"identifier_blocked", "unregistered_event_type", "unregistered_metadata",
                           "invalid_label"})
+# The closed list of `quality.flags` (docs/EVENT-SCHEMA.md): a flag must not become a free-text field.
+QUALITY_FLAGS = frozenset({"no_fix", "uncalibrated", "overflow", "rate_corrected", "rate_suspect"})
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
 _VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
@@ -135,7 +137,7 @@ def _envelope_ok(event: dict[str, Any]) -> bool:
         and NAME.fullmatch(event.get("sensor_id", "")) and NAME.fullmatch(event.get("node_id", ""))
         and (zone is None or ZONE.fullmatch(zone))
         and all(isinstance(t, str) and COMPONENT.fullmatch(t) for t in texts)
-        and all(LABEL.fullmatch(f) for f in event.get("quality", {}).get("flags", [])))
+        and all(isinstance(f, str) and f in QUALITY_FLAGS for f in event.get("quality", {}).get("flags", [])))
 
 
 def _polygon_ok(event: dict[str, Any]) -> bool:
