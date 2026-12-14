@@ -10,7 +10,7 @@ longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-
 
 **Very little has met hardware, and nothing is `proven` on it.** One Raspberry Pi 5 with one bladeRF 2.0 micro has
 been used, receive-only: several benchmarks (one partly failed; [results](research/HARDWARE-BENCHMARKS.md)) and a
-brief try of the SDR adapter. No camera or GPS receiver has been used. Everything below was otherwise tested with
+few runs of the SDR adapter, including one 30-minute end-to-end run. No camera or GPS receiver has been used. Everything below was otherwise tested with
 simulated data, video files, synthetic samples or fake servers.
 
 | Area | State |

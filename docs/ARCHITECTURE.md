@@ -281,7 +281,7 @@ retries). Arrival order was never guaranteed, because retries already reorder ev
   window settles lower; it reaches 1 only below about one event per 90 s. Each stale step sends some events twice.
   Still no loss.
 - Between ticks a flush hands over at most one window each 100 ms (about 160 events/s). That is above core's limit of
-  50 events/s per node, which therefore still sets the sustained rate.
+  50 events/s per node, which therefore still sets the sustained rate on a fast link (by design; not on the slow link measured above).
 - Memory is bounded: the MQTT client queue is limited to twice the configured window. Events are at most 64 KiB where
   the broker enforces it (the secure profile), about 2 MiB at peak.
 - New numbers in the node's `status()`: `in_flight`, `publish_window`, `stalled`, `publish_refused`.

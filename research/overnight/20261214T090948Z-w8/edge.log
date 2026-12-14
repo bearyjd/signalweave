@@ -1,0 +1,41 @@
+[INFO] bladerf_open_with_devinfo()
+[INFO @ host/libraries/libbladeRF/src/helpers/version.c:79] Firmware version (v2.6.0) is newer than entries in libbladeRF's compatibility table. Please update libbladeRF if problems arise.
+[INFO] bladerf_get_serial() = REDACTED
+[INFO] setSampleRate(Rx, 0, 4.000000 MHz), actual = 4.000000 MHz
+[INFO] setSampleRate(Tx, 0, 4.000000 MHz), actual = 4.000000 MHz
+[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>2026-12-14 04:10:05,337 signalweave.sdr WARNING node-pi-sdr band ism_915: blocks of 2032 samples arrive padded with their last value held; keeping 1 sample in 4
+[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>2026-12-14 04:40:11,065 signalweave.edge WARNING settings command 1797241208: applied
+[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+<progress zeros removed>2026-12-14 04:40:21,317 signalweave.edge WARNING settings command 1797241211: applied
+[INFO] bladerf_close()
