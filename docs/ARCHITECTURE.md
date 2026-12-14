@@ -193,6 +193,48 @@ plausible but false readings. Linux only. Reviewing a plugin's code is still the
 
 **Cost of reversing.** Low: the type is additive and nothing else depends on it.
 
+### ADR-0013: Package hashes, image signing and pinned CI actions
+**Status: proposed.** A recommendation only; none of it is implemented. No image has been published.
+
+**Context.** Base and broker images are pinned by index digest and Python packages by version
+(`constraints.txt`), so the same version number is trusted to mean the same file. Nothing lets a node check
+that an image came from us. CI actions are referenced by tags, which their owners can move (T16).
+
+**Recommendation.**
+1. **Hashes.** One `requirements-<flavour>.txt` per image flavour (base: mqtt and api; vision: those plus
+   vision), generated with `uv pip compile --universal --python-version 3.12 --generate-hashes` from the
+   extras in `pyproject.toml`, so one file covers amd64 and arm64. The Dockerfile installs it with
+   `pip install --require-hashes --only-binary=:all: -r ...`. A flavour build argument **replaces
+   `EXTRAS`**, because hash checking refuses anything not listed. `constraints.txt` is then retired or
+   generated from the same run.
+2. **Signing**, from the first published image: sign the multi-architecture index by digest with a cosign
+   **key pair whose private key is kept offline**, attach an SBOM as a signed attestation, check releases
+   with `cosign verify --key`, and have nodes enforce it with a podman `policy.json` (`sigstoreSigned` with
+   our public key). **Not keyless signing**: it depends on a public transparency log and an outside identity
+   service, which conflicts with "no external network calls by default" and does not work on closed
+   networks. cosign also uses a transparency log by default when signing with a key, so that must be
+   switched off when signing and not required when verifying (the options differ between cosign versions).
+3. **Actions** pinned by full commit id, with the tag in a comment. Dependabot is already configured for
+   `github-actions`. The ids are to be looked up when the repository first has a remote; none are written
+   now because they could not be checked offline.
+
+**Costs.** Every dependency change means regenerating two files; whether Dependabot can do that for them has
+not been checked. Arbitrary extra packages can no longer be added with a build argument. A release needs a
+person with the offline key. There is no automatic revocation: a lost or leaked key means handing every node
+a new public key. Before relying on it, check that the podman on the nodes can read the signatures the chosen
+cosign version writes.
+
+**What stays open (T16).** A hash or a signature says the file is the one we chose, not that it is safe; a
+malicious release pinned at lock time passes. The signature says nothing about how the image was built. The
+policy is checked when an image is pulled, so one built on the node or already there is not rechecked, and
+whoever has root on a node can change the policy. Development and CI test installs, and the tools themselves
+(`uv`, `pip-audit`, cosign), stay outside this.
+
+**Alternatives.** Keyless signing (above); no signing, with nodes building from source (needs package index
+access from every node, or a mirror).
+
+**Cost of reversing.** Low for hashes and action pins. Higher for signing once nodes enforce a key.
+
 ### ADR-0015: Rain is rolled up per 15 minutes, and triggers keep the rollup in step with deletion
 Accepted (2026-12-14). Measured on one amd64 host with synthetic data only (`scripts/bench_summary.py`).
 
