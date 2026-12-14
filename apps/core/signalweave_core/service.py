@@ -482,15 +482,15 @@ class CoreService:
         if prefix:
             q += " AND substr(event_type, 1, ?)=?"
             args += [len(prefix), prefix]
-        for hidden in exclude:
-            q += " AND substr(event_type, 1, ?)!=?"
-            args += [len(hidden), hidden]
             after = ord(prefix[-1]) + 1
             # the same rows, as a range the type index can serve: not a scan of the whole window. The last
             # code point, and the one before the surrogates, have no successor to bound it with
             if not limit and after <= sys.maxunicode and after != 0xD800:
                 q += " AND event_type>=? AND event_type<?"
                 args += [prefix, prefix[:-1] + chr(after)]
+        for hidden in exclude:
+            q += " AND substr(event_type, 1, ?)!=?"
+            args += [len(hidden), hidden]
         if since:
             q += " AND ts>=?"
             args.append(sort_key(since))
