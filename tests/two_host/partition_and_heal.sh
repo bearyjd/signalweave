@@ -471,6 +471,8 @@ getn seq_at_cut maxseq
 [ "$(probe)" = OK ] && ok "control: the edge reaches $IP:$SW_MQTT_PORT just before the cut" || die "control failed: the edge cannot reach $IP:$SW_MQTT_PORT before the cut"
 t_cut=$(now)
 $ENGINE network disconnect "${E}_default" "$EDGE" >/dev/null 2>&1 || die "network disconnect"
+# Rows created between seq_at_cut and the disconnect may still reach core; only rows above this one were certainly made offline.
+getn seq_offline maxseq
 nets_cut=$($ENGINE inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$EDGE")
 [ -z "${nets_cut// /}" ] && ok "edge container has no network (cut at t=0)" || die "still attached to: $nets_cut"
 pr=$(probe)
@@ -505,8 +507,8 @@ queued_in=$((core_back_n - core_before_stop))
 check "$([ "$queued_in" -ge $((unacked_pub / 2)) ] && echo 1 || echo 0)" "control: core stored the rows queued at the broker once it was back ($queued_in new rows, $unacked_pub were in flight)"
 edge_dump > "$tmp/edge_preheal.txt" || die "edge dump before the heal"
 core_dump > "$tmp/core_preheal.txt" || die "core dump before the heal"
-post_cut_in_core=$(awk 'NR==FNR{c[$1]=1; next} $1>'"$seq_at_cut"' && ($3 in c){n++} END{print n+0}' "$tmp/core_preheal.txt" "$tmp/edge_preheal.txt")
-post_cut_rows=$(awk '$1>'"$seq_at_cut"' {n++} END{print n+0}' "$tmp/edge_preheal.txt")
+post_cut_in_core=$(awk 'NR==FNR{c[$1]=1; next} $1>'"$seq_offline"' && ($3 in c){n++} END{print n+0}' "$tmp/core_preheal.txt" "$tmp/edge_preheal.txt")
+post_cut_rows=$(awk '$1>'"$seq_offline"' {n++} END{print n+0}' "$tmp/edge_preheal.txt")
 check "$([ "$post_cut_rows" -gt 0 ] && [ "$post_cut_in_core" = 0 ] && echo 1 || echo 0)" \
   "core holds none of the $post_cut_rows events the edge produced after the cut (found $post_cut_in_core)"
 [ "$($ENGINE inspect --format '{{.State.Running}}' "$EDGE")" = true ] \
