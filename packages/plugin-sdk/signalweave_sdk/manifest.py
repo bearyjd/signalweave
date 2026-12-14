@@ -1,8 +1,9 @@
 """`plugin.toml`: what a plugin says about itself, and the checks that keep it from mattering more than it should.
 
-The manifest ships with the plugin, so it is untrusted input. It can only narrow: it names the entry point and
-says what the plugin expects, and the node's configuration still decides what is granted. It is not a signature
-and proves nothing about who wrote the code.
+The manifest ships with the plugin, so it is untrusted input. It names the entry point and says what the plugin
+expects. It grants nothing and takes nothing away: the node's configuration alone decides what is granted, and
+what the manifest lists is only checked against that. It is not a signature and proves nothing about who wrote
+the code.
 
 Errors are fixed messages that never quote the file.
 """

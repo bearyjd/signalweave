@@ -2,6 +2,7 @@
 seccomp; they are skipped where the kernel offers neither."""
 import json
 import os
+import socket
 import struct
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from datetime import datetime, timezone
 
 import pytest
 from signalweave_edge.config import EdgeConfig, build_adapters
-from signalweave_sdk import sandbox
+from signalweave_sdk import isolated, sandbox
 from signalweave_sdk.isolated import CPU_FAULT, CpuBudget, IsolatedAdapter, group_cpu_seconds
 
 PLUGINS = os.path.join(os.path.dirname(__file__), "plugins")
@@ -77,9 +78,13 @@ def test_a_plugin_runs_and_its_events_arrive_validated(adapter):
 @needs_sandbox
 def test_the_sandbox_confines_the_plugin(adapter, tmp_path, monkeypatch):
     secret, outside = tmp_path / "secret.txt", tmp_path / "outside.txt"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # a service outside the plugin's read_paths
+    listener.bind(str(tmp_path / "s"))
+    listener.listen(4)
+    listener.setblocking(False)
     secret.write_text("top secret")
     monkeypatch.setenv("SW_COMMAND_KEY", "must-not-leak")
-    a = adapter("probe", extra={"secret": str(secret), "outside": str(outside)})
+    a = adapter("probe", extra={"secret": str(secret), "outside": str(outside), "listener": str(tmp_path / "s")})
     a.start()
     assert run(a)
     seen = None
@@ -89,9 +94,14 @@ def test_the_sandbox_confines_the_plugin(adapter, tmp_path, monkeypatch):
             break
         except (OSError, ValueError):
             time.sleep(0.1)
-    assert seen == {"inet": 0, "inet6": 0, "unix": 1, "secret": 0, "write": 0, "scratch": 1,
+    assert seen == {"inet": 0, "inet6": 0, "unix": 0, "secret": 0, "write": 0, "scratch": 1, "socketpair": 1,
+                    "unix_connect": 0, "pair_connect": 0, "orphaned_pair_connect": 0,
+                    "dgram_pair": 0, "raw_pair": 0,
                     "kill_parent": 0 if a.sandbox_report.get("signals_scoped") else 1, "env": 0}, seen
     assert not outside.exists()
+    with pytest.raises(BlockingIOError):
+        listener.accept()  # nothing ever reached it
+    listener.close()
 
 
 @needs_sandbox
@@ -201,6 +211,46 @@ def test_a_plugin_that_uses_too_much_cpu_is_killed_however_it_spreads_it(adapter
     assert not group(pgrp)
 
 
+@pytest.mark.parametrize("child", [5, 500])  # below the parent's pid after a wrap, or above it
+def test_a_child_reaped_during_the_scan_is_not_counted_twice(monkeypatch, child):
+    def fields(ppid, utime, cutime=0):
+        return [b"S", str(ppid).encode(), b"100", *[b"0"] * 8, str(utime).encode(), b"0", str(cutime).encode(),
+                b"0"]
+
+    table = {100: fields(1, 10), child: fields(100, 50)}
+    reads = []
+
+    def stat(pid):
+        out = table.get(pid)
+        reads.append(pid)
+        if pid == child and reads.count(child) == 2:  # reaped just after the reading that counts
+            table.pop(child)
+            table[100] = fields(1, 10, 50)
+        return out
+
+    monkeypatch.setattr(isolated, "_pids", lambda: sorted(table))
+    monkeypatch.setattr(isolated, "_stat", stat)
+    assert group_cpu_seconds(100) * os.sysconf("SC_CLK_TCK") == 60
+
+
+@needs_sandbox
+@pytest.mark.parametrize("how", ["crash", "stop"])
+def test_the_group_is_killed_before_its_leader_is_reaped(adapter, monkeypatch, how):
+    a = adapter("crash" if how == "crash" else "ok")
+    a.start()
+    proc, seen, real = a._proc, [], os.killpg
+    monkeypatch.setattr(isolated.os, "killpg", lambda pgrp, sig: (seen.append(proc.returncode), real(pgrp, sig)))
+    if how == "crash":
+        with pytest.raises(RuntimeError, match=r"exited \(9\)"):
+            for _ in range(100):
+                a.poll(NOW)
+                time.sleep(0.05)
+    else:
+        assert run(a)
+        a.stop()
+    assert seen == [None] and proc.returncode is not None
+
+
 @needs_sandbox
 def test_exiting_and_being_restarted_does_not_reset_the_cpu_count(adapter):
     a = adapter("spin-then-exit", cpu_percent=8, cpu_window_s=20, restart_after_s=0)
@@ -242,7 +292,7 @@ def test_after_a_cpu_kill_the_plugin_waits_the_restart_delay_from_the_kill(adapt
 
 @needs_sandbox
 def test_a_plugin_cannot_leave_the_cpu_accounting_or_touch_the_supervisor(adapter):
-    nice = os.nice(0)
+    nice, affinity = os.nice(0), os.sched_getaffinity(0)
     a = adapter("escape", cpu_seconds_max=600, require=["cpu", *sandbox.LAYERS], poll_timeout_s=10)
     a.start()
     assert run(a, rounds=100)
@@ -250,10 +300,12 @@ def test_a_plugin_cannot_leave_the_cpu_accounting_or_touch_the_supervisor(adapte
         seen = json.load(f)
     refused = ("setsid", "setpgid", "child_setsid", "child_setpgrp", "ignore_sigchld",
                "handle_sigchld", "drop_subreaper", "clone_parent", "renice_supervisor", "limit_supervisor",
-               "schedule", "unnice", "autogroup")
-    works = ("thread", "fork", "subprocess", "shell", "own_limit")
+               "schedule", "unnice", "autogroup", "renice_supervisor_group", "affinity_supervisor",
+               "param_supervisor", "ioprio_supervisor")
+    works = ("thread", "fork", "subprocess", "shell", "own_limit", "nice_more", "affinity_self", "param_self")
     assert seen == {**dict.fromkeys(refused, 0), **dict.fromkeys(works, 1),
-                    "nice": min(nice + sandbox.NICE, 19), "cpu_limit": 600}, seen
+                    "nice": min(nice + sandbox.NICE + 1, 19), "cpu_limit": 600}, seen
+    assert os.nice(0) == nice and os.sched_getaffinity(0) == affinity
     assert a.sandbox_report["cpu"] is True and os.getpriority(os.PRIO_PROCESS, a._proc.pid) == seen["nice"]
 
 
@@ -317,6 +369,8 @@ def decide(arch, nr, *args):
         pc += 1
         if code == 0x20:
             acc = struct.unpack_from("<I", data, k)[0]
+        elif code == 0x54:
+            acc &= k
         elif code == 0x06:
             return {0x7FFF0000: "allow", 0x80000000: "kill", 0x50001: "eperm", 0x50026: "enosys"}[k]
         else:
@@ -326,21 +380,28 @@ def decide(arch, nr, *args):
 @pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
 def test_seccomp_decisions(arch):
     n = sandbox._ARCH[arch][1]
-    for name in (*sandbox._DENIED, "socket"):
-        assert decide(arch, n[name], 2) == "eperm", name
-    assert decide(arch, n["socket"], 1) == "allow"
+    for name in sandbox._DENIED:
+        assert decide(arch, n[name], 1) == "eperm", name  # socket(AF_UNIX) included
+    for kind, verdict in ((1, "allow"), (5, "allow"), (2, "eperm"), (3, "eperm")):
+        assert decide(arch, n["socketpair"], 1, kind) == verdict
+        assert decide(arch, n["socketpair"], 1, kind | 0o2000000) == verdict  # SOCK_CLOEXEC
+    for name in sandbox._OWN_PID:
+        assert decide(arch, n[name], 0) == "allow" and decide(arch, n[name], 1234) == "eperm", name
+    for which, who, verdict in ((0, 0, "allow"), (1, 0, "allow"), (2, 0, "eperm"), (0, 9, "eperm"),
+                                (1, 9, "eperm")):
+        assert decide(arch, n["setpriority"], which, who) == verdict
     assert decide(arch, n["clone3"]) == "enosys"
     assert decide(arch, n["clone"], 0x11) == "allow" and decide(arch, n["clone"], 0x8011) == "eperm"
     assert decide(arch, n["prctl"], 36) == "eperm" and decide(arch, n["prctl"], 15) == "allow"
     sigchld = n["rt_sigaction"]
     assert decide(arch, sigchld, 17, 0x7000) == "eperm" and decide(arch, sigchld, 17, 1 << 40) == "eperm"
     assert decide(arch, sigchld, 17, 0) == "allow" and decide(arch, sigchld, 15, 0x7000) == "allow"
-    assert decide(arch, n["prlimit64"], 0) == "allow" and decide(arch, n["prlimit64"], 1) == "eperm"
     assert decide(arch, 0) == "allow"  # read, or io_setup: something unrelated
 
 
 def test_configuration_is_checked_before_anything_starts():
-    for bad in ({"entry": "no-colon"}, {"read_paths": ["/"]}, {"read_paths": ["relative"]},
+    for bad in ({"entry": "no-colon"}, {"read_paths": ["/"]}, {"read_paths": ["//"]}, {"read_paths": ["//.."]},
+                {"read_paths": ["relative"]},
                 {"devices": ["/etc/passwd"]}, {"require": ["magic"]}, {"cpu_percent": 0},
                 {"cpu_percent": float("nan")}, {"cpu_window_s": 0.5}, {"cpu_seconds_max": 0},
                 {"cpu_seconds_max": 1.5}, {"manifest": "plugin.toml"}, {"manifest": "/p/plugin.toml"}):

@@ -164,7 +164,10 @@ and shared libraries that a sandbox would have to be told about one by one.
 - Files (Landlock): read the Python install, `sys.path`, the plugin's `read_paths`; read and write one private
   scratch directory, deleted when the process ends; open the `devices` listed (under `/dev`). Nothing else:
   not `/data`, not `/run/secrets`, not the spool.
-- Network (seccomp): any socket that is not `AF_UNIX` fails; so do `ptrace`, `process_vm_*`, `bpf`,
+- Sockets (seccomp): `socket()` fails for every family (changed 2026-12-14: Landlock does not stop `connect()`
+  to a socket file, so a plugin could reach, for example, the user's systemd or D-Bus socket and leave the
+  sandbox). `socketpair()` is allowed for stream and seqpacket pairs, which cannot be re-aimed; not datagram,
+  which can. So do `ptrace`, `process_vm_*`, `bpf`,
   `perf_event_open` and `io_uring`. Landlock also denies TCP bind/connect and, on kernels with ABI 6, signals
   to processes outside the sandbox. Calls from a foreign ABI (x32, 32-bit) kill the process.
 - Memory, open files and file size limits; no core files; an empty environment (no `SW_*` values, no keys);
@@ -173,13 +176,16 @@ and shared libraries that a sandbox would have to be told about one by one.
   group every 5 s (live processes and the children they have reaped) and kills the group when the average over
   `cpu_window_s` (30 s) exceeds `cpu_percent` (50, of one core). So that nothing can leave that count, the child
   is a subreaper and seccomp refuses `setsid`, `setpgid`, `CLONE_PARENT`, `clone3` (libc falls back to
-  `clone`), any new `SIGCHLD` action, and giving up the subreaper role; it also refuses `setpriority`, the
-  scheduler calls and `prlimit` on another process, which would act on the supervisor. Refusing the `SIGCHLD`
-  action makes `wait` hang in dash scripts. `cpu` in the sandbox report says the priority and subreaper role
+  `clone`), any new `SIGCHLD` action, and giving up the subreaper role. So that it cannot act on the
+  supervisor it also refuses `sched_setscheduler`, `sched_setattr`, `ioprio_set`, and `sched_setaffinity`,
+  `sched_setparam`, `prlimit` and `setpriority` unless aimed at the caller itself (`os.nice` still lowers
+  priority; `RLIMIT_NICE` 0 stops it being raised). Refusing the `SIGCHLD` action makes `wait` hang in dash
+  scripts and breaks `multiprocessing`'s forkserver. `cpu` in the sandbox report says the priority and subreaper role
   took effect; it can be put in `require` but is not there by default, for compatibility. What is not caught
   is listed in PLUGIN-SDK.md.
-- Manifest (optional): `plugin.toml` names the entry point and can only narrow what the config grants; a
-  plugin that does not match it is refused. It is not a signature.
+- Manifest (optional): `plugin.toml` names the entry point and what the plugin expects. It changes no grant:
+  the config's are what apply, and a plugin that needs more, or does not match its manifest, is refused. It is
+  not a signature.
 - Fail closed: the child reports which layers took effect and the supervisor refuses a plugin when a layer in
   `require` (default: all three) is missing. A kernel without Landlock or seccomp means no isolated plugins.
 
@@ -197,11 +203,7 @@ Landlock (`CONFIG_SECURITY_LANDLOCK` is not set), so isolated plugins refuse to 
 kernel with Landlock (Ubuntu's Pi kernel probably has it; not checked), a custom Pi kernel, or confining plugins another
 way (a container per plugin).
 
-**What it does not give you.** The CPU limit is sampled, not a hard cap. **It does not stop the plugin
-connecting to a Unix socket file that its user may open** (checked on Linux 7.0 with Landlock ABI 8: a
-sandboxed process connected to a socket outside its allow list). On a node run directly on a host that can
-include the user's systemd or D-Bus socket, through which a hostile plugin could start a process outside the
-sandbox, and outside the CPU limit. It does not stop the plugin reading what the allow
+**What it does not give you.** The CPU limit is sampled, not a hard cap. It does not stop the plugin reading what the allow
 list includes (a wide `read_paths` defeats it, and `/` is refused); it does not hide what the plugin senses
 from the plugin; a device in `devices` is fully usable by it; and it cannot stop a plugin from emitting
 plausible but false readings. Linux only. Reviewing a plugin's code is still the first control.

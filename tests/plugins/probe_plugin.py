@@ -112,7 +112,7 @@ class Probe(SensorAdapter):
     def _escapes(self):
         """Ways out of the CPU accounting, or at the supervisor; then the ordinary things that must still work."""
         libc = ctypes.CDLL(None, use_errno=True)
-        clone = {"x86_64": 56, "aarch64": 220}[platform.machine()]
+        clone, ioprio_set = {"x86_64": (56, 251), "aarch64": (220, 30)}[platform.machine()]
         parent = os.getppid()
 
         def call(result):
@@ -143,10 +143,17 @@ class Probe(SensorAdapter):
             "drop_subreaper": lambda: call(libc.prctl(36, 0, 0, 0, 0)),
             "clone_parent": raw_clone_parent,
             "renice_supervisor": lambda: os.setpriority(os.PRIO_PROCESS, parent, 19),
+            "renice_supervisor_group": lambda: os.setpriority(os.PRIO_PGRP, os.getpgid(parent), 19),
+            "affinity_supervisor": lambda: os.sched_setaffinity(parent, os.sched_getaffinity(parent)),
+            "param_supervisor": lambda: os.sched_setparam(parent, os.sched_param(0)),
+            "ioprio_supervisor": lambda: call(libc.syscall(ioprio_set, 1, parent, (2 << 13) | 4)),
             "limit_supervisor": lambda: resource.prlimit(parent, resource.RLIMIT_CPU, (1000, 1000)),
             "schedule": lambda: os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0)),
-            "unnice": lambda: os.nice(-5), "autogroup": autogroup,
+            "autogroup": autogroup,
             # these must still work
+            "nice_more": lambda: os.nice(1),
+            "affinity_self": lambda: os.sched_setaffinity(0, os.sched_getaffinity(0)),
+            "param_self": lambda: os.sched_setparam(0, os.sched_param(0)),
             "thread": thread,
             "fork": lambda: os.waitpid(_child(lambda: None), 0),
             "subprocess": lambda: subprocess.run(["/bin/true"], check=True),
@@ -154,6 +161,7 @@ class Probe(SensorAdapter):
                                             check=True, timeout=5),
             "own_limit": lambda: resource.getrlimit(resource.RLIMIT_CPU),
         }
+        attempts["unnice"] = lambda: os.nice(-5)  # after nice_more: priority can go down, never back up
         out = {}
         for name, fn in attempts.items():
             try:
@@ -161,12 +169,25 @@ class Probe(SensorAdapter):
                 out[name] = 1
             except (OSError, ValueError, subprocess.SubprocessError):
                 out[name] = 0
-        out["nice"] = os.getpriority(os.PRIO_PROCESS, 0)  # os.nice() sets, which is refused
+        out["nice"] = os.getpriority(os.PRIO_PROCESS, 0)
         out["cpu_limit"] = resource.getrlimit(resource.RLIMIT_CPU)[1]
         print(sys.version, file=sys.stderr)
         return out
 
     def _tries(self):
+        def unix_connect(sock=None):
+            (sock or socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)).connect(self.config["listener"])
+
+        def pair():
+            a, b = socket.socketpair()
+            a.send(b"x")
+            assert b.recv(1) == b"x"
+
+        def orphaned_pair_connect():
+            a, b = socket.socketpair()
+            b.close()
+            unix_connect(a)
+
         out = {}
         for name, fn in (("inet", lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM)),
                          ("inet6", lambda: socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)),
@@ -174,6 +195,13 @@ class Probe(SensorAdapter):
                          ("secret", lambda: open(self.config["secret"]).read()),
                          ("write", lambda: open(self.config["outside"], "w").write("x")),
                          ("scratch", lambda: open(os.path.join(os.getcwd(), "ok"), "w").write("x")),
+                         ("socketpair", pair),
+                         ("unix_connect", unix_connect),
+                         # the ways round refusing socket(): a pair's end pointed somewhere else
+                         ("pair_connect", lambda: unix_connect(socket.socketpair()[0])),
+                         ("orphaned_pair_connect", orphaned_pair_connect),
+                         ("dgram_pair", lambda: socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)),
+                         ("raw_pair", lambda: socket.socketpair(socket.AF_UNIX, socket.SOCK_RAW)),
                          ("kill_parent", lambda: os.kill(os.getppid(), 0)),
                          ("env", lambda: [k for k in os.environ if k.startswith("SW_")][0])):
             try:

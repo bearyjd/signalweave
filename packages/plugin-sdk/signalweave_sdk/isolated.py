@@ -13,7 +13,8 @@ being started again does not reset it. This is a sampled limit, not a hard one: 
 
 Config (in the node's TOML, `type = "isolated"`):
   entry         "package.module:Class" of the plugin's SensorAdapter (this or `manifest` is required)
-  manifest      path of the plugin's plugin.toml, which then names the entry point and limits what it may be
+  manifest      path of the plugin's plugin.toml, which then names the entry point; the plugin is refused if
+                it does not match, or if the grants below do not cover what it says it needs
   read_paths    extra directories the plugin may read (its own code and data); never "/"
   devices       device files it may open for reading and writing, under /dev
   settings      a table passed to the plugin as its config
@@ -58,19 +59,42 @@ CPU_SAMPLE_S = 5.0
 CPU_FAULT = "the plugin used more CPU than it is allowed"
 
 
+def _pids() -> list[int]:
+    return [int(n) for n in os.listdir("/proc") if n.isdigit()]
+
+
+def _stat(pid: int) -> list[bytes] | None:
+    """The fields after the name: state, ppid, pgrp, ... utime at 11. None when the process has gone."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            fields = f.read().rpartition(b")")[2].split()  # the name before it is the process's to choose
+    except OSError:
+        return None
+    return fields if len(fields) > 14 else None
+
+
 def group_cpu_seconds(pgrp: int) -> float:
     """User and system time of every process in this process group, plus that of the children each has reaped.
-    Zombies count. Parents (lower pids) are read before their children, so that a child reaped during the scan
-    is missed this time (and counted next time) rather than counted twice."""
+    Zombies count. Two passes: find the members, then read each parent's time before its children's (whatever
+    their pids), so that a child reaped meanwhile is missed this time, and counted next time, rather than
+    counted twice."""
+    parents = {}
+    for pid in _pids():
+        fields = _stat(pid)
+        if fields and int(fields[2]) == pgrp:
+            parents[pid] = int(fields[1])
+
+    def depth(pid: int) -> int:  # from the leader, which is also the reaper of orphans
+        seen: set[int] = set()
+        while pid != pgrp and pid not in seen:
+            seen.add(pid)
+            pid = parents.get(pid, pgrp)
+        return len(seen)
+
     ticks = 0
-    for pid in sorted(int(n) for n in os.listdir("/proc") if n.isdigit()):
-        try:
-            with open(f"/proc/{pid}/stat", "rb") as f:
-                data = f.read()
-        except OSError:
-            continue  # gone since the listing
-        fields = data.rpartition(b")")[2].split()  # the name before it is the process's to choose
-        if len(fields) > 14 and int(fields[2]) == pgrp:
+    for pid in sorted(parents, key=depth):
+        fields = _stat(pid)
+        if fields and int(fields[2]) == pgrp:
             ticks += sum(int(v) for v in fields[11:15])  # utime, stime, cutime, cstime
     return ticks / os.sysconf("SC_CLK_TCK")
 
@@ -108,7 +132,7 @@ def _check_paths(paths: Any, what: str, under: str | None = None) -> list[str]:
     out = []
     for p in paths:
         norm = os.path.normpath(p)
-        if not os.path.isabs(p) or norm == "/" or (under and not norm.startswith(under + "/")):
+        if not os.path.isabs(p) or not norm.strip("/") or (under and not norm.startswith(under + "/")):
             raise ValueError(f"{what}: {p!r} is not allowed")
         out.append(norm)
     return out
@@ -193,11 +217,10 @@ class IsolatedAdapter(SensorAdapter):
         proc = self._proc
         if proc is not None and not self._exited(proc):
             self._account()  # waiting for it reaps it, and its CPU time with it
-            try:
-                self._write({"op": "stop"})
-                proc.wait(timeout=2)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+            self._write({"op": "stop"})
+            deadline = time.monotonic() + 2
+            while not self._exited(proc) and time.monotonic() < deadline:
+                time.sleep(0.01)  # not wait(): the group has to be killed before the leader is reaped
         self._kill()
         super().stop()
 
@@ -215,9 +238,9 @@ class IsolatedAdapter(SensorAdapter):
             self._cpu_over, self._fault, self._events = False, None, []
             self._last_spawn = mono  # wait the whole restart delay from the kill, not from the start
             raise RuntimeError(CPU_FAULT)
-        if self._state != "idle" and self._proc is not None and exited:
-            self._fault = self._fault or f"the plugin process exited ({self._proc.wait()})"
-            self._kill()
+        if self._state != "idle" and (proc := self._proc) is not None and exited:
+            self._kill()  # kills what is left of its group, then reaps it
+            self._fault = self._fault or f"the plugin process exited ({proc.returncode})"
         if self._fault:
             fault, self._fault, self._events = self._fault, None, []
             self._kill()
@@ -289,10 +312,11 @@ class IsolatedAdapter(SensorAdapter):
         self._account()  # the last look before its children are orphaned to init
         proc, self._proc = self._proc, None
         if proc is not None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            if proc.returncode is None:  # unreaped, so the group id cannot yet belong to anybody else
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             try:
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
