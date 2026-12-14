@@ -167,3 +167,16 @@ def test_the_edge_builds_isolated_adapters_from_config():
     cfg = EdgeConfig(adapters=[{"type": "isolated", "id": "p", "entry": "probe_plugin:Probe", "read_paths": [PLUGINS]}])
     (a,) = build_adapters(cfg)
     assert isinstance(a, IsolatedAdapter) and a.sensor_id == "node-sim-p"
+
+
+@pytest.mark.parametrize("kind", ["node.status", "node.command", "audit.privacy_drop"])
+def test_a_plugin_may_not_speak_for_the_supervisor_even_if_it_declares_the_type(kind):
+    from signalweave_events import make_event
+
+    a = make()
+    a._declared = frozenset({kind, "weather.observation"})
+    doc = make_event(sensor_id="n-probe", node_id="n", event_type=kind, when=NOW, adapter="probe",
+                     synthetic=True).to_dict()
+    with pytest.raises(ValueError, match="may not send"):
+        a._checked([doc])
+    assert a.health.resource["rejected"] == 1

@@ -72,6 +72,8 @@ def build_adapters(cfg: EdgeConfig) -> list[SensorAdapter]:
     for spec in cfg.adapters:
         spec = dict(spec)
         kind, sid = spec.pop("type"), spec.pop("id")
+        if sid == "supervisor":  # "<node>-supervisor" is how the server knows the node's own reports
+            raise ValueError("adapter id 'supervisor' is reserved")
         if kind not in registry:
             raise ValueError(f"unknown adapter type {kind!r}")
         out.append(registry[kind](f"{cfg.node_id}-{sid}", cfg.node_id, spec))

@@ -270,7 +270,8 @@ class IsolatedAdapter(SensorAdapter):
         for d in docs:
             ok = isinstance(d, dict) and not validate_event(d)
             if not ok or d["sensor_id"] != self.sensor_id or d["node_id"] != self.node_id \
-                    or d["event_type"] not in self._declared:
+                    or d["event_type"] not in self._declared \
+                    or d["event_type"].startswith(("node.", "audit.")):  # only the supervisor speaks for the node
                 self.health.resource["rejected"] += 1
                 raise ValueError("the plugin sent an event it may not send")
             out.append(Event.from_dict(d))

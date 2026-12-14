@@ -134,3 +134,72 @@ def test_a_silent_sensor_is_stale_even_though_it_is_the_newest_data(tmp_path):
     core.ingest(json.dumps(e.to_dict()), then)
     assert core.sensor_status(datetime.now(timezone.utc))["s"]["stale"] is True
     assert core.sensor_status(then)["s"]["stale"] is False
+
+
+def node_reports(tmp_path, *, remote, age=timedelta()):
+    """A database holding one node "n" that last reported `age` ago, and one, "quiet", that never did."""
+    from signalweave_adapter_env import SimWeather
+    from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
+    from signalweave_edge.remote import RemoteControl
+    from signalweave_events import make_event
+
+    db, auth = str(tmp_path / "nodes.db"), str(tmp_path / "nodes-auth.db")
+    now = datetime.now(timezone.utc) - age
+    transport = MemoryTransport()
+    node = EdgeNode("n", [SimWeather("n-wx", "n", {"seed": 1})],
+                    PrivacyFilter(PrivacyPolicy("production", frozenset()), "n"), Spool(), transport,
+                    remote=RemoteControl(b"k" * 40) if remote else None, status_s=300)
+    node.start()
+    node.tick(now)
+    core = CoreService(db)
+    for _, payload in transport.log:
+        assert core.ingest(payload, now) == "accepted"
+    other = make_event(sensor_id="quiet-gps", node_id="quiet", event_type="gps.fix", when=now, adapter="sim-gps",
+                       synthetic=True, metadata={"fix": "none"})
+    assert core.ingest(json.dumps(other.to_dict()), now) == "accepted"
+    core.close()
+    store = AuthStore(auth)
+    for role in ("viewer", "operator", "admin"):
+        store.set_user(role, PW, role)
+    return create_app(db, auth, secure_cookie=False)
+
+
+def test_operators_see_what_each_node_reports_and_viewers_do_not(tmp_path):
+    app = node_reports(tmp_path, remote=True)
+    nodes = {n["node_id"]: n for n in client(app, "operator").get("/api/nodes").json()}
+    assert nodes["n"]["remote_settings"] is True and nodes["n"]["stale"] is False and nodes["n"]["reported"]
+    assert nodes["n"]["commands_refused"] == 0 and nodes["n"]["spool_backlog"] == 0
+    assert nodes["quiet"]["remote_settings"] is None and nodes["quiet"]["reported"] is None
+    assert nodes["quiet"]["stale"] is None and nodes["quiet"]["commands_refused"] is None
+    viewer = client(app, "viewer")
+    assert viewer.get("/api/nodes").status_code == 403
+    for query in ("", "?type=node.status", "?prefix=node."):
+        assert not [e for e in viewer.get(f"/api/events{query}").json() if e["event_type"] == "node.status"]
+    assert client(app, "operator").get("/api/events?type=node.status").json()
+    assert "n-supervisor" not in viewer.get("/api/sensors").json()
+
+
+@pytest.mark.parametrize("remote,age,said", [(False, timedelta(), "off"), (True, timedelta(), None),
+                                             (False, timedelta(minutes=20), None)])
+def test_a_push_says_when_the_node_reports_pushes_off_and_is_queued_anyway(tmp_path, remote, age, said):
+    app = node_reports(tmp_path, remote=remote, age=age)
+    answer = client(app, "admin").post("/api/nodes/n/settings", json={"adapters": {"n-wx": {"enabled": False}}},
+                                       headers=H)
+    assert answer.status_code == 200 and answer.json()["state"] == "pending"
+    assert answer.json().get("pushes") == said
+
+
+def test_hidden_events_do_not_use_up_a_viewers_limit(tmp_path):
+    from signalweave_events import make_event
+
+    app = node_reports(tmp_path, remote=True)
+    core = CoreService(str(tmp_path / "nodes.db"))
+    later = datetime.now(timezone.utc) + timedelta(seconds=30)
+    for i in range(3):  # newer than everything a viewer may see
+        hidden = make_event(sensor_id="n-supervisor", node_id="n", event_type="node.status",
+                            when=later + timedelta(seconds=i), adapter="edge-supervisor", synthetic=True,
+                            metadata={"remote_settings": True, "commands_refused": 0})
+        assert core.ingest(json.dumps(hidden.to_dict()), later) == "accepted"
+    core.close()
+    seen = client(app, "viewer").get("/api/events?limit=2").json()
+    assert len(seen) == 2 and all(e["event_type"] != "node.status" for e in seen)

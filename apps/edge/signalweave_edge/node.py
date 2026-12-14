@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import secrets
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -31,7 +32,8 @@ class EdgeNode:
     def __init__(self, node_id: str, adapters: list[SensorAdapter], privacy: PrivacyFilter,
                  spool: Spool, transport: Transport, *, require_ack: bool = False,
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
-                 remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None):
+                 remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None,
+                 status_s: float = 0.0):
         self.node_id, self.adapters = node_id, adapters
         # A command's expiry is judged on the wall clock, not on a simulated tick clock.
         self.command_clock = command_clock or (lambda: datetime.now(timezone.utc))
@@ -44,6 +46,9 @@ class EdgeNode:
         self.require_ack, self.retry_after = require_ack, retry_after
         self.heartbeat_s = heartbeat_s
         self._beats: dict[str, datetime] = {}
+        self.status_s = status_s  # how often to report this node's own state; 0: never
+        self._status_at: datetime | None = None
+        self._status_run, self._status_count = secrets.token_hex(8), 0  # keeps event ids apart if the clock repeats
         self.settle_s = settle_s
         self._failed_at: dict[str, datetime] = {}
         self._described: dict[str, datetime] = {}
@@ -106,8 +111,17 @@ class EdgeNode:
                 first = a.sensor_id not in self._beats  # tells core that earlier tracks are gone
                 self._beats[a.sensor_id] = now
                 collected.append(self._health_event(a, now, "ok", started=first))
+        report = self.status_s and seconds_since(now, self._status_at) >= self.status_s
+        if report:  # the backlog before this tick's events are added: they have had no chance to leave yet
+            self.spool.confirm(self.transport.drain_acks())
+            waiting = self.spool.backlog()
         for e in self.privacy.apply(collected, now):
             self.spool.enqueue(e)
+        if report:  # built after the filter, so that the counts include this tick
+            status = self._status_event(now, started=self._status_at is None, backlog=waiting)
+            self._status_at = now
+            for e in self.privacy.apply([status], now):
+                self.spool.enqueue(e)
         self.flush()
 
     # -- settings from the server (ADR-0010) ---------------------------------
@@ -217,6 +231,23 @@ class EdgeNode:
             privacy_class="operational", synthetic=all(a.synthetic for a in self.adapters),
             event_id=hashlib.sha1(key.encode()).hexdigest()[:32],
             metadata={"seq": seq, "result": result, "reason": reason})
+
+    def _status_event(self, now: datetime, *, started: bool, backlog: int) -> Event:
+        refused = self.remote_refused
+        self._status_count += 1
+        key = f"{self.node_id}:status:{self._status_run}:{self._status_count}:{int(now.timestamp())}:{started}"
+        return make_event(
+            sensor_id=f"{self.node_id}-supervisor", node_id=self.node_id, event_type="node.status", when=now,
+            adapter="edge-supervisor", stage="aggregate", retention_category="short",
+            privacy_class="operational", synthetic=all(a.synthetic for a in self.adapters),
+            event_id=hashlib.sha1(key.encode()).hexdigest()[:32],
+            metadata={"remote_settings": self.remote is not None, "commands_refused": sum(refused.values()),
+                      **{f"refused_{why}": refused.get(why, 0)
+                         for why in ("bad_signature", "bad_format", "wrong_node", "replay")},
+                      "spool_backlog": backlog, "spool_evicted": self.spool.evicted,
+                      # never the masked-zone drops: a count over time would say when masked activity happened
+                      "privacy_dropped": sum(v for why, v in self.privacy.dropped.items() if why != "masked_zone"),
+                      "started": started})
 
     def _describe(self, a: SensorAdapter, now: datetime) -> list[Event]:
         """What this sensor is and which zones it watches, once an hour. Not a sign of life: core

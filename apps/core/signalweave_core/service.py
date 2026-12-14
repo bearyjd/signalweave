@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS presence_withdrawals (
 MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
 # The longest category core will honour per event type, whatever the sender asks for.
-RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short",
+RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
 MAX_PENDING_PER_NODE, MAX_PENDING_TOTAL = 5, 100
@@ -365,8 +365,9 @@ class CoreService:
     # -- queries -----------------------------------------------------------
     def events(self, event_type: str | None = None, since: str | None = None,
                include_synthetic: bool = True, *, until: str | None = None, prefix: str | None = None,
-               limit: int | None = None) -> list[dict[str, Any]]:
-        """Oldest first. With `limit`, the most recent `limit` matches."""
+               limit: int | None = None, exclude: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        """Oldest first. With `limit`, the most recent `limit` matches. `exclude`: event type prefixes to leave
+        out, before the limit is applied."""
         q, args = "SELECT body FROM events WHERE 1=1", []
         if event_type:
             q += " AND event_type=?"
@@ -374,6 +375,9 @@ class CoreService:
         if prefix:
             q += " AND substr(event_type, 1, ?)=?"
             args += [len(prefix), prefix]
+        for hidden in exclude:
+            q += " AND substr(event_type, 1, ?)!=?"
+            args += [len(hidden), hidden]
         if since:
             q += " AND ts>=?"
             args.append(sort_key(since))
@@ -411,7 +415,8 @@ class CoreService:
         """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
         rows = self.db.execute("SELECT node_id, sensor_id, MAX(ts) FROM events WHERE stage!='audit' "
-                               "AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command') "
+                               "AND event_type NOT IN "
+                               "('sensor.adapter', 'sensor.zones', 'node.command', 'node.status') "
                                "GROUP BY node_id, sensor_id").fetchall()
         names = Counter(sid for _, sid, _ in rows)
         out = {}
@@ -426,6 +431,23 @@ class CoreService:
             out[key] = {"node_id": node, "last_seen": last, "reported_state": state,
                         "poll_ms": health.get("poll_ms"),
                         "stale": now - parse_ts(last) > stale_after}
+        return out
+
+    def node_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15)) -> list[dict[str, Any]]:
+        """Every node seen in the stored events, with what its supervisor last reported about itself.
+        All report fields are None for a node that never reported: unknown is not the same as off."""
+        out = []
+        for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
+            # The supervisor's own, latest to arrive: the node's clock may step back, and another of its
+            # sensor ids (a plugin) must not speak for it.
+            row = self.db.execute("SELECT body FROM events WHERE node_id=? AND sensor_id=? AND "
+                                  "event_type='node.status' ORDER BY rowid DESC LIMIT 1",
+                                  (node, f"{node}-supervisor")).fetchone()
+            event = json.loads(row[0]) if row else None
+            meta = event["metadata"] if event else {}
+            out.append({"node_id": node, "reported": event["timestamp"] if event else None,
+                        "stale": now - parse_ts(event["timestamp"]) > stale_after if event else None,
+                        **{key: meta.get(key) for key in EVENT_TYPES["node.status"]}})
         return out
 
     def vehicles_present(self, now: datetime, max_age: timedelta = timedelta(days=7)) -> int:

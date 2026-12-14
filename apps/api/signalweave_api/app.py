@@ -49,7 +49,7 @@ HEADERS = {
 }
 
 
-OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command")
+OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")
 
 
 def create_app(db_path: str, auth_path: str, *, profile: str = "production", secure_cookie: bool = True,
@@ -166,10 +166,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/events")
     def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
                who=Depends(viewer), c: CoreService = Depends(core)):
-        found = c.events(type, prefix=prefix, limit=limit)
-        if who["role"] == "viewer":  # who is at home, and how the sensors are laid out, are for operators
-            found = [e for e in found if not e["event_type"].startswith(OPERATOR_ONLY)]
-        return hide_location(found, who["role"])
+        # who is at home, and how the sensors are laid out, are for operators
+        hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
+        return hide_location(c.events(type, prefix=prefix, limit=limit, exclude=hidden), who["role"])
 
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
@@ -232,6 +231,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s),
                  "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items())]
 
+    @app.get("/api/nodes")
+    def nodes(who=Depends(operator), c: CoreService = Depends(core)):
+        """Each node's last report about itself; null fields mean it never reported."""
+        return c.node_status(reference(c))
+
     @app.post("/api/nodes/{node}/settings")
     def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
@@ -246,9 +250,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
         try:
-            return {"seq": c.queue_command(node, settings, now(), who["name"]), "state": "pending"}
+            out = {"seq": c.queue_command(node, settings, now(), who["name"]), "state": "pending"}
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
+        # Only said, never enforced: acting on a report that may be out of date could lock an admin out.
+        if any(n["node_id"] == node and n["stale"] is False and n["remote_settings"] is False
+               for n in c.node_status(reference(c))):
+            out["pushes"] = "off"
+        return out
 
     @app.get("/api/commands")
     def commands(who=Depends(operator), c: CoreService = Depends(core)):
