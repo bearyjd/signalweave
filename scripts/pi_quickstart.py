@@ -8,10 +8,12 @@
 Run it where it can outlive your shell (for example `nohup ... &`); it cleans up after itself when it ends, fails or
 gets SIGINT, SIGTERM or SIGHUP (not SIGKILL). docs/DEPLOYMENT.md, "Pi edge quick start", has the same steps by hand.
 
-It refuses to start if ports 28301 or 28311 are taken, the compose project sw-int-srv already exists, or an edge
-process already runs on the Pi. It removes only what it created: that project (with its volumes), one directory on the
-Pi (~/overnight/int/<stamp>), one temporary directory here, and it stops only the edge it started, by pid. The code
-it copies to ~/signalweave on the Pi stays there. No sudo, no camera, receive-only radio, no password or key is printed.
+It refuses to start if another run of this script is going, ports 28301 or 28311 are taken, the compose project
+sw-int-srv already exists, or an edge process already runs on the Pi. It removes only what it created: that project
+(with its volumes), one directory on the Pi (~/overnight/int/<stamp>), one temporary directory here, and it stops
+only the edge it started, by pid. The code it copies to ~/signalweave on the Pi stays there; files it overwrites are
+kept in ~/signalweave.before-<stamp>. The server image is built as localhost/signalweave:sw-int (and stays), so
+signalweave:local is not moved. No sudo, no camera, receive-only radio, no password or key is printed.
 
 Evidence goes to --out (default research/overnight/<stamp>-w8/). It never edits the benchmark log.
 Exit status: 0 all checks passed, 1 a check failed or the run broke, 2 refused to start, 3 passed but some not done.
@@ -20,8 +22,10 @@ Exit status: 0 all checks passed, 1 a check failed or the run broke, 2 refused t
 from __future__ import annotations
 
 import argparse
+import fcntl
 import glob
 import http.cookiejar
+import ipaddress
 import json
 import os
 import re
@@ -44,6 +48,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT, NODE, MQTT_PORT, API_PORT = "sw-int-srv", "node-pi", 28301, 28311
 BAND = "ism_915"
+LOCK_FILE = Path.home() / ".cache/signalweave-pi-quickstart.lock"
+IMAGE_OVERRIDE = "scripts/pi_quickstart.compose.yml"
 SIM_SENSORS = ("gps", "cam", "wx")
 PY_PATHS = (
     "packages/event-schema:packages/plugin-sdk:packages/analytics:apps/edge:adapters/gps:adapters/sdr:"
@@ -86,8 +92,10 @@ def edge_config(sdr: str) -> str:
                  f'bands = [{{ name = "{BAND}", center_hz = 915e6, sample_rate = 2e6 }}]\n')
     else:
         radio = 'type = "sim-sdr"\nid = "sdr"\n'
-    others = "".join(f'\n[[adapter]]\ntype = "{t}"\nid = "{i}"\n'
-                     for t, i in (("sim-gps", "gps"), ("sim-vision", "cam"), ("sim-weather", "wx")))
+    # many visits, so that there is an arrival to show from 00:15 UTC on (the default 8 a day start about 06:00)
+    others = "".join(f'\n[[adapter]]\ntype = "{t}"\nid = "{i}"\n{extra}'
+                     for t, i, extra in (("sim-gps", "gps", ""), ("sim-vision", "cam", "visits_per_day = 1000\n"),
+                                         ("sim-weather", "wx", "")))
     return (f'# written by scripts/pi_quickstart.py\n[node]\nid = "{NODE}"\nclock = "real"\ntick_s = 1.0\n\n'
             f'[privacy]\nprofile = "production"\n\n[[adapter]]\n{radio}{others}')
 
@@ -183,6 +191,18 @@ def exit_code(checks: dict, errors: list[str]) -> int:
     if errors or "fail" in states:
         return 1
     return 3 if "not done" in states else 0
+
+
+def take_lock():
+    """One run at a time: the checks for leftovers cannot see a run that is still building. Held until closed."""
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    f = open(LOCK_FILE, "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise Refused(f"another run of this script holds {LOCK_FILE}") from None
+    return f
 
 
 def port_free(addr: str, port: int) -> bool:
@@ -396,7 +416,8 @@ class Run:
         return env
 
     def compose(self, *args: str, timeout: int = 300) -> subprocess.CompletedProcess:
-        return self.sh.run(["podman-compose", "-p", PROJECT, "-f", "compose.secure.yml", "--profile", "server", *args],
+        files = ["-f", "compose.secure.yml", *([] if self.a.no_build else ["-f", IMAGE_OVERRIDE])]
+        return self.sh.run(["podman-compose", "-p", PROJECT, *files, "--profile", "server", *args],
                            env=self.compose_env(), timeout=timeout)
 
     def cid(self, service: str) -> str:
@@ -422,8 +443,8 @@ class Run:
                 self.hidden.add(f.read_text().strip())
         self.check_project_absent()  # again, right before the first command that `down -v` would undo
         self.compose_started = True
-        self.log(f"starting {PROJECT}" + ("" if self.a.no_build else " (building signalweave:local)"))
-        p = self.compose("up", "-d", *([] if self.a.no_build else ["--build"]), timeout=1800)
+        self.log(f"starting {PROJECT}" + ("" if self.a.no_build else " (building localhost/signalweave:sw-int)"))
+        p = self.compose("up", "-d", "--no-build" if self.a.no_build else "--build", timeout=1800)
         if p.returncode:
             raise Failed(f"server profile did not start: {p.stderr.strip()[-600:]}")
         self.api = DryApi() if self.dry else Api(sec / "ca.crt")
@@ -434,6 +455,9 @@ class Run:
         self.local(["podman", "exec", "-i", self.cid("api"), "python", "-m", "signalweave_api.users", "add", "admin",
                     "--role", "admin"], stdin=self.password + "\n", show_stdin="<random password, not shown>",
                    what="creating the admin account")
+        self.login()
+
+    def login(self) -> None:
         status, _ = self.api.call("POST", "/api/login", {"username": "admin", "password": self.password})
         if status != 200 and not self.dry:
             raise Failed(f"login answered {status}")
@@ -442,7 +466,9 @@ class Run:
     def deploy(self) -> None:
         files = self.local(["git", "ls-files", "-z"])  # tracked files only: no secrets, databases or raw data
         files = "\0".join(f for f in files.split("\0") if f and not f.startswith("research/"))
-        self.local(["rsync", "-a", "--from0", "--files-from=-", "-e", shlex.join(["ssh", *SSH_OPTS]), "./",
+        # whatever is overwritten in ~/signalweave is kept next to it
+        self.local(["rsync", "-a", "--backup", f"--backup-dir=../signalweave.before-{self.stamp}",
+                    "--from0", "--files-from=-", "-e", shlex.join(["ssh", *SSH_OPTS]), "./",
                     f"{self.a.host}:signalweave/"], stdin=files, timeout=600,
                    show_stdin="<tracked files from git ls-files, without research/>")
         self.pi_dir_made = True
@@ -629,6 +655,11 @@ class Run:
         return check_delivery(self.acked, rows, in_core, drained["backlog"])
 
     def verify(self) -> None:
+        try:
+            self.login()  # a session lasts 12 h, a long measurement can outlive it
+        except Failed as exc:  # the checks that need it will say so; the others can still be made
+            self.errors.append(str(exc))
+            self.log(self.errors[-1])
         self.check("1", self.node_report)
         self.check("4", self.settings)
         self.check("5", self.dashboard)
@@ -722,10 +753,15 @@ class Run:
         self.write("SUMMARY.md", "\n".join(lines) + "\n")
 
     def main(self) -> int:
-        refused = None
+        refused = lock = None
         try:
-            self.preflight()
-            self.info["commit"] = self.local(["git", "rev-parse", "--short", "HEAD"]).strip()
+            if not self.dry:
+                lock = take_lock()
+            try:
+                self.preflight()
+            except Failed as exc:  # nothing exists yet, so a command that fails here is a refusal
+                raise Refused(str(exc)) from None
+            self.info["commit"] = self.local(["git", "describe", "--always", "--dirty"]).strip()
             self.server_up()
             self.deploy()
             self.measure()
@@ -748,6 +784,8 @@ class Run:
                 if not self.dry:
                     self.checks.setdefault(key, {"title": title, **result("not done", "the run did not get there")})
             self.save()
+            if lock:
+                lock.close()
         if self.dry:
             return 2 if refused else 0
         self.log(f"evidence in {self.out}")
@@ -772,8 +810,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ap.error("--minutes must be above 0 and at most 1440, --check-every at least 1")
     if a.pi_pythonpath and not re.fullmatch(r"/[A-Za-z0-9._/+-]+", a.pi_pythonpath):
         ap.error("--pi-pythonpath must be an absolute path without spaces")
-    if a.lan and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", a.lan):
-        ap.error("--lan must be an IPv4 address")
+    if a.lan:
+        try:
+            ip = ipaddress.IPv4Address(a.lan)
+        except ValueError:
+            ap.error("--lan must be an IPv4 address")
+        if ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_reserved:
+            ap.error("--lan must be the address of one network interface the Pi can reach")
     return a
 
 

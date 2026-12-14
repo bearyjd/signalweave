@@ -1,11 +1,14 @@
 """scripts/pi_quickstart.py: the checks, the dry run, and that it only ever removes what it created. No podman,
 no ssh: every command goes through a fake shell."""
+import fcntl
 import importlib.util
 import json
+import re
 import socket
 import subprocess
 import sys
 import tomllib
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -120,7 +123,8 @@ def test_dry_run_prints_the_steps_and_creates_nothing(tmp_path):
     p = subprocess.run([sys.executable, str(SCRIPT), "--host", "u@pi.invalid", "--dry-run", "--out", str(out)],
                        capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stderr
-    for wanted in ("podman-compose -p sw-int-srv -f compose.secure.yml --profile server up -d --build", "down -v",
+    for wanted in ("podman-compose -p sw-int-srv -f compose.secure.yml -f scripts/pi_quickstart.compose.yml "
+                   "--profile server up -d --build", "down -v", "--backup --backup-dir=../signalweave.before-",
                    "init_secrets.py", "users add admin --role admin", "rsync", "setsid nohup",
                    "tests/dashboard_smoke.py", "SW_PASSWORD=<hidden>"):
         assert wanted in p.stdout, wanted
@@ -160,6 +164,7 @@ class FakeShell:
 def make_run(tmp_path, monkeypatch, shell, *extra):
     monkeypatch.setattr(qs.shutil, "which", lambda t: f"/usr/bin/{t}")
     monkeypatch.setattr(qs, "port_free", lambda *a: True)
+    monkeypatch.setattr(qs, "LOCK_FILE", tmp_path / "lock")  # never the real one: a run may be going
     monkeypatch.setattr(qs.signal, "signal", lambda *a: None)
     made = tmp_path / "sw-int-tmp"
 
@@ -178,7 +183,7 @@ def make_run(tmp_path, monkeypatch, shell, *extra):
         return out
 
     monkeypatch.setattr(qs.Run, "local", local)
-    a = qs.parse_args(["--host", "u@pi.invalid", "--lan", "127.0.0.2", *extra])
+    a = qs.parse_args(["--host", "u@pi.invalid", "--lan", "192.0.2.10", *extra])
     return qs.Run(a, shell, tmp_path, "STAMP"), made
 
 
@@ -204,7 +209,8 @@ def test_a_server_that_does_not_start_is_taken_down_and_the_temp_dir_removed(tmp
     run, made = make_run(tmp_path, monkeypatch, shell)
     assert run.main() == 1
     assert [c for c in shell.destructive()] == [
-        "podman-compose -p sw-int-srv -f compose.secure.yml --profile server down -v"]
+        "podman-compose -p sw-int-srv -f compose.secure.yml -f scripts/pi_quickstart.compose.yml "
+        "--profile server down -v"]
     assert not made.exists() and not any(c.startswith("ssh") and "rm " in c for c in shell.calls)
 
 
@@ -309,3 +315,63 @@ def test_a_whole_run_passes_all_six_checks_and_leaves_nothing(tmp_path, monkeypa
     written = "".join(f.read_text() for f in out.iterdir() if f.is_file())
     assert run.password not in written and "token-token" not in written
     assert "| pass |" in (out / "SUMMARY.md").read_text()
+
+
+def test_a_second_run_is_refused_before_it_asks_or_touches_anything(tmp_path, monkeypatch):
+    shell = FakeShell()
+    run, made = make_run(tmp_path, monkeypatch, shell)
+    with open(qs.LOCK_FILE, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        assert run.main() == 2
+    assert shell.calls == [] and not made.exists() and "another run" in run.errors[0]
+    qs.take_lock().close()  # free again
+
+
+def test_the_lock_is_held_until_cleanup_is_over_and_then_released(tmp_path, monkeypatch):
+    held = []
+
+    class Watching(FakeShell):
+        def run(self, argv, **kw):
+            if "down" in argv:
+                with pytest.raises(qs.Refused):
+                    qs.take_lock()
+                held.append(True)
+            return super().run(argv, **kw)
+
+    run, _ = make_run(tmp_path, monkeypatch, Watching(fail_on=("up -d",)))
+    assert run.main() == 1 and held == [True]
+    qs.take_lock().close()
+
+
+@pytest.mark.parametrize("failing", ["hostname", "vcgencmd"])
+def test_a_command_that_fails_in_preflight_is_a_refusal(tmp_path, monkeypatch, failing):
+    shell = FakeShell(fail_on=(failing,))
+    run, made = make_run(tmp_path, monkeypatch, shell)
+    if failing == "hostname":
+        run.lan = ""
+    assert run.main() == 2 and shell.destructive() == [] and not made.exists()
+
+
+@pytest.mark.parametrize("lan", ["0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "300.1.1.1", "pi.lan"])
+def test_lan_must_be_one_interface(lan):
+    with pytest.raises(SystemExit):
+        qs.parse_args(["--host", "u@pi", "--lan", lan])
+
+
+def test_the_override_renames_the_image_of_every_service_built_here():
+    base = (ROOT / "compose.secure.yml").read_text().split("\nservices:")[1].split("\nvolumes:")[0]
+    built = {m[1] for m in re.finditer(r"^  ([\w-]+):\n    <<: \*app$", base, re.M)}
+    override = (ROOT / qs.IMAGE_OVERRIDE).read_text()
+    renamed = dict(re.findall(r'^  ([\w-]+): \{ image: "([^"]+)" \}$', override, re.M))
+    assert built >= {"core", "api", "edge"} and set(renamed) == built
+    assert set(renamed.values()) == {"localhost/signalweave:sw-int"}
+
+
+def test_the_simulated_camera_has_an_arrival_soon_after_midnight(tmp_path):
+    from signalweave_adapter_vision import SimVision
+
+    spec = next(a for a in tomllib.loads(qs.edge_config("sim"))["adapter"] if a["type"] == "sim-vision")
+    cam = SimVision("node-pi-cam", "node-pi", {k: v for k, v in spec.items() if k not in ("type", "id")})
+    events = cam.poll(datetime(2026, 12, 14, 0, 30, tzinfo=timezone.utc))
+    assert any(e.event_type == "vision.vehicle.entered" for e in events)
+    assert "visits_per_day = 1000" in (ROOT / "docs/DEPLOYMENT.md").read_text()

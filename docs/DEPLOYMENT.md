@@ -53,7 +53,9 @@ The scripted way does everything below, checks the result, and removes the serve
 python3 scripts/pi_quickstart.py --host <user>@<pi> --dry-run   # prints every command, runs none
 python3 scripts/pi_quickstart.py --host <user>@<pi>             # about 45 min; evidence in research/overnight/
 ```
-It uses ports 28301 and 28311 and the compose project `sw-int-srv`. The steps by hand, which leave a running
+It uses ports 28301 and 28311, the compose project `sw-int-srv` and an image of its own
+(`localhost/signalweave:sw-int`, which stays afterwards). Files it overwrites under `~/signalweave` on the Pi are kept
+in `~/signalweave.before-<stamp>`. The steps by hand, which leave a running
 system on the default ports, follow.
 
 ### Once, with sudo
@@ -89,7 +91,8 @@ The dashboard is `https://localhost:8443`; trust `secrets/ca.crt`.
 ### 2. Code and keys (workstation)
 ```bash
 export PI=<user>@<pi>
-git ls-files -z | rsync -a --from0 --files-from=- ./ $PI:signalweave/   # tracked files only
+# tracked files only; anything overwritten is kept in ~/signalweave.before
+git ls-files -z | rsync -a --backup --backup-dir=../signalweave.before --from0 --files-from=- ./ $PI:signalweave/
 ssh $PI 'mkdir -p -m 700 ~/sw-edge/secrets'
 scp secrets/ca.crt secrets/node-pi.password $PI:sw-edge/secrets/
 scp secrets/commands/node-pi.key $PI:sw-edge/secrets/
@@ -123,6 +126,7 @@ id = "gps"
 [[adapter]]
 type = "sim-vision"
 id = "cam"
+visits_per_day = 1000      # simulated traffic from just after midnight UTC, not only from about 06:00
 
 [[adapter]]
 type = "sim-weather"
