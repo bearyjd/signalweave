@@ -276,21 +276,14 @@ def test_a_node_tick_is_not_held_by_a_dead_radio(radio, make):
     from signalweave_edge.node import EdgeNode
     from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
     from signalweave_edge.spool import Spool
+    from signalweave_edge.transport import Transport
 
     radio.mode = "stall"
     adapter = make()
 
-    class Link:
-        session_takeovers = 0
-
-        def publish(self, *a):
-            return False
-
-        def drain_acks(self):
-            return []
-
-        def drain_commands(self):
-            return []
+    class Link(Transport):  # accepts everything and sends nothing
+        def publish(self, topic, payload, token=None):
+            pass
 
     node = EdgeNode("n", [adapter], PrivacyFilter(PrivacyPolicy("production"), "n"), Spool(":memory:"), Link())
     node.start()
