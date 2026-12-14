@@ -12,14 +12,25 @@ const svg = (tag, attrs) => {
   for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
   return n;
 };
-let me = null, tab = "Overview", timer = null;
+let me = null, tab = "Overview", timer = null, poll = null;
+let session = 0, shown = 0;  // bumped at each sign-out and each tab shown, so older work can tell it is stale
+
+// api() has already shown the sign-in form when it throws this; callers with no message of their own ignore it.
+class SignedOut extends Error { constructor() { super("signed out"); } }
+const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
 
 async function api(path, options = {}) {
-  const r = await fetch(path, { ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
-  // every response body is read: an unread one leaves the request open in the browser
-  if (r.status === 401 && path !== "/api/login") { await r.text(); showLogin(); throw new Error("signed out"); }
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-  return r.headers.get("content-type").includes("json") ? r.json() : r.text();
+  const mine = session;
+  try {
+    const r = await fetch(path, { ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
+    // every response body is read: an unread one leaves the request open in the browser
+    if (r.status === 401 && path !== "/api/login") { await r.text(); if (mine === session) showLogin(); throw new SignedOut(); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    return await (r.headers.get("content-type").includes("json") ? r.json() : r.text());
+  } finally {
+    // signed out since the request was made: its answer, good or bad, must not reach the next user's page
+    if (mine !== session) throw new SignedOut();
+  }
 }
 
 function table(node, head, rows) {
@@ -99,7 +110,7 @@ $("#zoneedit").onclick = () => {
     zoneDraft = { node, sensor, points: [], zones: all.filter((z) => z.node_id === node && z.sensor_id === sensor)
       .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
     $("#zonemsg").textContent = ""; showDraft();
-  });
+  }).catch(unlessSignedOut);
 };
 $("#zoneadd").onclick = () => {
   const name = $("#zonename").value.trim();
@@ -110,7 +121,7 @@ $("#zoneadd").onclick = () => {
   $("#zonename").value = ""; $("#zonemsg").textContent = ""; showDraft();
 };
 $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
-$("#zonecancel").onclick = () => { zoneDraft = null; $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; overview(); };
+$("#zonecancel").onclick = () => { zoneDraft = null; $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; overview().catch(unlessSignedOut); };
 $("#zonesend").onclick = async () => {
   if (!zoneDraft.zones.length) { $("#zonemsg").textContent = "Add at least one zone."; return; }
   try {
@@ -120,7 +131,7 @@ $("#zonesend").onclick = async () => {
     $("#zonemsg").textContent = out.pushes === "off"
       ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
       : `Sent (command ${out.seq}). The map updates when the node confirms.`;
-  } catch (e) { $("#zonemsg").textContent = e.message; }
+  } catch (e) { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = e.message; }
 };
 
 async function overview() {
@@ -142,18 +153,16 @@ async function overview() {
   const feed = [...vision, ...health.filter((e) => !["ok", "disabled"].includes(e.metadata.state)), ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
   table($("#feed"), ["Time", "Event", "Zone", "Detail"],
     feed.map((e) => [when(e.timestamp), e.event_type, e.zone || "", describe(e)]));
-  if (!me) return;  // signed out while the page was loading
   if (me.role !== "viewer") {
     const zones = await api("/api/zones");
-    if (!me) return;
     if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
     zoneTools(zones);
     const home = await api("/api/presence");
     $("#presencecard").hidden = !home.length;
     table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]));
-    const r = await fetch("/api/preview");
+    const mine = session, r = await fetch("/api/preview"), frame = await r.blob();
+    if (mine !== session) throw new SignedOut();
     $("#previewcard").hidden = !r.ok;
-    const frame = await r.blob();
     if (r.ok) { URL.revokeObjectURL($("#preview").src); $("#preview").src = URL.createObjectURL(frame); }
   }
 }
@@ -256,7 +265,6 @@ async function admin() {
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
   const commands = await api("/api/commands");
-  if (!me) return;  // signed out while this refresh was loading
   table($("#nodes"), ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog"], nodes.map((n) => [
     el("td", n.conflict ? `${n.node_id}: two edges are using this node id` : n.node_id, n.conflict ? "bad" : ""),
     el("td", n.reported ? `${when(n.reported)}${n.stale ? " (silent)" : ""}` : "never", n.stale ? "bad" : n.reported ? "good" : "muted"),
@@ -290,7 +298,8 @@ async function admin() {
   table($("#commands"), ["Time", "Node", "By", "Change", "State"], commands.map((c) => [when(c.issued), c.node_id, c.actor, change(c.settings),
     el("td", pendingText(c) || (c.reason ? `${c.state} (${c.reason.replaceAll("_", " ")})` : c.state),
       c.state === "applied" ? "good" : c.state === "pending" ? "muted" : "bad")]));
-  if (commands.some((c) => c.state === "pending")) setTimeout(() => { if (tab === "Admin" && me) admin().catch(() => {}); }, 3000);
+  clearTimeout(poll);
+  if (commands.some((c) => c.state === "pending")) poll = setTimeout(() => { if (tab === "Admin" && me) admin().catch(() => {}); }, 3000);
   table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
     ...Object.entries(storage.events_by_type)]);
   if (storage.database_bytes > storage.warn_bytes) {
@@ -307,7 +316,6 @@ async function admin() {
   }
   if (me.role !== "admin") return;
   const log = await api("/api/audit?limit=100");
-  if (!me) return;
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
   table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
@@ -321,24 +329,45 @@ async function setAdapter(a, enable) {
     $("#cmdmsg").textContent = out.pushes === "off"
       ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
       : `Sent (command ${out.seq}); waiting for the node.`;
-  } catch (e) { $("#cmdmsg").textContent = e.message; }
+  } catch (e) { if (!(e instanceof SignedOut)) $("#cmdmsg").textContent = e.message; }
   admin().catch(() => {});
 }
 
 const TABS = { Overview: overview, Activity: activity, Radio: radio, Admin: admin };
 
 async function show(name) {
+  const mine = ++shown;
   tab = name;
   clearInterval(timer);
+  clearTimeout(poll);
   document.querySelectorAll("section[data-tab]").forEach((s) => (s.hidden = s.dataset.tab !== name));
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-current", b.textContent === name ? "page" : "false"));
   await TABS[name]();
+  if (mine !== shown) return;  // a later click or sign-in owns the refresh timer
   if (name !== "Admin") timer = setInterval(() => TABS[tab]().catch(() => {}), 10000);
 }
 
+// Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
+function forget() {
+  ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#sensors", "#feed",
+    "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
+    "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
+    "#chain", "#audit", "#lab"].forEach((s) => $(s).replaceChildren());
+  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin").forEach((n) => (n.hidden = true));
+  $("#chain").className = "";
+  URL.revokeObjectURL($("#preview").src);
+  $("#preview").removeAttribute("src");
+  $("#zonename").value = "";
+  $("#data").reset();
+  zoneDraft = null;
+}
+
 function showLogin() {
+  session += 1;
   clearInterval(timer);
+  clearTimeout(poll);
   me = null;
+  forget();
   $("#login").hidden = false; $("#tabs").hidden = true; $("#who").hidden = true;
   document.querySelectorAll("section[data-tab]").forEach((s) => (s.hidden = true));
 }
@@ -347,10 +376,10 @@ function signedIn(user) {
   me = user;
   $("#login").hidden = true; $("#tabs").hidden = false; $("#who").hidden = false;
   $("#whoname").textContent = `${user.name} (${user.role})`;
-  show("Overview");
+  show("Overview").catch(unlessSignedOut);
 }
 
-$("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => show(name); return b; }));
+$("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => show(name).catch(unlessSignedOut); return b; }));
 $("#login").onsubmit = async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
@@ -360,12 +389,12 @@ $("#login").onsubmit = async (ev) => {
     signedIn(await api("/api/me"));
   } catch (e) { $("#loginerror").textContent = e.message; }
 };
-$("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }); showLogin(); };
+$("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }).then(showLogin).catch(unlessSignedOut); };
 $("#retention").onsubmit = async (ev) => {
   ev.preventDefault();
   const days = Object.fromEntries([...new FormData(ev.target)].map(([k, v]) => [k, Number(v)]));
   try { await api("/api/retention", { method: "PUT", body: JSON.stringify(days) }); $("#retentionmsg").textContent = "Saved."; }
-  catch (e) { $("#retentionmsg").textContent = e.message; }
+  catch (e) { if (!(e instanceof SignedOut)) $("#retentionmsg").textContent = e.message; }
 };
 function range() {
   const f = $("#data");
@@ -379,7 +408,7 @@ $("#delete").onclick = async () => {
   try {
     const out = await api("/api/delete", { method: "POST", body: JSON.stringify({ ...r, confirm: "delete" }) });
     $("#datamsg").textContent = `Deleted ${out.removed} events.`;
-  } catch (e) { $("#datamsg").textContent = e.message; }
+  } catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = e.message; }
 };
 
 api("/api/me").then(signedIn).catch(showLogin);
