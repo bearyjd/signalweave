@@ -1,0 +1,17 @@
+# Override for tests/compose_plugin_smoke.sh: compose.secure.yml with isolated plugins on the edge node.
+#   podman-compose -f compose.secure.yml -f tests/compose.plugin.yml --profile full ...
+# Relative paths are resolved against the directory of the FIRST file (the repository root), not tests/.
+# The edge.toml mount below replaces the base one because it has the same target.
+# Every service built from this repository gets its own image tag, so signalweave:local is never retagged.
+services:
+  core:
+    image: localhost/signalweave:sw-plugintest
+  api:
+    image: localhost/signalweave:sw-plugintest
+  lab-core:
+    image: localhost/signalweave:sw-plugintest
+  edge:
+    image: localhost/signalweave:sw-plugintest
+    volumes:
+      - ./tests/compose.plugin.edge.toml:/etc/signalweave/edge.toml:ro
+      - ./tests/plugins:/plugins:ro
