@@ -222,8 +222,8 @@ slow link turned into late data and missed polls.
    next flush. The stall (2 s) and stale (90 s) clocks run only while connected. On reconnect every entry's clock
    restarts, because the MQTT client sends them all again with the same message id, and a reconnect frees no place in
    the window. If no PUBACK comes for 90 s an entry is given up on: it becomes eligible again, a counter (`stalled`)
-   goes up, and the window is halved once per flush that finds stale entries, however many (never below 1). Each PUBACK
-   that arrives within 2 s of its send widens the window by one again.
+   goes up, and the window is halved, at most once per 90 s however many entries one stall expires (never below 1).
+   Each successful PUBACK for an entry that was not given up on widens the window by one.
 6. *Flushing is decoupled from polling.* Sensors are polled on the tick as before. Between ticks the node flushes about
    every 100 ms. A flush costs two small spool queries and no network wait, so a tick takes the same time on a slow
    link as on a fast one.

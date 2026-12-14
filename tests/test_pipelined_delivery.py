@@ -179,6 +179,18 @@ def test_a_stale_publish_is_offered_again_with_a_smaller_window(monkeypatch):
     assert n.status()["publish_window"] == 9
 
 
+def test_stopping_records_what_was_acknowledged_and_hands_over_nothing_more(monkeypatch):
+    link = Link(monkeypatch, fate=lambda: [])
+    n = node(link.t)
+    fill(n, 40)
+    assert n.flush() == 16
+    link.t._on_publish(None, None, 1, 0, None)
+    link.t._acks.append("event-000001")
+    n.stop(T0)
+    assert row(n, 0) == (0, link.clock.now) and row(n, 1)[0] == 1
+    assert len(link.handed) == 16
+
+
 class EverySecond(SensorAdapter):
     adapter_name = "t"
 

@@ -143,18 +143,20 @@ def test_a_refusing_puback_frees_the_place_and_is_counted(monkeypatch):
     assert link.t.drain_published() == [5] and link.t.publish_refused == 1
 
 
-def test_stale_entries_halve_the_window_once_per_flush_and_timely_pubacks_grow_it(monkeypatch):
+def test_stale_entries_halve_the_window_and_successful_pubacks_grow_it(monkeypatch):
     link = _Link(monkeypatch, window=16)
     link.offer(16)
     link.now += 91
     assert link.t.drain_published() == []
     assert link.t.stalled == 16 and link.t.publish_window == 8 and link.t.in_flight() == set()
     assert len(link.offer(20)) == 8
-    link.now += 2.5  # these PUBACKs are late: the places are freed, the window does not grow
+    link.puback(1)  # given up on: a late PUBACK for it changes nothing
+    link.t.drain_published()
+    assert link.t.publish_window == 8
     for mid in range(17, 25):
         link.puback(mid)
     link.t.drain_published()
-    assert link.t.publish_window == 8
+    assert link.t.publish_window == 16
     for _ in range(20):
         assert link.offer(1) == [0]
         link.puback(len(link.sent))
@@ -165,6 +167,45 @@ def test_stale_entries_halve_the_window_once_per_flush_and_timely_pubacks_grow_i
         link.now += 91
         link.t.drain_published()
     assert link.t.publish_window == 1  # never below 1
+
+
+def test_one_stall_halves_the_window_once_although_entries_expire_in_many_flushes(monkeypatch):
+    link = _Link(monkeypatch, window=16)
+    for _ in range(16):  # sent 0.1 s apart, so they go stale one flush after another
+        assert link.offer(1) == [0]
+        link.now += 0.1
+    link.now += 88
+    for _ in range(40):
+        link.now += 0.1
+        link.t.drain_published()
+    assert link.t.stalled == 16 and link.t.publish_window == 8
+
+
+def test_a_link_slower_than_the_stall_time_still_widens_the_window_again(monkeypatch):
+    link = _Link(monkeypatch, window=16)
+    link.offer(16)
+    link.now += 91
+    link.t.drain_published()
+    assert link.t.publish_window == 8
+    for _ in range(3):
+        first = len(link.sent) + 1
+        link.offer(16)
+        link.now += 3  # every round trip is above stall_s
+        for mid in range(first, len(link.sent) + 1):
+            link.puback(mid)
+        link.t.drain_published()
+    assert link.t.publish_window == 16
+
+
+def test_a_refusing_puback_does_not_widen_the_window(monkeypatch):
+    link = _Link(monkeypatch, window=16)
+    link.offer(16)
+    link.now += 91
+    link.t.drain_published()
+    link.offer(1)
+    link.puback(17, 0x87)
+    link.t.drain_published()
+    assert link.t.publish_window == 8 and link.t.publish_refused == 1
 
 
 def test_the_stall_and_stale_clocks_stop_while_disconnected_and_restart_on_reconnect(monkeypatch):

@@ -146,6 +146,7 @@ class MqttTransport(Transport):
         self._events: deque[tuple] = deque()
         self._sent: dict[int, tuple[int | None, float]] = {}  # mid -> (token, sent_at)
         self._published: list[int] = []  # acknowledged tokens not yet drained
+        self._halved_at = float("-inf")  # when stale entries last narrowed the window
         self._down = False
         self._queue_full_rc = mqtt.MQTT_ERR_QUEUE_SIZE
         self._ack_topic = ack_topic
@@ -237,10 +238,10 @@ class MqttTransport(Transport):
             entry = self._sent.pop(mid, None)
             if entry is None:  # not ours, or already given up on
                 continue
-            token, sent_at = entry
+            token = entry[0]
             if what >= 0x80:  # refused: the place is free, the spool offers the event again after retry_after
                 self.publish_refused += 1
-            if at - sent_at <= self.stall_s:
+            else:  # however late: on a link slower than stall_s the window must still grow back
                 self.publish_window = min(self.publish_window + 1, self._configured_window)
             if token is not None:
                 self._published.append(token)
@@ -259,7 +260,10 @@ class MqttTransport(Transport):
         for mid in old:
             del self._sent[mid]
         self.stalled += len(old)
-        self.publish_window = max(1, self.publish_window // 2)  # once, however many went stale
+        # One stall expires the entries over several flushes: halve once for all of them.
+        if now - self._halved_at >= self.stale_s:
+            self._halved_at = now
+            self.publish_window = max(1, self.publish_window // 2)
 
     def window_free(self) -> int:
         self._collect()

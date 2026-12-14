@@ -70,7 +70,7 @@ class EdgeNode:
     def stop(self, now: datetime) -> None:
         for a in self.adapters:
             a.stop()
-        self.flush()
+        self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []
@@ -279,11 +279,15 @@ class EdgeNode:
                       **({"poll_ms": a.health.resource["poll_ms"]}
                          if state == "ok" and "poll_ms" in a.health.resource else {})})
 
+    def _settle(self) -> None:
+        """Record what core has confirmed and what the broker has acknowledged."""
+        self.spool.confirm(self.transport.drain_acks())
+        self.spool.mark_published_many(self.transport.drain_published())
+
     def flush(self) -> int:
         """Hand the transport as many spooled events as it will take now. Returns how many."""
         t = self.transport
-        self.spool.confirm(t.drain_acks())
-        self.spool.mark_published_many(t.drain_published())
+        self._settle()
         published = 0
         free = t.window_free()
         if free > 0:
