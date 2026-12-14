@@ -13,7 +13,7 @@ It only lists what is present; it opens no camera and starts no radio.
 | 1 (B9) | Boot on the 27 W supply; `vcgencmd get_throttled` at idle, then again after 30 min of load | `0x0`, no throttling | [x] | 2026-12-14: 30 min on 4 cores, max 67.5 C, `0x0` throughout, 5 V min 5.12 V |
 | 2 (B7) | Start `gpsd`; check a fix; check whether PPS reaches the host; `chronyc tracking` over 24 h | Offset and jitter recorded | [ ] | |
 | 3 | Run the simulated edge on the Pi against the real broker (`tests/compose_secure_smoke.sh` style, edge only) | Events reach the dashboard, node shows as reporting | [ ] | 2026-12-14: events reached core; dashboard and node status not checked. Simulated edge on the Pi, real TLS broker on the workstation; 848 events, none missing, cumulative over B8/B10 (80) and the 3 h soak |
-| 4 (B8, B10) | Kill the broker for 2 min, restart it; pull the network cable and replug | Spool drains, no events lost | [ ] | 2026-12-14: broker stopped (`podman stop -t 5`) 4 times (2 min each) and the edge SIGKILLed once, spool drained within 5 s; NOT done: cable pull, power cycle |
+| 4 (B8, B10) | Kill the broker for 2 min, restart it; pull the network cable and replug | Spool drains, no events lost | [ ] | 2026-12-14: broker stopped (`podman stop -t 5`) 4 times (2 min each) and the edge SIGKILLed once, backlog at 5 or fewer within 5 s; NOT done: cable pull, power cycle |
 | 5 (B5) | `v4l2-ctl --list-formats-ext`; set up `/dev/signalweave/cam0`; measure fps at 720p | at least 15 fps at 720p | [ ] | |
 | 6 (B6) | Run the detector on **recorded clips of your own property** (never a live feed on the first run); compare 2-3 models | fps and accuracy recorded; edge or server decided | [ ] | |
 | 7 | Compare the dashboard zone map with what the camera sees; add masks for anything off your property | Zones line up; masks cover neighbours | [ ] | |
@@ -41,6 +41,10 @@ tools are missing.
 
 Measured on that Pi: the kernel (6.18.65+rpt) has **no Landlock**, so `type = "isolated"` plugins refuse to start
 there (ADR-0011); seccomp is present.
+
+For `scripts/pi_overnight.py`, with this checkout at `~/signalweave` on the Pi, build the receive counter and make the venv:
+`mkdir -p ~/overnight/bin && gcc -O2 -o ~/overnight/bin/rxbench ~/signalweave/scripts/pi/rxbench.c -lbladeRF`, then
+`sudo apt-get install -y python3-numpy && python3 -m venv --system-site-packages ~/sw-venv && ~/sw-venv/bin/pip install "jsonschema>=4.20" "paho-mqtt>=2.0"`.
 
 ## bladeRF FPGA image (needed once per host)
 The Debian `bladerf-fpga-hosted*` packages do not contain the FPGA image: their install script downloads it, and that

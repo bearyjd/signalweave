@@ -45,6 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 THERMAL_ABORT_C = 85.0
 UNREACHABLE_LIMIT_S = 600
 WATCH_EVERY_S = 20  # longest wait between two thermal checks while the radio is receiving
+SAMPLE_STALE_S = 60  # the sampler writes every 10 s; an older newest sample means nothing is watching the heat
 EDGE_TOML = ROOT / "infrastructure/docker/edge.toml"
 # The pid written by this run's run.sh, and only while that process is still an edge (pids get reused).
 EDGE_PID_CMD = (
@@ -360,7 +361,10 @@ class Run:
         def watch() -> None:
             s = self.last_sample()
             if not s:
-                return
+                raise Abort("no sample from the sampler on the Pi: temperature unknown")
+            age = self.pi_epoch() - s["epoch"]
+            if age > SAMPLE_STALE_S:
+                raise Abort(f"the sampler on the Pi is stale: newest sample is {age} s old")
             if s["temp_c"] >= limit:
                 raise Abort(f"SoC at {s['temp_c']} C (limit {limit} C)")
             if not allow_throttle and current_throttle_bits(s["throttled"]) & ~current_throttle_bits(baseline):
@@ -491,15 +495,23 @@ class Run:
         }
 
     def rx_run(self, rate: int, seconds: int, tag: str, calibration: bool = False) -> dict:
-        base = self.last_sample()["throttled"]
+        before = self.last_sample()
+        if not before:  # do not start the radio when nothing can watch the heat
+            raise Abort("no sample from the sampler on the Pi: temperature unknown")
+        base = before["throttled"]
         self.pi_bg(
             tag,
             f"cd ~/{self.rd} && ~/overnight/bin/rxbench --rate {rate} --seconds {seconds} --log {tag}.progress "
             f"> {tag}.json 2> {tag}.err\ntouch {tag}.done\n",
         )
-        done = self.wait_for(f"{tag}.done", seconds + 180, watch=self.thermal_watch(False, baseline=base), poll=20)
+        done = False
+        try:
+            watch = self.thermal_watch(False, baseline=base)
+            done = self.wait_for(f"{tag}.done", seconds + 180, watch=watch, poll=20)
+        finally:  # the radio must not keep receiving after an abort or an error
+            if not done:
+                self.ssh("pkill -x rxbench; true", check=False)
         if not done:
-            self.ssh("pkill -x rxbench; true", check=False)
             raise Abort(f"{tag} did not finish in time")
         for ext in ("json", "progress", "err"):
             self.fetch(f"{self.rd}/{tag}.{ext}", f"{tag}.{ext}")
@@ -812,11 +824,14 @@ class Run:
                 f"--log soak_rx{chunk_i}.progress > soak_rx{chunk_i}.json 2> soak_rx{chunk_i}.err\n"
                 f"touch soak_rx{chunk_i}.done\n",
             )
+            started, done = time.monotonic(), False
             try:
-                chunk_end = time.monotonic() + chunk + 90
-                while time.monotonic() < chunk_end and not self.ssh(
-                    f"test -e {self.rd}/soak_rx{chunk_i}.done && echo y || echo n"
-                ).stdout.startswith("y"):
+                while time.monotonic() < started + chunk + 90:
+                    done = self.ssh(f"test -e {self.rd}/soak_rx{chunk_i}.done && echo y || echo n").stdout.startswith(
+                        "y"
+                    )
+                    if done:
+                        break
                     time.sleep(min(d["snapshot"], WATCH_EVERY_S))
                     watch()
                     self.snapshot(produced, acked)
@@ -833,20 +848,31 @@ class Run:
                 self.log(f"soak aborted: {e}")
                 self.ssh("pkill -x rxbench; true", check=False)
                 break
+            ran = time.monotonic() - started
+            if not done:
+                self.ssh("pkill -x rxbench; true", check=False)
             for ext in ("json", "progress", "err"):
                 self.fetch(f"{self.rd}/soak_rx{chunk_i}.{ext}", f"soak_rx{chunk_i}.{ext}")
             jf = self.out / f"soak_rx{chunk_i}.json"
-            if jf.exists() and jf.read_text().strip().startswith("{"):
-                prog = [
-                    json.loads(x)
-                    for x in (self.out / f"soak_rx{chunk_i}.progress").read_text().splitlines()
-                    if x.startswith("{")
-                ]
-                chunks.append(
-                    analyze_rx(json.loads(jf.read_text().splitlines()[-1]), prog, reference_factor=self.ref_factor)
-                )
-            else:
-                chunks.append({"verdict": "ERROR", "reasons": ["no result"]})
+            raw = jf.read_text().strip() if jf.exists() else ""
+            res = json.loads(raw.splitlines()[-1]) if raw.startswith("{") else None
+            broken = None
+            if not done:
+                broken = "the receiver did not finish in time"
+            elif res is None or "error" in res:
+                broken = res["error"] if res else "no result"
+            elif ran < 0.9 * chunk - 5:
+                broken = f"the receiver ended after {ran:.0f} s of {chunk} s"
+            if broken:  # end the soak: starting the next chunk at once would only repeat the failure
+                chunks.append({"verdict": "ERROR", "reasons": [broken]})
+                self.log(f"soak stopped: {broken}")
+                break
+            prog = [
+                json.loads(x)
+                for x in (self.out / f"soak_rx{chunk_i}.progress").read_text().splitlines()
+                if x.startswith("{")
+            ]
+            chunks.append(analyze_rx(res, prog, reference_factor=self.ref_factor))
         time.sleep(30)
         self.snapshot(produced, acked)
         final = self.verify(produced, acked, final=True)

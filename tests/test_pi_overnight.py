@@ -111,12 +111,19 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(po, "time", Clock())
     run = po.Run("user@pi.invalid", True, tmp_path / "out", "stamp", None)
     run.sent, run.local = [], []
+    run.takes = lambda seconds: seconds  # how long a receive run lasts before its done marker appears
+    receiving = {}
 
     def ssh(cmd, timeout=120, stdin=None, check=True):
         run.sent.append((cmd, stdin))
         if cmd == po.EDGE_PID_CMD:
             return done("4321\n")
-        return done("n\n" if cmd.startswith("test -e") else "")
+        if stdin and "--seconds" in stdin:
+            receiving.update(started=po.time.monotonic(), seconds=int(stdin.split("--seconds ")[1].split()[0]))
+        if cmd.startswith("test -e"):
+            over = receiving and po.time.monotonic() - receiving["started"] >= run.takes(receiving["seconds"])
+            return done("y\n" if over else "n\n")
+        return done()
 
     def local(argv, **kwargs):
         run.local.append([str(a) for a in argv])
@@ -139,8 +146,8 @@ def commands(run):
     return [c for c, _ in run.sent]
 
 
-def sample(temp=50.0, throttled=0):
-    return {"temp_c": temp, "throttled": throttled}
+def sample(temp=50.0, throttled=0, epoch=100):  # the rig's Pi clock stands at 100
+    return {"epoch": epoch, "temp_c": temp, "throttled": throttled}
 
 
 @pytest.mark.parametrize("hot, why", [(sample(temp=86.0), "SoC at 86.0"), (sample(throttled=0x4), "throttle bits")])
@@ -251,3 +258,42 @@ def test_the_radio_serial_is_not_written_down():
     text = "  Serial #:                 0123456789abcdef\n  Board: x\n  Serial:  0123456789abcdef\n"
     out = po.redact_serial(text)
     assert "0123456789abcdef" not in out and po.parse_bladerf_info(out)["serial"] == "REDACTED"
+
+
+@pytest.mark.parametrize("bad, why", [
+    (sample(temp=86.0), "SoC at 86.0"),
+    (sample(epoch=20), "stale"),
+    (None, "no sample"),
+])
+def test_b2_stops_the_receiver_before_cooling_when_the_watch_aborts(rig, bad, why):
+    samples = iter([sample()])  # the baseline of the first rate; everything after it is bad
+    rig.last_sample = lambda: next(samples, bad)
+    logged = []
+    rig.log = lambda msg: logged.append((msg, commands(rig).count("pkill -x rxbench; true")))
+    res = rig.b2()
+    first = res["runs"][str(po.RATES[0])]
+    assert first["verdict"] == "ABORTED" and why in first["reasons"][0]
+    assert next(kills for msg, kills in logged if "cooling down" in msg) == 1
+
+
+def test_an_error_while_waiting_also_stops_the_receiver(rig):
+    def wait_for(*args, **kwargs):
+        raise RuntimeError("ssh command failed")
+
+    rig.wait_for, rig.last_sample = wait_for, sample
+    with pytest.raises(RuntimeError):
+        rig.rx_run(po.RATES[0], 15, "rx_1msps")
+    assert "pkill -x rxbench; true" in commands(rig)
+
+
+@pytest.mark.parametrize("takes, why", [(lambda s: 0, "ended after 0 s"), (lambda s: 10**6, "did not finish")])
+def test_a_soak_chunk_that_ends_at_once_or_never_fails_the_soak_without_a_second_start(rig, takes, why):
+    def fetch(remote, name):
+        (rig.out / name).write_text(po.json.dumps(GOOD) if name.endswith("json") else "")
+        return True
+
+    rig.fetch, rig.last_sample, rig.takes = fetch, sample, takes
+    rig.stack = {"produced": set(), "acked": set()}
+    res = rig.soak()
+    assert res["status"] == "FAIL" and why in " ".join(res["reasons"])
+    assert res["rx_chunks"] == 1 and sum("--seconds" in (stdin or "") for _, stdin in rig.sent) == 1
