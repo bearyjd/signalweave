@@ -271,7 +271,7 @@ slow link turned into late data and missed polls.
    unchanged.
 
 **What stays as it is.** At-least-once delivery with dedupe in core on (`node_id`, `event_id`); the spool, its eviction
-limit and its erasure of delivered content; the 15 s keepalive and the roughly 22 s it takes to notice a dead link;
+limit and its erasure of delivered content; the 15 s keepalive and the 15 to 30 s it takes to notice a dead link;
 QoS 1; the broker configuration; core; the rate limit per node (core still defers what exceeds it, and the edge still
 retries). Arrival order was never guaranteed, because retries already reorder events, and nothing in core depends on it.
 

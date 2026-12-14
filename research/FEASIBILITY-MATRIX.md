@@ -18,7 +18,7 @@ Nothing is *proven* on real hardware.
 | Zone entry/exit/dwell tracking | experimental | video files; crowded or occluded scenes untested |
 | Vehicle colour | experimental | solid-colour tests only |
 | Package detection | **unsupported** in practice | COCO has no parcel class (backpack/suitcase stand-in) |
-| Aggregate spectrum, occupancy, waterfall | experimental | synthetic IQ; one brief rate check on a bladeRF (held sample blocks removed, 5 MSPS reads time out, levels unvalidated) |
+| Aggregate spectrum, occupancy, waterfall | experimental | synthetic IQ; one brief rate check on a bladeRF (held sample blocks removed, 5 MSPS reads sometimes stall, levels unvalidated) |
 | bladeRF throughput on Pi 5 | hardware-dependent | B2: clean up to 20 MSPS requested, loses samples at 30; the radio delivers 4x the requested count, cause unknown |
 | GPS via gpsd | hardware-dependent | fake server |
 | Clock discipline via chrony, PPS | hardware-dependent | not integrated |

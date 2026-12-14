@@ -1,5 +1,15 @@
 # Morning report: SignalWeave, night of 2026-12-14
 
+## Correction, added the same day
+The report below is wrong on two points.
+- **The five two-host results did not test `main`.** `tests/two_host/*.sh` never build an image; they run whatever is tagged
+  `signalweave:local`. The final run used an image built from the W5 branch, and earlier runs used whatever was built
+  last. The other five container suites build their own image.
+- **W5 does give a gain.** Its "no gain" run had tested an image without the W5 code. With the right image the slow-link
+  phase stores 176 to 188 events in 45 s against 69. W5 is now merged (ADR-0012 accepted), together with a non-blocking
+  SDR read. All ten suites passed on an image built from the merged tree, the slow-link test three times in a row, after
+  a proven race in that test was fixed. Use `tests/two_host_run.sh`, which builds first.
+
 ## In short
 - **Merged and on `main`:** everything on the roadmap except the pipelined-publishing code (W5).
 - **W5 is not merged.** Every suite passed but one: on a 600 ms round-trip link it delivered no more than the old code (70
