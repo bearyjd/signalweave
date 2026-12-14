@@ -2,13 +2,15 @@
 
     SW_URL=http://localhost:8080 SW_USER=me SW_PASSWORD=... python tests/dashboard_smoke.py
 
-Needs an admin account and data from the last 90 days. SW_CHROMIUM picks a browser binary other than
-Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a private CA. It only reads and exports, unless
-SW_WRITE_TESTS=1: that also saves retention settings and DELETES the exported day, so use it on a
-throwaway copy of the database only.
+Needs an admin account and data from the last 90 days. SW_VIEWER_USER and SW_VIEWER_PASSWORD name a viewer account
+and add a check that nothing of the admin's is left for a viewer who signs in next in the same tab.
+SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
+private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
+exported day, so use it on a throwaway copy of the database only.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -19,6 +21,9 @@ from playwright.sync_api import expect, sync_playwright
 URL = os.environ.get("SW_URL", "http://localhost:8080").rstrip("/")
 USER, PASSWORD = os.environ.get("SW_USER", "me"), os.environ["SW_PASSWORD"]
 WRITE = os.environ.get("SW_WRITE_TESTS") == "1"
+VIEWER, VIEWER_PASSWORD = os.environ.get("SW_VIEWER_USER"), os.environ.get("SW_VIEWER_PASSWORD")
+PIXEL = base64.b64decode(  # a 1x1 PNG
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 # each tab and something that exists only once its data has been drawn
 TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "Radio": "#rf > *", "Admin": "#audit tr td"}
 
@@ -28,6 +33,90 @@ results: list[tuple[str, bool, str]] = []
 def check(name: str, ok: bool, detail: object = "") -> None:
     results.append((name, bool(ok), str(detail)))
     print(f"{'ok  ' if ok else 'FAIL'} {name}" + (f"  ({detail})" if detail != "" else ""))
+
+
+# what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
+LEFTOVERS = """() => [
+  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "storage", "nodes", "adapters", "cmdmsg", "commands",
+      "retention", "retentionmsg", "datamsg", "chain", "audit", "lab"]
+      .filter((id) => document.getElementById(id).textContent),
+  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin")]
+      .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
+  ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
+  ...[...document.querySelectorAll("#data input, #zonename")].filter((i) => i.value).map((i) => "typed " + i.name)]"""
+
+
+def role_handover(page, tab, signed_out: list[bool]) -> None:
+    """An admin signs out with a refresh still loading, then a viewer signs in without reloading the page."""
+    requests: list[str] = []
+    page.on("request", lambda r: requests.append(r.url[len(URL):]))
+    # the presence and preview answers are made up here, so those two cards have something to lose
+    presence = json.dumps([{"ref": "lab-device", "present": True, "since": "2026-01-01T00:00:00Z"}])
+    hold, held = [False], []
+
+    def on_presence(route) -> None:
+        if hold[0]:
+            held.append(route)
+        else:
+            route.fulfill(content_type="application/json", body=presence)
+
+    page.route("**/api/presence", on_presence)
+    page.route("**/api/preview", lambda route: route.fulfill(content_type="image/png", body=PIXEL))
+
+    def sign_in(user: str, password: str) -> None:
+        page.fill("input[name=username]", user)
+        page.fill("input[name=password]", password)
+        page.click("#login button")
+        expect(page.locator("#whoname")).to_contain_text(user)
+        page.wait_for_selector(TABS["Overview"])
+
+    signed_out[0] = False
+    sign_in(USER, PASSWORD)
+    tab("Admin")
+    page.fill("input[name=since]", "2026-01-01")
+    tab("Overview")
+    expect(page.locator("#preview")).to_be_visible()
+    expect(page.locator("#presence")).to_contain_text("lab-device")
+    page.click("#zoneedit")
+    page.locator("#zones-map svg").click(position={"x": 80, "y": 80})
+    page.click("#zoneadd")  # no name yet, so this leaves a message
+    for box in ("cmdmsg", "retentionmsg", "datamsg"):
+        page.evaluate("id => document.getElementById(id).textContent = 'left'", box)
+    before = page.evaluate(LEFTOVERS)
+    check("handover: the admin's page is filled before signing out",
+          {"presence", "zones-map", "zonemsg", "storage", "audit", "preview image"} <= set(before), len(before))
+
+    hold[0] = True
+    for _ in range(2):  # two refreshes at once: each must neither repaint later nor leave a timer behind
+        page.click("#tabs button:text-is('Overview')")
+    for _ in range(50):
+        if len(held) == 2:
+            break
+        page.wait_for_timeout(100)
+    check("handover: two refreshes are still loading at sign-out", len(held) == 2, len(held))
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+    hold[0] = False
+    sign_in(VIEWER, VIEWER_PASSWORD)
+    signed_out[0] = False
+    check("handover: the second user is a viewer", page.inner_text("#whoname") == f"{VIEWER} (viewer)")
+    left = page.evaluate(LEFTOVERS)
+    check("handover: nothing of the admin's is left for a viewer", not left, left or "")
+    for route in held:
+        route.fulfill(content_type="application/json", body=presence)
+    page.wait_for_timeout(1000)
+    left = page.evaluate(LEFTOVERS)
+    check("handover: the admin's late answers are not drawn", not left, left or "")
+
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+    count = len(requests)
+    page.wait_for_timeout(11000)  # longer than the refresh interval
+    check("handover: no refresh timer survives sign-out", len(requests) == count, requests[count:] or "")
+    page.unroute("**/api/presence")
+    page.unroute("**/api/preview")
 
 
 def main() -> None:
@@ -182,6 +271,11 @@ def main() -> None:
         expect(page.locator("#login")).to_be_visible()
         status = page.request.get(URL + "/api/me").status
         check("sign out ends the session", status == 401, status)
+
+        if VIEWER and VIEWER_PASSWORD:
+            role_handover(page, tab, signed_out)
+        else:
+            print("skip handover to a viewer: SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")
 
         # expected: the signed-out probe, the wrong password, and no camera preview
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview")}
