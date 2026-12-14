@@ -14,10 +14,14 @@ const svg = (tag, attrs) => {
 };
 let me = null, tab = "Overview", timer = null;
 
+// api() has already shown the sign-in form when it throws this; callers with no message of their own ignore it.
+class SignedOut extends Error { constructor() { super("signed out"); } }
+const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
+
 async function api(path, options = {}) {
   const r = await fetch(path, { ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
   // every response body is read: an unread one leaves the request open in the browser
-  if (r.status === 401 && path !== "/api/login") { await r.text(); showLogin(); throw new Error("signed out"); }
+  if (r.status === 401 && path !== "/api/login") { await r.text(); showLogin(); throw new SignedOut(); }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.headers.get("content-type").includes("json") ? r.json() : r.text();
 }
@@ -99,7 +103,7 @@ $("#zoneedit").onclick = () => {
     zoneDraft = { node, sensor, points: [], zones: all.filter((z) => z.node_id === node && z.sensor_id === sensor)
       .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
     $("#zonemsg").textContent = ""; showDraft();
-  });
+  }).catch(unlessSignedOut);
 };
 $("#zoneadd").onclick = () => {
   const name = $("#zonename").value.trim();
@@ -110,7 +114,7 @@ $("#zoneadd").onclick = () => {
   $("#zonename").value = ""; $("#zonemsg").textContent = ""; showDraft();
 };
 $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
-$("#zonecancel").onclick = () => { zoneDraft = null; $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; overview(); };
+$("#zonecancel").onclick = () => { zoneDraft = null; $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; overview().catch(unlessSignedOut); };
 $("#zonesend").onclick = async () => {
   if (!zoneDraft.zones.length) { $("#zonemsg").textContent = "Add at least one zone."; return; }
   try {
@@ -347,10 +351,10 @@ function signedIn(user) {
   me = user;
   $("#login").hidden = true; $("#tabs").hidden = false; $("#who").hidden = false;
   $("#whoname").textContent = `${user.name} (${user.role})`;
-  show("Overview");
+  show("Overview").catch(unlessSignedOut);
 }
 
-$("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => show(name); return b; }));
+$("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => show(name).catch(unlessSignedOut); return b; }));
 $("#login").onsubmit = async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
@@ -360,7 +364,7 @@ $("#login").onsubmit = async (ev) => {
     signedIn(await api("/api/me"));
   } catch (e) { $("#loginerror").textContent = e.message; }
 };
-$("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }); showLogin(); };
+$("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }).catch(unlessSignedOut); showLogin(); };
 $("#retention").onsubmit = async (ev) => {
   ev.preventDefault();
   const days = Object.fromEntries([...new FormData(ev.target)].map(([k, v]) => [k, Number(v)]));
