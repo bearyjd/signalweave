@@ -1,0 +1,47 @@
+# Edge configuration for tests/compose_plugin_smoke.sh only: three simulated sensors that must keep reporting,
+# one well-behaved isolated plugin and one that burns CPU. tests/plugins is mounted at /plugins (read-only).
+[node]
+clock = "real"
+tick_s = 1.0
+
+[privacy]
+profile = "production"
+masked_zones = ["neighbor_masked"]
+
+# A short period, so that "still reporting" can be seen within seconds.
+[[adapter]]
+type = "sim-gps"
+id = "gps"
+period_s = 5
+
+[[adapter]]
+type = "sim-sdr"
+id = "sdr"
+period_s = 5
+
+[[adapter]]
+type = "sim-weather"
+id = "wx"
+period_s = 5
+
+# `require` adds "cpu" to the default three: the supervisor refuses a plugin that does not report every one of
+# these, so an event from either plugin in core means all four took effect in this container.
+[[adapter]]
+type = "isolated"
+id = "plugin"
+manifest = "/plugins/plugin.toml"
+read_paths = ["/plugins"]
+require = ["cpu", "rlimit", "landlock", "seccomp"]
+settings = { mode = "ok" }
+
+# probe_plugin's "spin" mode: a background thread busy-loops while polls are still answered. With the default
+# cpu_percent (50) and a 10 s window it is killed after about 5 CPU-seconds, then started again.
+[[adapter]]
+type = "isolated"
+id = "spinner"
+manifest = "/plugins/plugin.toml"
+read_paths = ["/plugins"]
+require = ["cpu", "rlimit", "landlock", "seccomp"]
+settings = { mode = "spin" }
+cpu_window_s = 10
+restart_after_s = 5

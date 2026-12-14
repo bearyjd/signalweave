@@ -32,6 +32,7 @@ BROKER_RESTART=1 tests/compose_smoke.sh
 tests/compose_secure_smoke.sh
 tests/compose_profiles_smoke.sh
 tests/container_plugin_smoke.sh
+tests/compose_plugin_smoke.sh
 ```
 
 ## arm64
