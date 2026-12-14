@@ -574,6 +574,22 @@ class CoreService:
                         "stale": now - parse_ts(last) > stale_after}
         return out
 
+    def _current_report(self, node: str) -> dict[str, Any] | None:
+        """The supervisor's current `node.status` (another of the node's sensor ids, a plugin, must not speak for
+        it). Goes by arrival, not timestamp, because the node's clock may step back. Deferred reports are retried
+        and so arrive late: within the run of the latest arrival, its highest `seq` of the last 12 arrivals wins."""
+        events = [json.loads(body) for (body,) in self.db.execute(
+            "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='node.status' "
+            "ORDER BY rowid DESC LIMIT 12", (node, f"{node}-supervisor"))]
+        if not events:
+            return None
+        order = [conforming("node.status", e.get("metadata", {})) for e in events]
+        boot = order[0]["boot"]
+        same_run = [i for i, m in enumerate(order) if boot is not None and m["boot"] == boot and m["seq"] is not None]
+        if order[0]["seq"] is None or not same_run:  # an older edge: arrival is all there is
+            return events[0]
+        return events[max(same_run, key=lambda i: order[i]["seq"])]
+
     def node_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15), *,
                     arrived_by: datetime | None = None) -> list[dict[str, Any]]:
         """Every node seen in the stored events, with what its supervisor last reported about itself.
@@ -582,12 +598,7 @@ class CoreService:
         (default `now`; a caller whose `now` is data time passes the wall clock)."""
         out = []
         for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
-            # The supervisor's own, latest to arrive: the node's clock may step back, and another of its
-            # sensor ids (a plugin) must not speak for it.
-            row = self.db.execute("SELECT body FROM events WHERE node_id=? AND sensor_id=? AND "
-                                  "event_type='node.status' ORDER BY rowid DESC LIMIT 1",
-                                  (node, f"{node}-supervisor")).fetchone()
-            event = json.loads(row[0]) if row else None
+            event = self._current_report(node)
             meta = event.get("metadata", {}) if event else {}
             out.append({"node_id": node, "reported": event["timestamp"] if event else None,
                         "stale": now - parse_ts(event["timestamp"]) > stale_after if event else None,
