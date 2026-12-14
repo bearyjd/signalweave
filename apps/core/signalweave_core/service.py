@@ -13,7 +13,7 @@ from typing import Any, Iterable
 
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import validate_settings
-from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, permitted, redact
+from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
 
 MAX_PAYLOAD = 64 * 1024
 KNOWN_FIELDS = frozenset({"<root>", "event_id", "schema_version", "sensor_id", "node_id", "event_type",
@@ -50,6 +50,7 @@ RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapte
 MAX_PENDING_PER_NODE, MAX_PENDING_TOTAL = 5, 100
 # two installs sharing a node id (ADR-0016)
 CONFLICT_REPORTS, CONFLICT_WINDOW, CONFLICT_RETURNS = 12, timedelta(minutes=30), 2
+MAX_INSTANCE = 2**31 - 1
 log = logging.getLogger("signalweave.core")
 
 
@@ -222,9 +223,10 @@ class CoreService:
         rows = self.db.execute("SELECT body, received_at FROM events WHERE node_id=? AND sensor_id=? AND "
                                "event_type='node.status' ORDER BY rowid DESC LIMIT ?",
                                (node, f"{node}-supervisor", CONFLICT_REPORTS)).fetchall()
-        instances = [json.loads(body)["metadata"].get("instance") for body, received in reversed(rows)
+        instances = [json.loads(body).get("metadata", {}).get("instance") for body, received in reversed(rows)
                      if now - parse_ts(received) <= CONFLICT_WINDOW]
-        return instance_returns([n for n in instances if n]) >= CONFLICT_RETURNS
+        # anything else is no instance number (a lab core stores synthetic reports unchecked)
+        return instance_returns([n for n in instances if type(n) is int and 0 < n <= MAX_INSTANCE]) >= CONFLICT_RETURNS
 
     def _note_conflict(self, node: str, now: datetime) -> None:
         if not self.node_conflict(node, now):
@@ -484,11 +486,11 @@ class CoreService:
                                   "event_type='node.status' ORDER BY rowid DESC LIMIT 1",
                                   (node, f"{node}-supervisor")).fetchone()
             event = json.loads(row[0]) if row else None
-            meta = event["metadata"] if event else {}
+            meta = event.get("metadata", {}) if event else {}
             out.append({"node_id": node, "reported": event["timestamp"] if event else None,
                         "stale": now - parse_ts(event["timestamp"]) > stale_after if event else None,
                         "conflict": self.node_conflict(node, arrived_by or now),
-                        **{key: meta.get(key) for key in EVENT_TYPES["node.status"]}})
+                        **conforming("node.status", meta)})
         return out
 
     def vehicles_present(self, now: datetime, max_age: timedelta = timedelta(days=7)) -> int:

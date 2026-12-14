@@ -33,9 +33,10 @@ class EdgeNode:
                  spool: Spool, transport: Transport, *, require_ack: bool = False,
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
                  remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None,
-                 status_s: float = 0.0, instance: int = 0):
+                 status_s: float = 0.0, instance: int = 0, salt_ids: bool = True):
         self.node_id, self.adapters = node_id, adapters
         self.instance = instance  # this install's number (ADR-0016); 0: none
+        self._id_instance = instance if salt_ids else 0  # in event ids only if it survives a restart
         # A command's expiry is judged on the wall clock, not on a simulated tick clock.
         self.command_clock = command_clock or (lambda: datetime.now(timezone.utc))
         for a in adapters:
@@ -226,8 +227,8 @@ class EdgeNode:
 
     def _event_id(self, key: str) -> str:
         """An id for the supervisor's own events: the same for the same install and key."""
-        if self.instance:
-            key = f"{key}:{self.instance}"
+        if self._id_instance:
+            key = f"{key}:{self._id_instance}"
         return hashlib.sha1(key.encode()).hexdigest()[:32]
 
     def _command_result(self, now: datetime, seq: int, result: str, reason: str | None) -> Event:

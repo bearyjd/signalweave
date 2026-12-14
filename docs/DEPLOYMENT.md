@@ -54,7 +54,8 @@ the broker until it expires (7 days) and the edges re-send anything unacknowledg
   may be stolen, rotate it.
 
 Each install keeps a random number in `/data/spool.db.instance` (`SW_INSTANCE_FILE`) to tell them apart. If you
-clone a node's disk, delete that file on the copy. Deleting it, or the `edge-data` volume, just makes a new
+clone a node's disk, delete that file on the copy. If the edge log says it cannot keep the number, fix the
+permissions: until then its event ids are made without it. Deleting it, or the `edge-data` volume, just makes a new
 number. Upgrading changes the simulated sensors' event ids once, so a simulated node restarted right after the
 upgrade stores the current simulated day a second time.
 

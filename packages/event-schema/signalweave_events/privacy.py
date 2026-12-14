@@ -103,7 +103,7 @@ def redact(text: str) -> str:
 
 
 def _number(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) < 1e13
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e13 and math.isfinite(v)
 
 
 def _value_ok(value: Any, kind: Any) -> bool:
@@ -118,6 +118,13 @@ def _value_ok(value: Any, kind: Any) -> bool:
     if not isinstance(value, str):
         return False
     return value in kind if isinstance(kind, frozenset) else bool(kind.fullmatch(value))
+
+
+def conforming(event_type: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    """Every registered key of the type, with its value only if it is of the registered kind, else None.
+    For readers of stored events: the lab profile stores synthetic ones without these checks."""
+    return {k: metadata.get(k) if _value_ok(metadata.get(k), kind) else None
+            for k, kind in EVENT_TYPES[event_type].items()}
 
 
 def _walk(obj: Any):

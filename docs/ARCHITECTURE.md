@@ -246,11 +246,13 @@ heartbeats hide the other's death. On the TLS broker they also disconnect each o
 **Decision.**
 1. Each install has an **instance number**, a random integer from 1 to 2^31-1, made once and kept in a file
    beside the spool (`SW_INSTANCE_FILE`, default `<spool path>.instance`, mode 0600, written atomically). If it
-   cannot be written the process uses a number of its own and logs a warning. It numbers our own install; it is
-   not a device identifier and is never sent as text.
+   cannot be kept (unwritable, or a spool in memory with no `SW_INSTANCE_FILE`) the process reports a number of
+   its own and logs a warning, but leaves it out of event ids. It numbers our own install; it is not a device
+   identifier and is never sent as text.
 2. Event ids that were derived from the node id alone also take the instance number: `sim-*` adapters get it as
    `id_salt`, and the supervisor's own ids include it. It survives restarts, so a restarted edge still re-creates
-   its own ids and core still drops the repeats. With no instance number, ids are as before.
+   its own ids and core still drops the repeats. With no kept number, ids are as before (so two edges that both
+   lack one can still collide; their reports are still flagged).
 3. `node.status` carries `instance` and `session_takeovers`.
 4. Core **detects and flags, and refuses nothing**. Among a node's last 12 supervisor reports, in arrival order
    and received in the last 30 minutes, a *return* is a number showing up again after a different one. Two or

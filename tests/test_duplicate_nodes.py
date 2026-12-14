@@ -2,10 +2,12 @@
 import json
 import logging
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from signalweave_core import CoreService
+from signalweave_edge import main as edge_main
 from signalweave_edge.config import EdgeConfig, build_adapters
 from signalweave_edge.instance import MAX_INSTANCE, load_instance
 from signalweave_edge.node import EdgeNode
@@ -68,20 +70,20 @@ def ids(node, transport):
 
 def test_a_restarted_edge_makes_its_own_ids_again_and_another_install_does_not(tmp_path):
     kept, other = str(tmp_path / "spool.db.instance"), str(tmp_path / "other.instance")
-    first = load_instance(kept)
-    assert 0 < first <= MAX_INSTANCE and load_instance(kept) == first
-    assert os.stat(kept).st_mode & 0o777 == 0o600 and load_instance(other) != first
-    before = ids(*edge(load_instance(kept)))
-    assert ids(*edge(load_instance(kept))) == before
-    assert not set(ids(*edge(load_instance(other)))) & set(before)
+    first, was_kept = load_instance(kept)
+    assert was_kept and 0 < first <= MAX_INSTANCE and load_instance(kept) == (first, True)
+    assert os.stat(kept).st_mode & 0o777 == 0o600 and load_instance(other)[0] != first
+    before = ids(*edge(load_instance(kept)[0]))
+    assert ids(*edge(load_instance(kept)[0])) == before
+    assert not set(ids(*edge(load_instance(other)[0]))) & set(before)
 
 
 @pytest.mark.parametrize("content", ["", "junk", "0", "-5", str(MAX_INSTANCE + 1)])
 def test_an_instance_file_with_no_usable_number_is_replaced(tmp_path, content):
     path = tmp_path / "i"
     path.write_text(content)
-    number = load_instance(str(path))
-    assert 0 < number <= MAX_INSTANCE and load_instance(str(path)) == number
+    number, kept = load_instance(str(path))
+    assert kept and 0 < number <= MAX_INSTANCE and load_instance(str(path)) == (number, True)
     assert [p.name for p in tmp_path.iterdir()] == ["i"]  # no temporary file left behind
 
 
@@ -89,9 +91,88 @@ def test_a_node_that_cannot_keep_its_number_says_so_and_still_runs(tmp_path, cap
     path = str(tmp_path / "no-such-dir" / "i")  # fails for root too, unlike a read-only directory
     with caplog.at_level(logging.WARNING, logger="signalweave.edge"):
         first, second = load_instance(path), load_instance(path)
-    assert first != second and all(0 < n <= MAX_INSTANCE for n in (first, second))
+    assert first[0] != second[0] and not first[1] and not second[1]
+    assert all(0 < n <= MAX_INSTANCE for n, _ in (first, second))
     assert len([r for r in caplog.records if "instance number" in r.message]) == 2
-    assert ids(*edge(first))
+
+
+@pytest.mark.parametrize("taken,expected_other", [("777\n", True), ("junk", False)])
+def test_two_edges_starting_at_once_agree_on_one_number(tmp_path, monkeypatch, taken, expected_other):
+    path = tmp_path / "i"
+    link = os.link
+
+    def beaten_to_it(src, dst):
+        path.write_text(taken)  # the other process stores its file between our read and our write
+        link(src, dst)
+
+    monkeypatch.setattr(os, "link", beaten_to_it)
+    number, kept = load_instance(str(path))
+    assert kept and (number == 777) is expected_other and int(path.read_text()) == number
+    assert [p.name for p in tmp_path.iterdir()] == ["i"]
+
+
+def test_a_filesystem_without_hard_links_still_keeps_the_number(tmp_path, monkeypatch):
+    def refuse(*_a):
+        raise PermissionError("no hard links here")
+
+    monkeypatch.setattr(os, "link", refuse)
+    number, kept = load_instance(str(tmp_path / "i"))
+    assert kept and load_instance(str(tmp_path / "i")) == (number, True)
+
+
+def run_main(monkeypatch, env):
+    """One tick of the edge process as `python -m signalweave_edge.main` wires it. Returns what it published."""
+    transport = MemoryTransport()
+    monkeypatch.setattr(edge_main, "MqttTransport", lambda *_a, **_kw: transport)
+    monkeypatch.setattr(edge_main.signal, "signal", lambda *_a: None)
+
+    class Enough(Exception):
+        pass
+
+    def stop(_seconds):
+        raise Enough
+
+    monkeypatch.setattr(edge_main.time, "sleep", stop)
+    monkeypatch.setattr(sys, "argv", ["edge"])
+    monkeypatch.setattr(os, "environ", env)
+    with pytest.raises(Enough):
+        edge_main.main()
+    return [json.loads(p) for _, p in transport.log]
+
+
+def sensor_ids_and_instance(sent):
+    ids = sorted(e["event_id"] for e in sent if e["event_type"] != "node.status")
+    return ids, next(e["metadata"]["instance"] for e in sent if e["event_type"] == "node.status")
+
+
+def test_a_number_that_is_not_kept_stays_out_of_event_ids(monkeypatch, tmp_path):
+    unkept = {"SW_SPOOL_PATH": ":memory:"}
+    first, one = sensor_ids_and_instance(run_main(monkeypatch, unkept))
+    again, two = sensor_ids_and_instance(run_main(monkeypatch, unkept))
+    assert len(first) > 10 and first == again  # a restarted sim edge is still deduplicated
+    assert one and two and one != two  # reported all the same
+    assert first == sensor_ids_and_instance(run_main(monkeypatch, {
+        "SW_SPOOL_PATH": ":memory:", "SW_INSTANCE_FILE": str(tmp_path / "no-such-dir" / "i")}))[0]
+    kept = {"SW_SPOOL_PATH": ":memory:", "SW_INSTANCE_FILE": str(tmp_path / "i")}
+    salted, number = sensor_ids_and_instance(run_main(monkeypatch, kept))
+    assert number == int((tmp_path / "i").read_text()) and not set(salted) & set(first)
+    assert sensor_ids_and_instance(run_main(monkeypatch, kept)) == (salted, number)
+
+
+@pytest.mark.parametrize("bad", [[1], {}, "7", True, 1.0, 1.5, 0, -3, 2**31, 10**400, None])
+def test_a_lab_core_survives_reports_of_any_shape(bad):
+    core = CoreService(profile="lab")  # stores synthetic events without checking their metadata
+    for i in range(6):  # alternating with a good number, so that the bad one is really compared
+        meta = {"instance": bad if i % 2 else 5, "remote_settings": bad, "spool_backlog": bad, "extra": bad}
+        d = json.loads(report(1, T0 + timedelta(minutes=i)))
+        d["metadata"] = meta
+        assert core.ingest(json.dumps(d), T0 + timedelta(minutes=i)) == "accepted"
+    (node,) = core.node_status(T0 + timedelta(minutes=6))
+    assert node["conflict"] is False and "extra" not in node
+    assert node["remote_settings"] is (bad if isinstance(bad, bool) else None)
+    numbers = (node["instance"], node["spool_backlog"])
+    assert all(n is None or (type(n) in (int, float) and abs(n) < 1e13) for n in numbers)
+    json.dumps(node, allow_nan=False)  # what the API sends
 
 
 def test_only_simulated_adapters_take_the_number_into_their_ids():
