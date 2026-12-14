@@ -81,7 +81,10 @@ was removed on withdrawal.
 - Each edge process reports about itself (`node.status`) at start and every 5 minutes: whether it takes settings
   pushes, refused commands, and its spool backlog. The dashboard's Nodes table (Admin, operators and admins) shows
   the latest report, and marks it silent after 15 minutes. Silence is judged on the report's own timestamp, so a
-  node whose clock is more than 15 minutes slow reads "silent" while it is running. After 7 days without a report
+  node whose clock is more than 15 minutes slow reads "silent" while it is running. A fast clock does the
+  opposite: a node that stops reads "silent" late, by as much as its clock is ahead (up to about 1 h, beyond which
+  core does not store its events). After a clock fault, reports core had deferred are stored over the following hours
+  as their times come due, so the table can flip between old and current reports repeatedly. After 7 days without a report
   retention removes the last one, and the node reads "unknown" again.
 - So a pending settings command reads "this node has settings pushes switched off" (started without
   `SW_COMMAND_KEY`: it ignores commands without answering) or "node silent since ..." (offline, or it cannot
