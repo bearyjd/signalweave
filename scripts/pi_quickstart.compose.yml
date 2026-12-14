@@ -1,0 +1,7 @@
+# Added by scripts/pi_quickstart.py on top of compose.secure.yml: its build gets an image tag of its own, so
+# signalweave:local (other stacks, the unattended Pi run) is not moved. Every service built from x-app is listed.
+services:
+  core: { image: "localhost/signalweave:sw-int" }
+  api: { image: "localhost/signalweave:sw-int" }
+  edge: { image: "localhost/signalweave:sw-int" }
+  lab-core: { image: "localhost/signalweave:sw-int" }

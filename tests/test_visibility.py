@@ -169,7 +169,7 @@ def test_a_node_says_whether_it_takes_settings_at_start_and_then_every_interval(
     assert (first["sensor_id"], first["stage"], first["privacy_class"], first["retention_category"]) == (
         "n-supervisor", "aggregate", "operational", "short")
     assert first["provenance"]["synthetic"] is True
-    key = f"n:status:{node._status_run}:1:{int(T0.timestamp())}:True"
+    key = f"n:status:{node._boot}:1:{int(T0.timestamp())}:True"
     assert first["event_id"] == hashlib.sha1(key.encode()).hexdigest()[:32]
 
 
@@ -294,11 +294,11 @@ def test_status_ids_differ_when_the_clock_repeats_a_second():
     assert len(ids) == 4 and len(set(ids)) == 4
 
 
-def status_event(sensor, when, *, remote):
+def status_event(sensor, when, *, remote, **extra):
     return json.dumps(make_event(
         sensor_id=sensor, node_id="n", event_type="node.status", when=when, adapter="edge-supervisor",
         synthetic=True, stage="aggregate", retention_category="short",
-        metadata={"remote_settings": remote, "commands_refused": 0}).to_dict())
+        metadata={"remote_settings": remote, "commands_refused": 0, **extra}).to_dict())
 
 
 def test_the_report_that_arrived_last_wins_even_with_an_earlier_timestamp():
@@ -319,3 +319,43 @@ def test_only_the_supervisors_own_report_counts():
 def test_no_adapter_may_take_the_supervisors_id():
     with pytest.raises(ValueError, match="reserved"):
         build_adapters(EdgeConfig(adapters=[{"type": "sim-weather", "id": "supervisor"}]))
+
+
+def reported_remote(*reports, profile="production"):
+    """What core says after these (timestamp offset in s, remote_settings, extra keys) arrive in this order."""
+    core = CoreService(profile=profile)
+    for offset, remote, extra in reports:
+        event = status_event("n-supervisor", T0 + timedelta(seconds=offset), remote=remote, **extra)
+        assert core.ingest(event, T0 + timedelta(hours=1)) == "accepted"
+    return core.node_status(T0)[0]["remote_settings"]
+
+
+def test_a_report_retried_late_does_not_replace_a_newer_one_of_the_same_run():
+    assert reported_remote((600, True, {"boot": 7, "seq": 3}), (300, False, {"boot": 7, "seq": 2})) is True
+    # still by seq, not timestamp, when the node's clock has stepped back
+    assert reported_remote((0, True, {"boot": 7, "seq": 1}), (-3600, False, {"boot": 7, "seq": 2})) is False
+
+
+def test_a_restarted_node_wins_over_its_earlier_run_whatever_the_counts():
+    assert reported_remote((0, True, {"boot": 7, "seq": 50}), (-3600, False, {"boot": 8, "seq": 1})) is False
+
+
+@pytest.mark.parametrize("junk", [{"boot": "x", "seq": 9}, {"boot": 7, "seq": "x"}, {"boot": [7], "seq": {}}])
+def test_junk_ordering_keys_in_the_lab_profile_fall_back_to_arrival(junk):
+    good = {"boot": 7, "seq": 3}
+    assert reported_remote((0, True, good), (0, False, junk), profile="lab") is False
+    assert reported_remote((0, True, junk), (0, False, good), profile="lab") is False
+
+
+def test_each_report_carries_its_run_and_a_rising_count():
+    node, transport = status_node()
+    other, restarted = status_node()
+    for seconds in (0, 300):
+        node.tick(T0 + timedelta(seconds=seconds))
+    other.tick(T0)
+    first, second = (e["metadata"] for e in sent_statuses(transport))
+    assert first["boot"] == second["boot"] != sent_statuses(restarted)[0]["metadata"]["boot"]
+    assert (first["seq"], second["seq"]) == (1, 2) and 1 <= first["boot"] < 2**31
+    for key in ("boot", "seq"):
+        bad = {**sent_statuses(transport)[0], "metadata": {**first, key: "1"}}
+        assert violation(bad) == "unregistered_metadata"
