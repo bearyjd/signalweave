@@ -10,8 +10,87 @@ No release has been made, and the CI workflow has never run. This is the intende
 4. Check for known vulnerabilities:
    `uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip`.
 5. Check research/LICENCES.md still matches the dependency list.
-6. Tag, then build both architectures (`.github/workflows/ci.yml`, `image` job). Publishing images
+6. Tag, then build both architectures (below; the `image` job of `.github/workflows/ci.yml` does the
+   same once there is a remote, and has never run). Publishing images
    is not configured; first settle the image obligations in research/LICENCES.md (ADR-0006 is accepted).
+
+## Running the checks locally
+There is no remote, so the workflow is unproven. `scripts/ci_local.sh` runs its lint, test, dashboard
+syntax and image steps with local tools (run from the repository root, after the setup in AGENTS.md):
+
+```bash
+scripts/ci_local.sh                          # ruff, pytest, node --check, amd64 and arm64 builds
+PLATFORMS=amd64 scripts/ci_local.sh          # skip arm64
+AUDIT=1 PLATFORMS="" scripts/ci_local.sh     # no builds, plus pip-audit (needs network)
+```
+It builds `localhost/sw-ci:<arch>` and removes that tag afterwards; `signalweave:local` is not touched.
+The audit checks the pinned versions (the CI job audits a fresh install). The container stack tests are
+separate, one at a time:
+
+```bash
+BROKER_RESTART=1 tests/compose_smoke.sh
+tests/compose_secure_smoke.sh
+tests/compose_profiles_smoke.sh
+tests/container_plugin_smoke.sh
+```
+
+## arm64
+**The arm64 image build is unverified**: it has never been run, here, in CI or on a Pi.
+
+To build it on an x86-64 machine, register the qemu emulator once (needs root), then build:
+
+```bash
+sudo apt-get install -y qemu-user-binfmt     # Ubuntu 26.04; older releases: qemu-user-static
+podman build --platform linux/arm64 -f infrastructure/docker/Dockerfile.python .
+```
+On Ubuntu 26.04 `qemu-user-static` is only a virtual name, which `apt-get` refuses to install; the
+package name above was checked against the apt index, not installed. For the camera/SDR image add
+`--build-arg EXTRAS="numpy opencv-python-headless onnxruntime"`.
+
+### aarch64 wheels
+Checked 2026-12-14 against PyPI: **wheels exist** for every pin in `constraints.txt`. This says nothing
+about whether the image builds or the packages work on ARM; nothing was installed or run. "base" is the
+default image, "vision" the one with the `EXTRAS` above (which also has everything in base).
+
+| Package | Version | In | Wheel tag |
+|---|---|---|---|
+| annotated-doc | 0.0.7 | base | `py3-none-any` |
+| annotated-types | 0.8.0 | base | `py3-none-any` |
+| anyio | 4.16.0 | base | `py3-none-any` |
+| attrs | 26.1.0 | base | `py3-none-any` |
+| click | 8.5.1 | base | `py3-none-any` |
+| fastapi | 0.167.0 | base | `py3-none-any` |
+| flatbuffers | 25.12.19 | vision | `py2.py3-none-any` |
+| h11 | 0.16.0 | base | `py3-none-any` |
+| idna | 3.22 | base | `py3-none-any` |
+| jsonschema | 4.26.0 | base | `py3-none-any` |
+| jsonschema-specifications | 2025.9.1 | base | `py3-none-any` |
+| numpy | 2.5.5 | vision | `cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64` |
+| onnxruntime | 1.32.0 | vision | `cp312-cp312-manylinux_2_28_aarch64` |
+| opencv-python-headless | 5.1.0.95 | vision | `cp37-abi3-manylinux_2_28_aarch64` |
+| opentelemetry-api | 1.46.1 | base | `py3-none-any` |
+| packaging | 26.4 | vision | `py3-none-any` |
+| paho-mqtt | 2.2.0 | base | `py3-none-any` |
+| protobuf | 7.37.0 | vision | `cp310-abi3-manylinux2014_aarch64` |
+| pydantic | 2.14.4 | base | `py3-none-any` |
+| pydantic-core | 2.50.5 | base | `cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64` |
+| referencing | 0.37.0 | base | `py3-none-any` |
+| rpds-py | 2026.9.1 | base | `cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64` |
+| starlette | 1.10.0 | base | `py3-none-any` |
+| typing-extensions | 4.16.0 | base | `py3-none-any` |
+| typing-inspection | 0.4.5 | base | `py3-none-any` |
+| uvicorn | 0.56.0 | base | `py3-none-any` |
+
+To repeat it (the older `--platform` tags are needed: pip does not add them for `manylinux_2_28`,
+and without them `pydantic-core` and `rpds-py` look missing). `$OUT` is an empty directory:
+
+```bash
+for p in $(grep == infrastructure/docker/constraints.txt); do
+  uvx --python 3.12 pip download --no-deps --only-binary=:all: --python-version 3.12 --implementation cp \
+    --platform manylinux_2_28_aarch64 --platform manylinux_2_17_aarch64 --platform manylinux2014_aarch64 \
+    -d "$OUT" "$p" || echo "NO WHEEL: $p"
+done
+```
 
 ## Moving the pins
 Images are pinned by the digest of the **multi-architecture index**. A single-platform digest would
@@ -26,5 +105,5 @@ Python versions are pinned in `infrastructure/docker/constraints.txt`, regenerat
 uv pip compile pyproject.toml --extra mqtt --extra api --extra vision --universal \
   --python-version 3.12 --no-header --no-annotate -o infrastructure/docker/constraints.txt
 ```
-Version pins do not include hashes. The camera detector model is checksum-pinned in
-`scripts/fetch_model.py`.
+Version pins do not include hashes (ADR-0013 proposes adding them, and image signing). The camera
+detector model is checksum-pinned in `scripts/fetch_model.py`.
