@@ -164,11 +164,28 @@ and shared libraries that a sandbox would have to be told about one by one.
 - Files (Landlock): read the Python install, `sys.path`, the plugin's `read_paths`; read and write one private
   scratch directory, deleted when the process ends; open the `devices` listed (under `/dev`). Nothing else:
   not `/data`, not `/run/secrets`, not the spool.
-- Network (seccomp): any socket that is not `AF_UNIX` fails; so do `ptrace`, `process_vm_*`, `bpf`,
+- Sockets (seccomp): `socket()` fails for every family (changed 2026-12-14: Landlock does not stop `connect()`
+  to a socket file, so a plugin could reach, for example, the user's systemd or D-Bus socket and leave the
+  sandbox). `socketpair()` is allowed for stream and seqpacket pairs, which cannot be re-aimed; not datagram,
+  which can. So do `ptrace`, `process_vm_*`, `bpf`,
   `perf_event_open` and `io_uring`. Landlock also denies TCP bind/connect and, on kernels with ABI 6, signals
   to processes outside the sandbox. Calls from a foreign ABI (x32, 32-bit) kill the process.
 - Memory, open files and file size limits; no core files; an empty environment (no `SW_*` values, no keys);
   its own session; stdout redirected so that a stray `print` cannot corrupt the protocol.
+- CPU (added 2026-12-14, experimental): nice 10; the supervisor adds up the CPU time of the child's process
+  group every 5 s (live processes and the children they have reaped) and kills the group when the average over
+  `cpu_window_s` (30 s) exceeds `cpu_percent` (50, of one core). So that nothing can leave that count, the child
+  is a subreaper and seccomp refuses `setsid`, `setpgid`, `CLONE_PARENT`, `clone3` (libc falls back to
+  `clone`), any new `SIGCHLD` action, and giving up the subreaper role. So that it cannot act on the
+  supervisor it also refuses `sched_setscheduler`, `sched_setattr`, `ioprio_set`, and `sched_setaffinity`,
+  `sched_setparam`, `prlimit` and `setpriority` unless aimed at the caller itself (`os.nice` still lowers
+  priority; `RLIMIT_NICE` 0 stops it being raised). Refusing the `SIGCHLD` action makes `wait` hang in dash
+  scripts and breaks `multiprocessing`'s forkserver. `cpu` in the sandbox report says the priority and subreaper role
+  took effect; it can be put in `require` but is not there by default, for compatibility. What is not caught
+  is listed in PLUGIN-SDK.md.
+- Manifest (optional): `plugin.toml` names the entry point and what the plugin expects. It changes no grant:
+  the config's are what apply, and a plugin that needs more, or does not match its manifest, is refused. It is
+  not a signature.
 - Fail closed: the child reports which layers took effect and the supervisor refuses a plugin when a layer in
   `require` (default: all three) is missing. A kernel without Landlock or seccomp means no isolated plugins.
 
@@ -186,7 +203,7 @@ Landlock (`CONFIG_SECURITY_LANDLOCK` is not set), so isolated plugins refuse to 
 kernel with Landlock (Ubuntu's Pi kernel probably has it; not checked), a custom Pi kernel, or confining plugins another
 way (a container per plugin).
 
-**What it does not give you.** It does not limit CPU use; it does not stop the plugin reading what the allow
+**What it does not give you.** The CPU limit is sampled, not a hard cap. It does not stop the plugin reading what the allow
 list includes (a wide `read_paths` defeats it, and `/` is refused); it does not hide what the plugin senses
 from the plugin; a device in `devices` is fully usable by it; and it cannot stop a plugin from emitting
 plausible but false readings. Linux only. Reviewing a plugin's code is still the first control.
@@ -234,6 +251,96 @@ whoever has root on a node can change the policy. Development and CI test instal
 access from every node, or a mirror).
 
 **Cost of reversing.** Low for hashes and action pins. Higher for signing once nodes enforce a key.
+
+### ADR-0014: A container per plugin where the kernel has no Landlock
+Proposed (2026-12-14). **Not implemented**; nothing below runs today.
+
+**Problem.** Isolated plugins (ADR-0011) need Landlock for their file allow-list. Stock Raspberry Pi OS has
+none (measured on a Pi 5, kernel 6.18.65+rpt), so plugins refuse to start on the main target hardware.
+
+**Decision (proposed).** On such a host the supervisor starts each plugin as its own container, with the same
+JSON-lines protocol on stdin/stdout and the same per-event checks:
+```
+podman run -i --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user <uid> --pids-limit 64 --memory 256m --cpus 0.5 -v <plugin dir>:/plugin:ro [--device ...] \
+  <image> python -m signalweave_sdk.child
+```
+- The mount namespace takes Landlock's place: the plugin sees the image, its own directory and the devices
+  passed in. The manifest and the node config still decide what those are.
+- The required layers become `rlimit`, `seccomp` and `container`. The child cannot attest the last one, so the
+  supervisor does, having started it. Landlock is not required in this mode, and only in this mode.
+- `--cpus`, `--memory` and `--pids-limit` are hard cgroup limits, which also closes the gaps of the sampled CPU
+  limit. Whether rootless podman on a Pi enforces them depends on cgroup delegation, which has to be checked.
+- The supervisor must run on the host (as in the Pi quick start). A podman socket is **never** mounted into
+  the edge container: that would hand whoever controls the edge the host user's containers.
+- Killing a plugin means removing its container, not only killing the `podman run` client.
+
+**Costs.** Needs podman on the Pi (an install with sudo) and an arm64 image, which has not been built. A
+container start is slower than a process start and each plugin costs more memory. A second code path for
+confinement has to be tested.
+
+**Alternatives.** An Ubuntu kernel on the Pi, which probably has Landlock (not checked) and needs no new code;
+a custom Raspberry Pi kernel with `CONFIG_SECURITY_LANDLOCK`, which has to be rebuilt at every update; a
+separate user account per plugin with systemd sandboxing, which needs root to set up.
+
+**Cost of reversing.** Low: it would be an additional launch mode behind the same protocol.
+
+### ADR-0015: Rain is rolled up per 15 minutes, and triggers keep the rollup in step with deletion
+Accepted (2026-12-14). Measured on one amd64 host with synthetic data only (`scripts/bench_summary.py`).
+
+**Problem.** The long-range summary reads the rain flag of every weather observation: about 525,000 rows for a year
+at one a minute. A stored total is the usual answer, but a total that outlives its events is data that was deleted
+and is still there.
+
+**Decision.**
+1. *One rollup: rain.* `rollup_weather(bucket, observations, raining)`, where `bucket` is the start of a 15-minute
+   UTC interval. No node, sensor, zone or other column: it holds less than the events do. Camera, vehicle, person,
+   presence and zone data are not rolled up.
+2. *15 minutes* because every time-zone offset in use is a multiple of it, so local days can be rebuilt for any
+   `tz`. If a zone's offset is not a multiple, or changes inside a bucket, the summary reads the observations instead.
+3. *The database maintains it, not Python.* `AFTER INSERT` and `AFTER DELETE` triggers on `events` add to and
+   subtract from the bucket, so no delete path (retention, range deletion, raw SQL, a process running older code)
+   can leave it behind. **A rollup row exists only while at least one of its source events exists, and it is removed
+   in the same transaction as the last one.** `secure_delete` and the WAL truncation cover it: it is the same database.
+4. *Events are never updated or replaced.* The triggers rely on this. Code that did `UPDATE events` or
+   `INSERT OR REPLACE` would need triggers of its own.
+5. *Backfill once, by core.* A database without the `rollup_weather` setting is rebuilt from its events when core
+   (or a simulation or script) opens it. The API never does: the rebuild holds the write lock, which an API upgraded
+   first would hold against a running core. Until the setting exists the summary reads the observations, as before.
+   `CoreService.verify_rollups()` recomputes the totals and compares.
+6. The answer stays exact: the part of the first bucket after the start of the window is counted from the events.
+
+Separately, with nothing stored and the same answers: the summary reads only node, sensor, time and state of the
+camera heartbeats, and a query for a type prefix without a limit is bounded as a range of `event_type`, so that the
+`vision.` events are found through the index instead of by scanning every row in the window.
+
+**Measured.** Synthetic year, 951,920 events, `days=365`, UTC, median of five, old and new code run one after the
+other on a 20-core host that was busy with other work (load average 18):
+
+| Part of the request | Before | After |
+|---|---|---|
+| Rain flag | 2.50 s | 0.03 s |
+| Camera heartbeats | 1.55 s | 0.58 s |
+| `vision.` events | 0.41 s | 0.07 s |
+| Vehicles present | 0.03 s | 0.03 s |
+| Analytics and the rest | 1.26 s | 0.55 s |
+| **Total** | **5.60 s** | **1.25 s** |
+
+The target was 1.5 s. Totals move with the load: other back-to-back runs gave 6.56 s and 1.64 s (load 14), and
+the new code alone 1.78 s (load 24). The figure has not been taken on an idle host. The triggers cost about 30 µs of
+CPU on an ingest of about 400 µs for a weather observation, and about 11 µs per weather observation deleted.
+
+**Consequences.** One extra write per weather observation that carries the flag. About 35,000 small rows per year of
+data. Core's first start after the upgrade holds the write lock while it backfills: 2.6 s for the synthetic year on
+the amd64 host. **The backfill time on a Pi or on a larger database is not measured.** While it runs the API still
+reads, but a request that writes (signing in is audited) fails if the lock is held for more than 10 s. A failed
+retention sweep is logged and retried after a minute, and after five failures in a row core exits and is restarted,
+so that a lasting fault cannot leave it storing events while nothing is deleted.
+
+**Not done.** Rollups of anything carrying a zone, track or presence; seasonality or weather in the baselines;
+PostgreSQL.
+
+**Cost of reversing.** Low: drop the two triggers, the table and the setting; the events are untouched.
 
 ### ADR-0016: Node instance numbers and duplicate node id detection
 **Status: accepted.**
