@@ -509,6 +509,8 @@ edge_dump > "$tmp/edge_preheal.txt" || die "edge dump before the heal"
 core_dump > "$tmp/core_preheal.txt" || die "core dump before the heal"
 post_cut_in_core=$(awk 'NR==FNR{c[$1]=1; next} $1>'"$seq_offline"' && ($3 in c){n++} END{print n+0}' "$tmp/core_preheal.txt" "$tmp/edge_preheal.txt")
 post_cut_rows=$(awk '$1>'"$seq_offline"' {n++} END{print n+0}' "$tmp/edge_preheal.txt")
+pre_cut_in_core=$(awk 'NR==FNR{c[$1]=1; next} $1<='"$seq_offline"' && ($3 in c){n++} END{print n+0}' "$tmp/core_preheal.txt" "$tmp/edge_preheal.txt")
+check "$([ "$pre_cut_in_core" -gt 0 ] && echo 1 || echo 0)" "control: the same id join does find rows made before the cut in core ($pre_cut_in_core)"
 check "$([ "$post_cut_rows" -gt 0 ] && [ "$post_cut_in_core" = 0 ] && echo 1 || echo 0)" \
   "core holds none of the $post_cut_rows events the edge produced after the cut (found $post_cut_in_core)"
 [ "$($ENGINE inspect --format '{{.State.Running}}' "$EDGE")" = true ] \
@@ -583,7 +585,7 @@ for _ in $(seq 20); do   # wait until core has stored what the edge published (c
   [ "$(sort -u "$tmp/core_ids.txt" | wc -l)" = "$(tap_ids | grep -vE '^(READY|unparseable)$' | sort -u | wc -l)" ] && break; sleep 1; done
 core_dump > "$tmp/core_ids.txt" || die "core ids"
 tap_ids > "$tmp/tap_ids.txt"
-python3 "$tmp/analyze_ids.py" "$tmp/edge_ids.txt" "$tmp/core_ids.txt" "$tmp/tap_ids.txt" "$seq_at_cut" "$seq_at_heal" > "$tmp/verdict.txt" || die "id analysis"
+python3 "$tmp/analyze_ids.py" "$tmp/edge_ids.txt" "$tmp/core_ids.txt" "$tmp/tap_ids.txt" "$seq_offline" "$seq_at_heal" > "$tmp/verdict.txt" || die "id analysis"
 cat "$tmp/verdict.txt" | tr '\n' ' '; echo
 v() { awk -v k="$1" '$1==k {print $2}' "$tmp/verdict.txt"; }
 check "$([ "$(v sent_missing_in_core)" = 0 ] && [ "$(v edge_sent)" -gt 0 ] && echo 1 || echo 0)" \
