@@ -1,0 +1,27 @@
+[INFO] bladerf_open_with_devinfo()
+[INFO @ host/libraries/libbladeRF/src/helpers/version.c:79] Firmware version (v2.6.0) is newer than entries in libbladeRF's compatibility table. Please update libbladeRF if problems arise.
+[INFO] bladerf_get_serial() = REDACTED
+[INFO] setSampleRate(Rx, 0, 4.000000 MHz), actual = 4.000000 MHz
+[INFO] setSampleRate(Tx, 0, 4.000000 MHz), actual = 4.000000 MHz
+[INFO] setSampleRate(Rx, 0, 1.000000 MHz), actual = 1.000000 MHz
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000[ERROR @ host/libraries/libbladeRF/src/backend/usb/libusb.c:1089] Transfer timed out for buffer 0x6fbab90
+[INFO] setSampleRate(Rx, 0, 5.000000 MHz), actual = 5.000000 MHz
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[ERROR @ host/libraries/libbladeRF/src/streaming/sync.c:352] wait_for_buffer: Timed out waiting for buf_ready after 200 ms
+[INFO] bladerf_close()
+[INFO] bladerf_open_with_devinfo()
+[INFO @ host/libraries/libbladeRF/src/helpers/version.c:79] Firmware version (v2.6.0) is newer than entries in libbladeRF's compatibility table. Please update libbladeRF if problems arise.
+[INFO] bladerf_get_serial() = REDACTED
+[INFO] setSampleRate(Rx, 0, 4.000000 MHz), actual = 4.000000 MHz
+[INFO] setSampleRate(Tx, 0, 4.000000 MHz), actual = 4.000000 MHz
+[INFO] setSampleRate(Rx, 0, 2.000000 MHz), actual = 2.000000 MHz
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000[INFO] bladerf_close()

@@ -31,6 +31,10 @@
 - Stacks: `BROKER_RESTART=1 tests/compose_smoke.sh`, `tests/compose_secure_smoke.sh`,
   `tests/compose_profiles_smoke.sh` (podman). Run them after changing transport, spool, core ingest or compose files.
 - Two-host split (server and edge as separate projects): `tests/two_host/*.sh` (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: all five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
+- Pi hardware run (unattended, from the workstation over SSH): `python scripts/pi_overnight.py --host user@<pi>` (about 5.5 h;
+  `--quick` rehearses it in about 10 min). Receive-only; records measurements to `research/overnight/<run id>/` and never edits
+  the benchmark log. Uses ports 28201/28211 and the `sw-pio-srv` compose project. Needs `scripts/pi/rxbench.c` built on the Pi
+  (`gcc -O2 -o ~/overnight/bin/rxbench rxbench.c -lbladeRF`) and a venv at `~/sw-venv`; see docs/PI-CHECKLIST.md.
 - Isolated plugins: `tests/container_plugin_smoke.sh` (podman). Run it after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 
 ## Known limitations

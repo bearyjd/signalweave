@@ -1,0 +1,34 @@
+2026-12-14T03:33:40Z run 20261214T033340Z against user@192.168.1.182; output /home/user/workspace/bearyjd/signalweave/research/overnight/20261214T033340Z
+2026-12-14T03:33:40Z === preflight: preflight checks
+2026-12-14T03:33:56Z === preflight: PASS
+2026-12-14T03:33:56Z === b1: B1 bladeRF identify
+2026-12-14T03:33:57Z === b1: PASS
+2026-12-14T03:33:57Z === b9: B9 power and thermal
+2026-12-14T03:33:57Z B9 idle 300 s
+2026-12-14T03:38:58Z B9 load: 4 busy processes for 1800 s
+2026-12-14T04:09:21Z B9 cooldown 300 s
+2026-12-14T04:14:33Z === b9: PASS
+2026-12-14T04:14:33Z === b2: B2 receive-only sweep
+2026-12-14T04:14:33Z B2 1 MSPS for 600 s
+2026-12-14T04:25:18Z B2 5 MSPS for 600 s
+2026-12-14T04:36:00Z B2 10 MSPS for 600 s
+2026-12-14T04:46:44Z B2 20 MSPS for 600 s
+2026-12-14T04:57:27Z B2 30 MSPS for 600 s
+2026-12-14T05:08:10Z === b2: FAIL
+2026-12-14T05:08:10Z === b3: B3 spectrum aggregation cost
+2026-12-14T05:08:12Z === b3: PASS
+2026-12-14T05:08:12Z === b8_b10: B8/B10 broker outages and edge kill
+2026-12-14T05:08:22Z B8/B10: baseline 600 s of flow
+2026-12-14T05:18:23Z outage 1: broker stopped for 120 s
+2026-12-14T05:20:23Z outage 1: broker started; backlog during outage 7
+2026-12-14T05:20:30Z outage 2 + edge SIGKILL: broker stopped for 120 s (edge will be SIGKILLed half way)
+2026-12-14T05:22:30Z outage 2 + edge SIGKILL: broker started; backlog during outage 14
+2026-12-14T05:23:06Z === b8_b10: PASS
+2026-12-14T05:23:06Z === soak: soak: edge + bladeRF receive
+2026-12-14T05:23:06Z soak: 10800 s with bladeRF receiving at 10 MSPS, edge on the Pi, broker outage every 3600 s
+2026-12-14T06:23:40Z soak outage 1: broker stopped for 120 s
+2026-12-14T06:25:41Z soak outage 1: broker started; backlog during outage 7
+2026-12-14T07:23:19Z soak outage 2: broker stopped for 120 s
+2026-12-14T07:25:19Z soak outage 2: broker started; backlog during outage 7
+2026-12-14T08:24:31Z === soak: PASS
+2026-12-14T08:24:32Z done: /home/user/workspace/bearyjd/signalweave/research/overnight/20261214T033340Z/SUMMARY.md
