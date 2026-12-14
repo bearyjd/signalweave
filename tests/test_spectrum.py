@@ -380,7 +380,7 @@ def test_adapter_measures_a_held_block_stream_like_the_plain_one(cut):
     adapter, got = poll(source)
     _, want = poll(FixedIq())
     n = 1024 * 64
-    assert source.reads == [n, n * 4] * 2 and adapter.health.resource["repeat_factor"] == 4
+    assert source.reads == [n, n * 4 + 2032] * 2 and adapter.health.resource["repeat_factor"] == 4
     for g, w in zip(got, want, strict=True):
         assert g.quality == {"score": 0.5, "flags": ["uncalibrated", "overflow", "rate_corrected"]}
         assert violation(g.to_dict()) is None
@@ -389,13 +389,13 @@ def test_adapter_measures_a_held_block_stream_like_the_plain_one(cut):
                 assert abs(g.metadata[key] - value) < 0.1, key
             elif key == "bins_dbm":
                 off = np.abs(np.subtract(g.metadata[key], value))
-                assert off.max() < 1.5 and off.mean() < 0.35  # one frame less: the noise in each bin differs
+                assert off.max() < 1.5 and off.mean() < 0.35  # a later stretch of the stream: the noise differs
             elif key == "occupancy":
                 assert abs(g.metadata[key] - value) < 0.005
             else:
                 assert g.metadata[key] == value
     source.reads.clear()
-    assert adapter.poll(T0 + timedelta(seconds=60)) and source.reads == [n * 4] * 2
+    assert adapter.poll(T0 + timedelta(seconds=60)) and source.reads == [n * 4 + 2032] * 2
 
 
 def test_held_blocks_of_weak_quantised_noise_and_of_another_factor():
@@ -491,3 +491,59 @@ def test_rate_check_script_reports_the_block_period_and_kept_share(monkeypatch, 
     record = json.loads(capsys.readouterr().out.splitlines()[0])
     assert (record["factor"], record["held_block_period"], record["suspect"]) == (4, 2032, False)
     assert abs(record["kept_share"] - 0.25) < 0.01
+
+
+# every start phase of a held block: the edges of the real part and of the held part, and a spread
+PHASES = sorted({0, 1, 507, 508, 509, 571, 572, 2001, 2002, 2030, 2031, *range(3, 2032, 37)})
+
+
+@pytest.mark.parametrize("averages", [4, 8, 64])
+def test_small_measurements_of_held_blocks_are_corrected_at_every_start_phase(averages, monkeypatch):
+    n = 1024 * averages
+    inner, sizes = FixedIq(), []
+    monkeypatch.setattr(spectrum, "power_spectrum", lambda iq, fft: sizes.append(len(iq)) or power_spectrum(iq, fft))
+    band = {"name": "ism", "center_hz": 915e6, "sample_rate": 2e6}
+    for cut in PHASES if averages < 64 else PHASES[::5]:
+        adapter = SpectrumAdapter("sdr", "n", {"period_s": 60, "averages": averages, "bands": [band]},
+                                  source=HeldIq(inner, cut))
+        for i in range(2):  # the first finds the pattern, the second reads with what was learned
+            events = adapter.poll(T0 + timedelta(seconds=60 * i))
+            assert all("rate_corrected" in e.quality["flags"] for e in events), cut
+    assert set(sizes) == {n}  # never fewer samples than were asked for
+
+
+@pytest.mark.parametrize("averages", [4, 8])
+def test_a_recording_of_one_small_measurement_still_works(tmp_path, averages):
+    path = tmp_path / "one.cf32"
+    noise(1024 * averages, 0.01).tofile(path)
+    adapter = SpectrumAdapter("sdr", "n", {"source": "file", "path": str(path), "averages": averages})
+    assert all(e.quality == {"score": 1.0, "flags": ["uncalibrated"]} for e in adapter.poll(T0))
+
+
+def test_a_few_long_constant_runs_in_an_ordinary_stream_are_no_reason_for_suspicion():
+    stream = gaps(noise(65536, 0.01), [(s, 100) for s in range(1000, 60_000, 9000)])  # 1 % of the samples
+    assert held_blocks(stream) == (None, 1, 0, False) and undo_repeats(stream)[1:3] == (1, False)
+
+
+def test_real_samples_equal_to_the_held_value_are_not_lost():
+    x = noise(100_000, 0.01)
+    x[506::5080] = x[507::5080]  # the sample before the held one has the same value
+    x[1524::5080] = x[1523::5080]  # and here the first one of the next block
+    x[2031::5080] = x[2030::5080]
+    for cut in (0, 64, 572, 1525, 2002):
+        stream = pad(x, cut)[:65536]
+        clean, factor, suspect, _ = undo_repeats(stream)
+        first = min(cut, 507)
+        assert (factor, suspect) == (4, False)
+        assert np.array_equal(clean, x[first:first + len(clean)]), cut
+
+
+def test_rate_check_script_gives_no_phase_without_a_factor():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "sdr_rate_check.py"
+    spec = importlib.util.spec_from_file_location("sdr_rate_check", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    counts = np.full(8000, 4)
+    counts[100::400] = 2000  # multiples of 4, so 4-fold on the face of it, but with irregular long runs
+    record = script.describe(np.repeat(noise(8000, 0.01), counts)[1:])
+    assert (record["factor"], record["phase"], record["suspect"]) == (1, 0, True)

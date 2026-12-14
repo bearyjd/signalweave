@@ -37,7 +37,7 @@ def describe(iq: np.ndarray) -> dict:
         "adjacent_equal_share": round(float(same.mean()), 4) if len(same) else 0.0,
         "gcd": int(np.gcd.reduce(np.diff(changes))) if len(changes) > 1 else 0,
         "factor": factor,
-        "phase": 0 if period else phase,
+        "phase": phase if factor > 1 and not period else 0,
         "held_block_period": period,
         "kept_share": round(len(kept) / len(iq), 4),
         "suspect": suspect,
