@@ -16,6 +16,18 @@ from .remote import RemoteControl, RemoteState, load_key
 from .spool import Spool
 from .transport import MqttTransport
 
+FLUSH_EVERY_S = 0.1
+
+
+def wait_and_flush(node: EdgeNode, seconds: float, stop: list[int]) -> None:
+    """Wait until the next tick is due, flushing about every 100 ms: a publish window that PUBACKs have
+    freed is filled again without waiting for the tick. Returns within one step of a stop request."""
+    due = time.monotonic() + seconds
+    while not stop and (left := due - time.monotonic()) > 0:
+        time.sleep(min(left, FLUSH_EVERY_S))
+        if not stop:
+            node.flush()
+
 
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -32,7 +44,8 @@ def main() -> None:
         env.get("SW_MQTT_HOST", "mqtt"), int(env.get("SW_MQTT_PORT", "1883")), client_id=cfg.node_id,
         username=env.get("SW_MQTT_USER"), password=Path(password).read_text().strip() if password else None,
         cafile=env.get("SW_MQTT_CAFILE"), ack_topic=f"signalweave/v1/{cfg.node_id}/acks",
-        command_topic=f"signalweave/v1/{cfg.node_id}/commands" if remote else None)
+        command_topic=f"signalweave/v1/{cfg.node_id}/commands" if remote else None,
+        window=int(env.get("SW_PUBLISH_WINDOW") or 16))
     node = EdgeNode(cfg.node_id, build_adapters(cfg),
                     PrivacyFilter(PrivacyPolicy(cfg.profile, frozenset(cfg.masked_zones)), cfg.node_id),
                     Spool(env.get("SW_SPOOL_PATH", "/data/spool.db")), transport, require_ack=True,
@@ -44,11 +57,11 @@ def main() -> None:
     while not stop:
         if cfg.clock == "real":
             node.tick(datetime.now(timezone.utc))
-            time.sleep(cfg.tick_s)
+            wait_and_flush(node, cfg.tick_s, stop)
         else:
             node.tick(sim_now)
             sim_now += timedelta(seconds=60)
-            time.sleep(60 / cfg.sim_speed)
+            wait_and_flush(node, 60 / cfg.sim_speed, stop)
     node.stop(sim_now if cfg.clock == "sim" else datetime.now(timezone.utc))
 
 

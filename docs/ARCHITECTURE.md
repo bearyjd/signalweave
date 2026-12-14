@@ -37,6 +37,7 @@ sequenceDiagram
   B->>E: ack
   E->>E: mark done
   Note over E: no ack within 30 s: publish again (core dedupes)
+  Note over E,B: up to a window of events is published without waiting in between (ADR-0012)
 ```
 
 ## Components
@@ -74,6 +75,7 @@ restart and broker SIGKILL (one host). Remaining limits: the spool evicts the ol
 timestamped too far ahead, which is left unacknowledged for a later retry.
 A dead link is noticed by the 15 s keepalive; meanwhile one publish stays outstanding so sensor
 polling is not slowed. Full-bandwidth IQ is never published.
+ADR-0012 (proposed) replaces that one outstanding publish with a bounded window of unacknowledged ones.
 
 ### ADR-0003: SQLite first
 Accepted. Enough for one property. Move to PostgreSQL (partitioned) when concurrent writers or

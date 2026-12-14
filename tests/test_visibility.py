@@ -100,7 +100,8 @@ def test_an_unreachable_broker_shows_up_as_a_problem_and_in_the_node_status(capl
                     break
                 time.sleep(0.1)
             assert t.problem and "refused" in t.problem
-            node = EdgeNode("n", [], PrivacyFilter(PrivacyPolicy("production", frozenset()), "n"), Spool(), t)
+            node = EdgeNode("n", [], PrivacyFilter(PrivacyPolicy("production", frozenset()), "n"), Spool(), t,
+                            require_ack=True)  # MQTT requires it (ADR-0012)
             assert "refused" in node.status()["broker_problem"]
         finally:
             t._c.loop_stop()

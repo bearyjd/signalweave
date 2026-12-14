@@ -753,7 +753,8 @@ setmode 300 0 0 off
 hs_delay=$(tls_handshake_s) || die "delay: TLS handshake probe failed"
 echo "  TLS handshake with 300 ms each way: ${hs_delay}s (clean: ${hs_clean}s)"
 fcmp "$hs_delay >= $hs_clean + 0.4" || die "delay is not in effect: handshake ${hs_delay}s vs ${hs_clean}s clean (300 ms each way adds >= 0.6 s)"
-hold "300 ms each way" "$(icalc "max(5, 0.2 * $nominal)")" "$PHASE_S"
+hold "300 ms each way" "$(icalc "max(5, 0.6 * $nominal)")" "$PHASE_S"
+echo "  [delay] measured $(python3 -c "print(round($HOLD_NEW / $PHASE_S, 2))") events/s delivered (baseline ${ev_rate} events/s)"
 integrity "delay"
 setmode 0 0 0 off
 settled "after delay"

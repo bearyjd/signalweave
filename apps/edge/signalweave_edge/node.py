@@ -15,7 +15,7 @@ from signalweave_sdk import SensorAdapter, not_after, seconds_since
 from .privacy import PrivacyFilter
 from .remote import RemoteControl
 from .spool import Spool
-from .transport import Transport
+from .transport import Backpressure, Transport
 
 log = logging.getLogger("signalweave.edge")
 MAX_CONSECUTIVE_FAILURES = 5
@@ -32,6 +32,9 @@ class EdgeNode:
                  spool: Spool, transport: Transport, *, require_ack: bool = False,
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
                  remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None):
+        if not require_ack and not transport.confirms_delivery:
+            raise ValueError("this transport does not confirm delivery: require_ack must be on, "
+                             "or events would be delivered at most once")
         self.node_id, self.adapters = node_id, adapters
         # A command's expiry is judged on the wall clock, not on a simulated tick clock.
         self.command_clock = command_clock or (lambda: datetime.now(timezone.utc))
@@ -277,23 +280,40 @@ class EdgeNode:
                          if state == "ok" and "poll_ms" in a.health.resource else {})})
 
     def flush(self) -> int:
-        self.spool.confirm(self.transport.drain_acks())
+        """Hand the transport as many spooled events as it will take now. Returns how many."""
+        t = self.transport
+        self.spool.confirm(t.drain_acks())
+        self.spool.mark_published_many(t.drain_published())
         published = 0
-        for seq, payload in self.spool.pending(retry_after=self.retry_after if self.require_ack else 0):
-            try:
-                self.transport.publish(self.topic, payload.encode())
-            except Exception as exc:  # noqa: BLE001 - keep spooling while offline
-                log.info("publish failed (%s); %d buffered", exc, self.spool.backlog())
-                break
-            self.spool.mark_published(seq) if self.require_ack else self.spool.mark_sent(seq)
-            published += 1
-        self.spool.confirm(self.transport.drain_acks())
+        free = t.window_free()
+        if free > 0:
+            busy = t.in_flight()
+            for seq, payload in self.spool.pending(limit=free + len(busy),
+                                                   retry_after=self.retry_after if self.require_ack else 0):
+                if published >= free:
+                    break
+                if seq in busy:
+                    continue
+                try:
+                    t.publish(self.topic, payload.encode(), token=seq)
+                except Backpressure:
+                    break
+                except Exception as exc:  # noqa: BLE001 - keep spooling while offline
+                    if log.isEnabledFor(logging.INFO):
+                        log.info("publish failed (%s); %d buffered", exc, self.spool.backlog())
+                    break
+                if not t.pipelined:  # accepted means acknowledged; a pipelined one says so later
+                    self.spool.mark_published(seq) if self.require_ack else self.spool.mark_sent(seq)
+                published += 1
+        self.spool.confirm(t.drain_acks())
         return published
 
     def status(self) -> dict:
         return {"node_id": self.node_id, "backlog": self.spool.backlog(),
                 "commands_refused": dict(self.remote_refused),
                 "broker_problem": getattr(self.transport, "problem", None),
+                "in_flight": len(self.transport.in_flight()), "publish_window": self.transport.publish_window,
+                "stalled": self.transport.stalled, "publish_refused": self.transport.publish_refused,
                 "spool_evicted": self.spool.evicted, "privacy_dropped": dict(self.privacy.dropped),
                 "adapters": {a.sensor_id: json.loads(json.dumps(vars(a.health)))
                              for a in self.adapters}}
