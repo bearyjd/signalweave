@@ -145,6 +145,25 @@ def test_a_sensor_that_cannot_describe_itself_still_polls():
     assert _described(Mute("m", "n", {}), times=(0, 10)) == []
 
 
+def test_a_sensor_that_is_not_ready_on_the_first_tick_is_described_on_a_later_one():
+    from signalweave_sdk import Capabilities, SensorAdapter
+
+    class Late(SensorAdapter):  # like an isolated plugin whose process has not answered yet
+        polls = 0
+
+        def capabilities(self):
+            if not self.polls:
+                raise RuntimeError("the plugin has not started yet")
+            return Capabilities(("weather.observation",), 1.0)
+
+        def poll(self, now):
+            self.polls += 1
+            return []
+
+    sent = _described(Late("late", "n", {}), times=(0, 1, 2))
+    assert [e["event_type"] for e in sent] == ["sensor.adapter"]  # once, and well within the first hour
+
+
 def test_descriptions_do_not_keep_a_dead_sensor_looking_alive():
     now = datetime.now(timezone.utc)
     core = CoreService()

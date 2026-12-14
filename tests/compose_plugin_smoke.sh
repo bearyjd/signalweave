@@ -66,6 +66,12 @@ $ENGINE exec "$(cid api)" sh -c 'echo smoke-test-password | python -m signalweav
 api -H 'content-type: application/json' -d '{"username":"smoke","password":"smoke-test-password"}' "$url/login" >"$tmp/login" \
   && grep -q admin "$tmp/login" || die "login"
 
+# Each plugin is listed with what it says it is. It is not ready on the node's first tick, so the node has to
+# describe it on a later one. The description is queued before the plugin's first events, which have arrived.
+listed=$(api "$url/adapters" | python3 -c 'import json,sys
+print(*sorted(a["sensor_id"] for a in json.load(sys.stdin) if a["adapter"] == "probe"))') || die "cannot list adapters"
+[ "$listed" = "node-a-plugin node-a-spinner" ] && ok "both plugins are listed by /api/adapters" || die "adapters listed: $listed"
+
 # The spinner, as the API shows it. It alternates: killed (degraded until it returns data again, at least the
 # 5 s restart delay), restarted (recovered). "failed" would need five faults with no data in between.
 state_of() {
