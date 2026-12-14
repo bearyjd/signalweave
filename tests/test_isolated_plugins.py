@@ -2,6 +2,8 @@
 seccomp; they are skipped where the kernel offers neither."""
 import json
 import os
+import struct
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -9,7 +11,7 @@ from datetime import datetime, timezone
 import pytest
 from signalweave_edge.config import EdgeConfig, build_adapters
 from signalweave_sdk import sandbox
-from signalweave_sdk.isolated import IsolatedAdapter
+from signalweave_sdk.isolated import CPU_FAULT, CpuBudget, IsolatedAdapter, group_cpu_seconds
 
 PLUGINS = os.path.join(os.path.dirname(__file__), "plugins")
 NOW = datetime(2026, 1, 5, 12, tzinfo=timezone.utc)
@@ -54,7 +56,6 @@ def test_seccomp_program_is_well_formed():
         prog = sandbox.seccomp_program(arch)
         assert len(prog) % 8 == 0 and len(prog) // 8 < 64
     # every jump stays inside the program
-    import struct
     for arch in ("x86_64", "aarch64"):
         n = len(sandbox.seccomp_program(arch)) // 8
         for i, (code, jt, jf, _k) in enumerate(struct.iter_unpack("<HBBI", sandbox.seccomp_program(arch))):
@@ -156,9 +157,193 @@ def test_a_plugin_whose_confinement_is_incomplete_does_not_run(adapter):
     assert a.sandbox_report.get("landlock") is True and not a.sandbox_report.get("nonexistent")
 
 
+def killed_for_cpu(a, within):
+    """Poll until the adapter fails; the failure must be the CPU one, within `within` seconds."""
+    began = time.monotonic()
+    with pytest.raises(RuntimeError) as info:
+        while time.monotonic() - began < within:
+            a.poll(NOW)
+            time.sleep(0.05)
+    assert str(info.value) == CPU_FAULT  # nothing from the plugin in it
+    return time.monotonic() - began
+
+
+def group(a):
+    out = []
+    for pid in os.listdir("/proc"):
+        try:
+            if pid.isdigit() and os.getpgid(int(pid)) == a:
+                out.append(int(pid))
+        except ProcessLookupError:
+            pass
+    return out
+
+
+# A low limit, so that these pass on a busy machine, where a plugin at low priority gets a small share.
+TIGHT = {"cpu_percent": 8, "cpu_window_s": 5}
+
+
+@needs_sandbox
+@pytest.mark.parametrize("mode", ["spin", "fork-spin", "double-fork-spin", "churn", "orphan-churn"])
+def test_a_plugin_that_uses_too_much_cpu_is_killed_however_it_spreads_it(adapter, mode):
+    # orphan-churn needs more allowance than any one of its processes (and the plugin) has used, so that it
+    # passes only if the dead grandchildren are still being added up
+    limits = {**TIGHT, "cpu_window_s": 10} if mode == "orphan-churn" else TIGHT
+    a = adapter(mode, **limits)
+    a.start()
+    pgrp = a._proc.pid
+    assert run(a)  # it answers polls all the while, so only the CPU limit can catch it
+    killed_for_cpu(a, limits["cpu_window_s"] + 10)
+    for _ in range(100):  # whatever it had started goes with it (init may take a moment to reap)
+        if not group(pgrp):
+            break
+        time.sleep(0.05)
+    assert not group(pgrp)
+
+
+@needs_sandbox
+def test_exiting_and_being_restarted_does_not_reset_the_cpu_count(adapter):
+    a = adapter("spin-then-exit", cpu_percent=8, cpu_window_s=20, restart_after_s=0)
+    a.start()
+    began, faults = time.monotonic(), []
+    while time.monotonic() - began < 30 and CPU_FAULT not in faults:
+        try:
+            a.poll(NOW)
+        except RuntimeError as exc:
+            faults.append(str(exc))
+        time.sleep(0.05)
+    assert faults[-1] == CPU_FAULT and len(faults) > 1, faults  # no one process was anywhere near the limit
+
+
+@needs_sandbox
+@pytest.mark.parametrize("mode", ["ok", "duty"])
+def test_a_plugin_within_the_cpu_limit_is_left_alone(adapter, mode):
+    a = adapter(mode, cpu_percent=50, cpu_window_s=4)
+    a.start()
+    events, began = [], time.monotonic()
+    while time.monotonic() - began < 9:  # more than two windows; "duty" burns about a tenth of a core
+        events += a.poll(NOW)
+        time.sleep(0.1)
+    assert len(events) > 20 and a.health.resource["restarts"] == 0
+
+
+@needs_sandbox
+def test_after_a_cpu_kill_the_plugin_waits_the_restart_delay_from_the_kill(adapter):
+    a = adapter("spin", restart_after_s=3, **TIGHT)
+    a.start()
+    killed_for_cpu(a, 15)
+    for _ in range(20):
+        assert a.poll(NOW) == [] and a._proc is None
+        time.sleep(0.05)
+    time.sleep(2.5)
+    a.poll(NOW)
+    assert a._proc is not None and a.health.resource["restarts"] == 1
+
+
+@needs_sandbox
+def test_a_plugin_cannot_leave_the_cpu_accounting_or_touch_the_supervisor(adapter):
+    nice = os.nice(0)
+    a = adapter("escape", cpu_seconds_max=600, require=["cpu", *sandbox.LAYERS], poll_timeout_s=10)
+    a.start()
+    assert run(a, rounds=100)
+    with open(os.path.join(a._scratch, "result.json")) as f:
+        seen = json.load(f)
+    refused = ("setsid", "setpgid", "child_setsid", "child_setpgrp", "ignore_sigchld",
+               "handle_sigchld", "drop_subreaper", "clone_parent", "renice_supervisor", "limit_supervisor",
+               "schedule", "unnice", "autogroup")
+    works = ("thread", "fork", "subprocess", "shell", "own_limit")
+    assert seen == {**dict.fromkeys(refused, 0), **dict.fromkeys(works, 1),
+                    "nice": min(nice + sandbox.NICE, 19), "cpu_limit": 600}, seen
+    assert a.sandbox_report["cpu"] is True and os.getpriority(os.PRIO_PROCESS, a._proc.pid) == seen["nice"]
+
+
+@needs_sandbox
+def test_the_lifetime_cpu_cap_kills_a_process(adapter):
+    a = adapter("spin", cpu_seconds_max=1, cpu_percent=6400)
+    a.start()
+    with pytest.raises(RuntimeError, match="exited \\(-9\\)"):
+        for _ in range(600):
+            a.poll(NOW)
+            time.sleep(0.05)
+
+
+def test_the_cpu_budget_is_an_average_over_a_window():
+    b = CpuBudget(50, 30)
+    b.reset(0)
+    assert not any(b.add(t, 0.4 * t) for t in range(5, 300, 5))  # 40 percent, for ever
+    b.reset(0)
+    assert [t for t in range(5, 60, 5) if b.add(t, float(t))][0] == 20  # a whole core: over at 15 CPU seconds
+    b.reset(0)
+    assert not b.add(5, 14.0)  # a burst inside one window's allowance
+    assert not any(b.add(t, 14.0) for t in range(10, 200, 5))
+    assert not b.add(205, 28.0)  # and another, much later
+    b.reset(0)
+    b.add(5, 10.0)
+    b.new_process()  # the next process counts from zero, and the window remembers the last one
+    assert b.add(35 - 5, 6.0)
+    b.reset(0)
+    b.add(5, 10.0)
+    assert not b.add(10, 9.0) and not b.add(15, 10.0)  # a reading that dips and recovers is not counted twice
+    assert b._used == 10.0
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_cpu_time_of_a_process_group_includes_reaped_children():
+    code = ("import os,time\n"
+            "def spin():\n"
+            "    while time.process_time() < 0.3: pass\n"
+            "pid = os.fork()\n"
+            "if not pid: spin(); os._exit(0)\n"
+            "os.waitpid(pid, 0)\n"
+            "open('/proc/self/comm', 'w').write(') Z 1 1 1')\n"  # a name chosen to confuse the parser
+            "print(flush=True); time.sleep(30)")
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, start_new_session=True)
+    try:
+        p.stdout.readline()
+        assert 0.25 < group_cpu_seconds(p.pid) < 3
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+
+
+def decide(arch, nr, *args):
+    """Run the seccomp filter on a made-up syscall, so that the architecture not under test is checked too."""
+    data = struct.pack("<IIQ6Q", nr, sandbox._ARCH[arch][0], 0, *(*args, *[0] * (6 - len(args))))
+    ins = list(struct.iter_unpack("<HBBI", sandbox.seccomp_program(arch)))
+    pc = acc = 0
+    while True:
+        code, jt, jf, k = ins[pc]
+        pc += 1
+        if code == 0x20:
+            acc = struct.unpack_from("<I", data, k)[0]
+        elif code == 0x06:
+            return {0x7FFF0000: "allow", 0x80000000: "kill", 0x50001: "eperm", 0x50026: "enosys"}[k]
+        else:
+            pc += jt if {0x15: acc == k, 0x35: acc >= k, 0x45: bool(acc & k)}[code] else jf
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_seccomp_decisions(arch):
+    n = sandbox._ARCH[arch][1]
+    for name in (*sandbox._DENIED, "socket"):
+        assert decide(arch, n[name], 2) == "eperm", name
+    assert decide(arch, n["socket"], 1) == "allow"
+    assert decide(arch, n["clone3"]) == "enosys"
+    assert decide(arch, n["clone"], 0x11) == "allow" and decide(arch, n["clone"], 0x8011) == "eperm"
+    assert decide(arch, n["prctl"], 36) == "eperm" and decide(arch, n["prctl"], 15) == "allow"
+    sigchld = n["rt_sigaction"]
+    assert decide(arch, sigchld, 17, 0x7000) == "eperm" and decide(arch, sigchld, 17, 1 << 40) == "eperm"
+    assert decide(arch, sigchld, 17, 0) == "allow" and decide(arch, sigchld, 15, 0x7000) == "allow"
+    assert decide(arch, n["prlimit64"], 0) == "allow" and decide(arch, n["prlimit64"], 1) == "eperm"
+    assert decide(arch, 0) == "allow"  # read, or io_setup: something unrelated
+
+
 def test_configuration_is_checked_before_anything_starts():
     for bad in ({"entry": "no-colon"}, {"read_paths": ["/"]}, {"read_paths": ["relative"]},
-                {"devices": ["/etc/passwd"]}, {"require": ["magic"]}):
+                {"devices": ["/etc/passwd"]}, {"require": ["magic"]}, {"cpu_percent": 0},
+                {"cpu_percent": float("nan")}, {"cpu_window_s": 0.5}, {"cpu_seconds_max": 0},
+                {"cpu_seconds_max": 1.5}, {"manifest": "plugin.toml"}, {"manifest": "/p/plugin.toml"}):
         with pytest.raises(ValueError):
             make(**bad)
 

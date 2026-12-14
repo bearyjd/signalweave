@@ -169,6 +169,17 @@ and shared libraries that a sandbox would have to be told about one by one.
   to processes outside the sandbox. Calls from a foreign ABI (x32, 32-bit) kill the process.
 - Memory, open files and file size limits; no core files; an empty environment (no `SW_*` values, no keys);
   its own session; stdout redirected so that a stray `print` cannot corrupt the protocol.
+- CPU (added 2026-12-14, experimental): nice 10; the supervisor adds up the CPU time of the child's process
+  group every 5 s (live processes and the children they have reaped) and kills the group when the average over
+  `cpu_window_s` (30 s) exceeds `cpu_percent` (50, of one core). So that nothing can leave that count, the child
+  is a subreaper and seccomp refuses `setsid`, `setpgid`, `CLONE_PARENT`, `clone3` (libc falls back to
+  `clone`), any new `SIGCHLD` action, and giving up the subreaper role; it also refuses `setpriority`, the
+  scheduler calls and `prlimit` on another process, which would act on the supervisor. Refusing the `SIGCHLD`
+  action makes `wait` hang in dash scripts. `cpu` in the sandbox report says the priority and subreaper role
+  took effect; it can be put in `require` but is not there by default, for compatibility. What is not caught
+  is listed in PLUGIN-SDK.md.
+- Manifest (optional): `plugin.toml` names the entry point and can only narrow what the config grants; a
+  plugin that does not match it is refused. It is not a signature.
 - Fail closed: the child reports which layers took effect and the supervisor refuses a plugin when a layer in
   `require` (default: all three) is missing. A kernel without Landlock or seccomp means no isolated plugins.
 
@@ -186,9 +197,46 @@ Landlock (`CONFIG_SECURITY_LANDLOCK` is not set), so isolated plugins refuse to 
 kernel with Landlock (Ubuntu's Pi kernel probably has it; not checked), a custom Pi kernel, or confining plugins another
 way (a container per plugin).
 
-**What it does not give you.** It does not limit CPU use; it does not stop the plugin reading what the allow
+**What it does not give you.** The CPU limit is sampled, not a hard cap. **It does not stop the plugin
+connecting to a Unix socket file that its user may open** (checked on Linux 7.0 with Landlock ABI 8: a
+sandboxed process connected to a socket outside its allow list). On a node run directly on a host that can
+include the user's systemd or D-Bus socket, through which a hostile plugin could start a process outside the
+sandbox, and outside the CPU limit. It does not stop the plugin reading what the allow
 list includes (a wide `read_paths` defeats it, and `/` is refused); it does not hide what the plugin senses
 from the plugin; a device in `devices` is fully usable by it; and it cannot stop a plugin from emitting
 plausible but false readings. Linux only. Reviewing a plugin's code is still the first control.
 
 **Cost of reversing.** Low: the type is additive and nothing else depends on it.
+
+### ADR-0014: A container per plugin where the kernel has no Landlock
+Proposed (2026-12-14). **Not implemented**; nothing below runs today.
+
+**Problem.** Isolated plugins (ADR-0011) need Landlock for their file allow-list. Stock Raspberry Pi OS has
+none (measured on a Pi 5, kernel 6.18.65+rpt), so plugins refuse to start on the main target hardware.
+
+**Decision (proposed).** On such a host the supervisor starts each plugin as its own container, with the same
+JSON-lines protocol on stdin/stdout and the same per-event checks:
+```
+podman run -i --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user <uid> --pids-limit 64 --memory 256m --cpus 0.5 -v <plugin dir>:/plugin:ro [--device ...] \
+  <image> python -m signalweave_sdk.child
+```
+- The mount namespace takes Landlock's place: the plugin sees the image, its own directory and the devices
+  passed in. The manifest and the node config still decide what those are.
+- The required layers become `rlimit`, `seccomp` and `container`. The child cannot attest the last one, so the
+  supervisor does, having started it. Landlock is not required in this mode, and only in this mode.
+- `--cpus`, `--memory` and `--pids-limit` are hard cgroup limits, which also closes the gaps of the sampled CPU
+  limit. Whether rootless podman on a Pi enforces them depends on cgroup delegation, which has to be checked.
+- The supervisor must run on the host (as in the Pi quick start). A podman socket is **never** mounted into
+  the edge container: that would hand whoever controls the edge the host user's containers.
+- Killing a plugin means removing its container, not only killing the `podman run` client.
+
+**Costs.** Needs podman on the Pi (an install with sudo) and an arm64 image, which has not been built. A
+container start is slower than a process start and each plugin costs more memory. A second code path for
+confinement has to be tested.
+
+**Alternatives.** An Ubuntu kernel on the Pi, which probably has Landlock (not checked) and needs no new code;
+a custom Raspberry Pi kernel with `CONFIG_SECURITY_LANDLOCK`, which has to be rebuilt at every update; a
+separate user account per plugin with systemd sandboxing, which needs root to set up.
+
+**Cost of reversing.** Low: it would be an additional launch mode behind the same protocol.

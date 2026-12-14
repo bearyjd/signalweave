@@ -1,0 +1,8 @@
+# The manifest of probe_plugin.py (docs/PLUGIN-SDK.md). It only says what the plugin expects; the node grants.
+name = "probe"
+version = "1.0"
+sdk = "1"
+entry = "probe_plugin:Probe"
+event_types = ["weather.observation"]
+requires_hardware = false
+synthetic = true

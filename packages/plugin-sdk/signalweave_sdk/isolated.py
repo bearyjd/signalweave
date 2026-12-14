@@ -6,20 +6,31 @@ event schema, the sensor and node ids it was given, and the event types it decla
 sees it. Nothing here blocks: `poll` sends a request, returns what has arrived, and a plugin that does not
 answer in time is killed and restarted later.
 
+CPU: the child lowers its own priority, and this side adds up the CPU time of every process in the plugin's
+process group (which seccomp stops them leaving), including children already reaped. A plugin that averages
+more than `cpu_percent` of one core over `cpu_window_s` is killed. The window spans restarts, so exiting and
+being started again does not reset it. This is a sampled limit, not a hard one: see docs/PLUGIN-SDK.md.
+
 Config (in the node's TOML, `type = "isolated"`):
-  entry         "package.module:Class" of the plugin's SensorAdapter (required)
+  entry         "package.module:Class" of the plugin's SensorAdapter (this or `manifest` is required)
+  manifest      path of the plugin's plugin.toml, which then names the entry point and limits what it may be
   read_paths    extra directories the plugin may read (its own code and data); never "/"
   devices       device files it may open for reading and writing, under /dev
   settings      a table passed to the plugin as its config
   memory_mb     address-space limit, default 256
   poll_timeout_s  default 5; start_timeout_s default 10; restart_after_s default 30; max_events default 1000
+  cpu_percent   default 50, of one core; cpu_window_s default 30
+  cpu_seconds_max  optional lifetime CPU cap for each plugin process (RLIMIT_CPU); off by default
   require       sandbox layers that must have taken effect, default all of rlimit, landlock, seccomp
+                ("cpu", the lowered priority, can be added)
   synthetic     what to claim before the plugin has said so
 """
 from __future__ import annotations
 
+import collections
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -35,14 +46,60 @@ from typing import Any
 
 from signalweave_events import Event, validate_event
 
+from . import manifest as manifests
 from .adapter import SDK_API_VERSION, Capabilities, SensorAdapter
-from .sandbox import LAYERS
+from .sandbox import KNOWN_LAYERS, LAYERS
 
 log = logging.getLogger("signalweave.plugin")
 MAX_LINE = 4 * 1024 * 1024
-_ENTRY = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
 _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}([-+][0-9A-Za-z.]{1,12})?")
+CPU_SAMPLE_S = 5.0
+CPU_FAULT = "the plugin used more CPU than it is allowed"
+
+
+def group_cpu_seconds(pgrp: int) -> float:
+    """User and system time of every process in this process group, plus that of the children each has reaped.
+    Zombies count. Parents (lower pids) are read before their children, so that a child reaped during the scan
+    is missed this time (and counted next time) rather than counted twice."""
+    ticks = 0
+    for pid in sorted(int(n) for n in os.listdir("/proc") if n.isdigit()):
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                data = f.read()
+        except OSError:
+            continue  # gone since the listing
+        fields = data.rpartition(b")")[2].split()  # the name before it is the process's to choose
+        if len(fields) > 14 and int(fields[2]) == pgrp:
+            ticks += sum(int(v) for v in fields[11:15])  # utime, stime, cutime, cstime
+    return ticks / os.sysconf("SC_CLK_TCK")
+
+
+class CpuBudget:
+    """Average CPU use of one adapter over a sliding window, across however many processes it has had."""
+
+    def __init__(self, percent: float, window_s: float):
+        self.share, self.window_s = percent / 100.0, window_s
+        self.reset(0.0)
+
+    def reset(self, mono: float) -> None:
+        self._samples = collections.deque([(mono, 0.0)])
+        self._used = self._high = 0.0
+
+    def new_process(self) -> None:
+        self._high = 0.0
+
+    def add(self, mono: float, total: float) -> bool:
+        """`total` is the current process group's CPU seconds so far. True when over the limit. A plugin that
+        has not run for a whole window may use at most one window's allowance."""
+        self._used += max(0.0, total - self._high)
+        self._high = max(self._high, total)
+        s = self._samples
+        while len(s) > 1 and s[1][0] <= mono - self.window_s:
+            s.popleft()
+        since, base = s[0]
+        s.append((mono, self._used))
+        return self._used - base > self.share * max(self.window_s, mono - since)
 
 
 def _check_paths(paths: Any, what: str, under: str | None = None) -> list[str]:
@@ -64,20 +121,46 @@ class IsolatedAdapter(SensorAdapter):
     def __init__(self, sensor_id: str, node_id: str, config: dict[str, Any] | None = None):
         super().__init__(sensor_id, node_id, config)
         c = self.config
+        path = c.get("manifest")
+        if path is not None and (not isinstance(path, str) or not os.path.isabs(path) or "entry" in c):
+            raise ValueError("isolated adapter: manifest must be an absolute path, given instead of entry")
         self.entry = c.get("entry", "")
-        if not isinstance(self.entry, str) or not _ENTRY.fullmatch(self.entry):
+        if path is None and (not isinstance(self.entry, str) or not manifests.ENTRY.fullmatch(self.entry)):
             raise ValueError("isolated adapter: entry must look like 'package.module:Class'")
         self.read_paths = _check_paths(c.get("read_paths", []), "read_paths")
         self.devices = _check_paths(c.get("devices", []), "devices", under="/dev")
         self.require = list(c.get("require", LAYERS))
-        if not set(self.require) <= set(LAYERS):
-            raise ValueError(f"require must be a subset of {LAYERS}")
+        if not set(self.require) <= set(KNOWN_LAYERS):
+            raise ValueError(f"require must be a subset of {KNOWN_LAYERS}")
+        self.cpu_percent = float(c.get("cpu_percent", 50.0))
+        self.cpu_window_s = float(c.get("cpu_window_s", 30.0))
+        if not (math.isfinite(self.cpu_percent) and 0 < self.cpu_percent <= 6400
+                and math.isfinite(self.cpu_window_s) and 1 <= self.cpu_window_s <= 3600):
+            raise ValueError("cpu_percent must be in (0, 6400] and cpu_window_s in 1..3600")
+        cap = c.get("cpu_seconds_max")
+        if cap is not None and (not isinstance(cap, int) or isinstance(cap, bool) or not 1 <= cap <= 10**9):
+            raise ValueError("cpu_seconds_max must be a whole number of seconds, 1 or more")
+        self.cpu_seconds_max = cap
         self.memory_mb = int(c.get("memory_mb", 256))
         self.poll_timeout_s = float(c.get("poll_timeout_s", 5.0))
         self.start_timeout_s = float(c.get("start_timeout_s", 10.0))
         self.restart_after_s = float(c.get("restart_after_s", 30.0))
         self.max_events = int(c.get("max_events", 1000))
         self.synthetic = bool(c.get("synthetic", False))
+        # A manifest that is refused fails this adapter at poll, not the node at start-up.
+        self.manifest: manifests.Manifest | None = None
+        self._refusal: str | None = None
+        if path is not None:
+            try:
+                m = manifests.load(path)
+                manifests.check_grants(m, self.read_paths, self.devices)
+                self.manifest, self.entry, self.synthetic = m, m.entry, m.synthetic
+            except manifests.ManifestError as exc:
+                self._refusal = str(exc)
+        self._cpu = CpuBudget(self.cpu_percent, self.cpu_window_s)
+        self._cpu_over = False
+        self._cpu_sampled = 0.0
+        self._cpu_sample_s = min(CPU_SAMPLE_S, self.cpu_window_s / 4)
         self.sandbox_report: dict[str, Any] = {}
         self._proc: subprocess.Popen | None = None
         self._scratch: str | None = None
@@ -101,11 +184,15 @@ class IsolatedAdapter(SensorAdapter):
 
     def start(self) -> None:
         super().start()
-        self._spawn()
+        self._cpu.reset(time.monotonic())
+        self._cpu_over = False
+        if not self._refusal:
+            self._spawn()
 
     def stop(self) -> None:
         proc = self._proc
-        if proc is not None and proc.poll() is None:
+        if proc is not None and not self._exited(proc):
+            self._account()  # waiting for it reaps it, and its CPU time with it
             try:
                 self._write({"op": "stop"})
                 proc.wait(timeout=2)
@@ -115,9 +202,21 @@ class IsolatedAdapter(SensorAdapter):
         super().stop()
 
     def poll(self, now: datetime) -> list[Event]:
+        if self._refusal:
+            raise RuntimeError(self._refusal)
         self._pump()
-        if self._state != "idle" and self._proc is not None and (code := self._proc.poll()) is not None:
-            self._fault = self._fault or f"the plugin process exited ({code})"
+        exited = self._proc is not None and self._exited(self._proc)
+        if self._proc is not None and (exited or time.monotonic() - self._cpu_sampled >= self._cpu_sample_s):
+            self._account()  # before anything reaps it
+        if self._cpu_over:
+            self._kill()
+            mono = time.monotonic()
+            self._cpu.reset(mono)
+            self._cpu_over, self._fault, self._events = False, None, []
+            self._last_spawn = mono  # wait the whole restart delay from the kill, not from the start
+            raise RuntimeError(CPU_FAULT)
+        if self._state != "idle" and self._proc is not None and exited:
+            self._fault = self._fault or f"the plugin process exited ({self._proc.wait()})"
             self._kill()
         if self._fault:
             fault, self._fault, self._events = self._fault, None, []
@@ -145,9 +244,31 @@ class IsolatedAdapter(SensorAdapter):
         return out
 
     # -- process ------------------------------------------------------------------------------------------
+    @staticmethod
+    def _exited(proc: subprocess.Popen) -> bool:
+        """Without reaping: a zombie still shows its CPU time, and its process group id cannot be reused."""
+        if proc.returncode is not None:
+            return True
+        try:
+            return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            return True
+
+    def _account(self) -> None:
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return
+        self._cpu_sampled = mono = time.monotonic()
+        try:
+            over = self._cpu.add(mono, group_cpu_seconds(proc.pid))
+        except (OSError, ValueError):  # no /proc: a limit that cannot be measured is treated as exceeded
+            over = True
+        self._cpu_over = self._cpu_over or over
+
     def _spawn(self) -> None:
         self._kill()
-        self._last_spawn = self._since = time.monotonic()
+        self._last_spawn = self._since = self._cpu_sampled = time.monotonic()
+        self._cpu.new_process()
         self._scratch = tempfile.mkdtemp(prefix="sw-plugin-")
         paths = os.pathsep.join([*self.read_paths, *(p for p in sys.path if p and p != "/" and os.path.exists(p))])
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONPATH": paths, "PYTHONDONTWRITEBYTECODE": "1",
@@ -162,9 +283,10 @@ class IsolatedAdapter(SensorAdapter):
         self._write({"op": "init", "entry": self.entry, "sensor_id": self.sensor_id, "node_id": self.node_id,
                      "config": self.config.get("settings", {}), "scratch": self._scratch,
                      "read_paths": self.read_paths, "devices": self.devices, "memory_mb": self.memory_mb,
-                     "require": self.require})
+                     "require": self.require, "cpu_seconds_max": self.cpu_seconds_max})
 
     def _kill(self) -> None:
+        self._account()  # the last look before its children are orphaned to init
         proc, self._proc = self._proc, None
         if proc is not None:
             try:
@@ -250,6 +372,13 @@ class IsolatedAdapter(SensorAdapter):
             name, version = str(msg["name"]), str(msg["version"])
             caps = msg["capabilities"]
             types = tuple(str(t) for t in caps["event_types"])
+            if (m := self.manifest) is not None:
+                if (name, version, msg["sdk"]) != (m.name, m.version, m.sdk):
+                    raise ValueError("name, version or SDK version differs from the manifest")
+                if (msg["synthetic"], caps["requires_hardware"]) != (m.synthetic, m.requires_hardware):
+                    raise ValueError("synthetic or requires_hardware differs from the manifest")
+                if not set(types) <= set(m.event_types):
+                    raise ValueError("it declares an event type the manifest does not list")
             self.sandbox_report = report
             self.adapter_name = name if _LABEL.fullmatch(name) else "plugin"
             self.adapter_version = version if _VERSION.fullmatch(version) else "0.0.0"
