@@ -357,17 +357,22 @@ def test_a_body_that_is_not_json_cannot_block_a_delete_or_the_backfill(tmp_path)
     assert core.apply_retention(T0 + timedelta(days=200)) == 1
 
 
-def test_core_stays_up_when_the_retention_sweep_raises(tmp_path, monkeypatch, caplog):
-    """The real main loop, with a stand-in broker client: the sweep fails half way through a delete."""
+def run_core_loop(tmp_path, monkeypatch, sweeps, turns):
+    """The real main loop with a stand-in broker client, for `turns` turns. `sweeps` says which retention
+    sweeps fail (True), each half way through a delete. Returns what each turn and sweep saw."""
     mqtt = pytest.importorskip("paho.mqtt.client")
     from signalweave_core import mqtt_ingest
 
-    loops, cores = [], []
+    seen = {"in_transaction": [], "sweeps": 0, "core": None}
+    real = CoreService.apply_retention
 
-    def failing(core, now):
-        cores.append(core)
-        core.db.execute("DELETE FROM events")  # leaves a transaction open, holding the write lock
-        raise sqlite3.OperationalError("database is locked")
+    def apply_retention(core, now):
+        seen["core"] = core
+        seen["sweeps"] += 1
+        if seen["sweeps"] <= len(sweeps) and sweeps[seen["sweeps"] - 1]:
+            core.db.execute("DELETE FROM events")  # leaves a transaction open, holding the write lock
+            raise sqlite3.OperationalError("database is locked")
+        return real(core, now)
 
     class Client:
         def __init__(self, *a, **kw):
@@ -380,21 +385,44 @@ def test_core_stays_up_when_the_retention_sweep_raises(tmp_path, monkeypatch, ca
             return False
 
         def loop(self, timeout):
-            loops.append(cores[-1].db.in_transaction)
-            if len(loops) == 3:
+            seen["in_transaction"].append(seen["core"].db.in_transaction)
+            if len(seen["in_transaction"]) == turns:
                 signal.raise_signal(signal.SIGTERM)
             return mqtt.MQTT_ERR_SUCCESS
 
     monkeypatch.setattr(mqtt, "Client", Client)
-    monkeypatch.setattr(CoreService, "apply_retention", failing)
+    monkeypatch.setattr(CoreService, "apply_retention", apply_retention)
     monkeypatch.setattr(mqtt_ingest, "READY_FILE", tmp_path / "ready")
     monkeypatch.setenv("SW_DB_PATH", str(tmp_path / "core.db"))
     previous = signal.getsignal(signal.SIGTERM)
     try:
-        with pytest.raises(SystemExit) as stopped:
+        with pytest.raises(SystemExit if turns else sqlite3.OperationalError):
             mqtt_ingest.main()
     finally:
         signal.signal(signal.SIGTERM, previous)
-    assert stopped.value.code == 0 and loops == [False] * 3
-    assert len(cores) == 1  # not retried on every turn of the loop
+    return seen
+
+
+def test_core_stays_up_when_the_retention_sweep_raises(tmp_path, monkeypatch, caplog):
+    seen = run_core_loop(tmp_path, monkeypatch, [True], 3)
+    assert seen["in_transaction"] == [False] * 3
+    assert seen["sweeps"] == 1  # not retried on every turn of the loop
     assert "retention sweep failed" in caplog.text
+
+
+def test_a_success_resets_the_count_of_failed_sweeps(tmp_path, monkeypatch):
+    from signalweave_core import mqtt_ingest
+
+    monkeypatch.setattr(mqtt_ingest, "SWEEP_RETRY_S", 0)
+    monkeypatch.setattr(mqtt_ingest, "SWEEP_EVERY_S", 0)
+    seen = run_core_loop(tmp_path, monkeypatch, [True] * 4 + [False] + [True] * 4, 10)
+    assert seen["sweeps"] == 10 and seen["in_transaction"] == [False] * 10
+
+
+def test_five_failed_sweeps_in_a_row_end_core(tmp_path, monkeypatch):
+    from signalweave_core import mqtt_ingest
+
+    monkeypatch.setattr(mqtt_ingest, "SWEEP_RETRY_S", 0)
+    seen = run_core_loop(tmp_path, monkeypatch, [True] * 5, 0)  # no stop signal: it must raise by itself
+    assert seen["sweeps"] == 5 and len(seen["in_transaction"]) == 4
+    assert not seen["core"].db.in_transaction

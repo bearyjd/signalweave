@@ -284,7 +284,8 @@ CPU on an ingest of about 400 µs for a weather observation, and about 11 µs pe
 data. Core's first start after the upgrade holds the write lock while it backfills: 2.6 s for the synthetic year on
 the amd64 host. **The backfill time on a Pi or on a larger database is not measured.** While it runs the API still
 reads, but a request that writes (signing in is audited) fails if the lock is held for more than 10 s. A failed
-retention sweep no longer ends core's loop; it is logged and retried after a minute.
+retention sweep is logged and retried after a minute, and after five failures in a row core exits and is restarted,
+so that a lasting fault cannot leave it storing events while nothing is deleted.
 
 **Not done.** Rollups of anything carrying a zone, track or presence; seasonality or weather in the baselines;
 PostgreSQL.
