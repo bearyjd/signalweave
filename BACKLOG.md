@@ -33,9 +33,16 @@
 - [x] Server/edge split tested as two separate compose projects joined only through the LAN address and a published port (tests/two_host/*.sh: baseline, partition and heal, impaired link, identity and ACL, settings pushes). One machine, not two: this host's rootless networking lets containers on different networks reach each other, so those checks are counted as skips. Still not tested: two physical machines, a real router/NIC/MTU, tc-style loss.
 - [ ] Findings from those tests to decide on:
   - [x] Another node's credentials could take over a node's MQTT session by using its client id (T20): fixed with `use_username_as_clientid true`, covered by tests/compose_secure_smoke.sh (fails without it) and the two-host identity test.
-  - [ ] On a slow link the edge sends one message per round trip and polls sensors while flushing: at 600 ms round trip it delivered about 1.6 events/s of about 4/s produced, the backlog grew without loss, and polling stalled during long flushes. Pipelining publishes would change delivery (ADR-0002).
-    Tried 2026-12-14 (branch `feature/pipelined-publishing`, ADR-0012, not merged): all tests passed except the slow-link
-    measurement, which showed no gain (70 events in 45 s against 69). Next: find why a window of 16 behaves like 1 there.
+  - [x] On a slow link the edge sent one message per round trip (about 1.6 events/s of about 4/s at 600 ms round trip).
+    It now publishes a window of events (ADR-0012): 176 to 188 events in 45 s against 69 in the same test.
+    The "no gain" first measured came from running a stale `signalweave:local` image.
+  - [ ] Two-host scripts run whatever image is tagged `signalweave:local`. Use `tests/two_host_run.sh`, which builds it
+    first. The two-host results recorded for `main` on 2026-12-14 (final pass) ran an image built from the pipelining
+    branch, so they need repeating for `main` as it was. AGENTS.md still names the scripts directly.
+  - [ ] `flaky-link.sh`, acks-lost phase, fails when its cut falls near a keepalive ping (2 of 3 runs on 2026-12-14):
+    paho 2.2.0 sends PINGREQ every 15 s even while publishing, the lost PINGRESP makes the edge reconnect 15 s after
+    the cut, and the new connection's bytes are counted as "reached the edge although cut". The script cuts about 15 s
+    after a reconnect. Count only the muted connection's bytes, or cut at a fixed point away from the ping.
   - [x] An edge that cannot reach its broker now logs why (name, refused, timeout, certificate not accepted, login refused); refused settings commands are counted and logged at powers of ten and shown in `status()`; the dashboard says a command is unanswered after two minutes.
   - [x] The server sees whether a node takes pushes and how many commands it refused: `node.status` events, `/api/nodes` and the dashboard's Nodes table.
   - [ ] After the link goes silent the edge needs about 22 s (1.45 x the 15 s keepalive) to notice; measured, not a defect.
