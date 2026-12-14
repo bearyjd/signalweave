@@ -28,6 +28,7 @@ from .service import MAX_PAYLOAD, CoreService
 
 SESSION_EXPIRY_S = 7 * 24 * 3600
 SWEEP_EVERY_S = 3600
+SWEEP_RETRY_S = 60
 READY_FILE = Path("/tmp/sw-core-ready")
 COMMAND_EVERY_S = 10
 NODE_NAME = re.compile(r"[a-z][a-z0-9-]{0,40}")
@@ -81,6 +82,19 @@ def publish_commands(core: CoreService, keys_dir: Path | None, publish: Callable
     return sent
 
 
+def sweep(core: CoreService, now: datetime, warn_bytes: int) -> bool:
+    """Automatic deletion. A failure (say, the database stayed locked) is logged and must not stop ingest."""
+    try:
+        core.apply_retention(now)
+        if (size := core.storage_stats()["database_bytes"]) > warn_bytes:
+            log.warning("database is %d MB, over SW_DB_WARN_MB", size // 1_000_000)
+    except Exception:  # noqa: BLE001 - tried again soon
+        log.exception("retention sweep failed")
+        core.db.rollback()  # a half-done delete must not stay open, holding the write lock
+        return False
+    return True
+
+
 def main() -> None:
     import paho.mqtt.client as mqtt
     from paho.mqtt.packettypes import PacketTypes
@@ -130,11 +144,9 @@ def main() -> None:
     next_sweep = next_publish = next_commands = 0.0
     home_assistant = env.get("SW_HOMEASSISTANT") == "1"
     while not stop:
-        if time.monotonic() >= next_sweep:  # automatic deletion
-            core.apply_retention(datetime.now(timezone.utc))
-            if (size := core.storage_stats()["database_bytes"]) > warn_bytes:
-                log.warning("database is %d MB, over SW_DB_WARN_MB", size // 1_000_000)
-            next_sweep = time.monotonic() + SWEEP_EVERY_S
+        if time.monotonic() >= next_sweep:
+            swept = sweep(core, datetime.now(timezone.utc), warn_bytes)
+            next_sweep = time.monotonic() + (SWEEP_EVERY_S if swept else SWEEP_RETRY_S)
         if c.is_connected() and time.monotonic() >= next_commands:
             try:
                 publish_commands(core, keys_dir, lambda t, p: c.publish(t, p, qos=1), datetime.now(timezone.utc))

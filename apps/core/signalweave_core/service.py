@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import sqlite3
+import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS presence_withdrawals (
 
 # Rain per 15 minutes of UTC (ADR-0015). Triggers keep it, so that no delete can leave a total behind:
 # a row exists only while at least one of its source events does. Events are never updated.
+# Raining is what bool() makes of the flag, so "" is not.
 BUCKET_MIN = 15
 
 
@@ -63,19 +65,19 @@ CREATE TABLE IF NOT EXISTS rollup_weather (
 CREATE TRIGGER IF NOT EXISTS rollup_weather_add AFTER INSERT ON events
 WHEN NEW.event_type = 'weather.observation' AND {_rain("NEW.")} IS NOT NULL
 BEGIN
-  INSERT INTO rollup_weather VALUES ({_bucket("NEW.")}, 1, {_rain("NEW.")} IS NOT 0)
+  INSERT INTO rollup_weather VALUES ({_bucket("NEW.")}, 1, {_rain("NEW.")} NOT IN (0, ''))
   ON CONFLICT(bucket) DO UPDATE SET observations = observations + 1, raining = raining + excluded.raining;
 END;
 CREATE TRIGGER IF NOT EXISTS rollup_weather_remove AFTER DELETE ON events
 WHEN OLD.event_type = 'weather.observation' AND {_rain("OLD.")} IS NOT NULL
 BEGIN
-  UPDATE rollup_weather SET observations = observations - 1, raining = raining - ({_rain("OLD.")} IS NOT 0)
+  UPDATE rollup_weather SET observations = observations - 1, raining = raining - ({_rain("OLD.")} NOT IN (0, ''))
   WHERE bucket = {_bucket("OLD.")};
   DELETE FROM rollup_weather WHERE bucket = {_bucket("OLD.")} AND observations <= 0;
 END;
 """
 # the same totals computed from the events: the backfill, and the check of what the triggers keep
-ROLLUP_FROM_EVENTS = (f"SELECT {_bucket('')}, COUNT(*), SUM({_rain('')} IS NOT 0) FROM events "
+ROLLUP_FROM_EVENTS = (f"SELECT {_bucket('')}, COUNT(*), SUM({_rain('')} NOT IN (0, '')) FROM events "
                       f"WHERE event_type = 'weather.observation' AND {_rain('')} IS NOT NULL GROUP BY 1 ORDER BY 1")
 
 MIN_AUDIT_DAYS = 30
@@ -120,12 +122,16 @@ def sort_key(ts: str) -> str:
 class CoreService:
     def __init__(self, db_path: str = ":memory:", *, profile: str = "production",
                  retention: RetentionPolicy | None = None, check_same_thread: bool = True,
-                 max_future_s: float = 3600.0, node_rate: float = 50.0, node_burst: int = 5000):
+                 max_future_s: float = 3600.0, node_rate: float = 50.0, node_burst: int = 5000,
+                 backfill: bool = True):
+        """backfill: fill a rollup that an older database lacks, holding the write lock while it does.
+        Core does; the API passes False, so that it can never stall core's ingest."""
         self.db = sqlite3.connect(db_path, timeout=10, check_same_thread=check_same_thread)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not just unlinked
         self.db.executescript(SCHEMA + ROLLUP_SCHEMA)
-        self._backfill_rollups()
+        if backfill:
+            self._backfill_rollups()
         self.profile = profile
         self.max_future = timedelta(seconds=max_future_s)
         self._retention = retention
@@ -136,14 +142,17 @@ class CoreService:
         self.node_rate, self.node_burst = node_rate, node_burst  # messages/s per node; rate 0 disables
         self._buckets: dict[str, tuple[float, datetime]] = {}
 
+    def _rollups_filled(self) -> bool:
+        """Until then the rollup holds only what the triggers saw, and must not be read."""
+        return self.db.execute("SELECT 1 FROM settings WHERE key='rollup_weather'").fetchone() is not None
+
     def _backfill_rollups(self) -> None:
         """Once, for a database written before the rollup existed."""
-        done = "SELECT 1 FROM settings WHERE key='rollup_weather'"
-        if self.db.execute(done).fetchone():
+        if self._rollups_filled():
             return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if not self.db.execute(done).fetchone():  # another process may have done it while this one waited
+            if not self._rollups_filled():  # another process may have done it while this one waited
                 self.db.execute("DELETE FROM rollup_weather")
                 self.db.execute("INSERT INTO rollup_weather " + ROLLUP_FROM_EVENTS)
                 self.db.execute("INSERT INTO settings VALUES ('rollup_weather', '1')")
@@ -433,9 +442,12 @@ class CoreService:
         if prefix:
             q += " AND substr(event_type, 1, ?)=?"
             args += [len(prefix), prefix]
-            if not limit:  # the same rows, as a range the type index can serve: not a scan of the whole window
+            after = ord(prefix[-1]) + 1
+            # the same rows, as a range the type index can serve: not a scan of the whole window. The last
+            # code point, and the one before the surrogates, have no successor to bound it with
+            if not limit and after <= sys.maxunicode and after != 0xD800:
                 q += " AND event_type>=? AND event_type<?"
-                args += [prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)]
+                args += [prefix, prefix[:-1] + chr(after)]
         if since:
             q += " AND ts>=?"
             args.append(sort_key(since))
@@ -479,10 +491,12 @@ class CoreService:
         return [{"event_type": "weather.observation", "timestamp": t, "metadata": {"raining": bool(r)}}
                 for t, r in rows]
 
-    def rain_by_bucket(self, since: str) -> list[tuple[str, int, int]]:
+    def rain_by_bucket(self, since: str) -> list[tuple[str, int, int]] | None:
         """(bucket start, observations, raining) from `since` on, oldest first. Whole buckets come from
         the rollup; if `since` falls inside one, that part is counted from the events, so the answer is
-        exact."""
+        exact. None while the rollup has not been backfilled: read the observations instead."""
+        if not self._rollups_filled():
+            return None
         start = sort_key(since)
         floor = parse_ts(start).replace(second=0, microsecond=0)
         floor -= timedelta(minutes=floor.minute % BUCKET_MIN)
@@ -490,7 +504,7 @@ class CoreService:
         if start != first:
             whole = sort_key(format_ts(floor + timedelta(minutes=BUCKET_MIN)))
         return self.db.execute(  # one statement, so that both parts see the same data
-            f"SELECT * FROM (SELECT ? AS bucket, COUNT(*) AS n, SUM({_rain('')} IS NOT 0) FROM events "
+            f"SELECT * FROM (SELECT ? AS bucket, COUNT(*) AS n, SUM({_rain('')} NOT IN (0, '')) FROM events "
             f"WHERE event_type='weather.observation' AND ts>=? AND ts<? AND {_rain('')} IS NOT NULL) WHERE n>0 "
             "UNION ALL SELECT bucket, observations, raining FROM rollup_weather WHERE bucket>=? ORDER BY 1",
             (first, start, whole, whole)).fetchall()

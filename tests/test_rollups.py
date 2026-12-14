@@ -1,7 +1,9 @@
 """Stored rain rollups (ADR-0015): deleted with the events they come from, and the same answers."""
 import json
 import random
+import signal
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -244,7 +246,8 @@ def test_a_prefix_query_returns_the_same_events_with_and_without_the_index_range
     for n, kind in enumerate(["vision.person.detected", "vision.vehicle.entered", "weather.observation"]):
         metadata = {"temp_c": 1} if kind.startswith("weather") else {"track_id": "t1"}
         put(core, doc(kind, metadata, T0 + timedelta(seconds=n)), T0 + timedelta(hours=1))
-    for prefix in ("vision.", "vision.vehicle.", "w", "vision.person.detected", "nothing."):
+    for prefix in ("vision.", "vision.vehicle.", "w", "vision.person.detected", "nothing.",
+                   "vision\U0010ffff", "vision\ud7ff"):
         wanted = [e for e in core.events() if e["event_type"].startswith(prefix)]
         assert core.events(prefix=prefix) == wanted == core.events(prefix=prefix, limit=100)
 
@@ -288,6 +291,58 @@ def test_a_database_from_before_the_rollup_is_filled_in_once(tmp_path):
     assert core.verify_rollups() and stored(core) != filled
 
 
+def test_the_api_neither_backfills_nor_waits_and_answers_from_the_observations(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from signalweave_api.app import create_app
+    from signalweave_api.auth import AuthStore
+
+    db, auth, password = str(tmp_path / "core.db"), str(tmp_path / "auth.db"), "correct horse battery"
+    core = CoreService(db)
+    now = datetime.now(timezone.utc)
+    start = now.replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=9)
+    for day in range(8):
+        put(core, weather(start + timedelta(days=day), day % 2 == 0), now)
+        put(core, doc("vision.vehicle.entered", {"track_id": f"t{day}"}, start + timedelta(days=day), sensor="a-cam"),
+            now)
+    AuthStore(auth).set_user("viewer", password, "viewer")
+    client = TestClient(create_app(db, auth, secure_cookie=False), base_url="http://localhost")
+    client.post("/api/login", json={"username": "viewer", "password": password},
+                headers={"x-signalweave": "1"}).raise_for_status()
+    from_rollup = client.get("/api/summary").json()["weather"]
+    assert from_rollup["wet"]["days"] == 4 and from_rollup["dry"]["days"] == 4
+    with core.db:  # as an older database: no totals, no marker
+        core.db.execute("DELETE FROM rollup_weather")
+        core.db.execute("DELETE FROM settings WHERE key='rollup_weather'")
+
+    core.db.execute("BEGIN IMMEDIATE")  # someone else holds the write lock, as a backfilling core does
+    began = time.monotonic()
+    reader = CoreService(db, backfill=False)
+    assert reader.rain_by_bucket(format_ts(start)) is None
+    reader.close()
+    assert client.get("/api/summary").json()["weather"] == from_rollup
+    assert time.monotonic() - began < 5  # waiting for the lock would take 10 s and then fail
+    core.db.rollback()
+
+    create_app(db, auth, secure_cookie=False)  # an API start does not fill it in either
+    assert stored(core) == [] and not core.verify_rollups()
+    CoreService(db).close()  # core does
+    assert core.verify_rollups() and stored(core)
+    assert client.get("/api/summary").json()["weather"] == from_rollup
+
+
+def test_an_empty_rain_flag_counts_as_not_raining():
+    core = CoreService(profile="lab")  # only a lab may store a flag that is not a boolean
+    put(core, weather(T0, "", synthetic=True), T0)  # the lab exemption is for synthetic data
+    assert stored(core) == [("2026-01-05T00:00:00.000000Z", 1, 0)] and core.verify_rollups()
+    assert core.rain_by_bucket(format_ts(T0 + timedelta(seconds=-1))) == stored(core)
+    assert [e["metadata"]["raining"] for e in core.rain_observations(format_ts(T0))] == [False]
+    put(core, weather(T0, True), T0)
+    with core.db:
+        core.db.execute("DELETE FROM events WHERE json_extract(body, '$.metadata.raining')=''")
+    assert stored(core) == [("2026-01-05T00:00:00.000000Z", 1, 1)] and core.verify_rollups()
+
+
 def test_a_body_that_is_not_json_cannot_block_a_delete_or_the_backfill(tmp_path):
     """Nothing writes one, but a failing trigger would stop retention."""
     path = str(tmp_path / "core.db")
@@ -300,3 +355,46 @@ def test_a_body_that_is_not_json_cannot_block_a_delete_or_the_backfill(tmp_path)
     core = CoreService(path)
     assert stored(core) == [] and core.verify_rollups()
     assert core.apply_retention(T0 + timedelta(days=200)) == 1
+
+
+def test_core_stays_up_when_the_retention_sweep_raises(tmp_path, monkeypatch, caplog):
+    """The real main loop, with a stand-in broker client: the sweep fails half way through a delete."""
+    mqtt = pytest.importorskip("paho.mqtt.client")
+    from signalweave_core import mqtt_ingest
+
+    loops, cores = [], []
+
+    def failing(core, now):
+        cores.append(core)
+        core.db.execute("DELETE FROM events")  # leaves a transaction open, holding the write lock
+        raise sqlite3.OperationalError("database is locked")
+
+    class Client:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+        def is_connected(self):
+            return False
+
+        def loop(self, timeout):
+            loops.append(cores[-1].db.in_transaction)
+            if len(loops) == 3:
+                signal.raise_signal(signal.SIGTERM)
+            return mqtt.MQTT_ERR_SUCCESS
+
+    monkeypatch.setattr(mqtt, "Client", Client)
+    monkeypatch.setattr(CoreService, "apply_retention", failing)
+    monkeypatch.setattr(mqtt_ingest, "READY_FILE", tmp_path / "ready")
+    monkeypatch.setenv("SW_DB_PATH", str(tmp_path / "core.db"))
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            mqtt_ingest.main()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert stopped.value.code == 0 and loops == [False] * 3
+    assert len(cores) == 1  # not retried on every turn of the loop
+    assert "retention sweep failed" in caplog.text

@@ -60,7 +60,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                db_warn_bytes: int = 2_048_000_000) -> FastAPI:
     auth = AuthStore(auth_path)
     tz = ZoneInfo(tz_name)
-    CoreService(db_path, profile=profile).close()  # create schema up front
+    CoreService(db_path, profile=profile, backfill=False).close()  # create schema up front
     # Interactive docs are off: they load assets from a CDN.
     app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
@@ -78,7 +78,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return response
 
     def core():
-        c = CoreService(db_path, profile=profile, check_same_thread=False)
+        c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
         try:
             yield c
         finally:
@@ -180,11 +180,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         evs = c.events(prefix="vision.", since=since) + c.camera_health_brief(since)
         daily = arrivals_by_day(evs, z)
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
-        rain = rain_by_day(c.rain_by_bucket(since), z)
+        buckets = c.rain_by_bucket(since)
+        rain = None if buckets is None else rain_by_day(buckets, z)
         dwell = dwell_durations(evs)
         skip = incomplete_days(evs, z, now=reference(c))
         occupancy = occupancy_series(evs, tz=z)
-        # an offset that does not line up with the rollup's buckets (none in use today): read the observations
+        # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
+        # today): read the observations
         weather = (weather_effect(daily, c.rain_observations(since), z, skip=skip) if rain is None
                    else weather_effect_by_day(daily, rain, skip=skip))
         return {

@@ -254,8 +254,10 @@ and is still there.
    in the same transaction as the last one.** `secure_delete` and the WAL truncation cover it: it is the same database.
 4. *Events are never updated or replaced.* The triggers rely on this. Code that did `UPDATE events` or
    `INSERT OR REPLACE` would need triggers of its own.
-5. *Backfill once.* A database without the `rollup_weather` setting is rebuilt from its events when core or the API
-   opens it. `CoreService.verify_rollups()` recomputes the totals and compares.
+5. *Backfill once, by core.* A database without the `rollup_weather` setting is rebuilt from its events when core
+   (or a simulation or script) opens it. The API never does: the rebuild holds the write lock, which an API upgraded
+   first would hold against a running core. Until the setting exists the summary reads the observations, as before.
+   `CoreService.verify_rollups()` recomputes the totals and compares.
 6. The answer stays exact: the part of the first bucket after the start of the window is counted from the events.
 
 Separately, with nothing stored and the same answers: the summary reads only node, sensor, time and state of the
@@ -279,9 +281,10 @@ the new code alone 1.78 s (load 24). The figure has not been taken on an idle ho
 CPU on an ingest of about 400 µs for a weather observation, and about 11 µs per weather observation deleted.
 
 **Consequences.** One extra write per weather observation that carries the flag. About 35,000 small rows per year of
-data. The first start after the upgrade holds the write lock while it backfills (2.6 s for the synthetic year on the
-amd64 host; not measured on a Pi). Another process opening the same database gives up after 10 s and has to be
-restarted, which the compose files do.
+data. Core's first start after the upgrade holds the write lock while it backfills: 2.6 s for the synthetic year on
+the amd64 host. **The backfill time on a Pi or on a larger database is not measured.** While it runs the API still
+reads, but a request that writes (signing in is audited) fails if the lock is held for more than 10 s. A failed
+retention sweep no longer ends core's loop; it is logged and retried after a minute.
 
 **Not done.** Rollups of anything carrying a zone, track or presence; seasonality or weather in the baselines;
 PostgreSQL.
