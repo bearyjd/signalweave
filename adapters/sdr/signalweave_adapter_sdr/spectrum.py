@@ -200,22 +200,25 @@ def held_blocks(iq: np.ndarray) -> tuple[np.ndarray | None, int, int, bool]:
     lengths = np.diff(np.append(starts, len(iq)))
     held = lengths >= MIN_HELD
     s, length_of = starts[held], lengths[held]
-    if length_of.sum() < MIN_HELD_SHARE * len(iq):
-        return nothing
+    # long runs that cover little of the buffer say something only if they are regular held blocks
+    small = length_of.sum() < MIN_HELD_SHARE * len(iq)
+    odd = nothing if small else partly
     e = s + length_of
     whole = (s > 0) & (e < len(iq))  # not cut off by either end of the buffer
     if whole.sum() < MIN_HELD_RUNS:
-        return partly
+        return odd
     length = int(np.median(length_of[whole]))
     period = int(np.median(np.diff(s[whole])))
     real = period - (length - 1)  # the first of a held run is the last real sample
     factor = round(period / real) if real > 0 else 0
     if not 2 <= factor <= 16 or abs(real - period / factor) > HELD_SLACK:
-        return partly
+        return odd
     if (np.abs(length_of[whole] - length).max() > HELD_SLACK or length_of.max() > length + HELD_SLACK
             # a run cut off at the start still ends on the grid, one cut off at the end still starts on it
             or np.any(np.abs(np.diff(e[e < len(iq)]) - period) > HELD_SLACK)
             or np.any(np.abs(np.diff(s[s > 0]) - period) > HELD_SLACK)):
+        return odd
+    if small:  # held blocks in part of the buffer only
         return partly
     if np.unique(iq[s[whole]], return_counts=True)[1].max() > whole.sum() / 2:
         return partly  # gaps at one level (zeros, say) are not "the last sample, held"
@@ -238,10 +241,15 @@ def held_blocks(iq: np.ndarray) -> tuple[np.ndarray | None, int, int, bool]:
         if exact:  # where the grid puts the last real sample of this block; a run may reach further
             anchor = start if end == len(iq) else end - length
             at = grid + round((anchor - grid) / period) * period
-            low, high = max(at, 0), min(at + copies + 1, len(iq))
+            low = max(at, 0)
+            high = max(low, min(at + copies + 1, len(iq)))  # never negative: it would slice from the end
             if start <= low and high <= end:  # not so after a slip: then the run speaks for itself
                 first, stop = low, high
         keep[first + 1:stop] = False
+    # whatever the above did: `real` samples per block must be left, or the data is not touched
+    blocks = len(iq) // period
+    if not blocks * (real - HELD_SLACK) <= keep.sum() <= (blocks + 1) * (real + HELD_SLACK):
+        return partly
     left, _, left_suspect = repeat_structure(iq[keep])
     if left > 1 or left_suspect:
         return partly
@@ -343,19 +351,29 @@ class SpectrumAdapter(SensorAdapter):
             iq, overflow = self._read(band, n * assumed)  # a short recording: measure what fits
         clean, factor, suspect, period = undo_repeats(iq)
         needed = max(n * factor + period, MIN_DETECT)
-        if factor > 1 and len(clean) < n and needed > len(iq):  # read once more; never a loop
-            try:
-                iq, overflow = self._read(band, needed)
-            except ValueError:  # a recording too short for that: report what was read, undo nothing
-                clean, factor, suspect, period = iq, 1, True, 0
-            else:
+        if factor > 1 and len(clean) < n and needed > len(iq):  # read more; at most twice
+            for length in (needed, n * factor):  # a short recording may only hold the second
+                if length <= len(iq):
+                    break  # as much as that was read already
+                try:
+                    iq, overflow = self._read(band, length)
+                except ValueError:
+                    continue
                 clean, factor, suspect, period = undo_repeats(iq)
+                break
+            else:  # too short even for that: report what was read, undo nothing
+                clean, factor, suspect, period = iq, 1, True, 0
         if not suspect:
             if factor != self._factors.get(name, (1, 0))[0]:
-                log.warning("%s band %s: each sample now arrives %d time(s)", self.sensor_id, name, factor)
+                if period:
+                    log.warning("%s band %s: blocks of %d samples arrive padded with their last value held; "
+                                "keeping 1 sample in %d", self.sensor_id, name, period, factor)
+                else:
+                    log.warning("%s band %s: each sample now arrives %d time(s)", self.sensor_id, name, factor)
             self._factors[name] = (factor, period)
         clean = clean[:n]
-        if len(clean) < min(n, 8 * fft):
+        # without the extra period, up to one block can be missing
+        if len(clean) < max(fft, min(n, 8 * fft) - period // factor):
             raise TimeoutError(f"SDR delivered too few distinct samples ({len(clean)} of {n})")
         return clean, overflow, factor, suspect
 

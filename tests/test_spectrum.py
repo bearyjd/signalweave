@@ -444,6 +444,9 @@ ONLY_PARTLY = {
     "real-parts-also-repeated": pad(np.repeat(noise(40_000, 0.01), 2))[:65536],
     "too-few-blocks": pad(noise(4096, 0.01))[:6000],
     "clipped": pad(clipped_tone(8, 40_000))[:65536],
+    # under 30 % of the buffer, but regular: an ordinary stream before or after
+    "blocks-at-the-start-only": np.concatenate([pad(noise(40_000, 0.01))[:12_192], noise(53_344, 0.01, 2)]),
+    "blocks-at-the-end-only": np.concatenate([noise(53_344, 0.01, 2), pad(noise(40_000, 0.01))[:12_192]]),
 }
 
 
@@ -547,3 +550,33 @@ def test_rate_check_script_gives_no_phase_without_a_factor():
     counts[100::400] = 2000  # multiples of 4, so 4-fold on the face of it, but with irregular long runs
     record = script.describe(np.repeat(noise(8000, 0.01), counts)[1:])
     assert (record["factor"], record["phase"], record["suspect"]) == (1, 0, True)
+
+
+@pytest.mark.parametrize("cut", [1, 2])
+@pytest.mark.parametrize("equal", [2, 3, 4])
+def test_equal_real_samples_at_the_start_of_the_buffer_cost_nothing(cut, equal):
+    x = noise(100_000, 0.01)
+    x[cut:cut + equal] = x[cut]  # looks like the rest of a held run that is too short to count
+    clean, factor, suspect, _ = undo_repeats(pad(x, cut)[:65536])
+    assert (factor, suspect) == (4, False)
+    assert np.array_equal(clean, x[cut:cut + len(clean)]) and len(clean) > 16_000
+
+
+@pytest.mark.parametrize("averages, spare", [(4, 0), (4, 100), (8, 0), (64, 0), (64, 100)])
+@pytest.mark.parametrize("cut", [0, 572, 2002])
+def test_a_recording_of_just_n_times_factor_held_samples_is_still_corrected(tmp_path, averages, spare, cut):
+    n = 1024 * averages
+    path = tmp_path / "held.cf32"
+    pad(tone_in_noise(), cut)[:n * 4 + spare].tofile(path)  # short of one block more than n * factor
+    adapter = SpectrumAdapter("sdr", "n", {"source": "file", "path": str(path), "averages": averages,
+                                           "period_s": 60})
+    for i in range(2):
+        events = adapter.poll(T0 + timedelta(seconds=60 * i))
+        assert all(e.quality["flags"] == ["uncalibrated", "rate_corrected"] for e in events)
+
+
+def test_held_blocks_are_logged_as_such(caplog):
+    with caplog.at_level(logging.WARNING, logger="signalweave.sdr"):
+        poll(HeldIq(FixedIq()))
+    assert len(caplog.records) == 2
+    assert all("held" in r.getMessage() and "2032" in r.getMessage() for r in caplog.records)
