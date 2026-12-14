@@ -234,3 +234,43 @@ whoever has root on a node can change the policy. Development and CI test instal
 access from every node, or a mirror).
 
 **Cost of reversing.** Low for hashes and action pins. Higher for signing once nodes enforce a key.
+
+### ADR-0016: Node instance numbers and duplicate node id detection
+**Status: accepted.**
+
+**Context.** Nothing stops two installs from running with one node id (a copied configuration, or a stolen
+password). Simulator event ids come from the node id, sensor, seed and time, so two such edges make the same ids
+and core silently keeps one copy. With real adapters the two streams merge under one name, and each edge's
+heartbeats hide the other's death. On the TLS broker they also disconnect each other every few seconds.
+
+**Decision.**
+1. Each install has an **instance number**, a random integer from 1 to 2^31-1, made once and kept in a file
+   beside the spool (`SW_INSTANCE_FILE`, default `<spool path>.instance`, mode 0600, written atomically). If it
+   cannot be kept (unwritable, or a spool in memory with no `SW_INSTANCE_FILE`) the process reports a number of
+   its own and logs a warning, but leaves it out of event ids. It numbers our own install; it is not a device
+   identifier and is never sent as text.
+2. Event ids that were derived from the node id alone also take the instance number: `sim-*` adapters get it as
+   `id_salt`, and the supervisor's own ids include it. It survives restarts, so a restarted edge still re-creates
+   its own ids and core still drops the repeats. With no kept number, ids are as before (so two edges that both
+   lack one can still collide; their reports are still flagged).
+3. `node.status` carries `instance` and `session_takeovers`.
+4. Core **detects and flags, and refuses nothing**. Among a node's last 12 supervisor reports, in arrival order
+   and received in the last 30 minutes, a *return* is a number showing up again after a different one. Two or
+   more returns mean two installs are live: core records `node.conflict` (at most once per node per hour) and
+   `/api/nodes` says `conflict: true` while the pattern lasts. One return can be a late retry, and a reinstall
+   changes the number once, so neither is flagged.
+5. The edge counts broker disconnects with reason 142 (session taken over). Three in five minutes are reported
+   as a broker problem and in `session_takeovers`.
+
+**Limits.** Detection needs both edges' reports to get through and takes about 15 minutes at the 5 minute report
+period. Reports are judged by arrival, not timestamps, so deferred reports from before a reinstall that arrive
+among the new ones can raise a false flag. Two edges that share the instance file (a cloned disk) look like one
+install; only the takeover count shows them. Whoever holds a node's password can send any number, so the flag is
+a warning to an operator, not a control. Isolated plugins and adapters other than `sim-*` choose their own ids.
+
+**Alternatives.** Refusing the second install needs a rule for which one is real, and would let a thief lock out
+the real node. A broker option cannot tell a second install from a reconnect. A hardware serial as the number
+would be a stable device identifier, which we do not collect.
+
+**Cost of reversing.** Low for detection. Removing the number from ids would make a restarted simulator's events
+new to core once.

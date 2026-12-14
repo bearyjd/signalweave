@@ -234,7 +234,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/nodes")
     def nodes(who=Depends(operator), c: CoreService = Depends(core)):
         """Each node's last report about itself; null fields mean it never reported."""
-        return c.node_status(reference(c))
+        return c.node_status(reference(c), arrived_by=now())
 
     @app.post("/api/nodes/{node}/settings")
     def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):

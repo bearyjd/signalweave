@@ -257,7 +257,8 @@ async function admin() {
     api("/api/nodes")]);
   const commands = await api("/api/commands");
   if (!me) return;  // signed out while this refresh was loading
-  table($("#nodes"), ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog"], nodes.map((n) => [n.node_id,
+  table($("#nodes"), ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog"], nodes.map((n) => [
+    el("td", n.conflict ? `${n.node_id}: two edges are using this node id` : n.node_id, n.conflict ? "bad" : ""),
     el("td", n.reported ? `${when(n.reported)}${n.stale ? " (silent)" : ""}` : "never", n.stale ? "bad" : n.reported ? "good" : "muted"),
     n.remote_settings === null ? "unknown" : n.remote_settings ? "on" : "off",
     n.commands_refused ?? "unknown", n.spool_backlog ?? "unknown"]));
