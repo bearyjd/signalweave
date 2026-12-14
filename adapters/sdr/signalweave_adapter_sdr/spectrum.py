@@ -14,6 +14,10 @@ Each measurement is therefore checked: a clean k-fold repetition is undone by ke
 k (flag `rate_corrected`), and many repeats without a clean structure are only reported (flag
 `rate_suspect`). Wrong rates that do not repeat samples are not detected.
 
+A second form, measured on that radio through SoapySDR: short blocks of real samples, each followed
+by its last value held for three times as long (`held_blocks`). The held copies are removed in the
+same way and under the same flags.
+
 config: source ("soapy" | "file" | "synthetic"), bands ([{name, center_hz, sample_rate}]),
 period_s, fft_size, averages, spectrum_bins (0 disables), occupancy_threshold_db,
 calibration_db, driver (soapy args, e.g. "driver=bladerf"), gain_db, path (cf32 file).
@@ -128,6 +132,10 @@ class SoapyIq:
         self._dev.closeStream(self._stream)
 
 
+def _clipped(iq: np.ndarray) -> bool:
+    return bool(((np.abs(iq.real) >= 0.99) | (np.abs(iq.imag) >= 0.99)).mean() > 0.05)
+
+
 def repeat_structure(iq: np.ndarray) -> tuple[int, int, bool]:
     """(factor, phase, suspect): does each sample arrive `factor` times in a row?
 
@@ -140,8 +148,7 @@ def repeat_structure(iq: np.ndarray) -> tuple[int, int, bool]:
         return 1, 0, False
     same = iq[1:] == iq[:-1]
     share = float(same.mean())
-    rail = (np.abs(iq.real) >= 0.99) | (np.abs(iq.imag) >= 0.99)
-    if rail.mean() > 0.05:  # clipped: a tone can then look exactly like a repeated stream, so touch nothing
+    if _clipped(iq):  # clipped: a tone can then look exactly like a repeated stream, so touch nothing
         return 1, 0, share >= 0.25
     if share < 0.25 or share > 0.995:  # an ordinary stream, or a flat one
         return 1, 0, False
@@ -156,6 +163,83 @@ def repeat_structure(iq: np.ndarray) -> tuple[int, int, bool]:
         return (k, int(changes[0]) % k, False) if common == k else (1, 0, True)
     # weak quantised noise repeats by chance, but its most frequent run is a single sample
     return 1, 0, share >= 0.6 or common >= 2
+
+
+MIN_HELD = 64  # samples: a run of equal values this long does not occur in a received signal
+MIN_HELD_RUNS = 4  # complete ones, before a pattern is believed
+HELD_SLACK = 4  # samples: a real sample equal to its neighbour by chance moves a run's edge
+
+
+def held_blocks(iq: np.ndarray) -> tuple[np.ndarray | None, int, int, bool]:
+    """(keep mask, factor, period, suspect): are blocks of samples padded by holding their last value?
+
+    The pattern: every `period` samples, `period / factor` real ones, the last of which is then repeated
+    until the period ends. It is only accepted whole: several long runs of near-equal length at a
+    regular spacing over the entire buffer (the first and last may be cut off), a held share of
+    (factor - 1) / factor for a factor of 2 to 16, held values that are not one idle level, and an
+    ordinary stream once the copies are gone. `iq[mask]` then drops all but the first of each run.
+    Long runs that do not fit all of this give `suspect` and no mask. Clipped and flat input is left
+    to `repeat_structure`.
+
+    What this cannot tell apart: a signal keyed regularly so that it freezes at its own last value
+    for exactly (factor - 1) / factor of each period looks the same, and would be shortened.
+    """
+    nothing, partly = (None, 1, 0, False), (None, 1, 0, True)
+    if len(iq) < 2 or _clipped(iq):
+        return nothing
+    same = iq[1:] == iq[:-1]
+    if same.mean() > 0.995:  # flat
+        return nothing
+    starts = np.concatenate(([0], np.flatnonzero(~same) + 1))
+    lengths = np.diff(np.append(starts, len(iq)))
+    held = lengths >= MIN_HELD
+    s, length_of = starts[held], lengths[held]
+    if len(s) < MIN_HELD_RUNS and length_of.sum() < 0.25 * len(iq):
+        return nothing
+    e = s + length_of
+    whole = (s > 0) & (e < len(iq))  # not cut off by either end of the buffer
+    if whole.sum() < MIN_HELD_RUNS:
+        return partly
+    length = int(np.median(length_of[whole]))
+    period = int(np.median(np.diff(s[whole])))
+    real = period - (length - 1)  # the first of a held run is the last real sample
+    factor = round(period / real) if real > 0 else 0
+    if not 2 <= factor <= 16 or abs(real - period / factor) > HELD_SLACK:
+        return partly
+    if (np.abs(length_of[whole] - length).max() > HELD_SLACK or length_of.max() > length + HELD_SLACK
+            # a run cut off at the start still ends on the grid, one cut off at the end still starts on it
+            or np.any(np.abs(np.diff(e[e < len(iq)]) - period) > HELD_SLACK)
+            or np.any(np.abs(np.diff(s[s > 0]) - period) > HELD_SLACK)):
+        return partly
+    if np.unique(iq[s[whole]], return_counts=True)[1].max() > whole.sum() / 2:
+        return partly  # gaps at one level (zeros, say) are not "the last sample, held"
+    keep = np.ones(len(iq), bool)
+    for start, end in zip(s, e, strict=True):
+        keep[start + 1:end] = False
+    # before the first and after the last: real samples, and at most a piece of a run too short to count
+    if lengths[0] > 1 and abs(s[0] - lengths[0] - (real - 1)) <= HELD_SLACK:
+        keep[1:lengths[0]] = False
+    elif s[0] > real - 1 + HELD_SLACK:
+        return partly
+    if lengths[-1] > 1 and abs(starts[-1] - e[-1] - (real - 1)) <= HELD_SLACK:
+        keep[starts[-1] + 1:] = False
+    elif len(iq) - e[-1] > real + HELD_SLACK:
+        return partly
+    left, _, left_suspect = repeat_structure(iq[keep])
+    if left > 1 or left_suspect:
+        return partly
+    return keep, factor, period, False
+
+
+def undo_repeats(iq: np.ndarray) -> tuple[np.ndarray, int, bool, int]:
+    """(samples without repeats, factor, suspect, held block period or 0). Suspect: `iq` unchanged."""
+    keep, factor, period, suspect = held_blocks(iq)
+    if keep is not None:
+        return iq[keep], factor, False, period
+    if suspect:
+        return iq, 1, True, 0
+    factor, phase, suspect = repeat_structure(iq)
+    return iq[phase::factor], factor, suspect, 0
 
 
 def power_spectrum(iq: np.ndarray, fft_size: int) -> np.ndarray:
@@ -233,22 +317,22 @@ class SpectrumAdapter(SensorAdapter):
         name = band["name"]
         assumed = self._factors.get(name, 1)
         iq, overflow = self._read(band, n * assumed)
-        factor, phase, suspect = repeat_structure(iq)
+        clean, factor, suspect, _ = undo_repeats(iq)
         if factor > assumed:  # read once more, long enough to keep n samples; never a loop
             try:
                 iq, overflow = self._read(band, n * factor)
             except ValueError:  # a recording too short for that: report what was read, undo nothing
-                factor, phase, suspect = 1, 0, True
+                clean, factor, suspect = iq, 1, True
             else:
-                factor, phase, suspect = repeat_structure(iq)
+                clean, factor, suspect, _ = undo_repeats(iq)
         if not suspect:
             if factor != self._factors.get(name, 1):
                 log.warning("%s band %s: each sample now arrives %d time(s)", self.sensor_id, name, factor)
             self._factors[name] = factor
-        iq = iq[phase::factor][:n]
-        if len(iq) < min(n, 8 * fft):
-            raise TimeoutError(f"SDR delivered too few distinct samples ({len(iq)} of {n})")
-        return iq, overflow, factor, suspect
+        clean = clean[:n]
+        if len(clean) < min(n, 8 * fft):
+            raise TimeoutError(f"SDR delivered too few distinct samples ({len(clean)} of {n})")
+        return clean, overflow, factor, suspect
 
     def poll(self, now: datetime):
         if seconds_since(now, self._last) < float(self.config.get("period_s", 60)):

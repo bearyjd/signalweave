@@ -16,9 +16,11 @@ from signalweave_adapter_sdr.spectrum import (
     SpectrumAdapter,
     SyntheticIq,
     db,
+    held_blocks,
     measure,
     power_spectrum,
     repeat_structure,
+    undo_repeats,
 )
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
@@ -321,3 +323,171 @@ def test_a_recording_too_short_for_the_longer_read_is_reported_not_failed(tmp_pa
         assert len(events) == 4  # both bands
         assert all(e.quality == {"score": 0.5, "flags": ["uncalibrated", "rate_suspect"]} for e in events)
     assert "repeat_factor" not in adapter.health.resource
+
+
+def tone_in_noise(n=300_000, seed=3):
+    return SyntheticIq(tones=[(250e3, 0.05)], seed=seed).read(0, 2e6, n)[0]
+
+
+def pad(x, cut=0, real=508, held=1524):
+    """Blocks of `real` samples, each followed by its last one `held` more times; `cut` samples dropped
+    from the front. The defaults are what was measured on the radio: period 2032, runs of 1525."""
+    blocks = x[: len(x) // real * real].reshape(-1, real)
+    return np.concatenate([blocks, np.repeat(blocks[:, -1:], held, axis=1)], axis=1).ravel()[cut:]
+
+
+class HeldIq:
+    def __init__(self, inner, cut=0):
+        self.inner, self.cut, self.reads = inner, cut, []
+
+    def read(self, center_hz, sample_rate, n):
+        self.reads.append(n)
+        iq, _ = self.inner.read(center_hz, sample_rate, ((n + self.cut) // 2032 + 2) * 508)
+        return pad(iq, self.cut)[:n], True  # the radio also reported overflow
+
+    def close(self):
+        pass
+
+
+# where the buffer starts: at a block, 443 real samples before the first run (1 MSPS), 1460 samples of a
+# run (2 MSPS), and 30 samples of a run, which is too short to be taken for one
+CUTS = {"aligned": 0, "partial-real": 64, "run-1460": 572, "run-30": 2002}
+
+
+@pytest.mark.parametrize("cut", CUTS.values(), ids=CUTS)
+@pytest.mark.parametrize("length", [65536, 262144, 260_100])
+def test_held_blocks_give_back_exactly_the_real_samples(cut, length):
+    x = tone_in_noise()
+    stream = pad(x, cut)[:length]
+    clean, factor, suspect, period = undo_repeats(stream)
+    assert (factor, suspect, period) == (4, False, 2032)
+    first = min(cut, 507)  # inside a run, the one value left of it is the block's last real sample
+    assert np.array_equal(clean, x[first:first + len(clean)])
+    assert abs(len(clean) - length / 4) <= 508
+
+
+def test_the_measured_numbers_are_reproduced():
+    stream = pad(tone_in_noise(), 572)[:262144]
+    assert abs(float((stream[1:] == stream[:-1]).mean()) - 0.75) < 0.001
+    changes = np.flatnonzero(stream[1:] != stream[:-1]) + 1
+    runs = np.diff(np.concatenate(([0], changes, [len(stream)])))
+    assert runs[0] == 1460 and np.bincount(runs[runs >= 64]).argmax() == 1525
+
+
+@pytest.mark.parametrize("cut", CUTS.values(), ids=CUTS)
+def test_adapter_measures_a_held_block_stream_like_the_plain_one(cut):
+    source = HeldIq(FixedIq(), cut)
+    adapter, got = poll(source)
+    _, want = poll(FixedIq())
+    n = 1024 * 64
+    assert source.reads == [n, n * 4] * 2 and adapter.health.resource["repeat_factor"] == 4
+    for g, w in zip(got, want, strict=True):
+        assert g.quality == {"score": 0.5, "flags": ["uncalibrated", "overflow", "rate_corrected"]}
+        assert violation(g.to_dict()) is None
+        for key, value in w.metadata.items():  # up to a block of offset and one frame less than the plain read
+            if key in ("power_dbm", "noise_floor_dbm"):
+                assert abs(g.metadata[key] - value) < 0.1, key
+            elif key == "bins_dbm":
+                off = np.abs(np.subtract(g.metadata[key], value))
+                assert off.max() < 1.5 and off.mean() < 0.35  # one frame less: the noise in each bin differs
+            elif key == "occupancy":
+                assert abs(g.metadata[key] - value) < 0.005
+            else:
+                assert g.metadata[key] == value
+    source.reads.clear()
+    assert adapter.poll(T0 + timedelta(seconds=60)) and source.reads == [n * 4] * 2
+
+
+def test_held_blocks_of_weak_quantised_noise_and_of_another_factor():
+    weak = (np.round(noise(100_000, 1.2)) / 2048).astype(np.complex64)  # neighbours often equal by chance
+    clean, factor, suspect, period = undo_repeats(pad(weak)[:262144])
+    assert (factor, suspect, period) == (4, False, 2032) and abs(len(clean) - 65536) <= 1024
+    x = noise(100_000, 0.01)
+    clean, factor, suspect, period = undo_repeats(pad(x, real=200, held=200)[:65536])
+    assert (factor, suspect, period) == (2, False, 400) and np.array_equal(clean, x[: len(clean)])
+
+
+def gaps(x, spans, level=None):
+    """`x` with each (start, length) span frozen at `level`, or at the sample before it."""
+    y = x.copy()
+    for start, length in spans:
+        y[start:start + length] = y[start - 1] if level is None else level
+    return y
+
+
+def irregular(level):
+    rng = np.random.default_rng(1)
+    spans, at = [], 100
+    while at < 60_000:
+        length = int(rng.integers(64, 3000))
+        spans.append((at, length))
+        at += length + int(rng.integers(50, 900))
+    return gaps(noise(65536, 0.01), spans, level)
+
+
+def regular(level=None, x=None, start=508, length=1524, period=2032):
+    x = noise(65536, 0.01) if x is None else x
+    return gaps(x, [(s, min(length, len(x) - s)) for s in range(start, len(x), period)], level)
+
+
+ONLY_PARTLY = {
+    "irregular-zero-gaps": irregular(0),
+    "irregular-constant-gaps": irregular(0.1 + 0.1j),
+    "irregular-held-gaps": irregular(None),
+    "regular-zero-gaps": regular(0),  # keyed to silence at exactly the same duty
+    "regular-constant-gaps": regular(0.1 + 0.1j),
+    "regular-but-not-a-whole-factor": regular(length=1200),
+    "one-block-shifted": np.concatenate([pad(noise(40_000, 0.01))[:30_000], pad(noise(40_000, 0.01, 1))[1000:]]),
+    "stops-half-way": np.concatenate([pad(noise(40_000, 0.01))[:32_512], noise(33_024, 0.01, 2)]),
+    "starts-half-way": np.concatenate([noise(33_024, 0.01, 2), pad(noise(40_000, 0.01))[:32_512]]),
+    "one-run-lost": gaps(noise(65536, 0.01), [(s, 1524) for s in range(508, 65536, 2032) if s != 508 + 9 * 2032]),
+    "real-parts-also-repeated": pad(np.repeat(noise(40_000, 0.01), 2))[:65536],
+    "too-few-blocks": pad(noise(4096, 0.01))[:6000],
+    "clipped": pad(clipped_tone(8, 40_000))[:65536],
+}
+
+
+@pytest.mark.parametrize("stream", ONLY_PARTLY.values(), ids=ONLY_PARTLY)
+def test_what_only_partly_looks_like_held_blocks_is_suspect_and_untouched(stream):
+    keep, factor, period, _ = held_blocks(stream)
+    assert keep is None and (factor, period) == (1, 0)
+    clean, factor, suspect, _ = undo_repeats(stream)
+    assert (factor, suspect) == (1, True) and np.array_equal(clean, stream)
+
+
+def gated_tone():
+    """Regularly keyed at a quarter duty, with receiver noise in the gaps."""
+    x = noise(65536, 0.001)
+    on = np.arange(65536) % 2032 < 508
+    x[on] += tone_in_noise(65536)[on]
+    return x
+
+
+@pytest.mark.parametrize("stream", [gated_tone(), noise(), np.full(65536, 0.1, np.complex64),
+                                    np.zeros(65536, np.complex64), tone_in_noise(65536)],
+                         ids=["gated-tone", "noise", "constant", "silence", "tone"])
+def test_streams_without_held_runs_are_left_alone(stream):
+    assert held_blocks(stream) == (None, 1, 0, False)
+    clean, factor, suspect, _ = undo_repeats(stream)
+    assert (factor, suspect) == (1, False) and np.array_equal(clean, stream)
+
+
+def test_rate_check_script_reports_the_block_period_and_kept_share(monkeypatch, capsys):
+    class Padded(FakeDevice):
+        data, at = pad(noise(400_000, 0.01)), 0
+
+        def readStream(self, stream, buffs, n, timeoutUs=0):
+            buffs[0][:n] = self.data[self.at:self.at + n]
+            self.at += n
+            return types.SimpleNamespace(ret=n)
+
+    fake_soapy(monkeypatch, Padded)
+    path = Path(__file__).resolve().parents[1] / "scripts" / "sdr_rate_check.py"
+    spec = importlib.util.spec_from_file_location("sdr_rate_check", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(script, "RATES", (1e6,))
+    script.main([])
+    record = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert (record["factor"], record["held_block_period"], record["suspect"]) == (4, 2032, False)
+    assert abs(record["kept_share"] - 0.25) < 0.01
