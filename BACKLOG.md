@@ -45,7 +45,7 @@
 - [ ] Plugins on stock Raspberry Pi OS: a container per plugin is proposed (ADR-0014), not implemented.
 - [x] Summary reads only camera health and the rain flag instead of every heartbeat and observation: same answers, about 3.5x faster (synthetic, one host: 35 days 0.98 s to 0.32 s, 365 days 12.7 s to 3.6 s).
 - [x] Rollup for long-range queries: rain per 15 minutes, kept in step with deletion by triggers (ADR-0015).
-- [ ] The 1.5 s target for a one-year summary is not reliably shown: 5.60 s before and 1.25 s after on a loaded host (load 18), with other runs at 1.64 and 1.78 s. Re-run `scripts/bench_summary.py --days 365` on an idle machine.
+- [x] One-year summary under 1.5 s: 0.75 s (median of 5, 951,920 synthetic events, load about 2, 2026-12-14). Under heavy load (18) it was 1.25 to 1.78 s.
 - [ ] Seasonality and weather in baselines.
 - [ ] PostgreSQL option.
 - [x] Dashboard: a failed sign-out (server error or unreachable) now clears the page and says the session was not ended.
