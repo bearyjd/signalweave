@@ -8,10 +8,10 @@
 - [ ] SDR: whether the kept blocks are contiguous in time is untested.
 - [ ] SDR: reads through SoapySDR sometimes stall at 5 MSPS, cause unknown. After `Transfer timed out` /
   `wait_for_buffer: Timed out` the stream delivers part of the request (2k to 240k samples) and then nothing on the same
-  device handle; closing and reopening recovers, which the adapter does after any failed read. Intermittent (2 of 30
+  device handle; closing and reopening recovers, which the adapter does after any failed read. Intermittent (2 of 10
   three-read trials with default settings; four of four after a session at 1 or 10 MSPS in an earlier run). `buflen`,
-  `buffers` and `transfers` stream settings changed the sample count but 1 to 3 failures in 30 with each, so none is shown to help
-  and nothing was changed. Not tried: a newer libbladeRF or FPGA image, a C client doing the same sequence.
+  `buffers` and `transfers` stream settings changed the sample count, but 1 to 3 of 10 trials failed with each, so none
+  is shown to help and nothing was changed. Not tried: a newer libbladeRF or FPGA image, a C client doing the same sequence.
 - [x] SDR: `poll` no longer waits for the radio: a SoapySDR source is opened, read and evaluated on a worker thread
   (poll at most 0.4 ms on the Pi, 2026-12-14). A driver call that never returns cannot be interrupted: the sensor turns
   degraded, then failed, and stays so until it returns or the edge is restarted.
