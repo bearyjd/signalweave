@@ -13,7 +13,7 @@ Machine-readable: `packages/event-schema/signalweave_events/schemas/event.v1.jso
 | `timestamp_uncertainty_ms` | Clock-quality bound (GPS+PPS ~1 ms; unsynced much larger). |
 | `zone` | Property zone name or null. Masked zones are dropped at the edge. |
 | `confidence` | 0..1 detection confidence. |
-| `quality` | `{score 0..1, flags[]}` e.g. `no_fix`. |
+| `quality` | `{score 0..1, flags[]}`; flags come from the closed list under [Quality flags](#quality-flags). |
 | `stage` | `raw | normalized | derived | aggregate | audit`. |
 | `retention_category` | `ephemeral(1d) | short(7d) | standard(90d) | long(730d) | audit(365d)`; defaults configurable. |
 | `privacy_class` | `public | operational | sensitive | identifier`. **`identifier` is rejected in production.** |
@@ -51,6 +51,20 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 
 `*_dbm` values are only absolute if the SDR is calibrated; otherwise they are dBFS and carry the
 `uncalibrated` quality flag. To add a type, add it to `EVENT_TYPES` with a test.
+
+## Quality flags
+
+The list is closed (`QUALITY_FLAGS` in `signalweave_events/privacy.py`): an event with any other flag is
+refused at the edge and in core with the reason `invalid_label`. To add a flag, add it there with a test
+and a row here, and upgrade core before the edges that send it.
+
+| Flag | Meaning |
+|---|---|
+| `no_fix` | The GPS receiver has no position fix. |
+| `uncalibrated` | RF levels are dB relative to the ADC full scale, not absolute dBm. |
+| `overflow` | The radio reported lost samples during the measurement. Score 0.5 or lower. |
+| `rate_corrected` | Every sample arrived several times in a row; the repeats were removed before measuring. Score 0.8 or lower. |
+| `rate_suspect` | Samples repeat in a way that cannot safely be undone (no clean pattern, or a clipped input); nothing was removed and the RF figures may be wrong. Score 0.5 or lower. |
 
 ## Compatibility rules
 1. Adding a type or optional metadata key needs no version bump; changing the envelope does.
