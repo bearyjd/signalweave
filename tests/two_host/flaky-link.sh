@@ -3,8 +3,9 @@
 # an impaired link. A stdlib TCP proxy (python:3.12-slim container on the EDGE project's network) forwards to
 # <LAN-IP>:<published broker port> and, on command, adds delay, throttles bandwidth, resets connections every few
 # seconds, black-holes the edge->broker direction of existing connections (half-open), black-holes only the
-# broker->edge direction (acks lost), or black-holes everything including new connections. The server and the
-# edge are separate compose projects with separate networks, volumes and secrets directories.
+# broker->edge direction of every connection, new ones too (acks lost), or black-holes everything including new
+# connections. The server and the edge are separate compose projects with separate networks, volumes and secrets
+# directories.
 #
 # What is checked, and how each claim can fail:
 #   * every impairment is proven to be in effect (proxy confirms the mode; TLS handshake time through the proxy
@@ -32,7 +33,8 @@
 # Touches only containers/networks/volumes of projects sw2h-flaky-srv and sw2h-flaky-edge. Exposure while it runs:
 # the broker (TLS, password + ACL) on the LAN address, port 28103; the API only on 127.0.0.1:28113 with a random
 # one-time admin password.
-# Usage: tests/two_host/flaky-link.sh      Tunables: PHASE_S (default 45), BLACKHOLE_S (default 60)
+# Usage: tests/two_host_run.sh tests/two_host/flaky-link.sh   (builds the image from this tree first; run directly,
+# the script tests whatever is tagged signalweave:local). Tunables: PHASE_S (default 45), BLACKHOLE_S (default 60)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ENGINE=${ENGINE:-podman}
@@ -159,11 +161,11 @@ import asyncio, json, os, socket, struct, time
 UP = (os.environ["UP_HOST"], int(os.environ["UP_PORT"]))
 LISTEN = int(os.environ["LISTEN_PORT"])
 CTL = "/ctl"
-# blackhole: off | existing (existing connections go silent both ways) | all (also new ones) | down (existing
-# connections still deliver edge->broker but nothing comes back)
+# blackhole: off | existing (existing connections go silent both ways) | all (also new ones) | down (edge->broker
+# still flows but nothing comes back, on open connections and on any opened meanwhile; a muted connection stays muted)
 mode = {"delay_ms": 0, "bw_bps": 0, "reset_every_s": 0, "blackhole": "off"}
 stats = {"accepted": 0, "resets": 0, "dead_conns": 0, "muted_conns": 0, "upstream_fail": 0, "bytes_up": 0,
-         "bytes_down": 0, "swallowed_down": 0, "open": 0}
+         "bytes_down": 0, "swallowed_down": 0, "swallowed_new": 0, "open": 0}
 conns = set()
 logf = open(f"{CTL}/log.txt", "a", buffering=1)
 
@@ -178,6 +180,7 @@ class Conn:
     def __init__(self, cw):
         Conn.n += 1
         self.id, self.cw, self.uw, self.dead, self.mute_down = Conn.n, cw, None, False, False
+        self.opened_muted = False
 
     def kill_dead(self):  # half-open: the client side stays open and silent, nothing reaches the broker
         if self.dead:
@@ -235,7 +238,7 @@ async def pipe(conn, r, w, key):
             if not data:
                 break
             if key == "bytes_down" and conn.mute_down:
-                stats["swallowed_down"] += len(data)
+                stats["swallowed_new" if conn.opened_muted else "swallowed_down"] += len(data)
             if conn.dead or (key == "bytes_down" and conn.mute_down):
                 continue  # swallow
             q.put_nowait((time.monotonic() + mode["delay_ms"] / 1000.0, data))
@@ -251,6 +254,9 @@ async def handle(cr, cw):
     stats["accepted"] += 1
     stats["open"] = len(conns)
     log(f"accept {conn.id} dead={mode['blackhole'] == 'all'}")
+    if mode["blackhole"] == "down":
+        conn.opened_muted = True
+        conn.mute()
     try:
         if mode["blackhole"] == "all":
             conn.dead = True
@@ -817,9 +823,9 @@ settled "after half-open"
 # ---------------------------------------------------------------- 4b. acks lost: edge->broker works, broker->edge is silent
 PHASE=acks-lost
 echo "acks lost: what the edge already published still reaches core, nothing comes back (no PUBACK, no core acks, no PINGRESP)"
-# 300 ms each way keeps a few published-but-unconfirmed rows in flight at every instant (publish is serial, one per RTT),
-# so there is always something whose acknowledgement the cut must lose. The transport then stops publishing
-# (one message outstanding, none acknowledged), so no *new* event is expected to cross during the cut.
+# 300 ms each way keeps some published events unconfirmed at the edge (several are in flight at once, ADR-0012), so
+# the cut has acknowledgements to lose. Publishing stops about 2 s into the cut, once the oldest publish still has no
+# PUBACK, so only events handed over around the cut cross it.
 new_conn_after() { awk -v t0="$1" '$2=="accept" && $1>t0 {f=1} END {exit !f}' "$tmp/ctl/log.txt"; }
 # The cut only proves something if the broker had something to say during it (a message in flight). Under load
 # there can be a quiet moment; then lift the cut and try again, up to 4 times, and only then call it a failure.
@@ -831,8 +837,12 @@ for attempt in 1 2 3 4; do
   T=$(mode_time "'blackhole': 'down'") || die "proxy never logged the acks-lost mode"
   sleep 1
   bd0=$(pstat bytes_down) || die "acks-lost: no proxy stats"; sw0=$(pstat swallowed_down) || die "acks-lost: no proxy stats"
-  sleep 15    # the edge's keepalive notices the dead link after ~20 s, so this is still the same connection
+  # The edge may give up on the muted connection inside this window: paho sends a PINGREQ every 15 s even while
+  # publishing, and a PINGRESP lost to the cut ends the connection 15 s after that ping. The cut therefore covers
+  # new connections too, so what this window shows does not depend on where the cut falls between pings.
+  sleep 15
   bd1=$(pstat bytes_down) || die "acks-lost: no proxy stats"; sw1=$(pstat swallowed_down) || die "acks-lost: no proxy stats"
+  swn=$(pstat swallowed_new) || die "acks-lost: no proxy stats"
   [ "$((sw1 - sw0))" -gt 0 ] && break
   echo "  attempt $attempt: the broker sent nothing back during the cut (nothing in flight); lifting it and trying again"
   setmode 0 0 0 off
@@ -842,19 +852,22 @@ edge_py "[print(i) for (i,) in db.execute('select event_id from spool where sent
   || die "acks-lost: cannot read the edge spool"
 ids_core > "$tmp/got" || die "acks-lost: cannot read core"
 held=$(comm -12 "$tmp/unconf" "$tmp/got" | wc -l)
-echo "  acks cut for 15 s: delivered to the edge $((bd1 - bd0)) B, swallowed by the proxy $((sw1 - sw0)) B; unconfirmed rows at the edge that core already stored: $held"
-# The edge's own confirmed-count is not used as evidence here: under delay it is read lazily (the flush drains acks
-# only at its start and end) and stays flat with or without a cut, so it cannot show the cut. The proxy's counters can.
+echo "  acks cut for 15 s: delivered to the edge $((bd1 - bd0)) B, swallowed by the proxy $((sw1 - sw0)) B (and $swn B on connections opened during the cut); unconfirmed rows at the edge that core already stored: $held"
+# The proxy's counters show the cut itself; "held" shows what it cost the edge. swallowed_down counts only connections
+# that were open when the cut was made, so a reconnect during the cut cannot stand in for a lost acknowledgement.
 [ "$((sw1 - sw0))" -gt 0 ] || die "acks-lost: the broker sent nothing back during the cut (swallowed 0 B): nothing to lose, the phase proves nothing"
 [ "$((bd1 - bd0))" -eq 0 ] || die "acks-lost: $((bd1 - bd0)) bytes still reached the edge from the broker although that direction is cut"
 [ "$held" -gt 0 ] || die "acks-lost: no event is both stored by core and unconfirmed at the edge: nothing was in flight"
 ok "acks cut: broker->edge delivered 0 B while $((sw1 - sw0)) B were swallowed; $held events are in core that the edge has no ack for"
-# the edge notices the dead link (no PINGRESP), reconnects, and publishes unconfirmed rows again after retry_after;
-# core must answer "duplicate" and ack, not store them twice
+# Lift the cut (the delay stays). The muted connection stays muted, so the edge gets out of it only by noticing the
+# dead link (no PINGRESP) and reconnecting. It then publishes unconfirmed rows again (at once for those without a
+# PUBACK, after retry_after for those without core's ack); core must answer "duplicate" and ack, not store them twice.
+setmode 300 0 0 off
+T=$(mode_time "'blackhole': 'off'") || die "proxy never logged the end of the acks-lost cut"
 wait_until $((RECOVERY_LIMIT_S + 30)) new_conn_after "$T" || die "acks-lost: the edge never reconnected after losing all acks"
 dups_grew() { local d; d=$(mqtt_dups) && [ "$d" -gt "$dups0" ]; }
 if wait_until $((RETRY_AFTER_S * 4)) dups_grew; then
-  ok "dedup path ran: the broker delivered $(( $(mqtt_dups) - dups0 )) events a second time (republished after retry_after) and core stored each once"
+  ok "dedup path ran: the broker delivered $(( $(mqtt_dups) - dups0 )) events a second time and core stored each once"
 else
   skip "dedup path not observed: no event was delivered twice within $((RETRY_AFTER_S * 4)) s of the reconnect"
 fi

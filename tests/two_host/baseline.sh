@@ -6,6 +6,8 @@
 # services, edge works with a minimal secrets directory, broker bound to the LAN address only, exact set
 # of published ports, per-node ACL enforced across the split (publish AND subscribe, every negative
 # result backed by a positive control that ran in the same window).
+# Run it as: tests/two_host_run.sh tests/two_host/baseline.sh (builds the image from this tree; run directly, it tests
+# whatever is tagged signalweave:local).
 # Touches only names starting with sw2h-base-. Nothing is built; the image signalweave:local must exist.
 #
 # Result line: "PASS (N skipped)" or "FAILED: ...". A skipped check is one that cannot run on this host
