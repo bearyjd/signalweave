@@ -230,6 +230,11 @@ was removed on withdrawal.
 nothing is lost. `SW_DB_WARN_MB` (default 2048) makes the dashboard and the core log warn when the
 database is larger.
 
+`SW_PUBLISH_WINDOW` (on the node; default 16, kept within 1 to 20) is how many events may be on their way to the
+broker without its acknowledgement (ADR-0012). The node narrows the window by itself when acknowledgements stop
+coming and widens it again afterwards. 1 sends one event at a time. The shipped compose files do not pass this
+variable through: to change it, add it to the edge service's `environment` in a compose override file.
+
 ## Real sensors
 Replace blocks in `infrastructure/docker/edge.toml`, grant the matching `devices:`, and build with
 `--build-arg EXTRAS="numpy opencv-python-headless onnxruntime"` for camera or SDR. None of these blocks has

@@ -16,7 +16,7 @@ from signalweave_sdk import SensorAdapter, not_after, seconds_since
 from .privacy import PrivacyFilter
 from .remote import RemoteControl
 from .spool import Spool
-from .transport import Transport
+from .transport import Backpressure, Transport
 
 log = logging.getLogger("signalweave.edge")
 MAX_CONSECUTIVE_FAILURES = 5
@@ -34,6 +34,9 @@ class EdgeNode:
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
                  remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None,
                  status_s: float = 0.0, instance: int = 0, salt_ids: bool = True):
+        if not require_ack and not transport.confirms_delivery:
+            raise ValueError("this transport does not confirm delivery: require_ack must be on, "
+                             "or events would be delivered at most once")
         self.node_id, self.adapters = node_id, adapters
         self.instance = instance  # this install's number (ADR-0016); 0: none
         self._id_instance = instance if salt_ids else 0  # in event ids only if it survives a restart
@@ -77,7 +80,7 @@ class EdgeNode:
     def stop(self, now: datetime) -> None:
         for a in self.adapters:
             a.stop()
-        self.flush()
+        self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []
@@ -326,24 +329,45 @@ class EdgeNode:
                       **({"poll_ms": a.health.resource["poll_ms"]}
                          if state == "ok" and "poll_ms" in a.health.resource else {})})
 
+    def _settle(self) -> None:
+        """Record what core has confirmed and what the broker has acknowledged."""
+        self.spool.confirm(self.transport.drain_acks())
+        self.spool.mark_published_many(self.transport.drain_published())
+
     def flush(self) -> int:
-        self.spool.confirm(self.transport.drain_acks())
+        """Hand the transport as many spooled events as it will take now. Returns how many."""
+        t = self.transport
+        self._settle()
         published = 0
-        for seq, payload in self.spool.pending(retry_after=self.retry_after if self.require_ack else 0):
-            try:
-                self.transport.publish(self.topic, payload.encode())
-            except Exception as exc:  # noqa: BLE001 - keep spooling while offline
-                log.info("publish failed (%s); %d buffered", exc, self.spool.backlog())
-                break
-            self.spool.mark_published(seq) if self.require_ack else self.spool.mark_sent(seq)
-            published += 1
-        self.spool.confirm(self.transport.drain_acks())
+        free = t.window_free()
+        if free > 0:
+            busy = t.in_flight()
+            for seq, payload in self.spool.pending(limit=free + len(busy),
+                                                   retry_after=self.retry_after if self.require_ack else 0):
+                if published >= free:
+                    break
+                if seq in busy:
+                    continue
+                try:
+                    t.publish(self.topic, payload.encode(), token=seq)
+                except Backpressure:
+                    break
+                except Exception as exc:  # noqa: BLE001 - keep spooling while offline
+                    if log.isEnabledFor(logging.INFO):
+                        log.info("publish failed (%s); %d buffered", exc, self.spool.backlog())
+                    break
+                if not t.pipelined:  # accepted means acknowledged; a pipelined one says so later
+                    self.spool.mark_published(seq) if self.require_ack else self.spool.mark_sent(seq)
+                published += 1
+        self.spool.confirm(t.drain_acks())
         return published
 
     def status(self) -> dict:
         return {"node_id": self.node_id, "backlog": self.spool.backlog(),
                 "commands_refused": dict(self.remote_refused),
                 "broker_problem": getattr(self.transport, "problem", None),
+                "in_flight": len(self.transport.in_flight()), "publish_window": self.transport.publish_window,
+                "stalled": self.transport.stalled, "publish_refused": self.transport.publish_refused,
                 "instance": self.instance, "session_takeovers": self.transport.session_takeovers,
                 "spool_evicted": self.spool.evicted, "privacy_dropped": dict(self.privacy.dropped),
                 "adapters": {a.sensor_id: json.loads(json.dumps(vars(a.health)))
