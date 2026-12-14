@@ -22,7 +22,9 @@ from signalweave_analytics import (
     hour_of_week_heatmap,
     incomplete_days,
     occupancy_series,
+    rain_by_day,
     weather_effect,
+    weather_effect_by_day,
     weekly,
     zone_counts,
 )
@@ -175,20 +177,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                 who=Depends(viewer), c: CoreService = Depends(core)):
         z, since = zone(tz_override), window(c, days * 24)
-        evs = c.events(prefix="vision.", since=since) + c.camera_health(since)
+        evs = c.events(prefix="vision.", since=since) + c.camera_health_brief(since)
         daily = arrivals_by_day(evs, z)
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
-        weather = c.rain_observations(since)
+        rain = rain_by_day(c.rain_by_bucket(since), z)
         dwell = dwell_durations(evs)
         skip = incomplete_days(evs, z, now=reference(c))
         occupancy = occupancy_series(evs, tz=z)
+        # an offset that does not line up with the rollup's buckets (none in use today): read the observations
+        weather = (weather_effect(daily, c.rain_observations(since), z, skip=skip) if rain is None
+                   else weather_effect_by_day(daily, rain, skip=skip))
         return {
             "timezone": str(z),
             "arrivals_by_day": daily,
             "departures_by_day": departures,
             "arrivals_by_week": weekly(daily),
             "departures_by_week": weekly(departures),
-            "weather": weather_effect(daily, weather, z, skip=skip),
+            "weather": weather,
             "zones": zone_counts(evs),
             "heatmap": hour_of_week_heatmap(evs, tz=z),
             "dwell_median_s": median(dwell) if dwell else None,

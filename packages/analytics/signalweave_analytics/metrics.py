@@ -154,13 +154,40 @@ def weather_effect(daily: dict[str, int], events: Iterable[Ev], tz: tzinfo = tim
     for e in events:
         if e["event_type"] == "weather.observation" and e["metadata"].get("raining") is not None:
             seen[local_time(e, tz).date().isoformat()].append(e["metadata"]["raining"])
+    return weather_effect_by_day(daily, {day: (len(obs), sum(obs)) for day, obs in seen.items()},
+                                 skip=skip, wet_share=wet_share, min_days=min_days)
+
+
+def weather_effect_by_day(daily: dict[str, int], rain: dict[str, tuple[int, int]], *,
+                          skip: set[str] | None = None, wet_share: float = 0.25, min_days: int = 3) -> dict:
+    """`weather_effect` from per-day totals: {local day: (observations, of which raining)}."""
     groups: dict[str, list[int]] = {"wet": [], "dry": []}
     for day, n in daily.items():
-        if day not in (skip or set()) and (obs := seen.get(day)):
-            groups["wet" if sum(obs) / len(obs) >= wet_share else "dry"].append(n)
+        if day not in (skip or set()) and (obs := rain.get(day)):
+            groups["wet" if obs[1] / obs[0] >= wet_share else "dry"].append(n)
     out = {k: {"days": len(v), "median": median(v) if v else None} for k, v in groups.items()}
     out["enough_data"] = all(len(v) >= min_days for v in groups.values())
     return out
+
+
+def rain_by_day(buckets: Iterable[tuple[str, int, int]], tz: tzinfo = timezone.utc,
+                bucket_min: int = 15) -> dict[str, tuple[int, int]] | None:
+    """Local-day totals from UTC buckets of (start, observations, raining).
+
+    None when a bucket cannot be assigned to one local day with certainty (the zone's offset is not a
+    multiple of the bucket, or changes inside it); the caller then has to read the observations."""
+    days: dict[str, tuple[int, int]] = {}
+    width = timedelta(minutes=bucket_min)
+    for start, observations, raining in buckets:
+        first = parse_ts(start)
+        local = first.astimezone(tz)
+        offset = local.utcoffset()
+        if offset % width or (first + width - timedelta(microseconds=1)).astimezone(tz).utcoffset() != offset:
+            return None
+        day = local.date().isoformat()
+        seen, wet = days.get(day, (0, 0))
+        days[day] = seen + observations, wet + raining
+    return days
 
 
 def zone_counts(events: Iterable[Ev]) -> dict[str, int]:

@@ -192,3 +192,56 @@ from the plugin; a device in `devices` is fully usable by it; and it cannot stop
 plausible but false readings. Linux only. Reviewing a plugin's code is still the first control.
 
 **Cost of reversing.** Low: the type is additive and nothing else depends on it.
+
+### ADR-0015: Rain is rolled up per 15 minutes, and triggers keep the rollup in step with deletion
+Accepted (2026-12-14). Measured on one amd64 host with synthetic data only (`scripts/bench_summary.py`).
+
+**Problem.** The long-range summary reads the rain flag of every weather observation: about 525,000 rows for a year
+at one a minute. A stored total is the usual answer, but a total that outlives its events is data that was deleted
+and is still there.
+
+**Decision.**
+1. *One rollup: rain.* `rollup_weather(bucket, observations, raining)`, where `bucket` is the start of a 15-minute
+   UTC interval. No node, sensor, zone or other column: it holds less than the events do. Camera, vehicle, person,
+   presence and zone data are not rolled up.
+2. *15 minutes* because every time-zone offset in use is a multiple of it, so local days can be rebuilt for any
+   `tz`. If a zone's offset is not a multiple, or changes inside a bucket, the summary reads the observations instead.
+3. *The database maintains it, not Python.* `AFTER INSERT` and `AFTER DELETE` triggers on `events` add to and
+   subtract from the bucket, so no delete path (retention, range deletion, raw SQL, a process running older code)
+   can leave it behind. **A rollup row exists only while at least one of its source events exists, and it is removed
+   in the same transaction as the last one.** `secure_delete` and the WAL truncation cover it: it is the same database.
+4. *Events are never updated or replaced.* The triggers rely on this. Code that did `UPDATE events` or
+   `INSERT OR REPLACE` would need triggers of its own.
+5. *Backfill once.* A database without the `rollup_weather` setting is rebuilt from its events when core or the API
+   opens it. `CoreService.verify_rollups()` recomputes the totals and compares.
+6. The answer stays exact: the part of the first bucket after the start of the window is counted from the events.
+
+Separately, with nothing stored and the same answers: the summary reads only node, sensor, time and state of the
+camera heartbeats, and a query for a type prefix without a limit is bounded as a range of `event_type`, so that the
+`vision.` events are found through the index instead of by scanning every row in the window.
+
+**Measured.** Synthetic year, 951,920 events, `days=365`, UTC, median of five, old and new code run one after the
+other on a 20-core host that was busy with other work (load average 18):
+
+| Part of the request | Before | After |
+|---|---|---|
+| Rain flag | 2.50 s | 0.03 s |
+| Camera heartbeats | 1.55 s | 0.58 s |
+| `vision.` events | 0.41 s | 0.07 s |
+| Vehicles present | 0.03 s | 0.03 s |
+| Analytics and the rest | 1.26 s | 0.55 s |
+| **Total** | **5.60 s** | **1.25 s** |
+
+The target was 1.5 s. Totals move with the load: other back-to-back runs gave 6.56 s and 1.64 s (load 14), and
+the new code alone 1.78 s (load 24). The figure has not been taken on an idle host. The triggers cost about 30 µs of
+CPU on an ingest of about 400 µs for a weather observation, and about 11 µs per weather observation deleted.
+
+**Consequences.** One extra write per weather observation that carries the flag. About 35,000 small rows per year of
+data. The first start after the upgrade holds the write lock while it backfills (2.6 s for the synthetic year on the
+amd64 host; not measured on a Pi). Another process opening the same database gives up after 10 s and has to be
+restarted, which the compose files do.
+
+**Not done.** Rollups of anything carrying a zone, track or presence; seasonality or weather in the baselines;
+PostgreSQL.
+
+**Cost of reversing.** Low: drop the two triggers, the table and the setting; the events are untouched.

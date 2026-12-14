@@ -37,6 +37,12 @@ before the capability is enabled.
   `masked_zones`, the profile and retention cannot be changed this way, and a zone cannot reuse a masked name.
 - Local only: no telemetry or cloud calls; the dashboard loads nothing external.
 
+## Derived rows
+The only stored total is rain per 15 minutes (`rollup_weather`: time, number of observations, number with rain; no
+node, sensor or zone; ADR-0015). Database triggers subtract from it in the same transaction that deletes a source
+event, by retention or by request, and remove the row with its last one, so it lives no longer than the events it
+was computed from. It is not exported: the events are.
+
 ## Limits
 - A value pattern cannot catch every identifier (for example a MAC written without separators). The allowlist is the main control; short labels (zone, band and enrollment names) are the residual risk, so do not name them after people.
 - To check an enrolled device is still there, the presence adapter sends it an empty UDP datagram. Nothing is sent to other devices.
