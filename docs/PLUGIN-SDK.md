@@ -58,7 +58,8 @@ The plugin is written exactly like an in-process adapter. Differences it will no
 variables, `print` goes to stderr, 256 MB of address space (`memory_mb`), and `poll` runs while the
 supervisor carries on, so a slow `poll` is answered on a later tick. Its events must carry the `sensor_id` and
 `node_id` it was constructed with and an `event_type` listed in `capabilities()`; anything else fails the
-adapter. Tests: `tests/test_isolated_plugins.py` and `tests/plugins/probe_plugin.py`.
+adapter. `node.*` and `audit.*` types are the supervisor's alone and are refused even if listed, and no adapter
+may have the id `supervisor`. Tests: `tests/test_isolated_plugins.py` and `tests/plugins/probe_plugin.py`.
 
 ## Supervision
 `EdgeNode.tick` wraps every `poll`. 1 failure -> `degraded`; 5 without recovery -> `failed`. Recovery
