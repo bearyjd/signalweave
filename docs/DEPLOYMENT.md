@@ -43,6 +43,22 @@ Home Assistant and any tool of yours its own account, and do not run a second co
 id. On upgrade, core's MQTT session id changes from `sw-core` to `core`; the old persistent session stays on
 the broker until it expires (7 days) and the edges re-send anything unacknowledged, so nothing is lost.
 
+**Two edges with one node id** (a copied configuration, or a stolen password). Both ends say so; neither is blocked:
+- The dashboard's Nodes table reads "two edges are using this node id" and the audit log records `node.conflict`
+  (at most hourly). It needs each edge's report to get through a few times, about 15 minutes, and clears 30
+  minutes at most after the second one stops.
+- On the TLS broker each edge's log says "another client is using this node's account" after three disconnects
+  in five minutes, and `session_takeovers` in its report counts them. A stolen password used by something that
+  is not an edge shows up only this way.
+- Fix it by stopping one edge, or giving it its own id (`init_secrets.py secrets --node <id>`). If the password
+  may be stolen, rotate it.
+
+Each install keeps a random number in `/data/spool.db.instance` (`SW_INSTANCE_FILE`) to tell them apart. If you
+clone a node's disk, delete that file on the copy. If the edge log says it cannot keep the number, fix the
+permissions: until then its event ids are made without it. Deleting it, or the `edge-data` volume, just makes a new
+number. Upgrading changes the simulated sensors' event ids once, so a simulated node restarted right after the
+upgrade stores the current simulated day a second time.
+
 ## Settings pushed from the dashboard
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
@@ -78,9 +94,20 @@ was removed on withdrawal.
   connection is back". It never prints a password or key.
 - A settings command the node refuses (bad signature, wrong node, expired, replayed) is logged at the first
   refusal and at the 10th, 100th, and so on, with the count. The counts are also in the node's `status()`.
-- On the dashboard, a settings command nobody has answered for two minutes reads "pending N min: no answer (node
-  offline, or its settings pushes are off)". The server cannot tell the two apart: a node started without
-  `SW_COMMAND_KEY` ignores commands without saying so to the server.
+- Each edge process reports about itself (`node.status`) at start and every 5 minutes: whether it takes settings
+  pushes, refused commands, and its spool backlog. The dashboard's Nodes table (Admin, operators and admins) shows
+  the latest report, and marks it silent after 15 minutes. Silence is judged on the report's own timestamp, so a
+  node whose clock is more than 15 minutes slow reads "silent" while it is running. A fast clock does the
+  opposite: a node that stops reads "silent" late, by as much as its clock is ahead (up to about 1 h, beyond which
+  core does not store its events). After a clock fault, reports core had deferred are stored over the following hours
+  as their times come due, so the table can flip between old and current reports repeatedly. After 7 days without
+  a report retention removes the last one, and the node reads "unknown" again.
+- So a pending settings command reads "this node has settings pushes switched off" (started without
+  `SW_COMMAND_KEY`: it ignores commands without answering) or "node silent since ..." (offline, or it cannot
+  reach the broker). For a node that has never reported (an older edge) the server cannot tell the two apart, and a
+  command unanswered for two minutes reads "no answer (node offline, or its settings pushes are off)".
+- Upgrade core before edges: an older core rejects `node.status` and records each one in its audit log; other
+  data is not affected.
 
 ## Limits
 `SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;

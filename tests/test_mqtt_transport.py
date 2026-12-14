@@ -225,6 +225,21 @@ def test_the_stall_and_stale_clocks_stop_while_disconnected_and_restart_on_recon
     assert link.t.stalled == 2
 
 
+@pytest.mark.parametrize("reason,takeovers", [("Session taken over", 1), ("Server shutting down", 0)])
+def test_one_disconnect_handler_counts_a_takeover_and_records_the_link_as_down(monkeypatch, reason, takeovers):
+    from paho.mqtt.packettypes import PacketTypes
+    from paho.mqtt.reasoncodes import ReasonCode
+
+    code = ReasonCode(PacketTypes.DISCONNECT, reason)
+    assert (code.value == 142) is bool(takeovers)
+    link = _Link(monkeypatch)
+    link.offer(2)
+    link.t._c.on_disconnect(link.t._c, None, None, code, None)  # as paho calls it
+    assert link.t.session_takeovers == takeovers
+    link.now += 500  # still "connected" here: only the recorded disconnect can stop the clocks
+    assert link.t.drain_published() == [] and link.t.stalled == 0 and link.t.window_free() == 14
+
+
 def test_the_window_is_clamped_and_the_client_queue_follows_the_configured_size(monkeypatch):
     for asked, used in ((0, 1), (1, 1), (16, 16), (500, 20)):
         link = _Link(monkeypatch, window=asked)

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import build_adapters, load
+from .instance import load_instance
 from .node import EdgeNode
 from .privacy import PrivacyFilter, PrivacyPolicy
 from .remote import RemoteControl, RemoteState, load_key
@@ -46,10 +47,16 @@ def main() -> None:
         cafile=env.get("SW_MQTT_CAFILE"), ack_topic=f"signalweave/v1/{cfg.node_id}/acks",
         command_topic=f"signalweave/v1/{cfg.node_id}/commands" if remote else None,
         window=int(env.get("SW_PUBLISH_WINDOW") or 16))
-    node = EdgeNode(cfg.node_id, build_adapters(cfg),
+    spool_path = env.get("SW_SPOOL_PATH", "/data/spool.db")
+    instance, kept = load_instance(env.get("SW_INSTANCE_FILE")
+                                   or (None if spool_path == ":memory:" else f"{spool_path}.instance"))
+    # a number that will not survive a restart is reported, but kept out of event ids (ADR-0016)
+    node = EdgeNode(cfg.node_id, build_adapters(cfg, instance if kept else 0),
                     PrivacyFilter(PrivacyPolicy(cfg.profile, frozenset(cfg.masked_zones)), cfg.node_id),
-                    Spool(env.get("SW_SPOOL_PATH", "/data/spool.db")), transport, require_ack=True,
-                    remote=remote)  # command expiry uses the wall clock
+                    Spool(spool_path), transport, require_ack=True,
+                    remote=remote,  # command expiry uses the wall clock
+                    status_s=300,  # the server learns whether pushes are on, refusals and backlog
+                    instance=instance, salt_ids=kept)
     node.start()
     stop: list[int] = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))

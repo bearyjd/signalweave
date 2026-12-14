@@ -13,7 +13,7 @@ Machine-readable: `packages/event-schema/signalweave_events/schemas/event.v1.jso
 | `timestamp_uncertainty_ms` | Clock-quality bound (GPS+PPS ~1 ms; unsynced much larger). |
 | `zone` | Property zone name or null. Masked zones are dropped at the edge. |
 | `confidence` | 0..1 detection confidence. |
-| `quality` | `{score 0..1, flags[]}` e.g. `no_fix`. |
+| `quality` | `{score 0..1, flags[]}`; flags come from the closed list under [Quality flags](#quality-flags). |
 | `stage` | `raw | normalized | derived | aggregate | audit`. |
 | `retention_category` | `ephemeral(1d) | short(7d) | standard(90d) | long(730d) | audit(365d)`; defaults configurable. |
 | `privacy_class` | `public | operational | sensitive | identifier`. **`identifier` is rejected in production.** |
@@ -46,11 +46,26 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `sensor.health` | state (ok, degraded, failed, recovered, disabled: switched off from the dashboard, repeated as a heartbeat), error (exception class name), consecutive_failures, started (first heartbeat after a restart), poll_ms (time the last poll took) |
 | `sensor.adapter` | adapter, version, synthetic, requires_hardware, timestamp_precision_ms; sent at start and hourly |
 | `node.command` | seq, result (applied, rejected), reason (invalid_setting, unsupported, expired, failed). The node's answer to a settings command; core closes the command with it |
+| `node.status` | remote_settings, commands_refused (both required), refused_bad_signature, refused_bad_format, refused_wrong_node, refused_replay, spool_backlog, spool_evicted, privacy_dropped, started, instance, session_takeovers. The edge supervisor's own state (`sensor_id` `<node>-supervisor`), sent at start and every 5 minutes; counts run since the process started; masked-zone drops excluded from privacy_dropped. instance is a random number made once per install (ADR-0016), 0 if none; it is not a device identifier. session_takeovers counts broker disconnects because another client took this node's session. Core reads only the supervisor's report, the latest to arrive. Not a sensor's sign of life; operators only |
 | `sensor.zones` | polygon (flat x,y list in 0..1 image coordinates); envelope `zone` is the zone name. One per zone, hourly. Privacy masks are never sent |
 | `audit.privacy_drop` | reason, dropped_event_type, dropped_event_id |
 
 `*_dbm` values are only absolute if the SDR is calibrated; otherwise they are dBFS and carry the
 `uncalibrated` quality flag. To add a type, add it to `EVENT_TYPES` with a test.
+
+## Quality flags
+
+The list is closed (`QUALITY_FLAGS` in `signalweave_events/privacy.py`): an event with any other flag is
+refused at the edge and in core with the reason `invalid_label`. To add a flag, add it there with a test
+and a row here, and upgrade core before the edges that send it.
+
+| Flag | Meaning |
+|---|---|
+| `no_fix` | The GPS receiver has no position fix. |
+| `uncalibrated` | RF levels are dB relative to the ADC full scale, not absolute dBm. |
+| `overflow` | The radio reported lost samples during the measurement. Score 0.5 or lower. |
+| `rate_corrected` | Every sample arrived several times in a row; the repeats were removed before measuring. Score 0.8 or lower. |
+| `rate_suspect` | Samples repeat in a way that cannot safely be undone (no clean pattern, or a clipped input); nothing was removed and the RF figures may be wrong. Score 0.5 or lower. |
 
 ## Compatibility rules
 1. Adding a type or optional metadata key needs no version bump; changing the envelope does.
@@ -59,13 +74,15 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 4. Upgrade core before edges that send new types: older cores reject them.
 
 ## What core overrides
-- `retention_category` is capped per type (`rf.spectrum` and presence: short; most others: standard;
+- `retention_category` is capped per type (`rf.spectrum`, presence and `node.status`: short; most others: standard;
   health: long), whatever the sender asks for.
 - Timestamps more than `SW_MAX_FUTURE_S` (default 1 h) ahead are not stored and **not acknowledged**: the
   edge keeps the event and offers it again, so a wrong clock delays data instead of losing it.
 - After a presence withdrawal, older presence events for that ref are refused.
 - A node sending faster than `SW_NODE_RATE` is likewise not acknowledged until it slows.
 - The dedupe key is (`node_id`, `event_id`), so one node cannot suppress another's events.
+- When a node's recent `node.status` reports alternate between `instance` numbers, core writes the audit record
+  `node.conflict` (`{"node": ...}`, at most hourly) and `/api/nodes` reports `conflict: true`. Nothing is refused.
 
 ## Separation of data stages
 One envelope, distinguished by `stage` and retention category. Separate physical tables per stage

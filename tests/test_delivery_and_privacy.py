@@ -1,13 +1,16 @@
+import ast
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
+import pytest
 from signalweave_core import CoreService
 from signalweave_core.mqtt_ingest import handle
 from signalweave_core.service import MAX_PAYLOAD
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
 from signalweave_edge.config import build_adapters, load
 from signalweave_events import make_event
-from signalweave_events.privacy import violation
+from signalweave_events.privacy import QUALITY_FLAGS, violation
 
 T0 = datetime(2026, 1, 5, tzinfo=timezone.utc)
 
@@ -177,3 +180,43 @@ def test_home_assistant_gets_discovery_and_aggregate_states_only():
     assert out[config["state_topic"]] == "1" and out["signalweave/v1/state/vehicles_present"] == "1"
     assert out["signalweave/v1/state/presence/tablet"] == "ON"
     assert "track_id" not in json.dumps(out) and "t1" not in out.values()
+
+
+def test_an_unregistered_quality_flag_is_refused_at_the_edge_and_in_core():
+    bad = ev(quality_flags=["made_up"])
+    assert violation(bad.to_dict()) == "invalid_label"
+    edge = PrivacyFilter(PrivacyPolicy(), "n")
+    out = edge.apply([bad], T0)
+    assert [e.event_type for e in out] == ["audit.privacy_drop"] and out[0].metadata["reason"] == "invalid_label"
+    assert edge.dropped == {"invalid_label": 1}
+    core = CoreService()
+    assert core.ingest(json.dumps(bad.to_dict()), T0) == "rejected" and core.events() == []
+    [detail] = [row[0] for row in core.db.execute("SELECT detail FROM audit")]
+    assert "made_up" not in detail
+    assert core.db.execute("SELECT kind FROM audit").fetchone()[0].endswith("invalid_label")
+
+
+@pytest.mark.parametrize("flag", sorted(QUALITY_FLAGS))
+def test_each_registered_quality_flag_is_accepted(flag):
+    e = ev(quality_flags=[flag])
+    assert PrivacyFilter(PrivacyPolicy(), "n").apply([e], T0) == [e]
+    assert CoreService().ingest(json.dumps(e.to_dict()), T0) == "accepted"
+
+
+def test_every_quality_flag_used_by_an_adapter_is_registered():
+    used = set()
+    for path in (Path(__file__).resolve().parents[1] / "adapters").rglob("*.py"):
+        for node_ in ast.walk(ast.parse(path.read_text())):
+            exprs = []
+            if isinstance(node_, ast.keyword) and node_.arg == "quality_flags":
+                exprs = [node_.value]
+            elif isinstance(node_, (ast.Assign, ast.AugAssign)):
+                targets = node_.targets if isinstance(node_, ast.Assign) else [node_.target]
+                if any(isinstance(t, ast.Name) and t.id == "flags" for t in targets):
+                    exprs = [node_.value]
+            elif (isinstance(node_, ast.Call) and isinstance(node_.func, ast.Attribute)
+                    and isinstance(node_.func.value, ast.Name) and node_.func.value.id == "flags"):
+                exprs = node_.args
+            used |= {c.value for x in exprs for c in ast.walk(x)
+                     if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+    assert {"no_fix", "uncalibrated", "overflow", "rate_corrected", "rate_suspect"} <= used <= QUALITY_FLAGS

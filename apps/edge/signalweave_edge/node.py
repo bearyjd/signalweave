@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import secrets
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -31,11 +32,14 @@ class EdgeNode:
     def __init__(self, node_id: str, adapters: list[SensorAdapter], privacy: PrivacyFilter,
                  spool: Spool, transport: Transport, *, require_ack: bool = False,
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
-                 remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None):
+                 remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None,
+                 status_s: float = 0.0, instance: int = 0, salt_ids: bool = True):
         if not require_ack and not transport.confirms_delivery:
             raise ValueError("this transport does not confirm delivery: require_ack must be on, "
                              "or events would be delivered at most once")
         self.node_id, self.adapters = node_id, adapters
+        self.instance = instance  # this install's number (ADR-0016); 0: none
+        self._id_instance = instance if salt_ids else 0  # in event ids only if it survives a restart
         # A command's expiry is judged on the wall clock, not on a simulated tick clock.
         self.command_clock = command_clock or (lambda: datetime.now(timezone.utc))
         for a in adapters:
@@ -47,6 +51,9 @@ class EdgeNode:
         self.require_ack, self.retry_after = require_ack, retry_after
         self.heartbeat_s = heartbeat_s
         self._beats: dict[str, datetime] = {}
+        self.status_s = status_s  # how often to report this node's own state; 0: never
+        self._status_at: datetime | None = None
+        self._status_run, self._status_count = secrets.token_hex(8), 0  # keeps event ids apart if the clock repeats
         self.settle_s = settle_s
         self._failed_at: dict[str, datetime] = {}
         self._described: dict[str, datetime] = {}
@@ -109,8 +116,17 @@ class EdgeNode:
                 first = a.sensor_id not in self._beats  # tells core that earlier tracks are gone
                 self._beats[a.sensor_id] = now
                 collected.append(self._health_event(a, now, "ok", started=first))
+        report = self.status_s and seconds_since(now, self._status_at) >= self.status_s
+        if report:  # the backlog before this tick's events are added: they have had no chance to leave yet
+            self.spool.confirm(self.transport.drain_acks())
+            waiting = self.spool.backlog()
         for e in self.privacy.apply(collected, now):
             self.spool.enqueue(e)
+        if report:  # built after the filter, so that the counts include this tick
+            status = self._status_event(now, started=self._status_at is None, backlog=waiting)
+            self._status_at = now
+            for e in self.privacy.apply([status], now):
+                self.spool.enqueue(e)
         self.flush()
 
     # -- settings from the server (ADR-0010) ---------------------------------
@@ -212,14 +228,38 @@ class EdgeNode:
         a.health.consecutive_failures, a.health.last_error = 0, None
         return [self._health_event(a, now, "disabled")]
 
+    def _event_id(self, key: str) -> str:
+        """An id for the supervisor's own events: the same for the same install and key."""
+        if self._id_instance:
+            key = f"{key}:{self._id_instance}"
+        return hashlib.sha1(key.encode()).hexdigest()[:32]
+
     def _command_result(self, now: datetime, seq: int, result: str, reason: str | None) -> Event:
         key = f"{self.node_id}:command:{seq}:{result}:{reason}"
         return make_event(
             sensor_id=f"{self.node_id}-supervisor", node_id=self.node_id, event_type="node.command", when=now,
             adapter="edge-supervisor", stage="normalized", retention_category="standard",
             privacy_class="operational", synthetic=all(a.synthetic for a in self.adapters),
-            event_id=hashlib.sha1(key.encode()).hexdigest()[:32],
+            event_id=self._event_id(key),
             metadata={"seq": seq, "result": result, "reason": reason})
+
+    def _status_event(self, now: datetime, *, started: bool, backlog: int) -> Event:
+        refused = self.remote_refused
+        self._status_count += 1
+        key = f"{self.node_id}:status:{self._status_run}:{self._status_count}:{int(now.timestamp())}:{started}"
+        return make_event(
+            sensor_id=f"{self.node_id}-supervisor", node_id=self.node_id, event_type="node.status", when=now,
+            adapter="edge-supervisor", stage="aggregate", retention_category="short",
+            privacy_class="operational", synthetic=all(a.synthetic for a in self.adapters),
+            event_id=self._event_id(key),
+            metadata={"remote_settings": self.remote is not None, "commands_refused": sum(refused.values()),
+                      **{f"refused_{why}": refused.get(why, 0)
+                         for why in ("bad_signature", "bad_format", "wrong_node", "replay")},
+                      "spool_backlog": backlog, "spool_evicted": self.spool.evicted,
+                      # never the masked-zone drops: a count over time would say when masked activity happened
+                      "privacy_dropped": sum(v for why, v in self.privacy.dropped.items() if why != "masked_zone"),
+                      "started": started, "instance": self.instance,
+                      "session_takeovers": self.transport.session_takeovers})
 
     def _describe(self, a: SensorAdapter, now: datetime) -> list[Event]:
         """What this sensor is and which zones it watches, once an hour. Not a sign of life: core
@@ -235,7 +275,7 @@ class EdgeNode:
                 sensor_id=a.sensor_id, node_id=self.node_id, event_type=event_type, when=now, zone=zone,
                 adapter="edge-supervisor", stage="normalized", retention_category="standard",
                 privacy_class="operational", synthetic=a.synthetic, metadata=metadata,
-                event_id=hashlib.sha1(key.encode()).hexdigest()[:32])
+                event_id=self._event_id(key))
 
         try:  # a plugin that cannot describe itself must never disturb polling
             caps = a.capabilities()
@@ -271,7 +311,7 @@ class EdgeNode:
             adapter="edge-supervisor", stage="normalized",
             retention_category="standard" if state in ("ok", "disabled") else "long",
             privacy_class="operational", confidence=1.0, synthetic=a.synthetic,
-            event_id=hashlib.sha1(f"{a.sensor_id}:{state}:{int(now.timestamp())}".encode()).hexdigest()[:32],
+            event_id=self._event_id(f"{a.sensor_id}:{state}:{int(now.timestamp())}"),
             # the class name only: messages can carry addresses, names or credentials. Detail is logged here.
             metadata={"state": state, "error": (a.health.last_error or "").split(":")[0] or None,
                       "consecutive_failures": a.health.consecutive_failures,
@@ -318,6 +358,7 @@ class EdgeNode:
                 "broker_problem": getattr(self.transport, "problem", None),
                 "in_flight": len(self.transport.in_flight()), "publish_window": self.transport.publish_window,
                 "stalled": self.transport.stalled, "publish_refused": self.transport.publish_refused,
+                "instance": self.instance, "session_takeovers": self.transport.session_takeovers,
                 "spool_evicted": self.spool.evicted, "privacy_dropped": dict(self.privacy.dropped),
                 "adapters": {a.sensor_id: json.loads(json.dumps(vars(a.health)))
                              for a in self.adapters}}

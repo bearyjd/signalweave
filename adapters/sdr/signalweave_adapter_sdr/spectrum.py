@@ -7,12 +7,21 @@ transmit path. The SoapySDR source is hardware-untested.
 Levels are dB relative to the ADC full scale unless `calibration_db` is configured, in which case
 that offset is added; without it events carry the `uncalibrated` quality flag.
 
+Some receive chains can deliver every sample several times in a row (seen as a delivered rate four
+times the requested one on a bladeRF 2.0 micro; the cause and the exact structure are not known).
+Left alone this squeezes the band into the middle of the spectrum and spoils floor and occupancy.
+Each measurement is therefore checked: a clean k-fold repetition is undone by keeping one sample in
+k (flag `rate_corrected`), and many repeats without a clean structure are only reported (flag
+`rate_suspect`). Wrong rates that do not repeat samples are not detected.
+
 config: source ("soapy" | "file" | "synthetic"), bands ([{name, center_hz, sample_rate}]),
 period_s, fft_size, averages, spectrum_bins (0 disables), occupancy_threshold_db,
 calibration_db, driver (soapy args, e.g. "driver=bladerf"), gain_db, path (cf32 file).
 """
 from __future__ import annotations
 
+import logging
+import time
 from datetime import datetime
 from typing import Protocol
 
@@ -20,6 +29,8 @@ import numpy as np
 from signalweave_events import make_event
 from signalweave_events.privacy import LABEL
 from signalweave_sdk import Capabilities, SensorAdapter, seconds_since
+
+log = logging.getLogger("signalweave.sdr")
 
 DEFAULT_BANDS = [{"name": "wifi_2g4", "center_hz": 2.437e9, "sample_rate": 20e6},
                  {"name": "ism_433", "center_hz": 433.92e6, "sample_rate": 2e6}]
@@ -86,14 +97,18 @@ class SoapyIq:
         self._dev.setSampleRate(rx, 0, float(sample_rate))
         self._dev.setFrequency(rx, 0, float(center_hz))
         self._dev.activateStream(self._stream)
+        deadline = time.monotonic() + max(2.0, 4 * n / sample_rate + 1.0)  # never hang the supervisor
+        nothing_yet = getattr(self._s, "SOAPY_SDR_TIMEOUT", -1)
         try:
             out = np.empty(n, np.complex64)
             chunk = np.empty(65536, np.complex64)
             discard, got, overflow = 8192, 0, False  # settle after retuning
-            for _ in range(4 * (n + discard) // 1024 + 100):  # bounded: never hang the supervisor
+            while time.monotonic() < deadline:
                 r = self._dev.readStream(self._stream, [chunk], len(chunk), timeoutUs=200_000)
                 if r.ret == self._s.SOAPY_SDR_OVERFLOW:
                     overflow = True
+                    continue
+                if r.ret == nothing_yet:
                     continue
                 if r.ret < 0:
                     raise OSError(f"SDR read failed ({r.ret})")
@@ -105,12 +120,42 @@ class SoapyIq:
                 got += take
                 if got == n:
                     return out, overflow
-            raise TimeoutError("SDR delivered too few samples")
+            raise TimeoutError(f"SDR delivered too few samples ({got} of {n}, overflow={overflow})")
         finally:
             self._dev.deactivateStream(self._stream)
 
     def close(self):
         self._dev.closeStream(self._stream)
+
+
+def repeat_structure(iq: np.ndarray) -> tuple[int, int, bool]:
+    """(factor, phase, suspect): does each sample arrive `factor` times in a row?
+
+    `phase` is the index of the first complete group, so `iq[phase::factor]` is the stream without the
+    repeats. `suspect` means repeats that cannot safely be undone: no clean structure, or a clipped
+    input, whose flat tops look like repeats. A constant stream below full scale gives (1, 0, False):
+    there is no telling.
+    """
+    if len(iq) < 2:
+        return 1, 0, False
+    same = iq[1:] == iq[:-1]
+    share = float(same.mean())
+    rail = (np.abs(iq.real) >= 0.99) | (np.abs(iq.imag) >= 0.99)
+    if rail.mean() > 0.05:  # clipped: a tone can then look exactly like a repeated stream, so touch nothing
+        return 1, 0, share >= 0.25
+    if share < 0.25 or share > 0.995:  # an ordinary stream, or a flat one
+        return 1, 0, False
+    changes = np.flatnonzero(~same) + 1
+    # groups that happen to be equal only make a distance a multiple of k, so the gcd still finds k.
+    # All of the buffer is used, so that a slip anywhere in it is seen.
+    runs = np.diff(changes)
+    k = int(np.gcd.reduce(runs))  # 0 if there are fewer than two changes
+    common = int(np.bincount(runs).argmax()) if len(runs) else 0  # the most frequent run length
+    if 2 <= k <= 16:
+        # a k-fold stream that lost samples can leave a smaller common divisor: half undone is not undone
+        return (k, int(changes[0]) % k, False) if common == k else (1, 0, True)
+    # weak quantised noise repeats by chance, but its most frequent run is a single sample
+    return 1, 0, share >= 0.6 or common >= 2
 
 
 def power_spectrum(iq: np.ndarray, fft_size: int) -> np.ndarray:
@@ -145,6 +190,7 @@ class SpectrumAdapter(SensorAdapter):
         self._source = source
         self.synthetic = self.config.get("source") == "synthetic"
         self._last: datetime | None = None
+        self._factors: dict[str, int] = {}  # per band: how often each sample arrived last time
         self.bands = self.config.get("bands", DEFAULT_BANDS)
         for band in self.bands:
             if not LABEL.fullmatch(str(band["name"])):
@@ -173,6 +219,37 @@ class SpectrumAdapter(SensorAdapter):
             self._source.close()
         self._source = None
 
+    def _read(self, band: dict, n: int) -> tuple[np.ndarray, bool]:
+        try:
+            return self._source.read(band["center_hz"], band["sample_rate"], n)
+        except ValueError:
+            raise  # the request cannot be met; the source itself is fine
+        except Exception:
+            self._close()  # reopen next time (device unplugged and replugged)
+            raise
+
+    def _measurement(self, band: dict, n: int, fft: int) -> tuple[np.ndarray, bool, int, bool]:
+        """(up to n samples without repeats, overflowed, repeat factor, suspect)."""
+        name = band["name"]
+        assumed = self._factors.get(name, 1)
+        iq, overflow = self._read(band, n * assumed)
+        factor, phase, suspect = repeat_structure(iq)
+        if factor > assumed:  # read once more, long enough to keep n samples; never a loop
+            try:
+                iq, overflow = self._read(band, n * factor)
+            except ValueError:  # a recording too short for that: report what was read, undo nothing
+                factor, phase, suspect = 1, 0, True
+            else:
+                factor, phase, suspect = repeat_structure(iq)
+        if not suspect:
+            if factor != self._factors.get(name, 1):
+                log.warning("%s band %s: each sample now arrives %d time(s)", self.sensor_id, name, factor)
+            self._factors[name] = factor
+        iq = iq[phase::factor][:n]
+        if len(iq) < min(n, 8 * fft):
+            raise TimeoutError(f"SDR delivered too few distinct samples ({len(iq)} of {n})")
+        return iq, overflow, factor, suspect
+
     def poll(self, now: datetime):
         if seconds_since(now, self._last) < float(self.config.get("period_s", 60)):
             return []
@@ -183,19 +260,26 @@ class SpectrumAdapter(SensorAdapter):
         bins = int(self.config.get("spectrum_bins", 128))
         offset = self.config.get("calibration_db")
         events = []
+        worst = 1
         for band in self.bands:
-            try:
-                iq, overflow = self._source.read(band["center_hz"], band["sample_rate"], n)
-            except Exception:
-                self._close()  # reopen next time (device unplugged and replugged)
-                raise
+            iq, overflow, factor, suspect = self._measurement(band, n, fft)
+            worst = max(worst, factor)
             psd = power_spectrum(iq, fft)
             power, floor, occupancy = measure(psd, float(self.config.get("occupancy_threshold_db", 6)))
             flags = ([] if offset is not None else ["uncalibrated"]) + (["overflow"] if overflow else [])
+            score = 1.0
+            if factor > 1:
+                flags.append("rate_corrected")
+                score = 0.8
+            if suspect:
+                flags.append("rate_suspect")
+                score = 0.5
+            if overflow:
+                score = 0.5
             common = dict(sensor_id=self.sensor_id, node_id=self.node_id, when=now,
                           adapter=self.adapter_name, adapter_version=self.adapter_version,
                           synthetic=self.synthetic, quality_flags=flags,
-                          quality_score=0.5 if overflow else 1.0, stage="aggregate",
+                          quality_score=score, stage="aggregate",
                           privacy_class="public", timestamp_uncertainty_ms=1000.0)
             shift = offset or 0.0
             events.append(make_event(event_type="rf.band_power", metadata={
@@ -207,6 +291,10 @@ class SpectrumAdapter(SensorAdapter):
                 events.append(make_event(event_type="rf.spectrum", retention_category="short", metadata={
                     "band": band["name"], "center_hz": band["center_hz"], "span_hz": band["sample_rate"],
                     "bins_dbm": [round(float(v) + shift, 1) for v in db(grouped)]}, **common))
+        if worst > 1:
+            self.health.resource["repeat_factor"] = float(worst)
+        else:
+            self.health.resource.pop("repeat_factor", None)
         self._last = now
         self.health.events_emitted += len(events)
         return events

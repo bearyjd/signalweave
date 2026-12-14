@@ -119,6 +119,7 @@ def test_a_flush_never_waits_and_hands_over_one_window(monkeypatch):
     assert n.flush() == 0 and len(link.handed) == 16
     assert n.status()["in_flight"] == 16 and n.status()["publish_window"] == 16
     assert n.status()["stalled"] == 0 and n.status()["publish_refused"] == 0
+    assert n.status()["instance"] == 0 and n.status()["session_takeovers"] == 0
 
 
 def test_in_flight_rows_are_not_resent_and_the_retry_timer_starts_at_the_puback(monkeypatch):

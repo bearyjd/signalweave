@@ -11,12 +11,16 @@ cleanup() { $ENGINE rmi "$img" >/dev/null 2>&1 || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 $ENGINE build -q -t "$img" -f infrastructure/docker/Dockerfile.python . >/dev/null
 cat > "$tmp/run.py" <<'PY'
-import json, os, time
+import json, os, socket, time
 from datetime import datetime, timezone
 from signalweave_sdk.isolated import IsolatedAdapter
 open("/tmp/secret.txt", "w").write("s")
+listener = socket.socket(socket.AF_UNIX)
+listener.bind("/tmp/listener.sock")
+listener.listen()
 a = IsolatedAdapter("n-probe", "n", {"entry": "probe_plugin:Probe", "read_paths": ["/plugins"], "poll_timeout_s": 5,
-    "settings": {"mode": "probe", "secret": "/tmp/secret.txt", "outside": "/tmp/outside.txt"}})
+    "settings": {"mode": "probe", "secret": "/tmp/secret.txt", "outside": "/tmp/outside.txt",
+                 "listener": "/tmp/listener.sock"}})
 a.start()
 got = []
 for _ in range(100):
@@ -32,5 +36,5 @@ PY
 out=$($ENGINE run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
   -v "$PWD/tests/plugins:/plugins:ro" -v "$tmp/run.py:/run.py:ro" "$img" python /run.py)
 echo "$out"
-want='{"events": 1, "layers": {"landlock": true, "rlimit": true, "seccomp": true}, "tried": {"env": 0, "inet": 0, "inet6": 0, "kill_parent": 0, "scratch": 1, "secret": 0, "unix": 1, "write": 0}}'
+want='{"events": 1, "layers": {"landlock": true, "rlimit": true, "seccomp": true}, "tried": {"dgram_pair": 0, "env": 0, "inet": 0, "inet6": 0, "kill_parent": 0, "orphaned_pair_connect": 0, "pair_connect": 0, "raw_pair": 0, "scratch": 1, "secret": 0, "socketpair": 1, "unix": 0, "unix_connect": 0, "write": 0}}'
 [ "$(echo "$out" | tail -1)" = "$want" ] && echo PASS || { echo "FAIL: expected $want"; exit 1; }

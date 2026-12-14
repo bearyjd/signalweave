@@ -39,7 +39,8 @@ def main() -> int:
             op = req["op"]
             if op == "init" and adapter is None:
                 report = sandbox.apply(scratch=req["scratch"], read_paths=req["read_paths"],
-                                       devices=req["devices"], memory_mb=req["memory_mb"])
+                                       devices=req["devices"], memory_mb=req["memory_mb"],
+                                       cpu_seconds_max=req.get("cpu_seconds_max"))
                 if not all(report.get(k) for k in req["require"]):  # the supervisor decides; do not run unconfined
                     _send(out, {"ok": False, "sandbox": report, "error": "sandbox"})
                     return 4

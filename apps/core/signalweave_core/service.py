@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import sqlite3
+import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -13,7 +14,7 @@ from typing import Any, Iterable
 
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import validate_settings
-from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, permitted, redact
+from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
 
 MAX_PAYLOAD = 64 * 1024
 KNOWN_FIELDS = frozenset({"<root>", "event_id", "schema_version", "sensor_id", "node_id", "event_type",
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS events (
   PRIMARY KEY (node_id, event_id));
 CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
+CREATE INDEX IF NOT EXISTS ix_events_status ON events(node_id, sensor_id) WHERE event_type='node.status';
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL,
   detail TEXT NOT NULL, hash TEXT NOT NULL);
@@ -40,13 +42,55 @@ CREATE TABLE IF NOT EXISTS presence_withdrawals (
   node_id TEXT NOT NULL, ref TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (node_id, ref));
 """
 
+# Rain per 15 minutes of UTC (ADR-0015). Triggers keep it, so that no delete can leave a total behind:
+# a row exists only while at least one of its source events does. Events are never updated.
+# Raining is what bool() makes of the flag, so "" is not.
+BUCKET_MIN = 15
+
+
+def _rain(row: str) -> str:
+    """The rain flag of an event row; NULL if it has none. A body SQLite cannot read counts as none,
+    so that it can never make an insert, a delete or the backfill fail."""
+    return f"(CASE WHEN json_valid({row}body) THEN json_extract({row}body, '$.metadata.raining') END)"
+
+
+def _bucket(row: str) -> str:
+    """Start of the bucket of a `sort_key` timestamp, in the same form."""
+    return (f"(substr({row}ts, 1, 14) || printf('%02d', (CAST(substr({row}ts, 15, 2) AS INTEGER) / {BUCKET_MIN})"
+            f" * {BUCKET_MIN}) || ':00.000000Z')")
+
+
+ROLLUP_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS rollup_weather (
+  bucket TEXT PRIMARY KEY, observations INTEGER NOT NULL, raining INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS rollup_weather_add AFTER INSERT ON events
+WHEN NEW.event_type = 'weather.observation' AND {_rain("NEW.")} IS NOT NULL
+BEGIN
+  INSERT INTO rollup_weather VALUES ({_bucket("NEW.")}, 1, {_rain("NEW.")} NOT IN (0, ''))
+  ON CONFLICT(bucket) DO UPDATE SET observations = observations + 1, raining = raining + excluded.raining;
+END;
+CREATE TRIGGER IF NOT EXISTS rollup_weather_remove AFTER DELETE ON events
+WHEN OLD.event_type = 'weather.observation' AND {_rain("OLD.")} IS NOT NULL
+BEGIN
+  UPDATE rollup_weather SET observations = observations - 1, raining = raining - ({_rain("OLD.")} NOT IN (0, ''))
+  WHERE bucket = {_bucket("OLD.")};
+  DELETE FROM rollup_weather WHERE bucket = {_bucket("OLD.")} AND observations <= 0;
+END;
+"""
+# the same totals computed from the events: the backfill, and the check of what the triggers keep
+ROLLUP_FROM_EVENTS = (f"SELECT {_bucket('')}, COUNT(*), SUM({_rain('')} NOT IN (0, '')) FROM events "
+                      f"WHERE event_type = 'weather.observation' AND {_rain('')} IS NOT NULL GROUP BY 1 ORDER BY 1")
+
 MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
 # The longest category core will honour per event type, whatever the sender asks for.
-RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short",
+RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
 MAX_PENDING_PER_NODE, MAX_PENDING_TOTAL = 5, 100
+# two installs sharing a node id (ADR-0016)
+CONFLICT_REPORTS, CONFLICT_WINDOW, CONFLICT_RETURNS = 12, timedelta(minutes=30), 2
+MAX_INSTANCE = 2**31 - 1
 log = logging.getLogger("signalweave.core")
 
 
@@ -73,6 +117,18 @@ class RetentionPolicy:
     days: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_RETENTION))
 
 
+def instance_returns(instances: list) -> int:
+    """How often an instance number shows up again after a different one: A,B,A,B is 2, A,A,B,B is 0."""
+    seen: set = set()
+    returns, last = 0, None
+    for n in instances:
+        if n != last:
+            returns += n in seen
+            seen.add(n)
+            last = n
+    return returns
+
+
 def sort_key(ts: str) -> str:
     """Fixed-width form of a schema timestamp, so that text order is time order."""
     head, _, frac = ts.rstrip("Z").partition(".")
@@ -82,11 +138,16 @@ def sort_key(ts: str) -> str:
 class CoreService:
     def __init__(self, db_path: str = ":memory:", *, profile: str = "production",
                  retention: RetentionPolicy | None = None, check_same_thread: bool = True,
-                 max_future_s: float = 3600.0, node_rate: float = 50.0, node_burst: int = 5000):
+                 max_future_s: float = 3600.0, node_rate: float = 50.0, node_burst: int = 5000,
+                 backfill: bool = True):
+        """backfill: fill a rollup that an older database lacks, holding the write lock while it does.
+        Core does; the API passes False, so that it can never stall core's ingest."""
         self.db = sqlite3.connect(db_path, timeout=10, check_same_thread=check_same_thread)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not just unlinked
-        self.db.executescript(SCHEMA)
+        self.db.executescript(SCHEMA + ROLLUP_SCHEMA)
+        if backfill:
+            self._backfill_rollups()
         self.profile = profile
         self.max_future = timedelta(seconds=max_future_s)
         self._retention = retention
@@ -96,6 +157,29 @@ class CoreService:
             raise ValueError("node_rate must be a finite number >= 0 and node_burst >= 1")
         self.node_rate, self.node_burst = node_rate, node_burst  # messages/s per node; rate 0 disables
         self._buckets: dict[str, tuple[float, datetime]] = {}
+
+    def _rollups_filled(self) -> bool:
+        """Until then the rollup holds only what the triggers saw, and must not be read."""
+        return self.db.execute("SELECT 1 FROM settings WHERE key='rollup_weather'").fetchone() is not None
+
+    def _backfill_rollups(self) -> None:
+        """Once, for a database written before the rollup existed."""
+        if self._rollups_filled():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self._rollups_filled():  # another process may have done it while this one waited
+                self.db.execute("DELETE FROM rollup_weather")
+                self.db.execute("INSERT INTO rollup_weather " + ROLLUP_FROM_EVENTS)
+                self.db.execute("INSERT INTO settings VALUES ('rollup_weather', '1')")
+
+    def verify_rollups(self) -> bool:
+        """True if the stored rollups are exactly what the stored events add up to."""
+        with self.db:  # one snapshot for both reads
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN")
+            kept = self.db.execute("SELECT bucket, observations, raining FROM rollup_weather ORDER BY bucket")
+            return kept.fetchall() == self.db.execute(ROLLUP_FROM_EVENTS).fetchall()
 
     @property
     def retention(self) -> RetentionPolicy:
@@ -194,9 +278,32 @@ class CoreService:
             self._truncate_wal()
         if d["event_type"] == "node.command":  # also on redelivery: closing is idempotent, and a crash between
             self._command_result(d, now)      # the insert above and this line must not leave it pending
+        if cur.rowcount and d["event_type"] == "node.status" and d["sensor_id"] == f"{d['node_id']}-supervisor":
+            self._note_conflict(d["node_id"], now)
         outcome = "accepted" if cur.rowcount else "duplicate"
         self.counters[outcome] += 1
         return outcome
+
+    # -- two installs with one node id (ADR-0016) ---------------------------
+    def node_conflict(self, node: str, now: datetime) -> bool:
+        """True if the node's recent reports, in arrival order, alternate between install numbers. Flags
+        only: nothing from the node is refused. `now` is compared with when the reports arrived."""
+        rows = self.db.execute("SELECT body, received_at FROM events WHERE node_id=? AND sensor_id=? AND "
+                               "event_type='node.status' ORDER BY rowid DESC LIMIT ?",
+                               (node, f"{node}-supervisor", CONFLICT_REPORTS)).fetchall()
+        instances = [json.loads(body).get("metadata", {}).get("instance") for body, received in reversed(rows)
+                     if now - parse_ts(received) <= CONFLICT_WINDOW]
+        # anything else is no instance number (a lab core stores synthetic reports unchecked)
+        return instance_returns([n for n in instances if type(n) is int and 0 < n <= MAX_INSTANCE]) >= CONFLICT_RETURNS
+
+    def _note_conflict(self, node: str, now: datetime) -> None:
+        if not self.node_conflict(node, now):
+            return
+        detail = {"node": redact(node)[:64]}
+        row = self.db.execute("SELECT at FROM audit WHERE kind='node.conflict' AND detail=? ORDER BY id DESC "
+                              "LIMIT 1", (json.dumps(detail, sort_keys=True),)).fetchone()
+        if row is None or not timedelta(0) <= now - parse_ts(row[0]) < timedelta(hours=1):
+            self.audit(now, "node.conflict", detail)
 
     # -- commands to nodes (ADR-0010) ---------------------------------------
     def node_known(self, node: str) -> bool:
@@ -365,8 +472,9 @@ class CoreService:
     # -- queries -----------------------------------------------------------
     def events(self, event_type: str | None = None, since: str | None = None,
                include_synthetic: bool = True, *, until: str | None = None, prefix: str | None = None,
-               limit: int | None = None) -> list[dict[str, Any]]:
-        """Oldest first. With `limit`, the most recent `limit` matches."""
+               limit: int | None = None, exclude: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        """Oldest first. With `limit`, the most recent `limit` matches. `exclude`: event type prefixes to leave
+        out, before the limit is applied."""
         q, args = "SELECT body FROM events WHERE 1=1", []
         if event_type:
             q += " AND event_type=?"
@@ -374,6 +482,15 @@ class CoreService:
         if prefix:
             q += " AND substr(event_type, 1, ?)=?"
             args += [len(prefix), prefix]
+            after = ord(prefix[-1]) + 1
+            # the same rows, as a range the type index can serve: not a scan of the whole window. The last
+            # code point, and the one before the surrogates, have no successor to bound it with
+            if not limit and after <= sys.maxunicode and after != 0xD800:
+                q += " AND event_type>=? AND event_type<?"
+                args += [prefix, prefix[:-1] + chr(after)]
+        for hidden in exclude:
+            q += " AND substr(event_type, 1, ?)!=?"
+            args += [len(hidden), hidden]
         if since:
             q += " AND ts>=?"
             args.append(sort_key(since))
@@ -388,14 +505,24 @@ class CoreService:
             return [json.loads(r[0]) for r in self.db.execute(q, args)][::-1]
         return [json.loads(r[0]) for r in self.db.execute(q + " ORDER BY ts, event_id", args)]
 
+    def _camera_health_rows(self, columns: str, since: str, suffix: str) -> sqlite3.Cursor:
+        like = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return self.db.execute(f"SELECT {columns} FROM events WHERE event_type='sensor.health' AND ts>=? "
+                               "AND sensor_id LIKE ? ESCAPE '\\' ORDER BY ts, event_id", (sort_key(since), "%" + like))
+
     def camera_health(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
         """Health events of sensors whose id ends in `suffix`, oldest first. The summary needs only
         these to judge which days are complete, and reading every heartbeat of every sensor over a
         long window is slow."""
-        like = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        rows = self.db.execute("SELECT body FROM events WHERE event_type='sensor.health' AND ts>=? "
-                               "AND sensor_id LIKE ? ESCAPE '\\' ORDER BY ts, event_id", (sort_key(since), "%" + like))
-        return [json.loads(r[0]) for r in rows]
+        return [json.loads(r[0]) for r in self._camera_health_rows("body", since, suffix)]
+
+    def camera_health_brief(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
+        """The same events with only the fields the summary reads (node, sensor, time, state), which
+        saves parsing a year of heartbeats."""
+        rows = self._camera_health_rows("node_id, sensor_id, ts, json_extract(body, '$.metadata.state')",
+                                        since, suffix)
+        return [{"event_type": "sensor.health", "node_id": node, "sensor_id": sensor, "timestamp": ts,
+                 "zone": None, "metadata": {"state": state}} for node, sensor, ts, state in rows]
 
     def rain_observations(self, since: str) -> list[dict[str, Any]]:
         """Only the rain flag of each weather observation, shaped like the event so `weather_effect`
@@ -407,11 +534,30 @@ class CoreService:
         return [{"event_type": "weather.observation", "timestamp": t, "metadata": {"raining": bool(r)}}
                 for t, r in rows]
 
+    def rain_by_bucket(self, since: str) -> list[tuple[str, int, int]] | None:
+        """(bucket start, observations, raining) from `since` on, oldest first. Whole buckets come from
+        the rollup; if `since` falls inside one, that part is counted from the events, so the answer is
+        exact. None while the rollup has not been backfilled: read the observations instead."""
+        if not self._rollups_filled():
+            return None
+        start = sort_key(since)
+        floor = parse_ts(start).replace(second=0, microsecond=0)
+        floor -= timedelta(minutes=floor.minute % BUCKET_MIN)
+        first, whole = sort_key(format_ts(floor)), start
+        if start != first:
+            whole = sort_key(format_ts(floor + timedelta(minutes=BUCKET_MIN)))
+        return self.db.execute(  # one statement, so that both parts see the same data
+            f"SELECT * FROM (SELECT ? AS bucket, COUNT(*) AS n, SUM({_rain('')} NOT IN (0, '')) FROM events "
+            f"WHERE event_type='weather.observation' AND ts>=? AND ts<? AND {_rain('')} IS NOT NULL) WHERE n>0 "
+            "UNION ALL SELECT bucket, observations, raining FROM rollup_weather WHERE bucket>=? ORDER BY 1",
+            (first, start, whole, whole)).fetchall()
+
     def sensor_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15)) -> dict:
         """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
         rows = self.db.execute("SELECT node_id, sensor_id, MAX(ts) FROM events WHERE stage!='audit' "
-                               "AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command') "
+                               "AND event_type NOT IN "
+                               "('sensor.adapter', 'sensor.zones', 'node.command', 'node.status') "
                                "GROUP BY node_id, sensor_id").fetchall()
         names = Counter(sid for _, sid, _ in rows)
         out = {}
@@ -426,6 +572,27 @@ class CoreService:
             out[key] = {"node_id": node, "last_seen": last, "reported_state": state,
                         "poll_ms": health.get("poll_ms"),
                         "stale": now - parse_ts(last) > stale_after}
+        return out
+
+    def node_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15), *,
+                    arrived_by: datetime | None = None) -> list[dict[str, Any]]:
+        """Every node seen in the stored events, with what its supervisor last reported about itself.
+        All report fields are None for a node that never reported: unknown is not the same as off.
+        `conflict`: two installs seem to use the node id, judged on arrival times against `arrived_by`
+        (default `now`; a caller whose `now` is data time passes the wall clock)."""
+        out = []
+        for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
+            # The supervisor's own, latest to arrive: the node's clock may step back, and another of its
+            # sensor ids (a plugin) must not speak for it.
+            row = self.db.execute("SELECT body FROM events WHERE node_id=? AND sensor_id=? AND "
+                                  "event_type='node.status' ORDER BY rowid DESC LIMIT 1",
+                                  (node, f"{node}-supervisor")).fetchone()
+            event = json.loads(row[0]) if row else None
+            meta = event.get("metadata", {}) if event else {}
+            out.append({"node_id": node, "reported": event["timestamp"] if event else None,
+                        "stale": now - parse_ts(event["timestamp"]) > stale_after if event else None,
+                        "conflict": self.node_conflict(node, arrived_by or now),
+                        **conforming("node.status", meta)})
         return out
 
     def vehicles_present(self, now: datetime, max_age: timedelta = timedelta(days=7)) -> int:

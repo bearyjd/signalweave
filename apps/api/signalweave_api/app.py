@@ -22,7 +22,9 @@ from signalweave_analytics import (
     hour_of_week_heatmap,
     incomplete_days,
     occupancy_series,
+    rain_by_day,
     weather_effect,
+    weather_effect_by_day,
     weekly,
     zone_counts,
 )
@@ -49,7 +51,7 @@ HEADERS = {
 }
 
 
-OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command")
+OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")
 
 
 def create_app(db_path: str, auth_path: str, *, profile: str = "production", secure_cookie: bool = True,
@@ -58,7 +60,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                db_warn_bytes: int = 2_048_000_000) -> FastAPI:
     auth = AuthStore(auth_path)
     tz = ZoneInfo(tz_name)
-    CoreService(db_path, profile=profile).close()  # create schema up front
+    CoreService(db_path, profile=profile, backfill=False).close()  # create schema up front
     # Interactive docs are off: they load assets from a CDN.
     app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
@@ -76,7 +78,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return response
 
     def core():
-        c = CoreService(db_path, profile=profile, check_same_thread=False)
+        c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
         try:
             yield c
         finally:
@@ -166,29 +168,33 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/events")
     def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
                who=Depends(viewer), c: CoreService = Depends(core)):
-        found = c.events(type, prefix=prefix, limit=limit)
-        if who["role"] == "viewer":  # who is at home, and how the sensors are laid out, are for operators
-            found = [e for e in found if not e["event_type"].startswith(OPERATOR_ONLY)]
-        return hide_location(found, who["role"])
+        # who is at home, and how the sensors are laid out, are for operators
+        hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
+        return hide_location(c.events(type, prefix=prefix, limit=limit, exclude=hidden), who["role"])
 
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                 who=Depends(viewer), c: CoreService = Depends(core)):
         z, since = zone(tz_override), window(c, days * 24)
-        evs = c.events(prefix="vision.", since=since) + c.camera_health(since)
+        evs = c.events(prefix="vision.", since=since) + c.camera_health_brief(since)
         daily = arrivals_by_day(evs, z)
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
-        weather = c.rain_observations(since)
+        buckets = c.rain_by_bucket(since)
+        rain = None if buckets is None else rain_by_day(buckets, z)
         dwell = dwell_durations(evs)
         skip = incomplete_days(evs, z, now=reference(c))
         occupancy = occupancy_series(evs, tz=z)
+        # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
+        # today): read the observations
+        weather = (weather_effect(daily, c.rain_observations(since), z, skip=skip) if rain is None
+                   else weather_effect_by_day(daily, rain, skip=skip))
         return {
             "timezone": str(z),
             "arrivals_by_day": daily,
             "departures_by_day": departures,
             "arrivals_by_week": weekly(daily),
             "departures_by_week": weekly(departures),
-            "weather": weather_effect(daily, weather, z, skip=skip),
+            "weather": weather,
             "zones": zone_counts(evs),
             "heatmap": hour_of_week_heatmap(evs, tz=z),
             "dwell_median_s": median(dwell) if dwell else None,
@@ -232,6 +238,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s),
                  "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items())]
 
+    @app.get("/api/nodes")
+    def nodes(who=Depends(operator), c: CoreService = Depends(core)):
+        """Each node's last report about itself; null fields mean it never reported."""
+        return c.node_status(reference(c), arrived_by=now())
+
     @app.post("/api/nodes/{node}/settings")
     def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
@@ -246,9 +257,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
         try:
-            return {"seq": c.queue_command(node, settings, now(), who["name"]), "state": "pending"}
+            out = {"seq": c.queue_command(node, settings, now(), who["name"]), "state": "pending"}
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
+        # Only said, never enforced: acting on a report that may be out of date could lock an admin out.
+        if any(n["node_id"] == node and n["stale"] is False and n["remote_settings"] is False
+               for n in c.node_status(reference(c))):
+            out["pushes"] = "off"
+        return out
 
     @app.get("/api/commands")
     def commands(who=Depends(operator), c: CoreService = Depends(core)):

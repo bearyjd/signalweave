@@ -67,12 +67,17 @@ def load(path: str | None, env: dict[str, str]) -> EdgeConfig:
     return cfg
 
 
-def build_adapters(cfg: EdgeConfig) -> list[SensorAdapter]:
+def build_adapters(cfg: EdgeConfig, instance: int = 0) -> list[SensorAdapter]:
+    """`instance`: this install's number (ADR-0016). Simulated adapters put it in their event ids."""
     registry, out = _registry(), []
     for spec in cfg.adapters:
         spec = dict(spec)
         kind, sid = spec.pop("type"), spec.pop("id")
+        if sid == "supervisor":  # "<node>-supervisor" is how the server knows the node's own reports
+            raise ValueError("adapter id 'supervisor' is reserved")
         if kind not in registry:
             raise ValueError(f"unknown adapter type {kind!r}")
+        if instance and kind.startswith("sim-"):
+            spec["id_salt"] = str(instance)
         out.append(registry[kind](f"{cfg.node_id}-{sid}", cfg.node_id, spec))
     return out

@@ -39,6 +39,8 @@ COLORS = frozenset({"white", "black", "gray", "silver", "red", "orange", "yellow
 ANIMALS = frozenset({"bird", "cat", "dog"})
 DROP_REASONS = frozenset({"identifier_blocked", "unregistered_event_type", "unregistered_metadata",
                           "invalid_label"})
+# The closed list of `quality.flags` (docs/EVENT-SCHEMA.md): a flag must not become a free-text field.
+QUALITY_FLAGS = frozenset({"no_fix", "uncalibrated", "overflow", "rate_corrected", "rate_suspect"})
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
 _VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
@@ -72,6 +74,11 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     # the node's answer to a settings command from the server (ADR-0010)
     "node.command": {"seq": NUM, "result": frozenset({"applied", "rejected"}),
                      "reason": frozenset({"invalid_setting", "unsupported", "expired", "failed"})},
+    # the edge supervisor's own state, so that the server can tell "settings pushes off" from "offline"
+    "node.status": {"remote_settings": BOOL, "commands_refused": NUM, "refused_bad_signature": NUM,
+                    "refused_bad_format": NUM, "refused_wrong_node": NUM, "refused_replay": NUM,
+                    "spool_backlog": NUM, "spool_evicted": NUM, "privacy_dropped": NUM, "started": BOOL,
+                    "instance": NUM, "session_takeovers": NUM},
     "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,
                            "dropped_event_id": EVENT_ID},
 }
@@ -88,6 +95,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "sensor.adapter": ("adapter", "synthetic"),
     "sensor.zones": ("polygon",),
     "node.command": ("seq", "result"),
+    "node.status": ("remote_settings", "commands_refused"),
     **{t: ("track_id",) for t in EVENT_TYPES if t.startswith("vision.") and t != "vision.motion.detected"},
 }
 
@@ -97,7 +105,7 @@ def redact(text: str) -> str:
 
 
 def _number(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) < 1e13
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e13 and math.isfinite(v)
 
 
 def _value_ok(value: Any, kind: Any) -> bool:
@@ -112,6 +120,13 @@ def _value_ok(value: Any, kind: Any) -> bool:
     if not isinstance(value, str):
         return False
     return value in kind if isinstance(kind, frozenset) else bool(kind.fullmatch(value))
+
+
+def conforming(event_type: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    """Every registered key of the type, with its value only if it is of the registered kind, else None.
+    For readers of stored events: the lab profile stores synthetic ones without these checks."""
+    return {k: metadata.get(k) if _value_ok(metadata.get(k), kind) else None
+            for k, kind in EVENT_TYPES[event_type].items()}
 
 
 def _walk(obj: Any):
@@ -135,7 +150,7 @@ def _envelope_ok(event: dict[str, Any]) -> bool:
         and NAME.fullmatch(event.get("sensor_id", "")) and NAME.fullmatch(event.get("node_id", ""))
         and (zone is None or ZONE.fullmatch(zone))
         and all(isinstance(t, str) and COMPONENT.fullmatch(t) for t in texts)
-        and all(LABEL.fullmatch(f) for f in event.get("quality", {}).get("flags", [])))
+        and all(isinstance(f, str) and f in QUALITY_FLAGS for f in event.get("quality", {}).get("flags", [])))
 
 
 def _polygon_ok(event: dict[str, Any]) -> bool:

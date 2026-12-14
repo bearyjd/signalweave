@@ -6,12 +6,14 @@ from .metrics import (
     incomplete_days,
     local_time,
     occupancy_series,
+    rain_by_day,
     sensor_health,
     weather_effect,
+    weather_effect_by_day,
     weekly,
     zone_counts,
 )
 
 __all__ = ["arrivals_by_day", "dwell_durations", "hour_of_week_heatmap", "incomplete_days", "local_time",
            "occupancy_series", "sensor_health", "detect_anomalies",
-           "weather_effect", "weekly", "zone_counts"]
+           "rain_by_day", "weather_effect", "weather_effect_by_day", "weekly", "zone_counts"]
