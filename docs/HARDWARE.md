@@ -1,7 +1,25 @@
 # Hardware notes
 
-> **Nothing here has been validated on hardware.** Figures come from general knowledge and must be
-> verified against vendor docs and measured; see research/HARDWARE-BENCHMARKS.md for the test plan.
+> **The first benchmark results are recorded (2026-12-14); no feature is `proven` on hardware.** The tables below that do not say
+> otherwise come from general knowledge and must be verified against vendor docs and measured; see
+> research/HARDWARE-BENCHMARKS.md for the test plan and the results log.
+
+## Measured and not measured on the Pi 5
+
+| Item | What is known | Basis |
+|---|---|---|
+| OS, power at idle, Landlock | The preflight row of 2026-12-13. The kernel has **no Landlock**, so `type = "isolated"` plugins refuse to start (ADR-0011); seccomp is present | Recorded in the results log (a preflight, not a benchmark) |
+| bladeRF FPGA image | A bladeRF 2.0 micro xA9 needs `hostedxA9.rbf`; v0.14.0 loaded by the host from `~/.config/Nuand/bladeRF/` works without root (docs/PI-CHECKLIST.md) | B1, 2026-12-14 (firmware 2.6.0, FPGA 0.14.0, libbladeRF 2.5.0) |
+| Delivered sample rate | **The delivered sample count is 4x the requested rate**, with a receive-only counting tool (`scripts/pi/rxbench.c`) that never looks at sample values | B2: exactly 4.00x at 1, 5, 10 and 20 MSPS requested, no read errors; 30 MSPS requested loses samples (92.6 MSPS carried) |
+| What the extra samples are | Through SoapySDR at 1 and 2 MSPS: blocks of 2032 samples, 508 real ones and then the last value held for 1524 more (75% adjacent-equal). Root cause unknown. 508 is 512 minus a 16-byte header's worth of samples, which points at the USB message format (unverified) | Sample-level capture, `research/overnight/20261214T033340Z-w1/` |
+| USB 3 ceiling | Delivery tops out at about 92 MSPS (about 370 MB/s at 4 bytes per sample). 4x a 30 MSPS request is above that, so it cannot all be carried | B2 |
+| SoapySDR adapter on the real radio | Runs at 2 MSPS. It detects the held blocks, keeps one quarter of the samples and flags `rate_corrected` (both reads also had `overflow`). Whether the kept blocks are contiguous in time is unknown, and reads at 5 MSPS time out, so levels and spectrum stay uncalibrated and unvalidated | One rate check, 2026-12-14; not a benchmark |
+| Sustained receive, FFT CPU cost, broker outages, power and thermal, soak | 3 h receive at 10 MSPS clean; FFT about 0.4% of a core on synthetic input; broker stopped 4 times and edge killed once with nothing lost; max 67.5 C under load, never throttled | B2, B3, B8/B10, B9, partial B4 |
+| Camera, detector, GPS and PPS, cable or USB pull, power cycle | Not measured | B5, B6, B7, B10 |
+
+The SDR adapter stays **experimental** and nothing about the radio is `proven`.
+
+## Concerns to verify
 
 | Item | Concern to verify | Plan |
 |---|---|---|

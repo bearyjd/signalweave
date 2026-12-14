@@ -1,7 +1,11 @@
 # Backlog
 
 ## Needs hardware
-- [ ] Run benchmarks B1-B10 on the Pi 5 (research/HARDWARE-BENCHMARKS.md).
+- [ ] Run benchmarks B1-B10 on the Pi 5 (research/HARDWARE-BENCHMARKS.md). Done 2026-12-14: B1, B2 (fails at 30 MSPS), B3, B9, B8/B10 broker stop and edge kill, partial B4. Left: B5 webcam, B6 detector, B7 GPS, cable pull and power cycle, B4 with camera and GPS.
+- [ ] bladeRF delivers 4.00x the requested rate (508 real samples, then 1524 held copies) and USB 3 caps at ~92 MSPS. The
+  SDR adapter detects and removes the copies (`rate_corrected`); left: find the cause (libbladeRF 2.5.0 vs firmware 2.6.0?
+  FPGA 0.14.0 vs a newer image?), check whether kept blocks are contiguous, and why 5 MSPS reads time out through SoapySDR.
+- [ ] Monitor (QDTECH MPI7002): the Pi detects it at the right mode; the user reported that it needs its own power feed (not measured).
 - [ ] gpsd adapter against a real receiver; chrony offset/jitter as clock-quality input.
 - [ ] Camera: detector accuracy and false positives on the actual scene; zone and mask setup.
 - [ ] bladeRF through SoapySDR: rates, overruns, DC spike, calibration offset.

@@ -1,0 +1,34 @@
+| Fact | Value |
+|---|---|
+| Checked at (UTC) | 2026-12-14T08:25:47Z |
+| Board | Raspberry Pi 5 Model B Rev 1.1 |
+| OS / kernel / arch | Linux-6.18.65+rpt-rpi-2712-aarch64-with-glibc2.41 / 6.18.65+rpt-rpi-2712 / aarch64 |
+| Page size (16K on Pi 5 kernels by default) | 16384 |
+| Python | 3.13.5 |
+| Memory | 8058 MB |
+| Free disk here | 105 GiB of 116 GiB |
+| CPU temperature | temp=51.0'C |
+| Throttling (B9) | throttled=0x0 (no flags set) |
+| Video devices (existence only) | /dev/video19, /dev/video20, /dev/video21, /dev/video22, /dev/video23, /dev/video24, /dev/video25, /dev/video26, /dev/video27, /dev/video28, /dev/video29, /dev/video30, /dev/video31, /dev/video32, /dev/video33, /dev/video34, /dev/video35 |
+| Stable device names | none (udev rules not installed) |
+| Boot media | /dev/mmcblk0p2 |
+| Security modules (LSM) | capability |
+| Landlock (isolated plugins) | NOT available in this kernel: isolated plugins will refuse to start (ADR-0011) |
+| Seccomp | available |
+| sudo | needs a password (installs must be run by you) |
+| Power supply | supply allows 5000 mA; 5 V input 5.14426000V (27 W supply = 5000 mA) |
+| HDMI displays | HDMI-A-1: disconnected; HDMI-A-2: connected (1024x600, 1920x1080) |
+| USB devices | Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub; Bus 002 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub; Bus 002 Device 002: ID 2cf0:5250 Nuand LLC bladeRF 2.0 micro; Bus 003 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub; Bus 003 Device 002: ID 0484:5750 Specialix MPI7002; Bus 004 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub |
+| USB speeds (480M = USB 2, 5000M = USB 3) | /__ Port 001: Dev 002, If 0, Class=Vendor Specific Class, Driver=[none], 5000M; /__ Port 001: Dev 002, If 0, Class=Human Interface Device, Driver=usbhid, 12M |
+| Serial devices (GPS) | none |
+| Tools | present: gpsd, chronyc, bladeRF-cli, SoapySDRUtil, v4l2-ctl, lsusb, python3; missing: none |
+| gpsd running (B7) | no |
+| chrony tracking (B7) | Reference ID    : 631C0EF2 (99-28-14-242.lightspeed.iplsin.sbcglobal.net) |
+| bladeRF probe (B1) | Description:    Nuand bladeRF 2.0
+  Backend:        libusb
+  Serial:         REDACTED
+  USB Bus:        2
+  USB Address:    2 |
+| Container engine | none |
+
+Read-only probe; not a benchmark. Record real results in research/HARDWARE-BENCHMARKS.md.
