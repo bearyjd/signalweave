@@ -21,7 +21,7 @@
 
 | Date | Test | Hardware/firmware | Result | Notes |
 |---|---|---|---|---|
-| (none yet) | | | | |
+| 2026-12-13 | Step 0 preflight (not a benchmark) | Raspberry Pi 5 Model B Rev 1.1, 8 GB, bootloader 2026-05-11, Raspberry Pi OS Lite 64-bit (Debian 13), kernel 6.18.65+rpt-rpi-2712, 119 GB SD card, 27 W supply negotiated (5 A) | Recorded | Idle only: `get_throttled=0x0`, 40 C. No USB device present besides the root hubs (bladeRF, GPS and webcam not detected), no display detected on either HDMI port, gpsd/chrony/bladeRF tools not installed. **The kernel is built without Landlock (`CONFIG_SECURITY_LANDLOCK` not set, `lsm=capability`), seccomp is present.** B9 is not done: it needs 30 min under load. |
 
 ## Development-machine measurements (not target hardware)
 | Date | What | Machine | Result |
