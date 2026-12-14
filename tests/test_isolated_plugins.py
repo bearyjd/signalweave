@@ -348,6 +348,14 @@ def test_configuration_is_checked_before_anything_starts():
             make(**bad)
 
 
+def test_a_reply_left_over_from_a_killed_process_is_not_a_new_fault():
+    a = make()
+    a._last_spawn = time.monotonic()  # killed a moment ago, waiting to be started again
+    a._inbox.put({"ok": True, "req": 7, "events": []})
+    a._inbox.put({"ok": False, "error": "x"})
+    assert a.poll(NOW) == [] and a.poll(NOW) == []
+
+
 def test_the_edge_builds_isolated_adapters_from_config():
     cfg = EdgeConfig(adapters=[{"type": "isolated", "id": "p", "entry": "probe_plugin:Probe", "read_paths": [PLUGINS]}])
     (a,) = build_adapters(cfg)

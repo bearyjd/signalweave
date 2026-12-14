@@ -358,6 +358,9 @@ class IsolatedAdapter(SensorAdapter):
     def _take(self, msg: dict) -> None:
         if not isinstance(msg, dict):
             raise TypeError("reply")
+        if self._state == "idle":  # queued by a process that has been killed since: not a new fault
+            self.sandbox_report = msg.get("sandbox") or self.sandbox_report
+            return
         if not msg.get("ok"):
             self.sandbox_report = msg.get("sandbox") or self.sandbox_report
             self._fault = self._fault or f"the plugin failed: {str(msg.get('error', 'unknown'))[:40]}"
