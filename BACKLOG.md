@@ -3,8 +3,13 @@
 ## Needs hardware
 - [ ] Run benchmarks B1-B10 on the Pi 5 (research/HARDWARE-BENCHMARKS.md). Done 2026-12-14: B1, B2 (fails at 30 MSPS), B3, B9, B8/B10 broker stop and edge kill, partial B4. Left: B5 webcam, B6 detector, B7 GPS, cable pull and power cycle, B4 with camera and GPS.
 - [ ] bladeRF delivers 4.00x the requested rate (508 real samples, then 1524 held copies) and USB 3 caps at ~92 MSPS. The
-  SDR adapter detects and removes the copies (`rate_corrected`); left: find the cause (libbladeRF 2.5.0 vs firmware 2.6.0?
-  FPGA 0.14.0 vs a newer image?), check whether kept blocks are contiguous, and why 5 MSPS reads time out through SoapySDR.
+  SDR adapter detects and removes the copies (`rate_corrected`, experimental; checked once on the radio).
+- [ ] SDR: the cause of the padded blocks is unknown (libbladeRF 2.5.0 with firmware 2.6.0? FPGA 0.14.0 vs a newer image?).
+- [ ] SDR: whether the kept blocks are contiguous in time is untested.
+- [ ] SDR: 5 MSPS reads time out through SoapySDR.
+- [ ] SDR: `SoapyIq.read` can hold `poll` for 2 s or more when the radio stalls (its deadline is at least 2 s, per read,
+  and there is a read per band). AGENTS.md says `poll` must not block.
+- [ ] SDR: very quiet input, whose quantised samples repeat by chance, comes out flagged `rate_suspect`.
 - [ ] Monitor (QDTECH MPI7002): the Pi detects it at the right mode; the user reported that it needs its own power feed (not measured).
 - [ ] gpsd adapter against a real receiver; chrony offset/jitter as clock-quality input.
 - [ ] Camera: detector accuracy and false positives on the actual scene; zone and mask setup.
@@ -20,17 +25,26 @@
 - [ ] Whether to run Frigate instead of the built-in camera pipeline.
 
 ## Software
-- [ ] Run CI; Docker and arm64 builds; package hashes and image signing.
+- [ ] Run CI (no remote, so the workflow has never run; `scripts/ci_local.sh` runs its steps here).
+- [ ] Docker build; arm64 image build (aarch64 wheels exist for every pin, the image has never been built: docs/RELEASING.md).
+- [ ] Package hashes, image signing and pinned CI actions: recommended in ADR-0013 (proposed), not implemented.
 - [x] Read-only property zones map and adapters list in the dashboard (reported by the nodes; masks never shown).
 - [x] Settings pushed from the dashboard (ADR-0010): enable/disable adapters, zone editor on the map. Not yet: zones drawn on the camera preview image; adding adapters or changing sources remotely (kept off on purpose).
 - [x] Server/edge split tested as two separate compose projects joined only through the LAN address and a published port (tests/two_host/*.sh: baseline, partition and heal, impaired link, identity and ACL, settings pushes). One machine, not two: this host's rootless networking lets containers on different networks reach each other, so those checks are counted as skips. Still not tested: two physical machines, a real router/NIC/MTU, tc-style loss.
 - [ ] Findings from those tests to decide on:
   - [x] Another node's credentials could take over a node's MQTT session by using its client id (T20): fixed with `use_username_as_clientid true`, covered by tests/compose_secure_smoke.sh (fails without it) and the two-host identity test.
   - [ ] On a slow link the edge sends one message per round trip and polls sensors while flushing: at 600 ms round trip it delivered about 1.6 events/s of about 4/s produced, the backlog grew without loss, and polling stalled during long flushes. Pipelining publishes would change delivery (ADR-0002).
-  - [x] An edge that cannot reach its broker now logs why (name, refused, timeout, certificate not accepted, login refused); refused settings commands are counted and logged at powers of ten and shown in `status()`; the dashboard says a command is unanswered after two minutes. Still not visible to the server: whether a node has pushes switched off, and the refused count (it is in the node's log, not sent as an event).
+  - [x] An edge that cannot reach its broker now logs why (name, refused, timeout, certificate not accepted, login refused); refused settings commands are counted and logged at powers of ten and shown in `status()`; the dashboard says a command is unanswered after two minutes.
+  - [x] The server sees whether a node takes pushes and how many commands it refused: `node.status` events, `/api/nodes` and the dashboard's Nodes table.
   - [ ] After the link goes silent the edge needs about 22 s (1.45 x the 15 s keepalive) to notice; measured, not a defect.
-  - [ ] The simulators derive event ids from the node id, so two edges given the same node id collide silently in core.
-- [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh). Not yet: Docker, a plugin in the full compose stack, CPU limit, a real third-party plugin, testing on the Pi's kernel and arm64, plugin manifests and signing, confining the built-in adapters.
+  - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.
+  - [ ] `node_conflict` and `_note_conflict` in apps/core/signalweave_core/service.py subtract timestamps directly; AGENTS.md says to measure intervals with `seconds_since`.
+- [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh); CPU limit and `plugin.toml` manifest added, and a plugin in the full TLS compose stack passed once (tests/compose_plugin_smoke.sh, amd64). Not yet: Docker, a real third-party plugin, testing on arm64, plugin signing, confining the built-in adapters.
+- [ ] Plugins on stock Raspberry Pi OS: a container per plugin is proposed (ADR-0014), not implemented.
 - [x] Summary reads only camera health and the rain flag instead of every heartbeat and observation: same answers, about 3.5x faster (synthetic, one host: 35 days 0.98 s to 0.32 s, 365 days 12.7 s to 3.6 s).
-- [ ] Rollups for long-range queries: a year still takes about 3.6 s, mostly the rain flag (525k rows). Stored rollups must be deleted with the day they come from (privacy), so they need their own tests. Seasonality and weather in baselines.
+- [x] Rollup for long-range queries: rain per 15 minutes, kept in step with deletion by triggers (ADR-0015).
+- [ ] The 1.5 s target for a one-year summary is not reliably shown: 5.60 s before and 1.25 s after on a loaded host (load 18), with other runs at 1.64 and 1.78 s. Re-run `scripts/bench_summary.py --days 365` on an idle machine.
+- [ ] Seasonality and weather in baselines.
 - [ ] PostgreSQL option.
+- [x] Dashboard: a failed sign-out (server error or unreachable) now clears the page and says the session was not ended.
+- [ ] Tests: the thresholds of tests/two_host/baseline.sh depend on the simulated time of day (quiet hours give a smaller first burst). Its wait was lengthened; the dependence remains.

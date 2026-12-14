@@ -27,7 +27,15 @@
 - Tests: `.venv/bin/python -m pytest tests` (about 50 s). Real detector test: set `SW_TEST_MODEL`, `SW_TEST_IMAGE`.
 - Lint: `.venv/bin/ruff check .`
 - Dashboard in a browser: `SW_PASSWORD=... python tests/dashboard_smoke.py` against a running API (needs Playwright with
-  Chromium, not in the project extras). Run after changing `static/` or API routes.
+  Chromium, not in the project extras). Run after changing `static/` or API routes. `SW_VIEWER_USER` and
+  `SW_VIEWER_PASSWORD` (a viewer account) add the sign-out handover check; `SW_IGNORE_TLS=1` accepts a private CA.
+- CI steps run locally (there is no remote): `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
+  image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
+- One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
+- SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
+  `PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py`.
+- Pi quick start, end to end (server here, edge on the Pi, about 45 min): `python scripts/pi_quickstart.py --host user@<pi>`
+  (`--dry-run` prints the commands; `--sdr sim` without a radio). Uses ports 28301/28311 and the `sw-int-srv` project.
 - Stacks: `BROKER_RESTART=1 tests/compose_smoke.sh`, `tests/compose_secure_smoke.sh`,
   `tests/compose_profiles_smoke.sh` (podman). Run them after changing transport, spool, core ingest or compose files.
 - Two-host split (server and edge as separate projects): `tests/two_host/*.sh` (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: all five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
@@ -35,9 +43,15 @@
   `--quick` rehearses it in about 10 min). Receive-only; records measurements to `research/overnight/<run id>/` and never edits
   the benchmark log. Uses ports 28201/28211 and the `sw-pio-srv` compose project. Needs `scripts/pi/rxbench.c` built on the Pi
   (`gcc -O2 -o ~/overnight/bin/rxbench rxbench.c -lbladeRF`) and a venv at `~/sw-venv`; see docs/PI-CHECKLIST.md.
-- Isolated plugins: `tests/container_plugin_smoke.sh` (podman). Run it after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
+- Isolated plugins: `tests/container_plugin_smoke.sh` and, for the full TLS stack, `tests/compose_plugin_smoke.sh`
+  (podman, ports 28401/28402). Run them after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 
 ## Known limitations
 - Containers verified only with rootless podman on amd64. Delivery design is ADR-0002.
 - On Ubuntu, brokers cannot be stopped without the AppArmor override in docs/DEPLOYMENT.md.
 - research/EXISTING-PROJECTS.md: only licence and last activity are checked upstream.
+- The arm64 image has never been built, and the CI workflow has never run.
+- SDR (experimental): the bladeRF tried pads its stream with held sample blocks (cause unknown, block continuity
+  untested), 5 MSPS reads time out through SoapySDR, and `SoapyIq.read` can block `poll` for 2 s or more on a stall.
+- Stock Raspberry Pi OS has no Landlock, so isolated plugins refuse to start there (ADR-0014 is only proposed).
+- Quality flags are a closed list (docs/EVENT-SCHEMA.md): an event with any other flag is dropped.
