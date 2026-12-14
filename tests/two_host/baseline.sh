@@ -178,9 +178,11 @@ extra=$($ENGINE ps -a --filter "label=com.docker.compose.project=$S" --format '{
 
 # ---- (1) delivery, none missing ------------------------------------------------------------------------
 # The edge publishes an initial burst of 25 events, then one every few seconds; unacknowledged rows are
+# With few simulated camera visits (quiet simulated hours) the burst is ~21 and the 25th event takes about two minutes,
+# so the waits below are long. The thresholds are unchanged.
 # re-published every retry_after = 30 s (apps/edge/signalweave_edge/node.py).
 sent=ERR n=ERR
-for _ in $(seq 45); do
+for _ in $(seq 150); do
   sent=$(spool 'select count(*) from spool where sent=1'); n=$(count "select count(*) from events where node_id='node-a'")
   ge "$sent" 25 && ge "$n" 25 && break; sleep 2
 done
@@ -446,7 +448,7 @@ expect "refused:*" pub node-b wrong.password signalweave/v1/node-b/events "node-
 edgebad up -d >/dev/null 2>&1 || die "edge with wrong CA did not start"
 EBC=$(cid $EB edge); [ -n "$EBC" ] || die "no wrong-CA edge container"
 bsp=ERR
-for _ in $(seq 45); do   # the simulators emit their initial burst of ~25 events over the first ~30 s
+for _ in $(seq 150); do   # the simulators emit their initial burst of ~25 events over the first ~30 s
   bsp=$($ENGINE exec "$EBC" python -c "
 import sqlite3
 print(sqlite3.connect('/data/spool.db').execute('select count(*) from spool').fetchone()[0])" 2>/dev/null); ge "$bsp" 25 && break; sleep 2
