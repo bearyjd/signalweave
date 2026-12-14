@@ -64,7 +64,7 @@ and a row here, and upgrade core before the edges that send it.
 | `uncalibrated` | RF levels are dB relative to the ADC full scale, not absolute dBm. |
 | `overflow` | The radio reported lost samples during the measurement. Score 0.5 or lower. |
 | `rate_corrected` | Every sample arrived several times in a row; the repeats were removed before measuring. Score 0.8 or lower. |
-| `rate_suspect` | Many samples repeat without a clean pattern; nothing was removed and the RF figures may be wrong. Score 0.5 or lower. |
+| `rate_suspect` | Samples repeat in a way that cannot safely be undone (no clean pattern, or a clipped input); nothing was removed and the RF figures may be wrong. Score 0.5 or lower. |
 
 ## Compatibility rules
 1. Adding a type or optional metadata key needs no version bump; changing the envelope does.

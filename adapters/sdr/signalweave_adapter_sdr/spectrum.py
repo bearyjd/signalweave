@@ -132,22 +132,30 @@ def repeat_structure(iq: np.ndarray) -> tuple[int, int, bool]:
     """(factor, phase, suspect): does each sample arrive `factor` times in a row?
 
     `phase` is the index of the first complete group, so `iq[phase::factor]` is the stream without the
-    repeats. `suspect` means many repeats without a clean structure: nothing can be undone then.
-    A constant stream gives (1, 0, False): there is no telling.
+    repeats. `suspect` means repeats that cannot safely be undone: no clean structure, or a clipped
+    input, whose flat tops look like repeats. A constant stream below full scale gives (1, 0, False):
+    there is no telling.
     """
     if len(iq) < 2:
         return 1, 0, False
     same = iq[1:] == iq[:-1]
     share = float(same.mean())
+    rail = (np.abs(iq.real) >= 0.99) | (np.abs(iq.imag) >= 0.99)
+    if rail.mean() > 0.05:  # clipped: a tone can then look exactly like a repeated stream, so touch nothing
+        return 1, 0, share >= 0.25
     if share < 0.25 or share > 0.995:  # an ordinary stream, or a flat one
         return 1, 0, False
     changes = np.flatnonzero(~same) + 1
     # groups that happen to be equal only make a distance a multiple of k, so the gcd still finds k.
     # All of the buffer is used, so that a slip anywhere in it is seen.
-    k = int(np.gcd.reduce(np.diff(changes)))
+    runs = np.diff(changes)
+    k = int(np.gcd.reduce(runs))  # 0 if there are fewer than two changes
+    common = int(np.bincount(runs).argmax()) if len(runs) else 0  # the most frequent run length
     if 2 <= k <= 16:
-        return k, int(changes[0]) % k, False
-    return 1, 0, k == 1 and share >= 0.6
+        # a k-fold stream that lost samples can leave a smaller common divisor: half undone is not undone
+        return (k, int(changes[0]) % k, False) if common == k else (1, 0, True)
+    # weak quantised noise repeats by chance, but its most frequent run is a single sample
+    return 1, 0, share >= 0.6 or common >= 2
 
 
 def power_spectrum(iq: np.ndarray, fft_size: int) -> np.ndarray:
@@ -214,6 +222,8 @@ class SpectrumAdapter(SensorAdapter):
     def _read(self, band: dict, n: int) -> tuple[np.ndarray, bool]:
         try:
             return self._source.read(band["center_hz"], band["sample_rate"], n)
+        except ValueError:
+            raise  # the request cannot be met; the source itself is fine
         except Exception:
             self._close()  # reopen next time (device unplugged and replugged)
             raise
@@ -225,8 +235,12 @@ class SpectrumAdapter(SensorAdapter):
         iq, overflow = self._read(band, n * assumed)
         factor, phase, suspect = repeat_structure(iq)
         if factor > assumed:  # read once more, long enough to keep n samples; never a loop
-            iq, overflow = self._read(band, n * factor)
-            factor, phase, suspect = repeat_structure(iq)
+            try:
+                iq, overflow = self._read(band, n * factor)
+            except ValueError:  # a recording too short for that: report what was read, undo nothing
+                factor, phase, suspect = 1, 0, True
+            else:
+                factor, phase, suspect = repeat_structure(iq)
         if not suspect:
             if factor != self._factors.get(name, 1):
                 log.warning("%s band %s: each sample now arrives %d time(s)", self.sensor_id, name, factor)

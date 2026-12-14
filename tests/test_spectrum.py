@@ -271,9 +271,53 @@ def test_rate_check_script_reports_the_structure_and_no_samples(monkeypatch, cap
     assert [r["step"] for r in records] == ["read"] * 3 + ["adapter_poll"]
     for r in records[:3]:
         assert (r["samples"], r["factor"], r["phase"], r["overflow"]) == (262144, 4, 0, False)
-        assert r["run_lengths_first_64"] == {"4": 64}
+        assert r["run_lengths_first_64"] == {"4": 64} and r["runs_not_multiple_of_mode"] == 0
     assert records[3]["repeat_factor"] == 4 and "rate_corrected" in records[3]["events"][0]["quality"]["flags"]
     assert len(out) < 4000  # aggregates only
     used = {name for name, _ in FakeDevice.calls}
     assert used <= {"setSampleRate", "setFrequency", "setupStream", "activateStream", "deactivateStream",
                     "closeStream"}
+
+
+def clipped_tone(period, n=300_000, amplitude=20.0):
+    """A CW tone at fs/period, driven so far past full scale that each quadrant is one flat run of
+    period / 4 samples: the same picture as a clean (period / 4)-fold repetition."""
+    x = amplitude * np.exp(2j * np.pi * (np.arange(n) % period + 0.5) / period)
+    return (np.clip(x.real, -1, 1) + 1j * np.clip(x.imag, -1, 1)).astype(np.complex64)
+
+
+@pytest.mark.parametrize("period", [8, 12, 16])
+def test_a_clipped_tone_is_never_decimated(period):
+    stream = clipped_tone(period)
+    factor, phase, _ = repeat_structure(stream[:65536])
+    assert (factor, phase) == (1, 0)
+    _, events = poll(FixedIq(lambda rate: stream))
+    assert events and all("rate_corrected" not in e.quality["flags"] for e in events)
+
+
+def four_fold(*lost):
+    return np.delete(np.repeat(noise(20_000, 0.01), 4), list(lost))[:65536]
+
+
+@pytest.mark.parametrize("stream", [
+    four_fold(32_769, 32_770),  # two copies of one group: the gcd of the distances drops to 2
+    four_fold(32_769, 40_001),  # one copy of each of two groups
+    np.delete(np.repeat(noise(40_000, 0.01), 2), 32_769)[:65536],  # 2-fold: the repeat share is only one half
+    np.repeat(noise(4096, 0.01), 32)[:65536],  # more repeats than can be undone
+], ids=["4x-lost-2-of-a-group", "4x-lost-2-apart", "2x-slip", "32x"])
+def test_repeats_that_cannot_be_undone_are_suspect(stream):
+    assert repeat_structure(stream) == (1, 0, True)
+    _, events = poll(FixedIq(lambda rate: stream))
+    assert all(e.quality == {"score": 0.5, "flags": ["uncalibrated", "rate_suspect"]} for e in events)
+
+
+def test_a_recording_too_short_for_the_longer_read_is_reported_not_failed(tmp_path):
+    n = 1024 * 64
+    path = tmp_path / "short.cf32"
+    np.repeat(noise(n // 2, 0.01), 4)[:n + 1000].tofile(path)  # one measurement, not four
+    adapter = SpectrumAdapter("sdr", "n", {"source": "file", "path": str(path), "period_s": 60})
+    for i in range(2):
+        events = adapter.poll(T0 + timedelta(seconds=60 * i))
+        assert len(events) == 4  # both bands
+        assert all(e.quality == {"score": 0.5, "flags": ["uncalibrated", "rate_suspect"]} for e in events)
+    assert "repeat_factor" not in adapter.health.resource

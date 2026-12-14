@@ -29,6 +29,8 @@ def describe(iq: np.ndarray) -> dict:
     factor, phase, suspect = repeat_structure(iq)
     runs = np.diff(np.concatenate(([0], changes, [len(iq)])))[:64]  # the first run may be a partial one
     lengths, counts = np.unique(runs, return_counts=True)
+    whole = np.diff(changes)  # every complete run in the buffer
+    mode = int(np.bincount(whole).argmax()) if len(whole) else 0
     return {
         "samples": len(iq),
         "adjacent_equal_share": round(float(same.mean()), 4) if len(same) else 0.0,
@@ -37,6 +39,7 @@ def describe(iq: np.ndarray) -> dict:
         "phase": phase,
         "suspect": suspect,
         "run_lengths_first_64": {int(length): int(count) for length, count in zip(lengths, counts, strict=True)},
+        "runs_not_multiple_of_mode": int(np.count_nonzero(whole % mode)) if mode else 0,
     }
 
 
