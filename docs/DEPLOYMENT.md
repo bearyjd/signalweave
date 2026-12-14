@@ -43,6 +43,111 @@ Home Assistant and any tool of yours its own account, and do not run a second co
 id. On upgrade, core's MQTT session id changes from `sw-core` to `core`; the old persistent session stays on
 the broker until it expires (7 days) and the edges re-send anything unacknowledged, so nothing is lost.
 
+## Pi edge quick start (not yet run)
+**Status: a draft. Neither these commands nor `scripts/pi_quickstart.py` has been run against a Pi.** A server on
+a Linux workstation, one edge node on a Raspberry Pi 5 with a bladeRF 2.0 micro (receive only, one 2 MSPS band at
+915 MHz) and simulated GPS, camera and weather sensors. No camera device is opened.
+
+The scripted way does everything below, checks the result, and removes the server stack, keys and edge again:
+```bash
+python3 scripts/pi_quickstart.py --host <user>@<pi> --dry-run   # prints every command, runs none
+python3 scripts/pi_quickstart.py --host <user>@<pi>             # about 45 min; evidence in research/overnight/
+```
+It uses ports 28301 and 28311 and the compose project `sw-int-srv`. The steps by hand, which leave a running
+system on the default ports, follow.
+
+### Once, with sudo
+On the Pi (Raspberry Pi OS Lite 64-bit, key login set up with `ssh-copy-id`):
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-venv python3-pip bladerf libbladerf-dev soapysdr-module-bladerf \
+  soapysdr-tools python3-soapysdr python3-numpy rsync
+```
+The workstation needs podman, podman-compose, openssl and rsync.
+
+### Once, without sudo
+On the Pi:
+```bash
+python3 -m venv --system-site-packages ~/sw-venv      # system site packages: SoapySDR comes from apt
+~/sw-venv/bin/pip install "jsonschema>=4.20" "paho-mqtt>=2.0"
+~/sw-venv/bin/python -c "import numpy, SoapySDR; print(SoapySDR.Device.enumerate('driver=bladerf'))"
+```
+The last line must list the radio. libbladeRF loads the FPGA image for your board from `~/.config/Nuand/bladeRF/`.
+If an existing `~/sw-venv` cannot import `SoapySDR`, recreate it as above. Without a working radio, use
+`type = "sim-sdr"` below (the script: `--sdr sim`).
+
+### 1. Server (workstation, in the repository)
+`LAN` is the workstation's address as the Pi reaches it; open port 8883 to the Pi if a firewall is on.
+```bash
+export LAN=192.168.x.y
+python3 scripts/init_secrets.py secrets --node node-pi --host $LAN
+SW_MQTT_BIND=$LAN podman-compose -f compose.secure.yml --profile server up -d --build
+podman exec -it signalweave_api_1 python -m signalweave_api.users add admin --role admin   # name: `podman ps`
+```
+The dashboard is `https://localhost:8443`; trust `secrets/ca.crt`.
+
+### 2. Code and keys (workstation)
+```bash
+export PI=<user>@<pi>
+git ls-files -z | rsync -a --from0 --files-from=- ./ $PI:signalweave/   # tracked files only
+ssh $PI 'mkdir -p -m 700 ~/sw-edge/secrets'
+scp secrets/ca.crt secrets/node-pi.password $PI:sw-edge/secrets/
+scp secrets/commands/node-pi.key $PI:sw-edge/secrets/
+ssh $PI 'chmod 600 ~/sw-edge/secrets/*'
+```
+Copy only these three secrets. The key lets the dashboard change this node's settings; leave it out to refuse that.
+
+### 3. Edge (on the Pi)
+```bash
+cat > ~/sw-edge/edge.toml <<'EOF'
+[node]
+id = "node-pi"
+clock = "real"
+tick_s = 1.0
+
+[privacy]
+profile = "production"
+
+[[adapter]]
+type = "sdr"
+id = "sdr"
+source = "soapy"
+driver = "driver=bladerf"
+period_s = 60
+bands = [{ name = "ism_915", center_hz = 915e6, sample_rate = 2e6 }]
+
+[[adapter]]
+type = "sim-gps"
+id = "gps"
+
+[[adapter]]
+type = "sim-vision"
+id = "cam"
+
+[[adapter]]
+type = "sim-weather"
+id = "wx"
+EOF
+cd ~/signalweave
+S=$HOME/sw-edge
+export PYTHONPATH=packages/event-schema:packages/plugin-sdk:packages/analytics:apps/edge:adapters/gps:adapters/sdr:adapters/vision:adapters/environment:simulations
+export SW_NODE_ID=node-pi SW_MQTT_HOST=192.168.x.y SW_MQTT_PORT=8883 SW_MQTT_USER=node-pi
+export SW_MQTT_CAFILE=$S/secrets/ca.crt SW_MQTT_PASSWORD_FILE=$S/secrets/node-pi.password
+export SW_COMMAND_KEY_FILE=$S/secrets/node-pi.key SW_REMOTE_STATE=$S/remote.json SW_SPOOL_PATH=$S/spool.db
+nohup ~/sw-venv/bin/python -m signalweave_edge.main $S/edge.toml >> $S/edge.log 2>&1 &
+echo $! > $S/edge.pid
+```
+This does not start again after a reboot; `infrastructure/systemd/` is the place to begin if it should.
+
+### 4. Look
+On the dashboard: Radio shows `ism_915` (levels are relative to the ADC full scale, flagged `uncalibrated`), and
+Admin shows `node-pi` under Nodes and its adapters, which an admin can switch off and on. If nothing arrives, read
+`~/sw-edge/edge.log` (see "When a node does not report").
+
+### Stop
+On the Pi: `kill "$(cat ~/sw-edge/edge.pid)"`. On the server: `podman-compose -f compose.secure.yml --profile
+server down` (`down -v` also deletes the stored data).
+
 ## Settings pushed from the dashboard
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
