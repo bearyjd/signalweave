@@ -1,10 +1,16 @@
 # Authored but never executed on GitHub. Verify each job on first push.
+# scripts/ci_local.sh runs the lint, test and image steps without a remote (docs/RELEASING.md).
+# Actions are referenced by tag, not by commit (ADR-0013 recommends pinning them).
 name: ci
 on: [push, pull_request]
 permissions: { contents: read }
+concurrency:   # a newer push replaces the running one, except on main
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -15,6 +21,7 @@ jobs:
       - run: node --check apps/api/signalweave_api/static/app.js
   dependencies:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -23,13 +30,18 @@ jobs:
   stack:
     runs-on: ubuntu-latest
     needs: test
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: ENGINE=docker COMPOSE="docker compose" BROKER_RESTART=1 tests/compose_smoke.sh
       - run: ENGINE=docker COMPOSE="docker compose" tests/compose_secure_smoke.sh
+      - run: ENGINE=docker COMPOSE="docker compose" tests/compose_profiles_smoke.sh
+      # These scripts have only been run with podman; Docker's seccomp profile may affect the plugin sandbox.
+      - run: ENGINE=docker tests/container_plugin_smoke.sh
   image:
     runs-on: ubuntu-latest
     needs: test
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
