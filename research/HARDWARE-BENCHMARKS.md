@@ -35,6 +35,7 @@
 | Date | What | Machine | Result |
 |---|---|---|---|
 | 2026-12-11 | YOLOX-nano 416, ONNX Runtime CPU, one 768x576 image, 50 runs incl. pre/post-processing | i9-12900H | 18.4 ms (1 thread), 9.8 ms (4 threads) |
+| 2026-12-14 | One-year summary (`scripts/bench_summary.py --days 365`, 951,920 synthetic events) | i9-12900H, load about 2 | 0.748 s median of 5 (0.734 to 0.760) |
 
 A Pi 5 is expected to be several times slower; measure it (B6).
 
