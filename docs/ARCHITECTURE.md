@@ -48,7 +48,7 @@ sequenceDiagram
 | `apps/api` | Local accounts, roles, queries, export/delete, metrics, dashboard | tested; headless-browser checked |
 | `apps/lab` | Consent store, synthetic fixtures, experiments | tested |
 | `adapters/gps` | sim, `gpsd` | gpsd tested against a fake server |
-| `adapters/sdr` | sim, `spectrum` (SoapySDR/file/synthetic) | DSP tested on synthetic IQ; SoapySDR untried |
+| `adapters/sdr` | sim, `spectrum` (SoapySDR/file/synthetic) | DSP tested on synthetic IQ; SoapySDR tried briefly on one bladeRF (experimental) |
 | `adapters/vision` | sim, `camera` (masks, detector, tracker, zones) | tested on video files; no camera |
 | `adapters/environment` | sim weather, enrolled `presence` | tested on a fixture neighbour table |
 | `packages/*` | Event schema and privacy policy, adapter SDK, analytics | tested |
@@ -60,6 +60,25 @@ and camera frames are never events: they stay inside the adapter that read them 
 preview frame may be written, if enabled).
 
 ## Architectural decision records
+
+| ADR | Title | Status |
+|---|---|---|
+| 0001 | Python for the MVP | accepted |
+| 0002 | MQTT v5 transport, SQLite spool, application-level acknowledgement | accepted |
+| 0003 | SQLite first | accepted |
+| 0004 | Privacy enforced in code, fail closed | accepted |
+| 0005 | Wrap mature projects | accepted |
+| 0006 | Licence | accepted |
+| 0007 | Lab is separate | accepted |
+| 0008 | Dependency-free dashboard | accepted (for the MVP) |
+| 0009 | Heartbeats distinguish quiet from blind | accepted |
+| 0010 | The server pushes settings to nodes | accepted |
+| 0011 | Third-party adapters run in a confined process | accepted; the feature is experimental |
+| 0012 | (number reserved; no record in this file yet) | - |
+| 0013 | Package hashes, image signing and pinned CI actions | proposed; not implemented |
+| 0014 | A container per plugin where the kernel has no Landlock | proposed; not implemented |
+| 0015 | Rain is rolled up per 15 minutes, and triggers keep the rollup in step with deletion | accepted |
+| 0016 | Node instance numbers and duplicate node id detection | accepted |
 
 ### ADR-0001: Python for the MVP
 Accepted. Revisit hot paths (IQ, inference) only if hardware benchmarks require it.
@@ -106,11 +125,6 @@ no build chain, no CDN, strict CSP. Revisit if the UI grows (zone editor, plugin
 ### ADR-0009: Heartbeats distinguish quiet from blind
 Accepted. Healthy adapters emit `sensor.health: ok` every 5 min. Gaps mark days incomplete so a
 power cut is not reported as an unusually quiet day.
-
-## Open questions
-- Zone polygons are in image space; world-space mapping would be needed for speed or distance.
-- Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
-- Whether to move detection to a server and ship frames over the LAN (privacy cost) or keep it on the Pi.
 
 ### ADR-0010: The server pushes settings to nodes
 Accepted (2026-12-12, by the project owner: "direct push"). An admin can change a node's settings from
@@ -381,3 +395,8 @@ would be a stable device identifier, which we do not collect.
 
 **Cost of reversing.** Low for detection. Removing the number from ids would make a restarted simulator's events
 new to core once.
+
+## Open questions
+- Zone polygons are in image space; world-space mapping would be needed for speed or distance.
+- Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
+- Whether to move detection to a server and ship frames over the LAN (privacy cost) or keep it on the Pi.

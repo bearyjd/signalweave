@@ -18,8 +18,8 @@ Nothing is *proven* on real hardware.
 | Zone entry/exit/dwell tracking | experimental | video files; crowded or occluded scenes untested |
 | Vehicle colour | experimental | solid-colour tests only |
 | Package detection | **unsupported** in practice | COCO has no parcel class (backpack/suitcase stand-in) |
-| Aggregate spectrum, occupancy, waterfall | hardware-dependent | synthetic IQ; no radio |
-| bladeRF throughput on Pi 5 | hardware-dependent | benchmark needed |
+| Aggregate spectrum, occupancy, waterfall | experimental | synthetic IQ; one brief rate check on a bladeRF (held sample blocks removed, 5 MSPS reads time out, levels unvalidated) |
+| bladeRF throughput on Pi 5 | hardware-dependent | B2: clean up to 20 MSPS requested, loses samples at 30; the radio delivers 4x the requested count, cause unknown |
 | GPS via gpsd | hardware-dependent | fake server |
 | Clock discipline via chrony, PPS | hardware-dependent | not integrated |
 | Enrolled household presence | experimental | fixture neighbour table; real phones sleep and may be missed |
@@ -30,5 +30,5 @@ Nothing is *proven* on real hardware.
 | Face/plate recognition research | not built | legal review first |
 | Unknown-visitor identification or biometric profiles | **unsupported by policy** | |
 | Production capture of IMSI/IMEI/MAC/BLE/TPMS identifiers | **unsupported by policy** | |
-| arm64 | unverified | wheels and base images exist; never run |
-| Docker, deployment across two hosts | unverified | |
+| arm64 | unverified | simulated edge run on a Pi 5 outside containers (B8/B10); wheels and base images exist; image never built |
+| Docker, deployment across two hosts | unverified | Docker untried; a Pi edge outside containers reached a workstation server over the LAN (B8/B10); container stacks not split across two hosts |

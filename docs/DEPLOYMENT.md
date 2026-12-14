@@ -11,7 +11,7 @@
 | `compose.secure.yml` `monitoring` | Prometheus scraping `/metrics` | same: scrapes over TLS |
 | `compose.secure.yml` `lab` | isolated lab container | runs; loopback only |
 
-Docker and arm64 are untried.
+Docker and the arm64 image build are untried.
 
 ## Single host
 
@@ -209,8 +209,12 @@ was removed on withdrawal.
   node whose clock is more than 15 minutes slow reads "silent" while it is running. A fast clock does the
   opposite: a node that stops reads "silent" late, by as much as its clock is ahead (up to about 1 h, beyond which
   core does not store its events). After a clock fault, reports core had deferred are stored over the following hours
-  as their times come due, so the table can flip between old and current reports repeatedly. After 7 days without
-  a report retention removes the last one, and the node reads "unknown" again.
+  as their times come due. Late ones do not replace newer ones: each report carries the process run and its number
+  within that run, and the table shows, for the run of the latest arrival, the highest number among the last 12
+  arrivals. A late report from an earlier run (the edge restarted in between) can still show until the next current
+  report arrives, and reports from an edge too old to send these numbers count by arrival alone, so for those the
+  table can flip between old and current. After 7 days without a report retention removes the last one, and the node
+  reads "unknown" again.
 - So a pending settings command reads "this node has settings pushes switched off" (started without
   `SW_COMMAND_KEY`: it ignores commands without answering) or "node silent since ..." (offline, or it cannot
   reach the broker). For a node that has never reported (an older edge) the server cannot tell the two apart, and a
@@ -225,8 +229,9 @@ database is larger.
 
 ## Real sensors
 Replace blocks in `infrastructure/docker/edge.toml`, grant the matching `devices:`, and build with
-`--build-arg EXTRAS="numpy opencv-python-headless onnxruntime"` for camera or SDR. None of this has
-been run with hardware.
+`--build-arg EXTRAS="numpy opencv-python-headless onnxruntime"` for camera or SDR. None of these blocks has
+been run with hardware in a container; outside one, the SDR `soapy` source was tried briefly on a Pi with one
+bladeRF (experimental, docs/HARDWARE.md).
 
 ```toml
 [[adapter]]

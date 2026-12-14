@@ -8,8 +8,10 @@ longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-
 
 ## Honest status
 
-**No physical sensor hardware has been used.** Everything below was tested with simulated data,
-video files, synthetic samples or fake servers.
+**Very little has met hardware, and nothing is `proven` on it.** One Raspberry Pi 5 with one bladeRF 2.0 micro has
+been used, receive-only: several benchmarks (one partly failed; [results](research/HARDWARE-BENCHMARKS.md)) and a
+brief try of the SDR adapter. No camera or GPS receiver has been used. Everything below was otherwise tested with
+simulated data, video files, synthetic samples or fake servers.
 
 | Area | State |
 |---|---|
@@ -19,10 +21,11 @@ video files, synthetic samples or fake servers.
 | Analytics: arrivals, dwell, occupancy, heatmap, anomalies | Tested on synthetic data only |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
 | Camera detection (YOLOX-nano), zones, tracking | Video files and one sample image; **no camera** |
-| SDR aggregate spectrum | Synthetic samples; **no radio** |
+| SDR aggregate spectrum | Synthetic samples; **experimental** on one bladeRF (padded sample blocks, 5 MSPS reads time out) |
 | GPS through `gpsd` | Fake server; **no receiver** |
 | Home Assistant discovery, Prometheus, separate server and edge stacks | Tested once on one host with synthetic data |
-| Docker, arm64/Raspberry Pi, two physical hosts, CI run | **Untried** |
+| Raspberry Pi 5 | A simulated edge (not in a container) delivered to a server over the LAN, through broker stops and an edge kill |
+| Docker, arm64 image build, container stacks across two physical hosts, CI run | **Untried** |
 | Face and plate recognition research | **Not built**, awaiting legal review |
 
 ## Try it without hardware

@@ -389,7 +389,21 @@ $("#login").onsubmit = async (ev) => {
     signedIn(await api("/api/me"));
   } catch (e) { $("#loginerror").textContent = e.message; }
 };
-$("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }).then(showLogin).catch(unlessSignedOut); };
+$("#logout").onclick = async () => {
+  let failed = false;
+  try {
+    // the time limit is for a server that never answers: the page must not stay filled while it hangs
+    await api("/api/logout", { method: "POST", signal: AbortSignal.timeout(10000) });
+  } catch (e) {
+    if (e instanceof SignedOut) return;  // the sign-in form is already up
+    failed = true;
+  }
+  showLogin();
+  // the session cookie is HttpOnly, so this page cannot drop it itself
+  $("#loginerror").textContent = failed
+    ? "This page was cleared, but the server could not end the session: reloading may sign you back in. Sign in and out again later."
+    : "";
+};
 $("#retention").onsubmit = async (ev) => {
   ev.preventDefault();
   const days = Object.fromEntries([...new FormData(ev.target)].map(([k, v]) => [k, Number(v)]));

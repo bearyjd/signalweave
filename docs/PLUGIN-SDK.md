@@ -61,7 +61,7 @@ supervisor carries on, so a slow `poll` is answered on a later tick. Its events 
 `node_id` it was constructed with and an `event_type` listed in `capabilities()`; anything else fails the
 adapter. `node.*` and `audit.*` types are the supervisor's alone and are refused even if listed, and no adapter
 may have the id `supervisor`. Tests: `tests/test_isolated_plugins.py` and `tests/plugins/probe_plugin.py`; a plugin
-inside the full compose stack is `tests/compose_plugin_smoke.sh` (written, not yet run).
+inside the full compose stack is `tests/compose_plugin_smoke.sh` (passed once, 2026-12-14, rootless podman on amd64).
 
 ### CPU limit (experimental)
 | Setting | Default | Meaning |

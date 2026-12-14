@@ -46,6 +46,44 @@ LEFTOVERS = """() => [
   ...[...document.querySelectorAll("#data input, #zonename")].filter((i) => i.value).map((i) => "typed " + i.name)]"""
 
 
+def sign_in(page, user: str, password: str) -> None:
+    page.fill("input[name=username]", user)
+    page.fill("input[name=password]", password)
+    page.click("#login button")
+    expect(page.locator("#whoname")).to_contain_text(user)
+    page.wait_for_selector(TABS["Overview"])
+
+
+def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
+    """Sign out while the server answers 500, then while it cannot be reached: the page is cleared all the same."""
+    requests: list[str] = []
+    page.on("request", lambda r: requests.append(r.url[len(URL):]))
+    for how, fail in (("a 500", lambda route: route.fulfill(status=500, body="broken")),
+                      ("no connection", lambda route: route.abort())):
+        sign_in(page, USER, PASSWORD)
+        tab("Admin")
+        tab("Overview")
+        before = page.evaluate(LEFTOVERS)
+        check(f"logout with {how}: the page is filled before signing out",
+              {"zones-map", "storage", "audit"} <= set(before), len(before))
+        page.route("**/api/logout", fail)
+        page.click("#logout")
+        expect(page.locator("#login")).to_be_visible()
+        left = page.evaluate(LEFTOVERS)
+        check(f"logout with {how}: the page is cleared",
+              not left and page.locator("#tabs").is_hidden() and page.locator("#who").is_hidden(), left or "")
+        expect(page.locator("#loginerror")).to_contain_text("could not end the session")
+        check(f"logout with {how}: it says the session was not ended", True)
+        page.unroute("**/api/logout")
+    count = len(requests)
+    page.wait_for_timeout(11000)  # longer than the refresh interval
+    check("failed logout: no refresh timer survives", len(requests) == count, requests[count:] or "")
+    # the one failed answer was made up here; any other 500 still fails the run
+    check("failed logout: the made-up 500 was seen", (500, "/api/logout") in bad_responses)
+    if (500, "/api/logout") in bad_responses:
+        bad_responses.remove((500, "/api/logout"))
+
+
 def role_handover(page, tab, signed_out: list[bool]) -> None:
     """An admin signs out with a refresh still loading, then a viewer signs in without reloading the page."""
     requests: list[str] = []
@@ -63,15 +101,8 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.route("**/api/presence", on_presence)
     page.route("**/api/preview", lambda route: route.fulfill(content_type="image/png", body=PIXEL))
 
-    def sign_in(user: str, password: str) -> None:
-        page.fill("input[name=username]", user)
-        page.fill("input[name=password]", password)
-        page.click("#login button")
-        expect(page.locator("#whoname")).to_contain_text(user)
-        page.wait_for_selector(TABS["Overview"])
-
     signed_out[0] = False
-    sign_in(USER, PASSWORD)
+    sign_in(page, USER, PASSWORD)
     tab("Admin")
     page.fill("input[name=since]", "2026-01-01")
     tab("Overview")
@@ -98,7 +129,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.click("#logout")
     expect(page.locator("#login")).to_be_visible()
     hold[0] = False
-    sign_in(VIEWER, VIEWER_PASSWORD)
+    sign_in(page, VIEWER, VIEWER_PASSWORD)
     signed_out[0] = False
     check("handover: the second user is a viewer", page.inner_text("#whoname") == f"{VIEWER} (viewer)")
     left = page.evaluate(LEFTOVERS)
@@ -271,6 +302,8 @@ def main() -> None:
         expect(page.locator("#login")).to_be_visible()
         status = page.request.get(URL + "/api/me").status
         check("sign out ends the session", status == 401, status)
+
+        logout_failure(page, tab, bad_responses)
 
         if VIEWER and VIEWER_PASSWORD:
             role_handover(page, tab, signed_out)
