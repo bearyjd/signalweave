@@ -27,6 +27,7 @@ bit appears during a receive test (B2 and the soak); the whole run stops if the 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -359,10 +360,11 @@ class Run:
 
     def thermal_watch(self, allow_throttle: bool, limit: float = THERMAL_ABORT_C, baseline: int = 0):
         def watch() -> None:
+            now = self.pi_epoch()  # before the sample: a slow SSH call must not age a fresh one
             s = self.last_sample()
             if not s:
                 raise Abort("no sample from the sampler on the Pi: temperature unknown")
-            age = self.pi_epoch() - s["epoch"]
+            age = now - s["epoch"]
             if age > SAMPLE_STALE_S:
                 raise Abort(f"the sampler on the Pi is stale: newest sample is {age} s old")
             if s["temp_c"] >= limit:
@@ -826,11 +828,12 @@ class Run:
             )
             started, done = time.monotonic(), False
             try:
-                while time.monotonic() < started + chunk + 90:
+                while True:
+                    # marker first: an outage below can overrun the deadline after the receiver has finished
                     done = self.ssh(f"test -e {self.rd}/soak_rx{chunk_i}.done && echo y || echo n").stdout.startswith(
                         "y"
                     )
-                    if done:
+                    if done or time.monotonic() >= started + chunk + 90:
                         break
                     time.sleep(min(d["snapshot"], WATCH_EVERY_S))
                     watch()
@@ -848,6 +851,10 @@ class Run:
                 self.log(f"soak aborted: {e}")
                 self.ssh("pkill -x rxbench; true", check=False)
                 break
+            except Exception:
+                with contextlib.suppress(Exception):  # the first error is the one to report
+                    self.ssh("pkill -x rxbench; true", check=False)
+                raise
             ran = time.monotonic() - started
             if not done:
                 self.ssh("pkill -x rxbench; true", check=False)

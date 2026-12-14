@@ -297,3 +297,49 @@ def test_a_soak_chunk_that_ends_at_once_or_never_fails_the_soak_without_a_second
     res = rig.soak()
     assert res["status"] == "FAIL" and why in " ".join(res["reasons"])
     assert res["rx_chunks"] == 1 and sum("--seconds" in (stdin or "") for _, stdin in rig.sent) == 1
+
+
+@pytest.mark.parametrize("latency", [0.0, 0.3, 1.0])
+def test_an_outage_that_overruns_a_chunk_end_does_not_fail_a_finished_receiver(rig, latency):
+    rig.d = po.FULL  # the outage due at 3600 s starts just before a chunk ends and outlasts its deadline
+    plain_ssh = rig.ssh
+
+    def ssh(*args, **kwargs):
+        po.time.now += latency
+        return plain_ssh(*args, **kwargs)
+
+    def spool_state():
+        broker = [a[1] for a in rig.local if a[:2] in (["podman", "stop"], ["podman", "start"])]
+        return {"all": [], "acked": [], "backlog": 10 if broker[-1:] == ["stop"] else 0}
+
+    def fetch(remote, name):
+        (rig.out / name).write_text(po.json.dumps(GOOD) if name.endswith("json") else "")
+        return True
+
+    rig.ssh, rig.spool_state, rig.fetch, rig.last_sample = ssh, spool_state, fetch, sample
+    rig.stack = {"produced": set(), "acked": set()}
+    res = rig.soak()
+    assert res["outages"] and res["status"] != "FAIL", res["reasons"]
+    assert "ERROR" not in res["rx_chunk_verdicts"] and "did not finish" not in " ".join(res["reasons"])
+    assert "pkill -x rxbench; true" not in commands(rig)
+
+
+def test_an_error_in_the_soak_stops_the_receiver_and_propagates(rig):
+    def snapshot(produced, acked):
+        raise RuntimeError("core query failed")
+
+    rig.snapshot, rig.last_sample = snapshot, sample
+    rig.stack = {"produced": set(), "acked": set()}
+    with pytest.raises(RuntimeError, match="core query failed"):
+        rig.soak()
+    assert "pkill -x rxbench; true" in commands(rig)
+
+
+def test_slow_ssh_does_not_make_a_fresh_sample_look_stale(rig):
+    def over_ssh(value):
+        po.time.now += po.SAMPLE_STALE_S + 10
+        return value()
+
+    rig.pi_epoch = lambda: over_ssh(lambda: int(po.time.now))
+    rig.last_sample = lambda: over_ssh(lambda: sample(epoch=int(po.time.now)))
+    rig.thermal_watch(False)()
