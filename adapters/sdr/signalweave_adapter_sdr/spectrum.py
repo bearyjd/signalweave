@@ -1,6 +1,6 @@
 """Receive-only aggregate spectrum measurements.
 
-IQ samples live only inside `poll`: what leaves is band power, noise floor, occupancy and a coarse
+IQ samples live only as long as one measurement: what leaves is band power, noise floor, occupancy and a coarse
 spectrum (too coarse and too slow to carry content). Nothing is demodulated, and no source has a
 transmit path. The SoapySDR source is experimental: tried only briefly, on one bladeRF 2.0 micro.
 
@@ -14,6 +14,12 @@ Each measurement is therefore checked: a clean k-fold repetition is undone by ke
 k (flag `rate_corrected`), and many repeats without a clean structure are only reported (flag
 `rate_suspect`). Wrong rates that do not repeat samples are not detected.
 
+`poll` never waits for a radio: a source that can block (`blocking = True`, which SoapySDR is) is
+opened, read and evaluated on a worker thread, one measurement at a time. `poll` starts it and a later
+`poll` hands out its events (stamped with the time it was started) or raises its error. A driver call
+that does not return cannot be interrupted: `poll` then raises until it does, and no second
+measurement is started beside it. Synthetic and file sources cannot stall and are measured inside `poll`.
+
 A second form, seen on that radio through SoapySDR: short blocks of real samples, each followed
 by its last value held for three times as long (`held_blocks`). The held copies are removed in the
 same way and under the same flags.
@@ -25,6 +31,7 @@ calibration_db, driver (soapy args, e.g. "driver=bladerf"), gain_db, path (cf32 
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from datetime import datetime
 from typing import Protocol
@@ -38,6 +45,13 @@ log = logging.getLogger("signalweave.sdr")
 
 DEFAULT_BANDS = [{"name": "wifi_2g4", "center_hz": 2.437e9, "sample_rate": 20e6},
                  {"name": "ism_433", "center_hz": 433.92e6, "sample_rate": 2e6}]
+STUCK_S = 30.0  # beyond a read's own deadline: then the driver is taken to be stuck
+STOP_WAIT_S = 2.0  # how long `stop` waits for a measurement to be abandoned
+
+
+def read_deadline(n: int, sample_rate: float) -> float:
+    """Seconds a source may take for n samples."""
+    return max(2.0, 4 * n / sample_rate + 1.0)
 
 
 class IqSource(Protocol):
@@ -87,9 +101,12 @@ class FileIq:
 class SoapyIq:
     """RX through SoapySDR (system package). Only RX stream calls are ever made."""
 
+    blocking = True
+
     def __init__(self, args: str = "driver=bladerf", gain_db: float | None = None):
         import SoapySDR
 
+        self.cancelled = threading.Event()  # set: give up the read in progress
         self._s = SoapySDR
         self._dev = SoapySDR.Device(args)
         if gain_db is not None:
@@ -101,13 +118,15 @@ class SoapyIq:
         self._dev.setSampleRate(rx, 0, float(sample_rate))
         self._dev.setFrequency(rx, 0, float(center_hz))
         self._dev.activateStream(self._stream)
-        deadline = time.monotonic() + max(2.0, 4 * n / sample_rate + 1.0)  # never hang the supervisor
+        deadline = time.monotonic() + read_deadline(n, sample_rate)  # never hang the measurement
         nothing_yet = getattr(self._s, "SOAPY_SDR_TIMEOUT", -1)
         try:
             out = np.empty(n, np.complex64)
             chunk = np.empty(65536, np.complex64)
             discard, got, overflow = 8192, 0, False  # settle after retuning
             while time.monotonic() < deadline:
+                if self.cancelled.is_set():
+                    raise OSError("SDR read cancelled")
                 r = self._dev.readStream(self._stream, [chunk], len(chunk), timeoutUs=200_000)
                 if r.ret == self._s.SOAPY_SDR_OVERFLOW:
                     overflow = True
@@ -291,6 +310,19 @@ def measure(psd: np.ndarray, threshold_db: float) -> tuple[float, float, float]:
     return float(db(clean.sum())), float(db(floor_bin * len(psd))), occupancy
 
 
+class _Job:
+    """One measurement on a worker thread."""
+
+    def __init__(self, started: datetime):
+        self.started = started
+        self.cancel = threading.Event()
+        self.done = False
+        self.due = time.monotonic() + STUCK_S  # opening; every read moves it
+        self.result: tuple[list, int] | None = None
+        self.error: Exception | None = RuntimeError("SDR measurement ended without a result")
+        self.thread: threading.Thread
+
+
 class SpectrumAdapter(SensorAdapter):
     adapter_name = "spectrum"
 
@@ -299,6 +331,8 @@ class SpectrumAdapter(SensorAdapter):
         self._source = source
         self.synthetic = self.config.get("source") == "synthetic"
         self._last: datetime | None = None
+        self._job: _Job | None = None
+        self._lock = threading.Lock()  # who closes the source: `stop` or the worker
         self._factors: dict[str, tuple[int, int]] = {}  # per band: last (repeat factor, held block period)
         self.bands = self.config.get("bands", DEFAULT_BANDS)
         for band in self.bands:
@@ -320,16 +354,35 @@ class SpectrumAdapter(SensorAdapter):
         raise ValueError(f"unknown IQ source {kind!r}")
 
     def stop(self) -> None:
+        job = self._job
+        if job:
+            with self._lock:
+                job.cancel.set()
+                running = not job.done
+            if running:
+                job.thread.join(STOP_WAIT_S)
+                if job.thread.is_alive():  # the source is in use: the worker closes it when the driver returns
+                    log.warning("%s: the radio does not answer; its stream is closed when it does", self.sensor_id)
+                    super().stop()
+                    return
+            self._job = None
         self._close()
         super().stop()
 
     def _close(self) -> None:
-        if self._source:
-            self._source.close()
-        self._source = None
+        source, self._source = self._source, None  # forgotten even if closing fails
+        if source:
+            source.close()
 
     def _read(self, band: dict, n: int) -> tuple[np.ndarray, bool]:
+        job = self._job
         try:
+            if job:
+                job.due = time.monotonic() + read_deadline(n, band["sample_rate"]) + STUCK_S
+                if hasattr(self._source, "cancelled"):
+                    self._source.cancelled = job.cancel
+                if job.cancel.is_set():
+                    raise OSError("SDR read cancelled")
             return self._source.read(band["center_hz"], band["sample_rate"], n)
         except ValueError:
             raise  # the request cannot be met; the source itself is fine
@@ -378,8 +431,55 @@ class SpectrumAdapter(SensorAdapter):
         return clean, overflow, factor, suspect
 
     def poll(self, now: datetime):
+        job = self._job
+        if job and job.thread.is_alive():
+            if time.monotonic() > job.due:
+                raise TimeoutError("SDR measurement is stuck: a driver call does not return")
+            return []
+        if job:
+            self._job = None
+            if not job.cancel.is_set():  # abandoned by `stop`: neither its events nor its error count
+                if job.error:
+                    raise job.error
+                return self._publish(job.started, *job.result)
         if seconds_since(now, self._last) < float(self.config.get("period_s", 60)):
             return []
+        blocking = (getattr(self._source, "blocking", False) if self._source
+                    else self.config.get("source", "soapy") == "soapy")
+        if not blocking:
+            return self._publish(now, *self._measure_all(now))
+        self._job = job = _Job(now)
+        job.thread = threading.Thread(target=self._work, args=(job,), name=f"sdr-{self.sensor_id}", daemon=True)
+        job.thread.start()
+        return []
+
+    def _work(self, job: _Job) -> None:
+        try:
+            job.result = self._measure_all(job.started)
+            job.error = None
+        except Exception as exc:  # noqa: BLE001 - raised again by the next poll
+            exc.__context__ = None
+            job.error = exc.with_traceback(None)  # a traceback would keep the samples alive
+        finally:
+            with self._lock:
+                job.done = True
+                if job.cancel.is_set():
+                    try:
+                        self._close()
+                    except Exception as exc:  # noqa: BLE001 - nobody is left to tell
+                        log.warning("%s: closing the radio failed: %s", self.sensor_id, type(exc).__name__)
+
+    def _publish(self, when: datetime, events: list, worst: int) -> list:
+        if worst > 1:
+            self.health.resource["repeat_factor"] = float(worst)
+        else:
+            self.health.resource.pop("repeat_factor", None)
+        self._last = when
+        self.health.events_emitted += len(events)
+        return events
+
+    def _measure_all(self, now: datetime) -> tuple[list, int]:
+        """(events, largest repeat factor) for all bands."""
         if self._source is None:
             self._source = self._open()
         fft = int(self.config.get("fft_size", 1024))
@@ -418,10 +518,4 @@ class SpectrumAdapter(SensorAdapter):
                 events.append(make_event(event_type="rf.spectrum", retention_category="short", metadata={
                     "band": band["name"], "center_hz": band["center_hz"], "span_hz": band["sample_rate"],
                     "bins_dbm": [round(float(v) + shift, 1) for v in db(grouped)]}, **common))
-        if worst > 1:
-            self.health.resource["repeat_factor"] = float(worst)
-        else:
-            self.health.resource.pop("repeat_factor", None)
-        self._last = now
-        self.health.events_emitted += len(events)
-        return events
+        return events, worst

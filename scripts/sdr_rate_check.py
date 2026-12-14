@@ -83,7 +83,13 @@ def check_adapter(driver: str) -> bool:
     record: dict = {"step": "adapter_poll"}
     started = time.monotonic()
     try:
-        events = adapter.poll(datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        events = adapter.poll(now)
+        while not events and time.monotonic() - started < 120:  # measured off the poll thread
+            time.sleep(0.05)
+            events = adapter.poll(now)
+        if not events:
+            record["error"] = "no result within 120 s"
         record["events"] = [{"event_type": e.event_type, "metadata": e.metadata, "quality": e.quality}
                             for e in events]
     except Exception as exc:  # noqa: BLE001
