@@ -111,7 +111,10 @@ def main() -> None:
 
         tab("Admin")
         check("admin: storage listed", rows("#storage") >= 2, rows("#storage"))
-        check("admin: nodes listed", rows("#nodes") >= 1, rows("#nodes"))
+        # an empty table still has a "No data yet." row, so look for the nodes the server names
+        nodes = [n["node_id"] for n in page.request.get(URL + "/api/nodes").json()]
+        listed = page.locator("#nodes tr td:first-child").all_inner_texts()
+        check("admin: nodes listed", nodes and all(any(t.startswith(n) for t in listed) for n in nodes), listed)
         check("admin: audit chain intact", page.inner_text("#chain") == "Hash chain intact.", page.inner_text("#chain"))
         check("admin: adapters listed", rows("#adapters") >= 1, rows("#adapters"))
         check("admin: an admin can switch adapters", page.locator("#adapters button").count() >= 1,
