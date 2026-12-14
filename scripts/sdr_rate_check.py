@@ -1,0 +1,103 @@
+"""Receive-only diagnostic: does the SDR deliver each sample more than once?
+
+    PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py
+
+Reads 262144 samples at 915 MHz for each of 1, 2 and 5 MSPS through the adapter's SoapySDR source and
+prints one JSON object per rate, then runs one `SpectrumAdapter.poll` and prints what it would publish.
+It only ever receives. No sample is printed, stored or sent: only counts, shares and band aggregates.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from datetime import datetime, timezone
+
+import numpy as np
+from signalweave_adapter_sdr.spectrum import SoapyIq, SpectrumAdapter, repeat_structure
+
+CENTER_HZ = 915e6
+RATES = (1e6, 2e6, 5e6)
+SAMPLES = 262144
+
+
+def describe(iq: np.ndarray) -> dict:
+    """Numbers about how samples repeat. Nothing here can be turned back into samples."""
+    same = iq[1:] == iq[:-1]
+    changes = np.flatnonzero(~same) + 1
+    factor, phase, suspect = repeat_structure(iq)
+    runs = np.diff(np.concatenate(([0], changes, [len(iq)])))[:64]  # the first run may be a partial one
+    lengths, counts = np.unique(runs, return_counts=True)
+    return {
+        "samples": len(iq),
+        "adjacent_equal_share": round(float(same.mean()), 4) if len(same) else 0.0,
+        "gcd": int(np.gcd.reduce(np.diff(changes))) if len(changes) > 1 else 0,
+        "factor": factor,
+        "phase": phase,
+        "suspect": suspect,
+        "run_lengths_first_64": {int(length): int(count) for length, count in zip(lengths, counts, strict=True)},
+    }
+
+
+def emit(record: dict) -> None:
+    print(json.dumps(record), flush=True)
+
+
+def failure(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"[:200]
+
+
+def check_rates(driver: str) -> bool:
+    try:
+        source = SoapyIq(driver)
+    except Exception as exc:  # noqa: BLE001 - a diagnostic reports whatever goes wrong
+        emit({"step": "open", "error": failure(exc)})
+        return False
+    ok = True
+    try:
+        for rate in RATES:
+            record: dict = {"step": "read", "sample_rate": rate, "center_hz": CENTER_HZ}
+            started = time.monotonic()
+            try:
+                iq, overflow = source.read(CENTER_HZ, rate, SAMPLES)
+                record.update(describe(iq), overflow=overflow)
+            except Exception as exc:  # noqa: BLE001 - the other rates are still worth trying
+                record["error"], ok = failure(exc), False
+            record["wall_s"] = round(time.monotonic() - started, 3)
+            emit(record)
+    finally:
+        source.close()
+    return ok
+
+
+def check_adapter(driver: str) -> bool:
+    band = {"name": "ism_915", "center_hz": CENTER_HZ, "sample_rate": 2e6}
+    adapter = SpectrumAdapter("sdr-check", "sdr-check", {"source": "soapy", "driver": driver, "bands": [band]})
+    record: dict = {"step": "adapter_poll"}
+    started = time.monotonic()
+    try:
+        events = adapter.poll(datetime.now(timezone.utc))
+        record["events"] = [{"event_type": e.event_type, "metadata": e.metadata, "quality": e.quality}
+                            for e in events]
+    except Exception as exc:  # noqa: BLE001
+        record["error"] = failure(exc)
+    finally:
+        adapter.stop()
+    record["repeat_factor"] = adapter.health.resource.get("repeat_factor", 1.0)
+    record["wall_s"] = round(time.monotonic() - started, 3)
+    emit(record)
+    return "error" not in record
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--driver", default="driver=bladerf", help="SoapySDR device arguments")
+    args = parser.parse_args(argv)
+    rates_ok = check_rates(args.driver)
+    adapter_ok = check_adapter(args.driver)
+    return 0 if rates_ok and adapter_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
