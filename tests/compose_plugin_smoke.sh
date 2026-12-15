@@ -53,11 +53,11 @@ count() {
 }
 events_of() { count "select count(*) from events where sensor_id='$1' and event_type='$2'"; }
 
-# The plugin's events. Its config requires cpu, rlimit, landlock and seccomp, and the node accepts nothing from
+# The plugin's events. Its config requires cpu, rlimit, landlock, seccomp and signals_scoped, and the node accepts nothing from
 # a plugin that does not report all of them.
 n=0
 for _ in $(seq 30); do n=$(events_of node-a-plugin weather.observation 2>/dev/null || echo 0); [ "$n" -ge 5 ] && break; sleep 2; done
-[ "$n" -ge 5 ] && ok "the plugin's events reach core ($n), all four sandbox layers required" || die "plugin events: $n"
+[ "$n" -ge 5 ] && ok "the plugin's events reach core ($n), all five sandbox layers required" || die "plugin events: $n"
 [ "$(count "select count(*) from events where sensor_id='node-a-plugin' and event_type='weather.observation' and synthetic=0")" = 0 ] \
   && ok "they are marked synthetic" || die "plugin events not marked synthetic"
 

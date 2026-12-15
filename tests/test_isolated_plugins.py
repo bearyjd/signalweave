@@ -410,6 +410,33 @@ def test_seccomp_lets_a_plugin_signal_only_itself(arch):
     assert decide(arch, n["pidfd_send_signal"], 3) == "eperm"
 
 
+def test_a_kernel_without_signal_scope_refuses_the_plugin_by_default(adapter):
+    a = adapter()
+    assert "signals_scoped" in a.require
+    a._state = "starting"
+    report = {k: True for k in sandbox.LAYERS} | {"signals_scoped": False}  # as a kernel below Landlock ABI 6 reports
+    with pytest.raises(ValueError, match="sandbox layers missing: signals_scoped"):
+        a._take({"ok": True, "capabilities": {}, "sandbox": report, "sdk": 1, "name": "x", "version": "1"})
+    a.require = [k for k in a.require if k != "signals_scoped"]  # shortening `require` is the documented opt-out
+    a._state = "starting"
+    try:
+        a._take({"ok": True, "capabilities": {}, "sandbox": report, "sdk": 1, "name": "x", "version": "1"})
+    except ValueError as exc:
+        assert "sandbox layers missing" not in str(exc)
+    except (KeyError, TypeError):
+        pass  # the fake message is not a full reply; only the layer check matters here
+
+
+def test_a_deleted_launch_directory_is_a_clear_error(adapter, tmp_path, monkeypatch):
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    a = adapter()
+    with pytest.raises(RuntimeError, match="launch directory was deleted"):
+        a.start()
+
+
 def test_the_filter_stops_a_process_signalling_its_parent_whatever_landlock_offers():
     code = ("import os, sys\nfrom signalweave_sdk import sandbox\nassert sandbox._seccomp()['seccomp']\n"
             "try:\n os.kill(os.getppid(), 0)\nexcept PermissionError:\n sys.exit(0)\nsys.exit(1)\n")

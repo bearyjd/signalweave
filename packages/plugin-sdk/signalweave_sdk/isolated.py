@@ -291,10 +291,13 @@ class IsolatedAdapter(SensorAdapter):
 
     def _spawn(self) -> None:
         self._kill()
+        try:
+            cwd = os.path.realpath(os.getcwd())  # `python -m` puts it first on sys.path; it is not what imports need
+        except FileNotFoundError:
+            raise RuntimeError("the launch directory was deleted; restart the edge from one that exists") from None
         self._last_spawn = self._since = self._cpu_sampled = time.monotonic()
         self._cpu.new_process()
         self._scratch = tempfile.mkdtemp(prefix="sw-plugin-")
-        cwd = os.path.realpath(os.getcwd())  # `python -m` puts it first on sys.path; it is not what imports need
         paths = os.pathsep.join([*self.read_paths, *(p for p in sys.path if p and p != "/" and os.path.exists(p)
                                                      and os.path.realpath(p) != cwd)])
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONPATH": paths, "PYTHONDONTWRITEBYTECODE": "1",
