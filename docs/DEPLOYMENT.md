@@ -273,7 +273,9 @@ A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and trac
 camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped
 with the frame's time. Tracking matches boxes between consecutive detections, so a low `max_fps` misses people who
 move fast, and a higher one costs CPU. `min_hits` counts frames, so at a higher rate it spans less time, and so does
-the background model of `detector = "motion"`. Video files are still processed one frame per tick. Experimental.
+the background model of `detector = "motion"`. Video files are still processed one frame per tick. Stopping the
+node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
+to end. Experimental.
 
 The presence adapter runs `ip -s neigh show` (package `iproute2`) against the host's neighbour table.
 The image has no `iproute2`, so run it on bare metal (`infrastructure/systemd/`), or add the package and

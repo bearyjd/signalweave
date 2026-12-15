@@ -30,8 +30,8 @@
 - [ ] Monitor (QDTECH MPI7002): the Pi detects it at the right mode; the user reported that it needs its own power feed (not measured).
 - [ ] gpsd adapter against a real receiver; chrony offset/jitter as clock-quality input.
 - [ ] Camera: detector accuracy and false positives on the actual scene; zone and mask setup.
-- [ ] Camera: count a real person walking through a live source (experimental; tried with fake frames only). In five
-  60 s runs at 30 fps with nobody known to be in view, the detector reported a "vehicle" in most frames and a
+- [ ] Camera: count a real person walking through a live source (experimental; tried with fake frames only). In the five
+  60 s runs at 30 fps (of eleven), with nobody known to be in view, the detector reported a "vehicle" in most frames and a
   "person" 7 times (2026-12-15); what caused that is unknown.
 - [ ] Camera: onnxruntime's spinning idle threads cost roughly 35 to 50% of a core at 5 detections a second on the Pi
   (diagnostic run); decide whether the detector should turn spinning off.

@@ -158,19 +158,25 @@ def test_a_live_camera_recovers_after_a_long_dropout(monkeypatch):
         def close(self, wait=0.2):
             pass
 
-    reader = Reader()
-    monkeypatch.setattr(cam, "_open", lambda: setattr(cam, "_reader", reader))
+    opened = []  # a new reader for every opening: nothing received yet, as with a real camera
 
-    reader.received += 1
+    def reopen():
+        opened.append(Reader())
+        cam._reader = opened[-1]
+
+    monkeypatch.setattr(cam, "_open", reopen)
+
     cam.poll(at(0))
+    opened[-1].received += 1
+    cam.poll(at(1))
     with pytest.raises(TimeoutError):
         cam.poll(at(20))
     assert cam.poll(at(30)) == []  # reopened: a fresh grace period, not an immediate timeout
-    reader.received += 1
+    assert len(opened) == 2
+    opened[-1].received += 1
     cam.poll(at(35))
     assert cam._reader is not None
     cam._close()
-    reader.received = 0
     cam.poll(at(40))  # a camera that never delivers a first frame must also fail
     with pytest.raises(TimeoutError):
         cam.poll(at(60))

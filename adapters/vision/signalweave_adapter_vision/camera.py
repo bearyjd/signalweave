@@ -30,8 +30,8 @@ from .zones import apply_masks, parse_zones
 FRAME_STALE_S = 10.0
 MAX_FPS = 8.0  # see docs/HARDWARE.md for what it costs on a Pi 5
 MAX_QUEUED = 1000  # events waiting for a poll; beyond that the oldest are dropped
-STUCK_S = 30.0  # one detection (or loading the model) taking longer is taken to be stuck
-STOP_WAIT_S = 2.0  # how long `stop` waits for a detection to end
+STUCK_S = 30.0  # one detection, or loading the model, taking longer is taken to be stuck
+STOP_WAIT_S = 2.0  # how long `stop` waits for a detection or a model load to end
 log = logging.getLogger("signalweave.camera")
 _IMPORTS = threading.Lock()
 
@@ -72,6 +72,8 @@ class _LiveReader:
         finally:
             if capture is not None:
                 capture.release()
+            with self._lock:  # keep no picture once the stream is over
+                self._frame, self._taken = None, self._seq
             self.new.set()
 
     @property
@@ -106,16 +108,17 @@ class _LiveWorker:
         self.reader, self._prepare, self._process, self._period = reader, prepare, process, period
         self.cancel = threading.Event()
         self.processed = 0
-        self.busy_since: float | None = None
+        self.loading_since: float | None = None
+        self.detecting_since: float | None = None
         self.error: Exception | None = None
         self.thread = threading.Thread(target=self._run, name=name, daemon=True)
         self.thread.start()
 
     def _run(self) -> None:
         try:
-            self.busy_since = time.monotonic()
+            self.loading_since = time.monotonic()
             self._prepare()
-            self.busy_since = None
+            self.loading_since = None
             due = time.monotonic()
             while not self.cancel.wait(max(0.0, due - time.monotonic())):
                 self.reader.new.clear()  # before looking, so that no frame goes unnoticed
@@ -123,20 +126,20 @@ class _LiveWorker:
                 if item is None:
                     self.reader.new.wait(0.1)
                     continue
-                started = self.busy_since = time.monotonic()
+                started = self.detecting_since = time.monotonic()
                 self._process(*item, self.cancel)
-                item = self.busy_since = None
+                item = self.detecting_since = None
                 self.processed += 1
                 due = max(due + self._period, started)  # an even rate, without catching up after a pause
         except Exception as exc:  # noqa: BLE001 - raised again by the next poll
-            exc.__context__ = None
+            exc.__context__ = exc.__cause__ = None  # their tracebacks would keep the frame alive too
             self.error = exc.with_traceback(None)  # a traceback would keep the frame alive
 
     def stop(self, wait: float) -> None:
-        """A worker inside a detection is only waited for as long as `wait` says; an idle one ends at once."""
+        """A worker loading or detecting is only waited for as long as `wait` says; an idle one ends at once."""
         self.cancel.set()
         self.reader.close(wait=min(wait, 0.2))
-        self.thread.join(wait or (0 if self.busy_since else 0.2))
+        self.thread.join(wait or (0 if self.loading_since or self.detecting_since else 0.2))
 
 
 def _capture(source):
@@ -163,6 +166,8 @@ class CameraAdapter(SensorAdapter):
         self._reader: _LiveReader | None = None
         self._worker: _LiveWorker | None = None
         self._retired: threading.Thread | None = None  # an abandoned worker still inside a detection
+        self._load_lock = threading.Lock()  # an abandoned worker may still be loading the model
+        self._fault: Exception | None = None  # found by a poll that had events to hand out: raised by the next
         self._file = None
         max_fps = float(self.config.get("max_fps", MAX_FPS))
         if not 0 < max_fps < float("inf"):
@@ -231,7 +236,9 @@ class CameraAdapter(SensorAdapter):
         return frame
 
     def stop(self) -> None:
+        """Blocks for up to 2.2 s per camera while a detection or a model load is under way."""
         self._close(wait=STOP_WAIT_S)
+        self._fault = None
         with self._lock:
             self._events.clear()  # switched off: nothing is left over for a later start
         super().stop()
@@ -241,7 +248,8 @@ class CameraAdapter(SensorAdapter):
         worker, self._worker = self._worker, None
         if worker:
             worker.stop(wait)
-            if worker.thread.is_alive():
+            # one still loading ends without detecting; its successor waits for the load
+            if worker.thread.is_alive() and not worker.loading_since:
                 self._retired = worker.thread
         elif self._reader:
             self._reader.close(wait=min(wait, 0.2))
@@ -249,9 +257,10 @@ class CameraAdapter(SensorAdapter):
             self._file.release()
         self._reader = self._file = None
         self._last_frame_at = self._opened_at = None  # a reopened stream gets a fresh grace period
-        self._frames_seen, self._preview_error = 0, None
-        if path := self.config.get("preview_path"):  # do not leave a picture of the property behind
-            with self._preview_lock:
+        self._frames_seen = 0
+        with self._preview_lock:  # after any write under way, so that its error cannot outlive this camera
+            self._preview_error = None
+            if path := self.config.get("preview_path"):  # do not leave a picture of the property behind
                 for leftover in (path, f"{path}.tmp"):
                     try:
                         os.remove(leftover)
@@ -261,10 +270,20 @@ class CameraAdapter(SensorAdapter):
     def poll(self, now: datetime):
         if self._detector is None and not self._is_live():
             self._detector = self._make_detector()
+        if self._fault:
+            fault, self._fault = self._fault, None
+            raise fault  # what is queued waits for the poll after this one
         events = self._collect()
-        if not events:  # otherwise hand those out first: whatever is wrong is still wrong at the next poll
+        try:
             self._advance(now)
-            events = self._collect()  # a file's frame was processed just now
+        except Exception as exc:
+            events += self._collect()
+            if not events:
+                raise
+            exc.__context__ = exc.__cause__ = None
+            self._fault = exc.with_traceback(None)
+        else:
+            events += self._collect()  # a file's frame was processed just now
         self.health.events_emitted += len(events)
         return events
 
@@ -286,8 +305,11 @@ class CameraAdapter(SensorAdapter):
                 if seconds_since(now, self._retry_from) < min(5 * 2 ** (self._attempts - 1), 60):
                     raise ConnectionError("waiting to reconnect")
         worker = self._worker
-        if worker and not worker.error and (since := worker.busy_since) and time.monotonic() - since > STUCK_S:
-            raise TimeoutError("the detector is stuck")  # not closed: it cannot be interrupted
+        if worker and not worker.error:  # neither can be interrupted, so the camera is not closed
+            if (since := worker.detecting_since) and time.monotonic() - since > STUCK_S:
+                raise TimeoutError("the detector is stuck")
+            if (since := worker.loading_since) and time.monotonic() - since > STUCK_S:
+                raise TimeoutError("the detector is still loading")
         frame = None
         try:
             if self._reader is None and self._file is None:
@@ -327,8 +349,9 @@ class CameraAdapter(SensorAdapter):
 
     def _load_detector(self) -> None:
         _import_libraries()
-        if self._detector is None:
-            self._detector = self._make_detector()
+        with self._load_lock:
+            if self._detector is None:
+                self._detector = self._make_detector()
 
     def _process(self, frame, when: datetime, cancel: threading.Event | None = None) -> None:
         masked = apply_masks(frame, self.masks)

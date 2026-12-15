@@ -305,23 +305,94 @@ def test_a_first_start_does_not_import_numpy_from_two_threads_at_once():
     fresh interpreter cannot import from two threads at once. Seen on the Pi."""
     pytest.importorskip("onnxruntime")
     script = textwrap.dedent("""
-        import time
-        from datetime import datetime, timezone
+        import threading, time
         from signalweave_adapter_vision import camera
 
+        together = threading.Barrier(2)  # so that both imports start at once, every time
+
+        def open_capture():
+            together.wait(10)
+            return camera._capture("/dev/video-absent")
+
+        def make_detector():
+            together.wait(10)
+            return __import__("onnxruntime")
+
         cam = camera.CameraAdapter("cam", "n", {"source": "/dev/video-absent"})
-        cam._make_detector = lambda: __import__("onnxruntime")
-        cam.poll(datetime.now(timezone.utc))
-        worker = cam._worker
+        cam._make_detector = make_detector
+        # the two threads as `poll` starts them, but without a poll that could close them under this script
+        reader = camera._LiveReader(open_capture)
+        worker = camera._LiveWorker(reader, cam._load_detector, cam._process, 0.1, "worker")
         deadline = time.monotonic() + 20
-        while cam._reader._thread.is_alive() or worker.busy_since:
+        while worker.error is None or reader._thread.is_alive():
             assert time.monotonic() < deadline
             time.sleep(0.01)
         print(type(worker.error).__name__)
-        cam.stop()
     """)
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
     for _ in range(3):
         run = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
         assert run.returncode == 0, run.stderr
         assert run.stdout.strip() == "ConnectionError" and "ImportError" not in run.stderr, run.stderr
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_a_model_still_loading_is_not_a_detection_under_way(monkeypatch, stuck):
+    loaded, made = threading.Event(), []
+
+    def slow_load():
+        made.append(1)
+        loaded.wait(10)
+        return MarkerDetector()
+
+    cam = live(monkeypatch)
+    cam._detector = None
+    monkeypatch.setattr(cam, "_make_detector", slow_load)
+    t = utcnow()
+    try:
+        cam.poll(t)
+        wait_for(lambda: made and cam._reader.received)
+        if stuck:
+            monkeypatch.setattr(camera, "STUCK_S", 0.0)
+            with pytest.raises(TimeoutError, match="still loading"):
+                cam.poll(t)
+            monkeypatch.setattr(camera, "STUCK_S", 30.0)
+        cam._close()  # as after a camera fault while loading: reopening is not held up
+        began = time.monotonic()
+        assert cam.poll(t + timedelta(seconds=1)) == [] and time.monotonic() - began < 0.1
+        loaded.set()
+        wait_for(lambda: cam._worker.processed)
+        assert made == [1]  # and the model is not loaded a second time
+    finally:
+        loaded.set()
+        cam.stop()
+
+
+def test_a_fault_is_noticed_while_events_are_queued(monkeypatch):
+    release = threading.Event()
+
+    def blocked(t):
+        release.wait(10)
+        return 0
+
+    cam = live(monkeypatch, scene=blocked)
+    try:
+        t = utcnow()
+        cam.poll(t)
+        cam._events.append("seen")  # stands for an event
+        assert cam.poll(t + timedelta(seconds=camera.FRAME_STALE_S + 1)) == ["seen"]
+        assert cam._reader is None  # closed by that very poll
+        with pytest.raises(TimeoutError, match="stopped delivering"):  # and the fault is reported next
+            cam.poll(t + timedelta(seconds=camera.FRAME_STALE_S + 2))
+    finally:
+        release.set()
+        cam.stop()
+
+
+def test_a_finished_reader_keeps_no_frame():
+    reader = camera._LiveReader(lambda: FakeCapture(standing, 100))
+    wait_for(lambda: reader.received)
+    reader.close(wait=1)
+    assert reader._frame is None
+    with pytest.raises(ConnectionError):
+        reader.read()
