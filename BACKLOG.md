@@ -5,13 +5,18 @@
 - [ ] bladeRF delivers 4.00x the requested rate (508 real samples, then 1524 held copies) and USB 3 caps at ~92 MSPS. The
   SDR adapter detects and removes the copies (`rate_corrected`, experimental; checked once on the radio).
 - [ ] SDR: the cause of the padded blocks is unknown (libbladeRF 2.5.0 with firmware 2.6.0? FPGA 0.14.0 vs a newer image?).
+  Seen in libbladeRF's debug log (2026-12-14, metadata format, which SoapyBladeRF uses): a believable timestamp, 508
+  higher than the last, on every fourth 2048-byte message; the three between carry none. Each read call then returns at
+  most 508 samples and the reader cannot keep up (every read reports overflow).
 - [ ] SDR: whether the kept blocks are contiguous in time is untested.
-- [ ] SDR: reads through SoapySDR sometimes stall at 5 MSPS, cause unknown. After `Transfer timed out` /
-  `wait_for_buffer: Timed out` the stream delivers part of the request (2k to 240k samples) and then nothing on the same
-  device handle; closing and reopening recovers, which the adapter does after any failed read. Intermittent (2 of 10
-  three-read trials with default settings; four of four after a session at 1 or 10 MSPS in an earlier run). `buflen`,
-  `buffers` and `transfers` stream settings changed the sample count, but 1 to 3 of 10 trials failed with each, so none
-  is shown to help and nothing was changed. Not tried: a newer libbladeRF or FPGA image, a C client doing the same sequence.
+- [x] SDR: reads through SoapySDR stalled at 5 MSPS (2026-12-14, experimental). The adapter set the sample rate before
+  every read, even to the same value, while SoapyBladeRF still had the stream running (`deactivateStream` does not stop
+  it); a USB transfer then timed out and reads on that handle failed from there on. Each read now closes the stream,
+  tunes and sets up a new one. Through the adapter at 5 MSPS: old code 31 of 120 three-read trials failed, new 0 of 120, alternating in one session.
+- [ ] SDR: why setting the rate of a running stream times a USB transfer out is not known (libbladeRF, firmware or FPGA).
+  Not tried: a newer libbladeRF or FPGA image. From the libbladeRF 2024.05 source, not proven by a test: a stream error
+  that arrives while no read is waiting is never noticed by `bladerf_sync_rx`, which is why the handle did not recover.
+- [ ] SDR: the radio keeps streaming between measurements (until the next one closes the stream), using USB and CPU.
 - [x] SDR: `poll` no longer waits for the radio: a SoapySDR source is opened, read and evaluated on a worker thread
   (poll at most 0.4 ms on the Pi, 2026-12-14). A driver call that never returns cannot be interrupted: the sensor turns
   degraded, then failed, and stays so until it returns or the edge is restarted.
