@@ -1,16 +1,25 @@
 """Camera adapter: frames -> masks -> detector -> tracker -> zone events.
 
-Tested with video files only. USB (V4L2) and RTSP sources are hardware-untested.
+Experimental: tried with video files, and briefly with one USB (V4L2) webcam with nobody in view. RTSP is
+hardware-untested.
+
+A live source (device index, /dev/ path, rtsp URL) is read on one thread, and detected and tracked on
+another at the camera's rate, at most `max_fps` times a second; `poll` only collects what that produced.
+Tracking compares consecutive frames, so it needs several a second: once a poll is too few. A file is
+processed one frame per `poll`, stamped with the poll's time.
 
 config: source (device index, path or URL), detector ("yolox" | "motion"), model (ONNX path),
-zones / masks ([{name, polygon}]), preview_path, preview_period_s, min_hits, max_age_s.
+zones / masks ([{name, polygon}]), preview_path, preview_period_s, min_hits, max_age_s,
+max_fps (live sources only).
 """
 from __future__ import annotations
 
 import logging
 import os
 import threading
-from datetime import datetime
+import time
+from collections import deque
+from datetime import datetime, timezone
 
 from signalweave_sdk import Capabilities, SensorAdapter, not_after, seconds_since
 
@@ -19,7 +28,19 @@ from .tracker import Tracker, Transition
 from .zones import apply_masks, parse_zones
 
 FRAME_STALE_S = 10.0
+MAX_FPS = 8.0  # see docs/HARDWARE.md for what it costs on a Pi 5
+MAX_QUEUED = 1000  # events waiting for a poll; beyond that the oldest are dropped
+STUCK_S = 30.0  # one detection (or loading the model) taking longer is taken to be stuck
+STOP_WAIT_S = 2.0  # how long `stop` waits for a detection to end
 log = logging.getLogger("signalweave.camera")
+_IMPORTS = threading.Lock()
+
+
+def _import_libraries() -> None:
+    """The reader needs OpenCV while the worker loads the detector (onnxruntime). Both import numpy, which fails
+    if two threads are the first to do so, so whichever comes first finishes it alone."""
+    with _IMPORTS:
+        import cv2  # noqa: F401 - imports numpy too
 
 
 class _LiveReader:
@@ -29,7 +50,9 @@ class _LiveReader:
 
     def __init__(self, open_capture):
         self._open_capture, self._frame, self._lock = open_capture, None, threading.Lock()
+        self._at: datetime | None = None
         self._seq, self._taken, self._stop = 0, 0, threading.Event()
+        self.new = threading.Event()  # set when there may be something new for `read`
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -42,30 +65,82 @@ class _LiveReader:
                 if not ok:
                     break
                 with self._lock:
-                    self._frame, self._seq = frame, self._seq + 1
+                    self._frame, self._at, self._seq = frame, datetime.now(timezone.utc), self._seq + 1
+                self.new.set()
         except Exception as exc:  # noqa: BLE001 - the class only: messages can quote a URL with credentials
             log.warning("camera reader stopped: %s", type(exc).__name__)
         finally:
             if capture is not None:
                 capture.release()
+            self.new.set()
+
+    @property
+    def received(self) -> int:
+        """Frames read so far, taken or not."""
+        return self._seq
 
     def read(self):
-        """New frame, or None if none since last time. Raises once the stream has ended."""
+        """(new frame, when it was read), or None if none since last time. Raises once the stream has ended."""
         with self._lock:
             if self._seq != self._taken:
                 self._taken = self._seq
-                return self._frame
+                frame, self._frame = self._frame, None
+                return frame, self._at
         if not self._thread.is_alive():
             raise ConnectionError("cannot open camera source, or the stream ended")
         return None
 
-    def close(self) -> None:
+    def close(self, wait: float = 0.2) -> None:
         """Does not wait for a blocked open or read; the thread releases the capture when it returns."""
         self._stop.set()
-        self._thread.join(timeout=0.2)
+        self.new.set()
+        if wait:
+            self._thread.join(timeout=wait)
+
+
+class _LiveWorker:
+    """Hands the reader's newest frame to `process`, at most once per `period`, on its own thread. A slow
+    detector therefore skips frames and never works through a backlog."""
+
+    def __init__(self, reader, prepare, process, period: float, name: str):
+        self.reader, self._prepare, self._process, self._period = reader, prepare, process, period
+        self.cancel = threading.Event()
+        self.processed = 0
+        self.busy_since: float | None = None
+        self.error: Exception | None = None
+        self.thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        try:
+            self.busy_since = time.monotonic()
+            self._prepare()
+            self.busy_since = None
+            due = time.monotonic()
+            while not self.cancel.wait(max(0.0, due - time.monotonic())):
+                self.reader.new.clear()  # before looking, so that no frame goes unnoticed
+                item = self.reader.read()
+                if item is None:
+                    self.reader.new.wait(0.1)
+                    continue
+                started = self.busy_since = time.monotonic()
+                self._process(*item, self.cancel)
+                item = self.busy_since = None
+                self.processed += 1
+                due = max(due + self._period, started)  # an even rate, without catching up after a pause
+        except Exception as exc:  # noqa: BLE001 - raised again by the next poll
+            exc.__context__ = None
+            self.error = exc.with_traceback(None)  # a traceback would keep the frame alive
+
+    def stop(self, wait: float) -> None:
+        """A worker inside a detection is only waited for as long as `wait` says; an idle one ends at once."""
+        self.cancel.set()
+        self.reader.close(wait=min(wait, 0.2))
+        self.thread.join(wait or (0 if self.busy_since else 0.2))
 
 
 def _capture(source):
+    _import_libraries()
     import cv2
 
     if str(source).startswith(("rtsp://", "rtsps://")):  # bound how long a dead address hangs
@@ -86,7 +161,19 @@ class CameraAdapter(SensorAdapter):
                                max_age_s=float(self.config.get("max_age_s", 5)))
         self._detector = detector
         self._reader: _LiveReader | None = None
+        self._worker: _LiveWorker | None = None
+        self._retired: threading.Thread | None = None  # an abandoned worker still inside a detection
         self._file = None
+        max_fps = float(self.config.get("max_fps", MAX_FPS))
+        if not 0 < max_fps < float("inf"):
+            raise ValueError("max_fps must be a number above 0")
+        self._frame_period = 1 / max_fps
+        self._lock = threading.Lock()  # tracker and event queue
+        self._events: deque = deque(maxlen=MAX_QUEUED)
+        self._dropped = 0
+        self._preview_lock = threading.Lock()  # no preview may be written once the camera has closed
+        self._preview_error: str | None = None
+        self._frames_seen = 0
         self._last_frame_at: datetime | None = None
         self._opened_at: datetime | None = None
         self._last_preview: datetime | None = None
@@ -111,8 +198,9 @@ class CameraAdapter(SensorAdapter):
         # Masked zones stay, and stay first: the tracker picks the first zone that holds a track, so a pushed
         # zone covering a masked area never takes its activity. Tracks in a removed zone leave through the
         # usual debounce.
-        kept = [z for z in self.tracker.zones if z.name in self.protected_zones]
-        self.tracker.zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
+        with self._lock:  # not in the middle of a tracker update
+            kept = [z for z in self.tracker.zones if z.name in self.protected_zones]
+            self.tracker.zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
 
     def describe_zones(self):
         return [(z.name, [round(v, 4) for p in z.polygon for v in p]) for z in self.tracker.zones]
@@ -122,9 +210,13 @@ class CameraAdapter(SensorAdapter):
             return MotionDetector()
         return YoloxDetector(self.config["model"], threshold=float(self.config.get("threshold", 0.35)))
 
+    def _is_live(self) -> bool:
+        source = self.config["source"]
+        return isinstance(source, int) or str(source).startswith(("/dev/", "rtsp://", "rtsps://"))
+
     def _open(self) -> None:
         source = self.config["source"]
-        if isinstance(source, int) or str(source).startswith(("/dev/", "rtsp://", "rtsps://")):
+        if self._is_live():
             self._reader = _LiveReader(lambda: _capture(source))
             return
         cap = _capture(source)
@@ -132,62 +224,126 @@ class CameraAdapter(SensorAdapter):
             raise ConnectionError("cannot open camera source")  # URL may embed credentials: not echoed
         self._file = cap
 
-    def _read(self):
-        if self._reader:
-            return self._reader.read()
+    def _read_file(self):
         ok, frame = self._file.read()
         if not ok:
             raise ConnectionError("end of video")
         return frame
 
     def stop(self) -> None:
-        self._close()
+        self._close(wait=STOP_WAIT_S)
+        with self._lock:
+            self._events.clear()  # switched off: nothing is left over for a later start
         super().stop()
 
-    def _close(self) -> None:
-        if self._reader:
-            self._reader.close()
+    def _close(self, wait: float = 0.0) -> None:
+        """`poll` closes without waiting; only `stop` gives the threads time to finish."""
+        worker, self._worker = self._worker, None
+        if worker:
+            worker.stop(wait)
+            if worker.thread.is_alive():
+                self._retired = worker.thread
+        elif self._reader:
+            self._reader.close(wait=min(wait, 0.2))
         if self._file:
             self._file.release()
         self._reader = self._file = None
         self._last_frame_at = self._opened_at = None  # a reopened stream gets a fresh grace period
+        self._frames_seen, self._preview_error = 0, None
         if path := self.config.get("preview_path"):  # do not leave a picture of the property behind
-            for leftover in (path, f"{path}.tmp"):
-                try:
-                    os.remove(leftover)
-                except FileNotFoundError:
-                    pass
+            with self._preview_lock:
+                for leftover in (path, f"{path}.tmp"):
+                    try:
+                        os.remove(leftover)
+                    except FileNotFoundError:
+                        pass
 
     def poll(self, now: datetime):
-        if self._detector is None:
+        if self._detector is None and not self._is_live():
             self._detector = self._make_detector()
-        if self._reader is None and self._file is None and self._attempts:
-            self._retry_from = not_after(self._retry_from, now)
-            if seconds_since(now, self._retry_from) < min(5 * 2 ** (self._attempts - 1), 60):
-                raise ConnectionError("waiting to reconnect")
+        events = self._collect()
+        if not events:  # otherwise hand those out first: whatever is wrong is still wrong at the next poll
+            self._advance(now)
+            events = self._collect()  # a file's frame was processed just now
+        self.health.events_emitted += len(events)
+        return events
+
+    def _collect(self) -> list:
+        with self._lock:
+            events = list(self._events)
+            self._events.clear()
+        if self._dropped:
+            self.health.resource["events_dropped"] = float(self._dropped)
+        return events
+
+    def _advance(self, now: datetime) -> None:
+        """Opens the source when due and raises what is wrong with it. A file is also read and processed here."""
+        if self._reader is None and self._file is None:
+            if self._retired and self._retired.is_alive():  # never two detections side by side
+                raise TimeoutError("the last detection has not returned")
+            if self._attempts:
+                self._retry_from = not_after(self._retry_from, now)
+                if seconds_since(now, self._retry_from) < min(5 * 2 ** (self._attempts - 1), 60):
+                    raise ConnectionError("waiting to reconnect")
+        worker = self._worker
+        if worker and not worker.error and (since := worker.busy_since) and time.monotonic() - since > STUCK_S:
+            raise TimeoutError("the detector is stuck")  # not closed: it cannot be interrupted
+        frame = None
         try:
             if self._reader is None and self._file is None:
                 self._open()
                 self._opened_at = now
-            frame = self._read()
-            if frame is None:
-                self._opened_at = not_after(self._opened_at, now)
-                self._last_frame_at = not_after(self._last_frame_at, now)
-                if seconds_since(now, self._last_frame_at or self._opened_at) > FRAME_STALE_S:
-                    raise TimeoutError("camera stopped delivering frames")
-                return []
+            if self._file:
+                frame = self._read_file()
+            else:
+                if self._worker is None:
+                    self._worker = _LiveWorker(self._reader, self._load_detector, self._process,
+                                               self._frame_period, f"camera-{self.sensor_id}")
+                self._check_live(now)
         except Exception:
             self._close()
             self._attempts, self._retry_from = min(self._attempts + 1, 10), now
             raise
-        self._attempts = 0
-        self._last_frame_at = now
+        if frame is not None:
+            self._attempts, self._last_frame_at = 0, now
+            self._process(frame, now)
+        elif self._preview_error:
+            raise OSError(f"preview not written ({self._preview_error})")  # detection goes on
+
+    def _check_live(self, now: datetime) -> None:
+        worker = self._worker
+        if worker.error:
+            raise worker.error
+        if worker.processed:
+            self._attempts = 0
+        # judged on frames received, not processed: a slow detector is not a silent camera
+        if self._reader.received != self._frames_seen:
+            self._frames_seen, self._last_frame_at = self._reader.received, now
+            return
+        self._opened_at = not_after(self._opened_at, now)
+        self._last_frame_at = not_after(self._last_frame_at, now)
+        if seconds_since(now, self._last_frame_at or self._opened_at) > FRAME_STALE_S:
+            raise TimeoutError("camera stopped delivering frames")
+
+    def _load_detector(self) -> None:
+        _import_libraries()
+        if self._detector is None:
+            self._detector = self._make_detector()
+
+    def _process(self, frame, when: datetime, cancel: threading.Event | None = None) -> None:
         masked = apply_masks(frame, self.masks)
         detections = self._detector.detect(masked)
-        events = [e for t in self.tracker.update(detections, now) if (e := self._event(t))]
-        self._write_preview(masked, now)
-        self.health.events_emitted += len(events)
-        return events
+        with self._lock:
+            if cancel and cancel.is_set():  # closed while detecting: the result belongs to nothing
+                return
+            for t in self.tracker.update(detections, when):
+                if e := self._event(t):
+                    if len(self._events) == self._events.maxlen:
+                        self._dropped += 1
+                        if self._dropped == 1:
+                            log.warning("%s: event queue full, dropping the oldest", self.sensor_id)
+                    self._events.append(e)
+        self._write_preview(masked, when, cancel)
 
     def _event(self, t: Transition):
         from signalweave_events import make_event
@@ -214,7 +370,7 @@ class CameraAdapter(SensorAdapter):
             confidence=round(min(1.0, track.score), 3), stage="derived", privacy_class="sensitive",
             timestamp_uncertainty_ms=500.0, metadata=meta)
 
-    def _write_preview(self, frame, now: datetime) -> None:
+    def _write_preview(self, frame, now: datetime, cancel: threading.Event | None) -> None:
         path = self.config.get("preview_path")
         period = float(self.config.get("preview_period_s", 2))
         if not path or seconds_since(now, self._last_preview) < period:
@@ -223,10 +379,20 @@ class CameraAdapter(SensorAdapter):
 
         small = cv2.resize(frame, (640, max(1, round(640 * frame.shape[0] / frame.shape[1]))))
         ok, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])
-        if ok:  # atomic replace: only the latest masked frame ever exists on disk
-            tmp = f"{path}.tmp"
-            with open(tmp, "wb") as f:
-                f.write(jpg.tobytes())
-            os.chmod(tmp, 0o640)
-            os.replace(tmp, path)
-            self._last_preview = now
+        if not ok:
+            return
+        with self._preview_lock:
+            if cancel and cancel.is_set():
+                return
+            try:  # atomic replace: only the latest masked frame ever exists on disk
+                tmp = f"{path}.tmp"
+                with open(tmp, "wb") as f:
+                    f.write(jpg.tobytes())
+                os.chmod(tmp, 0o640)
+                os.replace(tmp, path)
+            except OSError as exc:
+                if cancel is None:
+                    raise
+                self._preview_error = type(exc).__name__
+                return
+            self._preview_error, self._last_preview = None, now

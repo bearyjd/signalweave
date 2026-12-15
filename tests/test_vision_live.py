@@ -1,0 +1,327 @@
+"""Live camera sources: detection and tracking run at the camera's rate, not once per poll."""
+import os
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+np = pytest.importorskip("numpy")
+pytest.importorskip("cv2")
+
+from signalweave_adapter_vision import camera
+from signalweave_adapter_vision.detector import Detection
+
+LEFT_SIDE = {"name": "left", "polygon": [[0, 0], [0.3, 0], [0.3, 1], [0, 1]]}
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+class FakeCapture:
+    """A camera at `fps`. Pixel (0, 0) of each frame is where a person stands, in percent; 0: nobody."""
+
+    def __init__(self, scene, fps=20):
+        self.scene, self.period, self.released = scene, 1 / fps, threading.Event()
+        self.started = None
+
+    def isOpened(self):  # noqa: N802 - OpenCV's name
+        return True
+
+    def read(self):
+        time.sleep(self.period)
+        self.started = self.started or time.monotonic()
+        frame = np.zeros((24, 32, 3), np.uint8)
+        frame[0, 0, 0] = self.scene(time.monotonic() - self.started)
+        return True, frame
+
+    def release(self):
+        self.released.set()
+
+
+class MarkerDetector:
+    def detect(self, frame):
+        x = int(frame[0, 0, 0]) / 100
+        return [Detection("person", (x, 0.2, x + 0.3, 0.9), 0.9)] if x else []
+
+
+def walk(t):
+    """Someone crosses the picture for one second, between two polls."""
+    return round(20 + 40 * (t - 0.6)) if 0.6 <= t < 1.6 else 0
+
+
+def test_someone_walking_through_a_live_camera_is_counted(monkeypatch):
+    monkeypatch.setattr(camera, "_capture", lambda source: FakeCapture(walk))
+    cam = camera.CameraAdapter("cam", "n", {"source": "/dev/fake", "max_age_s": 0.5}, detector=MarkerDetector())
+    events = []
+    before = utcnow()
+    try:
+        for _ in range(4):  # once a second, as the edge node does
+            events += cam.poll(utcnow())
+            time.sleep(1)
+    finally:
+        cam.stop()
+    assert [e.event_type for e in events] == ["vision.person.entered", "vision.person.exited"]
+    # stamped with the time of the frame, not of the poll that collected it
+    assert 0.6 < (datetime.fromisoformat(events[0].timestamp.replace("Z", "+00:00")) - before).total_seconds() < 1.5
+
+
+# -- the worker's limits ------------------------------------------------------
+def standing(t):
+    return 40
+
+
+def live(monkeypatch, scene=standing, detector=None, fps=50, captures=None, **config):
+    """A camera adapter on a fake live source."""
+    made = [] if captures is None else captures
+
+    def open_capture(source):
+        made.append(FakeCapture(scene, fps))
+        return made[-1]
+
+    monkeypatch.setattr(camera, "_capture", open_capture)
+    return camera.CameraAdapter("cam", "n", {"source": "/dev/fake", **config},
+                                detector=detector or MarkerDetector())
+
+
+def wait_for(condition, seconds=3):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+class Counting(MarkerDetector):
+    def __init__(self, takes=0.0):
+        self.takes, self.seen, self.gate = takes, [], None
+
+    def detect(self, frame):
+        self.seen.append((time.monotonic(), int(frame[0, 0, 1]), int(frame[:, :10, 2].max())))
+        if self.gate:
+            self.gate.wait(10)
+        time.sleep(self.takes)
+        return super().detect(frame)
+
+
+class Numbered(FakeCapture):
+    def read(self):
+        ok, frame = super().read()
+        self.count = getattr(self, "count", 0) + 1
+        frame[0, 0, 1] = self.count % 256
+        frame[1:, :, 2] = 255
+        return ok, frame
+
+
+@pytest.mark.parametrize("config,limit", [({}, camera.MAX_FPS), ({"max_fps": 10}, 10)])
+def test_detection_is_capped(monkeypatch, config, limit):
+    spy = Counting()
+    cam = live(monkeypatch, detector=spy, **config)
+    try:
+        cam.poll(utcnow())
+        time.sleep(1.2)
+    finally:
+        cam.stop()
+    assert 0.6 * limit <= len(spy.seen) <= 1.2 * limit + 2
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
+def test_a_useless_frame_cap_is_refused(value):
+    with pytest.raises(ValueError):
+        camera.CameraAdapter("cam", "n", {"source": 0, "max_fps": value})
+
+
+def test_a_slow_detector_takes_the_newest_frame_and_never_delays_a_poll(monkeypatch):
+    spy = Counting(takes=0.3)
+    cam = live(monkeypatch, detector=spy)
+    monkeypatch.setattr(camera, "_capture", lambda source: Numbered(standing, 50))
+    try:
+        worst = 0.0
+        for _ in range(12):
+            began = time.monotonic()
+            cam.poll(utcnow())
+            worst = max(worst, time.monotonic() - began)
+            time.sleep(0.1)
+    finally:
+        cam.stop()
+    numbers = [n for _, n, _ in spy.seen]
+    assert worst < 0.1
+    assert len(numbers) >= 3 and all(b - a >= 10 for a, b in zip(numbers[1:], numbers[2:], strict=False))
+
+
+def test_an_unplugged_camera_raises_and_is_reopened_after_the_backoff(monkeypatch):
+    opened = []
+    cam = live(monkeypatch, captures=opened)
+    cam.poll(utcnow())
+    wait_for(lambda: cam._worker.processed >= 3)
+    opened[0].read = lambda: (False, None)  # pulled out
+    wait_for(opened[0].released.is_set)
+    wait_for(lambda: cam._worker.error)
+    assert [e.event_type for e in cam.poll(utcnow())] == ["vision.person.entered"]  # seen before it went
+    t = utcnow()
+    with pytest.raises(ConnectionError, match="stream ended"):
+        cam.poll(t)
+    with pytest.raises(ConnectionError, match="waiting"):
+        cam.poll(t + timedelta(seconds=1))
+    assert cam.poll(t + timedelta(seconds=6)) == []  # plugged back in
+    wait_for(lambda: len(opened) == 2)
+    cam.stop()
+    assert opened[1].released.wait(2)
+
+
+def test_a_blocked_read_goes_stale_and_stop_does_not_wait_for_it(monkeypatch):
+    release = threading.Event()
+
+    def blocked(t):
+        release.wait(10)
+        return 0
+
+    cam = live(monkeypatch, scene=blocked)
+    t = utcnow()
+    cam.poll(t)
+    with pytest.raises(TimeoutError, match="stopped delivering"):
+        cam.poll(t + timedelta(seconds=camera.FRAME_STALE_S + 1))
+    cam.poll(t + timedelta(seconds=30))
+    began = time.monotonic()
+    cam.stop()
+    assert time.monotonic() - began < 1
+    release.set()
+
+
+def test_stop_abandons_a_blocked_detection_and_nothing_of_it_is_kept(monkeypatch, tmp_path):
+    monkeypatch.setattr(camera, "STOP_WAIT_S", 0.3)
+    spy, preview = Counting(), tmp_path / "p.jpg"
+    spy.gate = threading.Event()
+    cam = live(monkeypatch, detector=spy, preview_path=str(preview), preview_period_s=0, min_hits=1)
+    try:
+        t = utcnow()
+        cam.poll(t)
+        wait_for(lambda: spy.seen)
+        began = time.monotonic()
+        assert cam.poll(t) == [] and time.monotonic() - began < 0.1
+        monkeypatch.setattr(camera, "STUCK_S", 0.0)
+        with pytest.raises(TimeoutError, match="stuck"):
+            cam.poll(t)
+        monkeypatch.setattr(camera, "STUCK_S", 30.0)
+        began = time.monotonic()
+        cam.stop()
+        assert time.monotonic() - began < 1
+        cam.start()
+        with pytest.raises(TimeoutError, match="has not returned"):  # no second detection beside it
+            cam.poll(utcnow())
+    finally:
+        spy.gate.set()
+    wait_for(lambda: not cam._retired.is_alive())
+    assert not preview.exists() and cam.poll(utcnow()) == []
+    cam.stop()
+
+
+def test_live_frames_are_masked_before_detection_and_preview_which_stop_removes(monkeypatch, tmp_path):
+    spy, preview = Counting(), tmp_path / "p.jpg"
+    cam = live(monkeypatch, detector=spy, preview_path=str(preview), preview_period_s=0,
+               masks=[{"name": "neighbor", "polygon": [[0, 0], [0.5, 0], [0.5, 1], [0, 1]]}])
+    monkeypatch.setattr(camera, "_capture", lambda source: Numbered(standing, 50))
+    cam.poll(utcnow())
+    wait_for(preview.exists)
+    import cv2
+
+    assert cv2.imread(str(preview))[:, :300, 2].max() <= 8
+    cam.stop()
+    assert spy.seen and max(masked for _, _, masked in spy.seen) == 0
+    assert not preview.exists() and list(tmp_path.iterdir()) == []
+
+
+def test_zones_can_be_replaced_while_the_camera_runs(monkeypatch):
+    cam = live(monkeypatch, zones=[LEFT_SIDE], min_hits=1)
+    events = []
+    try:
+        deadline = time.monotonic() + 1.5
+        right = {"name": "right", "polygon": [[0.3, 0], [1, 0], [1, 1], [0.3, 1]]}
+        events += cam.poll(utcnow())
+        for _ in range(2000):
+            cam.apply_remote("zones", [right])
+            cam.apply_remote("zones", [LEFT_SIDE])
+        cam.apply_remote("zones", [right])
+        while not any(e.zone == "right" for e in events):
+            assert time.monotonic() < deadline
+            events += cam.poll(utcnow())
+            time.sleep(0.05)
+    finally:
+        cam.stop()
+
+
+def test_the_event_queue_is_bounded(monkeypatch):
+    monkeypatch.setattr(camera, "MAX_QUEUED", 3)
+
+    class Crowd:
+        def detect(self, frame):
+            return [Detection("person", (i / 10, 0.2, i / 10 + 0.05, 0.9), 0.9) for i in range(8)]
+
+    cam = live(monkeypatch, detector=Crowd(), min_hits=1)
+    try:
+        cam.poll(utcnow())
+        wait_for(lambda: cam._dropped)
+        assert len(cam.poll(utcnow())) == 3
+        cam.poll(utcnow())
+        assert cam.health.resource["events_dropped"] == 5.0
+    finally:
+        cam.stop()
+
+
+def test_a_detector_that_cannot_load_degrades_the_camera(monkeypatch, tmp_path):
+    cam = live(monkeypatch)
+    cam._detector = None
+    monkeypatch.setattr(cam, "_make_detector", lambda: open(tmp_path / "missing.onnx"))
+    deadline = time.monotonic() + 3
+    with pytest.raises(FileNotFoundError):
+        while time.monotonic() < deadline:  # loaded on the worker, so some poll soon after the first
+            cam.poll(utcnow())
+            time.sleep(0.01)
+    cam.stop()
+
+
+def test_a_preview_that_cannot_be_written_degrades_health_but_loses_no_events(monkeypatch, tmp_path):
+    cam = live(monkeypatch, preview_path=str(tmp_path / "no" / "dir" / "p.jpg"), preview_period_s=0)
+    events, errors = [], 0
+    try:
+        deadline = time.monotonic() + 3
+        while not (events and errors):
+            assert time.monotonic() < deadline
+            try:
+                events += cam.poll(utcnow())
+            except OSError:
+                errors += 1
+            time.sleep(0.05)
+        assert cam._worker.error is None and [e.event_type for e in events] == ["vision.person.entered"]
+    finally:
+        cam.stop()
+
+
+def test_a_first_start_does_not_import_numpy_from_two_threads_at_once():
+    """The reader imports OpenCV while the worker loads the detector (onnxruntime); both need numpy, which a
+    fresh interpreter cannot import from two threads at once. Seen on the Pi."""
+    pytest.importorskip("onnxruntime")
+    script = textwrap.dedent("""
+        import time
+        from datetime import datetime, timezone
+        from signalweave_adapter_vision import camera
+
+        cam = camera.CameraAdapter("cam", "n", {"source": "/dev/video-absent"})
+        cam._make_detector = lambda: __import__("onnxruntime")
+        cam.poll(datetime.now(timezone.utc))
+        worker = cam._worker
+        deadline = time.monotonic() + 20
+        while cam._reader._thread.is_alive() or worker.busy_since:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        print(type(worker.error).__name__)
+        cam.stop()
+    """)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    for _ in range(3):
+        run = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        assert run.returncode == 0, run.stderr
+        assert run.stdout.strip() == "ConnectionError" and "ImportError" not in run.stderr, run.stderr

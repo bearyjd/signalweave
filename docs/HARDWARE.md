@@ -15,9 +15,35 @@
 | USB 3 ceiling | Delivery tops out at about 92 MSPS (about 370 MB/s at 4 bytes per sample). 4x a 30 MSPS request is above that, so it cannot all be carried | B2 |
 | SoapySDR adapter on the real radio | Runs at 2 MSPS. It detects the held blocks, keeps one quarter of the samples and flags `rate_corrected` (both reads also had `overflow`). Whether the kept blocks are contiguous in time is unknown, so levels and spectrum stay uncalibrated and unvalidated. Reads stalled at 5 MSPS while the adapter retuned a running stream; it now closes the stream first and sets up a new one for each read (at 5 MSPS, 0 of 120 trials of 3 measurements had a failure, against 31 of 120 before). Measurements are still flagged `overflow` | Rate checks and one 30-minute end-to-end run, 2026-12-14; not a benchmark |
 | Sustained receive, FFT CPU cost, broker outages, power and thermal, soak | 3 h receive at 10 MSPS clean; FFT about 0.4% of a core on synthetic input; broker stopped 4 times and edge killed once with nothing lost; max 67.5 C under load, never throttled | B2, B3, B8/B10, B9, partial B4 |
-| Camera, detector, GPS and PPS, cable or USB pull, power cycle | Not measured | B5, B6, B7, B10 |
+| Live camera with the real detector | Through the camera adapter (YOLOX-nano, one USB webcam, 640x480 YUYV), polled once a second: see "Live camera cost" below. Nobody was known to be in view, so **counting a real moving person is unverified** | Five or six 60 s runs per camera rate, 2026-12-15; not a benchmark |
+| Camera accuracy, GPS and PPS, cable or USB pull, power cycle | Not measured | B5, B6, B7, B10 |
 
-The SDR adapter stays **experimental** and nothing about the radio is `proven`.
+The SDR adapter stays **experimental** and nothing about the radio is `proven`. The same holds for the camera.
+
+## Live camera cost
+
+A live source is detected and tracked at the camera's rate, up to `max_fps` (default 8). Pi 5, one 60 s run each
+(2026-12-15). CPU is for the whole measuring process, in percent of one core (400 is all four).
+
+| `max_fps` | Camera at 7.5 fps: processed/s, CPU | Camera at 30 fps: processed/s, CPU |
+|---|---|---|
+| 2 | 2.0, 46% | not run |
+| 4 | 4.0, 89% | 4.0, 94% |
+| 5 | 5.0, 109% | 5.0, 116% |
+| 8 | 7.5, 162% | 8.0, 180% |
+| 1000 (no cap) | 7.5, 163% | 26.3, 397% |
+
+Peak RSS 117 to 120 MiB, median detection 36 to 38 ms, `poll` at most 0.2 ms (after a 10 s warm-up), stopping at most
+0.12 s, no throttle bits, 56 C at the end. The webcam delivers 7.5 fps in dim light because of its automatic exposure;
+for the 30 fps column `exposure_dynamic_framerate` was set to 0 and restored afterwards.
+
+Why 8 (calculation, not measured): the tracker matches two boxes of one size only if the second has moved less than
+two thirds of the box width. Someone 0.5 m wide walking across at 1.4 m/s needs a detection about every 0.24 s. A cap
+of 5 on a 7.5 fps camera leaves gaps of 0.13 and 0.27 s in turn; 8 leaves 0.13 s. A lower cap saves CPU and misses
+faster movement.
+
+Diagnostic only, not in the adapter: with onnxruntime's idle threads told not to spin, `max_fps = 5` took 68 to 74% of
+a core instead of 109 to 116%, and a detection 40 to 47 ms instead of 36 to 38 ms.
 
 ## Concerns to verify
 
