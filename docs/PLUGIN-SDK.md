@@ -13,6 +13,7 @@ class SensorAdapter(abc.ABC):
     def check_remote(self, key, value)          # raise ValueError if not acceptable; nothing is applied yet
     def apply_remote(self, key, value)          # apply what check_remote accepted; must not raise for it
     def poll(self, now) -> list[Event]          # may raise; supervisor isolates failures
+    fault_pending = False                       # True: this poll's events came with a fault the next one raises
     health: AdapterHealth                       # state, last_error, consecutive_failures, events_emitted, resource
 ```
 

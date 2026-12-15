@@ -81,6 +81,8 @@ class YoloxDetector:
 
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = threads
+        # Left to spin, idle threads burn CPU between frames: see docs/HARDWARE.md for the measured cost.
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self._session = ort.InferenceSession(model_path, opts, providers=["CPUExecutionProvider"])
         inp = self._session.get_inputs()[0]
         self._name, self._size = inp.name, (inp.shape[2], inp.shape[3])

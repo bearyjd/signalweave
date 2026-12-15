@@ -375,3 +375,90 @@ def test_the_simulated_camera_has_an_arrival_soon_after_midnight(tmp_path):
     events = cam.poll(datetime(2026, 12, 14, 0, 30, tzinfo=timezone.utc))
     assert any(e.event_type == "vision.vehicle.entered" for e in events)
     assert "visits_per_day = 1000" in (ROOT / "docs/DEPLOYMENT.md").read_text()
+
+
+# ---- a real camera (opt-in) ----------------------------------------------------------------------------------------
+CAMERA = ("--camera", "/dev/video0", "--camera-model", "/home/u/models/yolox_nano.onnx")
+
+
+def test_dry_run_with_a_camera_adds_it_beside_the_simulated_one(tmp_path):
+    p = subprocess.run([sys.executable, str(SCRIPT), "--host", "u@pi.invalid", "--dry-run", "--out",
+                        str(tmp_path / "evidence"), *CAMERA], capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    for wanted in ("test -c /dev/video0", "test -f /home/u/models/yolox_nano.onnx", "import cv2, onnxruntime",
+                   'type = "camera"', 'source = "/dev/video0"', 'type = "sim-vision"', "tests/dashboard_smoke.py"):
+        assert wanted in p.stdout, wanted
+    assert "preview" not in p.stdout and "sudo" not in p.stdout
+
+
+def test_the_edge_config_with_a_camera_loads_and_writes_no_picture(tmp_path):
+    from signalweave_edge.config import build_adapters
+    from signalweave_edge.config import load as load_config
+
+    path = tmp_path / "edge.toml"
+    path.write_text(qs.edge_config("sim", "/dev/video0", "/m/yolox_nano.onnx"))
+    adapters = build_adapters(load_config(str(path), {}))
+    assert [a.sensor_id for a in adapters][-2:] == ["node-pi-wx", "node-pi-webcam"]
+    assert adapters[-1].config == {"source": "/dev/video0", "detector": "yolox", "model": "/m/yolox_nano.onnx"}
+    assert "preview" not in path.read_text() and "sim-vision" in path.read_text()
+
+
+def health(sensor, state="ok", synthetic=False):
+    e = event(1, sensor=sensor, kind="sensor.health", synthetic=synthetic, adapter="edge-supervisor")
+    e["metadata"] = {"state": state}
+    return e
+
+
+def test_a_real_camera_is_not_counted_as_simulated_and_must_report_healthy():
+    sims = [health(f"node-pi-{s}", synthetic=True) for s in ("gps", "cam", "wx")]
+    good = qs.check_synthetic(sims + [health("node-pi-webcam")], "soapy", camera=True)
+    assert good["status"] == "pass" and good["camera"]["events"] == 1
+    assert "node-pi-webcam" not in good["counts"]  # not among the simulated adapters' events
+    assert qs.check_synthetic(sims, "soapy", camera=True)["status"] == "fail"  # it said nothing
+    for bad in (health("node-pi-webcam", synthetic=True), health("node-pi-webcam", "degraded"),
+                health("node-pi-webcam", "failed")):
+        assert qs.check_synthetic(sims + [health("node-pi-webcam"), bad], "soapy", camera=True)["status"] == "fail"
+    # the simulated camera is still required: the real one does not stand in for it
+    without = [e for e in sims if e["sensor_id"] != "node-pi-cam"]
+    assert qs.check_synthetic(without + [health("node-pi-webcam")], "soapy", camera=True)["status"] == "fail"
+
+
+@pytest.mark.parametrize("fail_on,why", [("test -c /dev/video0", "not a camera device"),
+                                         ("test -f /home/u/models", "no readable detector model"),
+                                         ("import cv2, onnxruntime", "--pi-pythonpath")])
+def test_a_camera_that_cannot_run_is_refused_before_anything_exists(tmp_path, monkeypatch, fail_on, why):
+    shell = FakeShell(fail_on=(fail_on,))
+    run, made = make_run(tmp_path, monkeypatch, shell, *CAMERA)
+    assert run.main() == 2 and why in run.errors[0] and shell.destructive() == [] and not made.exists()
+
+
+def test_a_whole_run_with_a_camera_that_never_reports_fails_check_3_only(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests/dashboard_smoke.py").write_text("SW_IGNORE_TLS")
+    monkeypatch.setattr(qs, "ROOT", repo)
+    monkeypatch.setattr(qs, "Api", HappyApi)
+    out = tmp_path / "evidence"
+    out.mkdir()
+    run, _ = make_run(out, monkeypatch, HappyShell(), *CAMERA)
+    now = [0.0]
+    run.clock = lambda: now[0]
+    run.sleep = lambda s: now.__setitem__(0, now[0] + s)
+    assert run.main() == 1, (run.errors, run.checks)
+    assert [k for k, c in run.checks.items() if c["status"] != "pass"] == ["3"]
+    assert "0 events" in run.checks["3"]["detail"] and "simulated camera's" in run.checks["5"]["detail"]
+
+
+@pytest.mark.parametrize("args", [("--camera", "/dev/video0"), ("--camera-model", "/m.onnx"),
+                                  ("--camera", "0", "--camera-model", "/m.onnx"),
+                                  ("--camera", "/dev/video0", "--camera-model", "m.onnx"),
+                                  ("--camera", '/dev/x"; rm', "--camera-model", "/m.onnx"),
+                                  ("--pi-pythonpath", "/a:b")])
+def test_camera_arguments_are_checked(args):
+    with pytest.raises(SystemExit):
+        qs.parse_args(["--host", "u@pi", *args])
+
+
+def test_no_camera_by_default_and_two_python_directories_are_accepted():
+    a = qs.parse_args(["--host", "u@pi", "--pi-pythonpath", "/a/b:/c"])
+    assert a.camera is None and a.camera_model is None and a.pi_pythonpath == "/a/b:/c"

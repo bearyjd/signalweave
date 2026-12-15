@@ -1,4 +1,5 @@
 """Live camera sources: detection and tracking run at the camera's rate, not once per poll."""
+import json
 import os
 import subprocess
 import sys
@@ -336,6 +337,56 @@ def test_a_first_start_does_not_import_numpy_from_two_threads_at_once():
         assert run.stdout.strip() == "ConnectionError" and "ImportError" not in run.stderr, run.stderr
 
 
+def test_the_detector_is_not_loaded_while_opencv_is_still_importing():
+    """The same guard, without depending on how two threads happen to be scheduled: a stand-in `cv2` (and the
+    `numpy` it imports) whose import lasts until the detector is asked for, or 2 s. The detector must be asked for
+    only after that import has ended."""
+    script = textwrap.dedent("""
+        import importlib.abc, importlib.util, sys, threading, time, types
+
+        importing, asked, imported = threading.Event(), threading.Event(), threading.Event()
+
+        class SlowNumpy(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+            def find_spec(self, name, path=None, target=None):
+                return importlib.util.spec_from_loader(name, self) if name in ("numpy", "cv2") else None
+
+            def exec_module(self, module):
+                if module.__name__ == "numpy":
+                    importing.set()
+                    asked.wait(2)  # without the guard the detector is asked for now, and this returns at once
+                    imported.set()
+                    return
+                import numpy  # noqa: F401 - as OpenCV does
+                module.VideoCapture = lambda source: types.SimpleNamespace(isOpened=lambda: False,
+                                                                           release=lambda: None)
+
+        from signalweave_adapter_vision import camera
+
+        assert not {"numpy", "cv2"} & set(sys.modules)  # or the stand-ins would not be used
+        sys.meta_path.insert(0, SlowNumpy())
+        seen = []
+
+        def make_detector():
+            seen.append(imported.is_set())
+            asked.set()
+
+        cam = camera.CameraAdapter("cam", "n", {"source": "/dev/video-absent"})
+        cam._make_detector = make_detector
+        reader = camera._LiveReader(lambda: camera._capture("/dev/video-absent"))
+        assert importing.wait(10)  # the reader is inside the import before the worker starts
+        worker = camera._LiveWorker(reader, cam._load_detector, cam._process, 0.1, "worker")
+        deadline = time.monotonic() + 20
+        while worker.error is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        print(seen, type(worker.error).__name__)
+    """)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    run = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "[True] ConnectionError", run.stdout + run.stderr
+
+
 @pytest.mark.parametrize("stuck", [False, True])
 def test_a_model_still_loading_is_not_a_detection_under_way(monkeypatch, stuck):
     loaded, made = threading.Event(), []
@@ -396,3 +447,59 @@ def test_a_finished_reader_keeps_no_frame():
     assert reader._frame is None
     with pytest.raises(ConnectionError):
         reader.read()
+
+
+def test_events_handed_out_with_a_held_fault_are_not_a_recovery(monkeypatch):
+    """The node calls a poll that returns events a recovery; not while the camera holds a fault for the next one."""
+    from signalweave_edge.node import EdgeNode
+    from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
+    from signalweave_edge.spool import Spool
+    from signalweave_edge.transport import MemoryTransport
+    from signalweave_events import make_event
+
+    release = threading.Event()
+
+    def blocked(t):
+        release.wait(10)
+        return 0
+
+    cam = live(monkeypatch, scene=blocked)
+    transport = MemoryTransport()
+    node = EdgeNode("n", [cam], PrivacyFilter(PrivacyPolicy(), "n"), Spool(":memory:"), transport, heartbeat_s=1)
+    seen = make_event(sensor_id="cam", node_id="n", event_type="vision.person.entered", when=utcnow(),
+                      adapter="camera", privacy_class="sensitive", metadata={"track_id": "t1"})
+    t = utcnow()
+    try:
+        node.start()
+        node.tick(t)
+        cam.health.consecutive_failures, cam.health.state = 1, "degraded"  # as after an earlier fault
+        cam._events.append(seen)
+        node.tick(t + timedelta(seconds=camera.FRAME_STALE_S + 1))  # events now, the fault at the next poll
+        assert cam.fault_pending
+        assert (cam.health.state, cam.health.consecutive_failures) == ("degraded", 1)
+        node.tick(t + timedelta(seconds=camera.FRAME_STALE_S + 2))
+        assert not cam.fault_pending and cam.health.consecutive_failures == 2
+    finally:
+        release.set()
+        node.stop(t)
+    sent = [json.loads(body) for _, body in transport.log]
+    assert any(e["event_type"] == "vision.person.entered" for e in sent)  # nothing is lost
+    assert "recovered" not in [e["metadata"].get("state") for e in sent]
+
+
+def test_the_detector_tells_idle_threads_not_to_spin(monkeypatch):
+    """Spinning between frames cost the Pi over half a core (docs/HARDWARE.md)."""
+    ort = pytest.importorskip("onnxruntime")
+    from types import SimpleNamespace
+
+    from signalweave_adapter_vision.detector import YoloxDetector
+
+    given = []
+
+    def session(path, options, providers):
+        given.append(options)
+        return SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="images", shape=[1, 3, 416, 416])])
+
+    monkeypatch.setattr(ort, "InferenceSession", session)
+    YoloxDetector("unused.onnx")
+    assert given[0].get_session_config_entry("session.intra_op.allow_spinning") == "0"

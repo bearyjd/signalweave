@@ -45,6 +45,9 @@ class SensorAdapter(abc.ABC):
     # False while quiet polls prove nothing: nothing observed yet (a first measurement still running), or the last
     # attempt ended in a failure. The supervisor then sends no "ok" or "recovered" for a poll that returns nothing.
     ready: bool = True
+    # True after a `poll` that returned events but holds a fault for the next one to raise: the supervisor then
+    # does not take those events for a recovery.
+    fault_pending = False
 
     def __init__(self, sensor_id: str, node_id: str, config: dict[str, Any] | None = None):
         self.sensor_id = sensor_id

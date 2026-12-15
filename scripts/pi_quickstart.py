@@ -4,6 +4,7 @@
     python scripts/pi_quickstart.py --host user@<pi> --dry-run        # print every command, run none
     python scripts/pi_quickstart.py --host user@<pi>                  # about 45 min: build, 30 min of data, checks
     python scripts/pi_quickstart.py --host user@<pi> --sdr sim        # no SoapySDR on the Pi: simulated radio
+    python scripts/pi_quickstart.py --host user@<pi> --camera /dev/video0 --camera-model /home/<user>/yolox_nano.onnx
 
 Run it where it can outlive your shell (for example `nohup ... &`); it cleans up after itself when it ends, fails or
 gets SIGINT, SIGTERM or SIGHUP (not SIGKILL). docs/DEPLOYMENT.md, "Pi edge quick start", has the same steps by hand.
@@ -13,7 +14,12 @@ sw-int-srv already exists, or an edge process already runs on the Pi. It removes
 (with its volumes), one directory on the Pi (~/overnight/int/<stamp>), one temporary directory here, and it stops
 only the edge it started, by pid. The code it copies to ~/signalweave on the Pi stays there; files it overwrites are
 kept in ~/signalweave.before-<stamp>. The server image is built as localhost/signalweave:sw-int (and stays), so
-signalweave:local is not moved. No sudo, no camera, receive-only radio, no password or key is printed.
+signalweave:local is not moved. No sudo, receive-only radio, no password or key is printed.
+
+No camera is opened unless --camera names one. It is then added as node-pi-webcam beside the simulated camera, with no
+preview, so no picture is written; only counted events leave the adapter. The simulated camera stays because the
+dashboard check needs arrivals, which a real scene may not have. The Pi's Python then needs OpenCV and onnxruntime
+(--pi-pythonpath takes more than one directory, separated by colons).
 
 Evidence goes to --out (default research/overnight/<stamp>-w8/). It never edits the benchmark log.
 Exit status: 0 all checks passed, 1 a check failed or the run broke, 2 refused to start, 3 passed but some not done.
@@ -51,6 +57,8 @@ BAND = "ism_915"
 LOCK_FILE = Path.home() / ".cache/signalweave-pi-quickstart.lock"
 IMAGE_OVERRIDE = "scripts/pi_quickstart.compose.yml"
 SIM_SENSORS = ("gps", "cam", "wx")
+CAMERA_ID = "webcam"  # the real camera's sensor, when --camera is given
+PI_PATH = r"/[A-Za-z0-9._/+-]+"  # an absolute path on the Pi, safe in a shell and in TOML
 PY_PATHS = (
     "packages/event-schema:packages/plugin-sdk:packages/analytics:apps/edge:adapters/gps:adapters/sdr:"
     "adapters/vision:adapters/environment:simulations"
@@ -86,7 +94,7 @@ def min_radio_events(minutes: float) -> int:
     return max(1, int(minutes * 25 / 30))
 
 
-def edge_config(sdr: str) -> str:
+def edge_config(sdr: str, camera: str | None = None, model: str | None = None) -> str:
     if sdr == "soapy":
         radio = ('type = "sdr"\nid = "sdr"\nsource = "soapy"\ndriver = "driver=bladerf"\nperiod_s = 60\n'
                  f'bands = [{{ name = "{BAND}", center_hz = 915e6, sample_rate = 2e6 }}]\n')
@@ -96,6 +104,9 @@ def edge_config(sdr: str) -> str:
     others = "".join(f'\n[[adapter]]\ntype = "{t}"\nid = "{i}"\n{extra}'
                      for t, i, extra in (("sim-gps", "gps", ""), ("sim-vision", "cam", "visits_per_day = 1000\n"),
                                          ("sim-weather", "wx", "")))
+    if camera:  # no preview_path: no picture is ever written
+        others += (f'\n[[adapter]]\ntype = "camera"\nid = "{CAMERA_ID}"\nsource = "{camera}"\n'
+                   f'detector = "yolox"\nmodel = "{model}"\n')
     return (f'# written by scripts/pi_quickstart.py\n[node]\nid = "{NODE}"\nclock = "real"\ntick_s = 1.0\n\n'
             f'[privacy]\nprofile = "production"\n\n[[adapter]]\n{radio}{others}')
 
@@ -138,7 +149,7 @@ def check_radio(events: list[dict], start: float, minutes: float, sdr: str) -> d
                   power_dbfs_min=min(power, default=None), power_dbfs_max=max(power, default=None))
 
 
-def check_synthetic(events: list[dict], sdr: str) -> dict:
+def check_synthetic(events: list[dict], sdr: str, camera: bool = False) -> dict:
     sensors = [f"{NODE}-{s}" for s in (*SIM_SENSORS, *(["sdr"] if sdr == "sim" else []))]
     counts, bad = Counter(), Counter()
     for e in events:
@@ -147,9 +158,23 @@ def check_synthetic(events: list[dict], sdr: str) -> dict:
             bad[e["sensor_id"]] += e["provenance"].get("synthetic") is not True
     missing = [s for s in sensors if not counts[s]]
     wrong = sum(bad.values())
-    return result("fail" if missing or wrong else "pass",
+    real = check_camera(events) if camera else None
+    return result("fail" if missing or wrong or (real and not real["ok"]) else "pass",
                   f"{sum(counts.values())} events from simulated adapters, {wrong} not marked synthetic"
-                  + (f", nothing from {', '.join(missing)}" if missing else ""), counts=dict(counts))
+                  + (f", nothing from {', '.join(missing)}" if missing else "")
+                  + (f"; real camera: {real['detail']}" if real else ""),
+                  counts=dict(counts), **({"camera": real} if real else {}))
+
+
+def check_camera(events: list[dict]) -> dict:
+    """The real camera is not a simulated adapter: it must have reported, nothing of it marked synthetic, and never
+    as degraded or failed. Seeing nobody is normal, so no detection is asked for."""
+    mine = [e for e in events if e["sensor_id"] == f"{NODE}-{CAMERA_ID}"]
+    synthetic = sum(e["provenance"].get("synthetic") is not False for e in mine)
+    faults = sum(e["event_type"] == "sensor.health" and e["metadata"].get("state") in ("degraded", "failed")
+                 for e in mine)
+    return {"ok": bool(mine) and not synthetic and not faults, "events": len(mine),
+            "detail": f"{len(mine)} events, {synthetic} marked synthetic, {faults} degraded or failed reports"}
 
 
 def check_settings(steps: list[dict]) -> dict:
@@ -286,6 +311,8 @@ class Run:
         self.checks: dict[str, dict] = {}
         self.errors: list[str] = []
         self.info: dict = {"run_id": stamp, "host": a.host, "minutes": a.minutes, "sdr": a.sdr, "samples": []}
+        if a.camera:
+            self.info["camera"] = a.camera
         self.acked: set[str] = set()
         self.produced: set[str] = set()
         self.started = 0.0  # Pi epoch at which the edge was started
@@ -406,6 +433,15 @@ class Run:
                 raise Refused(f"the radio cannot be used through SoapySDR on the Pi ({' '.join(why)}). Make "
                               "`import SoapySDR` work (package python3-soapysdr, or --pi-pythonpath DIR), or run with "
                               "--sdr sim, which records check 2 as not done")
+        if self.a.camera:
+            device, model = shlex.quote(self.a.camera), shlex.quote(self.a.camera_model)
+            if self.ssh(f"test -c {device} && test -r {device}", check=False).returncode:
+                raise Refused(f"{self.a.camera} on the Pi is not a camera device this user can read")
+            if self.ssh(f"test -f {model} && test -r {model}", check=False).returncode:
+                raise Refused(f"no readable detector model at {self.a.camera_model} on the Pi")
+            if self.ssh(self.pi_python("import cv2, onnxruntime"), check=False).returncode:
+                raise Refused("the Pi's Python cannot import cv2 and onnxruntime, which --camera needs (give the "
+                              "directory holding them in --pi-pythonpath)")
         self.info["throttled_before"] = self.ssh("vcgencmd get_throttled").stdout.strip()
 
     # -- server here --
@@ -478,7 +514,7 @@ class Run:
             self.local(["scp", "-q", *SSH_OPTS, str(sec / name),
                         f"{self.a.host}:{self.rd}/secrets/{Path(name).name}"], what=f"copying {name}")
         self.ssh(f"chmod 600 {self.rd}/secrets/*")
-        self.ssh(f"cat > {self.rd}/edge.toml", stdin=edge_config(self.a.sdr))
+        self.ssh(f"cat > {self.rd}/edge.toml", stdin=edge_config(self.a.sdr, self.a.camera, self.a.camera_model))
 
     def run_script(self) -> str:
         d = f"$HOME/{self.rd}"
@@ -638,7 +674,10 @@ class Run:
                 p = self.sh.run([*uv, str(smoke)], env=env, timeout=600)
         output = p.stdout + p.stderr
         self.write("dashboard_smoke.txt", output)
-        return classify_smoke(p.returncode, scrub(output, self.hidden))
+        verdict = classify_smoke(p.returncode, scrub(output, self.hidden))
+        if self.a.camera:
+            verdict["detail"] += " (arrivals and zones may be the simulated camera's)"
+        return verdict
 
     def delivery(self) -> dict:
         drained = {"backlog": -1}
@@ -676,7 +715,7 @@ class Run:
             return found
 
         self.check("2", lambda: check_radio(events(), self.started, self.a.minutes, self.a.sdr))
-        self.check("3", lambda: check_synthetic(events(), self.a.sdr))
+        self.check("3", lambda: check_synthetic(events(), self.a.sdr, bool(self.a.camera)))
 
     # -- leaving --
     def collect_logs(self) -> None:
@@ -737,6 +776,8 @@ class Run:
         doc = {**self.info, "checks": dict(sorted(self.checks.items())), "errors": self.errors}
         self.write("results.json", json.dumps(doc, indent=2, default=str))
         radio = "bladeRF via SoapySDR" if self.a.sdr == "soapy" else "SIMULATED"
+        if self.a.camera:
+            radio += f"; real camera {self.a.camera} beside the simulated one"
         lines = [f"# Pi quick start run {self.stamp}", "",
                  f"{self.a.minutes:g} minutes, radio: {radio}, commit {self.info.get('commit', 'unknown')}", "",
                  "| Check | Result | Detail |", "|---|---|---|"]
@@ -799,7 +840,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--sdr", choices=("soapy", "sim"), default="soapy", help="sim: no radio; check 2 is not done")
     ap.add_argument("--out", type=Path, help="evidence directory (default research/overnight/<stamp>-w8/)")
     ap.add_argument("--lan", help="this machine's address as the Pi reaches it (default: first of `hostname -I`)")
-    ap.add_argument("--pi-pythonpath", help="absolute directory on the Pi holding SoapySDR's Python binding")
+    ap.add_argument("--pi-pythonpath", help="absolute directory on the Pi with packages ~/sw-venv lacks (SoapySDR's "
+                    "binding, or OpenCV and onnxruntime for --camera); several are separated by colons")
+    ap.add_argument("--camera", metavar="DEVICE", help="also run this real webcam on the Pi, e.g. /dev/video0 "
+                    "(default: no camera is opened)")
+    ap.add_argument("--camera-model", metavar="PATH", help="absolute path on the Pi of the detector's ONNX model")
     ap.add_argument("--no-build", action="store_true", help="use the existing signalweave:local image as it is")
     ap.add_argument("--check-every", type=float, default=300, help="seconds between samples (default 300)")
     ap.add_argument("--dry-run", action="store_true", help="print every command without running any")
@@ -808,8 +853,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ap.error("--host must be user@address")
     if not (0 < a.minutes <= 24 * 60 and a.check_every >= 1):
         ap.error("--minutes must be above 0 and at most 1440, --check-every at least 1")
-    if a.pi_pythonpath and not re.fullmatch(r"/[A-Za-z0-9._/+-]+", a.pi_pythonpath):
-        ap.error("--pi-pythonpath must be an absolute path without spaces")
+    if a.pi_pythonpath and not re.fullmatch(rf"{PI_PATH}(:{PI_PATH})*", a.pi_pythonpath):
+        ap.error("--pi-pythonpath must be absolute paths without spaces, separated by colons")
+    if bool(a.camera) != bool(a.camera_model):
+        ap.error("--camera and --camera-model go together")
+    if a.camera and not (re.fullmatch(PI_PATH, a.camera) and a.camera.startswith("/dev/")):
+        ap.error("--camera must be a device under /dev/")
+    if a.camera_model and not re.fullmatch(PI_PATH, a.camera_model):
+        ap.error("--camera-model must be an absolute path without spaces")
     if a.lan:
         try:
             ip = ipaddress.IPv4Address(a.lan)

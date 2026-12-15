@@ -29,13 +29,16 @@
 - Dashboard in a browser: `SW_PASSWORD=... python tests/dashboard_smoke.py` against a running API (needs Playwright with
   Chromium, not in the project extras). Run after changing `static/` or API routes. `SW_VIEWER_USER` and
   `SW_VIEWER_PASSWORD` (a viewer account) add the sign-out handover check; `SW_IGNORE_TLS=1` accepts a private CA.
+  The data must include vehicle arrivals or the run fails; `SW_EXPECT_ARRIVALS=0`, for a server where none are
+  expected, reports those checks as not run.
 - CI steps run locally (there is no remote): `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
 - SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
   `PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py`.
 - Pi quick start, end to end (server here, edge on the Pi, about 45 min): `python scripts/pi_quickstart.py --host user@<pi>`
-  (`--dry-run` prints the commands; `--sdr sim` without a radio). Uses ports 28301/28311 and the `sw-int-srv` project.
+  (`--dry-run` prints the commands; `--sdr sim` without a radio; `--camera /dev/video0 --camera-model <model on the Pi>`
+  adds the real webcam, with no preview, and needs OpenCV and onnxruntime on the Pi via `--pi-pythonpath`). Uses ports 28301/28311 and the `sw-int-srv` project.
 - Stacks: `BROKER_RESTART=1 tests/compose_smoke.sh`, `tests/compose_secure_smoke.sh`,
   `tests/compose_profiles_smoke.sh` (podman). Run them after changing transport, spool, core ingest or compose files.
 - Two-host split (server and edge as separate projects): `tests/two_host_run.sh` (all five) or
@@ -54,9 +57,11 @@
 - On Ubuntu, brokers cannot be stopped without the AppArmor override in docs/DEPLOYMENT.md.
 - research/EXISTING-PROJECTS.md: only licence and last activity are checked upstream.
 - The arm64 image has never been built, and the CI workflow has never run.
-- SDR (experimental): the bladeRF tried pads its stream with held sample blocks (cause unknown, block continuity
-  untested), and every measurement seen through SoapySDR, at 1 to 20 MSPS, was flagged `overflow`
-  (likely the padded blocks; not proven). `poll` does not wait for the radio (a worker thread reads it), but a driver call that never returns
+- SDR (experimental): the bladeRF tried pads its stream with held sample blocks (cause unknown; by the radio's sample
+  counter the kept blocks are contiguous at 1 and 2 MSPS, with a jump shortly after each stream starts at 5 MSPS and
+  above; not checked against a known signal), and every measurement seen through SoapySDR, at 1 to 20 MSPS, was
+  flagged `overflow` (libbladeRF reports an overrun on every read of the padded stream in the metadata format that
+  SoapyBladeRF uses by default). `poll` does not wait for the radio (a worker thread reads it), but a driver call that never returns
   cannot be interrupted: the sensor turns degraded, then failed, until the call returns or the edge is restarted.
 - Stock Raspberry Pi OS has no Landlock, so isolated plugins refuse to start there (ADR-0014 is only proposed).
 - Quality flags are a closed list (docs/EVENT-SCHEMA.md): an event with any other flag is dropped.

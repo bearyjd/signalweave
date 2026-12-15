@@ -58,9 +58,14 @@
   trial, experimental).
 - [ ] Camera: detection rate and false positives are unmeasured (more passes, faster walking, poor light). In the five
   60 s runs at 30 fps (of eleven), with nobody known to be in view, the detector reported a "vehicle" in most frames and a
-  "person" 7 times (2026-12-15); what caused that is unknown.
-- [ ] Camera: onnxruntime's spinning idle threads cost roughly 35 to 50% of a core at 5 detections a second on the Pi
-  (diagnostic run); decide whether the detector should turn spinning off.
+  "person" 7 times (2026-12-15); what caused that is unknown. Not reproduced at about 00:15 local the next night, room
+  dark (mean brightness 2 to 3 of 255): no box scored even 0.1 in six 60 s runs at 7.5 and 30 fps, nor in three 45 s
+  runs with gain, gamma and exposure turned up (the picture was mostly noise; settings restored). So whether it was a
+  static false positive is still open; it needs a run in the light the first one had, recording box position, size,
+  score and frame difference.
+- [x] Camera: the detector turns off onnxruntime's idle-thread spinning (2026-12-15, Pi 5, `max_fps` 8, three 60 s runs
+  each way: 162% to about 103% of one core at 7.5 fps, 180% to about 116% at 30 fps; median detection 36-38 ms to
+  43-45 ms, processed rate unchanged). Dark room; not measured with objects in view.
 - [ ] Camera: `min_hits` and the motion detector's background history count frames, so at a higher rate they span less
   time than when a live source was processed once a tick.
 - [ ] bladeRF through SoapySDR: rates, overruns, DC spike, calibration offset.
