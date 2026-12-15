@@ -236,6 +236,20 @@ def test_only_recent_supervisor_reports_of_that_node_count():
     assert not core.node_conflict("n", last)
 
 
+def test_a_clock_stepping_back_neither_keeps_old_reports_nor_says_it_again_for_a_small_step():
+    core = CoreService()
+    last = feed(core, [1, 2, 1, 2])
+    assert core.node_conflict("n", last) and conflicts(core) == [{"node": "n"}]
+    # under a second back is the same moment: still flagged, and not recorded a second time
+    at = last - timedelta(seconds=0.5)
+    assert core.ingest(report(1, at), at) == "accepted"
+    assert core.node_conflict("n", at) and conflicts(core) == [{"node": "n"}]
+    # two hours back: what arrived "in the future" is not recent, so it cannot hold the flag up for ever
+    assert not core.node_conflict("n", last - timedelta(hours=2))
+    last = feed(core, [1, 2, 1, 2], start=-120)  # reports that arrive after the step flag it again, on the record
+    assert core.node_conflict("n", last) and conflicts(core) == [{"node": "n"}] * 2
+
+
 def test_a_redelivered_report_adds_nothing():
     core = CoreService()
     payloads = [report(n, T0 + timedelta(minutes=i)) for i, n in enumerate([1, 2])]
