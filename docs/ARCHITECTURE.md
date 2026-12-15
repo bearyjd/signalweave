@@ -50,7 +50,7 @@ sequenceDiagram
 | `apps/lab` | Consent store, synthetic fixtures, experiments | tested |
 | `adapters/gps` | sim, `gpsd` | gpsd tested against a fake server |
 | `adapters/sdr` | sim, `spectrum` (SoapySDR/file/synthetic) | DSP tested on synthetic IQ; SoapySDR tried briefly on one bladeRF (experimental) |
-| `adapters/vision` | sim, `camera` (masks, detector, tracker, zones) | tested on video files; one USB webcam, nobody in view |
+| `adapters/vision` | sim, `camera` (masks, detector, tracker, zones) | tested on video files; one USB webcam, one person counted once |
 | `adapters/environment` | sim weather, enrolled `presence` | tested on a fixture neighbour table |
 | `packages/*` | Event schema and privacy policy, adapter SDK, analytics | tested |
 

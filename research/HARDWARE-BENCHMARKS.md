@@ -38,6 +38,7 @@
 | 2026-12-15 | Radio adapter killed with SIGKILL mid-run and restarted, 5 times | same Pi 5 and bladeRF; same tree | Measurements succeeded after every restart | 6 of 6 per rate after each kill |
 | 2026-12-15 | End to end, 30 min (`scripts/pi_quickstart.py --sdr soapy`, commit b22c31b) | same Pi 5 and bladeRF; real radio, **simulated** GPS, camera and weather | All six checks passed | 30 radio events (25 needed); 158 events in the Pi's queue, all in core; edge 3.2% of one core, 56 MB |
 | 2026-12-15 | Broker stopped 150 s during a 12 min run (commit 0a8273f; camera substituted for the simulated one by an ad hoc wrapper) | same Pi 5 and bladeRF; USB webcam, **simulated** GPS and weather | No events lost: 68 queued, 68 in core; backlog reached 11 and drained | Edge 27% of one core, 158 MB, max 53 C. Checks 3 and 5 failed because of the substitution: the script expects a simulated camera with arrivals. That camera code looked at one frame a second |
+| 2026-12-15 | One person walking past the live camera (merged code at d3911f5, adapter polled once a second, YOLOX-nano) | same Pi 5 and USB webcam, dim indoor light | One pass, counted once: `person.entered`, then `person.exited` after 4.5 s in view; the owner confirmed it | Nothing else counted in the 26 min of watching before it. One trial: not a detection rate, and how fast the pass was is not recorded. Counts only; no frame kept |
 
 ## Development-machine measurements (not target hardware)
 | Date | What | Machine | Result |
