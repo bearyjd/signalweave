@@ -626,7 +626,7 @@ class Run:
         probe = self.sh.run([*uv, "-c", "import playwright"], timeout=300)
         if probe.returncode:
             return result("not done", f"Playwright cannot be resolved offline: {probe.stderr.strip()[-300:]}")
-        env = {k: v for k, v in os.environ.items() if k not in ("SW_WRITE_TESTS", "SW_REPORT")}
+        env = {k: v for k, v in os.environ.items() if k not in ("SW_WRITE_TESTS", "SW_REPORT", "SW_EXPECT_ARRIVALS")}
         env.update(SW_URL=f"https://127.0.0.1:{API_PORT}", SW_USER="admin", SW_PASSWORD=self.password,
                    SW_IGNORE_TLS="1")
         p = self.sh.run([*uv, str(smoke)], env=env, timeout=600)

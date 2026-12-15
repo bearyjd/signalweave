@@ -17,8 +17,9 @@
 #     backlog must reach 0, and spool, subscriber and core must hold the identical set of event ids;
 #   * "nothing stored twice": core's primary key makes (node_id, event_id) duplicates impossible, so that is NOT
 #     asserted. What is asserted is that no event is stored twice under different ids (same sensor, timestamp,
-#     type), and the dedup path is shown to run: the subscriber counts MQTT deliveries beyond distinct ids
-#     (the edge republishes unacknowledged rows after retry_after = 30 s and core answers "duplicate");
+#     type), and that the dedup path runs: every event core stored whose acknowledgements the acks-lost phase
+#     cut must be delivered to the broker a second time (the subscriber records which ids it sees again), be
+#     confirmed at the edge afterwards (core answers "duplicate" with its ack) and still be stored once;
 #   * negative claims ("nothing got through") come with a positive control: events were flowing before and after
 #     in the same run, and the half-open and black-hole windows are measured from the proxy's own log;
 #   * helpers never turn a failed exec into a number: a non-numeric answer is a failure, and no wait loop
@@ -398,6 +399,7 @@ import paho.mqtt.client as mqtt
 
 seen, st = set(), {"total": 0, "distinct": 0, "dups": 0, "subscribed": False, "connects": 0}
 ids = open("/tmp/col.ids", "a", buffering=1)
+again = open("/tmp/col.redelivered", "a", buffering=1)   # every delivery of an id already seen, with its time
 c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="sw2h-flaky-collector", protocol=mqtt.MQTTv5)
 c.username_pw_set("observer", open("/tmp/observer.password").read().strip())   # not "core": one session per account
 c.tls_set(ca_certs="/run/sw/ca.crt")
@@ -424,6 +426,7 @@ def on_message(cl, _u, msg):
         ids.write(f"{time.time():.3f} {eid}\n")
     else:
         st["dups"] += 1  # counted here: two separate reads of total and distinct could straddle new messages
+        again.write(f"{time.time():.3f} {eid}\n")
 
 
 def writer():
@@ -508,7 +511,7 @@ edge_py() {  # python-code [args...]: runs with db = the edge spool, read-only
   printf 'import sqlite3, sys, time\ndb = sqlite3.connect("file:/data/spool.db?mode=ro", uri=True)\n%s\n' "$1" \
     | $ENGINE exec -i "$EDGE" python - "${@:2}"
 }
-cat_col() { $ENGINE exec "$CORE" cat "/tmp/col.$1"; }   # json | ids
+cat_col() { $ENGINE exec "$CORE" cat "/tmp/col.$1"; }   # json | ids | redelivered
 ncore() { num core_py "print(db.execute(\"select count(*) from events where node_id='node-a'\").fetchone()[0])"; }
 backlog() { num edge_py "print(db.execute('select count(*) from spool where sent=0').fetchone()[0])"; }
 nsent() { num edge_py "print(db.execute('select count(*) from spool where sent=1').fetchone()[0])"; }
@@ -841,9 +844,9 @@ new_conn_after() { awk -v t0="$1" '$2=="accept" && $1>t0 {f=1} END {exit !f}' "$
 ids_edge_no_puback() { edge_py "[print(i) for (i,) in db.execute('select event_id from spool where sent=0 and published_at is null')]" | sort -u; }
 setmode 300 0 0 off
 sleep 8
-dups0=$(mqtt_dups) || die "cannot read the observer"
 setmode 300 0 0 down
 T=$(mode_time "'blackhole': 'down'") || die "proxy never logged the acks-lost mode"
+cut_at=$T
 bd0=$(pstat cut_bytes_down) || die "acks-lost: no proxy stats"; sw0=$(pstat cut_swallowed_down) || die "acks-lost: no proxy stats"
 # The edge may give up on the muted connection inside this window: paho sends a PINGREQ every 15 s even while
 # publishing, and a PINGRESP lost to the cut ends the connection 15 s after that ping. The cut therefore covers
@@ -857,7 +860,8 @@ ids_edge_no_puback > "$tmp/nopub2" || die "acks-lost: cannot read the edge spool
 edge_py "[print(i) for (i,) in db.execute('select event_id from spool where sent=0')]" | sort -u > "$tmp/unconf" \
   || die "acks-lost: cannot read the edge spool"
 ids_core > "$tmp/got" || die "acks-lost: cannot read core"
-held=$(comm -12 "$tmp/unconf" "$tmp/got" | wc -l)
+comm -12 "$tmp/unconf" "$tmp/got" > "$tmp/held"   # stored by core, the edge has no ack: these must come again
+held=$(lines "$tmp/held")
 # Lost PUBACKs, not ping replies: the broker passed the event on to core, yet the edge still has no PUBACK for it at
 # both readings, 8 s apart. On a link that returns acknowledgements a row stays in that state for about a round trip.
 unacked=$(comm -12 "$tmp/nopub1" "$tmp/nopub2" | comm -12 - "$tmp/got" | wc -l)
@@ -876,12 +880,20 @@ ok "acks cut: broker->edge delivered 0 B while $((sw1 - sw0)) B were swallowed; 
 setmode 300 0 0 off
 T=$(mode_time "'blackhole': 'off'") || die "proxy never logged the end of the acks-lost cut"
 wait_until $((RECOVERY_LIMIT_S + 30)) new_conn_after "$T" || die "acks-lost: the edge never reconnected after losing all acks"
-dups_grew() { local d; d=$(mqtt_dups) && [ "$d" -gt "$dups0" ]; }
-if wait_until $((RETRY_AFTER_S * 4)) dups_grew; then
-  ok "dedup path ran: the broker delivered $(( $(mqtt_dups) - dups0 )) events a second time and core stored each once"
-else
-  skip "dedup path not observed: no event was delivered twice within $((RETRY_AFTER_S * 4)) s of the reconnect"
-fi
+# Not a matter of luck: the edge has no ack for these rows, core sent its ack into the cut and does not send it again
+# by itself, so only a second delivery that core answers can ever confirm them.
+# not_again / not_confirmed: how many of them are still waiting for that (a failed read is not a zero)
+not_again() {
+  cat_col redelivered > "$tmp/again.raw" || return 1
+  awk -v t="$cut_at" '$1 > t {print $2}' "$tmp/again.raw" | sort -u > "$tmp/again"
+  comm -23 "$tmp/held" "$tmp/again" | wc -l
+}
+not_confirmed() { ids_edge_sent > "$tmp/sent" || return 1; comm -23 "$tmp/held" "$tmp/sent" | wc -l; }
+all_again() { local a c; a=$(not_again) && c=$(not_confirmed) && [ "$a" -eq 0 ] && [ "$c" -eq 0 ]; }
+wait_until $((RETRY_AFTER_S * 4)) all_again || die "acks-lost: of $held events that lost their acks, $(not_again || echo '?') were not delivered again and $(not_confirmed || echo '?') are still unconfirmed $((RETRY_AFTER_S * 4)) s after the reconnect"
+sem=$(semdups) || die "acks-lost: cannot count semantic duplicates"
+[ "$sem" -eq 0 ] || die "acks-lost: $sem readings stored twice under different event ids after the redelivery"
+ok "dedup path ran: all $held events that lost their acks were delivered again, confirmed by core and stored once"
 setmode 0 0 0 off
 settled "after acks-lost"
 integrity "after acks-lost"

@@ -10,6 +10,11 @@
 # whatever is tagged signalweave:local).
 # Touches only names starting with sw2h-base-. Nothing is built; the image signalweave:local must exist.
 #
+# The edge runs the shipped edge.toml plus one steady sensor (simulated weather every 2 s). The shipped sensors alone
+# reach the 25-event thresholds below at a pace set by the simulated time of day: the camera emits the day's visits so
+# far at start-up, and in the quiet hours after midnight UTC the rest takes minutes. The extra sensor alone reaches 25
+# within 50 s at any hour.
+#
 # Result line: "PASS (N skipped)" or "FAILED: ...". A skipped check is one that cannot run on this host
 # (for example container networks that are not isolated from each other); skips are always printed.
 set -uo pipefail
@@ -49,9 +54,9 @@ case "$lan_if" in ""|lo|podman*|cni*|docker*|br-*|veth*|virbr*)
 server() { SW_SECRETS=$tmp/server-secrets SW_MQTT_BIND=$LAN SW_MQTT_PORT=$MQTT_PORT SW_API_BIND=127.0.0.1 SW_API_PORT=$API_PORT \
            $COMPOSE -p $S -f compose.secure.yml --profile server "$@"; }
 edge() { SW_SECRETS=$tmp/edge-secrets SW_NODE_ID=node-a SW_MQTT_HOST=$LAN SW_MQTT_REMOTE_PORT=$MQTT_PORT SW_COMMAND_KEY=/dev/null \
-         $COMPOSE -p $E -f compose.secure.yml --profile edge "$@"; }
+         $COMPOSE -p $E -f compose.secure.yml -f "$tmp/steady.yml" --profile edge "$@"; }
 edgebad() { SW_SECRETS=$tmp/edgebad-secrets SW_NODE_ID=node-b SW_MQTT_HOST=$LAN SW_MQTT_REMOTE_PORT=$MQTT_PORT SW_COMMAND_KEY=/dev/null \
-            $COMPOSE -p $EB -f compose.secure.yml --profile edge "$@"; }
+            $COMPOSE -p $EB -f compose.secure.yml -f "$tmp/steady.yml" --profile edge "$@"; }
 
 # Every name below starts with "$PFX-"; nothing else is ever listed for removal.
 mine() { "$@" 2>/dev/null | grep "^$PFX-" || true; }
@@ -76,6 +81,16 @@ cleanup() {
 }
 trap cleanup EXIT
 tmp=$(mktemp -d)
+mkdir -m 755 "$tmp/edge-conf"
+{ cat infrastructure/docker/edge.toml
+  printf '\n[[adapter]]\ntype = "sim-weather"\nid = "steady"\nperiod_s = 2\n'; } > "$tmp/edge-conf/edge.toml"
+chmod 644 "$tmp/edge-conf/edge.toml"
+cat > "$tmp/steady.yml" <<YML
+services:
+  edge:
+    command: ["python", "-m", "signalweave_edge.main", "/steady/edge.toml"]
+    volumes: ["$tmp/edge-conf:/steady:ro"]
+YML
 
 cid() { $ENGINE ps -aq --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$2"; }
 dump_logs() {
@@ -179,16 +194,18 @@ extra=$($ENGINE ps -a --filter "label=com.docker.compose.project=$S" --format '{
 [ -z "$extra" ] && ok "server project runs exactly mqtt, core, api" || bad "unexpected server project containers: $extra"
 
 # ---- (1) delivery, none missing ------------------------------------------------------------------------
-# The edge publishes an initial burst of 25 events, then one every few seconds; unacknowledged rows are
-# re-published every retry_after = 30 s (apps/edge/signalweave_edge/node.py).
-# In quiet simulated hours (no camera visits) the burst is well under 25 and the rest takes up to about 4 minutes,
-# so this wait and the wrong-CA one are long. The thresholds are unchanged.
-sent=ERR n=ERR
-for _ in $(seq 150); do
+# The edge publishes a start-up burst and then an event every 2 s (the steady sensor above) besides the shipped ones;
+# unacknowledged rows are re-published every retry_after = 30 s (apps/edge/signalweave_edge/node.py).
+sent=ERR n=ERR t0=$SECONDS
+for _ in $(seq 45); do
   sent=$(spool 'select count(*) from spool where sent=1'); n=$(count "select count(*) from events where node_id='node-a'")
   ge "$sent" 25 && ge "$n" 25 && break; sleep 2
 done
-ge "$sent" 25 && ge "$n" 25 && ok "events flow over the LAN address (edge sent=1: $sent, core stored: $n)" || die "no flow: sent=$sent core=$n"
+ge "$sent" 25 && ge "$n" 25 && ok "events flow over the LAN address (edge sent=1: $sent, core stored: $n, $((SECONDS - t0)) s after the edge started)" || die "no flow: sent=$sent core=$n"
+steady=$(count "select count(*) from events where sensor_id='node-a-steady'")
+kinds=$(count "select count(distinct sensor_id) from events where sensor_id in ('node-a-gps','node-a-sdr','node-a-cam','node-a-wx')")
+ge "$steady" 1 && [ "$kinds" = 4 ] && ok "core holds the steady sensor's events ($steady so far) and all four shipped sensors'" \
+  || bad "the edge does not run the shipped sensors plus the steady one (steady events: $steady, shipped sensors seen: $kinds)"
 # sent=1 is set only when core's ack arrives, so "sent=1 ids are in core" is a consistency test of the ack path, not a
 # loss test. The loss test: every row the edge ever spooled (sent or not) must reach core, nothing may be evicted, and
 # core must hold nothing the edge did not produce. Forward: spool snapshot taken BEFORE core's; reverse: core BEFORE spool's.
@@ -450,7 +467,7 @@ expect "refused:*" pub node-b wrong.password signalweave/v1/node-b/events "node-
 edgebad up -d >/dev/null 2>&1 || die "edge with wrong CA did not start"
 EBC=$(cid $EB edge); [ -n "$EBC" ] || die "no wrong-CA edge container"
 bsp=ERR
-for _ in $(seq 150); do   # the simulators need minutes to reach 25 events in quiet hours (see above)
+for _ in $(seq 45); do   # 25 rows: the steady sensor alone takes 50 s
   bsp=$($ENGINE exec "$EBC" python -c "
 import sqlite3
 print(sqlite3.connect('/data/spool.db').execute('select count(*) from spool').fetchone()[0])" 2>/dev/null); ge "$bsp" 25 && break; sleep 2

@@ -106,10 +106,16 @@
     older checks only printed, 0 events without a PUBACK (the older "stored but unconfirmed" count was 4, so it
     could not tell). The observer also counts redeliveries itself now: the old difference of two reads once gave -8,
     and a low baseline could have passed the dedup check with no redelivery.
+  - [x] `flaky-link.sh` reported SKIP if no redelivery was seen. Now every event core stored whose acks the cut removed
+    must be delivered again, confirmed at the edge and stored once. Three passes in a row (2026-12-15, one machine,
+    8 such events each). Diagnostic copies (baseline, then the acks-lost phase) failed it: edge never redelivers
+    (8 of 8 not delivered again), core does not answer a redelivery (8 unconfirmed after 120 s), core stores it twice
+    (8 readings twice).
   - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
     due (seen: about 15, 16, 22 and 23 s); measured, not a defect.
   - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.
-  - [ ] `node_conflict` and `_note_conflict` in apps/core/signalweave_core/service.py subtract timestamps directly; AGENTS.md says to measure intervals with `seconds_since`.
+  - [x] `node_conflict` and `_note_conflict` measure with `seconds_since`: after the clock steps back, reports that arrived
+    "in the future" no longer count towards the flag, and a step under a second does not record it again.
 - [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh); CPU limit and `plugin.toml` manifest added, and a plugin in the full TLS compose stack passed once (tests/compose_plugin_smoke.sh, amd64). Not yet: Docker, a real third-party plugin, testing on arm64, plugin signing, confining the built-in adapters.
 - [ ] Plugins on stock Raspberry Pi OS: a container per plugin is proposed (ADR-0014), not implemented.
 - [x] Summary reads only camera health and the rain flag instead of every heartbeat and observation: same answers, about 3.5x faster (synthetic, one host: 35 days 0.98 s to 0.32 s, 365 days 12.7 s to 3.6 s).
@@ -118,4 +124,13 @@
 - [ ] Seasonality and weather in baselines.
 - [ ] PostgreSQL option.
 - [x] Dashboard: a failed sign-out (server error or unreachable) now clears the page and says the session was not ended.
-- [ ] Tests: the thresholds of tests/two_host/baseline.sh depend on the simulated time of day (quiet hours give a smaller first burst). Its wait was lengthened; the dependence remains.
+- [x] Tests: the thresholds of tests/two_host/baseline.sh depended on the simulated time of day. The scenario now runs the
+  shipped sensors plus a simulated weather sensor every 2 s; thresholds unchanged, waits back to 45 tries. Computed with
+  the edge code and an in-memory transport at two start times in each hour of 7 days: 50 s after start the shipped config
+  had fewer than 25 events in 238 of 336 starts (fewest 15), with the extra sensor in none (fewest 43). The scenario
+  passed in a quiet hour (03:59 UTC, 2026-12-15): 25 events 14 s after the edge started.
+- [x] Dashboard smoke without arrivals crashed; it now fails with a message and lists the checks that need one as not run
+  (`SW_EXPECT_ARRIVALS=0` for a server where none are expected). Run against a local API with simulated data.
+- [ ] Dashboard smoke: "handover: two refreshes are still loading at sign-out" failed with 3 held requests instead of 2
+  in 3 of 9 runs that reached it on 2026-12-15 (one of them with the script as it was before). Probably the periodic
+  refresh firing between the clicks; not proven.

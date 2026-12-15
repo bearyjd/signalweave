@@ -2,7 +2,9 @@
 
     SW_URL=http://localhost:8080 SW_USER=me SW_PASSWORD=... python tests/dashboard_smoke.py
 
-Needs an admin account and data from the last 90 days. SW_VIEWER_USER and SW_VIEWER_PASSWORD name a viewer account
+Needs an admin account and data from the last 90 days, vehicle arrivals included: without them the run FAILS and the
+checks that need one are listed as "not run". SW_EXPECT_ARRIVALS=0, for a server where none are expected, lists those
+checks as "not run" without failing. SW_VIEWER_USER and SW_VIEWER_PASSWORD name a viewer account
 and add a check that nothing of the admin's is left for a viewer who signs in next in the same tab.
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
@@ -21,6 +23,7 @@ from playwright.sync_api import expect, sync_playwright
 URL = os.environ.get("SW_URL", "http://localhost:8080").rstrip("/")
 USER, PASSWORD = os.environ.get("SW_USER", "me"), os.environ["SW_PASSWORD"]
 WRITE = os.environ.get("SW_WRITE_TESTS") == "1"
+EXPECT_ARRIVALS = os.environ.get("SW_EXPECT_ARRIVALS", "1") != "0"
 VIEWER, VIEWER_PASSWORD = os.environ.get("SW_VIEWER_USER"), os.environ.get("SW_VIEWER_PASSWORD")
 PIXEL = base64.b64decode(  # a 1x1 PNG
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
@@ -28,11 +31,17 @@ PIXEL = base64.b64decode(  # a 1x1 PNG
 TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "Radio": "#rf > *", "Admin": "#audit tr td"}
 
 results: list[tuple[str, bool, str]] = []
+skipped: list[str] = []
 
 
 def check(name: str, ok: bool, detail: object = "") -> None:
     results.append((name, bool(ok), str(detail)))
     print(f"{'ok  ' if ok else 'FAIL'} {name}" + (f"  ({detail})" if detail != "" else ""))
+
+
+def not_run(name: str, why: str = "no arrivals on the server") -> None:
+    skipped.append(name)
+    print(f"not run  {name}  ({why})")
 
 
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
@@ -195,6 +204,12 @@ def main() -> None:
         cookie = next(c for c in page.context.cookies() if c["httpOnly"])
         check("session cookie is HttpOnly and SameSite=Strict", cookie["sameSite"] == "Strict")
 
+        # nothing to draw, total or export without one: say so here instead of passing on "No data yet." rows
+        arrivals = sum(page.request.get(URL + "/api/summary?days=90").json()["arrivals_by_day"].values())
+        if not arrivals and EXPECT_ARRIVALS:
+            check("arrivals: the server has some in the last 90 days", False,
+                  "none; seed data, or set SW_EXPECT_ARRIVALS=0 if none are expected")
+
         stats = page.locator("#stats .card")
         check("overview: four summary cards", stats.count() == 4,
               "; ".join(" ".join(t.split()) for t in stats.all_inner_texts()))
@@ -214,14 +229,23 @@ def main() -> None:
         check("overview: cancelling leaves the editor", not page.locator("#zonedraft").is_visible())
 
         tab("Activity")
-        bars = page.locator("#arrivals rect").count()
-        check("activity: arrivals chart has a bar per day", bars >= 1, f"{bars} bars")
+        if arrivals:
+            bars = page.locator("#arrivals rect").count()
+            check("activity: arrivals chart has a bar per day", bars >= 1, f"{bars} bars")
+        else:
+            not_run("activity: arrivals chart has a bar per day")
         check("activity: heat map covers seven days", page.locator("#heatmap tr").count() == 8)
         check("activity: coverage note shown", page.inner_text("#coverage") != "", page.inner_text("#coverage"))
 
-        check("activity: weekly totals", rows("#weeks") >= 1, rows("#weeks"))
+        if arrivals:
+            check("activity: weekly totals", rows("#weeks") >= 1, rows("#weeks"))
+        else:
+            not_run("activity: weekly totals")
         check("activity: wet and dry comparison", rows("#weather") == 2, page.inner_text("#weathernote"))
-        check("activity: visits by zone", rows("#zones") >= 1, rows("#zones"))
+        if arrivals:
+            check("activity: visits by zone", rows("#zones") >= 1, rows("#zones"))
+        else:
+            not_run("activity: visits by zone")
 
         tab("Radio")
         paths = page.locator("#rf svg path").count()
@@ -243,17 +267,21 @@ def main() -> None:
         check("admin: audit records listed", rows("#audit") >= 1, rows("#audit"))
 
         # export the oldest day that has arrivals
-        summary = page.request.get(URL + "/api/summary?days=90").json()
-        day = min(d for d, n in summary["arrivals_by_day"].items() if n)
-        until = page.evaluate("d => new Date(Date.parse(d) + 86400000).toISOString().slice(0, 10)", day)
-        page.fill("input[name=since]", day)
-        page.fill("input[name=until]", until)
-        with page.expect_download() as info:
-            page.click("#export")
-        lines = Path(info.value.path()).read_text().splitlines()
-        inside = all(day <= json.loads(x)["timestamp"] < until for x in lines)
-        check("admin: export gives JSON lines for the chosen day only", lines and inside,
-              f"{len(lines)} events from {day}")
+        day = until = None
+        if arrivals:
+            summary = page.request.get(URL + "/api/summary?days=90").json()
+            day = min(d for d, n in summary["arrivals_by_day"].items() if n)
+            until = page.evaluate("d => new Date(Date.parse(d) + 86400000).toISOString().slice(0, 10)", day)
+            page.fill("input[name=since]", day)
+            page.fill("input[name=until]", until)
+            with page.expect_download() as info:
+                page.click("#export")
+            lines = Path(info.value.path()).read_text().splitlines()
+            inside = all(day <= json.loads(x)["timestamp"] < until for x in lines)
+            check("admin: export gives JSON lines for the chosen day only", lines and inside,
+                  f"{len(lines)} events from {day}")
+        else:
+            not_run("admin: export gives JSON lines for the chosen day only")
 
         for width in (1100, 390):
             page.set_viewport_size({"width": width, "height": 800})
@@ -269,15 +297,19 @@ def main() -> None:
             page.click("#retention button")
             expect(page.locator("#retentionmsg")).to_have_text("Saved.")
             check("write: retention is saved", page.request.get(URL + "/api/retention").json()["short"] == 5)
-            page.once("dialog", lambda d: d.dismiss())
-            page.click("#delete")
-            page.wait_for_timeout(1000)
-            check("write: cancelling the delete keeps the data", page.inner_text("#datamsg") == "")
-            page.once("dialog", lambda d: d.accept())
-            page.click("#delete")
-            expect(page.locator("#datamsg")).to_contain_text("Deleted")
-            gone = page.request.get(f"{URL}/api/export?since={day}T00:00:00Z&until={until}T00:00:00Z").text()
-            check("write: confirmed delete removes that day", gone.strip() == "", page.inner_text("#datamsg"))
+            if day:  # never press delete without a chosen day
+                page.once("dialog", lambda d: d.dismiss())
+                page.click("#delete")
+                page.wait_for_timeout(1000)
+                check("write: cancelling the delete keeps the data", page.inner_text("#datamsg") == "")
+                page.once("dialog", lambda d: d.accept())
+                page.click("#delete")
+                expect(page.locator("#datamsg")).to_contain_text("Deleted")
+                gone = page.request.get(f"{URL}/api/export?since={day}T00:00:00Z&until={until}T00:00:00Z").text()
+                check("write: confirmed delete removes that day", gone.strip() == "", page.inner_text("#datamsg"))
+            else:
+                not_run("write: cancelling the delete keeps the data")
+                not_run("write: confirmed delete removes that day")
 
         if WRITE:  # pushes settings: they stay pending here, because no node is connected
             tab("Admin")
@@ -320,8 +352,11 @@ def main() -> None:
 
     if report := os.environ.get("SW_REPORT"):
         Path(report).write_text(json.dumps(
-            [{"name": n, "status": "passed" if ok else "failed", "message": d} for n, ok, d in results]))
+            [{"name": n, "status": "passed" if ok else "failed", "message": d} for n, ok, d in results]
+            + [{"name": n, "status": "skipped", "message": "no arrivals"} for n in skipped]))
     failed = sum(not ok for _, ok, _ in results)
+    if skipped:
+        print(f"{len(skipped)} not run")
     print(f"{len(results) - failed} passed, {failed} failed")
     sys.exit(1 if failed else 0)
 

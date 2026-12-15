@@ -22,7 +22,8 @@ from pathlib import Path
 from statistics import median
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / p) for p in ("apps/api", "apps/core", "packages/analytics", "packages/event-schema")]
+sys.path[:0] = [str(ROOT / p) for p in ("apps/api", "apps/core", "packages/analytics", "packages/event-schema",
+                                        "packages/plugin-sdk")]
 
 from fastapi.testclient import TestClient  # noqa: E402
 from signalweave_api import app as api  # noqa: E402

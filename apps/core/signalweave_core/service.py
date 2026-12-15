@@ -15,6 +15,7 @@ from typing import Any, Iterable
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import validate_settings
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
+from signalweave_sdk import seconds_since
 
 MAX_PAYLOAD = 64 * 1024
 KNOWN_FIELDS = frozenset({"<root>", "event_id", "schema_version", "sensor_id", "node_id", "event_type",
@@ -292,7 +293,7 @@ class CoreService:
                                "event_type='node.status' ORDER BY rowid DESC LIMIT ?",
                                (node, f"{node}-supervisor", CONFLICT_REPORTS)).fetchall()
         instances = [json.loads(body).get("metadata", {}).get("instance") for body, received in reversed(rows)
-                     if now - parse_ts(received) <= CONFLICT_WINDOW]
+                     if seconds_since(now, parse_ts(received)) <= CONFLICT_WINDOW.total_seconds()]
         # anything else is no instance number (a lab core stores synthetic reports unchecked)
         return instance_returns([n for n in instances if type(n) is int and 0 < n <= MAX_INSTANCE]) >= CONFLICT_RETURNS
 
@@ -302,7 +303,7 @@ class CoreService:
         detail = {"node": redact(node)[:64]}
         row = self.db.execute("SELECT at FROM audit WHERE kind='node.conflict' AND detail=? ORDER BY id DESC "
                               "LIMIT 1", (json.dumps(detail, sort_keys=True),)).fetchone()
-        if row is None or not timedelta(0) <= now - parse_ts(row[0]) < timedelta(hours=1):
+        if row is None or seconds_since(now, parse_ts(row[0])) >= 3600:
             self.audit(now, "node.conflict", detail)
 
     # -- commands to nodes (ADR-0010) ---------------------------------------
