@@ -145,31 +145,38 @@ def test_a_car_jittering_on_a_zone_edge_arrives_once():
 
 def test_a_live_camera_recovers_after_a_long_dropout(monkeypatch):
     camera = pytest.importorskip("signalweave_adapter_vision.camera")
-    frames = {"now": None}
     cam = camera.CameraAdapter("cam", "n", {"source": "rtsp://x"}, detector=type("D", (), {
         "detect": lambda self, f: []})())
 
     class Reader:
-        def read(self):
-            return frames["now"]
+        def __init__(self):
+            self.new, self.received = threading.Event(), 0
 
-        def close(self):
+        def read(self):
+            return None  # the worker takes nothing; frames "arrive" through `received`
+
+        def close(self, wait=0.2):
             pass
 
-    monkeypatch.setattr(cam, "_open", lambda: setattr(cam, "_reader", Reader()))
-    import numpy as np
+    opened = []  # a new reader for every opening: nothing received yet, as with a real camera
 
-    frames["now"] = np.zeros((8, 8, 3), np.uint8)
+    def reopen():
+        opened.append(Reader())
+        cam._reader = opened[-1]
+
+    monkeypatch.setattr(cam, "_open", reopen)
+
     cam.poll(at(0))
-    frames["now"] = None
+    opened[-1].received += 1
+    cam.poll(at(1))
     with pytest.raises(TimeoutError):
         cam.poll(at(20))
     assert cam.poll(at(30)) == []  # reopened: a fresh grace period, not an immediate timeout
-    frames["now"] = np.zeros((8, 8, 3), np.uint8)
+    assert len(opened) == 2
+    opened[-1].received += 1
     cam.poll(at(35))
     assert cam._reader is not None
     cam._close()
-    frames["now"] = None
     cam.poll(at(40))  # a camera that never delivers a first frame must also fail
     with pytest.raises(TimeoutError):
         cam.poll(at(60))
@@ -270,7 +277,8 @@ def test_zone_names_that_core_would_refuse_fail_at_startup(name):
 def test_timeouts_still_work_after_the_clock_steps_back(monkeypatch):
     camera = pytest.importorskip("signalweave_adapter_vision.camera")
     cam = camera.CameraAdapter("cam", "n", {"source": "rtsp://x"}, detector=object())
-    silent = type("R", (), {"read": lambda self: None, "close": lambda self: None})()
+    silent = type("R", (), {"new": threading.Event(), "received": 0, "read": lambda self: None,
+                            "close": lambda self, wait=0.2: None})()
     monkeypatch.setattr(cam, "_open", lambda: setattr(cam, "_reader", silent))
     cam.poll(at(3600))
     cam.poll(at(0))

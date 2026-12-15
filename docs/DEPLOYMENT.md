@@ -253,6 +253,7 @@ id = "cam"                 # ids ending "-cam" are used to judge data completene
 source = 0                 # or "/dev/video0", an rtsp:// URL, or a file
 detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
+# max_fps = 8                           # live sources only: detections a second at most (docs/HARDWARE.md)
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
 masks = [{ name = "neighbour", polygon = [[0, 0], [0.2, 0], [0.2, 1], [0, 1]] }]
@@ -268,6 +269,14 @@ type = "presence"
 id = "lan"
 enrollments = "/data/enrollments.json" # python -m signalweave_adapter_env.presence enroll ...
 ```
+A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and tracked on a thread of its own, at the
+camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped
+with the frame's time. Tracking matches boxes between consecutive detections, so a low `max_fps` misses people who
+move fast, and a higher one costs CPU. `min_hits` counts frames, so at a higher rate it spans less time, and so does
+the background model of `detector = "motion"`. Video files are still processed one frame per tick. Stopping the
+node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
+to end. Experimental.
+
 The presence adapter runs `ip -s neigh show` (package `iproute2`) against the host's neighbour table.
 The image has no `iproute2`, so run it on bare metal (`infrastructure/systemd/`), or add the package and
 host networking. Presence is judged by how recently the kernel confirmed the device; phones that sleep
