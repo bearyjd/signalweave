@@ -65,7 +65,11 @@ upgrade stores the current simulated day a second time.
 `python3-soapysdr` was not installed: its files were unpacked into the home directory
 (`apt-get download python3-soapysdr && dpkg -x`) and passed with `--pi-pythonpath`; the `~/sw-venv` already existed. A server on
 a Linux workstation, one edge node on a Raspberry Pi 5 with a bladeRF 2.0 micro (receive only, one 2 MSPS band at
-915 MHz) and simulated GPS, camera and weather sensors. No camera device is opened.
+915 MHz) and simulated GPS, camera and weather sensors. No camera device is opened unless you ask: `--camera /dev/video0
+--camera-model <model on the Pi>` adds the real webcam as `node-pi-webcam` beside the simulated camera (which stays,
+so that the dashboard check has arrivals), with no preview. Check 3 then also needs the webcam to report without a
+fault. The Pi's Python needs OpenCV and onnxruntime for this: `--pi-pythonpath` takes several directories separated by
+colons. The option has unit tests and a dry run only; no full run has used it.
 
 The scripted way does everything below, checks the result, and removes the server stack, keys and edge again:
 ```bash

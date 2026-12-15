@@ -22,9 +22,23 @@ The SDR adapter stays **experimental** and nothing about the radio is `proven`. 
 
 ## Live camera cost
 
-A live source is detected and tracked at the camera's rate, up to `max_fps` (default 8). Pi 5, 2026-12-15: eleven
-60 s runs, one for each filled cell below and one at each camera rate for the diagnostic under the table. CPU is for
-the whole measuring process, in percent of one core (400 is all four).
+A live source is detected and tracked at the camera's rate, up to `max_fps` (default 8). CPU here is for the whole
+measuring process, in percent of one core (400 is all four).
+
+The detector now tells onnxruntime's idle threads not to spin between frames. Pi 5, 2026-12-15, `max_fps` 8, three
+60 s runs for each cell, old and new code in turn, room dark (mean brightness 2 to 3 of 255):
+
+| Camera | Processed/s (both) | CPU, spinning | CPU, not spinning | Median detection, spinning / not | p95, spinning / not |
+|---|---|---|---|---|---|
+| 7.5 fps | 7.5 | 162 to 163% | 101 to 105% | 36.0 to 36.3 / 43.3 to 44.2 ms | 36.7 to 41.8 / 46.7 to 47.7 ms |
+| 30 fps | 8.0 | 179 to 181% | 113 to 119% | 37.5 to 37.9 / 43.9 to 44.8 ms | 38.3 to 42.3 / 47.2 to 47.8 ms |
+
+At 8 a second a frame is due every 125 ms. Detections run back to back (three runs of 100 on a synthetic image) took a
+median of 35.4 to 35.6 ms with spinning and 37.2 to 37.6 ms without.
+
+The table below is from earlier the same day, **with the threads still spinning**, so its CPU figures are higher than
+today's code gives; only the `max_fps` 8 row has been measured again. Eleven 60 s runs, one for each filled cell and
+one at each camera rate for a first try without spinning.
 
 | `max_fps` | Camera at 7.5 fps: processed/s, CPU | Camera at 30 fps: processed/s, CPU |
 |---|---|---|
@@ -43,8 +57,8 @@ two thirds of the box width. Someone 0.5 m wide walking across at 1.4 m/s needs 
 of 5 on a 7.5 fps camera leaves gaps of 0.13 and 0.27 s in turn; 8 leaves 0.13 s. A lower cap saves CPU and misses
 faster movement.
 
-Diagnostic only, not in the adapter: with onnxruntime's idle threads told not to spin, `max_fps = 5` took 68 to 74% of
-a core instead of 109 to 116%, and a detection 40 to 47 ms instead of 36 to 38 ms.
+The first try without spinning, at `max_fps = 5`, took 68 to 74% of a core instead of 109 to 116%, and a detection 40
+to 47 ms instead of 36 to 38 ms.
 
 ## Concerns to verify
 

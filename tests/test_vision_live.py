@@ -485,3 +485,21 @@ def test_events_handed_out_with_a_held_fault_are_not_a_recovery(monkeypatch):
     sent = [json.loads(body) for _, body in transport.log]
     assert any(e["event_type"] == "vision.person.entered" for e in sent)  # nothing is lost
     assert "recovered" not in [e["metadata"].get("state") for e in sent]
+
+
+def test_the_detector_tells_idle_threads_not_to_spin(monkeypatch):
+    """Spinning between frames cost the Pi over half a core (docs/HARDWARE.md)."""
+    ort = pytest.importorskip("onnxruntime")
+    from types import SimpleNamespace
+
+    from signalweave_adapter_vision.detector import YoloxDetector
+
+    given = []
+
+    def session(path, options, providers):
+        given.append(options)
+        return SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="images", shape=[1, 3, 416, 416])])
+
+    monkeypatch.setattr(ort, "InferenceSession", session)
+    YoloxDetector("unused.onnx")
+    assert given[0].get_session_config_entry("session.intra_op.allow_spinning") == "0"
