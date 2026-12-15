@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import socket
+import threading
 from datetime import datetime
 
 from signalweave_events import make_event, parse_ts
@@ -20,13 +21,17 @@ MAX_BUFFER = 256 * 1024
 
 
 class GpsdGps(SensorAdapter):
-    """config: host, port, period_s (min seconds between events), stale_after_s."""
+    """config: host, port, period_s (min seconds between events), stale_after_s, retry_s (wait after a failed
+    connect). Connecting happens in a worker thread, so that an unreachable gpsd never holds up `poll`."""
 
     adapter_name = "gpsd"
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self._sock: socket.socket | None = None
+        self._attempt: dict | None = None  # {"thread", "sock", "error", "cancel"} of a connect in progress
+        self._failed_at: datetime | None = None  # the last failed connect
+        self._connect_error: Exception | None = None
         self._reset()
 
     def _reset(self) -> None:
@@ -42,6 +47,10 @@ class GpsdGps(SensorAdapter):
         return Capabilities(("gps.fix",), timestamp_precision_ms=1000.0, requires_hardware=True)
 
     def stop(self) -> None:
+        if self._attempt:  # a connect still running closes its own socket when it ends
+            self._attempt["cancel"] = True
+            self._attempt = None
+        self._failed_at, self._connect_error = None, None
         self._close()
         super().stop()
 
@@ -51,12 +60,44 @@ class GpsdGps(SensorAdapter):
         self._sock = None
         self._reset()
 
+    def _dial(self, attempt: dict, host: str, port: int) -> None:
+        try:
+            sock = socket.create_connection((host, port), timeout=2)
+            try:
+                sock.sendall(WATCH)
+                sock.setblocking(False)
+            except BaseException:
+                sock.close()
+                raise
+            attempt["sock"] = sock
+            if attempt["cancel"]:
+                sock.close()
+        except Exception as exc:  # noqa: BLE001 - raised by the next poll
+            attempt["error"] = exc.with_traceback(None)
+
     def _connect(self, now: datetime) -> None:
-        sock = socket.create_connection(
-            (self.config.get("host", "127.0.0.1"), int(self.config.get("port", 2947))), timeout=2)
-        sock.sendall(WATCH)
-        sock.setblocking(False)
-        self._sock, self._connected_at = sock, now
+        """Start (or collect) a connect without waiting for it; `self._sock` is set once it has succeeded."""
+        att = self._attempt
+        if att is None:
+            if seconds_since(now, self._failed_at) < float(self.config.get("retry_s", 5)):
+                raise self._connect_error or ConnectionError("gpsd is not reachable")
+            att = self._attempt = {"sock": None, "error": None, "cancel": False}
+            att["thread"] = threading.Thread(
+                target=self._dial, name=f"gpsd-{self.sensor_id}", daemon=True,
+                args=(att, self.config.get("host", "127.0.0.1"), int(self.config.get("port", 2947))))
+            att["thread"].start()
+            att["thread"].join(0.05)  # a gpsd on this machine answers at once
+        elif att["thread"].is_alive():
+            return
+        if att["thread"].is_alive():
+            return
+        self._attempt = None
+        if att["error"] is not None:
+            self._failed_at = now
+            self._connect_error = att["error"]
+            raise att["error"]
+        self._sock, self._connected_at = att["sock"], now
+        self._failed_at, self._connect_error = None, None
 
     def _drain(self, now: datetime) -> None:
         assert self._sock
@@ -93,6 +134,8 @@ class GpsdGps(SensorAdapter):
     def poll(self, now: datetime):
         if self._sock is None:
             self._connect(now)
+            if self._sock is None:  # still connecting
+                return []
         self._drain(now)
         stale_after = float(self.config.get("stale_after_s", 10))
         self._last_tpv_at = not_after(self._last_tpv_at, now)

@@ -391,6 +391,7 @@ class SpectrumAdapter(SensorAdapter):
         self._source = source
         self.synthetic = self.config.get("source") == "synthetic"
         self._last: datetime | None = None
+        self._failing = False  # the last round failed before anything was measured
         self._measured = False  # a measurement has been handed out since the last `stop`
         self._job: _Job | None = None
         self._lock = threading.Lock()  # who closes the source: `stop` or the worker
@@ -419,7 +420,7 @@ class SpectrumAdapter(SensorAdapter):
         return self._measured
 
     def stop(self) -> None:
-        self._last, self._measured = None, False  # started again, it measures at once
+        self._last, self._measured, self._failing = None, False, False  # started again, it measures at once
         job = self._job
         if job:
             with self._lock:
@@ -506,6 +507,7 @@ class SpectrumAdapter(SensorAdapter):
             self._job = None
             if not job.cancel.is_set():  # abandoned by `stop`: neither its events nor its error count
                 if job.error:
+                    self._failed(job.started)
                     raise job.error
                 return self._publish(job.started, *job.result)
         if seconds_since(now, self._last) < float(self.config.get("period_s", 60)):
@@ -513,7 +515,12 @@ class SpectrumAdapter(SensorAdapter):
         blocking = (getattr(self._source, "blocking", False) if self._source
                     else self.config.get("source", "soapy") == "soapy")
         if not blocking:
-            return self._publish(now, *self._measure_all(now))
+            try:
+                result = self._measure_all(now)
+            except Exception:
+                self._failed(now)
+                raise
+            return self._publish(now, *result)
         self._job = job = _Job(now)
         job.thread = threading.Thread(target=self._work, args=(job,), name=f"sdr-{self.sensor_id}", daemon=True)
         job.thread.start()
@@ -535,6 +542,14 @@ class SpectrumAdapter(SensorAdapter):
                     except Exception as exc:  # noqa: BLE001 - nobody is left to tell
                         log.warning("%s: closing the radio failed: %s", self.sensor_id, type(exc).__name__)
 
+    def _failed(self, when: datetime) -> None:
+        """A round failed before anything was measured: not `ready`. The first failure is retried at once (the
+        radio may just have been plugged in); one that follows another waits a period, as after a partial round."""
+        self._measured = False
+        if self._failing:
+            self._last = when
+        self._failing = True
+
     def _publish(self, when: datetime, events: list, worst: int, error: Exception | None) -> list:
         """Hand out a round. With `error`, a band failed after `events` were measured."""
         if worst > 1:
@@ -544,6 +559,8 @@ class SpectrumAdapter(SensorAdapter):
         # after a failed band too the next try is a period later, but quiet polls until then must not count as
         # recovery: not `ready` until a whole round succeeds
         self._last, self._measured = when, error is None
+        if error is None:
+            self._failing = False
         self.health.events_emitted += len(events)
         if error:
             error.partial_events = events  # the supervisor keeps them

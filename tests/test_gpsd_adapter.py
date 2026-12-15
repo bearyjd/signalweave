@@ -112,3 +112,44 @@ def test_unreachable_gpsd_raises_for_the_supervisor():
         port = s.getsockname()[1]
     with pytest.raises(OSError):
         GpsdGps("gps", "node", {"port": port}).poll(NOW)
+
+
+def test_a_gpsd_that_does_not_answer_does_not_hold_up_poll(monkeypatch):
+    import time
+
+    def silent(*a, **kw):  # a firewall that drops the SYN: the connect lasts until its timeout
+        time.sleep(0.6)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", silent)
+    a = GpsdGps("gps", "node", {})
+    for second in range(3):
+        began = time.monotonic()
+        try:
+            a.poll(NOW + timedelta(seconds=second))
+        except OSError:
+            pass
+        assert time.monotonic() - began < 0.3
+    a.stop()
+
+
+def test_an_unreachable_gpsd_is_tried_once_per_retry_period(monkeypatch):
+    import time
+    tries = []
+
+    def refused(*a, **kw):
+        tries.append(1)
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(socket, "create_connection", refused)
+    a = GpsdGps("gps", "node", {"retry_s": 5})
+    failures = 0
+    for second in range(12):
+        try:
+            a.poll(NOW + timedelta(seconds=second))
+        except OSError:
+            failures += 1
+        if a._attempt:
+            a._attempt["thread"].join(2)
+    assert len(tries) == 3 and failures >= 1  # at 0, 5 and 10 s, not every second
+    time.sleep(0)

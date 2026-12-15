@@ -75,11 +75,17 @@ class EdgeNode:
             self.disabled = {s for s, enabled in self.remote.state.adapters.items() if not enabled and s in by_id}
         for a in self.adapters:
             if a.sensor_id not in self.disabled:
-                a.start()
+                try:
+                    a.start()
+                except Exception as exc:  # noqa: BLE001 - one adapter must never keep the others from starting
+                    log.warning("adapter %s did not start: %s", a.sensor_id, type(exc).__name__)
 
     def stop(self, now: datetime) -> None:
         for a in self.adapters:
-            a.stop()
+            try:
+                a.stop()
+            except Exception as exc:  # noqa: BLE001 - the others must still stop, and the acks still be kept
+                log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
         self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
 
     def tick(self, now: datetime) -> None:
