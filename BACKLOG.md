@@ -12,10 +12,14 @@
 - [x] SDR: reads through SoapySDR stalled at 5 MSPS (2026-12-14, experimental). The adapter set the sample rate before
   every read, even to the same value, while SoapyBladeRF still had the stream running (`deactivateStream` does not stop
   it); a USB transfer then timed out and reads on that handle failed from there on. Each read now closes the stream,
-  tunes and sets up a new one. Through the adapter at 5 MSPS: old code 31 of 120 three-read trials failed, new 0 of 120, alternating in one session.
+  tunes and sets up a new one. Through the adapter at 5 MSPS, old and new code alternating in one session, 120 trials
+  each of 3 measurements: the old code had a failure in 31 trials, the new code in none. That setting the rate is the
+  trigger rests on a smaller split (rate only 3 of 25 trials of 3 reads, frequency only 0 of 25).
 - [ ] SDR: why setting the rate of a running stream times a USB transfer out is not known (libbladeRF, firmware or FPGA).
   Not tried: a newer libbladeRF or FPGA image. From the libbladeRF 2024.05 source, not proven by a test: a stream error
   that arrives while no read is waiting is never noticed by `bladerf_sync_rx`, which is why the handle did not recover.
+- [ ] SDR: every measurement through SoapySDR is flagged `overflow` (at 5 MSPS all 325 successful ones with the old code
+  and all 360 with the new; at 2 MSPS all 30 events of the earlier end-to-end run), which also lowers its quality score.
 - [ ] SDR: the radio keeps streaming between measurements (until the next one closes the stream), using USB and CPU.
 - [x] SDR: `poll` no longer waits for the radio: a SoapySDR source is opened, read and evaluated on a worker thread
   (poll at most 0.4 ms on the Pi, 2026-12-14). A driver call that never returns cannot be interrupted: the sensor turns
