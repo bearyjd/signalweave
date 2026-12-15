@@ -174,6 +174,8 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.wait_for_timeout(1000)
     left = page.evaluate(LEFTOVERS)
     check("handover: the admin's late answers are not drawn", not left, left or "")
+    # the two held refreshes had not reached their preview request: they must not send it once answered after sign-out
+    check("handover: the admin's late answers start no further request", previews[0] == 2, previews[0])
 
     signed_out[0] = True
     page.click("#logout")
