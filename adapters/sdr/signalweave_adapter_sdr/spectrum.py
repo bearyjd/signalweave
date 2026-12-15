@@ -103,8 +103,8 @@ class SoapyIq:
 
     The radio is never reconfigured while a stream exists: every read closes the last stream, sets rate
     and frequency, and sets up a new one. SoapyBladeRF keeps a stream running through
-    `deactivateStream`, and setting the rate of a running one, even to the same value, stalled reads on a
-    bladeRF 2.0 micro (research/HARDWARE-BENCHMARKS.md). A new stream also holds nothing received before the retune.
+    `deactivateStream`; on a bladeRF 2.0 micro, reads stalled when it was retuned like that and did not
+    once the stream was closed first (research/HARDWARE-BENCHMARKS.md).
     """
 
     blocking = True

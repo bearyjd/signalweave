@@ -257,22 +257,27 @@ def test_soapy_read_gives_up_at_the_deadline(monkeypatch, n, rate, limit):
 
 def stalls_when_retuned(clock):
     """A SoapySDR device as measured on a bladeRF 2.0 micro: a stream that has been read keeps running
-    until it is closed (deactivating does not stop it), and setting the sample rate meanwhile leaves it
-    delivering a part of the next read (61976 samples, as seen) and then nothing."""
+    until it is closed (deactivating does not stop it), and setting the sample rate meanwhile wedges
+    the device: every stream from then on, also a new one, delivers a part of a read (61976 samples,
+    as seen) and then nothing."""
     class Stream:
         running, left = False, None  # None: not stalled
 
     class Device(FakeDevice):
         open_streams: list = []
+        wedged = False  # sticks: closing the stream afterwards does not undo it
+        tuned_beside_a_stream = False
 
         def __init__(self, args):
             self.streams = Device.open_streams
             self.streams.clear()
 
         def setSampleRate(self, *a):
-            for stream in self.streams:
-                if stream.running:
-                    stream.left = 61976
+            Device.tuned_beside_a_stream |= bool(self.streams)
+            Device.wedged |= any(stream.running for stream in self.streams)
+
+        def setFrequency(self, *a):
+            Device.tuned_beside_a_stream |= bool(self.streams)
 
         def setupStream(self, *a):
             self.streams.append(Stream())
@@ -284,6 +289,8 @@ def stalls_when_retuned(clock):
         def readStream(self, stream, buffs, n, timeoutUs=0):
             assert stream in self.streams
             stream.running = True
+            if Device.wedged and stream.left is None:
+                stream.left = 61976
             give = min(n, 4096) if stream.left is None else min(n, 4096, stream.left)
             if not give:
                 clock.now += timeoutUs / 1e6
@@ -309,6 +316,74 @@ def test_soapy_reads_do_not_stall_when_the_band_changes_between_them(monkeypatch
     source.close()
     source.close()  # closing twice closes the stream once
     assert device.open_streams == []
+    assert not device.tuned_beside_a_stream
+
+
+def failing_device(failing):
+    """A device whose next call of `failing` raises. It notes the streams set up and closed."""
+    class Device(FakeDevice):
+        armed, made, closed = True, [], []
+
+        def fail(self, name):
+            if name == failing and Device.armed:
+                Device.armed = False
+                raise RuntimeError(f"{name} failed")
+
+        def setupStream(self, *a):
+            self.fail("setupStream")
+            Device.made.append(object())
+            return Device.made[-1]
+
+        def activateStream(self, stream):
+            self.fail("activateStream")
+
+        def closeStream(self, stream):
+            Device.closed.append(stream)
+            self.fail("closeStream")
+
+        def readStream(self, stream, buffs, n, timeoutUs=0):
+            assert stream is Device.made[-1] and stream not in Device.closed
+            buffs[0][:4096] = 0.1
+            return types.SimpleNamespace(ret=4096)
+
+    return Device
+
+
+def test_soapy_source_has_no_stream_to_close_after_setup_fails(monkeypatch):
+    device = failing_device("setupStream")
+    fake_soapy(monkeypatch, device)
+    source = SoapyIq()
+    with pytest.raises(RuntimeError, match="setupStream failed"):
+        source.read(915e6, 2e6, 20_000)
+    source.close()
+    assert device.closed == []
+    assert len(source.read(915e6, 2e6, 20_000)[0]) == 20_000
+
+
+@pytest.mark.parametrize("then", ["close", "read"])
+def test_soapy_stream_that_fails_to_activate_is_closed_once(monkeypatch, then):
+    device = failing_device("activateStream")
+    fake_soapy(monkeypatch, device)
+    source = SoapyIq()
+    with pytest.raises(RuntimeError, match="activateStream failed"):
+        source.read(915e6, 2e6, 20_000)
+    if then == "close":
+        source.close()
+    else:
+        assert len(source.read(915e6, 2e6, 20_000)[0]) == 20_000
+    assert device.closed == device.made[:1]
+
+
+def test_soapy_stream_that_fails_to_close_is_not_closed_or_read_again(monkeypatch):
+    device = failing_device("closeStream")
+    fake_soapy(monkeypatch, device)
+    source = SoapyIq()
+    source.read(915e6, 2e6, 20_000)
+    with pytest.raises(RuntimeError, match="closeStream failed"):
+        source.read(915e6, 2e6, 20_000)
+    source.close()
+    assert device.closed == device.made[:1]
+    assert len(source.read(915e6, 2e6, 20_000)[0]) == 20_000
 
 
 def test_rate_check_script_reports_the_structure_and_no_samples(monkeypatch, capsys):
