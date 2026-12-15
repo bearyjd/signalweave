@@ -220,3 +220,24 @@ def test_every_quality_flag_used_by_an_adapter_is_registered():
             used |= {c.value for x in exprs for c in ast.walk(x)
                      if isinstance(c, ast.Constant) and isinstance(c.value, str)}
     assert {"no_fix", "uncalibrated", "overflow", "rate_corrected", "rate_suspect"} <= used <= QUALITY_FLAGS
+
+
+@pytest.mark.parametrize("sensor_id", ["AA-BB-CC-DD-EE-FF", "356938035643809", "n1-356938035643809"])
+def test_the_audit_event_for_a_drop_never_carries_an_identifier_shaped_sensor_id(sensor_id):
+    bad = make_event(sensor_id=sensor_id, node_id="n1", event_type="contact.state", when=T0, adapter="x",
+                     metadata={"name": "door", "open": True})
+    assert violation(bad.to_dict()) == "identifier_blocked"
+    out = PrivacyFilter(PrivacyPolicy(), "n1").apply([bad], T0)
+    assert [e.event_type for e in out] == ["audit.privacy_drop"]
+    audit = out[0].to_dict()
+    assert violation(audit) is None
+    assert sensor_id not in json.dumps(audit)
+    assert out[0].metadata["reason"] == "identifier_blocked"
+
+
+def test_the_audit_event_for_a_drop_keeps_a_benign_sensor_id():
+    bad = make_event(sensor_id="door-1", node_id="n1", event_type="contact.state", when=T0, adapter="x",
+                     metadata={"name": "door", "open": True, "mac": "x"})
+    out = PrivacyFilter(PrivacyPolicy(), "n1").apply([bad], T0)
+    assert [e.event_type for e in out] == ["audit.privacy_drop"]
+    assert out[0].sensor_id == "door-1"

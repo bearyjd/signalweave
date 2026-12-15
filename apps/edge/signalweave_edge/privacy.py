@@ -10,7 +10,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from signalweave_events import Event, make_event
-from signalweave_events.privacy import EVENT_TYPES, FORBIDDEN_KEYS, GENERATED_ID_RE, LABEL, NAME, permitted
+from signalweave_events.privacy import (
+    EVENT_TYPES,
+    FORBIDDEN_KEYS,
+    GENERATED_ID_RE,
+    IDENTIFIER_RE,
+    LABEL,
+    NAME,
+    permitted,
+)
 
 __all__ = ["FORBIDDEN_KEYS", "PrivacyFilter", "PrivacyPolicy"]
 
@@ -46,7 +54,9 @@ class PrivacyFilter:
             ref = _ref(e.event_id)
             known = e.event_type in EVENT_TYPES or LABEL.fullmatch(e.event_type.split(".")[0])
             out.append(make_event(
-                sensor_id=e.sensor_id if NAME.fullmatch(e.sensor_id) else "invalid",
+                sensor_id=e.sensor_id if NAME.fullmatch(e.sensor_id)
+                and not (IDENTIFIER_RE.search(e.sensor_id) and not GENERATED_ID_RE.fullmatch(e.sensor_id))
+                else "invalid",
                 node_id=self.node_id, event_type="audit.privacy_drop", when=now,
                 adapter="edge-privacy-filter", synthetic=bool(e.provenance.get("synthetic")),
                 stage="audit", retention_category="audit", privacy_class="operational",
