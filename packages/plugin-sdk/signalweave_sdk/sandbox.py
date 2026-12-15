@@ -29,7 +29,10 @@ import signal
 import struct
 import sys
 
-LAYERS = ("rlimit", "landlock", "seccomp")  # required by default
+# required by default. "signals_scoped" (Landlock ABI 6) is the only thing that stops a plugin signalling the
+# supervisor through SIGIO ownership (fcntl F_SETOWN + F_SETSIG + O_ASYNC), which seccomp does not filter, so
+# kernels below ABI 6 are refused unless the operator lists a shorter `require`.
+LAYERS = ("rlimit", "landlock", "seccomp", "signals_scoped")
 KNOWN_LAYERS = ("cpu", *LAYERS)  # "cpu" may be required, but is not by default (ADR-0011)
 NICE = 10
 
@@ -121,13 +124,19 @@ def _landlock(read_paths: list[str], write_paths: list[str], device_paths: list[
 # starve the supervisor, which runs as the same user.
 _DENIED = ("socket", "ptrace", "process_vm_readv", "process_vm_writev", "perf_event_open", "bpf",
            "io_uring_setup", "io_uring_enter", "io_uring_register", "setsid", "setpgid", "sched_setscheduler",
-           "sched_setattr", "ioprio_set")
+           "sched_setattr", "ioprio_set", "pidfd_send_signal")
+# Signals: only to itself (its pid) or its own process group (0, or minus its pid: it leads its session).
+# Landlock refuses the rest only from ABI 6. This covers the kill family only (not SIGIO ownership), a
+# second layer on ABI 6 kernels; below ABI 6 the plugin is refused by default (LAYERS).
+_SIGNALS = ("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo")
 # Allowed only with a first argument (a pid) of 0, meaning the caller itself.
 _OWN_PID = ("prlimit64", "sched_setaffinity", "sched_setparam")
 _ARCH = {"x86_64": (0xC000003E, {"socket": 41, "ptrace": 101, "process_vm_readv": 310, "process_vm_writev": 311,
                                   "perf_event_open": 298, "bpf": 321, "io_uring_setup": 425,
                                   "io_uring_enter": 426, "io_uring_register": 427, "setsid": 112, "setpgid": 109,
                                   "sched_setscheduler": 144, "sched_setattr": 314, "ioprio_set": 251,
+                                  "pidfd_send_signal": 424, "kill": 62, "tkill": 200, "tgkill": 234,
+                                  "rt_sigqueueinfo": 129, "rt_tgsigqueueinfo": 297,
                                   "prlimit64": 302, "sched_setaffinity": 203, "sched_setparam": 142,
                                   "setpriority": 141, "socketpair": 53, "clone": 56, "clone3": 435, "prctl": 157,
                                   "rt_sigaction": 13}),
@@ -135,6 +144,8 @@ _ARCH = {"x86_64": (0xC000003E, {"socket": 41, "ptrace": 101, "process_vm_readv"
                                   "perf_event_open": 241, "bpf": 280, "io_uring_setup": 425,
                                   "io_uring_enter": 426, "io_uring_register": 427, "setsid": 157, "setpgid": 154,
                                   "sched_setscheduler": 119, "sched_setattr": 274, "ioprio_set": 30,
+                                  "pidfd_send_signal": 424, "kill": 129, "tkill": 130, "tgkill": 131,
+                                  "rt_sigqueueinfo": 138, "rt_tgsigqueueinfo": 240,
                                   "prlimit64": 261, "sched_setaffinity": 122, "sched_setparam": 118,
                                   "setpriority": 140, "socketpair": 199, "clone": 220, "clone3": 435, "prctl": 167,
                                   "rt_sigaction": 134})}
@@ -163,8 +174,9 @@ def _assemble(program: list) -> bytes:
     return b"".join(out)
 
 
-def seccomp_program(machine: str | None = None) -> bytes:
-    """The BPF program, split out so that tests can read it."""
+def seccomp_program(machine: str | None = None, own_pid: int | None = None) -> bytes:
+    """The BPF program, split out so that tests can read it. own_pid is the process that will run it."""
+    me = os.getpid() if own_pid is None else own_pid
     audit_arch, nr = _ARCH[machine or platform.machine()]
 
     def load(offset):
@@ -191,6 +203,7 @@ def seccomp_program(machine: str | None = None) -> bytes:
     p += [jeq(nr["rt_sigaction"], 0, "not-sigaction"), load(_ARG0), jeq(int(signal.SIGCHLD), 0, "allow"),
           load(_ARG1), jeq(0, 0, "deny"), load(_ARG1 + 4), jeq(0, "allow", "deny"),  # deny when act != NULL
           "not-sigaction"]
+    p += [jeq(nr[name], "signal", 0) for name in _SIGNALS]
     p += [jeq(nr[name], "own", 0) for name in _OWN_PID[:-1]]
     p += [jeq(nr[_OWN_PID[-1]], 0, "not-own"), "own", load(_ARG0), jeq(0, "allow", "deny"), "not-own"]
     # a connected pair only: a datagram socket could be pointed at any socket file afterwards
@@ -199,6 +212,7 @@ def seccomp_program(machine: str | None = None) -> bytes:
     # os.nice(): itself (who == 0, which PRIO_PROCESS 0 or PRIO_PGRP 1); PRIO_USER would reach the supervisor
     p += [jeq(nr["setpriority"], 0, "allow"), load(_ARG0), (_JGE, "deny", 0, 2), load(_ARG1),
           jeq(0, "allow", "deny")]
+    p += ["signal", load(_ARG0), jeq(0, "allow", 0), jeq(me, "allow", 0), jeq((1 << 32) - me, "allow", "deny")]
     p += ["allow", ret(_ALLOW), "deny", ret(_EPERM), "enosys", ret(_ENOSYS)]
     return _assemble(p)
 

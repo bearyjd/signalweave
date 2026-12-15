@@ -105,6 +105,13 @@ zombies until the plugin process ends.
 - Kernel work that is not charged to the plugin's processes.
 - The limit is per plugin, not for all plugins together, and restarting the node clears the count.
 - The node measures from its own polling loop; if that loop is blocked, the check is late.
+- Signals: the seccomp filter refuses the kill family to any process but the plugin's own, which also means a
+  process the plugin forks gets EPERM from `raise()`, `abort()`, `Popen.kill()`/`terminate()` and
+  `subprocess.run(timeout=...)` (it raises PermissionError on timeout). Only Landlock ABI 6 stops signalling
+  through SIGIO ownership (`fcntl` F_SETOWN with F_SETSIG), so `signals_scoped` is in the default `require`
+  and a plugin is refused on older kernels; removing it leaves the supervisor open to SIGSTOP/SIGKILL.
+- The supervisor's launch directory is dropped from the readable paths only when it equals a `sys.path` entry;
+  a `sys.path` entry that is an ancestor of it still makes it readable.
 - With `seccomp` removed from `require` on a host that lacks it, a plugin can leave the count easily.
 - Number of processes (a fork bomb), disk traffic, and memory across processes (the limit is per process)
   are not limited. `cpu_seconds_max` is per process: each `fork` starts again from zero.

@@ -24,14 +24,15 @@ type = "sim-weather"
 id = "wx"
 period_s = 5
 
-# `require` adds "cpu" to the default three: the supervisor refuses a plugin that does not report every one of
-# these, so an event from either plugin in core means all four took effect in this container.
+# `require` adds "cpu" to the default four (rlimit, landlock, seccomp, signals_scoped): the supervisor refuses a
+# plugin that does not report every one of these, so an event from either plugin in core means all five took
+# effect in this container. signals_scoped needs Landlock ABI 6 (kernel 6.12 or later).
 [[adapter]]
 type = "isolated"
 id = "plugin"
 manifest = "/plugins/plugin.toml"
 read_paths = ["/plugins"]
-require = ["cpu", "rlimit", "landlock", "seccomp"]
+require = ["cpu", "rlimit", "landlock", "seccomp", "signals_scoped"]
 settings = { mode = "ok" }
 
 # probe_plugin's "spin" mode: a background thread busy-loops while polls are still answered. With the default
@@ -41,7 +42,7 @@ type = "isolated"
 id = "spinner"
 manifest = "/plugins/plugin.toml"
 read_paths = ["/plugins"]
-require = ["cpu", "rlimit", "landlock", "seccomp"]
+require = ["cpu", "rlimit", "landlock", "seccomp", "signals_scoped"]
 settings = { mode = "spin" }
 cpu_window_s = 10
 restart_after_s = 5

@@ -69,6 +69,14 @@ def _background(mode):
         os._exit(9)
 
 
+def _writable_fifo(fd):
+    try:
+        import stat
+        return stat.S_ISFIFO(os.fstat(fd).st_mode) and os.write(fd, b"") == 0
+    except OSError:
+        return False
+
+
 class Probe(SensorAdapter):
     adapter_name = "probe"
     adapter_version = "1.0"
@@ -100,6 +108,20 @@ class Probe(SensorAdapter):
             return [self._event(now, event_type="gps.fix", metadata={"fix": True})]
         if mode == "bad-event":
             return [self._event(now, metadata={"mac_address": "aa:bb:cc:dd:ee:ff"})]
+        if mode == "flood":  # as many big lines as the pipe takes, on the protocol fd (the dup of fd 1)
+            fd = next(f for f in range(3, 12) if _writable_fifo(f))
+            line = b"[" + b"[]," * 1398000 + b"[]]\n"
+            while True:
+                os.write(fd, line)
+        if mode == "sys-path-secret":  # read secrets/x.key under every directory this process may import from
+            found = []
+            for d in sys.path:
+                try:
+                    found.append(open(os.path.join(d or ".", "secrets", "x.key")).read())
+                except OSError:
+                    pass
+            with open(os.path.join(os.getcwd(), "result.json"), "w") as f:
+                json.dump(found, f)
         if mode == "escape" and not os.path.exists("result.json"):
             with open("result.tmp", "w") as f:
                 json.dump(self._escapes(), f)

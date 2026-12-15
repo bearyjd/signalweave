@@ -203,7 +203,11 @@ and shared libraries that a sandbox would have to be told about one by one.
   the config's are what apply, and a plugin that needs more, or does not match its manifest, is refused. It is
   not a signature.
 - Fail closed: the child reports which layers took effect and the supervisor refuses a plugin when a layer in
-  `require` (default: all three) is missing. A kernel without Landlock or seccomp means no isolated plugins.
+  `require` (default: `rlimit`, `landlock`, `seccomp` and `signals_scoped`) is missing. A kernel without Landlock or
+  seccomp means no isolated plugins. `signals_scoped` (Landlock ABI 6, Linux 6.12) joined the default on 2026-12-15:
+  seccomp cannot stop a plugin from signalling the supervisor through SIGIO ownership (`fcntl` F_SETOWN with
+  F_SETSIG), so on a kernel below ABI 6 (Landlock present, no signal scope) a plugin is refused unless the config
+  shortens `require`, which leaves the supervisor open to SIGSTOP and SIGKILL from that plugin.
 
 **What the supervisor checks on every event** the plugin returns: the event schema, that `sensor_id` and
 `node_id` are the ones it gave the plugin, that `event_type` was declared in the plugin's capabilities, and a
