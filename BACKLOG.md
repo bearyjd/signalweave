@@ -68,7 +68,7 @@
     chunk: the PUBACKs and core's acks (1216 B) arrived 0.25 to 1.31 s after the cut, before that read, and the only
     bytes counted afterwards were one 24 B ping reply. The proxy now records its counters as it makes the cut, the
     phase has one attempt, and it also requires events that core stored for which the edge has no PUBACK. Five runs in
-    a row (2026-12-15, one machine) passed: 1240, 1240, 1240, 1240 and 1618 B swallowed, 0 B delivered, 8 events
+    a row (2026-12-15, one machine) passed: 1618 B swallowed in the first and 1240 B in the other four, 0 B delivered, 8 events
     without a PUBACK in each. With the cut not made (diagnostic copy) the phase fails: 0 B swallowed, and with the
     older checks only printed, 0 events without a PUBACK (the older "stored but unconfirmed" count was 4, so it
     could not tell). The observer also counts redeliveries itself now: the old difference of two reads once gave -8,
