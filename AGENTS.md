@@ -55,8 +55,8 @@
 - research/EXISTING-PROJECTS.md: only licence and last activity are checked upstream.
 - The arm64 image has never been built, and the CI workflow has never run.
 - SDR (experimental): the bladeRF tried pads its stream with held sample blocks (cause unknown, block continuity
-  untested), and reads through SoapySDR sometimes stall at 5 MSPS (cause unknown; the adapter reopens the radio after a
-  failed read). `poll` does not wait for the radio (a worker thread reads it), but a driver call that never returns
+  untested), and every measurement seen through SoapySDR, at 1 to 20 MSPS, was flagged `overflow`
+  (likely the padded blocks; not proven). `poll` does not wait for the radio (a worker thread reads it), but a driver call that never returns
   cannot be interrupted: the sensor turns degraded, then failed, until the call returns or the edge is restarted.
 - Stock Raspberry Pi OS has no Landlock, so isolated plugins refuse to start there (ADR-0014 is only proposed).
 - Quality flags are a closed list (docs/EVENT-SCHEMA.md): an event with any other flag is dropped.

@@ -62,7 +62,7 @@ def test_dashboard_queries(app):
     assert c.get("/api/summary?tz=America/New_York").json()["timezone"] == "America/New_York"
     assert c.get("/api/summary?tz=Nope/Nope").status_code == 422
     assert c.get("/api/sensors").json()["node-a-gps"]["node_id"] == "node-a"
-    assert set(c.get("/api/rf").json()["band_power"]) == {"wifi_2g4", "ism_433"}
+    assert set(c.get("/api/rf?hours=168").json()["band_power"]) == {"wifi_2g4", "ism_433"}
 
 
 def test_viewers_do_not_see_the_property_location(app):

@@ -99,7 +99,13 @@ class FileIq:
 
 
 class SoapyIq:
-    """RX through SoapySDR (system package). Only RX stream calls are ever made."""
+    """RX through SoapySDR (system package). Only RX stream calls are ever made.
+
+    The radio is never reconfigured while a stream exists: every read closes the last stream, sets rate
+    and frequency, and sets up a new one. SoapyBladeRF keeps a stream running through
+    `deactivateStream`; on a bladeRF 2.0 micro, reads stalled when it was retuned like that and did not
+    once the stream was closed first (research/HARDWARE-BENCHMARKS.md).
+    """
 
     blocking = True
 
@@ -111,12 +117,14 @@ class SoapyIq:
         self._dev = SoapySDR.Device(args)
         if gain_db is not None:
             self._dev.setGain(SoapySDR.SOAPY_SDR_RX, 0, float(gain_db))
-        self._stream = self._dev.setupStream(SoapySDR.SOAPY_SDR_RX, SoapySDR.SOAPY_SDR_CF32)
+        self._stream = None  # set up by each read, after it has tuned
 
     def read(self, center_hz, sample_rate, n):
         rx = self._s.SOAPY_SDR_RX
+        self._close_stream()  # before any tuning: see the class docstring
         self._dev.setSampleRate(rx, 0, float(sample_rate))
         self._dev.setFrequency(rx, 0, float(center_hz))
+        self._stream = self._dev.setupStream(rx, self._s.SOAPY_SDR_CF32)
         self._dev.activateStream(self._stream)
         deadline = time.monotonic() + read_deadline(n, sample_rate)  # never hang the measurement
         nothing_yet = getattr(self._s, "SOAPY_SDR_TIMEOUT", -1)
@@ -147,8 +155,13 @@ class SoapyIq:
         finally:
             self._dev.deactivateStream(self._stream)
 
+    def _close_stream(self):
+        stream, self._stream = self._stream, None  # forgotten even if closing fails
+        if stream is not None:
+            self._dev.closeStream(stream)
+
     def close(self):
-        self._dev.closeStream(self._stream)
+        self._close_stream()
 
 
 def _clipped(iq: np.ndarray) -> bool:
