@@ -514,3 +514,42 @@ def test_the_adapters_list_says_enabled_from_what_the_node_reported_and_only_kno
     assert over.status_code == 429
     odd = c.post("/api/nodes/Node.A/settings", json={"adapters": {"s1": {"enabled": True}}}, headers=h)
     assert odd.status_code == 404
+
+
+class Failing(Probe):
+    def __init__(self, sid, on):
+        super().__init__(sid)
+        self.on, self.stops = on, 0
+
+    def start(self):
+        if self.on == "start":
+            raise OSError("device busy")
+        super().start()
+
+    def stop(self):
+        self.stops += 1
+        if self.on == "stop":
+            raise OSError(30, "Read-only file system")
+        super().stop()
+
+
+def _node(*adapters):
+    return EdgeNode("n", list(adapters), PrivacyFilter(PrivacyPolicy(), "n"), Spool(), MemoryTransport())
+
+
+def test_an_adapter_that_cannot_start_does_not_keep_the_others_from_starting():
+    bad, good = Failing("bad", "start"), Probe("good")
+    node = _node(bad, good)
+    node.start()
+    node.tick(at(1))
+    assert good.starts == 1 and good.polls == 1 and bad.polls == 1  # still polled, so a fault is reported
+
+
+def test_an_adapter_that_cannot_stop_does_not_keep_the_others_from_stopping():
+    bad, good = Failing("bad", "stop"), Probe("good")
+    node = _node(bad, good)
+    node.start()
+    settled = []
+    node._settle = lambda: settled.append(1)
+    node.stop(at(1))
+    assert bad.stops == 1 and good.health.state == "stopped" and settled == [1]

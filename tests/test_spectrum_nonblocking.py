@@ -411,3 +411,26 @@ def test_a_node_tick_is_not_held_by_a_dead_radio(radio, make):
     assert adapter.health.state == "degraded" and "TimeoutError" in adapter.health.last_error
     node.tick(T0)  # the retry is running: still not recovered
     assert adapter.health.state == "degraded" and adapter.health.consecutive_failures >= 1
+
+
+@pytest.mark.parametrize("fault", ["open", "read"])
+def test_a_radio_that_stays_broken_is_tried_once_per_period_and_is_not_ready(radio, make, fault):
+    adapter = make()
+    assert timed_poll(adapter) == []
+    adapter._job.thread.join(5)
+    assert timed_poll(adapter, T0 + timedelta(seconds=1))  # a good round first
+    assert adapter.ready
+    radio.open_error, radio.mode = fault == "open", "error"
+    adapter._close()
+    opens, failures = radio.devices, 0
+    for second in range(2, 62):  # one minute, a poll every second
+        when = T0 + timedelta(seconds=second)
+        try:
+            timed_poll(adapter, when)
+        except (OSError, RuntimeError):
+            failures += 1
+        if adapter._job:
+            adapter._job.thread.join(5)
+        if failures:
+            assert not adapter.ready
+    assert failures >= 1 and radio.devices - opens <= 3  # the first failure is retried at once, then a period apart
