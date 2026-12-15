@@ -236,7 +236,10 @@ the cut ends the connection 15 s after that ping; the edge's next connection was
 handshake and replies reached it inside the measuring window. Reproduced on purpose on 2026-12-14 by placing the
 cut just after a ping (2 of 2 trials; 7 s and 14 s after a ping, 4 of 4, nothing arrived in the window). The test
 now cuts broker->edge on new connections too, and with that change it passed three
-times in a row (2026-12-14, one machine).
+times in a row (2026-12-14, one machine). The phase still needed a second attempt in passing
+runs, because it read the proxy's counters after the lost acknowledgements had been counted. The proxy now records them
+as it makes the cut, and the phase also requires stored events for which the edge has no PUBACK: five runs in a row
+passed at the first attempt, with 8 such events in each (2026-12-15, one machine).
 
 **Problem.** The edge published one event, waited up to 5 s for the broker's acknowledgement (PUBACK), then published
 the next, and it did this for up to 500 spooled events inside the same loop that polls the sensors. Measured in
