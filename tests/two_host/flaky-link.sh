@@ -396,7 +396,7 @@ cat > "$tmp/collector.py" <<'PY'
 import json, threading, time
 import paho.mqtt.client as mqtt
 
-seen, st = set(), {"total": 0, "distinct": 0, "subscribed": False, "connects": 0}
+seen, st = set(), {"total": 0, "distinct": 0, "dups": 0, "subscribed": False, "connects": 0}
 ids = open("/tmp/col.ids", "a", buffering=1)
 c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="sw2h-flaky-collector", protocol=mqtt.MQTTv5)
 c.username_pw_set("observer", open("/tmp/observer.password").read().strip())   # not "core": one session per account
@@ -422,6 +422,8 @@ def on_message(cl, _u, msg):
         seen.add(eid)
         st["distinct"] = len(seen)
         ids.write(f"{time.time():.3f} {eid}\n")
+    else:
+        st["dups"] += 1  # counted here: two separate reads of total and distinct could straddle new messages
 
 
 def writer():
@@ -514,7 +516,7 @@ nspool() { num edge_py "print(db.execute('select count(*) from spool').fetchone(
 # rows that were published a minute ago (retry_after is 30 s) and are still unconfirmed: stuck, not merely in flight
 stuck() { num edge_py "print(db.execute('select count(*) from spool where sent=0 and published_at is not null and published_at < ?', (time.time() - 60,)).fetchone()[0])"; }
 col_stat() { num python3 -c "import json,sys;print(json.loads(sys.argv[1])[sys.argv[2]])" "$(cat_col json)" "$1"; }
-mqtt_dups() { local t d; t=$(col_stat total) && d=$(col_stat distinct) && echo $((t - d)); }
+mqtt_dups() { col_stat dups; }
 ev_after() {  # count of node-a events core received later than unix time $1 (+0.3 s: a message in flight at that instant)
   num core_py "
 t = float(sys.argv[1]) + 0.3
