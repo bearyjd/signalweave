@@ -233,3 +233,11 @@ def test_the_audit_event_for_a_drop_never_carries_an_identifier_shaped_sensor_id
     assert violation(audit) is None
     assert sensor_id not in json.dumps(audit)
     assert out[0].metadata["reason"] == "identifier_blocked"
+
+
+def test_the_audit_event_for_a_drop_keeps_a_benign_sensor_id():
+    bad = make_event(sensor_id="door-1", node_id="n1", event_type="contact.state", when=T0, adapter="x",
+                     metadata={"name": "door", "open": True, "mac": "x"})
+    out = PrivacyFilter(PrivacyPolicy(), "n1").apply([bad], T0)
+    assert [e.event_type for e in out] == ["audit.privacy_drop"]
+    assert out[0].sensor_id == "door-1"
