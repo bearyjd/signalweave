@@ -97,7 +97,7 @@ def test_the_sandbox_confines_the_plugin(adapter, tmp_path, monkeypatch):
     assert seen == {"inet": 0, "inet6": 0, "unix": 0, "secret": 0, "write": 0, "scratch": 1, "socketpair": 1,
                     "unix_connect": 0, "pair_connect": 0, "orphaned_pair_connect": 0,
                     "dgram_pair": 0, "raw_pair": 0,
-                    "kill_parent": 0 if a.sandbox_report.get("signals_scoped") else 1, "env": 0}, seen
+                    "kill_parent": 0, "env": 0}, seen  # on every Landlock ABI, not only >= 6
     assert not outside.exists()
     with pytest.raises(BlockingIOError):
         listener.accept()  # nothing ever reached it
@@ -397,6 +397,65 @@ def test_seccomp_decisions(arch):
     assert decide(arch, sigchld, 17, 0x7000) == "eperm" and decide(arch, sigchld, 17, 1 << 40) == "eperm"
     assert decide(arch, sigchld, 17, 0) == "allow" and decide(arch, sigchld, 15, 0x7000) == "allow"
     assert decide(arch, 0) == "allow"  # read, or io_setup: something unrelated
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_seccomp_lets_a_plugin_signal_only_itself(arch):
+    n, me = sandbox._ARCH[arch][1], os.getpid()
+    for name in ("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo"):
+        assert decide(arch, n[name], me) == "allow" and decide(arch, n[name], 0) == "allow", name
+        assert decide(arch, n[name], (1 << 32) - me) == "allow", name  # its own process group
+        for other in (1, me + 1, 0xFFFFFFFF):  # init, somebody else, kill(-1, sig)
+            assert decide(arch, n[name], other) == "eperm", (name, other)
+    assert decide(arch, n["pidfd_send_signal"], 3) == "eperm"
+
+
+def test_the_filter_stops_a_process_signalling_its_parent_whatever_landlock_offers():
+    code = ("import os, sys\nfrom signalweave_sdk import sandbox\nassert sandbox._seccomp()['seccomp']\n"
+            "try:\n os.kill(os.getppid(), 0)\nexcept PermissionError:\n sys.exit(0)\nsys.exit(1)\n")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    assert subprocess.run([sys.executable, "-c", code], env=env, timeout=30).returncode == 0
+
+
+@needs_sandbox
+def test_a_plugin_that_floods_the_supervisor_cannot_grow_its_inbox(adapter):
+    def rss_mb():
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
+
+    a = adapter("flood", memory_mb=512, poll_timeout_s=5)
+    a.start()
+    before = rss_mb()
+    for _ in range(50):  # until the poll request is out; the plugin never answers it, it floods
+        a.poll(NOW)
+        if a._pending is not None:
+            break
+        time.sleep(0.1)
+    time.sleep(2)  # nobody polls: the pump does not run
+    assert a._inbox.qsize() <= 8
+    assert rss_mb() - before < 200
+    with pytest.raises(RuntimeError):
+        for _ in range(30):
+            a.poll(NOW)
+            time.sleep(0.1)
+
+
+@needs_sandbox
+def test_the_launch_directory_is_not_readable_by_a_plugin(adapter, tmp_path, monkeypatch):
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "x.key").write_text("TOPSECRET")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))  # what `python -m` puts first
+    a = adapter("sys-path-secret")
+    a.start()
+    assert run(a)
+    for _ in range(40):
+        try:
+            seen = json.loads(open(os.path.join(a._scratch, "result.json")).read())
+            break
+        except (OSError, ValueError):
+            time.sleep(0.1)
+    assert seen == []
 
 
 def test_configuration_is_checked_before_anything_starts():

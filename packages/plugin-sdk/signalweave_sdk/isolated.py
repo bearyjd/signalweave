@@ -53,6 +53,7 @@ from .sandbox import KNOWN_LAYERS, LAYERS
 
 log = logging.getLogger("signalweave.plugin")
 MAX_LINE = 4 * 1024 * 1024
+INBOX_MAX = 4  # lines (raw, unparsed) waiting for the next poll; the protocol never has more than one or two
 _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}([-+][0-9A-Za-z.]{1,12})?")
 CPU_SAMPLE_S = 5.0
@@ -293,13 +294,15 @@ class IsolatedAdapter(SensorAdapter):
         self._last_spawn = self._since = self._cpu_sampled = time.monotonic()
         self._cpu.new_process()
         self._scratch = tempfile.mkdtemp(prefix="sw-plugin-")
-        paths = os.pathsep.join([*self.read_paths, *(p for p in sys.path if p and p != "/" and os.path.exists(p))])
+        cwd = os.path.realpath(os.getcwd())  # `python -m` puts it first on sys.path; it is not what imports need
+        paths = os.pathsep.join([*self.read_paths, *(p for p in sys.path if p and p != "/" and os.path.exists(p)
+                                                     and os.path.realpath(p) != cwd)])
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONPATH": paths, "PYTHONDONTWRITEBYTECODE": "1",
                "PYTHONUNBUFFERED": "1", "HOME": self._scratch, "TMPDIR": self._scratch}  # nothing else is inherited
         self._proc = subprocess.Popen(  # noqa: S603 - fixed argv
             [sys.executable, "-m", "signalweave_sdk.child"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, cwd=self._scratch, env=env, close_fds=True, start_new_session=True)
-        self._inbox = q = queue.Queue()
+        self._inbox = q = queue.Queue(maxsize=INBOX_MAX)
         threading.Thread(target=self._read, args=(self._proc, q), daemon=True).start()
         threading.Thread(target=self._drain, args=(self._proc,), daemon=True).start()
         self._state, self._pending, self._events = "starting", None, []
@@ -341,19 +344,27 @@ class IsolatedAdapter(SensorAdapter):
 
     @staticmethod
     def _read(proc: subprocess.Popen, inbox: queue.Queue) -> None:
+        """Lines stay raw (at most MAX_LINE each, INBOX_MAX of them) until the pump parses them. A plugin that
+        writes faster than the supervisor polls is killed instead of being buffered."""
         try:
             while line := proc.stdout.readline(MAX_LINE + 1):  # type: ignore[union-attr]
-                if len(line) > MAX_LINE or not line.endswith(b"\n"):
-                    inbox.put({"ok": False, "error": "oversize"})
-                    return
                 try:
-                    inbox.put(json.loads(line))
-                except ValueError:
-                    inbox.put({"ok": False, "error": "unreadable"})
-                    return
+                    if len(line) > MAX_LINE or not line.endswith(b"\n"):
+                        inbox.put_nowait({"ok": False, "error": "oversize"})
+                        return
+                    inbox.put_nowait(line)
+                except queue.Full:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    return  # what is already queued holds an unexpected message, which faults the plugin
         except (OSError, ValueError):
             pass
-        inbox.put(None)
+        try:
+            inbox.put_nowait(None)
+        except queue.Full:
+            pass
 
     @staticmethod
     def _drain(proc: subprocess.Popen) -> None:
@@ -373,6 +384,13 @@ class IsolatedAdapter(SensorAdapter):
             if msg is None:
                 continue  # the process ending is noticed through poll()
             try:
+                if isinstance(msg, bytes):
+                    if self._fault:
+                        continue  # one fault is enough; do not parse what a misbehaving plugin sent after it
+                    try:
+                        msg = json.loads(msg)
+                    except ValueError:
+                        msg = {"ok": False, "error": "unreadable"}
                 self._take(msg)
             except ValueError as exc:  # our own messages, never the plugin's text
                 self._fault = self._fault or f"the plugin was refused: {exc}"
