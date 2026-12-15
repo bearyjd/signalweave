@@ -147,7 +147,7 @@
   Measured (2026-12-15, local API with simulated data, admin and viewer accounts, API restarted for every run): 30
   consecutive passes of the fixed script. Four copies of the app, each with one defect, all fail: (1) a refresh timer that
   survives sign-out fails "no refresh timer survives sign-out" (5 requests after sign-out); (2) answers from an earlier user
-  drawn after sign-out (the stale-answer guard in `api()` removed) fails "the admin's late answers are not drawn" and "no
+  drawn after sign-out (the stale-answer guard in `api()` removed) fails "the admin's late answers are not drawn" and, with the final script, "the admin's late answers start no further request" (4 previews) and "no
   script errors"; (3) presence box not cleared fails "nothing of the admin's is left for a viewer" and three other checks;
   (4) requests started after sign-out (a late presence answer ignored, the chain goes on) failed only "late answers are not
   drawn" until the check "late answers start no further request" was added, which then fails too (4 preview requests, not 2).
