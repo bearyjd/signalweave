@@ -10,7 +10,7 @@ longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-
 
 **Very little has met hardware, and nothing is `proven` on it.** One Raspberry Pi 5 with one bladeRF 2.0 micro has
 been used, receive-only: several benchmarks (one partly failed; [results](research/HARDWARE-BENCHMARKS.md)) and a
-few runs of the SDR adapter, including one 30-minute end-to-end run. One USB webcam has been opened briefly with nobody in view; no GPS receiver has been used. Everything below was otherwise tested with
+few runs of the SDR adapter, including one 30-minute end-to-end run. One USB webcam has been used briefly, counting one person walking past once (one trial); no GPS receiver has been used. Everything below was otherwise tested with
 simulated data, video files, synthetic samples or fake servers.
 
 | Area | State |
@@ -20,7 +20,7 @@ simulated data, video files, synthetic samples or fake servers.
 | API with local accounts and roles; web dashboard | Tested; checked in a headless browser |
 | Analytics: arrivals, dwell, occupancy, heatmap, anomalies | Tested on synthetic data only |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
-| Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam with nobody in view (**nobody counted live**) |
+| Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam (**one person counted live, one trial**) |
 | SDR aggregate spectrum | Synthetic samples; **experimental** on one bladeRF (padded sample blocks; measurements flagged `overflow`; the 5 MSPS read stall was not seen in 120 trials once the stream is closed before each retune) |
 | GPS through `gpsd` | Fake server; **no receiver** |
 | Home Assistant discovery, Prometheus, separate server and edge stacks | Tested once on one host with synthetic data |
