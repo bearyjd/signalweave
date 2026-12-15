@@ -417,6 +417,17 @@ def test_the_filter_stops_a_process_signalling_its_parent_whatever_landlock_offe
     assert subprocess.run([sys.executable, "-c", code], env=env, timeout=30).returncode == 0
 
 
+def test_signals_scoped_is_required_by_default_because_seccomp_cannot_stop_sigio_ownership():
+    assert "signals_scoped" in sandbox.LAYERS and "signals_scoped" in sandbox.KNOWN_LAYERS
+    code = ("import fcntl, os, signal, sys\nfrom signalweave_sdk import sandbox\nassert sandbox._seccomp()['seccomp']\n"
+            "a, b = os.pipe()\nfcntl.fcntl(a, fcntl.F_SETOWN, os.getppid())\n"
+            "fcntl.fcntl(a, fcntl.F_SETSIG, signal.SIGUSR1)\n"
+            "sys.exit(7)\n")
+    # the route is open under seccomp alone: the call is not refused (documented; Landlock ABI 6 closes it)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    assert subprocess.run([sys.executable, "-c", code], env=env, timeout=30).returncode == 7
+
+
 @needs_sandbox
 def test_a_plugin_that_floods_the_supervisor_cannot_grow_its_inbox(adapter):
     def rss_mb():
@@ -432,7 +443,7 @@ def test_a_plugin_that_floods_the_supervisor_cannot_grow_its_inbox(adapter):
             break
         time.sleep(0.1)
     time.sleep(2)  # nobody polls: the pump does not run
-    assert a._inbox.qsize() <= 8
+    assert a._inbox.qsize() <= isolated.INBOX_MAX
     assert rss_mb() - before < 200
     with pytest.raises(RuntimeError):
         for _ in range(30):

@@ -22,7 +22,7 @@ Config (in the node's TOML, `type = "isolated"`):
   poll_timeout_s  default 5; start_timeout_s default 10; restart_after_s default 30; max_events default 1000
   cpu_percent   default 50, of one core; cpu_window_s default 30
   cpu_seconds_max  optional lifetime CPU cap for each plugin process (RLIMIT_CPU); off by default
-  require       sandbox layers that must have taken effect, default all of rlimit, landlock, seccomp
+  require       layers that must have taken effect, default rlimit, landlock, seccomp, signals_scoped (ABI 6)
                 ("cpu", the lowered priority, can be added)
   synthetic     what to claim before the plugin has said so
 """
@@ -354,10 +354,11 @@ class IsolatedAdapter(SensorAdapter):
                         return
                     inbox.put_nowait(line)
                 except queue.Full:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        pass
+                    if proc.returncode is None:  # not yet reaped by _kill, so the group id is still ours
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
                     return  # what is already queued holds an unexpected message, which faults the plugin
         except (OSError, ValueError):
             pass

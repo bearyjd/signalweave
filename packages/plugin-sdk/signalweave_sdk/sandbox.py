@@ -29,7 +29,10 @@ import signal
 import struct
 import sys
 
-LAYERS = ("rlimit", "landlock", "seccomp")  # required by default
+# required by default. "signals_scoped" (Landlock ABI 6) is the only thing that stops a plugin signalling the
+# supervisor through SIGIO ownership (fcntl F_SETOWN + F_SETSIG + O_ASYNC), which seccomp does not filter, so
+# kernels below ABI 6 are refused unless the operator lists a shorter `require`.
+LAYERS = ("rlimit", "landlock", "seccomp", "signals_scoped")
 KNOWN_LAYERS = ("cpu", *LAYERS)  # "cpu" may be required, but is not by default (ADR-0011)
 NICE = 10
 
@@ -123,8 +126,8 @@ _DENIED = ("socket", "ptrace", "process_vm_readv", "process_vm_writev", "perf_ev
            "io_uring_setup", "io_uring_enter", "io_uring_register", "setsid", "setpgid", "sched_setscheduler",
            "sched_setattr", "ioprio_set", "pidfd_send_signal")
 # Signals: only to itself (its pid) or its own process group (0, or minus its pid: it leads its session).
-# Landlock refuses the rest only from ABI 6; the supervisor, and every process of the same user, would be
-# open to SIGSTOP or SIGKILL on older kernels.
+# Landlock refuses the rest only from ABI 6. This covers the kill family only (not SIGIO ownership), a
+# second layer on ABI 6 kernels; below ABI 6 the plugin is refused by default (LAYERS).
 _SIGNALS = ("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo")
 # Allowed only with a first argument (a pid) of 0, meaning the caller itself.
 _OWN_PID = ("prlimit64", "sched_setaffinity", "sched_setparam")
