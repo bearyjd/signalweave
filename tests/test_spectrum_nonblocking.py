@@ -272,21 +272,136 @@ def test_repeats_are_removed_and_the_factor_learned_across_measurements(radio, m
     assert radio.calls.count("activate") == 1  # learned
 
 
-def test_a_node_tick_is_not_held_by_a_dead_radio(radio, make):
+def node_for(adapter, **kw):
+    """A node around `adapter`, and the events it put in its spool."""
     from signalweave_edge.node import EdgeNode
     from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
     from signalweave_edge.spool import Spool
     from signalweave_edge.transport import Transport
 
-    radio.mode = "stall"
-    adapter = make()
-
     class Link(Transport):  # accepts everything and sends nothing
         def publish(self, topic, payload, token=None):
             pass
 
-    node = EdgeNode("n", [adapter], PrivacyFilter(PrivacyPolicy("production"), "n"), Spool(":memory:"), Link())
+    spool = Spool(":memory:")
+    node = EdgeNode("n", [adapter], PrivacyFilter(PrivacyPolicy("production"), "n"), spool, Link(), **kw)
+    spooled: list[dict] = []
+    enqueue = spool.enqueue
+
+    def note(event):
+        spooled.append(event.to_dict())
+        enqueue(event)
+
+    spool.enqueue = note
     node.start()
+    return node, spooled
+
+
+def health(spooled):
+    return [(e["metadata"]["state"], e["metadata"].get("started", False))
+            for e in spooled if e["event_type"] == "sensor.health"]
+
+
+def tick_until(node, spooled, event_type, when, limit=10.0):
+    end = time.monotonic() + limit
+    while not any(e["event_type"] == event_type for e in spooled):
+        assert time.monotonic() < end
+        node.tick(when)
+        time.sleep(0.01)
+
+
+def test_no_ok_heartbeat_before_the_first_measurement(radio, make):
+    radio.open_wait = threading.Event()
+    adapter = make()
+    node, spooled = node_for(adapter)
+    for i in range(3):
+        node.tick(T0 + timedelta(seconds=i))
+    assert health(spooled) == [] and not adapter.ready
+    radio.open_wait.set()
+    tick_until(node, spooled, "rf.band_power", T0 + timedelta(seconds=3))
+    assert health(spooled) == [("ok", True)]
+
+
+def test_switched_on_again_the_radio_says_ok_after_it_has_measured(radio, make):
+    adapter = make()
+    node, spooled = node_for(adapter)
+    tick_until(node, spooled, "rf.band_power", T0)
+    node._set_enabled(adapter, False, T0 + timedelta(seconds=1))
+    assert node._set_enabled(adapter, True, T0 + timedelta(seconds=2)) == []
+    spooled.clear()
+    radio.mode = "stall"
+    node.tick(T0 + timedelta(seconds=3))  # starts at once, not a period after the last one
+    assert health(spooled) == [] and adapter._job is not None
+    adapter._job.thread.join(5)
+    radio.mode = "ok"
+    node.tick(T0 + timedelta(seconds=4))  # the failure
+    assert health(spooled) == [("degraded", False)]
+    node.tick(T0 + timedelta(seconds=1000))  # quiet long past the settle time, but nothing measured yet
+    assert health(spooled) == [("degraded", False)]
+    tick_until(node, spooled, "rf.band_power", T0 + timedelta(seconds=1001))
+    assert health(spooled)[1:] == [("recovered", False), ("ok", True)]
+
+
+def test_bands_measured_before_a_failed_one_reach_the_spool(radio, make):
+    adapter = make(bands=BANDS + [{"name": "other", "center_hz": 433e6, "sample_rate": 2e6}])
+    node, spooled = node_for(adapter)
+
+    def set_frequency(direction, channel, hz):
+        radio.mode = "error" if hz == 433e6 else "ok"
+
+    node.tick(T0)
+    adapter._job.thread.join(5)
+    node.tick(T0)
+    spooled.clear()
+    adapter._source._dev.setFrequency = set_frequency
+    node.tick(T0 + timedelta(seconds=60))
+    adapter._job.thread.join(5)
+    node.tick(T0 + timedelta(seconds=60))
+    assert [(e["event_type"], e["metadata"].get("band")) for e in spooled] == [
+        ("sensor.health", None), ("rf.band_power", "ism"), ("rf.spectrum", "ism")]
+    assert health(spooled) == [("degraded", False)] and spooled[0]["metadata"]["error"] == "OSError"
+    node.tick(T0 + timedelta(seconds=61))
+    assert adapter._job is None  # the next try is a period later
+
+
+def test_a_band_that_always_fails_reaches_failed_with_a_period_above_the_settle_time(radio, make):
+    adapter = make(period_s=300, bands=BANDS + [{"name": "other", "center_hz": 433e6, "sample_rate": 2e6}])
+    node, spooled = node_for(adapter)
+    broken = True
+
+    def set_frequency(direction, channel, hz):
+        radio.mode = "error" if broken and hz == 433e6 else "ok"
+
+    original = radio.module.Device.__init__
+
+    def init(device, args):
+        original(device, args)
+        device.setFrequency = set_frequency
+
+    radio.module.Device.__init__ = init
+
+    def run(start, stop):
+        for s in range(start, stop, 10):  # quiet polls in between, well past the 120 s settle time
+            node.tick(T0 + timedelta(seconds=s))
+            if adapter._job:
+                adapter._job.thread.join(5)
+                node.tick(T0 + timedelta(seconds=s))
+
+    run(0, 3000)
+    assert health(spooled) == [("degraded", False), ("failed", False)]
+    assert adapter.health.state == "failed" and adapter.health.consecutive_failures == 10
+    assert sum(e["event_type"] == "rf.band_power" for e in spooled) == 10  # the good band still arrives
+    spooled.clear()
+    broken = False
+    run(3000, 3200)
+    assert health(spooled) == [("recovered", False), ("ok", True)]
+    assert adapter.health.state == "running" and adapter.health.consecutive_failures == 0
+
+
+def test_a_node_tick_is_not_held_by_a_dead_radio(radio, make):
+    radio.mode = "stall"
+    adapter = make()
+    node, _ = node_for(adapter)
     end = time.monotonic() + 10
     while adapter.health.state != "degraded" and time.monotonic() < end:
         began = time.monotonic()

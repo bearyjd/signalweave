@@ -43,7 +43,7 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `vision.motion.detected` | area_fraction |
 | `vision.{vehicle,person,animal,package}.{entered,exited}` | track_id, direction, dwell_s; vehicle: category, color; animal: category |
 | `vision.person.detected` | track_id, direction, dwell_s |
-| `sensor.health` | state (ok, degraded, failed, recovered, disabled: switched off from the dashboard, repeated as a heartbeat), error (exception class name), consecutive_failures, started (first heartbeat after a restart), poll_ms (time the last poll took) |
+| `sensor.health` | state (ok, degraded, failed, recovered, disabled: switched off from the dashboard, repeated as a heartbeat), error (exception class name), consecutive_failures, started (first heartbeat after a restart; a sensor still on its first measurement sends none until it has one), poll_ms (time the last poll took) |
 | `sensor.adapter` | adapter, version, synthetic, requires_hardware, timestamp_precision_ms; sent at start and hourly |
 | `node.command` | seq, result (applied, rejected), reason (invalid_setting, unsupported, expired, failed). The node's answer to a settings command; core closes the command with it |
 | `node.status` | remote_settings, commands_refused (both required), refused_bad_signature, refused_bad_format, refused_wrong_node, refused_replay, spool_backlog, spool_evicted, privacy_dropped, started, instance, session_takeovers, boot, seq. The edge supervisor's own state (`sensor_id` `<node>-supervisor`), sent at start and every 5 minutes; counts run since the process started; masked-zone drops excluded from privacy_dropped. instance is a random number made once per install (ADR-0016), 0 if none; it is not a device identifier. session_takeovers counts broker disconnects because another client took this node's session. boot is a random number made at each process start and seq counts that process's reports. Core reads only the supervisor's reports: it takes the run (boot) of the latest to arrive, and of that run the highest seq among the last 12 arrivals, since a deferred report is retried and arrives late. A report without them counts by arrival alone. Not a sensor's sign of life; operators only |
@@ -65,7 +65,7 @@ and a row here, and upgrade core before the edges that send it.
 | `uncalibrated` | RF levels are dB relative to the ADC full scale, not absolute dBm. |
 | `overflow` | The radio reported lost samples during the measurement. Score 0.5 or lower. |
 | `rate_corrected` | Samples arrived repeated (each several times in a row, or blocks padded by holding the last value); the repeats were removed before measuring. Score 0.8 or lower. |
-| `rate_suspect` | Samples repeat in a way that cannot safely be undone (no clean pattern, or a clipped input); nothing was removed and the RF figures may be wrong. Score 0.5 or lower. |
+| `rate_suspect` | Samples repeat in a way that cannot safely be undone (no clean pattern, or a clipped input); nothing was removed and the RF figures may be wrong. Score 0.5 or lower. Repeats no more than chance gives (very quiet input) are not flagged. |
 
 ## Compatibility rules
 1. Adding a type or optional metadata key needs no version bump; changing the envelope does.

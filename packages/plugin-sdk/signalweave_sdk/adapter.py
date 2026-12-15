@@ -42,6 +42,9 @@ class SensorAdapter(abc.ABC):
     # Zone names the node masks. The supervisor sets this; replacing zones remotely must keep them, so that
     # a push cannot uncover an area the owner masked.
     protected_zones: frozenset[str] = frozenset()
+    # False while quiet polls prove nothing: nothing observed yet (a first measurement still running), or the last
+    # attempt ended in a failure. The supervisor then sends no "ok" or "recovered" for a poll that returns nothing.
+    ready: bool = True
 
     def __init__(self, sensor_id: str, node_id: str, config: dict[str, Any] | None = None):
         self.sensor_id = sensor_id
@@ -74,4 +77,8 @@ class SensorAdapter(abc.ABC):
 
     @abc.abstractmethod
     def poll(self, now: datetime) -> list[Event]:
-        """Return events observed up to `now` (UTC, aware). May raise on hardware faults."""
+        """Return events observed up to `now` (UTC, aware). May raise on hardware faults.
+
+        An exception raised after part of the work succeeded may carry those events in a `partial_events`
+        attribute: the supervisor records the failure and keeps them (in-process adapters only).
+        """

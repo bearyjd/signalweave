@@ -8,7 +8,13 @@
   Seen in libbladeRF's debug log (2026-12-14, metadata format, which SoapyBladeRF uses): a believable timestamp, 508
   higher than the last, on every fourth 2048-byte message; the three between carry none. Each read call then returns at
   most 508 samples and the reader cannot keep up (every read reports overflow).
-- [ ] SDR: whether the kept blocks are contiguous in time is untested.
+- [x] SDR: at 1 and 2 MSPS the kept blocks are contiguous on the radio's own sample counter (2026-12-15, libbladeRF
+  metadata format, 10 s per rate): each timestamped message is 508 counts after the one before. At 5, 10 and 20 MSPS
+  (10 s each) all steps but two were 508: a jump at message 81 (next item) and one step of 507. Not checked against a
+  known signal.
+- [ ] SDR: at 5 MSPS and above there is a jump after a stream starts (30 of 30 openings, by message 81, a gap of up to 47k samples at 20 MSPS; C probe
+  with SoapyBladeRF's buffer numbers). Every read opens a new stream and the adapter discards only 8192 raw samples, so
+  the jump lies inside what a measurement keeps.
 - [x] SDR: reads through SoapySDR stalled at 5 MSPS (2026-12-14, experimental). The adapter set the sample rate before
   every read, even to the same value, while SoapyBladeRF still had the stream running (`deactivateStream` does not stop
   it); a USB transfer then timed out and reads on that handle failed from there on. Each read now closes the stream,
@@ -18,15 +24,33 @@
 - [ ] SDR: why setting the rate of a running stream times a USB transfer out is not known (libbladeRF, firmware or FPGA).
   Not tried: a newer libbladeRF or FPGA image. From the libbladeRF 2024.05 source, not proven by a test: a stream error
   that arrives while no read is waiting is never noticed by `bladerf_sync_rx`, which is why the handle did not recover.
-- [ ] SDR: every measurement through SoapySDR is flagged `overflow` (at 5 MSPS all 325 successful ones with the old code
-  and all 360 with the new; at 2 MSPS all 30 events of the earlier end-to-end run), which also lowers its quality score.
-- [ ] SDR: the radio keeps streaming between measurements (until the next one closes the stream), using USB and CPU.
+- [ ] SDR: every measurement through SoapySDR is flagged `overflow`. Cause found (2026-12-15), not in the adapter:
+  the padding is in the radio's stream also with libbladeRF's plain format; in the metadata format, which SoapyBladeRF
+  uses by default, the three padding messages carry no timestamp and libbladeRF reports an overrun on every read (one
+  overflow return after every 508 samples). The adapter keeps the flag. Owner's choice: the stream argument
+  `meta=false` gave no overflow returns and kept up at 20 MSPS (with the default, 2 s of signal took 5.3 s to read),
+  but then a real loss cannot be reported at all.
+- [x] SDR: the radio no longer streams between measurements (2026-12-15): each read closes its stream. In 20 idle
+  seconds after a read, before: 0.6 s CPU and 39k USB interrupts at 2 MSPS, 5.0 s and 394k at 20 MSPS; after: none.
+  160 rounds over 1, 2, 5, 10, 20 MSPS, 800 of 800 measurements succeeded.
 - [x] SDR: `poll` no longer waits for the radio: a SoapySDR source is opened, read and evaluated on a worker thread
   (poll at most 0.4 ms on the Pi, 2026-12-14). A driver call that never returns cannot be interrupted: the sensor turns
   degraded, then failed, and stays so until it returns or the edge is restarted.
-- [ ] SDR: a failed read of one band drops the events of the bands measured before it in the same round.
-- [ ] SDR: the first heartbeat of a radio now says `ok` before the first measurement has finished.
-- [ ] SDR: very quiet input, whose quantised samples repeat by chance, comes out flagged `rate_suspect`.
+- [x] SDR: a failed read of one band no longer drops the bands measured before it in the round (they travel with the
+  error in `partial_events`; in-process adapters only). The bands after it are still not measured. After such a round
+  the adapter is not `ready` until a whole round succeeds, so a band that keeps failing reaches `failed` also with a
+  `period_s` over 120 (tested with a fake device).
+- [x] SDR: no `ok` heartbeat before the first measurement has been handed out, also after being switched on again.
+- [x] SDR: very quiet input is no longer flagged `rate_suspect` when its repeats are what independent samples would
+  give (tested on synthetic noise only). The radio tried did not get that quiet: at minimum gain, noise of 0.84 steps
+  and 14% equal neighbours, under the 25% where the check starts.
+- [ ] SDR: the price of that: in very quiet input some real repetition passes unflagged. Synthetic noise of 0.2 to 0.3
+  converter steps, 20 buffers per case: with 5% of samples duplicated or overwritten at random none was reported; with
+  10 to 20% many were not.
+- [ ] SDR: quiet input that is also padded (this radio's defect) stays `rate_suspect` below about 0.8 steps of noise
+  (synthetic), because chance equalities stretch the held runs.
+- [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500
+  with the previous code, 1 of 1415 in the earlier soak).
 - [ ] Monitor (QDTECH MPI7002): the Pi detects it at the right mode; the user reported that it needs its own power feed (not measured).
 - [ ] gpsd adapter against a real receiver; chrony offset/jitter as clock-quality input.
 - [ ] Camera: detector accuracy and false positives on the actual scene; zone and mask setup.

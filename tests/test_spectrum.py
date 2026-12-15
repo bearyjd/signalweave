@@ -83,7 +83,7 @@ def test_soapy_source_only_ever_uses_the_receive_direction(monkeypatch):
     directions = [a[0] for name, a in FakeDevice.calls
                   if name in ("setGain", "setupStream", "setSampleRate", "setFrequency")]
     assert directions == ["rx"] * 4
-    assert FakeDevice.calls[-1][0] == "deactivateStream"
+    assert [name for name, _ in FakeDevice.calls[-2:]] == ["deactivateStream", "closeStream"]
 
 
 class FixedIq:
@@ -252,7 +252,7 @@ def test_soapy_read_gives_up_at_the_deadline(monkeypatch, n, rate, limit):
     with pytest.raises(TimeoutError):
         SoapyIq().read(915e6, rate, n)
     assert limit <= clock.now < limit + 0.3
-    assert FakeDevice.calls[-1][0] == "deactivateStream"
+    assert [name for name, _ in FakeDevice.calls[-2:]] == ["deactivateStream", "closeStream"]
 
 
 def stalls_when_retuned(clock):
@@ -312,9 +312,9 @@ def test_soapy_reads_do_not_stall_when_the_band_changes_between_them(monkeypatch
     for center_hz, rate in ((915e6, 5e6), (915e6, 5e6), (433.92e6, 2e6), (915e6, 5e6)):
         iq, _ = source.read(center_hz, rate, 262_144)
         assert len(iq) == 262_144
-        assert len(device.open_streams) == 1  # the one before was closed, not left beside it
+        assert device.open_streams == []  # nothing keeps streaming between reads
     source.close()
-    source.close()  # closing twice closes the stream once
+    source.close()
     assert device.open_streams == []
     assert not device.tuned_beside_a_stream
 
@@ -371,19 +371,60 @@ def test_soapy_stream_that_fails_to_activate_is_closed_once(monkeypatch, then):
         source.close()
     else:
         assert len(source.read(915e6, 2e6, 20_000)[0]) == 20_000
-    assert device.closed == device.made[:1]
+    assert device.closed == device.made  # each stream once
 
 
 def test_soapy_stream_that_fails_to_close_is_not_closed_or_read_again(monkeypatch):
     device = failing_device("closeStream")
     fake_soapy(monkeypatch, device)
     source = SoapyIq()
-    source.read(915e6, 2e6, 20_000)
     with pytest.raises(RuntimeError, match="closeStream failed"):
         source.read(915e6, 2e6, 20_000)
     source.close()
     assert device.closed == device.made[:1]
     assert len(source.read(915e6, 2e6, 20_000)[0]) == 20_000
+
+
+@pytest.mark.parametrize("broken", [("deactivateStream",), ("closeStream",), ("deactivateStream", "closeStream")])
+def test_a_failing_cleanup_does_not_replace_the_error_of_the_read(monkeypatch, broken):
+    class Device(FakeDevice):
+        calls_made: list = []
+
+        def activateStream(self, stream):
+            raise RuntimeError("activate failed")
+
+        def deactivateStream(self, stream):
+            self.end("deactivateStream")
+
+        def closeStream(self, stream):
+            self.end("closeStream")
+
+        def end(self, name):
+            Device.calls_made.append(name)
+            if name in broken:
+                raise RuntimeError(f"{name} failed")
+
+    fake_soapy(monkeypatch, Device)
+    with pytest.raises(RuntimeError, match="activate failed"):
+        SoapyIq().read(915e6, 2e6, 20_000)
+    assert Device.calls_made == ["deactivateStream", "closeStream"]
+
+
+def test_a_failing_deactivate_keeps_the_measurement_once_the_stream_is_closed(monkeypatch, caplog):
+    class Device(FakeDevice):
+        closed = 0
+
+        def deactivateStream(self, stream):
+            raise RuntimeError("deactivate failed")
+
+        def closeStream(self, stream):
+            Device.closed += 1
+
+    fake_soapy(monkeypatch, Device)
+    with caplog.at_level(logging.WARNING, logger="signalweave.sdr"):
+        iq, _ = SoapyIq().read(915e6, 2e6, 20_000)
+    assert len(iq) == 20_000 and Device.closed == 1
+    assert "deactivating the SDR stream failed" in caplog.text
 
 
 def test_rate_check_script_reports_the_structure_and_no_samples(monkeypatch, capsys):
@@ -711,3 +752,84 @@ def test_held_blocks_are_logged_as_such(caplog):
         poll(HeldIq(FixedIq()))
     assert len(caplog.records) == 2
     assert all("held" in r.getMessage() and "2032" in r.getMessage() for r in caplog.records)
+
+
+def quiet(sigma, n=65536, seed=0, dc=0.0):
+    """Noise of `sigma` converter steps, quantised: the values are few, so neighbours are often equal by chance."""
+    return (np.round(noise(n, sigma, seed) + dc * (1 + 1j)) / 2048).astype(np.complex64)
+
+
+@pytest.mark.parametrize("sigma, dc", [(0.2, 0.0), (0.22, 0.0), (0.3, 0.0), (0.2, 0.3)])
+@pytest.mark.parametrize("length", [65536, 262144])
+def test_very_quiet_input_is_not_called_suspect(sigma, dc, length):
+    for seed in range(5):
+        stream = quiet(sigma, length, seed, dc)
+        clean, factor, suspect, period = undo_repeats(stream)
+        assert (factor, suspect, period) == (1, False, 0) and np.array_equal(clean, stream), seed
+
+
+def test_the_quiet_cases_really_look_like_repeats():
+    q = quiet(0.2)
+    same = q[1:] == q[:-1]
+    changes = np.flatnonzero(~same) + 1
+    assert same.mean() > 0.9 and np.diff(changes).max() >= spectrum.MIN_HELD
+
+
+def test_very_quiet_input_is_measured_without_a_flag():
+    adapter, events = poll(FixedIq(lambda rate: quiet(0.2, 300_000)))
+    assert events and all(e.quality == {"score": 1.0, "flags": ["uncalibrated"]} for e in events)
+    assert "repeat_factor" not in adapter.health.resource
+
+
+@pytest.mark.parametrize("sigma", [0.3, 0.45])
+def test_quiet_repeated_or_padded_input_is_still_seen(sigma):
+    x = quiet(sigma, 100_000)
+    assert undo_repeats(np.repeat(x, 4)[:65536])[1:3] == (4, False)
+    assert undo_repeats(np.delete(np.repeat(x, 2), 32_769)[:65536])[1:3] == (1, True)  # a lost sample
+    assert undo_repeats(pad(x)[:262144])[1:3] != (1, False)  # corrected or reported, never passed as clean
+
+
+def test_quiet_input_that_is_correlated_stays_suspect():
+    # half of the samples copy their neighbour, at random: more repeats than the values' frequencies explain
+    x = quiet(0.3)
+    copy = np.flatnonzero(np.random.default_rng(5).random(len(x)) < 0.5)
+    for i in copy[copy > 0]:
+        x[i] = x[i - 1]
+    assert undo_repeats(x)[1:3] == (1, True)
+
+
+class FailingBand(FixedIq):
+    """Fails on the band at `bad` Hz while `failing`."""
+
+    def __init__(self, bad):
+        super().__init__()
+        self.bad, self.failing = bad, True
+
+    def read(self, center_hz, sample_rate, n):
+        if self.failing and center_hz == self.bad:
+            raise OSError("SDR read failed (-2)")
+        return super().read(center_hz, sample_rate, n)
+
+
+def test_a_failed_band_does_not_drop_the_bands_measured_before_it():
+    source = FailingBand(433.92e6)  # the second of the two default bands
+    adapter = SpectrumAdapter("sdr", "n", {"period_s": 60}, source=source)
+    with pytest.raises(OSError) as caught:
+        adapter.poll(T0)
+    events = caught.value.partial_events
+    assert [(e.event_type, e.metadata["band"]) for e in events] == [("rf.band_power", "wifi_2g4"),
+                                                                    ("rf.spectrum", "wifi_2g4")]
+    assert adapter.health.events_emitted == 2 and not adapter.ready
+    assert adapter.poll(T0 + timedelta(seconds=59)) == []  # not repeated at every tick
+    source.failing, adapter._source = False, source
+    assert len(adapter.poll(T0 + timedelta(seconds=60))) == 4 and adapter.ready
+
+
+def test_a_failure_in_the_first_band_carries_nothing_and_is_tried_again_at_once():
+    source = FailingBand(2.437e9)
+    adapter = SpectrumAdapter("sdr", "n", {"period_s": 60}, source=source)
+    with pytest.raises(OSError) as caught:
+        adapter.poll(T0)
+    assert not hasattr(caught.value, "partial_events") and not adapter.ready
+    source.failing, adapter._source = False, source
+    assert len(adapter.poll(T0 + timedelta(seconds=1))) == 4

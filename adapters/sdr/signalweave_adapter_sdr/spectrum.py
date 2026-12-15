@@ -12,7 +12,15 @@ times the requested one on a bladeRF 2.0 micro; the cause and the exact structur
 Left alone this squeezes the band into the middle of the spectrum and spoils floor and occupancy.
 Each measurement is therefore checked: a clean k-fold repetition is undone by keeping one sample in
 k (flag `rate_corrected`), and many repeats without a clean structure are only reported (flag
-`rate_suspect`). Wrong rates that do not repeat samples are not detected.
+`rate_suspect`). Very quiet input, quantised to a few levels, also repeats; repeats that are what its own
+level frequencies predict for independent samples are left alone. That has a margin, so some real repetition in
+such input passes unflagged: on synthetic noise of 0.2 to 0.3 converter steps, 5% of the samples duplicated or
+overwritten at random was never reported, and 10 to 20% often was not. Wrong rates that do not repeat samples are
+not detected.
+
+A band that cannot be read ends its round: `poll` raises its error, carrying the events of the bands
+already measured in `partial_events`. The adapter is not `ready` (no "ok" heartbeat, no "recovered") until a
+measurement has been handed out, and again after such a round until a whole one succeeds.
 
 `poll` never waits for a radio: a source that can block (`blocking = True`, which SoapySDR is) is
 opened, read and evaluated on a worker thread, one measurement at a time. `poll` starts it and a later
@@ -31,6 +39,7 @@ calibration_db, driver (soapy args, e.g. "driver=bladerf"), gain_db, path (cf32 
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from datetime import datetime
@@ -101,10 +110,10 @@ class FileIq:
 class SoapyIq:
     """RX through SoapySDR (system package). Only RX stream calls are ever made.
 
-    The radio is never reconfigured while a stream exists: every read closes the last stream, sets rate
-    and frequency, and sets up a new one. SoapyBladeRF keeps a stream running through
-    `deactivateStream`; on a bladeRF 2.0 micro, reads stalled when it was retuned like that and did not
-    once the stream was closed first (research/HARDWARE-BENCHMARKS.md).
+    Every read sets rate and frequency, sets up a stream and closes it again before returning, so the radio
+    does not stream between measurements and is never reconfigured while a stream exists. SoapyBladeRF
+    keeps a stream running through `deactivateStream`; on a bladeRF 2.0 micro, reads stalled when it was
+    retuned like that and did not once the stream was closed first (research/HARDWARE-BENCHMARKS.md).
     """
 
     blocking = True
@@ -117,25 +126,24 @@ class SoapyIq:
         self._dev = SoapySDR.Device(args)
         if gain_db is not None:
             self._dev.setGain(SoapySDR.SOAPY_SDR_RX, 0, float(gain_db))
-        self._stream = None  # set up by each read, after it has tuned
 
     def read(self, center_hz, sample_rate, n):
         rx = self._s.SOAPY_SDR_RX
-        self._close_stream()  # before any tuning: see the class docstring
         self._dev.setSampleRate(rx, 0, float(sample_rate))
         self._dev.setFrequency(rx, 0, float(center_hz))
-        self._stream = self._dev.setupStream(rx, self._s.SOAPY_SDR_CF32)
-        self._dev.activateStream(self._stream)
+        stream = self._dev.setupStream(rx, self._s.SOAPY_SDR_CF32)
         deadline = time.monotonic() + read_deadline(n, sample_rate)  # never hang the measurement
         nothing_yet = getattr(self._s, "SOAPY_SDR_TIMEOUT", -1)
+        failed = True
         try:
+            self._dev.activateStream(stream)
             out = np.empty(n, np.complex64)
             chunk = np.empty(65536, np.complex64)
             discard, got, overflow = 8192, 0, False  # settle after retuning
             while time.monotonic() < deadline:
                 if self.cancelled.is_set():
                     raise OSError("SDR read cancelled")
-                r = self._dev.readStream(self._stream, [chunk], len(chunk), timeoutUs=200_000)
+                r = self._dev.readStream(stream, [chunk], len(chunk), timeoutUs=200_000)
                 if r.ret == self._s.SOAPY_SDR_OVERFLOW:
                     overflow = True
                     continue
@@ -150,22 +158,53 @@ class SoapyIq:
                 out[got:got + take] = data[:take]
                 got += take
                 if got == n:
+                    failed = False
                     return out, overflow
             raise TimeoutError(f"SDR delivered too few samples ({got} of {n}, overflow={overflow})")
         finally:
-            self._dev.deactivateStream(self._stream)
+            self._end_stream(stream, failed)
 
-    def _close_stream(self):
-        stream, self._stream = self._stream, None  # forgotten even if closing fails
-        if stream is not None:
-            self._dev.closeStream(stream)
+    def _end_stream(self, stream, failed: bool) -> None:
+        """Deactivate and close. Only a stream that cannot be closed after a good read raises."""
+        try:
+            self._dev.deactivateStream(stream)
+        except Exception as exc:  # noqa: BLE001 - closing is what ends the stream
+            log.warning("deactivating the SDR stream failed: %s", type(exc).__name__)
+        try:
+            self._dev.closeStream(stream)  # deactivating alone leaves SoapyBladeRF streaming
+        except Exception as exc:
+            if not failed:
+                raise  # the stream may still run: the radio has to be reopened before it is tuned again
+            log.warning("closing the SDR stream failed: %s", type(exc).__name__)  # the read's error matters more
 
     def close(self):
-        self._close_stream()
+        pass  # no stream outlives the read that set it up
 
 
 def _clipped(iq: np.ndarray) -> bool:
     return bool(((np.abs(iq.real) >= 0.99) | (np.abs(iq.imag) >= 0.99)).mean() > 0.05)
+
+
+def _by_chance(iq: np.ndarray) -> bool:
+    """Are the runs of equal samples what independent draws from the buffer's own values would give?
+
+    Input only a few steps of the converter strong takes few values, so neighbours are often equal and, by
+    chance, long runs occur. A repeated or padded stream has far fewer or far longer runs than its values'
+    frequencies predict. Correlated quiet input has longer ones too, and stays suspect. The margin of 20% also
+    lets a moderate share of randomly duplicated samples through in very quiet input (see the module docstring).
+    """
+    n = len(iq)
+    share_of = np.unique(iq, return_counts=True)[1] / n
+    starts = np.concatenate(([0], np.flatnonzero(iq[1:] != iq[:-1]) + 1))
+    lengths = np.diff(np.append(starts, n))
+    t = 1
+    while t <= 2 * lengths.max():
+        expected = n * float(np.sum((1 - share_of) * share_of**t))  # runs of at least t samples
+        seen = int(np.count_nonzero(lengths >= t))
+        if abs(seen - expected) > 0.2 * expected + 5 * math.sqrt(expected) + 2:
+            return False
+        t *= 2
+    return True
 
 
 def repeat_structure(iq: np.ndarray) -> tuple[int, int, bool]:
@@ -174,7 +213,7 @@ def repeat_structure(iq: np.ndarray) -> tuple[int, int, bool]:
     `phase` is the index of the first complete group, so `iq[phase::factor]` is the stream without the
     repeats. `suspect` means repeats that cannot safely be undone: no clean structure, or a clipped
     input, whose flat tops look like repeats. A constant stream below full scale gives (1, 0, False):
-    there is no telling.
+    there is no telling. So do repeats that are no more than chance (`_by_chance`).
     """
     if len(iq) < 2:
         return 1, 0, False
@@ -190,14 +229,15 @@ def repeat_structure(iq: np.ndarray) -> tuple[int, int, bool]:
     runs = np.diff(changes)
     k = int(np.gcd.reduce(runs))  # 0 if there are fewer than two changes
     common = int(np.bincount(runs).argmax()) if len(runs) else 0  # the most frequent run length
-    if 2 <= k <= 16:
-        # a k-fold stream that lost samples can leave a smaller common divisor: half undone is not undone
-        return (k, int(changes[0]) % k, False) if common == k else (1, 0, True)
-    # weak quantised noise repeats by chance, but its most frequent run is a single sample
-    return 1, 0, share >= 0.6 or common >= 2
+    if 2 <= k <= 16 and common == k:
+        return k, int(changes[0]) % k, False
+    # a k-fold stream that lost samples can leave a smaller common divisor: half undone is not undone.
+    # Otherwise many repeats, or a usual run longer than one sample, are suspicious - unless it is chance.
+    suspect = 2 <= k <= 16 or share >= 0.6 or common >= 2
+    return 1, 0, suspect and not _by_chance(iq)
 
 
-MIN_HELD = 64  # samples: a run of equal values this long does not occur in a received signal
+MIN_HELD = 64  # samples: in a received signal a run this long occurs only by chance in very quiet input
 MIN_HELD_RUNS = 4  # complete ones, before a pattern is believed
 HELD_SLACK = 4  # samples: a real sample equal to its neighbour by chance moves a run's edge
 MIN_HELD_SHARE = 0.3  # of the buffer in long runs before they say anything; a 2-fold hold is about half
@@ -212,8 +252,8 @@ def held_blocks(iq: np.ndarray) -> tuple[np.ndarray | None, int, int, bool]:
     regular spacing over the entire buffer (the first and last may be cut off), a held share of
     (factor - 1) / factor for a factor of 2 to 16, held values that are not one idle level, and an
     ordinary stream once the copies are gone. `iq[mask]` then drops all but the first of each run.
-    Long runs that do not fit all of this give `suspect` and no mask. Clipped and flat input is left
-    to `repeat_structure`.
+    Long runs that do not fit all of this give `suspect` and no mask, unless they are no more than chance
+    (`_by_chance`). Clipped and flat input is left to `repeat_structure`.
 
     A real sample equal to the held value lengthens a run. Where the lengths are exactly those of the
     factor, the copies are dropped on the grid the runs share, so that sample is kept; with other
@@ -222,7 +262,11 @@ def held_blocks(iq: np.ndarray) -> tuple[np.ndarray | None, int, int, bool]:
     What this cannot tell apart: a signal keyed regularly so that it freezes at its own last value
     for exactly (factor - 1) / factor of each period looks the same, and would be shortened.
     """
-    nothing, partly = (None, 1, 0, False), (None, 1, 0, True)
+    nothing = (None, 1, 0, False)
+
+    def partly():
+        return nothing if _by_chance(iq) else (None, 1, 0, True)
+
     if len(iq) < 2 or _clipped(iq):
         return nothing
     same = iq[1:] == iq[:-1]
@@ -234,36 +278,39 @@ def held_blocks(iq: np.ndarray) -> tuple[np.ndarray | None, int, int, bool]:
     s, length_of = starts[held], lengths[held]
     # long runs that cover little of the buffer say something only if they are regular held blocks
     small = length_of.sum() < MIN_HELD_SHARE * len(iq)
-    odd = nothing if small else partly
+
+    def odd():
+        return nothing if small else partly()
+
     e = s + length_of
     whole = (s > 0) & (e < len(iq))  # not cut off by either end of the buffer
     if whole.sum() < MIN_HELD_RUNS:
-        return odd
+        return odd()
     length = int(np.median(length_of[whole]))
     period = int(np.median(np.diff(s[whole])))
     real = period - (length - 1)  # the first of a held run is the last real sample
     factor = round(period / real) if real > 0 else 0
     if not 2 <= factor <= 16 or abs(real - period / factor) > HELD_SLACK:
-        return odd
+        return odd()
     if (np.abs(length_of[whole] - length).max() > HELD_SLACK or length_of.max() > length + HELD_SLACK
             # a run cut off at the start still ends on the grid, one cut off at the end still starts on it
             or np.any(np.abs(np.diff(e[e < len(iq)]) - period) > HELD_SLACK)
             or np.any(np.abs(np.diff(s[s > 0]) - period) > HELD_SLACK)):
-        return odd
+        return odd()
     if small:  # held blocks in part of the buffer only
-        return partly
+        return partly()
     if np.unique(iq[s[whole]], return_counts=True)[1].max() > whole.sum() / 2:
-        return partly  # gaps at one level (zeros, say) are not "the last sample, held"
+        return partly()  # gaps at one level (zeros, say) are not "the last sample, held"
     runs = list(zip(s.tolist(), e.tolist(), strict=True))
     # before the first and after the last: real samples, and at most a piece of a run too short to count
     if lengths[0] > 1 and abs(s[0] - lengths[0] - (real - 1)) <= HELD_SLACK:
         runs.append((0, int(lengths[0])))
     elif s[0] > real - 1 + HELD_SLACK:
-        return partly
+        return partly()
     if lengths[-1] > 1 and abs(starts[-1] - e[-1] - (real - 1)) <= HELD_SLACK:
         runs.append((int(starts[-1]), len(iq)))
     elif len(iq) - e[-1] > real + HELD_SLACK:
-        return partly
+        return partly()
     keep = np.ones(len(iq), bool)
     copies = period - period // factor  # held copies per block, if the block divides exactly
     exact = period % factor == 0 and length - 1 == copies
@@ -281,10 +328,10 @@ def held_blocks(iq: np.ndarray) -> tuple[np.ndarray | None, int, int, bool]:
     # whatever the above did: `real` samples per block must be left, or the data is not touched
     blocks = len(iq) // period
     if not blocks * (real - HELD_SLACK) <= keep.sum() <= (blocks + 1) * (real + HELD_SLACK):
-        return partly
+        return partly()
     left, _, left_suspect = repeat_structure(iq[keep])
     if left > 1 or left_suspect:
-        return partly
+        return partly()
     return keep, factor, period, False
 
 
@@ -331,7 +378,7 @@ class _Job:
         self.cancel = threading.Event()
         self.done = False
         self.due = time.monotonic() + STUCK_S  # opening; every read moves it
-        self.result: tuple[list, int] | None = None
+        self.result: tuple[list, int, Exception | None] | None = None
         self.error: Exception | None = RuntimeError("SDR measurement ended without a result")
         self.thread: threading.Thread
 
@@ -344,6 +391,7 @@ class SpectrumAdapter(SensorAdapter):
         self._source = source
         self.synthetic = self.config.get("source") == "synthetic"
         self._last: datetime | None = None
+        self._measured = False  # a measurement has been handed out since the last `stop`
         self._job: _Job | None = None
         self._lock = threading.Lock()  # who closes the source: `stop` or the worker
         self._factors: dict[str, tuple[int, int]] = {}  # per band: last (repeat factor, held block period)
@@ -366,7 +414,12 @@ class SpectrumAdapter(SensorAdapter):
             return SoapyIq(self.config.get("driver", "driver=bladerf"), self.config.get("gain_db"))
         raise ValueError(f"unknown IQ source {kind!r}")
 
+    @property
+    def ready(self) -> bool:
+        return self._measured
+
     def stop(self) -> None:
+        self._last, self._measured = None, False  # started again, it measures at once
         job = self._job
         if job:
             with self._lock:
@@ -482,17 +535,26 @@ class SpectrumAdapter(SensorAdapter):
                     except Exception as exc:  # noqa: BLE001 - nobody is left to tell
                         log.warning("%s: closing the radio failed: %s", self.sensor_id, type(exc).__name__)
 
-    def _publish(self, when: datetime, events: list, worst: int) -> list:
+    def _publish(self, when: datetime, events: list, worst: int, error: Exception | None) -> list:
+        """Hand out a round. With `error`, a band failed after `events` were measured."""
         if worst > 1:
             self.health.resource["repeat_factor"] = float(worst)
         else:
             self.health.resource.pop("repeat_factor", None)
-        self._last = when
+        # after a failed band too the next try is a period later, but quiet polls until then must not count as
+        # recovery: not `ready` until a whole round succeeds
+        self._last, self._measured = when, error is None
         self.health.events_emitted += len(events)
+        if error:
+            error.partial_events = events  # the supervisor keeps them
+            raise error
         return events
 
-    def _measure_all(self, now: datetime) -> tuple[list, int]:
-        """(events, largest repeat factor) for all bands."""
+    def _measure_all(self, now: datetime) -> tuple[list, int, Exception | None]:
+        """(events, largest repeat factor, what ended the round early) for all bands.
+
+        A failure before anything was measured is raised.
+        """
         if self._source is None:
             self._source = self._open()
         fft = int(self.config.get("fft_size", 1024))
@@ -502,7 +564,13 @@ class SpectrumAdapter(SensorAdapter):
         events = []
         worst = 1
         for band in self.bands:
-            iq, overflow, factor, suspect = self._measurement(band, n, fft)
+            try:
+                iq, overflow, factor, suspect = self._measurement(band, n, fft)
+            except Exception as exc:  # noqa: BLE001 - raised by `_publish`, after what was measured
+                if not events:
+                    raise
+                exc.__context__ = None
+                return events, worst, exc.with_traceback(None)  # a traceback would keep the samples alive
             worst = max(worst, factor)
             psd = power_spectrum(iq, fft)
             power, floor, occupancy = measure(psd, float(self.config.get("occupancy_threshold_db", 6)))
@@ -531,4 +599,4 @@ class SpectrumAdapter(SensorAdapter):
                 events.append(make_event(event_type="rf.spectrum", retention_category="short", metadata={
                     "band": band["name"], "center_hz": band["center_hz"], "span_hz": band["sample_rate"],
                     "bins_dbm": [round(float(v) + shift, 1) for v in db(grouped)]}, **common))
-        return events, worst
+        return events, worst, None
