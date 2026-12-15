@@ -393,7 +393,7 @@ class IsolatedAdapter(SensorAdapter):
                         continue  # one fault is enough; do not parse what a misbehaving plugin sent after it
                     try:
                         msg = json.loads(msg)
-                    except ValueError:
+                    except (ValueError, RecursionError):  # RecursionError: absurdly nested JSON
                         msg = {"ok": False, "error": "unreadable"}
                 self._take(msg)
             except ValueError as exc:  # our own messages, never the plugin's text

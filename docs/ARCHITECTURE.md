@@ -220,7 +220,7 @@ the normal degraded/failed handling with the exception type only, never text fro
 
 **Not available on stock Raspberry Pi OS.** Measured on a Pi 5 (kernel 6.18.65+rpt, 2026-12-13): the kernel has no
 Landlock (`CONFIG_SECURITY_LANDLOCK` is not set), so isolated plugins refuse to start there (fail closed). Seccomp is present. Options: a
-kernel with Landlock (Ubuntu's Pi kernel probably has it; not checked), a custom Pi kernel, or confining plugins another
+kernel with Landlock ABI 6 (Linux 6.12 or later; an older Landlock is now refused too, see ADR-0011), a custom Pi kernel, or confining plugins another
 way (a container per plugin).
 
 **What it does not give you.** The CPU limit is sampled, not a hard cap. It does not stop the plugin reading what the allow
@@ -391,7 +391,7 @@ podman run -i --rm --network none --read-only --cap-drop ALL --security-opt no-n
 container start is slower than a process start and each plugin costs more memory. A second code path for
 confinement has to be tested.
 
-**Alternatives.** An Ubuntu kernel on the Pi, which probably has Landlock (not checked) and needs no new code;
+**Alternatives.** An Ubuntu kernel on the Pi, if it has Landlock ABI 6 (Linux 6.12 or later; not checked) and needs no new code;
 a custom Raspberry Pi kernel with `CONFIG_SECURITY_LANDLOCK`, which has to be rebuilt at every update; a
 separate user account per plugin with systemd sandboxing, which needs root to set up.
 

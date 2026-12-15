@@ -64,8 +64,11 @@ def landlock() -> str:
         abi = ctypes.CDLL(None, use_errno=True).syscall(444, None, 0, 1)  # landlock_create_ruleset(.., VERSION)
     except (OSError, AttributeError):
         abi = -1
-    if abi >= 1:
+    if abi >= 6:
         return f"available (ABI {abi}): isolated plugins can run"
+    if abi >= 1:
+        return (f"ABI {abi}, below the 6 that isolated plugins need (Linux 6.12 or later): they will refuse to start "
+                "unless `require` is shortened, which leaves the edge open to a signal from a plugin (ADR-0011)")
     return "NOT available in this kernel: isolated plugins will refuse to start (ADR-0011)"
 
 
