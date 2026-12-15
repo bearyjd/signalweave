@@ -136,6 +136,14 @@
   passed in a quiet hour (03:59 UTC, 2026-12-15): 25 events 14 s after the edge started.
 - [x] Dashboard smoke without arrivals crashed; it now fails with a message and lists the checks that need one as not run
   (`SW_EXPECT_ARRIVALS=0` for a server where none are expected). Run against a local API with simulated data.
-- [ ] Dashboard smoke: "handover: two refreshes are still loading at sign-out" failed with 3 held requests instead of 2
-  in 3 of 9 runs that reached it on 2026-12-15 (one of them with the script as it was before). Probably the periodic
-  refresh firing between the clicks; not proven.
+- [x] Dashboard smoke: "handover: two refreshes are still loading at sign-out" saw 3 held requests instead of 2 in
+  3 of 9 runs. Cause, from request timestamps in instrumented runs (1 failure in 12 runs, with the page's interval
+  list logged): not a timer (the 10 s interval made by the last refresh had never fired) and not a product fault. The
+  third request was a `/api/presence` sent 44 ms before the clicks. `tab("Overview")` returns once `#feed` has a row,
+  and the checks after it are met by what the first sign-in's refresh drew, while the clicked refresh is still
+  between its `/api/zones` and `/api/presence` requests (about 50 ms apart): when the script began holding in that gap,
+  that request was held too. The script now waits for a new preview image (the last thing a refresh draws) and for no
+  API request to be loading before it holds, and records that as its own check. Measured: 30 consecutive passes
+  (3 batches of 10, API restarted between). It still fails on copies of the app where the timer survives sign-out,
+  where answers from an earlier user are drawn, and where the presence box is not cleared. Running about 20 times
+  against one API hits its login limit (429, "too many attempts"): restart the API between batches of 10.

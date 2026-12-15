@@ -97,6 +97,10 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     """An admin signs out with a refresh still loading, then a viewer signs in without reloading the page."""
     requests: list[str] = []
     page.on("request", lambda r: requests.append(r.url[len(URL):]))
+    loading: set = set()  # API requests the page has sent and not had an answer to
+    page.on("request", lambda r: loading.add(r) if "/api/" in r.url else None)
+    for done in ("requestfinished", "requestfailed"):
+        page.on(done, lambda r: loading.discard(r))
     # the presence and preview answers are made up here, so those two cards have something to lose
     presence = json.dumps([{"ref": "lab-device", "present": True, "since": "2026-01-01T00:00:00Z"}])
     hold, held = [False], []
@@ -114,9 +118,19 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     sign_in(page, USER, PASSWORD)
     tab("Admin")
     page.fill("input[name=since]", "2026-01-01")
+    shown = page.evaluate("document.getElementById('preview').getAttribute('src')")  # from the first sign-in's refresh
     tab("Overview")
     expect(page.locator("#preview")).to_be_visible()
     expect(page.locator("#presence")).to_contain_text("lab-device")
+    # tab() and the two checks above are satisfied by what an earlier refresh drew, while this one is still loading
+    # (zones, presence, preview come one after the other): a request it sends after the hold below would be a third.
+    # The preview is the last thing a refresh draws, so wait for a new one, then for nothing to be loading.
+    expect(page.locator("#preview")).not_to_have_attribute("src", shown or "")
+    for _ in range(50):
+        if not loading:
+            break
+        page.wait_for_timeout(100)
+    check("handover: no refresh is still loading before the hold", not loading, [r.url[len(URL):] for r in loading])
     page.click("#zoneedit")
     page.locator("#zones-map svg").click(position={"x": 80, "y": 80})
     page.click("#zoneadd")  # no name yet, so this leaves a message
