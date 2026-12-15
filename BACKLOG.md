@@ -136,6 +136,20 @@
   passed in a quiet hour (03:59 UTC, 2026-12-15): 25 events 14 s after the edge started.
 - [x] Dashboard smoke without arrivals crashed; it now fails with a message and lists the checks that need one as not run
   (`SW_EXPECT_ARRIVALS=0` for a server where none are expected). Run against a local API with simulated data.
-- [ ] Dashboard smoke: "handover: two refreshes are still loading at sign-out" failed with 3 held requests instead of 2
-  in 3 of 9 runs that reached it on 2026-12-15 (one of them with the script as it was before). Probably the periodic
-  refresh firing between the clicks; not proven.
+- [x] Dashboard smoke: "handover: two refreshes are still loading at sign-out" saw 3 held requests instead of 2 in
+  3 of 9 runs. Cause, from request timestamps in instrumented runs (1 failure in 12 runs, with the page's interval
+  list logged): not a timer (the 10 s interval made by the last refresh had never fired) and not a product fault. The
+  third request was a `/api/presence` sent 44 ms before the clicks. `tab("Overview")` returns once `#feed` has a row,
+  and the checks after it are met by what the first sign-in's refresh drew, while the clicked refresh is still
+  between its `/api/zones` and `/api/presence` requests (about 50 ms apart): when the script began holding in that gap,
+  that request was held too. The script now counts the preview requests it answers (one per refresh, the last thing a refresh asks for), waits
+  for the sign-in refresh's and the click's, and then for no API request to be loading before it holds, and records that as its own check. It also checks that the two held refreshes send no further request once they are answered after sign-out.
+  Measured (2026-12-15, local API with simulated data, admin and viewer accounts, API restarted for every run): 30
+  consecutive passes of the fixed script. Four copies of the app, each with one defect, all fail: (1) a refresh timer that
+  survives sign-out fails "no refresh timer survives sign-out" (5 requests after sign-out); (2) answers from an earlier user
+  drawn after sign-out (the stale-answer guard in `api()` removed) fails "the admin's late answers are not drawn" and "no
+  script errors"; (3) presence box not cleared fails "nothing of the admin's is left for a viewer" and three other checks;
+  (4) requests started after sign-out (a late presence answer ignored, the chain goes on) failed only "late answers are not
+  drawn" until the check "late answers start no further request" was added, which then fails too (4 preview requests, not 2).
+  Running about 20 times
+  against one API hits its login limit (429, "too many attempts"): restart the API between batches of 10.

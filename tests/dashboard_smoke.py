@@ -97,6 +97,10 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     """An admin signs out with a refresh still loading, then a viewer signs in without reloading the page."""
     requests: list[str] = []
     page.on("request", lambda r: requests.append(r.url[len(URL):]))
+    loading: set = set()  # API requests the page has sent and not had an answer to
+    page.on("request", lambda r: loading.add(r) if "/api/" in r.url else None)
+    for done in ("requestfinished", "requestfailed"):
+        page.on(done, lambda r: loading.discard(r))
     # the presence and preview answers are made up here, so those two cards have something to lose
     presence = json.dumps([{"ref": "lab-device", "present": True, "since": "2026-01-01T00:00:00Z"}])
     hold, held = [False], []
@@ -108,7 +112,13 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
             route.fulfill(content_type="application/json", body=presence)
 
     page.route("**/api/presence", on_presence)
-    page.route("**/api/preview", lambda route: route.fulfill(content_type="image/png", body=PIXEL))
+    previews = [0]  # preview requests since sign-in: one per refresh (the preview is the last thing a refresh asks for)
+
+    def on_preview(route) -> None:
+        previews[0] += 1
+        route.fulfill(content_type="image/png", body=PIXEL)
+
+    page.route("**/api/preview", on_preview)
 
     signed_out[0] = False
     sign_in(page, USER, PASSWORD)
@@ -117,6 +127,22 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     tab("Overview")
     expect(page.locator("#preview")).to_be_visible()
     expect(page.locator("#presence")).to_contain_text("lab-device")
+    # tab() and the two checks above are satisfied by what an earlier refresh drew, while this one is still loading
+    # (zones, presence, preview come one after the other): a request it sends after the hold below would be a third.
+    # The Admin tab fetches no preview and no timer has fired yet, so the sign-in refresh and the click's refresh
+    # are the only two preview requests: wait for both, then for nothing to be loading. A refresh sends nothing
+    # after its preview, so the order is then fixed.
+    for _ in range(100):
+        if previews[0] >= 2:
+            break
+        page.wait_for_timeout(100)
+    check("handover: the sign-in refresh and the Overview click's refresh both asked for a preview",
+          previews[0] == 2, previews[0])
+    for _ in range(50):
+        if not loading:
+            break
+        page.wait_for_timeout(100)
+    check("handover: no refresh is still loading before the hold", not loading, [r.url[len(URL):] for r in loading])
     page.click("#zoneedit")
     page.locator("#zones-map svg").click(position={"x": 80, "y": 80})
     page.click("#zoneadd")  # no name yet, so this leaves a message
@@ -148,6 +174,8 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.wait_for_timeout(1000)
     left = page.evaluate(LEFTOVERS)
     check("handover: the admin's late answers are not drawn", not left, left or "")
+    # the two held refreshes had not reached their preview request: they must not send it once answered after sign-out
+    check("handover: the admin's late answers start no further request", previews[0] == 2, previews[0])
 
     signed_out[0] = True
     page.click("#logout")
