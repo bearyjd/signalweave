@@ -112,20 +112,32 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
             route.fulfill(content_type="application/json", body=presence)
 
     page.route("**/api/presence", on_presence)
-    page.route("**/api/preview", lambda route: route.fulfill(content_type="image/png", body=PIXEL))
+    previews = [0]  # preview requests since sign-in: one per refresh (the preview is the last thing a refresh asks for)
+
+    def on_preview(route) -> None:
+        previews[0] += 1
+        route.fulfill(content_type="image/png", body=PIXEL)
+
+    page.route("**/api/preview", on_preview)
 
     signed_out[0] = False
     sign_in(page, USER, PASSWORD)
     tab("Admin")
     page.fill("input[name=since]", "2026-01-01")
-    shown = page.evaluate("document.getElementById('preview').getAttribute('src')")  # from the first sign-in's refresh
     tab("Overview")
     expect(page.locator("#preview")).to_be_visible()
     expect(page.locator("#presence")).to_contain_text("lab-device")
     # tab() and the two checks above are satisfied by what an earlier refresh drew, while this one is still loading
     # (zones, presence, preview come one after the other): a request it sends after the hold below would be a third.
-    # The preview is the last thing a refresh draws, so wait for a new one, then for nothing to be loading.
-    expect(page.locator("#preview")).not_to_have_attribute("src", shown or "")
+    # The Admin tab fetches no preview and no timer has fired yet, so the sign-in refresh and the click's refresh
+    # are the only two preview requests: wait for both, then for nothing to be loading. A refresh sends nothing
+    # after its preview, so the order is then fixed.
+    for _ in range(100):
+        if previews[0] >= 2:
+            break
+        page.wait_for_timeout(100)
+    check("handover: the sign-in refresh and the Overview click's refresh both asked for a preview",
+          previews[0] == 2, previews[0])
     for _ in range(50):
         if not loading:
             break

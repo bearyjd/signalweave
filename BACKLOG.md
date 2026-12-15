@@ -142,8 +142,8 @@
   third request was a `/api/presence` sent 44 ms before the clicks. `tab("Overview")` returns once `#feed` has a row,
   and the checks after it are met by what the first sign-in's refresh drew, while the clicked refresh is still
   between its `/api/zones` and `/api/presence` requests (about 50 ms apart): when the script began holding in that gap,
-  that request was held too. The script now waits for a new preview image (the last thing a refresh draws) and for no
-  API request to be loading before it holds, and records that as its own check. Measured: 30 consecutive passes
-  (3 batches of 10, API restarted between). It still fails on copies of the app where the timer survives sign-out,
+  that request was held too. The script now counts the preview requests it answers (one per refresh, the last thing a refresh asks for), waits
+  for the sign-in refresh's and the click's, and then for no API request to be loading before it holds, and records that as its own check. Measured: 30 consecutive passes
+  (10 then 20, API restarted for each run) with the preview-count wait. It still fails on copies of the app where the timer survives sign-out,
   where answers from an earlier user are drawn, and where the presence box is not cleared. Running about 20 times
   against one API hits its login limit (429, "too many attempts"): restart the API between batches of 10.
