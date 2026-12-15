@@ -104,6 +104,8 @@ class EdgeNode:
                 collected.extend(self._on_failure(a, exc, now))
                 continue
             collected.extend(events)
+            if a.fault_pending:  # these events came with a fault the next poll raises: not a recovery
+                continue
             if a.health.consecutive_failures:
                 # A poll that merely did not raise proves nothing (it may not have touched the device).
                 # Recovered means it produced data, or has stayed quiet and error-free for a while.

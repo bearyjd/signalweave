@@ -185,6 +185,10 @@ class CameraAdapter(SensorAdapter):
         self._attempts = 0  # consecutive failures, for reconnect backoff
         self._retry_from: datetime | None = None
 
+    @property
+    def fault_pending(self) -> bool:
+        return self._fault is not None
+
     def capabilities(self) -> Capabilities:
         kinds = ("motion.detected",) if self.config.get("detector") == "motion" else (
             "person.entered", "person.exited", "vehicle.entered", "vehicle.exited")

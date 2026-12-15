@@ -1,4 +1,5 @@
 """Live camera sources: detection and tracking run at the camera's rate, not once per poll."""
+import json
 import os
 import subprocess
 import sys
@@ -396,3 +397,41 @@ def test_a_finished_reader_keeps_no_frame():
     assert reader._frame is None
     with pytest.raises(ConnectionError):
         reader.read()
+
+
+def test_events_handed_out_with_a_held_fault_are_not_a_recovery(monkeypatch):
+    """The node calls a poll that returns events a recovery; not while the camera holds a fault for the next one."""
+    from signalweave_edge.node import EdgeNode
+    from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
+    from signalweave_edge.spool import Spool
+    from signalweave_edge.transport import MemoryTransport
+    from signalweave_events import make_event
+
+    release = threading.Event()
+
+    def blocked(t):
+        release.wait(10)
+        return 0
+
+    cam = live(monkeypatch, scene=blocked)
+    transport = MemoryTransport()
+    node = EdgeNode("n", [cam], PrivacyFilter(PrivacyPolicy(), "n"), Spool(":memory:"), transport, heartbeat_s=1)
+    seen = make_event(sensor_id="cam", node_id="n", event_type="vision.person.entered", when=utcnow(),
+                      adapter="camera", privacy_class="sensitive", metadata={"track_id": "t1"})
+    t = utcnow()
+    try:
+        node.start()
+        node.tick(t)
+        cam.health.consecutive_failures, cam.health.state = 1, "degraded"  # as after an earlier fault
+        cam._events.append(seen)
+        node.tick(t + timedelta(seconds=camera.FRAME_STALE_S + 1))  # events now, the fault at the next poll
+        assert cam.fault_pending
+        assert (cam.health.state, cam.health.consecutive_failures) == ("degraded", 1)
+        node.tick(t + timedelta(seconds=camera.FRAME_STALE_S + 2))
+        assert not cam.fault_pending and cam.health.consecutive_failures == 2
+    finally:
+        release.set()
+        node.stop(t)
+    sent = [json.loads(body) for _, body in transport.log]
+    assert any(e["event_type"] == "vision.person.entered" for e in sent)  # nothing is lost
+    assert "recovered" not in [e["metadata"].get("state") for e in sent]

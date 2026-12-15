@@ -42,6 +42,9 @@ class SensorAdapter(abc.ABC):
     # Zone names the node masks. The supervisor sets this; replacing zones remotely must keep them, so that
     # a push cannot uncover an area the owner masked.
     protected_zones: frozenset[str] = frozenset()
+    # True after a `poll` that returned events but holds a fault for the next one to raise: the supervisor then
+    # does not take those events for a recovery.
+    fault_pending = False
 
     def __init__(self, sensor_id: str, node_id: str, config: dict[str, Any] | None = None):
         self.sensor_id = sensor_id
