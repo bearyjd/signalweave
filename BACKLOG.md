@@ -8,11 +8,13 @@
   Seen in libbladeRF's debug log (2026-12-14, metadata format, which SoapyBladeRF uses): a believable timestamp, 508
   higher than the last, on every fourth 2048-byte message; the three between carry none. Each read call then returns at
   most 508 samples and the reader cannot keep up (every read reports overflow).
-- [x] SDR: the kept blocks are contiguous on the radio's own sample counter (2026-12-15, libbladeRF metadata format,
-  10 s per rate at 1, 2, 5, 10, 20 MSPS): each timestamped message is 508 counts after the one before, except for one
-  jump shortly after enabling at 5 MSPS and above. Not checked against a known signal.
-- [ ] SDR: at 5 MSPS and above that jump (30 of 30 openings, by message 81, a gap of up to 47k samples at 20 MSPS; C probe
-  with SoapyBladeRF's buffer numbers) lies inside what a measurement keeps: the adapter discards only 8192 raw samples.
+- [x] SDR: at 1 and 2 MSPS the kept blocks are contiguous on the radio's own sample counter (2026-12-15, libbladeRF
+  metadata format, 10 s per rate): each timestamped message is 508 counts after the one before. At 5, 10 and 20 MSPS
+  (10 s each) all steps but two were 508: a jump at message 81 (next item) and one step of 507. Not checked against a
+  known signal.
+- [ ] SDR: at 5 MSPS and above there is a jump after a stream starts (30 of 30 openings, by message 81, a gap of up to 47k samples at 20 MSPS; C probe
+  with SoapyBladeRF's buffer numbers). Every read opens a new stream and the adapter discards only 8192 raw samples, so
+  the jump lies inside what a measurement keeps.
 - [x] SDR: reads through SoapySDR stalled at 5 MSPS (2026-12-14, experimental). The adapter set the sample rate before
   every read, even to the same value, while SoapyBladeRF still had the stream running (`deactivateStream` does not stop
   it); a USB transfer then timed out and reads on that handle failed from there on. Each read now closes the stream,
@@ -35,12 +37,16 @@
   (poll at most 0.4 ms on the Pi, 2026-12-14). A driver call that never returns cannot be interrupted: the sensor turns
   degraded, then failed, and stays so until it returns or the edge is restarted.
 - [x] SDR: a failed read of one band no longer drops the bands measured before it in the round (they travel with the
-  error in `partial_events`; in-process adapters only). The bands after it are still not measured, and with a
-  `period_s` over 120 the node says `recovered` before the next try.
+  error in `partial_events`; in-process adapters only). The bands after it are still not measured. After such a round
+  the adapter is not `ready` until a whole round succeeds, so a band that keeps failing reaches `failed` also with a
+  `period_s` over 120 (tested with a fake device).
 - [x] SDR: no `ok` heartbeat before the first measurement has been handed out, also after being switched on again.
 - [x] SDR: very quiet input is no longer flagged `rate_suspect` when its repeats are what independent samples would
   give (tested on synthetic noise only). The radio tried did not get that quiet: at minimum gain, noise of 0.84 steps
   and 14% equal neighbours, under the 25% where the check starts.
+- [ ] SDR: the price of that: in very quiet input some real repetition passes unflagged. Synthetic noise of 0.2 to 0.3
+  converter steps, 20 buffers per case: with 5% of samples duplicated or overwritten at random none was reported; with
+  10 to 20% many were not.
 - [ ] SDR: quiet input that is also padded (this radio's defect) stays `rate_suspect` below about 0.8 steps of noise
   (synthetic), because chance equalities stretch the held runs.
 - [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500

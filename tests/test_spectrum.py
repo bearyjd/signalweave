@@ -385,6 +385,48 @@ def test_soapy_stream_that_fails_to_close_is_not_closed_or_read_again(monkeypatc
     assert len(source.read(915e6, 2e6, 20_000)[0]) == 20_000
 
 
+@pytest.mark.parametrize("broken", [("deactivateStream",), ("closeStream",), ("deactivateStream", "closeStream")])
+def test_a_failing_cleanup_does_not_replace_the_error_of_the_read(monkeypatch, broken):
+    class Device(FakeDevice):
+        calls_made: list = []
+
+        def activateStream(self, stream):
+            raise RuntimeError("activate failed")
+
+        def deactivateStream(self, stream):
+            self.end("deactivateStream")
+
+        def closeStream(self, stream):
+            self.end("closeStream")
+
+        def end(self, name):
+            Device.calls_made.append(name)
+            if name in broken:
+                raise RuntimeError(f"{name} failed")
+
+    fake_soapy(monkeypatch, Device)
+    with pytest.raises(RuntimeError, match="activate failed"):
+        SoapyIq().read(915e6, 2e6, 20_000)
+    assert Device.calls_made == ["deactivateStream", "closeStream"]
+
+
+def test_a_failing_deactivate_keeps_the_measurement_once_the_stream_is_closed(monkeypatch, caplog):
+    class Device(FakeDevice):
+        closed = 0
+
+        def deactivateStream(self, stream):
+            raise RuntimeError("deactivate failed")
+
+        def closeStream(self, stream):
+            Device.closed += 1
+
+    fake_soapy(monkeypatch, Device)
+    with caplog.at_level(logging.WARNING, logger="signalweave.sdr"):
+        iq, _ = SoapyIq().read(915e6, 2e6, 20_000)
+    assert len(iq) == 20_000 and Device.closed == 1
+    assert "deactivating the SDR stream failed" in caplog.text
+
+
 def test_rate_check_script_reports_the_structure_and_no_samples(monkeypatch, capsys):
     class Repeating(FakeDevice):
         def readStream(self, stream, buffs, n, timeoutUs=0):
@@ -777,10 +819,10 @@ def test_a_failed_band_does_not_drop_the_bands_measured_before_it():
     events = caught.value.partial_events
     assert [(e.event_type, e.metadata["band"]) for e in events] == [("rf.band_power", "wifi_2g4"),
                                                                     ("rf.spectrum", "wifi_2g4")]
-    assert adapter.health.events_emitted == 2 and adapter.ready
+    assert adapter.health.events_emitted == 2 and not adapter.ready
     assert adapter.poll(T0 + timedelta(seconds=59)) == []  # not repeated at every tick
     source.failing, adapter._source = False, source
-    assert len(adapter.poll(T0 + timedelta(seconds=60))) == 4
+    assert len(adapter.poll(T0 + timedelta(seconds=60))) == 4 and adapter.ready
 
 
 def test_a_failure_in_the_first_band_carries_nothing_and_is_tried_again_at_once():

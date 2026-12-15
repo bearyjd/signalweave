@@ -13,12 +13,14 @@ Left alone this squeezes the band into the middle of the spectrum and spoils flo
 Each measurement is therefore checked: a clean k-fold repetition is undone by keeping one sample in
 k (flag `rate_corrected`), and many repeats without a clean structure are only reported (flag
 `rate_suspect`). Very quiet input, quantised to a few levels, also repeats; repeats that are what its own
-level frequencies predict for independent samples are left alone. Wrong rates that do not repeat samples
-are not detected.
+level frequencies predict for independent samples are left alone. That has a margin, so some real repetition in
+such input passes unflagged: on synthetic noise of 0.2 to 0.3 converter steps, 5% of the samples duplicated or
+overwritten at random was never reported, and 10 to 20% often was not. Wrong rates that do not repeat samples are
+not detected.
 
 A band that cannot be read ends its round: `poll` raises its error, carrying the events of the bands
-already measured in `partial_events`. The adapter is not `ready` (no "ok" heartbeat) until a measurement
-has been handed out.
+already measured in `partial_events`. The adapter is not `ready` (no "ok" heartbeat, no "recovered") until a
+measurement has been handed out, and again after such a round until a whole one succeeds.
 
 `poll` never waits for a radio: a source that can block (`blocking = True`, which SoapySDR is) is
 opened, read and evaluated on a worker thread, one measurement at a time. `poll` starts it and a later
@@ -132,6 +134,7 @@ class SoapyIq:
         stream = self._dev.setupStream(rx, self._s.SOAPY_SDR_CF32)
         deadline = time.monotonic() + read_deadline(n, sample_rate)  # never hang the measurement
         nothing_yet = getattr(self._s, "SOAPY_SDR_TIMEOUT", -1)
+        failed = True
         try:
             self._dev.activateStream(stream)
             out = np.empty(n, np.complex64)
@@ -155,13 +158,24 @@ class SoapyIq:
                 out[got:got + take] = data[:take]
                 got += take
                 if got == n:
+                    failed = False
                     return out, overflow
             raise TimeoutError(f"SDR delivered too few samples ({got} of {n}, overflow={overflow})")
         finally:
-            try:
-                self._dev.deactivateStream(stream)
-            finally:
-                self._dev.closeStream(stream)  # deactivating alone leaves SoapyBladeRF streaming
+            self._end_stream(stream, failed)
+
+    def _end_stream(self, stream, failed: bool) -> None:
+        """Deactivate and close. Only a stream that cannot be closed after a good read raises."""
+        try:
+            self._dev.deactivateStream(stream)
+        except Exception as exc:  # noqa: BLE001 - closing is what ends the stream
+            log.warning("deactivating the SDR stream failed: %s", type(exc).__name__)
+        try:
+            self._dev.closeStream(stream)  # deactivating alone leaves SoapyBladeRF streaming
+        except Exception as exc:
+            if not failed:
+                raise  # the stream may still run: the radio has to be reopened before it is tuned again
+            log.warning("closing the SDR stream failed: %s", type(exc).__name__)  # the read's error matters more
 
     def close(self):
         pass  # no stream outlives the read that set it up
@@ -176,7 +190,8 @@ def _by_chance(iq: np.ndarray) -> bool:
 
     Input only a few steps of the converter strong takes few values, so neighbours are often equal and, by
     chance, long runs occur. A repeated or padded stream has far fewer or far longer runs than its values'
-    frequencies predict. Correlated quiet input has longer ones too, and stays suspect.
+    frequencies predict. Correlated quiet input has longer ones too, and stays suspect. The margin of 20% also
+    lets a moderate share of randomly duplicated samples through in very quiet input (see the module docstring).
     """
     n = len(iq)
     share_of = np.unique(iq, return_counts=True)[1] / n
@@ -526,7 +541,9 @@ class SpectrumAdapter(SensorAdapter):
             self.health.resource["repeat_factor"] = float(worst)
         else:
             self.health.resource.pop("repeat_factor", None)
-        self._last, self._measured = when, True  # also after a failed band: the next try is a period later
+        # after a failed band too the next try is a period later, but quiet polls until then must not count as
+        # recovery: not `ready` until a whole round succeeds
+        self._last, self._measured = when, error is None
         self.health.events_emitted += len(events)
         if error:
             error.partial_events = events  # the supervisor keeps them

@@ -364,6 +364,40 @@ def test_bands_measured_before_a_failed_one_reach_the_spool(radio, make):
     assert adapter._job is None  # the next try is a period later
 
 
+def test_a_band_that_always_fails_reaches_failed_with_a_period_above_the_settle_time(radio, make):
+    adapter = make(period_s=300, bands=BANDS + [{"name": "other", "center_hz": 433e6, "sample_rate": 2e6}])
+    node, spooled = node_for(adapter)
+    broken = True
+
+    def set_frequency(direction, channel, hz):
+        radio.mode = "error" if broken and hz == 433e6 else "ok"
+
+    original = radio.module.Device.__init__
+
+    def init(device, args):
+        original(device, args)
+        device.setFrequency = set_frequency
+
+    radio.module.Device.__init__ = init
+
+    def run(start, stop):
+        for s in range(start, stop, 10):  # quiet polls in between, well past the 120 s settle time
+            node.tick(T0 + timedelta(seconds=s))
+            if adapter._job:
+                adapter._job.thread.join(5)
+                node.tick(T0 + timedelta(seconds=s))
+
+    run(0, 3000)
+    assert health(spooled) == [("degraded", False), ("failed", False)]
+    assert adapter.health.state == "failed" and adapter.health.consecutive_failures == 10
+    assert sum(e["event_type"] == "rf.band_power" for e in spooled) == 10  # the good band still arrives
+    spooled.clear()
+    broken = False
+    run(3000, 3200)
+    assert health(spooled) == [("recovered", False), ("ok", True)]
+    assert adapter.health.state == "running" and adapter.health.consecutive_failures == 0
+
+
 def test_a_node_tick_is_not_held_by_a_dead_radio(radio, make):
     radio.mode = "stall"
     adapter = make()

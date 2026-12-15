@@ -42,8 +42,8 @@ class SensorAdapter(abc.ABC):
     # Zone names the node masks. The supervisor sets this; replacing zones remotely must keep them, so that
     # a push cannot uncover an area the owner masked.
     protected_zones: frozenset[str] = frozenset()
-    # False while nothing has been observed yet (a first measurement still running). The supervisor then sends no
-    # "ok" or "recovered" for a poll that returns nothing.
+    # False while quiet polls prove nothing: nothing observed yet (a first measurement still running), or the last
+    # attempt ended in a failure. The supervisor then sends no "ok" or "recovered" for a poll that returns nothing.
     ready: bool = True
 
     def __init__(self, sensor_id: str, node_id: str, config: dict[str, Any] | None = None):
