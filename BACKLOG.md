@@ -63,12 +63,16 @@
     delivered 2357 B inside the window (the failed runs: 2357 and 2359 B). The proxy now cuts new connections too.
   - [x] An edge that cannot reach its broker now logs why (name, refused, timeout, certificate not accepted, login refused); refused settings commands are counted and logged at powers of ten and shown in `status()`; the dashboard says a command is unanswered after two minutes.
   - [x] The server sees whether a node takes pushes and how many commands it refused: `node.status` events, `/api/nodes` and the dashboard's Nodes table.
-  - [ ] `flaky-link.sh`, acks-lost phase: in all three passing runs the first cut swallowed nothing and the second
-    attempt (of 4 allowed) was used. Likely cause, not proven: the first cut lands about 15 s
-    after a connect, where the first keepalive ping falls, so little but ping replies is lost, and the counter is first
-    read about 2 s after the cut. The bytes seen swallowed on passing attempts fit ping replies, not acknowledgements
-    (the proof of real loss is the separate count of events in core that the edge has no ack for). Reading the counter
-    just before the cut would count the lost acknowledgements too. The printed count for new connections is also summed over attempts.
+  - [x] `flaky-link.sh`, acks-lost phase: the first cut swallowed nothing and a second attempt was needed (three
+    passing runs). The script read the proxy's counters about 2 s after the cut. Measured with a copy logging every
+    chunk: the PUBACKs and core's acks (1216 B) arrived 0.25 to 1.31 s after the cut, before that read, and the only
+    bytes counted afterwards were one 24 B ping reply. The proxy now records its counters as it makes the cut, the
+    phase has one attempt, and it also requires events that core stored for which the edge has no PUBACK. Five runs in
+    a row (2026-12-15, one machine) passed: 1240, 1240, 1240, 1240 and 1618 B swallowed, 0 B delivered, 8 events
+    without a PUBACK in each. With the cut not made (diagnostic copy) the phase fails: 0 B swallowed, and with the
+    older checks only printed, 0 events without a PUBACK (the older "stored but unconfirmed" count was 4, so it
+    could not tell). The observer also counts redeliveries itself now: the old difference of two reads once gave -8,
+    and a low baseline could have passed the dedup check with no redelivery.
   - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
     due (seen: about 15, 16, 22 and 23 s); measured, not a defect.
   - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.
