@@ -6,7 +6,8 @@ No release has been made, and the CI workflow has never run. This is the intende
    schema version and a migration, see EVENT-SCHEMA.md).
 2. `ruff check .` and `pytest tests`.
 3. `tests/compose_smoke.sh` (with `BROKER_RESTART=1`), `tests/compose_secure_smoke.sh`,
-   `tests/compose_profiles_smoke.sh`, and `tests/dashboard_smoke.py` against a running API.
+   `tests/compose_profiles_smoke.sh`, and `tests/dashboard_smoke.py` against a running API
+   whose data includes vehicle arrivals (without any, it fails).
 4. Check for known vulnerabilities:
    `uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip`.
 5. Check research/LICENCES.md still matches the dependency list.
