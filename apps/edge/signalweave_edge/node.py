@@ -102,8 +102,11 @@ class EdgeNode:
                 a.health.resource["poll_ms"] = round((time.perf_counter() - began) * 1000, 1)
             except Exception as exc:  # noqa: BLE001 - isolation boundary
                 collected.extend(self._on_failure(a, exc, now))
+                collected.extend(getattr(exc, "partial_events", ()))  # what was observed before the failure
                 continue
             collected.extend(events)
+            if not events and not a.ready:
+                continue  # nothing observed yet: neither "ok" nor "recovered"
             if a.health.consecutive_failures:
                 # A poll that merely did not raise proves nothing (it may not have touched the device).
                 # Recovered means it produced data, or has stayed quiet and error-free for a while.
@@ -222,6 +225,9 @@ class EdgeNode:
                 a.start()
             except Exception as exc:  # noqa: BLE001 - polling will report it like any other fault
                 log.warning("adapter %s did not start: %s", a.sensor_id, type(exc).__name__)
+            if not a.ready and self.heartbeat_s:  # the first heartbeat says "ok", once something was observed
+                self._beats.pop(a.sensor_id, None)
+                return []
             return [self._health_event(a, now, "ok", started=True)]
         try:
             a.stop()
