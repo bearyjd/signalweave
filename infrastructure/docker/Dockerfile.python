@@ -1,7 +1,7 @@
 # Multi-arch (linux/amd64, linux/arm64) image for edge/core simulation services.
 # Built with podman on amd64. Not built in CI, with Docker, or for arm64.
 # Base image and packages are pinned (packages by hash, ADR-0013); see docs/RELEASING.md for how to move them.
-FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM docker.io/library/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 WORKDIR /app
 # FLAVOUR picks the hash-pinned list: base (mqtt + api) or vision (those plus camera/SDR packages).
 # Anything not in the list is refused (--require-hashes); regenerate the lists as in docs/RELEASING.md.
