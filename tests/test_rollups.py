@@ -60,7 +60,7 @@ def expected(core):
 def test_no_ingest_or_delete_leaves_the_rollup_out_of_step_with_the_events(seed):
     rng = random.Random(seed)
     core = CoreService()
-    core.db.execute("PRAGMA synchronous=OFF")
+    core.throwaway_data()
     now, sent, buckets_seen, done = T0, [], 0, set()
     categories = ("ephemeral", "short", "standard", "long", "audit")
 
@@ -111,7 +111,13 @@ def test_no_ingest_or_delete_leaves_the_rollup_out_of_step_with_the_events(seed)
 
 
 def test_the_rollup_holds_only_time_and_counts():
-    columns = [r[1] for r in CoreService().db.execute("PRAGMA table_info(rollup_weather)")]
+    core = CoreService()
+    if core.storage.name == "sqlite":
+        columns = [r[1] for r in core.db.execute("PRAGMA table_info(rollup_weather)")]
+    else:
+        columns = [r[0] for r in core.db.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name='rollup_weather' "
+            "AND table_schema=current_schema() ORDER BY ordinal_position")]
     assert columns == ["bucket", "observations", "raining"]
 
 
@@ -169,7 +175,7 @@ def per_day(events, tz):
 def test_weather_from_buckets_is_the_weather_from_the_observations(zone, start):
     tz, rng = ZoneInfo(zone), random.Random(zone)
     core = CoreService()
-    core.db.execute("PRAGMA synchronous=OFF")
+    core.throwaway_data()
     end = start + timedelta(days=7)
     for day in range(7):
         for quarter in range(96):
@@ -220,7 +226,7 @@ def test_summary_weather_agrees_with_the_observations(tmp_path, monkeypatch, zon
                         lambda self, since: fallbacks.append(since) or observations(self, since))
     db, auth, password = str(tmp_path / "core.db"), str(tmp_path / "auth.db"), "correct horse battery"
     core = CoreService(db)
-    core.db.execute("PRAGMA synchronous=OFF")
+    core.throwaway_data()
     now = datetime.now(timezone.utc)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=9)
     for hour in range(8 * 24):
@@ -270,6 +276,7 @@ def test_slim_camera_health_gives_the_analytics_the_same_answers():
     assert dwell_durations(slim) == dwell_durations(full) == []
 
 
+@pytest.mark.sqlite_only("builds an old SQLite file by hand; PostgreSQL has no pre-rollup database to open")
 def test_a_database_from_before_the_rollup_is_filled_in_once(tmp_path):
     path = str(tmp_path / "old.db")
     old = sqlite3.connect(path)
@@ -315,7 +322,7 @@ def test_the_api_neither_backfills_nor_waits_and_answers_from_the_observations(t
         core.db.execute("DELETE FROM rollup_weather")
         core.db.execute("DELETE FROM settings WHERE key='rollup_weather'")
 
-    core.db.execute("BEGIN IMMEDIATE")  # someone else holds the write lock, as a backfilling core does
+    core.storage.begin_write("backfill")  # someone else holds the write lock, as a backfilling core does
     began = time.monotonic()
     reader = CoreService(db, backfill=False)
     assert reader.rain_by_bucket(format_ts(start)) is None
@@ -339,7 +346,7 @@ def test_an_empty_rain_flag_counts_as_not_raining():
     assert [e["metadata"]["raining"] for e in core.rain_observations(format_ts(T0))] == [False]
     put(core, weather(T0, True), T0)
     with core.db:
-        core.db.execute("DELETE FROM events WHERE json_extract(body, '$.metadata.raining')=''")
+        core.db.execute(f"DELETE FROM events WHERE {core.storage.jtext('body', 'metadata.raining')}=''")
     assert stored(core) == [("2026-01-05T00:00:00.000000Z", 1, 1)] and core.verify_rollups()
 
 

@@ -25,6 +25,8 @@
 ## Commands
 - Setup: `uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"`
 - Tests: `.venv/bin/python -m pytest tests` (about 50 s). Real detector test: set `SW_TEST_MODEL`, `SW_TEST_IMAGE`.
+- Whole suite on PostgreSQL (experimental): `SW_TEST_DB=postgresql://user:pw@host:port/postgres .venv/bin/python -m pytest tests` (account may
+  create databases; `tests/postgres_run.sh` starts a server); `scripts/soak_backends.py` with `SW_SOAK_PG` compares both backends over a year.
 - Lint: `.venv/bin/ruff check .`
 - Dashboard in a browser: `SW_PASSWORD=... python tests/dashboard_smoke.py` against a running API (needs Playwright with
   Chromium, not in the project extras). Run after changing `static/` or API routes. `SW_VIEWER_USER` and

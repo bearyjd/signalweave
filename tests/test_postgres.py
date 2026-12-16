@@ -15,6 +15,7 @@ from signalweave_core import CoreService
 from signalweave_events import format_ts, make_event
 from signalweave_sim import Scenario, run_scenario
 
+pytestmark = pytest.mark.sqlite_only("these compare a SQLite core with a PostgreSQL one; run them with SW_TEST_PG_DSN")
 DSN = os.environ.get("SW_TEST_PG_DSN")
 NEEDS_PG = pytest.mark.skipif(not DSN, reason="SW_TEST_PG_DSN is not set: PostgreSQL was not run")
 T0 = datetime(2026, 1, 5, tzinfo=timezone.utc)

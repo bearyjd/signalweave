@@ -47,7 +47,7 @@ class Link:
 
     def __init__(self, monkeypatch, *, rtt=0.6, window=16, fate=None):
         self.clock, self.core = Clock(), CoreService()
-        self.core.db.execute("PRAGMA synchronous=OFF")
+        self.core.throwaway_data()
         self.rtt, self.fate = rtt, fate or (lambda: [(rtt / 2, "deliver"), (rtt, "puback")])
         monkeypatch.setattr(spool_module, "time", self.clock)
         with socket.socket() as s:

@@ -57,10 +57,10 @@ def rows(days: int, end: datetime, seed: int = 1):
             yield t + timedelta(seconds=600), "bench-cam", "vision.vehicle.exited", {**meta, "dwell_s": 600}
 
 
-def build(path: str, days: int) -> int:
+def build(path: str, days: int, end: datetime | None = None) -> int:
     core = CoreService(path)
-    core.db.execute("PRAGMA synchronous=OFF")
-    end = datetime.now(timezone.utc).replace(microsecond=0)
+    core.throwaway_data()
+    end = end or datetime.now(timezone.utc).replace(microsecond=0)
 
     def values():
         for n, (t, sensor, kind, metadata) in enumerate(rows(days, end)):

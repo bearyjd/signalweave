@@ -1,0 +1,73 @@
+"""Run the suite on PostgreSQL (EXPERIMENTAL backend, ADR-0017) with SW_TEST_DB=postgresql://user:pw@host:port/db.
+
+Without SW_TEST_DB nothing here has any effect: SQLite stays the default. With it, every CoreService that a test
+builds on ':memory:' gets a database of its own on that server, and one built on a file path gets one database per
+path (so that a reopen of the same path sees the same data). Databases are dropped when the session ends. The
+account must be allowed to create databases. Tests that depend on SQLite itself carry the `sqlite_only` marker and are
+skipped on this run, each with its reason."""
+import hashlib
+import os
+import uuid
+from urllib.parse import urlsplit
+
+import pytest
+
+SW_TEST_DB = os.environ.get("SW_TEST_DB")
+_created: list[str] = []
+_by_path: dict[str, str] = {}
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "sqlite_only(reason): depends on SQLite itself; skipped when SW_TEST_DB is set")
+
+
+def pytest_collection_modifyitems(config, items):
+    if not SW_TEST_DB:
+        return
+    for item in items:
+        mark = item.get_closest_marker("sqlite_only")
+        if mark:
+            item.add_marker(pytest.mark.skip(reason="SQLite-specific: " + (mark.args[0] if mark.args else "")))
+
+
+def _admin():
+    import psycopg
+    return psycopg.connect(SW_TEST_DB, autocommit=True)
+
+
+def _fresh_address() -> str:
+    parts = urlsplit(SW_TEST_DB)
+    name = "swt_" + uuid.uuid4().hex[:16]
+    with _admin() as admin:
+        admin.execute(f"CREATE DATABASE {name}")
+    _created.append(name)
+    if parts.password:
+        os.environ["PGPASSWORD"] = parts.password
+    host = parts.hostname + (f":{parts.port}" if parts.port else "")
+    return f"{parts.scheme}://{parts.username}@{host}/{name}"
+
+
+if SW_TEST_DB:
+    from signalweave_core import service as _service
+
+    _orig_init = _service.CoreService.__init__
+
+    def _init(self, db_path: str = ":memory:", *args, **kw):
+        if db_path == ":memory:":
+            db_path = _fresh_address()
+        elif not db_path.lower().startswith(("postgres://", "postgresql://")):
+            key = hashlib.sha256(db_path.encode()).hexdigest()
+            if key not in _by_path:
+                _by_path[key] = _fresh_address()
+            db_path = _by_path[key]
+        _orig_init(self, db_path, *args, **kw)
+
+    _service.CoreService.__init__ = _init
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not (SW_TEST_DB and _created):
+        return
+    with _admin() as admin:
+        for name in _created:
+            admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")

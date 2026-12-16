@@ -43,7 +43,7 @@ class SimResult:
 
 def run_scenario(s: Scenario) -> SimResult:
     core = CoreService(s.db_path, profile=s.profile)
-    core.db.execute("PRAGMA synchronous=OFF")  # throwaway data: a disk flush per event takes minutes
+    core.throwaway_data()  # throwaway data: a disk flush per event takes minutes
     transport = MemoryTransport()
     transport.subscribers.append(lambda topic, payload: core.ingest(payload, _now[0]))
     if s.duplicate_every:
