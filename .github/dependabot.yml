@@ -6,9 +6,11 @@ updates:
     directory: /infrastructure/docker
     schedule: { interval: weekly }
     ignore:
-      # The dependency hashes (requirements-*.txt) and the Pi runs were checked against python 3.12-slim.
+      # The dependency hashes (requirements-*.txt) and the Pi runs were checked against python 3.12-slim. The tag is
+      # python:3.12-slim, so 3.12 -> 3.13 is a semver minor change: both major and minor are ignored (3.12 has no
+      # patch tags, so only the digest of the same tag moves).
       - dependency-name: python
-        update-types: ["version-update:semver-major"]
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }

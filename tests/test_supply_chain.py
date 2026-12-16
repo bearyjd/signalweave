@@ -42,3 +42,11 @@ def test_workflow_with_a_tag_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(check_hashes, "ROOT", tmp_path)
     errors, _ = check_hashes.check()
     assert any("x.yml:4" in e and "actions/checkout@v4" in e for e in errors)
+
+
+def test_dependabot_ignores_python_minor_and_major_bumps():
+    # python:3.12-slim -> 3.13-slim is a semver minor change; ignoring only major would let it through.
+    text = (ROOT / ".github" / "dependabot.yml").read_text()
+    block = text.split("dependency-name: python", 1)[1].split("- package-ecosystem", 1)[0]
+    assert "version-update:semver-major" in block
+    assert "version-update:semver-minor" in block

@@ -344,7 +344,7 @@ that an image came from us. CI actions are referenced by tags, which their owner
    networks. cosign also uses a transparency log by default when signing with a key, so that must be
    switched off when signing and not required when verifying (the options differ between cosign versions).
 3. **Actions** pinned by full commit id, with the tag in a comment. Dependabot is already configured for
-   `github-actions` and is the chosen tool (owner decision; no Renovate), with major bumps of the python base
+   `github-actions` and is the chosen tool (owner decision; no Renovate), with major and minor bumps of the python base
    image and `prom/prometheus` `latest` ignored. Done 2026-12-16.
 
 **Costs.** Every dependency change means regenerating two files; whether Dependabot can do that for them has
