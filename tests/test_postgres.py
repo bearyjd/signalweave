@@ -240,7 +240,8 @@ def test_two_cores_opening_one_database_and_a_lost_connection(pg_dsn, sim):
     b.close()
 
 
-@pytest.mark.parametrize("dsn", ["postgresql://u:hunter2secret@[::1", "postgresql://u:hunter2secret@127.0.0.1:1/db?options=-c%20x=1=2"])
+@pytest.mark.parametrize("dsn", ["postgresql://u:hunter2secret@[::1",
+                                 "postgresql://u:hunter2secret@127.0.0.1:1/db?options=-c%20x=1=2"])
 def test_an_address_that_cannot_be_used_is_not_echoed(dsn):
     """No server needed: libpq quotes a malformed address whole, and with it the password."""
     pytest.importorskip("psycopg")

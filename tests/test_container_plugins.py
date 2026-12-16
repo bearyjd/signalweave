@@ -89,7 +89,8 @@ def test_command_line_is_the_hardened_one():
     argv = a._container_argv("sw-plugin-x")
     flat = " ".join(argv)
     for want in ("run -i --rm", "--pull never", "--network none", "--read-only", "--cap-drop ALL",
-                 "--security-opt no-new-privileges", "--pids-limit 32", "--memory 128m", "--memory-swap 128m", "--cpus 0.50",
+                 "--security-opt no-new-privileges", "--pids-limit 32", "--memory 128m",
+                 "--memory-swap 128m", "--cpus 0.50",
                  f"-v {PLUGINS}:{PLUGINS}:ro", "--device /dev/ttyUSB1"):
         assert want in flat, want
     assert argv[-4:] == ["img:test", "python", "-m", "signalweave_sdk.child"]
