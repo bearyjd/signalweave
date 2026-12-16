@@ -129,7 +129,31 @@ class Probe(SensorAdapter):
         if mode == "probe":  # report what the sandbox lets this process do, through its scratch directory
             with open(os.path.join(os.getcwd(), "result.json"), "w") as f:
                 json.dump(self._tries(), f)
+        if mode == "container-facts":  # the facts a container must give, as bits of one number (temp_c)
+            return [self._event(now, metadata={"temp_c": float(self._container_facts())})]
         return [self._event(now)]
+
+    def _container_facts(self):
+        """1 root is read-only, 2 scratch is writable, 4 no network interface but lo, 8 no capabilities,
+        16 no_new_privs, 32 the host's variable is absent, 64 the host's secret path is absent, 128 the
+        plugin directory is read-only, 256 the plugin is not root."""
+        def writable(path):
+            try:
+                with open(path, "w"):
+                    pass
+                os.unlink(path)
+                return True
+            except OSError:
+                return False
+
+        status = dict(line.split(":\t", 1) for line in open("/proc/self/status").read().splitlines() if ":\t" in line)
+        nics = [n for n in os.listdir("/sys/class/net") if n != "lo"]
+        here = os.path.dirname(os.path.abspath(__file__))
+        facts = [not writable("/probe-root-test"), writable("/scratch/x"), not nics,
+                 int(status["CapEff"].strip(), 16) == 0, status["NoNewPrivs"].strip() == "1",
+                 "SW_HOST_SECRET" not in os.environ, not os.path.exists(self.config.get("host_secret", "/nope")),
+                 not writable(os.path.join(here, "x")), os.getuid() != 0]
+        return sum(1 << i for i, ok in enumerate(facts) if ok)
 
     def _escapes(self):
         """Ways out of the CPU accounting, or at the supervisor; then the ordinary things that must still work."""
