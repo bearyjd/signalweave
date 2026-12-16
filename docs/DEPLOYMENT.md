@@ -257,6 +257,7 @@ id = "cam"                 # ids ending "-cam" are used to judge data completene
 source = 0                 # or "/dev/video0", an rtsp:// URL, or a file
 detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
+# hit_period_s = 1                      # live: seconds one min_hits frame stands for; 0: count frames (files: 0)
 # max_fps = 8                           # live sources only: detections a second at most (docs/HARDWARE.md)
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
@@ -276,8 +277,14 @@ enrollments = "/data/enrollments.json" # python -m signalweave_adapter_env.prese
 A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and tracked on a thread of its own, at the
 camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped
 with the frame's time. Tracking matches boxes between consecutive detections, so a low `max_fps` misses people who
-move fast, and a higher one costs CPU. `min_hits` counts frames, so at a higher rate it spans less time, and so does
-the background model of `detector = "motion"`. Video files are still processed one frame per tick. Stopping the
+move fast, and a higher one costs CPU. `min_hits` frames must also span time: they once arrived a second apart, so a track is confirmed (and a zone
+change accepted) only after `min_hits` sightings covering at least `(min_hits - 1) * hit_period_s` seconds
+(default `hit_period_s = 1`, 90% of it allowed for timing jitter: about 1.8 s for `min_hits = 3`), whatever the
+frame rate. That also means something in view for under that time is not reported, which at 8 fps is more than
+the old three frames: lower `hit_period_s` to confirm sooner, or set it to 0 to count frames only. The background
+model of `detector = "motion"` is timed the same way (forgets over 200 s, reports nothing for the first 10 s of
+video), from the frames' timestamps. Video files are still processed one frame per tick and still count frames, whatever `tick_s` is (`hit_period_s`
+defaults to 0 for them and the motion model is not timed). Stopping the
 node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
 to end. Experimental.
 

@@ -66,8 +66,10 @@
 - [x] Camera: the detector turns off onnxruntime's idle-thread spinning (2026-12-15, Pi 5, `max_fps` 8, three 60 s runs
   each way: 162% to about 103% of one core at 7.5 fps, 180% to about 116% at 30 fps; median detection 36-38 ms to
   43-45 ms, processed rate unchanged). Dark room; not measured with objects in view.
-- [ ] Camera: `min_hits` and the motion detector's background history count frames, so at a higher rate they span less
-  time than when a live source was processed once a tick.
+- [x] Camera: `min_hits`, the zone-change debounce and the motion detector's background history and warm-up are
+  timed, not counted (`hit_period_s`, default 1 s, the old once-a-tick rate; the detector's learning rate follows the
+  frames' timestamps). Unit tests at 1, 2, 8 and 25 fps (tests/test_vision.py), fake live camera tests; not run on a
+  real camera. A pass shorter than about 1.8 s is no longer reported at default settings (lower `hit_period_s`).
 - [ ] bladeRF through SoapySDR: rates, overruns, DC spike, calibration offset.
 - [ ] Real udev rules and `devices:` entries; hotplug recovery.
 - [ ] Presence against real phones: sleep behaviour and a sensible `away_after_s`.
