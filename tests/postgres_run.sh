@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs tests/test_postgres.py against a throwaway PostgreSQL in podman, from an image already on this machine
+# (--pull=never: nothing is downloaded). EXPERIMENTAL backend, ADR-0017. Needs psycopg 3 in the Python used
+# (the `pg` extra). Usage: tests/postgres_run.sh [pytest args]   (IMAGE=... PORT=... PY=... to change the defaults)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+IMAGE=${IMAGE:-docker.io/library/postgres:16-alpine}
+PORT=${PORT:-28501}
+PY=${PY:-.venv/bin/python}
+NAME=sw-pgtest-$$
+PW=$(head -c 12 /dev/urandom | base64 | tr -dc A-Za-z0-9)
+cleanup() { podman rm -f "$NAME" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+podman run -d --pull=never --name "$NAME" -e POSTGRES_PASSWORD="$PW" -p "127.0.0.1:$PORT:5432" "$IMAGE" >/dev/null
+for _ in $(seq 60); do podman exec "$NAME" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 1; done
+sleep 2  # the image restarts the server once after initialising
+podman exec "$NAME" pg_isready -U postgres -h 127.0.0.1 >/dev/null
+SW_TEST_PG_DSN="postgresql://postgres:$PW@127.0.0.1:$PORT/postgres" "$PY" -m pytest tests/test_postgres.py -q "$@"
