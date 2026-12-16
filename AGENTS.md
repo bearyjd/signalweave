@@ -49,6 +49,8 @@
   `--quick` rehearses it in about 10 min). Receive-only; records measurements to `research/overnight/<run id>/` and never edits
   the benchmark log. Uses ports 28201/28211 and the `sw-pio-srv` compose project. Needs `scripts/pi/rxbench.c` built on the Pi
   (`gcc -O2 -o ~/overnight/bin/rxbench rxbench.c -lbladeRF`) and a venv at `~/sw-venv`; see docs/PI-CHECKLIST.md.
+- Container backend for plugins: `tests/container_backend_smoke.sh` (podman; builds `signalweave:plugincont`, needs the
+  Dockerfile's base layers cached; run with PYTHONPATH set to the packages) after changing the container code in `isolated.py`.
 - Isolated plugins: `tests/container_plugin_smoke.sh` and, for the full TLS stack, `tests/compose_plugin_smoke.sh`
   (podman, ports 28401/28402). Run them after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 
@@ -63,5 +65,7 @@
   flagged `overflow` (libbladeRF reports an overrun on every read of the padded stream in the metadata format that
   SoapyBladeRF uses by default). `poll` does not wait for the radio (a worker thread reads it), but a driver call that never returns
   cannot be interrupted: the sensor turns degraded, then failed, until the call returns or the edge is restarted.
-- Stock Raspberry Pi OS has no Landlock, so isolated plugins refuse to start there (ADR-0014 is only proposed).
+- Stock Raspberry Pi OS has no Landlock, so isolated plugins refuse to start there with the default backend.
+  `backend = "container"` (ADR-0014, experimental) is the alternative: tested on amd64 podman only, never on arm64, a Pi or a
+  kernel without Landlock.
 - Quality flags are a closed list (docs/EVENT-SCHEMA.md): an event with any other flag is dropped.

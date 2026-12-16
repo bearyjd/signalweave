@@ -388,7 +388,8 @@ class IsolatedAdapter(SensorAdapter):
         cpus = max(0.01, min(self.cpu_percent / 100.0, float(os.cpu_count() or 1)))
         pythonpath = ":".join([*self.read_paths, self.pythonpath])
         argv = [self._engine_path or self.engine, "run", "-i", "--rm", "--name", name, "--pull", "never",
-                "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit",
+                "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--pids-limit",
                 str(self.container_pids), "--memory", f"{self.container_memory_mb}m", "--cpus", f"{cpus:.2f}",
                 "--tmpfs", f"{CONTAINER_SCRATCH}:rw,noexec,nosuid,size=64m", "--workdir", CONTAINER_SCRATCH,
                 "--label", "signalweave.plugin=1", "--env", f"PYTHONPATH={pythonpath}",

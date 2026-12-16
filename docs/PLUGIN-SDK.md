@@ -64,6 +64,19 @@ adapter. `node.*` and `audit.*` types are the supervisor's alone and are refused
 may have the id `supervisor`. Tests: `tests/test_isolated_plugins.py` and `tests/plugins/probe_plugin.py`; a plugin
 inside the full compose stack is `tests/compose_plugin_smoke.sh` (passed once, 2026-12-14, rootless podman on amd64).
 
+### Container backend (experimental, ADR-0014)
+For a kernel without Landlock (stock Raspberry Pi OS), add `backend = "container"` and `container_image` to the same
+`type = "isolated"` block. Each plugin then runs in its own rootless podman container (`--network none`,
+`--read-only`, `--cap-drop ALL`, `no-new-privileges`, `--pids-limit`, `--memory`, `--cpus`, `--pull never`), speaking
+the same protocol; every event is still checked as above. `read_paths` are mounted read-only at the same path (the
+files must be readable by the image's user, uid 10001), `devices` are passed with `--device`, the scratch directory
+is a tmpfs. `require` defaults to `rlimit, seccomp, container`; `container_limits` (supervisor-attested: podman has
+the cpu, memory and pids controllers) can be added to refuse a host that would ignore the limits. The CPU limit is
+the container's `--cpus`, not the sampled one below. The image must hold `signalweave_sdk` (the project image does)
+and already be local; the supervisor must run on the host, never inside a container, and no podman socket is
+mounted anywhere. Tested on amd64 rootless podman only (`tests/test_container_plugins.py`,
+`tests/container_backend_smoke.sh`); not on arm64, a Pi, or a kernel without Landlock.
+
 ### CPU limit (experimental)
 | Setting | Default | Meaning |
 |---|---|---|
