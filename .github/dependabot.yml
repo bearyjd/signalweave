@@ -1,12 +1,21 @@
-# Proposes updates to the pinned images, actions and Python versions. Never run yet.
+# Proposes updates to the pinned images, actions and Python versions. Updates to the github-actions pins keep the
+# 40-hex commit id and rewrite the tag in the trailing comment. Opened PRs are reviewed by the owner (Renovate is not used).
 version: 2
 updates:
   - package-ecosystem: docker
     directory: /infrastructure/docker
     schedule: { interval: weekly }
+    ignore:
+      # The dependency hashes (requirements-*.txt) and the Pi runs were checked against python 3.12-slim.
+      - dependency-name: python
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # prom/prometheus is referenced as `latest@sha256:...`; a tag change is not meaningful for it.
+      - dependency-name: prom/prometheus
+        versions: ["latest"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

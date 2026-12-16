@@ -1,8 +1,7 @@
 # Authored but never executed on GitHub. Verify each job on first push.
 # scripts/ci_local.sh runs the lint, test and image steps without a remote (docs/RELEASING.md).
-# TODO(ADR-0013): actions are referenced by tag, not by commit id. No commit id could be verified offline, so none
-# are written; look each up once the repository has a remote and pin as `owner/name@<40 hex>  # v4`.
-# scripts/check_hashes.py lists the unpinned ones.
+# Actions are pinned by full commit id with the tag in a trailing comment (ADR-0013); scripts/check_hashes.py fails on a tag.
+# Dependabot (github-actions) updates the ids and their comments.
 name: ci
 on: [push, pull_request]
 permissions: { contents: read }
@@ -14,8 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
       - run: uv venv .venv
       - run: uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"
       - run: .venv/bin/ruff check .
@@ -26,8 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
       - run: uv venv .venv && uv pip install -p .venv/bin/python -e ".[mqtt,api,vision]"
       - run: uv pip freeze -p .venv/bin/python --exclude-editable > frozen.txt && uvx pip-audit -r frozen.txt --no-deps --disable-pip
   stack:
@@ -35,7 +34,7 @@ jobs:
     needs: test
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - run: ENGINE=docker COMPOSE="docker compose" BROKER_RESTART=1 tests/compose_smoke.sh
       - run: ENGINE=docker COMPOSE="docker compose" tests/compose_secure_smoke.sh
       - run: ENGINE=docker COMPOSE="docker compose" tests/compose_profiles_smoke.sh
@@ -46,8 +45,8 @@ jobs:
     needs: test
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130  # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3.12.0
       # Builds both architectures; publishing is a release decision and is not configured.
       - run: docker buildx build --platform linux/amd64,linux/arm64 -f infrastructure/docker/Dockerfile.python .
