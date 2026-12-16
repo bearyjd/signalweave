@@ -76,7 +76,7 @@ preview frame may be written, if enabled).
 | 0010 | The server pushes settings to nodes | accepted |
 | 0011 | Third-party adapters run in a confined process | accepted; the feature is experimental |
 | 0012 | The edge publishes a window of events without waiting for each one | proposed (code not merged) |
-| 0013 | Package hashes, image signing and pinned CI actions | proposed; not implemented |
+| 0013 | Package hashes, image signing and pinned CI actions | partly implemented (actions pinned; hashes written, image build not run; signing not done) |
 | 0014 | A container per plugin where the kernel has no Landlock | proposed; not implemented |
 | 0015 | Rain is rolled up per 15 minutes, and triggers keep the rollup in step with deletion | accepted |
 | 0016 | Node instance numbers and duplicate node id detection | accepted |
@@ -323,7 +323,7 @@ now requires 0.6 of the nominal rate, up from 0.2.
 the wire format, the spool and core are untouched, so the previous transport can be restored without a migration.
 
 ### ADR-0013: Package hashes, image signing and pinned CI actions
-**Status: partly implemented (2026-12-16).** Item 1 (hashes) is written but the image build with it has not been run; item 2 (signing) is a documented procedure only (docs/RELEASING.md), untested, no image is published; item 3 (actions) is not done: the commit ids could not be checked offline, so `ci.yml` carries a TODO. Implemented: `requirements-base.txt` and `requirements-vision.txt` generated with `uv pip compile --generate-hashes` (from the local uv cache, `--offline`), the Dockerfile `FLAVOUR` argument replacing `EXTRAS`, and `scripts/check_hashes.py` with `tests/test_supply_chain.py`. `constraints.txt` is kept as the input to the compile. Not yet checked: that hashes cover the aarch64 wheels (the lists are universal, but no arm64 build was run), and whether Dependabot regenerates them.
+**Status: partly implemented (2026-12-16).** Item 1 (hashes) is written but the image build with it has not been run; item 2 (signing) is a documented procedure only (docs/RELEASING.md), untested, no image is published; item 3 (actions) is done as of 2026-12-16: all eight `uses:` in `ci.yml` are pinned by commit id (looked up and verified with the GitHub API), `check_hashes.py` fails on a tag, and Dependabot is the one update tool (Renovate is not used). The pinned workflow has been checked only by that script and its tests; it was not re-run on GitHub. Implemented: `requirements-base.txt` and `requirements-vision.txt` generated with `uv pip compile --generate-hashes` (from the local uv cache, `--offline`), the Dockerfile `FLAVOUR` argument replacing `EXTRAS`, and `scripts/check_hashes.py` with `tests/test_supply_chain.py`. `constraints.txt` is kept as the input to the compile. Not yet checked: that hashes cover the aarch64 wheels (the lists are universal, but no arm64 build was run), and whether Dependabot regenerates them.
 
 **Context.** Base and broker images are pinned by index digest and Python packages by version
 (`constraints.txt`), so the same version number is trusted to mean the same file. Nothing lets a node check
@@ -344,8 +344,8 @@ that an image came from us. CI actions are referenced by tags, which their owner
    networks. cosign also uses a transparency log by default when signing with a key, so that must be
    switched off when signing and not required when verifying (the options differ between cosign versions).
 3. **Actions** pinned by full commit id, with the tag in a comment. Dependabot is already configured for
-   `github-actions`. The repository now has a remote (https://github.com/bearyjd/signalweave); the ids are still
-   to be looked up and checked, and none are written yet.
+   `github-actions` and is the chosen tool (owner decision; no Renovate), with major bumps of the python base
+   image and `prom/prometheus` `latest` ignored. Done 2026-12-16.
 
 **Costs.** Every dependency change means regenerating two files; whether Dependabot can do that for them has
 not been checked. Arbitrary extra packages can no longer be added with a build argument. A release needs a
