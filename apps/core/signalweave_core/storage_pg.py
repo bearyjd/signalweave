@@ -1,0 +1,239 @@
+"""EXPERIMENTAL PostgreSQL backend of core (ADR-0017). Off unless a `postgres://` address is given and the optional
+`pg` extra (psycopg 3) is installed. SQLite stays the default and the only backend that is `proven`.
+
+What differs from SQLite, and how it is covered:
+- The queries of `service.py` keep their SQLite form with `?` placeholders; `PgConnection` rewrites `?` to `%s` and
+  mimics the part of sqlite3's transaction behaviour that core relies on (a transaction opens before the first
+  INSERT/UPDATE/DELETE; `with connection` commits or rolls back; reads outside one are not held open).
+- Text columns use the "C" collation, so that order and range tests on timestamps and event types are bytewise, as
+  in SQLite, whatever the locale of the server.
+- `events` gets a `rowid` column (a sequence) because core orders node reports by arrival.
+- The rain rollup (ADR-0015) is two row triggers calling plpgsql functions; unreadable bodies count as no flag.
+- `BEGIN IMMEDIATE` becomes a transaction-level advisory lock, so that the audit chain, the command queue and the
+  backfill have one writer at a time.
+- NOT equivalent: SQLite's `secure_delete` and WAL truncation. Here a delete leaves dead tuples until VACUUM, and old
+  row images stay in write-ahead log segments, replicas and backups, which core cannot reach. Do not rely on
+  this backend for erasure promises. See docs/ARCHITECTURE.md, ADR-0017.
+- Not done: reconnecting after the connection drops (core must be restarted), connection pooling, TLS settings beyond
+  what libpq reads from the address and environment, and any measurement of speed.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import psycopg
+
+from .storage import _checked
+
+log = logging.getLogger("signalweave.core")
+
+# one number per kind of writer; held until the end of the transaction
+LOCKS = {"schema": 0x5357_0001, "audit": 0x5357_0002, "commands": 0x5357_0003, "backfill": 0x5357_0004}
+WRITES = ("INSERT", "UPDATE", "DELETE")
+LOCK_TIMEOUT = "10s"  # SQLite's busy timeout is 10 s as well
+
+PG_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS events (
+  event_id TEXT COLLATE "C" NOT NULL, ts TEXT COLLATE "C" NOT NULL, node_id TEXT COLLATE "C" NOT NULL,
+  sensor_id TEXT COLLATE "C" NOT NULL, event_type TEXT COLLATE "C" NOT NULL, stage TEXT COLLATE "C" NOT NULL,
+  zone TEXT COLLATE "C", retention TEXT COLLATE "C" NOT NULL, privacy TEXT COLLATE "C" NOT NULL,
+  synthetic INTEGER NOT NULL, received_at TEXT COLLATE "C" NOT NULL, body TEXT NOT NULL,
+  rowid BIGSERIAL,
+  PRIMARY KEY (node_id, event_id));
+CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
+CREATE INDEX IF NOT EXISTS ix_events_status ON events(node_id, sensor_id) WHERE event_type='node.status';
+CREATE TABLE IF NOT EXISTS audit (
+  id BIGSERIAL PRIMARY KEY, at TEXT COLLATE "C" NOT NULL, kind TEXT COLLATE "C" NOT NULL,
+  detail TEXT NOT NULL, hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT COLLATE "C" PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS node_commands (
+  seq BIGINT NOT NULL, node_id TEXT COLLATE "C" NOT NULL, settings TEXT NOT NULL, issued TEXT COLLATE "C" NOT NULL,
+  expires TEXT COLLATE "C" NOT NULL, actor TEXT NOT NULL, state TEXT COLLATE "C" NOT NULL, reason TEXT,
+  published_at TEXT, PRIMARY KEY (node_id, seq));
+CREATE TABLE IF NOT EXISTS presence_withdrawals (
+  node_id TEXT COLLATE "C" NOT NULL, ref TEXT COLLATE "C" NOT NULL, ts TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (node_id, ref));
+CREATE TABLE IF NOT EXISTS rollup_weather (
+  bucket TEXT COLLATE "C" PRIMARY KEY, observations BIGINT NOT NULL, raining BIGINT NOT NULL);
+
+-- the rain flag of a weather event body as 1 or 0 (what Python's bool() makes of it); NULL if it has none or the
+-- body cannot be read, so that no body can make an insert, a delete or the backfill fail (ADR-0015)
+CREATE OR REPLACE FUNCTION sw_rain_flag(body text) RETURNS integer LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE v jsonb;
+BEGIN
+  v := body::jsonb #> '{metadata,raining}';
+  IF v IS NULL THEN RETURN NULL; END IF;
+  CASE jsonb_typeof(v)
+    WHEN 'null' THEN RETURN NULL;
+    WHEN 'boolean' THEN RETURN CASE WHEN v = 'true'::jsonb THEN 1 ELSE 0 END;
+    WHEN 'number' THEN RETURN CASE WHEN (v #>> '{}')::numeric = 0 THEN 0 ELSE 1 END;
+    WHEN 'string' THEN RETURN CASE WHEN (v #>> '{}') = '' THEN 0 ELSE 1 END;
+    ELSE RETURN 1;
+  END CASE;
+EXCEPTION WHEN others THEN
+  RETURN NULL;
+END $$;
+
+-- start of the 15-minute bucket of a fixed-width timestamp, in the same form
+CREATE OR REPLACE FUNCTION sw_bucket(ts text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT substr(ts, 1, 14) || lpad(((substr(ts, 15, 2)::int / 15) * 15)::text, 2, '0') || ':00.000000Z'
+$$;
+
+CREATE OR REPLACE FUNCTION sw_rollup_add() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE flag integer;
+BEGIN
+  IF NEW.event_type = 'weather.observation' THEN
+    flag := sw_rain_flag(NEW.body);
+    IF flag IS NOT NULL THEN
+      INSERT INTO rollup_weather AS r VALUES (sw_bucket(NEW.ts), 1, flag)
+      ON CONFLICT (bucket) DO UPDATE SET observations = r.observations + 1, raining = r.raining + EXCLUDED.raining;
+    END IF;
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION sw_rollup_remove() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE flag integer;
+BEGIN
+  IF OLD.event_type = 'weather.observation' THEN
+    flag := sw_rain_flag(OLD.body);
+    IF flag IS NOT NULL THEN
+      UPDATE rollup_weather SET observations = observations - 1, raining = raining - flag
+      WHERE bucket = sw_bucket(OLD.ts);
+      DELETE FROM rollup_weather WHERE bucket = sw_bucket(OLD.ts) AND observations <= 0;
+    END IF;
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE OR REPLACE TRIGGER rollup_weather_add AFTER INSERT ON events
+  FOR EACH ROW EXECUTE FUNCTION sw_rollup_add();
+CREATE OR REPLACE TRIGGER rollup_weather_remove AFTER DELETE ON events
+  FOR EACH ROW EXECUTE FUNCTION sw_rollup_remove();
+'''
+
+ROLLUP_FROM_EVENTS = ("SELECT sw_bucket(ts), COUNT(*), SUM(sw_rain_flag(body))::bigint FROM events "
+                      "WHERE event_type = 'weather.observation' AND sw_rain_flag(body) IS NOT NULL "
+                      "GROUP BY sw_bucket(ts) ORDER BY sw_bucket(ts) COLLATE \"C\"")
+
+# the same answer as the SQLite statement of CoreService.rain_by_bucket, same parameters
+RAIN_BY_BUCKET = (
+    "SELECT * FROM (SELECT ?::text AS bucket, COUNT(*) AS n, COALESCE(SUM(sw_rain_flag(body)), 0)::bigint AS r "
+    "FROM events WHERE event_type='weather.observation' AND ts>=? AND ts<? AND sw_rain_flag(body) IS NOT NULL) a "
+    "WHERE n>0 UNION ALL SELECT bucket, observations, raining FROM rollup_weather WHERE bucket>=? ORDER BY 1")
+
+
+class PgConnection:
+    """The sqlite3.Connection surface that core uses, over psycopg. Autocommit underneath, transactions by hand."""
+
+    def __init__(self, dsn: str):
+        self._conn = psycopg.connect(dsn, autocommit=True, connect_timeout=10)
+        self._in_tx = False
+        self._conn.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._in_tx
+
+    def execute(self, sql: str, args: Any = None) -> psycopg.Cursor:
+        if args is not None:  # `?` is SQLite's placeholder; a literal % has to be doubled for psycopg
+            sql = sql.replace("%", "%%").replace("?", "%s")
+        if not self._in_tx and sql.lstrip()[:6].upper() in WRITES:  # sqlite3 opens one before DML
+            self._begin()
+        return self._conn.execute(sql, args)
+
+    def executemany(self, sql: str, rows: Any) -> None:
+        if not self._in_tx:
+            self._begin()
+        with self._conn.cursor() as cur:
+            cur.executemany(sql.replace("%", "%%").replace("?", "%s"), rows)
+
+    def _begin(self, mode: str = "BEGIN") -> None:
+        self._conn.execute(mode)
+        self._in_tx = True
+
+    def begin(self, mode: str = "BEGIN") -> None:
+        if not self._in_tx:
+            self._begin(mode)
+
+    def commit(self) -> None:
+        if self._in_tx:
+            try:
+                self._conn.execute("COMMIT")
+            finally:
+                self._in_tx = False
+
+    def rollback(self) -> None:
+        if self._in_tx:
+            try:
+                self._conn.execute("ROLLBACK")
+            except psycopg.Error:  # a dead connection has nothing left to roll back; the next call says so
+                pass
+            finally:
+                self._in_tx = False
+
+    def __enter__(self) -> PgConnection:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if exc_type is None:
+            self.commit()
+        else:
+            self.rollback()
+
+    def close(self) -> None:
+        self.rollback()
+        self._conn.close()
+
+
+class PgStorage:
+    name = "postgres"
+    transient_errors: tuple[type[BaseException], ...] = (psycopg.OperationalError,)  # lost link, disk full, lock wait
+    insert_event_sql = "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING"
+    upsert_setting_sql = "INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+    greatest = "GREATEST"
+    like_op = "ILIKE"
+    rollup_from_events = ROLLUP_FROM_EVENTS
+    rain_by_bucket_sql = RAIN_BY_BUCKET
+
+    def __init__(self, dsn: str):
+        log.warning("PostgreSQL storage is EXPERIMENTAL (ADR-0017): not measured, and a delete is not scrubbed")
+        self.connection = PgConnection(dsn)
+        try:
+            with self.connection:  # concurrent openers (core, API) take turns creating the schema
+                self.connection.begin()
+                self.connection.execute("SELECT pg_advisory_xact_lock(?)", (LOCKS["schema"],))
+                self.connection.execute(PG_SCHEMA)
+        except BaseException:
+            self.connection.close()
+            raise
+
+    def size_bytes(self) -> int:
+        return self.connection.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+
+    def scrub_journal(self) -> None:
+        """Weaker than SQLite's: VACUUM frees the space of deleted rows for reuse but does not overwrite it, and
+        write-ahead log segments, replicas and backups are outside core's reach."""
+        for table in ("events", "audit", "node_commands", "presence_withdrawals", "rollup_weather"):
+            self.connection.execute(f"VACUUM {table}")
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def begin_write(self, lock: str) -> None:
+        self.connection.begin()
+        self.connection.execute("SELECT pg_advisory_xact_lock(?)", (LOCKS[lock],))
+
+    def begin_snapshot(self) -> None:
+        self.connection.begin("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+
+    def jval(self, column: str, path: str) -> str:
+        return f"({column}::jsonb #> '{{{_checked(path).replace('.', ',')}}}')"  # psycopg returns the parsed value
+
+    def jtext(self, column: str, path: str) -> str:
+        return f"({column}::jsonb #>> '{{{_checked(path).replace('.', ',')}}}')"
+
+    def rain_flag(self) -> str:
+        return "sw_rain_flag(body)"

@@ -136,10 +136,20 @@
 - [x] Rollup for long-range queries: rain per 15 minutes, kept in step with deletion by triggers (ADR-0015).
 - [x] One-year summary under 1.5 s: 0.75 s (median of 5, 951,920 synthetic events, load about 2, 2026-12-14). Under heavy load (18) it was 1.25 to 1.78 s.
 - [x] Seasonality and weather in baselines (synthetic data only, no new event types or metadata keys; `rain` comes from the existing `weather.observation.raining`). `/api/summary` now has `baseline_hour_of_week` (usual arrivals per hour of the week, median over past same-weekday days, also for wet and dry days; a cell with fewer than 3 days is null) and each anomaly says its `stratum`: a day is compared with same-weekday days of the same rain stratum when at least `min_history` exist, else with all of them. Verified by unit tests in tests/test_pipeline.py (stratified verdicts, fallback, quiet hours count as 0, skipped days, min-days null). Not done: the dashboard does not show the new grids; no check on real data. One-year summary timing could not be confirmed under 1.5 s here: the machine was at load 25 to 30 from other jobs (main and this change both measured 1.8 to 2.7 s on the same database, indistinguishable); the added work is one pass over the arrival events (about 3,000 a year: 15 ms in isolation).
-- [ ] PostgreSQL option. Not done. Only the storage seam is: engine-specific opening, pragmas, retry error class, size and
-  journal scrub moved into `signalweave_core/storage.py`, and a `postgres://` address is refused with a clear error (ADR-0017,
-  experimental). The queries and rollup triggers are still SQLite-only (about 60 statements, `CoreService.db` used directly by
-  tests), so no PostgreSQL backend was written or run. Verified by the tests and CI only.
+- [x] PostgreSQL option, **experimental** (ADR-0017): `signalweave_core/storage_pg.py` behind the storage seam, chosen only by a
+  `postgres://` address in `SW_DB_PATH` and the optional `pg` extra (psycopg 3); SQLite stays the default and unchanged. Ports the
+  queries, the rain rollup triggers (ADR-0015, plpgsql), the retry error class, size, and an advisory-lock write lock for the
+  audit chain and command queue. Verified against a real PostgreSQL 16 (podman image already on this machine, `--pull=never`,
+  2026-12-16) by `tests/test_postgres.py` (7 tests; `tests/postgres_run.sh`): the same two simulated days give the same answers
+  from SQLite and PostgreSQL for every query method, the same rollups and audit chain, also after range deletion, retention and
+  delete-all, consent withdrawal, commands, concurrent audit writers, a dropped connection. Not proven and not done: those tests are
+  skipped without `SW_TEST_PG_DSN`, so the default CI run does not cover this backend; no timing (the one-year summary was not
+  run on it); deletion is **weaker** than SQLite's (no `secure_delete`; dead tuples until VACUUM, old images stay in WAL,
+  replicas and backups); core does not reconnect after a lost connection; not in the image, lock files, compose files or the
+  two-host/Pi scripts; the API and dashboard were not run against it; only PostgreSQL 16 with one client. SQLite path
+  unchanged: one-year summary on the same database, median of 5, base 0.879 and 0.844 s, this branch 0.855 and 0.848 s
+  (load about 3, 2026-12-16). CI as run here: ruff clean, `node --check` clean, pytest 678 passed, 8 skipped (7 PostgreSQL
+  tests without `SW_TEST_PG_DSN`, one other); with a server, `tests/postgres_run.sh`: 7 passed.
 - [x] Dashboard: a failed sign-out (server error or unreachable) now clears the page and says the session was not ended.
 - [x] Tests: the thresholds of tests/two_host/baseline.sh depended on the simulated time of day. The scenario now runs the
   shipped sensors plus a simulated weather sensor every 2 s; thresholds unchanged, waits back to 45 tries. Computed with

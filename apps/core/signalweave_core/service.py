@@ -1,11 +1,10 @@
-"""Core ingest + storage (SQLite only; the engine-specific part is behind storage.py, ADR-0017)."""
+"""Core ingest + storage. SQLite is the backend; an experimental PostgreSQL one sits behind storage.py (ADR-0017)."""
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
 import math
-import sqlite3
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -147,6 +146,8 @@ class CoreService:
         Core does; the API passes False, so that it can never stall core's ingest."""
         self.storage = open_storage(db_path, SCHEMA + ROLLUP_SCHEMA, check_same_thread=check_same_thread)
         self.db = self.storage.connection
+        self._rollup_from_events = (ROLLUP_FROM_EVENTS if self.storage.name == "sqlite"
+                                    else self.storage.rollup_from_events)
         if backfill:
             self._backfill_rollups()
         self.profile = profile
@@ -168,19 +169,18 @@ class CoreService:
         if self._rollups_filled():
             return
         with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+            self.storage.begin_write("backfill")
             if not self._rollups_filled():  # another process may have done it while this one waited
                 self.db.execute("DELETE FROM rollup_weather")
-                self.db.execute("INSERT INTO rollup_weather " + ROLLUP_FROM_EVENTS)
+                self.db.execute("INSERT INTO rollup_weather " + self._rollup_from_events)
                 self.db.execute("INSERT INTO settings VALUES ('rollup_weather', '1')")
 
     def verify_rollups(self) -> bool:
         """True if the stored rollups are exactly what the stored events add up to."""
         with self.db:  # one snapshot for both reads
-            if not self.db.in_transaction:
-                self.db.execute("BEGIN")
+            self.storage.begin_snapshot()
             kept = self.db.execute("SELECT bucket, observations, raining FROM rollup_weather ORDER BY bucket")
-            return kept.fetchall() == self.db.execute(ROLLUP_FROM_EVENTS).fetchall()
+            return kept.fetchall() == self.db.execute(self._rollup_from_events).fetchall()
 
     @property
     def retention(self) -> RetentionPolicy:
@@ -197,7 +197,7 @@ class CoreService:
             if k == "audit" and v < MIN_AUDIT_DAYS:  # a hijacked session must not be able to erase its tracks
                 raise ValueError(f"audit records must be kept at least {MIN_AUDIT_DAYS} days")
         merged = {**self.retention.days, **days}
-        self.db.execute("INSERT OR REPLACE INTO settings VALUES ('retention_days', ?)", (json.dumps(merged),))
+        self.db.execute(self.storage.upsert_setting_sql, ("retention_days", json.dumps(merged)))
         self.audit(now, "retention.changed", {"by": actor, "days": merged})
         return RetentionPolicy(merged)
 
@@ -268,7 +268,7 @@ class CoreService:
         removed = 0
         with self.db:  # one transaction: a withdrawal notice is never stored without the erasure
             cur = self.db.execute(
-                "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                self.storage.insert_event_sql,
                 (d["event_id"], sort_key(d["timestamp"]), d["node_id"], d["sensor_id"], d["event_type"],
                  d["stage"], d["zone"], d["retention_category"], d["privacy_class"],
                  int(d["provenance"]["synthetic"]), format_ts(now), json.dumps(d)))
@@ -320,9 +320,9 @@ class CoreService:
         if not 60 <= ttl_s <= 24 * 3600:
             raise ValueError("ttl_s must be between 1 minute and 24 hours")
         with self.db:
-            if not self.db.in_transaction:
-                self.db.execute("BEGIN IMMEDIATE")
-            pending = self.db.execute("SELECT COUNT(*), SUM(node_id=?) FROM node_commands WHERE state='pending' "
+            self.storage.begin_write("commands")
+            pending = self.db.execute("SELECT COUNT(*), SUM(CASE WHEN node_id=? THEN 1 ELSE 0 END) "
+                                      "FROM node_commands WHERE state='pending' "
                                       "AND expires>?", (node, sort_key(format_ts(now)))).fetchone()
             if (pending[1] or 0) >= MAX_PENDING_PER_NODE or pending[0] >= MAX_PENDING_TOTAL:
                 raise TooManyCommands("too many commands are waiting for answers; wait for the node or for expiry")
@@ -386,10 +386,11 @@ class CoreService:
         the time so that late copies of older events are refused."""
         node, ref, ts = d["node_id"], d["metadata"]["enrollment_ref"], sort_key(d["timestamp"])
         self.db.execute("INSERT INTO presence_withdrawals VALUES (?,?,?) ON CONFLICT(node_id, ref) "
-                        "DO UPDATE SET ts=max(ts, excluded.ts)", (node, ref, ts))
+                        f"DO UPDATE SET ts={self.storage.greatest}(presence_withdrawals.ts, excluded.ts)",
+                        (node, ref, ts))
         return self.db.execute(
             "DELETE FROM events WHERE node_id=? AND event_type='presence.enrolled_device' AND event_id!=? "
-            "AND ts<=? AND json_extract(body, '$.metadata.enrollment_ref')=?",
+            f"AND ts<=? AND {self.storage.jtext('body', 'metadata.enrollment_ref')}=?",
             (node, d["event_id"], ts, ref)).rowcount
 
     def _defer(self, now: datetime, node: str, reason: str, **detail: str) -> str:
@@ -418,9 +419,8 @@ class CoreService:
     # -- audit -------------------------------------------------------------
     def audit(self, now: datetime, kind: str, detail: dict) -> None:
         at, body = format_ts(now), json.dumps(detail, sort_keys=True)
-        with self.db:  # IMMEDIATE so two processes cannot chain from the same predecessor
-            if not self.db.in_transaction:
-                self.db.execute("BEGIN IMMEDIATE")
+        with self.db:  # one writer at a time, so two processes cannot chain from the same predecessor
+            self.storage.begin_write("audit")
             row = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
             prev = row[0] if row else self._audit_anchor()
             digest = hashlib.sha256("\0".join([prev, at, kind, body]).encode()).hexdigest()
@@ -444,7 +444,7 @@ class CoreService:
             return 0
         with self.db:
             removed = self.db.execute("DELETE FROM audit WHERE id<=?", (last[0],)).rowcount
-            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('audit_anchor', ?)", (last[1],))
+            self.db.execute(self.storage.upsert_setting_sql, ("audit_anchor", last[1]))
         self.audit(now, "audit.pruned", {"removed": removed})
         return removed
 
@@ -506,10 +506,11 @@ class CoreService:
             return [json.loads(r[0]) for r in self.db.execute(q, args)][::-1]
         return [json.loads(r[0]) for r in self.db.execute(q + " ORDER BY ts, event_id", args)]
 
-    def _camera_health_rows(self, columns: str, since: str, suffix: str) -> sqlite3.Cursor:
+    def _camera_health_rows(self, columns: str, since: str, suffix: str) -> Any:
         like = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return self.db.execute(f"SELECT {columns} FROM events WHERE event_type='sensor.health' AND ts>=? "
-                               "AND sensor_id LIKE ? ESCAPE '\\' ORDER BY ts, event_id", (sort_key(since), "%" + like))
+                               f"AND sensor_id {self.storage.like_op} ? ESCAPE '\\' ORDER BY ts, event_id",
+                               (sort_key(since), "%" + like))
 
     def camera_health(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
         """Health events of sensors whose id ends in `suffix`, oldest first. The summary needs only
@@ -520,7 +521,7 @@ class CoreService:
     def camera_health_brief(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
         """The same events with only the fields the summary reads (node, sensor, time, state), which
         saves parsing a year of heartbeats."""
-        rows = self._camera_health_rows("node_id, sensor_id, ts, json_extract(body, '$.metadata.state')",
+        rows = self._camera_health_rows(f"node_id, sensor_id, ts, {self.storage.jval('body', 'metadata.state')}",
                                         since, suffix)
         return [{"event_type": "sensor.health", "node_id": node, "sensor_id": sensor, "timestamp": ts,
                  "zone": None, "metadata": {"state": state}} for node, sensor, ts, state in rows]
@@ -528,10 +529,11 @@ class CoreService:
     def rain_observations(self, since: str) -> list[dict[str, Any]]:
         """Only the rain flag of each weather observation, shaped like the event so `weather_effect`
         reads it unchanged. Skips parsing the rest of every observation."""
+        flag = self.storage.rain_flag()
         rows = self.db.execute(
-            "SELECT json_extract(body, '$.timestamp'), json_extract(body, '$.metadata.raining') FROM events "
-            "WHERE event_type='weather.observation' AND ts>=? "
-            "AND json_extract(body, '$.metadata.raining') IS NOT NULL ORDER BY ts, event_id", (sort_key(since),))
+            f"SELECT {self.storage.jval('body', 'timestamp')}, {flag} FROM events "
+            f"WHERE event_type='weather.observation' AND ts>=? AND {flag} IS NOT NULL ORDER BY ts, event_id",
+            (sort_key(since),))
         return [{"event_type": "weather.observation", "timestamp": t, "metadata": {"raining": bool(r)}}
                 for t, r in rows]
 
@@ -547,6 +549,8 @@ class CoreService:
         first, whole = sort_key(format_ts(floor)), start
         if start != first:
             whole = sort_key(format_ts(floor + timedelta(minutes=BUCKET_MIN)))
+        if self.storage.name != "sqlite":
+            return [tuple(r) for r in self.db.execute(self.storage.rain_by_bucket_sql, (first, start, whole, whole))]
         return self.db.execute(  # one statement, so that both parts see the same data
             f"SELECT * FROM (SELECT ? AS bucket, COUNT(*) AS n, SUM({_rain('')} NOT IN (0, '')) FROM events "
             f"WHERE event_type='weather.observation' AND ts>=? AND ts<? AND {_rain('')} IS NOT NULL) WHERE n>0 "
@@ -612,8 +616,9 @@ class CoreService:
         after a node restart earlier entries are dropped for good (their exits will never come), as
         are entries older than `max_age`."""
         rows = self.db.execute(
-            "SELECT node_id, sensor_id, event_type, json_extract(body,'$.metadata.track_id'),"
-            " json_extract(body,'$.metadata.state'), json_extract(body,'$.metadata.started') FROM events "
+            f"SELECT node_id, sensor_id, event_type, {self.storage.jval('body', 'metadata.track_id')},"
+            f" {self.storage.jval('body', 'metadata.state')}, {self.storage.jval('body', 'metadata.started')} "
+            "FROM events "
             "WHERE ts>=? AND event_type IN ('vision.vehicle.entered','vision.vehicle.exited','sensor.health') "
             # at one instant: health, then exits, then entries (a zone change is an exit plus an entry)
             "ORDER BY ts, CASE event_type WHEN 'sensor.health' THEN 0 WHEN 'vision.vehicle.exited' THEN 1 "

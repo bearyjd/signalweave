@@ -16,6 +16,7 @@ packages = []  # tooling install only: code is run from the source tree (see pyt
 [project.optional-dependencies]
 mqtt = ["paho-mqtt>=2.0"]
 api = ["fastapi>=0.110", "uvicorn>=0.29"]
+pg = ["psycopg[binary]>=3.1"]  # EXPERIMENTAL PostgreSQL storage for core (ADR-0017); off unless a postgres:// address is set
 vision = ["numpy>=1.26", "opencv-python-headless>=4.9", "onnxruntime>=1.17"]
 dev = ["pytest>=8", "ruff>=0.5", "httpx>=0.27"]
 
