@@ -10,7 +10,7 @@ processed one frame per `poll`, stamped with the poll's time.
 
 config: source (device index, path or URL), detector ("yolox" | "motion"), model (ONNX path),
 zones / masks ([{name, polygon}]), preview_path, preview_period_s, min_hits, max_age_s,
-max_fps (live sources only).
+hit_period_s (the seconds one `min_hits` frame stands for, default 1), max_fps (live sources only).
 """
 from __future__ import annotations
 
@@ -161,7 +161,10 @@ class CameraAdapter(SensorAdapter):
         zones = parse_zones(self.config.get("zones", [{"name": "frame",
                                                        "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}]))
         self.tracker = Tracker(zones, min_hits=int(self.config.get("min_hits", 3)),
-                               max_age_s=float(self.config.get("max_age_s", 5)))
+                               max_age_s=float(self.config.get("max_age_s", 5)),
+                               hit_period_s=float(self.config.get("hit_period_s", 1.0)))
+        if not 0 <= self.tracker.hit_period_s < float("inf"):
+            raise ValueError("hit_period_s must be a number of seconds, 0 or more")
         self._detector = detector
         self._reader: _LiveReader | None = None
         self._worker: _LiveWorker | None = None
@@ -359,7 +362,8 @@ class CameraAdapter(SensorAdapter):
 
     def _process(self, frame, when: datetime, cancel: threading.Event | None = None) -> None:
         masked = apply_masks(frame, self.masks)
-        detections = self._detector.detect(masked)
+        detections = (self._detector.detect(masked, when=when) if getattr(self._detector, "wants_time", False)
+                      else self._detector.detect(masked))
         with self._lock:
             if cancel and cancel.is_set():  # closed while detecting: the result belongs to nothing
                 return

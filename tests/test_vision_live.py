@@ -57,7 +57,8 @@ def walk(t):
 
 def test_someone_walking_through_a_live_camera_is_counted(monkeypatch):
     monkeypatch.setattr(camera, "_capture", lambda source: FakeCapture(walk))
-    cam = camera.CameraAdapter("cam", "n", {"source": "/dev/fake", "max_age_s": 0.5}, detector=MarkerDetector())
+    cam = camera.CameraAdapter("cam", "n", {"source": "/dev/fake", "max_age_s": 0.5, "hit_period_s": 0.25},
+                            detector=MarkerDetector())  # three frames must span 0.45 s, not the default 1.8
     events = []
     before = utcnow()
     try:
@@ -155,7 +156,7 @@ def test_a_slow_detector_takes_the_newest_frame_and_never_delays_a_poll(monkeypa
 
 def test_an_unplugged_camera_raises_and_is_reopened_after_the_backoff(monkeypatch):
     opened = []
-    cam = live(monkeypatch, captures=opened)
+    cam = live(monkeypatch, captures=opened, hit_period_s=0)  # frames only: a quick entry
     cam.poll(utcnow())
     wait_for(lambda: cam._worker.processed >= 3)
     opened[0].read = lambda: (False, None)  # pulled out

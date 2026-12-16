@@ -35,6 +35,8 @@ class Track:
     origin: tuple[float, float] = (0.0, 0.0)
     candidate: str | None = None  # a different zone seen, not yet for long enough
     candidate_hits: int = 0
+    candidate_since: datetime | None = None
+    confirmed: bool = False  # has had `min_hits` sightings over at least the minimum span
 
     @property
     def foot(self) -> tuple[float, float]:
@@ -64,11 +66,20 @@ class Tracker:
     """Boxes are normalised. `min_hits` suppresses one-frame false positives; a track is kept for
     `max_age_s` without detections so brief occlusion does not look like leaving. To change zone, the
     object must be more than `margin` outside its current one for `min_hits` frames in a row, so box
-    jitter on a boundary does not count as repeated arrivals."""
+    jitter on a boundary does not count as repeated arrivals.
+
+    `min_hits` frames are also required to span time: they were once one a second (`hit_period_s`), so
+    `min_hits` sightings must cover at least `(min_hits - 1) * hit_period_s` seconds (less SPAN_SLACK for
+    timing jitter). A faster camera therefore confirms after the same time, not sooner; at one frame a
+    second nothing changes. `hit_period_s = 0` counts frames only."""
+
+    SPAN_SLACK = 0.9
 
     def __init__(self, zones: list[Zone], *, min_hits: int = 3, max_age_s: float = 5.0,
-                 min_iou: float = 0.2, margin: float = 0.02):
+                 min_iou: float = 0.2, margin: float = 0.02, hit_period_s: float = 1.0):
         self.zones, self.min_hits, self.max_age_s, self.min_iou = zones, min_hits, max_age_s, min_iou
+        self.hit_period_s = hit_period_s
+        self.min_span_s = max(0, min_hits - 1) * hit_period_s * self.SPAN_SLACK
         self.margin = margin
         self.tracks: list[Track] = []
 
@@ -81,17 +92,25 @@ class Tracker:
             return t.zone
         return None if hit is None else self.zones[hit].name
 
-    def _settled_zone(self, t: Track) -> str | None:
+    def _confirmed(self, t: Track) -> bool:
+        """Seen `min_hits` times, over at least the minimum span."""
+        return t.hits >= self.min_hits and seconds_since(t.last_seen, t.first_seen) >= self.min_span_s
+
+    def _settled_zone(self, t: Track, now: datetime) -> str | None:
         """The zone to report, after debouncing."""
         seen = self._zone_of(t)
         if seen == t.zone:
-            t.candidate, t.candidate_hits = None, 0
+            t.candidate, t.candidate_hits, t.candidate_since = None, 0, None
             return t.zone
-        t.candidate_hits = t.candidate_hits + 1 if seen == t.candidate else 1
+        if seen == t.candidate and t.candidate_since is not None:
+            t.candidate_hits += 1
+        else:
+            t.candidate_hits, t.candidate_since = 1, now
         t.candidate = seen
         # a track born in a zone is already guarded by min_hits
-        first_entry = t.zone is None and t.entered is None and t.hits <= self.min_hits
-        return seen if first_entry or t.candidate_hits >= self.min_hits else t.zone
+        first_entry = t.zone is None and t.entered is None and not t.confirmed
+        steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
+        return seen if first_entry or steady else t.zone
 
     def update(self, detections: list[Detection], now: datetime) -> list[Transition]:
         pairs = sorted(((iou(t.box, d.box), i, j) for i, t in enumerate(self.tracks)
@@ -124,8 +143,8 @@ class Tracker:
             if expired:
                 zone = None
             else:  # only frames that actually show the object count towards a zone change
-                zone = self._settled_zone(t) if t.last_seen == now else t.zone
-            if t.hits >= self.min_hits and zone != t.zone:
+                zone = self._settled_zone(t, now) if t.last_seen == now else t.zone
+            if self._confirmed(t) and zone != t.zone:
                 if t.zone:
                     left_at = t.last_seen if expired else now
                     out.append(Transition("exited", t, t.zone, left_at,
@@ -134,6 +153,7 @@ class Tracker:
                     t.entered = now
                     out.append(Transition("entered", t, zone, now, direction=direction(t.origin, t.foot)))
                 t.zone = zone
+            t.confirmed = t.confirmed or self._confirmed(t)
             if not expired:
                 keep.append(t)
         self.tracks = keep

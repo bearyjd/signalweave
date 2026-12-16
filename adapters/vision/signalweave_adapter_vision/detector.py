@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from signalweave_sdk import seconds_since
+
 # COCO class id -> (event kind, category)
 COCO = {0: ("person", None), 1: ("vehicle", "bicycle"), 2: ("vehicle", "car"),
         3: ("vehicle", "motorcycle"), 5: ("vehicle", "bus"), 7: ("vehicle", "truck"),
@@ -45,21 +47,42 @@ def dominant_color(frame, box) -> str:
 
 
 class MotionDetector:
-    """Background subtraction. No object classes, so it only yields motion boxes."""
+    """Background subtraction. No object classes, so it only yields motion boxes.
 
-    def __init__(self, min_area: float = 0.005):
+    The background model learns by time, not by frame: `history_s` (once 200 frames at a frame a second) is how
+    long it takes to forget, and the first `warmup_s` seconds report nothing. Pass `when` (the frame's time) to
+    `detect`; without it every call counts as one second, as before live sources ran faster than a tick."""
+
+    wants_time = True  # the camera passes the frame's time as `when`
+
+    def __init__(self, min_area: float = 0.005, history_s: float = 200.0, warmup_s: float = 10.0):
         import cv2
 
-        self.min_area = min_area
-        self._bg = cv2.createBackgroundSubtractorMOG2(history=200, detectShadows=True)
-        self._warmup = 10
+        self.min_area, self.history_s, self.warmup_s = min_area, history_s, warmup_s
+        self._bg = cv2.createBackgroundSubtractorMOG2(history=int(history_s), detectShadows=True)
+        self._age = 0.0  # seconds of video seen
+        self._last = None
 
-    def detect(self, frame) -> list[Detection]:
+    def _learning_rate(self, when) -> float:
+        """MOG2's own schedule (1 / min(2n, history) for frame n) with n counted in seconds, applied over the
+        time since the previous frame. Identical to MOG2's default at one frame a second."""
+        if self._last is None:
+            self._last = when if when is not None else True
+            return -1.0  # the first frame: MOG2 decides
+        dt = 1.0 if when is None else seconds_since(when, self._last)
+        if not 0 <= dt < float("inf"):
+            dt = 0.0  # a clock that stepped back
+        if when is not None:
+            self._last = when
+        self._age += dt
+        per_second = 1.0 / min(2.0 * (self._age + 1.0), self.history_s)
+        return 1.0 - (1.0 - per_second) ** dt
+
+    def detect(self, frame, when=None) -> list[Detection]:
         import cv2
 
-        mask = self._bg.apply(frame)
-        if self._warmup:
-            self._warmup -= 1
+        mask = self._bg.apply(frame, learningRate=self._learning_rate(when))
+        if self._age < self.warmup_s:
             return []
         _, mask = cv2.threshold(mask, 200, 255, cv2.THRESH_BINARY)  # drop shadow pixels
         mask = cv2.dilate(mask, None, iterations=2)

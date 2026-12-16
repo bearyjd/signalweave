@@ -107,10 +107,10 @@ def test_motion_detector_reports_movement_only(tmp_path):
         moving.append(f)
     video(tmp_path / "m.avi", [still] * 15 + moving)
     cam = CameraAdapter("cam", "n", {"source": str(tmp_path / "m.avi"), "detector": "motion"})
-    events = [e for i in range(30) for e in cam.poll(at(i * 0.2))]
+    events = [e for i in range(30) for e in cam.poll(at(i))]
     assert events and {e.event_type for e in events} == {"vision.motion.detected"}
     assert all(violation(e.to_dict()) is None for e in events)
-    assert min(e.timestamp for e in events) >= "2026-01-05T00:00:03"  # nothing during the still part
+    assert min(e.timestamp for e in events) >= "2026-01-05T00:00:15"  # nothing during warm-up or the still part
 
 
 @pytest.mark.skipif(not (os.environ.get("SW_TEST_MODEL") and os.environ.get("SW_TEST_IMAGE")),
@@ -119,3 +119,72 @@ def test_real_model_finds_the_dog_and_vehicles():
     found = YoloxDetector(os.environ["SW_TEST_MODEL"]).detect(cv2.imread(os.environ["SW_TEST_IMAGE"]))
     assert {(d.kind, d.category) for d in found} >= {("animal", "dog"), ("vehicle", "bicycle")}
     assert all(0 <= v <= 1 for d in found for v in d.box)
+
+
+def _entry_time(step_s, **kw):
+    """Seconds after the first sighting at which a steady car's arrival is reported."""
+    tr = Tracker(parse_zones([DRIVE]), min_hits=3, max_age_s=5, **kw)
+    for i in range(int(30 / step_s)):
+        if tr.update([car(0.1)], at(i * step_s)):
+            return i * step_s
+    return None
+
+
+def test_min_hits_spans_the_same_time_at_any_frame_rate():
+    assert _entry_time(1.0) == 2.0  # the old behaviour: three frames a second apart
+    for step in (0.5, 0.125, 0.04):  # 2, 8 and 25 frames a second
+        assert 1.8 <= _entry_time(step) <= 2.0
+    assert _entry_time(0.125, hit_period_s=0) == 0.25  # frames only, as before the span existed
+    assert _entry_time(0.125, hit_period_s=2.0) >= 3.6
+
+
+def test_zone_change_debounce_is_time_based_at_a_high_rate():
+    road = {"name": "road", "polygon": [[0, 0], [1, 0], [1, 0.4], [0, 0.4]]}
+    tr = Tracker(parse_zones([DRIVE, road]), min_hits=3, max_age_s=5)
+    for i in range(40):  # into the driveway at 8 fps
+        tr.update([car(0.1)], at(i / 8))
+    moves, road_since = [], None
+    for i in range(80):  # then drives up onto the road over a second, and stays
+        t = 5.0 + i / 8
+        y = max(0.35, 0.8 - 0.056 * i)
+        if y < 0.4 and road_since is None:
+            road_since = t
+        for m in tr.update([car(0.1, y=y)], at(t)):
+            moves.append((m.action, t))
+    assert [a for a, _ in moves] == ["exited", "entered"]
+    assert 1.8 <= moves[0][1] - road_since <= 2.1  # about two seconds, not three frames (0.25 s)
+
+
+def test_motion_detector_learns_by_time_not_by_frame():
+    from signalweave_adapter_vision.detector import MotionDetector
+
+    def run(step_s, seconds):
+        det = MotionDetector()
+        rates = []
+        for i in range(int(seconds / step_s) + 1):
+            when = at(i * step_s)
+            rates.append(det._learning_rate(when))
+        return det, rates
+
+    slow, r1 = run(1.0, 50)
+    fast, r8 = run(0.125, 50)
+    assert abs(slow._age - fast._age) < 1e-6  # both have seen 50 s
+    assert r1[1] == 0.25 and abs(r1[10] - 1 / 22) < 1e-9  # MOG2's own 1 / (2n) at one frame a second
+    assert abs((1 - (1 - r8[-1]) ** 8) - r1[-1]) < 0.1 * r1[-1]  # eight frames of the fast run, one of the slow
+
+
+def test_motion_detector_warms_up_for_seconds_not_frames():
+    from signalweave_adapter_vision.detector import MotionDetector
+
+    frame = np.zeros((60, 80, 3), np.uint8)
+    moved = frame.copy()
+    moved[10:50, 10:50] = 255
+    for step in (1.0, 0.125):
+        det = MotionDetector()
+        first = None
+        for i in range(int(20 / step)):
+            if det.detect(moved if i * step >= 12 else frame, when=at(i * step)) and first is None:
+                first = i * step
+        assert first is not None and 12 <= first <= 13, (step, first)
+        det = MotionDetector()
+        assert [det.detect(frame, when=at(i * step)) for i in range(int(9 / step))] == [[]] * int(9 / step)
