@@ -57,13 +57,16 @@ function describe(e) {
   return m.direction || m.name || "";
 }
 
+let previewUrl = null, previewAspect = 9 / 16, previewGen = 0;  // own copy of the masked preview frame, drawn behind the zone editor
 let zoneDraft = null;  // {node, sensor, zones: [{zone, polygon}], points: []} while an admin edits zones
 
 function drawZones(zones) {
   $("#zonecard").hidden = !zones.length && !zoneDraft;
-  const box = $("#zones-map"), W = 640, H = 360;
+  const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
+  const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Property zones", class: "zonemap" });
   s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
+  if (backdrop) s.append(svg("image", { href: previewUrl, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
   zones.filter((z) => z.polygon.length >= 3).forEach((z, i) => {
     s.append(svg("polygon", { points: z.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: `zone z${i % 4}` }));
     const label = svg("text", { x: z.polygon[0][0] * W + 6, y: z.polygon[0][1] * H + 16 });
@@ -86,6 +89,8 @@ function drawZones(zones) {
 function showDraft() {
   $("#zonedraft").hidden = !zoneDraft;
   if (!zoneDraft) return;
+  // /api/preview is one frame from one camera, with no node or sensor: offer it only when there is one camera to edit
+  $("#zoneoverlayrow").hidden = !previewUrl || $("#zonecam").options.length > 1;
   drawZones(zoneDraft.zones);
   $("#zonelist").replaceChildren(...zoneDraft.zones.map((z, i) => {
     const li = el("li", z.zone), b = el("button", "Remove", "quiet"); b.type = "button";
@@ -120,6 +125,7 @@ $("#zoneadd").onclick = () => {
   zoneDraft.zones.push({ zone: name, polygon: zoneDraft.points }); zoneDraft.points = [];
   $("#zonename").value = ""; $("#zonemsg").textContent = ""; showDraft();
 };
+$("#zoneoverlay").onchange = () => { if (zoneDraft) showDraft(); };
 $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
 $("#zonecancel").onclick = () => { zoneDraft = null; $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; overview().catch(unlessSignedOut); };
 $("#zonesend").onclick = async () => {
@@ -163,7 +169,23 @@ async function overview() {
     const mine = session, r = await fetch("/api/preview"), frame = await r.blob();
     if (mine !== session) throw new SignedOut();
     $("#previewcard").hidden = !r.ok;
-    if (r.ok) { URL.revokeObjectURL($("#preview").src); $("#preview").src = URL.createObjectURL(frame); }
+    const gen = ++previewGen;
+    if (!r.ok) {  // the camera deletes its frame when it closes: do not keep a picture of the property
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = null;
+      if (zoneDraft) showDraft();
+    } else {
+      URL.revokeObjectURL($("#preview").src); $("#preview").src = URL.createObjectURL(frame);
+      const keep = previewUrl, img = new Image(), url = URL.createObjectURL(frame);
+      img.onload = () => {
+        if (mine !== session || gen !== previewGen) { URL.revokeObjectURL(url); return; }
+        if (img.naturalWidth > 0) previewAspect = img.naturalHeight / img.naturalWidth;
+        previewUrl = url; if (keep) URL.revokeObjectURL(keep);
+        if (zoneDraft) showDraft();
+      };
+      img.onerror = () => URL.revokeObjectURL(url);
+      img.src = url;
+    }
   }
 }
 
@@ -358,6 +380,8 @@ function forget() {
   URL.revokeObjectURL($("#preview").src);
   $("#preview").removeAttribute("src");
   $("#zonename").value = "";
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null; previewGen++; $("#zoneoverlay").checked = false;
   $("#data").reset();
   zoneDraft = null;
 }

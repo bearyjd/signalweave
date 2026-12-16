@@ -256,6 +256,37 @@ def main() -> None:
         page.click("#zonecancel")
         check("overview: cancelling leaves the editor", not page.locator("#zonedraft").is_visible())
 
+        # the zone editor can draw over the masked preview frame (a 1x1 PNG here, so the map turns square)
+        frame = [PIXEL]
+        page.route("**/api/preview", lambda route: route.fulfill(content_type="image/png", body=frame[0])
+                   if frame[0] else route.fulfill(status=404, body="no preview available"))
+        tab("Admin")
+        tab("Overview")
+        expect(page.locator("#preview")).to_be_visible()
+        page.click("#zoneedit")
+        cameras = page.locator("#zonecam option").count()
+        if cameras == 1:
+            expect(page.locator("#zoneoverlayrow")).to_be_visible()
+            check("overlay: off until ticked", page.locator("#zones-map image.backdrop").count() == 0)
+            page.check("#zoneoverlay")
+            expect(page.locator("#zones-map image.backdrop")).to_have_count(1)
+            view_box = page.locator("#zones-map svg").get_attribute("viewBox")
+            check("overlay: the map takes the frame's shape", view_box == "0 0 640 640", view_box)
+            box = page.locator("#zones-map svg").bounding_box()
+            page.locator("#zones-map svg").click(position={"x": box["width"] / 2, "y": box["height"] / 4})
+            place = page.evaluate("document.querySelector('#zones-map circle').getAttribute('cy') / 640")
+            check("overlay: corners stay normalised on a square map", abs(place - 0.25) < 0.02, place)
+            frame[0] = None  # the camera closed and deleted its frame
+            page.click("#zonecancel")
+            expect(page.locator("#previewcard")).to_be_hidden()
+            page.click("#zoneedit")
+            check("overlay: no stale frame once the preview is gone", page.locator("#zoneoverlayrow").is_hidden()
+                  and page.locator("#zones-map image.backdrop").count() == 0)
+        else:
+            not_run("overlay: draws behind the editor", f"{cameras} cameras: the preview is offered for one only")
+        page.click("#zonecancel")
+        page.unroute("**/api/preview")
+
         tab("Activity")
         if arrivals:
             bars = page.locator("#arrivals rect").count()

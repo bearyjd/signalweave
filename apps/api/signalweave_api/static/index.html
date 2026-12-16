@@ -32,6 +32,7 @@
           <p class="muted">Click the map to place the corners of a zone, name it, then add it. Sending applies the zones on the node at once.</p>
           <p><input id="zonename" maxlength="32" placeholder="Zone name" aria-label="Zone name">
             <button id="zoneadd" type="button">Add this zone</button> <button id="zoneundo" type="button" class="quiet">Undo corner</button></p>
+          <p id="zoneoverlayrow" hidden><label><input type="checkbox" id="zoneoverlay"> Draw over the camera preview (the privacy-masked frame of the one camera this node serves; tick only if it is the camera being edited)</label></p>
           <ul id="zonelist"></ul>
           <p><button id="zonesend" type="button">Send to node</button> <button id="zonecancel" type="button" class="quiet">Cancel</button></p>
         </div>
