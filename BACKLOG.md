@@ -84,7 +84,7 @@
 - [ ] Docker build; arm64 image build (aarch64 wheels exist for every pin, the image has never been built: docs/RELEASING.md).
 - [ ] Package hashes, image signing and pinned CI actions: recommended in ADR-0013 (proposed), not implemented.
 - [x] Read-only property zones map and adapters list in the dashboard (reported by the nodes; masks never shown).
-- [x] Settings pushed from the dashboard (ADR-0010): enable/disable adapters, zone editor on the map. Not yet: zones drawn on the camera preview image; adding adapters or changing sources remotely (kept off on purpose).
+- [x] Settings pushed from the dashboard (ADR-0010): enable/disable adapters, zone editor on the map. The zone editor can draw over the privacy-masked camera preview frame (a checkbox; the same normalised coordinates, masks never shown; node.js syntax check only, tests/dashboard_smoke.py not run: Playwright is not installed here, so the overlay is unverified in a browser). Not yet: adding adapters or changing sources remotely (kept off on purpose).
 - [x] Server/edge split tested as two separate compose projects joined only through the LAN address and a published port (tests/two_host/*.sh: baseline, partition and heal, impaired link, identity and ACL, settings pushes). One machine, not two: this host's rootless networking lets containers on different networks reach each other, so those checks are counted as skips. Still not tested: two physical machines, a real router/NIC/MTU, tc-style loss.
 - [ ] Findings from those tests to decide on:
   - [x] Another node's credentials could take over a node's MQTT session by using its client id (T20): fixed with `use_username_as_clientid true`, covered by tests/compose_secure_smoke.sh (fails without it) and the two-host identity test.
