@@ -96,9 +96,13 @@
   - [x] On a slow link the edge sent one message per round trip (about 1.6 events/s of about 4/s at 600 ms round trip).
     It now publishes a window of events (ADR-0012): 176 to 188 events in 45 s against 69 in the same test.
     The "no gain" first measured came from running a stale `signalweave:local` image.
-  - [ ] Two-host scripts run whatever image is tagged `signalweave:local`. Use `tests/two_host_run.sh`, which builds it
-    first. The two-host results recorded for `main` on 2026-12-14 (final pass) ran an image built from the pipelining
-    branch, so they need repeating for `main` as it was.
+  - [x] Two-host scripts run whatever image is tagged `signalweave:local`. Use `tests/two_host_run.sh`, which builds it
+    first. The results recorded for `main` on 2026-12-14 (final pass) ran an image built from the pipelining branch.
+    Repeated 2026-12-16 on `main` at 20851ce, image built by `tests/two_host_run.sh` from that tree, host `alto`
+    (rootless podman, amd64), one scenario at a time: baseline PASS (2 skipped, 202 s), partition_and_heal PASS
+    (0 skipped, 230 s), flaky-link PASS (1 skipped, 413 s), identity-and-acl PASS (1 skipped, 94 s), commands_over_split
+    PASS (1 skipped, 268 s). All five passed on the first run; the skips are the network-isolation checks this host
+    cannot assert (single machine). Scripts unchanged.
   - [x] `flaky-link.sh`, acks-lost phase, failed when its cut fell just after a keepalive ping (2 of 3 runs on
     2026-12-14). Proven with a diagnostic copy that placed the cut at set times after a logged PINGREQ: paho 2.2.0
     pings every 15 s even while publishing (a completed write does not reset its outbound timer), the lost PINGRESP
