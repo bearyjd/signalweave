@@ -140,6 +140,27 @@ def test_rain_flags_of_other_types_and_unreadable_bodies_count_like_sqlite(pg_ds
 
 
 @NEEDS_PG
+def test_a_partial_delete_in_a_bucket_subtracts_the_rain_flags_like_sqlite(pg_dsn):
+    lite, pg = CoreService(), CoreService(pg_dsn)
+    flags = [True, True, False, True, False, True]  # one 15-minute bucket, one event every 2 minutes
+    for core in (lite, pg):
+        for i, flag in enumerate(flags):
+            e = make_event(sensor_id="w", node_id="n", event_type="weather.observation", adapter="t",
+                           metadata={"temp_c": 4, "raining": flag}, when=T0 + timedelta(minutes=2 * i),
+                           event_id=f"{i:032x}", synthetic=True)
+            assert core.ingest(json.dumps(e.to_dict()), T0 + timedelta(hours=1)) == "accepted"
+    assert rollup(pg) == rollup(lite) == [("2026-01-05T00:00:00.000000Z", 6, 4)]
+    now = T0 + timedelta(hours=1)
+    for since, until, obs, rain in ((0, 3, 4, 2), (5, 7, 3, 1)):
+        a, b = format_ts(T0 + timedelta(minutes=since)), format_ts(T0 + timedelta(minutes=until))
+        for core in (lite, pg):
+            assert core.delete_events(now, "ann", since=a, until=b) > 0
+        assert rollup(pg) == rollup(lite) == [("2026-01-05T00:00:00.000000Z", obs, rain)]
+        assert pg.verify_rollups() and lite.verify_rollups()
+    pg.close()
+
+
+@NEEDS_PG
 def test_consent_withdrawal_commands_and_conflicts_match(pg_dsn):
     lite, pg = CoreService(), CoreService(pg_dsn)
 
