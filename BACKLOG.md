@@ -127,8 +127,10 @@
     (8 readings twice).
   - [ ] `commands_over_split.sh`, restart step: cause unknown, possibly lost events. It failed once (2026-12-16, one
     machine: fewer than 4 events in core within 90 s of `restart`), and in one diagnostic run core held only the 3
-    whole-minute readings 100 s after the restart, none of the edge's start-up health or node.status events. The next
-    7 captures had them. When that wait fails the script now prints the edge spool, core's last events and audit rows.
+    whole-minute readings 100 s after the restart, none of the edge's start-up health or node.status events, while
+    the edge spool had nothing unsent. The next 7 captures had the health events (node.status was listed in one).
+    The earlier one-off failures of the other-key and keyless steps may be this too. When that wait fails the script
+    now prints the last spool row number before the restart, the edge spool, core's last events and audit rows.
   - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
     due (seen: about 15, 16, 22 and 23 s); measured, not a defect.
   - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.

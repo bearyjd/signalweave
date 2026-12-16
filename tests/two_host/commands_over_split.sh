@@ -547,10 +547,11 @@ LASTSEQ=$CTRL
 # --- 3. restart of the edge container keeps the applied state ---------------------------------------------------
 # state now: wx disabled. Restart (same container), then recreate (new container, same volume).
 S0=$($ENGINE inspect "$(ecid)" --format '{{.State.StartedAt}}')
+SPOOL_BEFORE=$(spool_q "select max(seq) from spool")   # for the failure report below
 T1=$(now_ts)
 $ENGINE restart -t 5 "$(ecid)" >/dev/null || die "edge restart"
 [ "$($ENGINE inspect "$(ecid)" --format '{{.State.StartedAt}}')" != "$S0" ] && edge_running && ok "edge process was restarted (StartedAt changed)" || die "restart did not restart the container"
-wait_until 90 wait_edge_events "$T1" || { delivery_dump "$T1"; die "edge did not come back after restart"; }
+wait_until 90 wait_edge_events "$T1" || { echo "diag: last spool seq before the restart: $SPOOL_BEFORE"; delivery_dump "$T1"; die "edge did not come back after restart"; }
 [ "$(rj "d['adapters']['$SENSOR']")" = "False" ] && [ "$(rj "d['last_seq']")" = "$LASTSEQ" ] \
   && ok "restart: remote.json kept (disabled, last_seq=$LASTSEQ)" || soft_fail "remote.json after restart: $(remote_json)"
 disabled_seen() { local n; n=$(health_count disabled "$1" "sensor_id='$SENSOR'"); isint "$n" && [ "$n" -ge 1 ]; }
@@ -563,8 +564,8 @@ adapter_is disabled && ok "restart: $SENSOR still reported disabled (not ok, not
 # the log survives a restart, so this shows only that no further 'applied' line appeared (a second apply would add one)
 [ "$(applied_lines "$SEQ3")" = 1 ] && [ "$(applied_lines "$CTRL")" = 1 ] \
   && ok "restart: nothing was applied a second time (still one 'applied' line each for $SEQ3 and $CTRL)" || soft_fail "restart re-applied: $SEQ3 $(applied_lines "$SEQ3")x, $CTRL $(applied_lines "$CTRL")x"
-T2=$(now_ts)
 down_edge
+T2=$(now_ts)   # after "down": the old container can add nothing now
 up_edge "edge up (recreate)"
 wait_until 90 wait_edge_events "$T2" || { delivery_dump "$T2"; die "edge did not come back after recreate"; }
 [ "$(rj "d['adapters']['$SENSOR']")" = "False" ] && [ "$(rj "d['last_seq']")" = "$LASTSEQ" ] \
@@ -580,8 +581,9 @@ adapter_is disabled && ok "recreate: $SENSOR still disabled" || soft_fail "after
 down_edge
 $PY -c "import secrets; print(secrets.token_urlsafe(48))" > "$EDGE_SECRETS/command.key"; chmod 644 "$EDGE_SECRETS/command.key"
 cmp -s "$EDGE_SECRETS/command.key" "$tmp/good.key" && die "test setup: keys equal"
-# Read the clock before "up", as for the restart and recreate above: the edge sends a burst when it starts and then
-# only 3 events at each whole minute, so a later reading can miss the burst and leave too few events in 90 s.
+# Read the clock after "down" and before "up", as for the recreate above: the edge sends a burst when it starts and
+# then only a few events (usually 3) at each whole minute, so a later reading can miss the burst and leave too few
+# events in 90 s.
 T3=$(now_ts)
 up_edge "edge up with other key"
 wait_until 90 wait_edge_events "$T3" || { delivery_dump "$T3"; die "edge not back with other key"; }
@@ -614,7 +616,7 @@ wait_until 40 adapter_is ok && [ "$(rj "d['adapters']['$SENSOR']")" = "True" ] &
 down_edge
 EDGE_KEY_FILE=/dev/null
 # 180 s, not 90: with five stacks running at once on one machine this step once took longer than 90 s. The start
-# time was then read after "up", which probably explains it.
+# time was then read after "up", which may explain it: it passed alone every time and the cause was not proven.
 T5=$(now_ts)   # before "up", as for T3
 up_edge "edge up without key"
 wait_until 180 wait_edge_events "$T5" || { delivery_dump "$T5"; die "edge not back without key (container: $($ENGINE ps -a --filter "name=${EDG}" --format '{{.Names}} {{.Status}}' | tr '\n' ';'))"; }
