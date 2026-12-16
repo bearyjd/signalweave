@@ -56,6 +56,15 @@
 - [ ] Camera: detector accuracy and false positives on the actual scene; zone and mask setup.
 - [x] Camera: a real person walking past the live camera was counted once, as the owner confirmed (2026-12-15, one
   trial, experimental).
+- [ ] Camera: second live trial (2026-12-16, Pi 5, `scripts/pi_quickstart.py` 30 min over Wi-Fi, lit room, simulated radio,
+  experimental, one scene, one trial; evidence in `research/overnight/20261216T035908Z-w8/`). The owner walked past about 6
+  times (no times kept). In the first 8 minutes the real webcam produced 6 person tracks, all closed: one 2.9 s track
+  with a direction (left to right), four "stationary" tracks of 3 to 7 s, one 0.0 s track (entered and exited in the same
+  frame, likely a flicker) and one held 61 s (the owner standing still, or a static false detection; not known). The run's
+  totals count 21 real-camera events (adapter, zone and health messages included), 0 degraded or failed reports. The
+  per-track detail after 04:07 was lost, because the script deleted the server database on exit (now exported first, see
+  the camera report tool). So: tracks and passes are of similar number, but track quality is mixed and no detection rate
+  or false-positive count can be stated; nearly all reported directions were "stationary" (cause not established).
 - [ ] Camera: detection rate and false positives are unmeasured (more passes, faster walking, poor light). In the five
   60 s runs at 30 fps (of eleven), with nobody known to be in view, the detector reported a "vehicle" in most frames and a
   "person" 7 times (2026-12-15); what caused that is unknown. Not reproduced at about 00:15 local the next night, room
