@@ -23,15 +23,17 @@ def detect_anomalies(daily: dict[str, int], *, min_history: int = 3, threshold: 
     wet_days = wet_days or {}
     results = []
     days = sorted(daily)
+    weekday = {d: date.fromisoformat(d).weekday() for d in days}  # parsed once, not once per pair of days
+    min_history = max(1, min_history)  # no history is never a baseline (median of nothing)
     for d in days:
-        wd = date.fromisoformat(d).weekday()
+        wd = weekday[d]
         hist = [daily[p] for p in days  # outage days would teach the baseline that nothing happens
-                if p < d and p not in incomplete_days and date.fromisoformat(p).weekday() == wd]
+                if p < d and p not in incomplete_days and weekday[p] == wd]
         v = daily[d]
         stratum = "all"
         if d in wet_days:
             same = [daily[p] for p in days if p < d and p not in incomplete_days
-                    and date.fromisoformat(p).weekday() == wd and wet_days.get(p) is wet_days[d]]
+                    and weekday[p] == wd and wet_days.get(p) is wet_days[d]]
             if len(same) >= min_history:
                 hist, stratum = same, "wet" if wet_days[d] else "dry"
         if len(hist) < min_history:
