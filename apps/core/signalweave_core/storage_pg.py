@@ -15,8 +15,8 @@ What differs from SQLite, and how it is covered:
   row images stay in write-ahead log segments, replicas and backups, which core cannot reach. Do not rely on
   this backend for erasure promises. See docs/ARCHITECTURE.md, ADR-0017.
 - A connection the server dropped is replaced at the next statement outside a transaction; the transaction that
-  was open on it fails (OperationalError: not acknowledged, the edge retries). Not done: connection pooling, TLS settings beyond
-  what libpq reads from the address and environment, and any measurement of speed.
+  was open on it fails (OperationalError: not acknowledged, the edge retries). Not done: connection pooling, TLS
+  settings beyond what libpq reads from the address and environment, and any measurement of speed.
 """
 from __future__ import annotations
 
