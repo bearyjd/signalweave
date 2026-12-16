@@ -18,7 +18,7 @@ simulated data, video files, synthetic samples or fake servers.
 | Event pipeline: schema, adapters, offline spool, acknowledgements, store, retention, audit | Tested, including container fault tests |
 | Privacy: allowlist policy, masks, identifier blocking, consented presence | Tested |
 | API with local accounts and roles; web dashboard | Tested; checked in a headless browser |
-| Analytics: arrivals, dwell, occupancy, heatmap, anomalies | Tested on synthetic data only |
+| Analytics: arrivals, dwell, occupancy, heatmap, anomalies, hour-of-week and rain-stratified baselines | Tested on synthetic data only |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
 | Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam (**one person counted live, one trial**) |
 | SDR aggregate spectrum | Synthetic samples; **experimental** on one bladeRF (padded sample blocks; measurements flagged `overflow`; the 5 MSPS read stall was not seen in 120 trials once the stream is closed before each retune) |

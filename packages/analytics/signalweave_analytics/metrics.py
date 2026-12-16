@@ -150,21 +150,31 @@ def weather_effect(daily: dict[str, int], events: Iterable[Ev], tz: tzinfo = tim
                    skip: set[str] | None = None, wet_share: float = 0.25, min_days: int = 3) -> dict:
     """Median daily arrivals on wet and dry days. An association only: weekdays, seasons and sample
     size are not controlled for. Days with unreliable counts or no observations are left out."""
+    return weather_effect_by_day(daily, rain_totals(events, tz), skip=skip, wet_share=wet_share, min_days=min_days)
+
+
+def rain_totals(events: Iterable[Ev], tz: tzinfo = timezone.utc) -> dict[str, tuple[int, int]]:
+    """{local day: (observations, of which raining)} from weather.observation events."""
     seen: dict[str, list[bool]] = defaultdict(list)
     for e in events:
         if e["event_type"] == "weather.observation" and e["metadata"].get("raining") is not None:
             seen[local_time(e, tz).date().isoformat()].append(e["metadata"]["raining"])
-    return weather_effect_by_day(daily, {day: (len(obs), sum(obs)) for day, obs in seen.items()},
-                                 skip=skip, wet_share=wet_share, min_days=min_days)
+    return {day: (len(obs), sum(obs)) for day, obs in seen.items()}
+
+
+def wet_days(rain: dict[str, tuple[int, int]], wet_share: float = 0.25) -> dict[str, bool]:
+    """Rain stratum of each local day with observations: True when at least `wet_share` of them say raining."""
+    return {day: obs[1] / obs[0] >= wet_share for day, obs in rain.items() if obs[0]}
 
 
 def weather_effect_by_day(daily: dict[str, int], rain: dict[str, tuple[int, int]], *,
                           skip: set[str] | None = None, wet_share: float = 0.25, min_days: int = 3) -> dict:
     """`weather_effect` from per-day totals: {local day: (observations, of which raining)}."""
     groups: dict[str, list[int]] = {"wet": [], "dry": []}
+    strata = wet_days(rain, wet_share)
     for day, n in daily.items():
-        if day not in (skip or set()) and (obs := rain.get(day)):
-            groups["wet" if obs[1] / obs[0] >= wet_share else "dry"].append(n)
+        if day not in (skip or set()) and day in strata:
+            groups["wet" if strata[day] else "dry"].append(n)
     out = {k: {"days": len(v), "median": median(v) if v else None} for k, v in groups.items()}
     out["enough_data"] = all(len(v) >= min_days for v in groups.values())
     return out
@@ -202,3 +212,48 @@ def zone_counts(events: Iterable[Ev]) -> dict[str, int]:
                 seen.add(key)
                 c[e["zone"]] += 1
     return dict(c.most_common())
+
+
+def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
+                          event_type: str = "vision.vehicle.entered",
+                          skip: set[str] | None = None, strata: dict[str, bool] | None = None,
+                          min_days: int = 3, span: tuple[str, str] | None = None) -> dict[str, Any]:
+    """Usual arrivals in each hour of the week: the median over past local days with that weekday, in 7x24 grids
+    (row 0 = Monday). Days with no arrivals count as 0 once they lie inside the covered range; `skip` days
+    (outages, today) are left out, as in detect_anomalies. With `strata` ({day: wet}) there are also grids for
+    wet and dry days. `span` is the first and last local day covered (default: the days of the events given;
+    pass the keys of `arrivals_by_day` to avoid reading every heartbeat's time).
+    A cell with fewer than `min_days` days behind it is None, never a guess."""
+    skip = skip or set()
+    per: Counter[tuple[str, int]] = Counter()
+    seen: set[date] = set()
+    counted: set[tuple] = set()
+    for e in events:
+        if span is not None and e["event_type"] != event_type:
+            continue
+        t = local_time(e, tz)
+        seen.add(t.date())
+        if e["event_type"] == event_type:
+            visit = (e.get("node_id"), e["metadata"].get("track_id") or e.get("event_id"), t.date(), t.hour)
+            if visit not in counted:
+                counted.add(visit)
+                per[t.date().isoformat(), t.hour] += 1
+    out: dict[str, Any] = {"min_days": min_days}
+    groups = {"all": lambda d: True}
+    if strata is not None:
+        groups |= {"wet": lambda d: strata.get(d) is True, "dry": lambda d: strata.get(d) is False}
+    if span is not None:
+        seen = {date.fromisoformat(span[0]), date.fromisoformat(span[1])}
+    if not seen:
+        return {**out, **{k: [[None] * 24 for _ in range(7)] for k in groups}, "days": {k: [0] * 7 for k in groups}}
+    first, last = min(seen), max(seen)
+    all_days = [(first + timedelta(i)).isoformat() for i in range((last - first).days + 1)]
+    for name, keep in groups.items():
+        by_weekday: list[list[str]] = [[] for _ in range(7)]
+        for d in all_days:
+            if d not in skip and keep(d):
+                by_weekday[date.fromisoformat(d).weekday()].append(d)
+        out[name] = [[median(per[d, h] for d in days) if len(days) >= min_days else None for h in range(24)]
+                     for days in by_weekday]
+        out.setdefault("days", {})[name] = [len(days) for days in by_weekday]
+    return out
