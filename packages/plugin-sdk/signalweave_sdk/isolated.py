@@ -25,6 +25,15 @@ Config (in the node's TOML, `type = "isolated"`):
   require       layers that must have taken effect, default rlimit, landlock, seccomp, signals_scoped (ABI 6)
                 ("cpu", the lowered priority, can be added)
   synthetic     what to claim before the plugin has said so
+  backend       "process" (default: Landlock and seccomp in a child process) or "container" (experimental,
+                ADR-0014: one rootless podman container per plugin, for kernels without Landlock)
+Container backend only (the supervisor must run on the host, never inside a container):
+  container_image   image that holds signalweave_sdk and python, already present locally (never pulled)
+  container_engine  "podman" (the only one tried)
+  container_pids    default 64; container_memory_mb default memory_mb; the CPU share is cpu_percent
+  container_pythonpath  PYTHONPATH inside the image, default what Dockerfile.python sets
+  Here `require` defaults to rlimit, seccomp, container. read_paths are mounted read-only at the same path,
+  devices are passed with --device. The CPU limit is the container's --cpus, not the sampled one.
 """
 from __future__ import annotations
 
@@ -35,6 +44,7 @@ import math
 import os
 import queue
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -49,7 +59,7 @@ from signalweave_events import Event, validate_event
 
 from . import manifest as manifests
 from .adapter import SDK_API_VERSION, Capabilities, SensorAdapter
-from .sandbox import KNOWN_LAYERS, LAYERS
+from .sandbox import CONTAINER_LAYERS, KNOWN_LAYERS, LAYERS, SUPERVISOR_LAYERS
 
 log = logging.getLogger("signalweave.plugin")
 MAX_LINE = 4 * 1024 * 1024
@@ -58,6 +68,13 @@ _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}([-+][0-9A-Za-z.]{1,12})?")
 CPU_SAMPLE_S = 5.0
 CPU_FAULT = "the plugin used more CPU than it is allowed"
+BACKENDS = ("process", "container")
+_IMAGE = re.compile(r"[a-z0-9][a-z0-9._/:@-]{0,254}")
+IMAGE_PYTHONPATH = ("/app/packages/event-schema:/app/packages/plugin-sdk:/app/packages/analytics:/app/apps/edge:"
+                    "/app/apps/core:/app/apps/api:/app/apps/lab:/app/adapters/gps:/app/adapters/sdr:"
+                    "/app/adapters/vision:/app/adapters/environment:/app/simulations")  # as infrastructure/docker
+CONTAINER_SCRATCH = "/scratch"
+_CGROUP_NEEDED = {"cpu", "memory", "pids"}
 
 
 def _pids() -> list[int]:
@@ -152,9 +169,28 @@ class IsolatedAdapter(SensorAdapter):
         self.entry = c.get("entry", "")
         if path is None and (not isinstance(self.entry, str) or not manifests.ENTRY.fullmatch(self.entry)):
             raise ValueError("isolated adapter: entry must look like 'package.module:Class'")
+        self.backend = c.get("backend", "process")
+        if self.backend not in BACKENDS:
+            raise ValueError(f"backend must be one of {BACKENDS}")
         self.read_paths = _check_paths(c.get("read_paths", []), "read_paths")
         self.devices = _check_paths(c.get("devices", []), "devices", under="/dev")
-        self.require = list(c.get("require", LAYERS))
+        self.image = c.get("container_image", "")
+        self.engine = c.get("container_engine", "podman")
+        self.pythonpath = c.get("container_pythonpath", IMAGE_PYTHONPATH)
+        if self.backend == "container":
+            if not isinstance(self.image, str) or not _IMAGE.fullmatch(self.image):
+                raise ValueError("container_image must name a local image")
+            if self.engine != "podman":
+                raise ValueError("container_engine must be 'podman'")
+            if not isinstance(self.pythonpath, str) or any(ch in self.pythonpath for ch in " ,\n="):
+                raise ValueError("container_pythonpath is not allowed")
+            if any(ch in p for p in (*self.read_paths, *self.devices) for ch in ":,"):
+                raise ValueError("read_paths and devices must not contain ':' or ','")
+        pids = c.get("container_pids", 64)
+        if not isinstance(pids, int) or isinstance(pids, bool) or not 4 <= pids <= 4096:
+            raise ValueError("container_pids must be 4..4096")
+        self.container_pids = pids
+        self.require = list(c.get("require", CONTAINER_LAYERS if self.backend == "container" else LAYERS))
         if not set(self.require) <= set(KNOWN_LAYERS):
             raise ValueError(f"require must be a subset of {KNOWN_LAYERS}")
         self.cpu_percent = float(c.get("cpu_percent", 50.0))
@@ -167,6 +203,13 @@ class IsolatedAdapter(SensorAdapter):
             raise ValueError("cpu_seconds_max must be a whole number of seconds, 1 or more")
         self.cpu_seconds_max = cap
         self.memory_mb = int(c.get("memory_mb", 256))
+        self.container_memory_mb = int(c.get("container_memory_mb", self.memory_mb))
+        if not 16 <= self.container_memory_mb <= 65536:
+            raise ValueError("container_memory_mb must be 16..65536")
+        self._stopping = False
+        self._engine_path: str | None = None
+        self._container: str | None = None  # name of the running container
+        self._limits_enforced = False
         self.poll_timeout_s = float(c.get("poll_timeout_s", 5.0))
         self.start_timeout_s = float(c.get("start_timeout_s", 10.0))
         self.restart_after_s = float(c.get("restart_after_s", 30.0))
@@ -211,10 +254,23 @@ class IsolatedAdapter(SensorAdapter):
         super().start()
         self._cpu.reset(time.monotonic())
         self._cpu_over = False
+        if self.backend == "container" and not self._refusal:
+            self._engine_path = shutil.which(self.engine)
+            if self._engine_path is None:
+                self._refusal = f"{self.engine} was not found"
+            else:
+                self._limits_enforced = self._cgroup_limits()
         if not self._refusal:
             self._spawn()
 
     def stop(self) -> None:
+        self._stopping = True
+        try:
+            self._stop()
+        finally:
+            self._stopping = False
+
+    def _stop(self) -> None:
         proc = self._proc
         if proc is not None and not self._exited(proc):
             self._account()  # waiting for it reaps it, and its CPU time with it
@@ -278,10 +334,20 @@ class IsolatedAdapter(SensorAdapter):
         except ChildProcessError:
             return True
 
+    def _cgroup_limits(self) -> bool:
+        """Whether rootless podman has the cpu, memory and pids controllers, so its limits are not ignored.
+        Asked once, at start, because it takes a moment."""
+        try:
+            out = subprocess.run([self._engine_path, "info", "--format", "{{json .Host.CgroupControllers}}"],  # noqa: S603
+                                 capture_output=True, timeout=20, check=True).stdout
+            return _CGROUP_NEEDED <= set(json.loads(out) or [])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
     def _account(self) -> None:
         proc = self._proc
-        if proc is None or proc.returncode is not None:
-            return
+        if proc is None or proc.returncode is not None or self.backend == "container":
+            return  # in a container the client's CPU time is not the plugin's: --cpus is the limit
         self._cpu_sampled = mono = time.monotonic()
         try:
             over = self._cpu.add(mono, group_cpu_seconds(proc.pid))
@@ -297,6 +363,9 @@ class IsolatedAdapter(SensorAdapter):
             raise RuntimeError("the launch directory was deleted; restart the edge from one that exists") from None
         self._last_spawn = self._since = self._cpu_sampled = time.monotonic()
         self._cpu.new_process()
+        if self.backend == "container":
+            self._spawn_container()
+            return
         self._scratch = tempfile.mkdtemp(prefix="sw-plugin-")
         paths = os.pathsep.join([*self.read_paths, *(p for p in sys.path if p and p != "/" and os.path.exists(p)
                                                      and os.path.realpath(p) != cwd)])
@@ -312,11 +381,66 @@ class IsolatedAdapter(SensorAdapter):
         self._write({"op": "init", "entry": self.entry, "sensor_id": self.sensor_id, "node_id": self.node_id,
                      "config": self.config.get("settings", {}), "scratch": self._scratch,
                      "read_paths": self.read_paths, "devices": self.devices, "memory_mb": self.memory_mb,
-                     "require": self.require, "cpu_seconds_max": self.cpu_seconds_max})
+                     "require": [k for k in self.require if k not in SUPERVISOR_LAYERS],
+                     "cpu_seconds_max": self.cpu_seconds_max})
+
+    def _container_argv(self, name: str) -> list[str]:
+        cpus = max(0.01, min(self.cpu_percent / 100.0, float(os.cpu_count() or 1)))
+        pythonpath = ":".join([*self.read_paths, self.pythonpath])
+        argv = [self._engine_path or self.engine, "run", "-i", "--rm", "--name", name, "--pull", "never",
+                "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--pids-limit",
+                str(self.container_pids), "--memory", f"{self.container_memory_mb}m", "--cpus", f"{cpus:.2f}",
+                "--tmpfs", f"{CONTAINER_SCRATCH}:rw,noexec,nosuid,size=64m", "--workdir", CONTAINER_SCRATCH,
+                "--label", "signalweave.plugin=1", "--env", f"PYTHONPATH={pythonpath}",
+                "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "PYTHONUNBUFFERED=1", "--env", "LANG=C.UTF-8",
+                "--env", f"HOME={CONTAINER_SCRATCH}", "--env", f"TMPDIR={CONTAINER_SCRATCH}"]
+        for p in self.read_paths:
+            argv += ["-v", f"{p}:{p}:ro"]
+        for d in self.devices:
+            argv += ["--device", d]
+        return [*argv, self.image, "python", "-m", "signalweave_sdk.child"]
+
+    def _spawn_container(self) -> None:
+        self._container = name = "sw-plugin-" + secrets.token_hex(6)
+        self._proc = subprocess.Popen(  # noqa: S603 - fixed argv; the image and paths were checked
+            self._container_argv(name), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            close_fds=True, start_new_session=True, env={"PATH": "/usr/bin:/bin:/usr/local/bin",
+                                                         "HOME": os.path.expanduser("~"),
+                                                         "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", "")})
+        self._inbox = q = queue.Queue(maxsize=INBOX_MAX)
+        threading.Thread(target=self._read, args=(self._proc, q), daemon=True).start()
+        threading.Thread(target=self._drain, args=(self._proc,), daemon=True).start()
+        self._state, self._pending, self._events = "starting", None, []
+        self._write({"op": "init", "entry": self.entry, "sensor_id": self.sensor_id, "node_id": self.node_id,
+                     "config": self.config.get("settings", {}), "scratch": CONTAINER_SCRATCH,
+                     "read_paths": self.read_paths, "devices": self.devices, "memory_mb": self.memory_mb,
+                     "require": [k for k in self.require if k not in SUPERVISOR_LAYERS],
+                     "cpu_seconds_max": self.cpu_seconds_max})
+
+    def _remove_container(self, wait: bool) -> None:
+        """Killing the `podman run` client does not stop the container: remove it by name."""
+        name, self._container = self._container, None
+        if name is None:
+            return
+        try:
+            argv = [self._engine_path or self.engine, "rm", "-f", "-t", "0", name]
+            rm = subprocess.Popen(argv, stdin=subprocess.DEVNULL,  # noqa: S603
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            return
+        if wait:
+            try:
+                rm.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                pass
+        else:
+            threading.Thread(target=rm.wait, daemon=True).start()  # reaped, not waited for in poll
 
     def _kill(self) -> None:
         self._account()  # the last look before its children are orphaned to init
         proc, self._proc = self._proc, None
+        self._remove_container(wait=self._stopping)
         if proc is not None:
             if proc.returncode is None:  # unreaped, so the group id cannot yet belong to anybody else
                 try:
@@ -412,7 +536,8 @@ class IsolatedAdapter(SensorAdapter):
             self._fault = self._fault or f"the plugin failed: {str(msg.get('error', 'unknown'))[:40]}"
             return
         if self._state == "starting" and "capabilities" in msg:
-            report = msg["sandbox"]
+            report = {**msg["sandbox"], "container": self.backend == "container",  # ours to say, not the plugin's
+                      "container_limits": self.backend == "container" and self._limits_enforced}
             missing = [k for k in self.require if report.get(k) is not True]
             if missing:
                 raise ValueError(f"sandbox layers missing: {','.join(missing)}")

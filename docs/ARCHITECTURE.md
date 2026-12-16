@@ -365,7 +365,12 @@ access from every node, or a mirror).
 **Cost of reversing.** Low for hashes and action pins. Higher for signing once nodes enforce a key.
 
 ### ADR-0014: A container per plugin where the kernel has no Landlock
-Proposed (2026-12-14). **Not implemented**; nothing below runs today.
+Accepted as **experimental** (proposed 2026-12-14, implemented 2026-12-16 as `backend = "container"` of
+`type = "isolated"`). Verified only on one amd64 host with rootless podman 5.7.0 (kernel with Landlock ABI 8):
+`tests/test_container_plugins.py` (stand-in engine, no container) and `tests/container_backend_smoke.sh` (real
+podman). **Not verified**: an arm64 image (never built), a Raspberry Pi, a host whose kernel has no Landlock (on the
+test host Landlock also took effect inside the container, so the container-only path was not exercised for real),
+`--device` passing, Docker, cgroup limits on a host where podman lacks the controllers (only reported, see below).
 
 **Problem.** Isolated plugins (ADR-0011) need Landlock for their file allow-list. Stock Raspberry Pi OS has
 none (measured on a Pi 5, kernel 6.18.65+rpt), so plugins refuse to start on the main target hardware.
@@ -386,6 +391,18 @@ podman run -i --rm --network none --read-only --cap-drop ALL --security-opt no-n
 - The supervisor must run on the host (as in the Pi quick start). A podman socket is **never** mounted into
   the edge container: that would hand whoever controls the edge the host user's containers.
 - Killing a plugin means removing its container, not only killing the `podman run` client.
+
+**As built.** The command line is `IsolatedAdapter._container_argv`; it adds `--pull never` (the image must
+already be local), `--tmpfs /scratch` (the plugin's only writable place), `--label signalweave.plugin=1`, the
+plugin's `read_paths` as same-path read-only mounts, and sets `PYTHONPATH`, `HOME` and `TMPDIR` explicitly (the host
+environment is not passed). The child inside still applies rlimit, seccomp and, where the kernel has it, Landlock.
+`require` defaults to `rlimit, seccomp, container`. `container` and `container_limits` are set by the supervisor
+only, overriding whatever the child reports, and are never sent to the child. `container_limits` is true when
+`podman info` lists the cpu, memory and pids cgroup controllers; when it is false the `--cpus`, `--memory` and
+`--pids-limit` flags may be ignored, and the sampled CPU limit is not used in this mode either, so the CPU limit
+is then absent (add `container_limits` to `require` to refuse such a host). The `podman run` client is killed and
+the container removed by name; if the supervisor dies, the closed stdin ends the child and `--rm` the container.
+Every event is checked by the same validator as before.
 
 **Costs.** Needs podman on the Pi (an install with sudo) and an arm64 image, which has not been built. A
 container start is slower than a process start and each plugin costs more memory. A second code path for

@@ -33,7 +33,11 @@ import sys
 # supervisor through SIGIO ownership (fcntl F_SETOWN + F_SETSIG + O_ASYNC), which seccomp does not filter, so
 # kernels below ABI 6 are refused unless the operator lists a shorter `require`.
 LAYERS = ("rlimit", "landlock", "seccomp", "signals_scoped")
-KNOWN_LAYERS = ("cpu", *LAYERS)  # "cpu" may be required, but is not by default (ADR-0011)
+# "cpu" may be required, but is not by default (ADR-0011). "container" and "container_limits" are attested by the
+# supervisor, never by the plugin's process (ADR-0014): see CONTAINER_LAYERS.
+KNOWN_LAYERS = ("cpu", *LAYERS, "container", "container_limits")
+CONTAINER_LAYERS = ("rlimit", "seccomp", "container")  # the default `require` of backend = "container"
+SUPERVISOR_LAYERS = ("container", "container_limits")
 NICE = 10
 
 # ---- Landlock -------------------------------------------------------------------------------------------
