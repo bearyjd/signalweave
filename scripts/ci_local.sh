@@ -19,6 +19,8 @@ done
 
 step "ruff"
 "$VENV/bin/ruff" check .
+step "supply-chain pins"
+"$VENV/bin/python" scripts/check_hashes.py
 step "pytest"
 "$VENV/bin/python" -m pytest tests
 step "node --check"

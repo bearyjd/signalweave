@@ -82,7 +82,10 @@
 ## Software
 - [ ] Run CI (no remote, so the workflow has never run; `scripts/ci_local.sh` runs its steps here).
 - [ ] Docker build; arm64 image build (aarch64 wheels exist for every pin, the image has never been built: docs/RELEASING.md).
-- [ ] Package hashes, image signing and pinned CI actions: recommended in ADR-0013 (proposed), not implemented.
+- [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
+  - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. Verified by the check and tests only: the image build with these files has not been run.
+  - [ ] Image signing: procedure written in docs/RELEASING.md, never executed; no image is published.
+  - [ ] Pin actions by commit id: needs lookups on a networked host; TODO in ci.yml.
 - [x] Read-only property zones map and adapters list in the dashboard (reported by the nodes; masks never shown).
 - [x] Settings pushed from the dashboard (ADR-0010): enable/disable adapters, zone editor on the map. Not yet: zones drawn on the camera preview image; adding adapters or changing sources remotely (kept off on purpose).
 - [x] Server/edge split tested as two separate compose projects joined only through the LAN address and a published port (tests/two_host/*.sh: baseline, partition and heal, impaired link, identity and ACL, settings pushes). One machine, not two: this host's rootless networking lets containers on different networks reach each other, so those checks are counted as skips. Still not tested: two physical machines, a real router/NIC/MTU, tc-style loss.

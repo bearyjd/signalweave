@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Offline check of the supply-chain pins (ADR-0013). Reads local files only; no network.
+
+Fails (exit 1) when:
+- a requirements-<flavour>.txt entry is not `name==version` with a sha256 hash, or there is an index/URL/editable line;
+- a version differs from infrastructure/docker/constraints.txt, or vision is not a superset of base;
+- the Dockerfile does not install with --require-hashes and --only-binary=:all:.
+GitHub actions not pinned by a full commit id are listed as a notice, not a failure: no id could be verified offline,
+so none are pinned yet (see the TODO in .github/workflows/ci.yml).
+Usage: python scripts/check_hashes.py
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DOCKER = ROOT / "infrastructure" / "docker"
+FLAVOURS = ("base", "vision")
+ENTRY = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9.!+_-]+)(?:\s*;.*?)?\s*\\?$")
+HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}\s*\\?$")
+USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
+
+
+def norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def parse_requirements(path: Path, errors: list[str]) -> dict[str, tuple[str, int]]:
+    """name -> (version, hash count). Joins continuation lines so a marker after the pin is handled."""
+    found: dict[str, tuple[str, int]] = {}
+    current: str | None = None
+    for n, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if HASH.match(line):
+            if current is None:
+                errors.append(f"{path.name}:{n}: hash without a requirement")
+            else:
+                version, count = found[current]
+                found[current] = (version, count + 1)
+            continue
+        m = ENTRY.match(line)
+        if not m:
+            errors.append(f"{path.name}:{n}: not a pinned `name==version` entry: {line}")
+            current = None
+            continue
+        current = norm(m.group(1))
+        if current in found:
+            errors.append(f"{path.name}:{n}: {current} listed twice")
+        found[current] = (m.group(2), 0)
+    for name, (_, count) in found.items():
+        if count == 0:
+            errors.append(f"{path.name}: {name} has no --hash")
+    return found
+
+
+def constraints() -> dict[str, str]:
+    out = {}
+    for raw in (DOCKER / "constraints.txt").read_text().splitlines():
+        m = ENTRY.match(raw.split("#")[0].strip())
+        if m:
+            out[norm(m.group(1))] = m.group(2)
+    return out
+
+
+def check() -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    notices: list[str] = []
+    pins = constraints()
+    parsed = {}
+    for flavour in FLAVOURS:
+        path = DOCKER / f"requirements-{flavour}.txt"
+        if not path.exists():
+            errors.append(f"missing {path.relative_to(ROOT)}")
+            continue
+        parsed[flavour] = parse_requirements(path, errors)
+        for name, (version, _) in parsed[flavour].items():
+            if pins.get(name) != version:
+                errors.append(f"{path.name}: {name}=={version} differs from constraints.txt ({pins.get(name)})")
+    if len(parsed) == len(FLAVOURS):
+        missing = set(parsed["base"]) - set(parsed["vision"])
+        if missing:
+            errors.append(f"requirements-vision.txt lacks base packages: {sorted(missing)}")
+    dockerfile = (DOCKER / "Dockerfile.python").read_text()
+    for flag in ("--require-hashes", "--only-binary=:all:"):
+        if flag not in dockerfile:
+            errors.append(f"Dockerfile.python does not use {flag}")
+    for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+        for n, line in enumerate(wf.read_text().splitlines(), 1):
+            m = USES.match(line)
+            if m and not re.search(r"@[0-9a-f]{40}$", m.group(1)):
+                notices.append(f"{wf.name}:{n}: action not pinned by commit id: {m.group(1)}")
+    return errors, notices
+
+
+def main() -> int:
+    errors, notices = check()
+    for line in notices:
+        print("notice:", line)
+    for line in errors:
+        print("FAIL:", line, file=sys.stderr)
+    if errors:
+        return 1
+    print(f"ok: {', '.join(FLAVOURS)} requirement files are fully hashed and match constraints.txt")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

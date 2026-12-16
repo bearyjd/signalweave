@@ -1,12 +1,13 @@
 # Multi-arch (linux/amd64, linux/arm64) image for edge/core simulation services.
 # Built with podman on amd64. Not built in CI, with Docker, or for arm64.
-# Base image and package versions are pinned; see docs/RELEASING.md for how to move them.
+# Base image and packages are pinned (packages by hash, ADR-0013); see docs/RELEASING.md for how to move them.
 FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 WORKDIR /app
-COPY pyproject.toml infrastructure/docker/constraints.txt ./
-# Add camera/SDR support with: --build-arg EXTRAS="numpy opencv-python-headless onnxruntime"
-ARG EXTRAS=""
-RUN pip install --no-cache-dir -c constraints.txt "jsonschema>=4.20" "paho-mqtt>=2.0" "fastapi>=0.110" "uvicorn>=0.29" $EXTRAS
+# FLAVOUR picks the hash-pinned list: base (mqtt + api) or vision (those plus camera/SDR packages).
+# Anything not in the list is refused (--require-hashes); regenerate the lists as in docs/RELEASING.md.
+ARG FLAVOUR=base
+COPY infrastructure/docker/requirements-${FLAVOUR}.txt requirements.txt
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
 COPY packages packages
 COPY apps apps
 COPY adapters adapters
