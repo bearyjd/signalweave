@@ -333,6 +333,7 @@ class Run:
             self.info["camera"] = a.camera
         self.acked: set[str] = set()
         self.produced: set[str] = set()
+        self.camera_exported = False
         self.found: list[dict] = []  # core's events, as last read
         self.started = 0.0  # Pi epoch at which the edge was started
 
@@ -740,11 +741,15 @@ class Run:
             self.export_camera()
 
     def export_camera(self) -> None:
-        """Before cleanup removes the server's database: keep the real camera's events, one JSON object a line."""
+        """Before cleanup removes the server's database: keep the real camera's events, one JSON object a line.
+        cleanup() calls it too, so a run that stops early keeps what was recorded."""
+        if self.camera_exported:
+            return
         try:
             found = self.found or self.core_events()
             rows = camera_export(found)
             self.write(CAMERA_EXPORT, "".join(json.dumps(r) + "\n" for r in rows))
+            self.camera_exported = True
             self.info["camera_events_exported"] = len(rows)
             self.log(f"exported {len(rows)} events of the real camera to {CAMERA_EXPORT}")
         except Exception as exc:  # noqa: BLE001 - the export must not stop the cleanup
@@ -794,6 +799,8 @@ class Run:
             # if the edge could not be stopped, keep its pid file for whoever stops it; the secrets still go
             self.ssh(f"rm -rf {self.rd}" if stopped else f"rm -rf {self.rd}/secrets")
 
+        if self.a.camera and self.compose_started and not self.dry:
+            step("exporting the camera events", self.export_camera)
         if self.edge_started:
             step(f"stopping the edge (pid in ~/{self.rd}/edge.pid on the Pi)", stop)
         step("saving logs", self.collect_logs)

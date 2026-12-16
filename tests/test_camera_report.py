@@ -78,8 +78,8 @@ idle {ts(190)[:-5]}Z,{ts(210)[:-5]}Z
 """)
     out = run(tmp_path, capsys, export(tmp_path), "--passes", passes)
     assert "Passes: 3, hits: 2, misses: 1" in out
-    assert "Recall (hits / passes): 67 % of 3" in out
-    assert "Precision (tracks inside a pass window / all tracks): 50 % of 4" in out
+    assert "Recall (hits / passes): 67 % (95 % interval" in out and "2 of 3)" in out
+    assert "Precision (tracks credited to a pass / all tracks): 50 %" in out and "2 of 4)" in out
     assert "False tracks (outside every pass window): 2" in out
     assert "tracks inside them: 1" in out
     assert "| 2 |" in out and "| miss |" in out
@@ -93,6 +93,7 @@ def test_a_pass_split_into_two_tracks_is_one_hit_and_counted_as_split(tmp_path, 
     out = run(tmp_path, capsys, p, "--passes", passes_file(tmp_path, f"{ts(9)[:-5]}Z,{ts(16)[:-5]}Z\n"))
     assert "hits: 1, misses: 0, passes split into several tracks: 1" in out and "split into 2 tracks" in out
     assert "Recall (hits / passes): 100 %" in out and "all tracks): 100 %" in out
+    assert "fewer than 10 passes" in out
 
 
 def test_no_tracks_and_a_core_db_with_synthetic_events(tmp_path, capsys):
@@ -116,3 +117,33 @@ def test_a_bad_passes_line_is_named_and_a_missing_file_is_an_error(tmp_path, cap
         cr.main([str(export(tmp_path)), "--passes", str(passes_file(tmp_path, "yesterday\n"))])
     assert "passes.txt:1" in str(exc.value)
     assert cr.main([str(tmp_path / "nope.jsonl")]) == 2
+
+
+def _events_file(tmp_path, rows):
+    p = tmp_path / "e.jsonl"
+    rows = [{"event_type": e["event_type"], "ts": e["timestamp"], **e["metadata"], "flags": []} for e in rows]
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return p
+
+
+def test_one_static_track_does_not_make_three_passes_hits(tmp_path, capsys):
+    p = _events_file(tmp_path, pair("s", 0, 1800, "stationary"))
+    passes = passes_file(tmp_path, "".join(f"{ts(s)[:-5]}Z\n" for s in (300, 600, 1200)))
+    out = run(tmp_path, capsys, p, "--passes", passes)
+    assert "hits: 0, misses: 3" in out and "Recall (hits / passes): 0 %" in out
+    assert "Precision (tracks credited to a pass / all tracks): 0 %" in out
+    assert "Ambiguous tracks" in out and "credited to none): 1" in out and "`s`" in out
+
+
+def test_one_short_track_between_two_passes_is_not_credited_to_both(tmp_path, capsys):
+    p = _events_file(tmp_path, pair("a", 8, 12))
+    passes = passes_file(tmp_path, f"{ts(5)[:-5]}Z\n{ts(15)[:-5]}Z\n")
+    out = run(tmp_path, capsys, p, "--passes", passes)
+    assert "hits: 0, misses: 2" in out and "credited to none): 1" in out
+
+
+def test_a_track_per_pass_is_still_a_hit(tmp_path, capsys):
+    p = _events_file(tmp_path, pair("a", 8, 12) + pair("b", 100, 104))
+    passes = passes_file(tmp_path, f"{ts(10)[:-5]}Z,{ts(11)[:-5]}Z\n{ts(101)[:-5]}Z,{ts(102)[:-5]}Z\n")
+    out = run(tmp_path, capsys, p, "--passes", passes, "--pad", "0")
+    assert "hits: 2, misses: 0" in out and "credited to none): 0" in out

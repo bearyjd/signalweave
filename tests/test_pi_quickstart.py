@@ -513,3 +513,26 @@ def test_a_run_with_a_camera_writes_the_export_before_the_database_goes(tmp_path
     assert shell.calls.index(next(c for c in shell.calls if "select body" in c)) < \
         shell.calls.index(next(c for c in shell.calls if c.endswith("down -v")))
 
+
+
+def test_a_run_that_dies_before_verify_still_exports_the_camera_events(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests/dashboard_smoke.py").write_text("SW_IGNORE_TLS")
+    monkeypatch.setattr(qs, "ROOT", repo)
+    monkeypatch.setattr(qs, "Api", HappyApi)
+    out = tmp_path / "evidence"
+    out.mkdir()
+    shell = HappyShell()
+    shell.events += [health("node-pi-webcam"), cam_event("vision.person.entered", 10, "t1", "left")]
+    run, _ = make_run(out, monkeypatch, shell, *CAMERA)
+
+    def boom():
+        raise RuntimeError("measure failed")
+
+    run.measure = boom
+    assert run.main() != 0
+    rows = [json.loads(line) for line in (out / "camera-events.jsonl").read_text().splitlines()]
+    assert [r["event_type"] for r in rows] == ["sensor.health", "vision.person.entered"]
+    assert shell.calls.index(next(c for c in shell.calls if "select body" in c)) < \
+        shell.calls.index(next(c for c in shell.calls if c.endswith("down -v")))

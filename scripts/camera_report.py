@@ -125,17 +125,45 @@ def analyse(tracks: list[Track], passes, idle, *, long_dwell_s: float) -> dict:
     out["long_dwell"] = [t for t in tracks if t.dwell_s is not None and t.dwell_s >= long_dwell_s]
     out["open"] = [t for t in tracks if not t.closed]
     if passes or idle:
-        per_pass = [[t for t in tracks if overlaps(t, w)] for w in passes]
+        # One track counts for at most one pass: a track that overlaps several windows, or that dwells as long as
+        # a stationary object would, is ambiguous and is not credited to any pass.
+        per_pass: list[list[Track]] = [[] for _ in passes]
+        ambiguous = []
+        for t in tracks:
+            hit = [i for i, w in enumerate(passes) if overlaps(t, w)]
+            if not hit:
+                continue
+            if len(hit) > 1 or (t.dwell_s is not None and t.dwell_s >= long_dwell_s):
+                ambiguous.append(t)
+            else:
+                per_pass[hit[0]].append(t)
+        out["ambiguous"] = ambiguous
         out["per_pass"] = per_pass
         out["hits"] = sum(bool(p) for p in per_pass)
         out["fragmented"] = sum(len(p) > 1 for p in per_pass)
         matched = {t.track_id for p in per_pass for t in p}
         out["false_tracks"] = [t for t in tracks if t.track_id not in matched] if passes else []
+        out["tracks_matched"] = [t for t in tracks if t.track_id in matched]
         out["idle_tracks"] = [t for t in tracks if any(overlaps(t, w) for w in idle)]
         if passes:
             out["recall"] = out["hits"] / len(passes)
             out["precision"] = len(matched) / len(tracks) if tracks else None
     return out
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+    return max(0.0, c - h), min(1.0, c + h)
+
+
+def pct_ci(k: int, n: int) -> str:
+    if n == 0:
+        return "n/a"
+    lo, hi = wilson(k, n)
+    return f"{100 * k / n:.0f} % (95 % interval {100 * lo:.0f} to {100 * hi:.0f} %, {k} of {n})"
 
 
 def pct(x: float | None) -> str:
@@ -172,9 +200,14 @@ def render(a: dict, *, source: str, sensor: str, kind: str, passes, idle, synthe
                          f"{res} |")
             L += ["", f"- Passes: {len(passes)}, hits: {a['hits']}, misses: {len(passes) - a['hits']}, "
                   f"passes split into several tracks: {a['fragmented']}",
-                  f"- Recall (hits / passes): {pct(a['recall'])} of {len(passes)} passes",
-                  f"- Precision (tracks inside a pass window / all tracks): {pct(a['precision'])} "
-                  f"of {a['tracks']} tracks",
+                  f"- Recall (hits / passes): {pct_ci(a['hits'], len(passes))}",
+                  f"- Precision (tracks credited to a pass / all tracks): "
+                  f"{pct_ci(len(a['tracks_matched']), a['tracks']) if a['tracks'] else pct(None)}",
+                  f"- Ambiguous tracks (overlap several passes or dwell long, credited to none): "
+                  f"{len(a['ambiguous'])}" + "".join(f"\n  - `{t.track_id}` at {fmt(t.first)} to {fmt(t.last)}"
+                                                    for t in a["ambiguous"]),
+                  *(["- Warning: fewer than 10 passes; the interval is wide, do not read this as a measured rate."]
+                    if len(passes) < 10 else []),
                   f"- False tracks (outside every pass window): {len(a['false_tracks'])}"
                   + "".join(f"\n  - `{t.track_id}` at {fmt(t.first)} to {fmt(t.last)}, {t.direction or 'no'} "
                             f"direction" for t in a["false_tracks"])]
@@ -185,7 +218,8 @@ def render(a: dict, *, source: str, sensor: str, kind: str, passes, idle, synthe
                      + "".join(f"\n  - `{t.track_id}` at {fmt(t.first)}" for t in a["idle_tracks"]))
     else:
         L += ["", "No passes file given: no hits, misses, precision or recall are computed."]
-    L += ["", "Limits: a pass counts as a hit if any track overlaps its window, whatever the track is; a track's "
+    L += ["", "Limits: a pass counts as a hit if exactly one track overlaps it, that track overlaps no other pass and "
+          "does not dwell long, whatever the track is; a track's "
           "time is from its first to its last event; no identity is known or recorded.", ""]
     return "\n".join(L)
 
