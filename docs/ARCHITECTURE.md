@@ -494,31 +494,77 @@ would be a stable device identifier, which we do not collect.
 **Cost of reversing.** Low for detection. Removing the number from ids would make a restarted simulator's events
 new to core once.
 
-### ADR-0017: A storage seam in core; PostgreSQL not implemented
-Status: accepted for the seam; the PostgreSQL backend is **not done** and nothing here is `proven`.
+### ADR-0017: A storage seam in core, and an experimental PostgreSQL backend behind it
+Status: the seam is accepted. The PostgreSQL backend is **experimental**: it ran against one real server (PostgreSQL 16.16
+in a local podman container, 2026-12-16) under the differential tests below, and nothing about it is `proven`: no speed
+measurement, no multi-host or failover run, no long run.
 
-**Context.** ADR-0003 says to move to PostgreSQL when concurrent writers or long-range queries need it. Inspecting
-`apps/core/signalweave_core/service.py` showed the coupling is deep: about 60 statements in SQLite's dialect
-(`?` placeholders, `INSERT OR REPLACE`, `BEGIN IMMEDIATE` as the write lock for the audit chain and command queue,
-partial indexes, `AUTOINCREMENT`, `PRAGMA`, `SUM(bool)`), two triggers that keep the rain rollup in step with deletion
-(ADR-0015), and `CoreService.db` read directly by the API, the scripts and about 90 lines of tests. Porting
-them without a live PostgreSQL to measure against, and with the hash-chained audit log and the privacy erasure
-paths depending on exact locking and deletion semantics, is not a small-risk change.
+**Context.** ADR-0003 says to move to PostgreSQL when concurrent writers or long-range queries need it. The coupling to
+SQLite was deep: about 60 statements in SQLite's dialect (`?` placeholders, `INSERT OR REPLACE`, `BEGIN IMMEDIATE` as the
+write lock for the audit chain and command queue, partial indexes, `AUTOINCREMENT`, `PRAGMA`, `SUM(bool)`, `json_extract`,
+`rowid`), two triggers that keep the rain rollup in step with deletion (ADR-0015), and `CoreService.db` read directly by
+the API, the scripts and about 90 lines of tests.
 
-**Decision.** Add `signalweave_core/storage.py`, which owns what is engine-specific and not a query: opening,
-journal pragmas, schema creation, the error class meaning "retry later" (`transient_errors`), the size of the
-store and scrubbing deleted rows from the journal. `CoreService` uses it and keeps `db` for the queries. `open_storage`
-refuses a `postgres://` or `postgresql://` address with `StorageNotSupported`, so that nobody believes data is going
-there. No new dependency, no network.
+**Decision.**
+1. `signalweave_core/storage.py` owns what is engine-specific and not a query: opening, journal pragmas, schema creation,
+   the error class meaning "retry later" (`transient_errors`), the size of the store, scrubbing deleted rows from the
+   journal, and a few SQL fragments (JSON access, the write lock, upserts). `CoreService` keeps `db` for the queries.
+   The SQLite path keeps its statements; the only changes are `SUM(node_id=?)` written as `SUM(CASE WHEN ...)`, `INSERT OR
+   REPLACE INTO settings` and `INSERT OR IGNORE INTO events` taken from the storage, and `max(ts, ...)` qualified. They
+   return the same rows.
+2. `signalweave_core/storage_pg.py` is the PostgreSQL backend. It is chosen only by a `postgres://` or `postgresql://`
+   address in `SW_DB_PATH` (URL form only; the password comes from `PGPASSWORD` or a password file, never from the
+   address, which could be logged), and only if psycopg 3 is installed: the optional extra `pg` (`psycopg[binary]`). Without
+   the driver the address is refused with `StorageNotSupported`. It is not in the image, the hash-pinned lock files or any
+   compose file. No network call is made unless the operator points the address at a server. It logs a warning on open.
+3. *Queries* stay in SQLite's dialect, with `?` rewritten to `%s`; where PostgreSQL differs the storage supplies the
+   fragment: `json_extract` becomes `body::jsonb #>> '{a,b}'` (text) or `#>` (value), `INSERT OR IGNORE` becomes `ON CONFLICT
+   DO NOTHING`, `LIKE` becomes `ILIKE` (SQLite's is case-insensitive too), `max()` becomes `GREATEST()`. The adapter mimics
+   what core relies on from sqlite3: a transaction opens before the first INSERT/UPDATE/DELETE, `with connection` commits or
+   rolls back, reads outside a transaction hold nothing open.
+4. *Text order.* Every text column that is compared or ordered is `COLLATE "C"`, so that timestamps, event types and the
+   prefix ranges of `events()` sort bytewise as in SQLite, whatever locale the server has.
+5. *Arrival order.* `events` has a `rowid BIGSERIAL` column. Core orders node reports by arrival (ADR-0016), and the column has
+   the name SQLite gives its own, so those statements are unchanged. Inserting 12 values leaves it to its default.
+6. *Rollup triggers (ADR-0015).* Two row triggers (`AFTER INSERT`, `AFTER DELETE ON events`) call plpgsql functions that add
+   to and subtract from the 15-minute bucket and delete the row at zero, in the same transaction. `sw_rain_flag(body)` gives 1
+   or 0 as Python's `bool` would, and NULL for a missing flag or a body that is not readable JSON, so that no body can make an
+   insert, delete or the backfill fail. Concurrent inserts into one bucket use `ON CONFLICT DO UPDATE`.
+7. *Write lock.* `BEGIN IMMEDIATE` becomes `pg_advisory_xact_lock` on one number per kind of writer (schema, audit chain,
+   command queue, backfill), held to the end of the transaction, with `lock_timeout` 10 s as SQLite's busy timeout. The audit
+   hash chain cannot fork across processes (tested with four connections writing at once). `verify_rollups` reads both sides
+   in one `REPEATABLE READ` snapshot.
+8. *Retry.* `transient_errors` is `psycopg.OperationalError`: lost connection, disk full, lock wait, deadlock, serialization
+   failure. Ingest does not acknowledge those, as with SQLite. Core does **not** reconnect: after the server drops the
+   connection every call raises until core is restarted (the container restart policy does that).
+9. *Size.* `pg_database_size(current_database())`: the whole database, not only core's tables.
+10. *Deletion.* **Weaker than SQLite, and this is the main reason to keep SQLite for sites that make erasure promises.**
+    SQLite runs `secure_delete` and truncates the WAL, so a deleted row is overwritten. On PostgreSQL a delete leaves a dead
+    tuple until `VACUUM`, which core runs on its tables after retention sweeps, range deletions and consent withdrawals; VACUUM frees
+    the space but does not overwrite it. Old row images also stay in write-ahead log segments, replicas, base backups and
+    in the server's logs, where core cannot reach them. The retention, deletion and withdrawal answers are the same
+    (tested); that the data is *physically gone* is not promised.
+11. The edge spool, the auth store and the lab consent store stay SQLite, whatever core uses.
 
-**Not done (a backend would need all of it).** Port every query and both triggers; express the write lock
-(`pg_advisory_xact_lock` or `SELECT ... FOR UPDATE` on the audit head) so that the audit hash chain cannot fork;
-replace `secure_delete` and WAL truncation with an equivalent (vacuum policy and WAL retention are different
-problems on PostgreSQL); run the one-year summary benchmark and `tests/test_pipeline.py`, `tests/test_rollups.py` against it
-(tests would skip without `SW_TEST_PG_DSN`); move `CoreService.db` users behind methods. The edge spool, the auth store
-and the lab consent store stay SQLite regardless.
+**Verified.** `tests/test_postgres.py` ingests the same two simulated days (about 10,000 events, two nodes) into an in-memory
+SQLite core and a PostgreSQL core and requires identical answers from every query method (events with each filter, rain per
+bucket, rain flags, camera health, vehicles present, sensor and node status, storage statistics), identical rollup tables
+and audit logs (including the hash chain, as time is passed in), the same after a range deletion, a retention sweep and a
+delete-all, rain flags of every JSON type and bodies that are not JSON, consent withdrawal, the command queue,
+node-conflict detection, concurrent audit writers, a dropped connection, two cores opening one database, and the same column
+names. They need `SW_TEST_PG_DSN` and are skipped without it (`tests/postgres_run.sh` starts a server from a local podman
+image with `--pull=never`). The default CI run therefore does **not** exercise this backend. Run only on amd64, PostgreSQL 16.16,
+psycopg 3.3, with one client.
 
-**Cost of reversing.** Low: the seam is one small module.
+**Not done.** Any timing (the one-year summary was not run on PostgreSQL; the JSON queries cast text to `jsonb` per row, and an
+expression index or a `jsonb` column may be needed at scale); reconnecting; pooling; TLS beyond what libpq takes from the address
+and environment; PostgreSQL 13 and older (the trigger uses `CREATE OR REPLACE TRIGGER`, 14+); a migration of an existing SQLite
+database (replay events through `CoreService.replay` instead); compose files, image, hash-pinned install and the
+two-host and Pi scripts, which still assume SQLite (`scripts/bench_summary.py`, `simulations` and `scripts/pi_*.py` open
+SQLite files directly); the API and dashboard were not run against it; a NUL character inside an event body makes the
+JSON queries of this backend fail where SQLite's do not (such a body cannot pass validation).
+
+**Cost of reversing.** Low: a second module and a handful of fragments. SQLite never depends on it.
 
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
