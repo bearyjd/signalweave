@@ -216,6 +216,9 @@ class PgStorage:
     def scrub_journal(self) -> None:
         """Weaker than SQLite's: VACUUM frees the space of deleted rows for reuse but does not overwrite it, and
         write-ahead log segments, replicas and backups are outside core's reach."""
+        # parallel workers of a VACUUM need shared memory; a container's default /dev/shm (64 MB) is too small for a
+        # year of events and the sweep then fails with DiskFull, so VACUUM runs in this process alone
+        self.connection.execute("SET max_parallel_maintenance_workers = 0")
         for table in ("events", "audit", "node_commands", "presence_withdrawals", "rollup_weather"):
             self.connection.execute(f"VACUUM {table}")
 

@@ -151,6 +151,17 @@
   unchanged: one-year summary on the same database, median of 5, base 0.879 and 0.844 s, this branch 0.855 and 0.848 s
   (load about 3, 2026-12-16). CI as run here: ruff clean, `node --check` clean, pytest 678 passed, 8 skipped (7 PostgreSQL
   tests without `SW_TEST_PG_DSN`, one other); with a server, `tests/postgres_run.sh`: 7 passed.
+- [x] PostgreSQL parity, **still experimental** (ADR-0017, round 3, 2026-12-16): (1) the test suite runs on either backend:
+  `SW_TEST_DB=postgresql://...` in `tests/conftest.py` gives each `CoreService` a database of its own, unchanged without it.
+  Verified: `tests/` on SQLite 685 passed, 9 skipped; on PostgreSQL 16.16 684 passed, 10 skipped (the `sqlite_only` tests,
+  each with its reason); `tests/test_postgres.py` with a server 8 passed. The 60 first failures were SQLite-only test and simulator code, fixed by
+  `CoreService.throwaway_data` and the storage seam, not backend bugs. (2) `scripts/soak_backends.py --days 365`: 951,920
+  synthetic events into both, no drift in query results, `/api/summary`, rollups, two retention sweeps, a range deletion or the
+  audit log; it found one real backend bug (parallel VACUUM fails with `DiskFull` in a container with 64 MB `/dev/shm`, fixed).
+  Timings with PostgreSQL slower than SQLite (load 15.8 vs 26.8 s, retention sweep 3.2 vs 12.8 s, summary 0.93 vs 1.77 s) on a
+  machine at load 2 to 6, not idle. (3) Not verified: other PostgreSQL versions (only 16.16), a server on another host or
+  network, TLS, concurrency under load, reconnect, a longer soak, the dashboard in a browser, compose files and the image.
+  Details in ADR-0017. Run: `SW_TEST_DB=... .venv/bin/python -m pytest tests` and `SW_SOAK_PG=... python scripts/soak_backends.py`.
 - [x] Dashboard: a failed sign-out (server error or unreachable) now clears the page and says the session was not ended.
 - [x] Tests: the thresholds of tests/two_host/baseline.sh depended on the simulated time of day. The scenario now runs the
   shipped sensors plus a simulated weather sensor every 2 s; thresholds unchanged, waits back to 45 tries. Computed with

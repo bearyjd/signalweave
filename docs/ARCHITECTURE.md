@@ -513,8 +513,9 @@ new to core once.
 
 ### ADR-0017: A storage seam in core, and an experimental PostgreSQL backend behind it
 Status: the seam is accepted. The PostgreSQL backend is **experimental**: it ran against one real server (PostgreSQL 16.16
-in a local podman container, 2026-12-16) under the differential tests below, and nothing about it is `proven`: no speed
-measurement, no multi-host or failover run, no long run.
+in a local podman container on the same host, 2026-12-16) under the differential tests, the whole test suite and a
+synthetic one-year soak below, and nothing about it is `proven`: the timings are from a machine that was not idle, and
+there is no multi-host, failover or concurrent-load run.
 
 **Context.** ADR-0003 says to move to PostgreSQL when concurrent writers or long-range queries need it. The coupling to
 SQLite was deep: about 60 statements in SQLite's dialect (`?` placeholders, `INSERT OR REPLACE`, `BEGIN IMMEDIATE` as the
@@ -573,12 +574,41 @@ names. They need `SW_TEST_PG_DSN` and are skipped without it (`tests/postgres_ru
 image with `--pull=never`). The default CI run therefore does **not** exercise this backend. Run only on amd64, PostgreSQL 16.16,
 psycopg 3.3, with one client.
 
-**Not done.** Any timing (the one-year summary was not run on PostgreSQL; the JSON queries cast text to `jsonb` per row, and an
-expression index or a `jsonb` column may be needed at scale); reconnecting; pooling; TLS beyond what libpq takes from the address
+*Whole suite (2026-12-16, round 3).* `SW_TEST_DB=postgresql://...` makes `tests/conftest.py` give every `CoreService` that a
+test builds on `:memory:` a database of its own on that server (one per path for a file path, dropped at the end); nothing
+changes without the variable. The whole suite was run on SQLite (685 passed, 9 skipped: the 8 PostgreSQL tests without
+`SW_TEST_PG_DSN`, and the vision test without a model) and on PostgreSQL 16.16 (684 passed, 10 skipped: the 8 tests of
+`test_postgres.py`, which compare the two backends and carry `sqlite_only`, the vision test, and one test that builds an old
+SQLite file by hand); `test_postgres.py` itself, with `SW_TEST_PG_DSN`, 8 passed. The first run on PostgreSQL failed 60 tests; the causes were all in test and simulation code
+that spoke SQLite (`PRAGMA synchronous`, `PRAGMA table_info`, `BEGIN IMMEDIATE`, `json_extract` written into tests), now
+behind `CoreService.throwaway_data`, `storage.begin_write` and `storage.jtext`; the API routes of `tests/test_api.py` ran
+on PostgreSQL. One backend defect was found by the soak, not the suite: `VACUUM` after a sweep used parallel workers, which
+need shared memory, and in a container with the default 64 MB `/dev/shm` the sweep of a year failed with `DiskFull`. VACUUM
+now runs with `max_parallel_maintenance_workers = 0`.
+
+*Soak (`scripts/soak_backends.py --days 365`, 2026-12-16, one host, PostgreSQL 16.16 in podman with the default shm size).*
+The same 951,920 synthetic events went into SQLite and PostgreSQL. No drift in: the event count, eleven query results
+(newest events, vision events, rain buckets, rain observations, camera health, vehicles present, sensor status,
+`latest_ts`), the whole body of `/api/summary`, the event and rollup tables, a retention sweep that removed 477,264 events, a
+range deletion, a second sweep that removed 474,176 and pruned the audit log, the audit records after each step, and
+`verify_audit` and `verify_rollups` on both. Audit hashes cannot be compared across the two runs because the API's
+audited sign-in uses the wall clock, so each chain is verified by itself (the hash chain with equal clocks is compared in
+`tests/test_postgres.py`). Timings, seconds, SQLite / PostgreSQL, load average 2.3 at the start and up to 6.5 at the
+end, so **not an idle machine**: load of the year 15.8 / 26.8; `verify_rollups` 1.5 / 6.3; the query set 1.1 / 3.0;
+`/api/summary` for 365 days 0.93 / 1.77; retention sweep 3.2 / 12.8 and 3.7 / 13.8; range deletion 0.07 / 0.23. Size after
+the sweeps: SQLite file 784 MB (a delete frees pages but does not shrink the file), PostgreSQL 156 MB. The PostgreSQL
+numbers include a local socket to a container and a Python round trip per call; they say PostgreSQL is not faster here, not
+how it would behave on a server.
+
+**Not done.** Any timing on an idle machine or on a separate server (the JSON queries cast text to `jsonb` per row, and an
+expression index or a `jsonb` column may be needed at scale); other PostgreSQL versions than 16.16 (14, 15, 17 and later);
+a PostgreSQL on another host or over the network; TLS to the server; concurrency under load (the suite and the soak use
+one core connection at a time apart from the few tests that open two); a soak longer than one synthetic year, or with
+live ingest during the deletion; reconnecting; pooling; TLS beyond what libpq takes from the address
 and environment; PostgreSQL 13 and older (the trigger uses `CREATE OR REPLACE TRIGGER`, 14+); a migration of an existing SQLite
 database (replay events through `CoreService.replay` instead); compose files, image, hash-pinned install and the
 two-host and Pi scripts, which still assume SQLite (`scripts/bench_summary.py`, `simulations` and `scripts/pi_*.py` open
-SQLite files directly); the API and dashboard were not run against it; a NUL character inside an event body makes the
+SQLite files directly); the dashboard was not run against it in a browser (`tests/dashboard_smoke.py`; the API routes ran under the test suite); a NUL character inside an event body makes the
 JSON queries of this backend fail where SQLite's do not (such a body cannot pass validation).
 
 **Cost of reversing.** Low: a second module and a handful of fragments. SQLite never depends on it.
