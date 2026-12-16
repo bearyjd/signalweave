@@ -59,7 +59,7 @@ def rows(days: int, end: datetime, seed: int = 1):
 
 def build(path: str, days: int) -> int:
     core = CoreService(path)
-    core.db.execute("PRAGMA synchronous=OFF")
+    core.throwaway_data()
     end = datetime.now(timezone.utc).replace(microsecond=0)
 
     def values():

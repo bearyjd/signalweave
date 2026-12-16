@@ -164,6 +164,10 @@ class CoreService:
         """Until then the rollup holds only what the triggers saw, and must not be read."""
         return self.db.execute("SELECT 1 FROM settings WHERE key='rollup_weather'").fetchone() is not None
 
+    def throwaway_data(self) -> None:
+        """Do not flush to disk on every commit: for simulated or test data that is not worth keeping."""
+        self.db.execute("PRAGMA synchronous=OFF" if self.storage.name == "sqlite" else "SET synchronous_commit=off")
+
     def _backfill_rollups(self) -> None:
         """Once, for a database written before the rollup existed."""
         if self._rollups_filled():
