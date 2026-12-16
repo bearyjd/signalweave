@@ -202,3 +202,32 @@ def test_file_source_counts_frames_whatever_the_tick(tmp_path):
         assert cam._detector._age == 11  # one second of age per frame, as before timing existed
     live = CameraAdapter("cam", "n", {"source": 0, "detector": "motion"})
     assert live.tracker.hit_period_s == 1.0
+
+
+# --- direction of a person crossing the frame (BACKLOG, real run 2026-12-16: 1 of 7 tracks had left/right) ---------
+FRAME = {"name": "frame", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+
+def crossing(fps, speed, width=0.12, start=0.0, sign=1):
+    """Transitions for a person whose box moves `speed` frame widths a second across the whole frame."""
+    tr = Tracker(parse_zones([FRAME]), min_hits=3, max_age_s=5)
+    out, n = [], int(1 / speed * fps)
+    for i in range(n + 1):
+        x = start + sign * speed * i / fps
+        out += tr.update([Detection("person", (x, 0.4, x + width, 0.9), 0.9, None, None)], at(i / fps))
+    return out + tr.update([], at(n / fps + 10))
+
+
+@pytest.mark.parametrize("sign,want", [(1, "right"), (-1, "left")])
+def test_a_person_crossing_at_a_workable_rate_is_reported_with_a_direction(sign, want):
+    for fps, speed in ((8, 0.15), (8, 0.3), (4, 0.15)):  # 6.7 s, 3.3 s, 6.7 s to cross
+        out = crossing(fps, speed, start=0.0 if sign > 0 else 0.88, sign=sign)
+        assert [(t.action, t.direction) for t in out] == [("entered", want), ("exited", want)], (fps, speed)
+
+
+def test_a_crossing_is_lost_not_called_stationary_when_boxes_stop_overlapping():
+    # a step of more than a box width between detections gives IoU 0: every detection starts a new track, none
+    # lives to `min_hits`, so no event at all (this is not where "stationary" comes from)
+    assert crossing(2, 0.3) == [] and crossing(1, 0.15) == []
+    # and a walk across in under about 1.8 s ends before the first track is confirmed (min_hits over the span)
+    assert crossing(8, 0.8) == []

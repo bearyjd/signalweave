@@ -177,6 +177,24 @@ def check_camera(events: list[dict]) -> dict:
             "detail": f"{len(mine)} events, {synthetic} marked synthetic, {faults} degraded or failed reports"}
 
 
+CAMERA_EXPORT = "camera-events.jsonl"
+
+
+def camera_export(events: list[dict]) -> list[dict]:
+    """What is kept of the real camera's events before the server database goes: the event type, time, track id,
+    direction, dwell and quality flags, in time order. Nothing else is copied (no event id, no free text)."""
+    keep = []
+    for e in events:
+        if e.get("sensor_id") != f"{NODE}-{CAMERA_ID}":
+            continue
+        meta = e.get("metadata") or {}
+        row = {"event_type": e.get("event_type"), "ts": e.get("timestamp")}
+        row.update({k: meta[k] for k in ("track_id", "direction", "dwell_s") if k in meta})
+        row["flags"] = list((e.get("quality") or {}).get("flags") or [])
+        keep.append(row)
+    return sorted(keep, key=lambda r: str(r["ts"]))
+
+
 def check_settings(steps: list[dict]) -> dict:
     ok = len(steps) == 2 and all(s["command"] == "applied" and s["state"] == s["want"] for s in steps)
     text = "; ".join(f"{s['want']}: command {s['command']}, sensor {s['state']}" for s in steps)
@@ -315,6 +333,8 @@ class Run:
             self.info["camera"] = a.camera
         self.acked: set[str] = set()
         self.produced: set[str] = set()
+        self.camera_exported = False
+        self.found: list[dict] = []  # core's events, as last read
         self.started = 0.0  # Pi epoch at which the edge was started
 
     # -- plumbing --
@@ -711,11 +731,30 @@ class Run:
 
         def events() -> list[dict]:
             found = self.core_events()
+            self.found = found
             self.info["events_in_core_by_type"] = dict(Counter(e["event_type"] for e in found))
             return found
 
         self.check("2", lambda: check_radio(events(), self.started, self.a.minutes, self.a.sdr))
         self.check("3", lambda: check_synthetic(events(), self.a.sdr, bool(self.a.camera)))
+        if self.a.camera:
+            self.export_camera()
+
+    def export_camera(self) -> None:
+        """Before cleanup removes the server's database: keep the real camera's events, one JSON object a line.
+        cleanup() calls it too, so a run that stops early keeps what was recorded."""
+        if self.camera_exported:
+            return
+        try:
+            found = self.found or self.core_events()
+            rows = camera_export(found)
+            self.write(CAMERA_EXPORT, "".join(json.dumps(r) + "\n" for r in rows))
+            self.camera_exported = True
+            self.info["camera_events_exported"] = len(rows)
+            self.log(f"exported {len(rows)} events of the real camera to {CAMERA_EXPORT}")
+        except Exception as exc:  # noqa: BLE001 - the export must not stop the cleanup
+            self.errors.append(scrub(f"camera export: {exc}", self.hidden))
+            self.log(self.errors[-1])
 
     # -- leaving --
     def collect_logs(self) -> None:
@@ -760,6 +799,8 @@ class Run:
             # if the edge could not be stopped, keep its pid file for whoever stops it; the secrets still go
             self.ssh(f"rm -rf {self.rd}" if stopped else f"rm -rf {self.rd}/secrets")
 
+        if self.a.camera and self.compose_started and not self.dry:
+            step("exporting the camera events", self.export_camera)
         if self.edge_started:
             step(f"stopping the edge (pid in ~/{self.rd}/edge.pid on the Pi)", stop)
         step("saving logs", self.collect_logs)

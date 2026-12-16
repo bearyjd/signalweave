@@ -63,6 +63,22 @@
   runs with gain, gamma and exposure turned up (the picture was mostly noise; settings restored). So whether it was a
   static false positive is still open; it needs a run in the light the first one had, recording box position, size,
   score and frame difference.
+- [x] Camera measurement tooling (tests only, not run on the Pi or a real camera): `scripts/pi_quickstart.py` with
+  `--camera` now writes `camera-events.jsonl` into the evidence dir before the server database is removed (the real
+  camera's events only; event type, time, track id, direction, dwell, quality flags), covered with the fake shell in
+  tests/test_pi_quickstart.py. `scripts/camera_report.py` turns that export or a core.db, plus an optional passes file
+  (walk-by times, idle windows), into a markdown report: tracks, hits and misses per pass, false tracks, 0 s and long
+  dwell, direction counts, precision and recall only with passes (tests/test_camera_report.py, synthetic fixtures). The
+  report says every time that it is one scene and one trial. Still to do: a real run with a passes file; nothing about
+  detection rate is measured yet (the item above stays open).
+- [ ] Camera: direction is almost always `stationary` in the real run (2026-12-16, 1 of 7 tracks left/right). Checked
+  the tracker (tests/test_vision.py, synthetic crossings): a person crossing the frame at 4 to 8 fps and 3 to 7 s is
+  reported `right`/`left` correctly, so no tracker bug was found and behaviour is unchanged. What the tracker does
+  explain: a step between detections larger than a box width gives IoU 0 and a new track each time (no event at all,
+  not `stationary`), and a pass under about 1.8 s is never confirmed. So the `stationary` tracks were probably objects
+  that did not move (a static false positive, which fits the vehicle/person detections seen earlier) or people who moved
+  less than 0.05 of the frame. Unconfirmed: the real run's per-event data was deleted with the database; rerun
+  `pi_quickstart.py --camera` (it now keeps `camera-events.jsonl`) with timed walk-bys and `camera_report.py`.
 - [x] Camera: the detector turns off onnxruntime's idle-thread spinning (2026-12-15, Pi 5, `max_fps` 8, three 60 s runs
   each way: 162% to about 103% of one core at 7.5 fps, 180% to about 116% at 30 fps; median detection 36-38 ms to
   43-45 ms, processed rate unchanged). Dark room; not measured with objects in view.
