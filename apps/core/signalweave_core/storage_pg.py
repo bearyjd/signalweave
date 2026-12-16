@@ -14,7 +14,8 @@ What differs from SQLite, and how it is covered:
 - NOT equivalent: SQLite's `secure_delete` and WAL truncation. Here a delete leaves dead tuples until VACUUM, and old
   row images stay in write-ahead log segments, replicas and backups, which core cannot reach. Do not rely on
   this backend for erasure promises. See docs/ARCHITECTURE.md, ADR-0017.
-- Not done: reconnecting after the connection drops (core must be restarted), connection pooling, TLS settings beyond
+- A connection the server dropped is replaced at the next statement outside a transaction; the transaction that
+  was open on it fails (OperationalError: not acknowledged, the edge retries). Not done: connection pooling, TLS settings beyond
   what libpq reads from the address and environment, and any measurement of speed.
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ import logging
 from typing import Any
 
 import psycopg
+import psycopg.conninfo
 
 from .storage import _checked
 
@@ -129,15 +131,45 @@ class PgConnection:
     """The sqlite3.Connection surface that core uses, over psycopg. Autocommit underneath, transactions by hand."""
 
     def __init__(self, dsn: str):
-        self._conn = psycopg.connect(dsn, autocommit=True, connect_timeout=10)
+        self._dsn = dsn
         self._in_tx = False
-        self._conn.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
+        self._conn = self._connect()
+
+    def _connect(self) -> psycopg.Connection:
+        """libpq and psycopg quote the address in some errors (a malformed one is echoed whole, password
+        included): say what is wrong without it."""
+        try:
+            conn = psycopg.connect(self._dsn, autocommit=True, connect_timeout=10)
+        except psycopg.ProgrammingError:
+            raise ValueError("the PostgreSQL address cannot be parsed") from None
+        except psycopg.OperationalError as exc:
+            text = str(exc)
+            try:
+                secrets = [self._dsn, psycopg.conninfo.conninfo_to_dict(self._dsn).get("password") or ""]
+            except psycopg.Error:
+                secrets = [self._dsn]
+            for secret in secrets:
+                text = text.replace(secret, "<redacted>") if secret else text
+            raise psycopg.OperationalError(text) from None
+        try:
+            conn.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
+        except BaseException:
+            conn.close()  # not left open when the first statement fails
+            raise
+        return conn
+
+    def _ensure(self) -> None:
+        """A connection that the server dropped between two transactions (restart, idle timeout, failover) is
+        replaced; inside a transaction the error stands and the caller's rollback comes first."""
+        if not self._in_tx and (self._conn.closed or self._conn.broken):
+            self._conn = self._connect()
 
     @property
     def in_transaction(self) -> bool:
         return self._in_tx
 
     def execute(self, sql: str, args: Any = None) -> psycopg.Cursor:
+        self._ensure()
         if args is not None:  # `?` is SQLite's placeholder; a literal % has to be doubled for psycopg
             sql = sql.replace("%", "%%").replace("?", "%s")
         if not self._in_tx and sql.lstrip()[:6].upper() in WRITES:  # sqlite3 opens one before DML
@@ -145,12 +177,14 @@ class PgConnection:
         return self._conn.execute(sql, args)
 
     def executemany(self, sql: str, rows: Any) -> None:
+        self._ensure()
         if not self._in_tx:
             self._begin()
         with self._conn.cursor() as cur:
             cur.executemany(sql.replace("%", "%%").replace("?", "%s"), rows)
 
     def _begin(self, mode: str = "BEGIN") -> None:
+        self._ensure()
         self._conn.execute(mode)
         self._in_tx = True
 
@@ -168,7 +202,8 @@ class PgConnection:
     def rollback(self) -> None:
         if self._in_tx:
             try:
-                self._conn.execute("ROLLBACK")
+                if not self._conn.closed:
+                    self._conn.execute("ROLLBACK")
             except psycopg.Error:  # a dead connection has nothing left to roll back; the next call says so
                 pass
             finally:

@@ -235,8 +235,22 @@ def test_two_cores_opening_one_database_and_a_lost_connection(pg_dsn, sim):
     with pytest.raises(a.storage.transient_errors):
         a.ingest(sim[1][1], now)
     assert a.counters["rejected"] == 0
+    assert a.ingest(sim[1][1], now) == "accepted"  # the next statement outside a transaction has a new connection
     a.close()
     b.close()
+
+
+@pytest.mark.parametrize("dsn", ["postgresql://u:hunter2secret@[::1", "postgresql://u:hunter2secret@127.0.0.1:1/db?options=-c%20x=1=2"])
+def test_an_address_that_cannot_be_used_is_not_echoed(dsn):
+    """No server needed: libpq quotes a malformed address whole, and with it the password."""
+    pytest.importorskip("psycopg")
+    from signalweave_core.storage_pg import PgConnection
+    with pytest.raises(Exception) as caught:  # noqa: PT011 - ValueError, or OperationalError for a refused port
+        PgConnection(dsn)
+    err = caught.value
+    while err is not None:
+        assert "hunter2secret" not in str(err) and "[::1" not in str(err)
+        err = err.__cause__ or (None if err.__suppress_context__ else err.__context__)  # as a traceback shows
 
 
 @NEEDS_PG
