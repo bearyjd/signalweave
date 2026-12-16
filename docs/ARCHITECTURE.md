@@ -344,8 +344,8 @@ that an image came from us. CI actions are referenced by tags, which their owner
    networks. cosign also uses a transparency log by default when signing with a key, so that must be
    switched off when signing and not required when verifying (the options differ between cosign versions).
 3. **Actions** pinned by full commit id, with the tag in a comment. Dependabot is already configured for
-   `github-actions`. The ids are to be looked up when the repository first has a remote; none are written
-   now because they could not be checked offline.
+   `github-actions`. The repository now has a remote (https://github.com/bearyjd/signalweave); the ids are still
+   to be looked up and checked, and none are written yet.
 
 **Costs.** Every dependency change means regenerating two files; whether Dependabot can do that for them has
 not been checked. Arbitrary extra packages can no longer be added with a build argument. A release needs a

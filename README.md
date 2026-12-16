@@ -2,6 +2,8 @@
 
 **Multimodal sensing, sensor fusion, and temporal pattern analysis.**
 
+Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment).
+
 A local-first, self-hosted platform for property activity observation, environmental sensing,
 longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-later
 ([LICENSE](LICENSE), [ADR-0006](docs/ARCHITECTURE.md)).
@@ -25,7 +27,8 @@ simulated data, video files, synthetic samples or fake servers.
 | GPS through `gpsd` | Fake server; **no receiver** |
 | Home Assistant discovery, Prometheus, separate server and edge stacks | Tested once on one host with synthetic data |
 | Raspberry Pi 5 | A simulated edge (not in a container) delivered to a server over the LAN, through broker stops and an edge kill |
-| Docker, arm64 image build, container stacks across two physical hosts, CI run | **Untried** |
+| CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds | Passed once on 2026-12-16; nothing run from the arm64 image |
+| Container stacks across two physical hosts, Docker on a real host of your own | **Untried** |
 | Face and plate recognition research | **Not built**, awaiting legal review |
 
 ## Try it without hardware

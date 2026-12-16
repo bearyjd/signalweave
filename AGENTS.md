@@ -31,7 +31,7 @@
   `SW_VIEWER_PASSWORD` (a viewer account) add the sign-out handover check; `SW_IGNORE_TLS=1` accepts a private CA.
   The data must include vehicle arrivals or the run fails; `SW_EXPECT_ARRIVALS=0`, for a server where none are
   expected, reports those checks as not run.
-- CI steps run locally (there is no remote): `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
+- The CI workflow runs on GitHub (bearyjd/signalweave); the same steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
 - SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
@@ -58,7 +58,7 @@
 - Containers verified only with rootless podman on amd64. Delivery design is ADR-0002.
 - On Ubuntu, brokers cannot be stopped without the AppArmor override in docs/DEPLOYMENT.md.
 - research/EXISTING-PROJECTS.md: only licence and last activity are checked upstream.
-- The arm64 image has never been built, and the CI workflow has never run.
+- The arm64 image has been built only in GitHub CI under QEMU (never run, never built here or on a Pi).
 - SDR (experimental): the bladeRF tried pads its stream with held sample blocks (cause unknown; by the radio's sample
   counter the kept blocks are contiguous at 1 and 2 MSPS, with a jump shortly after each stream starts at 5 MSPS and
   above; not checked against a known signal), and every measurement seen through SoapySDR, at 1 to 20 MSPS, was

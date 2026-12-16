@@ -82,8 +82,8 @@
 - [ ] Whether to run Frigate instead of the built-in camera pipeline.
 
 ## Software
-- [ ] Run CI (no remote, so the workflow has never run; `scripts/ci_local.sh` runs its steps here).
-- [ ] Docker build; arm64 image build (aarch64 wheels exist for every pin, the image has never been built: docs/RELEASING.md).
+- [x] Run CI: the workflow ran on GitHub (2026-12-16); the first run on `main` passed dependencies, test, stack (Docker) and image.
+- [ ] arm64 image: builds in CI under QEMU; never run, never built on a Pi or here (docs/RELEASING.md).
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
   - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. Verified by the check and tests only: the image build with these files has not been run.
   - [ ] Image signing: procedure written in docs/RELEASING.md, never executed; no image is published.

@@ -1,6 +1,7 @@
 # Releasing
 
-No release has been made, and the CI workflow has never run. This is the intended procedure.
+No release has been made. The CI workflow (`.github/workflows/ci.yml`) has run on GitHub at https://github.com/bearyjd/signalweave:
+the first run on `main` passed all four jobs (dependencies, test, stack, image; 2026-12-16). This is the intended procedure.
 
 1. Set `version` in `pyproject.toml` and note user-visible changes (event schema changes need a new
    schema version and a migration, see EVENT-SCHEMA.md).
@@ -12,11 +13,13 @@ No release has been made, and the CI workflow has never run. This is the intende
    `uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip`.
 5. Check research/LICENCES.md still matches the dependency list.
 6. Tag, then build both architectures (below; the `image` job of `.github/workflows/ci.yml` does the
-   same once there is a remote, and has never run). Publishing images
+   same on GitHub). Publishing images
    is not configured; first settle the image obligations in research/LICENCES.md (ADR-0006 is accepted).
 
 ## Running the checks locally
-There is no remote, so the workflow is unproven. `scripts/ci_local.sh` runs its lint, test, dashboard
+On GitHub the `image` job built `linux/amd64,linux/arm64` (the arm64 half under QEMU emulation; nothing was run from the
+resulting image, and no Pi has run it) and the `stack` job ran the compose and plugin smoke tests with Docker, not podman.
+To run the same steps without GitHub, `scripts/ci_local.sh` runs its lint, test, dashboard
 syntax and image steps with local tools (run from the repository root, after the setup in AGENTS.md):
 
 ```bash
@@ -37,7 +40,7 @@ tests/compose_plugin_smoke.sh
 ```
 
 ## arm64
-**The arm64 image build is unverified**: it has never been run, here, in CI or on a Pi.
+**The arm64 image is only partly verified**: it builds in GitHub CI under QEMU (2026-12-16); it has not been built or run here or on a Pi.
 
 To build it on an x86-64 machine, register the qemu emulator once (needs root), then build:
 
@@ -121,7 +124,7 @@ uv pip compile pyproject.toml --extra mqtt --extra api --extra vision --universa
 python scripts/check_hashes.py     # offline: every entry hashed, versions equal constraints.txt, Dockerfile flags
 ```
 `scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. The image build with these
-files has **not been run**. GitHub actions are still referenced by tag (TODO in `ci.yml`).
+files has **not been run**. GitHub actions are still referenced by tag (TODO in `ci.yml`); Dependabot and Renovate propose version bumps for them, which would replace pins, so settle one tool before pinning.
 
 ### Signing an image (procedure only; not done, not tested)
 No image is published and none has been signed. When one is, per ADR-0013: create a cosign key pair once and keep
