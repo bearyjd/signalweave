@@ -182,3 +182,47 @@ def test_sensor_health_flags_stale_sensor():
     r = run_scenario(Scenario(days=1, outages=out))
     h = sensor_health(r.core.events(), r.end - timedelta(minutes=1))
     assert h["node-a-gps"]["stale"] is False
+
+
+def _stamp(day: str, hour: int, n: int = 0) -> dict:
+    return {"event_type": "vision.vehicle.entered", "timestamp": f"{day}T{hour:02d}:10:00Z", "node_id": "n",
+            "sensor_id": "n-cam", "event_id": f"{day}-{hour}-{n}", "metadata": {}}
+
+
+def test_anomaly_baseline_is_stratified_by_rain():
+    # Mondays: wet ones are 2, dry ones are 10. A dry Monday with 2 is a drop; a wet one with 2 is usual.
+    mondays = ["2026-01-05", "2026-01-12", "2026-01-19", "2026-01-26", "2026-02-02", "2026-02-09", "2026-02-16",
+               "2026-02-23"]
+    wet = {d: i % 2 == 0 for i, d in enumerate(mondays)}  # 05, 19, 02/02, 02/16 wet
+    daily = {d: 2 if wet[d] else 10 for d in mondays}
+    wet["2026-03-02"], wet["2026-03-09"] = True, False
+    daily["2026-03-02"], daily["2026-03-09"] = 2, 2
+    plain = {x["day"]: x for x in detect_anomalies(daily)}
+    strat = {x["day"]: x for x in detect_anomalies(daily, wet_days=wet)}
+    assert strat["2026-03-02"]["status"] == "normal" and strat["2026-03-02"]["stratum"] == "wet"
+    assert strat["2026-03-09"]["status"] == "anomaly_low" and strat["2026-03-09"]["stratum"] == "dry"
+    assert strat["2026-03-09"]["baseline"] == 10
+    assert plain["2026-03-09"]["stratum"] == "all"
+    # too few days in the stratum: falls back to every same-weekday day, and says so
+    few = {x["day"]: x for x in detect_anomalies(daily, wet_days={"2026-02-23": True}, min_history=5)}
+    assert few["2026-02-23"]["stratum"] == "all"
+
+
+def test_hour_of_week_baseline_by_weekday_hour_and_rain():
+    from signalweave_analytics import hour_of_week_baseline, wet_days
+    mondays = ["2026-01-05", "2026-01-12", "2026-01-19", "2026-01-26"]
+    evs = [_stamp(d, 9) for d in mondays] + [_stamp(d, 9, 1) for d in mondays[:2]]  # wet Mondays: 2 at 09h
+    evs += [_stamp("2026-01-06", 9)]  # a Tuesday, only one weekday sample
+    strata = wet_days({mondays[0]: (10, 10), mondays[1]: (10, 10), mondays[2]: (10, 0), mondays[3]: (10, 0)})
+    out = hour_of_week_baseline(evs, strata=strata, min_days=2)
+    assert out["all"][0][9] == 1.5 and out["wet"][0][9] == 2 and out["dry"][0][9] == 1
+    assert out["all"][0][10] == 0  # a quiet hour inside the range is 0, not missing
+    assert out["days"]["all"][0] == 4 and out["days"]["wet"][0] == 2
+    assert out["all"][1][9] == 0  # Tuesdays 13 and 20 had none: median of 1, 0, 0
+    assert out["wet"][1][9] is None  # no Tuesday has a rain stratum
+    assert hour_of_week_baseline(evs, min_days=5)["all"][0][9] is None
+    assert "wet" not in hour_of_week_baseline(evs)
+    skipped = hour_of_week_baseline(evs, skip={"2026-01-26"}, min_days=2)
+    assert skipped["days"]["all"][0] == 3
+    spanned = hour_of_week_baseline(evs, strata=strata, min_days=2, span=("2026-01-05", "2026-01-26"))
+    assert spanned == out

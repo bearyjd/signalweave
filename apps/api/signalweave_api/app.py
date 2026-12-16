@@ -19,13 +19,15 @@ from signalweave_analytics import (
     arrivals_by_day,
     detect_anomalies,
     dwell_durations,
+    hour_of_week_baseline,
     hour_of_week_heatmap,
     incomplete_days,
     occupancy_series,
     rain_by_day,
-    weather_effect,
+    rain_totals,
     weather_effect_by_day,
     weekly,
+    wet_days,
     zone_counts,
 )
 from signalweave_core import CoreService
@@ -186,8 +188,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         occupancy = occupancy_series(evs, tz=z)
         # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
         # today): read the observations
-        weather = (weather_effect(daily, c.rain_observations(since), z, skip=skip) if rain is None
-                   else weather_effect_by_day(daily, rain, skip=skip))
+        if rain is None:
+            rain = rain_totals(c.rain_observations(since), z)
+        weather = weather_effect_by_day(daily, rain, skip=skip)
+        strata = wet_days(rain)
         return {
             "timezone": str(z),
             "arrivals_by_day": daily,
@@ -202,7 +206,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             "visits": len(dwell),
             "occupancy": dict(list(occupancy.items())[-48:]),
             "busiest_hours": sorted(occupancy.items(), key=lambda kv: -kv[1])[:5],
-            "anomalies": detect_anomalies(daily, incomplete_days=skip),
+            "baseline_hour_of_week": hour_of_week_baseline(evs, z, skip=skip, strata=strata,
+                                                     span=(min(daily), max(daily)) if daily else None),
+            "anomalies": detect_anomalies(daily, incomplete_days=skip, wet_days=strata),
             "incomplete_days": sorted(skip & set(daily)),
         }
 
