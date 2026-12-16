@@ -1,0 +1,174 @@
+{
+  "run_id": "20261216T035908Z",
+  "host": "user@192.168.1.184",
+  "minutes": 30,
+  "sdr": "sim",
+  "samples": [
+    {
+      "alive": true,
+      "rows": 81,
+      "backlog": 0,
+      "rss_mib": 132.2,
+      "cpu_percent_of_one_core": 112.13,
+      "throttled": "0x0",
+      "temp": "53.2'C"
+    },
+    {
+      "alive": true,
+      "rows": 113,
+      "backlog": 0,
+      "rss_mib": 132.6,
+      "cpu_percent_of_one_core": 111.39,
+      "throttled": "0x0",
+      "temp": "56.0'C"
+    },
+    {
+      "alive": true,
+      "rows": 135,
+      "backlog": 0,
+      "rss_mib": 132.6,
+      "cpu_percent_of_one_core": 112.02,
+      "throttled": "0x0",
+      "temp": "56.0'C"
+    },
+    {
+      "alive": true,
+      "rows": 159,
+      "backlog": 0,
+      "rss_mib": 132.6,
+      "cpu_percent_of_one_core": 110.36,
+      "throttled": "0x0",
+      "temp": "56.5'C"
+    },
+    {
+      "alive": true,
+      "rows": 182,
+      "backlog": 0,
+      "rss_mib": 132.6,
+      "cpu_percent_of_one_core": 109.15,
+      "throttled": "0x0",
+      "temp": "54.9'C"
+    },
+    {
+      "alive": true,
+      "rows": 204,
+      "backlog": 0,
+      "rss_mib": 132.6,
+      "cpu_percent_of_one_core": 108.37,
+      "throttled": "0x0",
+      "temp": "55.4'C"
+    },
+    {
+      "alive": true,
+      "rows": 214,
+      "backlog": 0,
+      "rss_mib": 132.7,
+      "cpu_percent_of_one_core": 108.27,
+      "throttled": "0x0",
+      "temp": "55.4'C"
+    }
+  ],
+  "camera": "/dev/video0",
+  "throttled_before": "throttled=0x0",
+  "commit": "479d349",
+  "edge_started_pi_epoch": 1797393563,
+  "throttled_after": "throttled=0x0",
+  "events_in_core_by_type": {
+    "sensor.zones": 3,
+    "node.status": 7,
+    "gps.fix": 32,
+    "vision.person.detected": 11,
+    "rf.band_power": 64,
+    "sensor.health": 37,
+    "vision.vehicle.entered": 15,
+    "weather.observation": 8,
+    "sensor.adapter": 5,
+    "rf.spectrum": 6,
+    "vision.vehicle.exited": 12,
+    "vision.person.exited": 6,
+    "node.command": 2,
+    "vision.person.entered": 6
+  },
+  "checks": {
+    "1": {
+      "title": "the node reports: /api/nodes has node-pi, fresh, remote_settings true",
+      "status": "pass",
+      "detail": "reported 2026-12-16T04:29:28.212181Z, stale False, remote_settings True",
+      "report": {
+        "node_id": "node-pi",
+        "reported": "2026-12-16T04:29:28.212181Z",
+        "stale": false,
+        "conflict": false,
+        "remote_settings": true,
+        "commands_refused": 0,
+        "refused_bad_signature": 0,
+        "refused_bad_format": 0,
+        "refused_wrong_node": 0,
+        "refused_replay": 0,
+        "spool_backlog": 0,
+        "spool_evicted": 0,
+        "privacy_dropped": 0,
+        "started": false,
+        "instance": 1940183913,
+        "session_takeovers": 0,
+        "boot": 1024950197,
+        "seq": 7
+      }
+    },
+    "2": {
+      "title": "rf.band_power for ism_915 comes from the real radio (synthetic false, adapter spectrum), at least 25 per 30 minutes, with their flags",
+      "status": "not done",
+      "detail": "run with --sdr sim: no radio was read"
+    },
+    "3": {
+      "title": "events of the simulated adapters carry synthetic true",
+      "status": "pass",
+      "detail": "184 events from simulated adapters, 0 not marked synthetic; real camera: 21 events, 0 marked synthetic, 0 degraded or failed reports",
+      "counts": {
+        "node-pi-gps": 40,
+        "node-pi-cam": 48,
+        "node-pi-sdr": 78,
+        "node-pi-wx": 18
+      },
+      "camera": {
+        "ok": true,
+        "events": 21,
+        "detail": "21 events, 0 marked synthetic, 0 degraded or failed reports"
+      }
+    },
+    "4": {
+      "title": "settings pushes: node-pi-wx off and on from the API; both applied, the sensor shows disabled then ok",
+      "status": "pass",
+      "detail": "disabled: command applied, sensor disabled; ok: command applied, sensor ok",
+      "steps": [
+        {
+          "want": "disabled",
+          "command": "applied",
+          "state": "disabled"
+        },
+        {
+          "want": "ok",
+          "command": "applied",
+          "state": "ok"
+        }
+      ]
+    },
+    "5": {
+      "title": "tests/dashboard_smoke.py passes against the running API",
+      "status": "pass",
+      "detail": "51 passed, 0 failed (arrivals and zones may be the simulated camera's)"
+    },
+    "6": {
+      "title": "no loss: every spool row marked sent is in core, backlog 0 at the end",
+      "status": "pass",
+      "detail": "214 rows in the spool, 214 marked sent, 0 of those not in core, 0 rows not in core at all, backlog 0",
+      "produced": 214,
+      "marked_sent": 214,
+      "sent_missing": 0,
+      "missing": 0,
+      "backlog": 0,
+      "examples": []
+    }
+  },
+  "errors": []
+}

@@ -1,0 +1,16 @@
+2026-12-16T03:59:11Z starting sw-int-srv (building localhost/signalweave:sw-int)
+2026-12-16T03:59:29Z edge running; measuring for 30 minutes
+2026-12-16T04:04:30Z sample: {"alive": true, "rows": 81, "backlog": 0, "rss_mib": 132.2, "cpu_percent_of_one_core": 112.13, "throttled": "0x0", "temp": "53.2'C"}
+2026-12-16T04:09:30Z sample: {"alive": true, "rows": 113, "backlog": 0, "rss_mib": 132.6, "cpu_percent_of_one_core": 111.39, "throttled": "0x0", "temp": "56.0'C"}
+2026-12-16T04:14:31Z sample: {"alive": true, "rows": 135, "backlog": 0, "rss_mib": 132.6, "cpu_percent_of_one_core": 112.02, "throttled": "0x0", "temp": "56.0'C"}
+2026-12-16T04:19:31Z sample: {"alive": true, "rows": 159, "backlog": 0, "rss_mib": 132.6, "cpu_percent_of_one_core": 110.36, "throttled": "0x0", "temp": "56.5'C"}
+2026-12-16T04:24:32Z sample: {"alive": true, "rows": 182, "backlog": 0, "rss_mib": 132.6, "cpu_percent_of_one_core": 109.15, "throttled": "0x0", "temp": "54.9'C"}
+2026-12-16T04:29:30Z sample: {"alive": true, "rows": 204, "backlog": 0, "rss_mib": 132.6, "cpu_percent_of_one_core": 108.37, "throttled": "0x0", "temp": "55.4'C"}
+2026-12-16T04:29:30Z check 1: pass (reported 2026-12-16T04:29:28.212181Z, stale False, remote_settings True)
+2026-12-16T04:29:48Z check 4: pass (disabled: command applied, sensor disabled; ok: command applied, sensor ok)
+2026-12-16T04:30:03Z check 5: pass (51 passed, 0 failed (arrivals and zones may be the simulated camera's))
+2026-12-16T04:30:03Z check 6: pass (214 rows in the spool, 214 marked sent, 0 of those not in core, 0 rows not in core at all, backlog 0)
+2026-12-16T04:30:04Z sample: {"alive": true, "rows": 214, "backlog": 0, "rss_mib": 132.7, "cpu_percent_of_one_core": 108.27, "throttled": "0x0", "temp": "55.4'C"}
+2026-12-16T04:30:04Z check 2: not done (run with --sdr sim: no radio was read)
+2026-12-16T04:30:04Z check 3: pass (184 events from simulated adapters, 0 not marked synthetic; real camera: 21 events, 0 marked synthetic, 0 degraded or failed reports)
+2026-12-16T04:30:10Z evidence in /home/user/workspace/bearyjd/signalweave/research/overnight/20261216T035908Z-w8
