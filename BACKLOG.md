@@ -127,7 +127,10 @@
 - [x] Rollup for long-range queries: rain per 15 minutes, kept in step with deletion by triggers (ADR-0015).
 - [x] One-year summary under 1.5 s: 0.75 s (median of 5, 951,920 synthetic events, load about 2, 2026-12-14). Under heavy load (18) it was 1.25 to 1.78 s.
 - [ ] Seasonality and weather in baselines.
-- [ ] PostgreSQL option.
+- [ ] PostgreSQL option. Not done. Only the storage seam is: engine-specific opening, pragmas, retry error class, size and
+  journal scrub moved into `signalweave_core/storage.py`, and a `postgres://` address is refused with a clear error (ADR-0017,
+  experimental). The queries and rollup triggers are still SQLite-only (about 60 statements, `CoreService.db` used directly by
+  tests), so no PostgreSQL backend was written or run. Verified by the tests and CI only.
 - [x] Dashboard: a failed sign-out (server error or unreachable) now clears the page and says the session was not ended.
 - [x] Tests: the thresholds of tests/two_host/baseline.sh depended on the simulated time of day. The scenario now runs the
   shipped sensors plus a simulated weather sensor every 2 s; thresholds unchanged, waits back to 45 tries. Computed with

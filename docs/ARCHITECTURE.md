@@ -494,6 +494,32 @@ would be a stable device identifier, which we do not collect.
 **Cost of reversing.** Low for detection. Removing the number from ids would make a restarted simulator's events
 new to core once.
 
+### ADR-0017: A storage seam in core; PostgreSQL not implemented
+Status: accepted for the seam; the PostgreSQL backend is **not done** and nothing here is `proven`.
+
+**Context.** ADR-0003 says to move to PostgreSQL when concurrent writers or long-range queries need it. Inspecting
+`apps/core/signalweave_core/service.py` showed the coupling is deep: about 60 statements in SQLite's dialect
+(`?` placeholders, `INSERT OR REPLACE`, `BEGIN IMMEDIATE` as the write lock for the audit chain and command queue,
+partial indexes, `AUTOINCREMENT`, `PRAGMA`, `SUM(bool)`), two triggers that keep the rain rollup in step with deletion
+(ADR-0015), and `CoreService.db` read directly by the API, the scripts and about 90 lines of tests. Porting
+them without a live PostgreSQL to measure against, and with the hash-chained audit log and the privacy erasure
+paths depending on exact locking and deletion semantics, is not a small-risk change.
+
+**Decision.** Add `signalweave_core/storage.py`, which owns what is engine-specific and not a query: opening,
+journal pragmas, schema creation, the error class meaning "retry later" (`transient_errors`), the size of the
+store and scrubbing deleted rows from the journal. `CoreService` uses it and keeps `db` for the queries. `open_storage`
+refuses a `postgres://` or `postgresql://` address with `StorageNotSupported`, so that nobody believes data is going
+there. No new dependency, no network.
+
+**Not done (a backend would need all of it).** Port every query and both triggers; express the write lock
+(`pg_advisory_xact_lock` or `SELECT ... FOR UPDATE` on the audit head) so that the audit hash chain cannot fork;
+replace `secure_delete` and WAL truncation with an equivalent (vacuum policy and WAL retention are different
+problems on PostgreSQL); run the one-year summary benchmark and `tests/test_pipeline.py`, `tests/test_rollups.py` against it
+(tests would skip without `SW_TEST_PG_DSN`); move `CoreService.db` users behind methods. The edge spool, the auth store
+and the lab consent store stay SQLite regardless.
+
+**Cost of reversing.** Low: the seam is one small module.
+
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
