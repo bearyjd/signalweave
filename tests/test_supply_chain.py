@@ -15,7 +15,7 @@ def test_repository_pins_pass():
 
 def test_unhashed_and_unpinned_entries_fail(tmp_path):
     f = tmp_path / "r.txt"
-    f.write_text("good==1.0 \\n    --hash=sha256:" + "a" * 64 + "\nbare==2.0\nloose>=3\n--index-url http://x\n")
+    f.write_text("good==1.0 \\\n    --hash=sha256:" + "a" * 64 + "\nbare==2.0\nloose>=3\n--index-url http://x\n")
     errors: list[str] = []
     found = check_hashes.parse_requirements(f, errors)
     assert found["good"] == ("1.0", 1)
