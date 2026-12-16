@@ -188,3 +188,17 @@ def test_motion_detector_warms_up_for_seconds_not_frames():
         assert first is not None and 12 <= first <= 13, (step, first)
         det = MotionDetector()
         assert [det.detect(frame, when=at(i * step)) for i in range(int(9 / step))] == [[]] * int(9 / step)
+
+
+def test_file_source_counts_frames_whatever_the_tick(tmp_path):
+    """A file gets a frame a poll; the poll interval must not change warm-up or confirmation."""
+    still = np.zeros((240, 320, 3), np.uint8)
+    video(tmp_path / "s.avi", [still] * 12)
+    for tick in (0.5, 5.0):
+        cam = CameraAdapter("cam", "n", {"source": str(tmp_path / "s.avi"), "detector": "motion"})
+        assert cam.tracker.min_span_s == 0
+        for i in range(12):
+            cam.poll(at(i * tick))
+        assert cam._detector._age == 11  # one second of age per frame, as before timing existed
+    live = CameraAdapter("cam", "n", {"source": 0, "detector": "motion"})
+    assert live.tracker.hit_period_s == 1.0

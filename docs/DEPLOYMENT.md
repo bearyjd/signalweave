@@ -257,7 +257,7 @@ id = "cam"                 # ids ending "-cam" are used to judge data completene
 source = 0                 # or "/dev/video0", an rtsp:// URL, or a file
 detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
-# hit_period_s = 1                      # seconds one min_hits frame stands for; 0: count frames only
+# hit_period_s = 1                      # live: seconds one min_hits frame stands for; 0: count frames (files: 0)
 # max_fps = 8                           # live sources only: detections a second at most (docs/HARDWARE.md)
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
@@ -283,7 +283,8 @@ change accepted) only after `min_hits` sightings covering at least `(min_hits - 
 frame rate. That also means something in view for under that time is not reported, which at 8 fps is more than
 the old three frames: lower `hit_period_s` to confirm sooner, or set it to 0 to count frames only. The background
 model of `detector = "motion"` is timed the same way (forgets over 200 s, reports nothing for the first 10 s of
-video), from the frames' timestamps. Video files are still processed one frame per tick. Stopping the
+video), from the frames' timestamps. Video files are still processed one frame per tick and still count frames, whatever `tick_s` is (`hit_period_s`
+defaults to 0 for them and the motion model is not timed). Stopping the
 node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
 to end. Experimental.
 
