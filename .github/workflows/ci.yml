@@ -1,6 +1,8 @@
 # Authored but never executed on GitHub. Verify each job on first push.
 # scripts/ci_local.sh runs the lint, test and image steps without a remote (docs/RELEASING.md).
-# Actions are referenced by tag, not by commit (ADR-0013 recommends pinning them).
+# TODO(ADR-0013): actions are referenced by tag, not by commit id. No commit id could be verified offline, so none
+# are written; look each up once the repository has a remote and pin as `owner/name@<40 hex>  # v4`.
+# scripts/check_hashes.py lists the unpinned ones.
 name: ci
 on: [push, pull_request]
 permissions: { contents: read }
@@ -19,6 +21,7 @@ jobs:
       - run: .venv/bin/ruff check .
       - run: .venv/bin/python -m pytest tests
       - run: node --check apps/api/signalweave_api/static/app.js
+      - run: python3 scripts/check_hashes.py
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 10

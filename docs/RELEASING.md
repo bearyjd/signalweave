@@ -47,12 +47,12 @@ podman build --platform linux/arm64 -f infrastructure/docker/Dockerfile.python .
 ```
 On Ubuntu 26.04 `qemu-user-static` is only a virtual name, which `apt-get` refuses to install; the
 package name above was checked against the apt index, not installed. For the camera/SDR image add
-`--build-arg EXTRAS="numpy opencv-python-headless onnxruntime"`.
+`--build-arg FLAVOUR=vision`.
 
 ### aarch64 wheels
 Checked 2026-12-14 against PyPI: **wheels exist** for every pin in `constraints.txt`. This says nothing
 about whether the image builds or the packages work on ARM; nothing was installed or run. "base" is the
-default image, "vision" the one with the `EXTRAS` above (which also has everything in base).
+default image, "vision" the one built with `FLAVOUR=vision` (which also has everything in base).
 
 | Package | Version | In | Wheel tag |
 |---|---|---|---|
@@ -107,5 +107,29 @@ Python versions are pinned in `infrastructure/docker/constraints.txt`, regenerat
 uv pip compile pyproject.toml --extra mqtt --extra api --extra vision --universal \
   --python-version 3.12 --no-header --no-annotate -o infrastructure/docker/constraints.txt
 ```
-Version pins do not include hashes (ADR-0013 proposes adding them, and image signing). The camera
+The image installs from hash-pinned lists, `infrastructure/docker/requirements-base.txt` and `requirements-vision.txt`
+(`--build-arg FLAVOUR=base|vision`; `pip install --require-hashes --only-binary=:all:`, so nothing outside the list
+installs). Regenerate both after changing `constraints.txt` (needs the package index; `--offline` works only from a
+warm uv cache):
+
+```bash
+D=infrastructure/docker
+uv pip compile pyproject.toml --extra mqtt --extra api --universal --python-version 3.12 \
+  --generate-hashes --no-header -c $D/constraints.txt -o $D/requirements-base.txt
+uv pip compile pyproject.toml --extra mqtt --extra api --extra vision --universal --python-version 3.12 \
+  --generate-hashes --no-header -c $D/constraints.txt -o $D/requirements-vision.txt
+python scripts/check_hashes.py     # offline: every entry hashed, versions equal constraints.txt, Dockerfile flags
+```
+`scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. The image build with these
+files has **not been run**. GitHub actions are still referenced by tag (TODO in `ci.yml`).
+
+### Signing an image (procedure only; not done, not tested)
+No image is published and none has been signed. When one is, per ADR-0013: create a cosign key pair once and keep
+the private key offline; push the multi-architecture index; sign it by digest with the transparency log switched
+off (`cosign sign --key cosign.key --tlog-upload=false <image>@sha256:<index digest>`); attach an SBOM as a signed
+attestation; check with `cosign verify --key cosign.pub --insecure-ignore-tlog=true <image>@sha256:<digest>`; on
+each node set a podman `policy.json` with a `sigstoreSigned` entry for that public key. The flag names differ
+between cosign versions and the podman on the nodes must read the signature format that version writes: check both
+before relying on any of this.
+The camera
 detector model is checksum-pinned in `scripts/fetch_model.py`.

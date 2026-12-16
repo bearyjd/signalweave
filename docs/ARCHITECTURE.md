@@ -323,7 +323,7 @@ now requires 0.6 of the nominal rate, up from 0.2.
 the wire format, the spool and core are untouched, so the previous transport can be restored without a migration.
 
 ### ADR-0013: Package hashes, image signing and pinned CI actions
-**Status: proposed.** A recommendation only; none of it is implemented. No image has been published.
+**Status: partly implemented (2026-12-16).** Item 1 (hashes) is written but the image build with it has not been run; item 2 (signing) is a documented procedure only (docs/RELEASING.md), untested, no image is published; item 3 (actions) is not done: the commit ids could not be checked offline, so `ci.yml` carries a TODO. Implemented: `requirements-base.txt` and `requirements-vision.txt` generated with `uv pip compile --generate-hashes` (from the local uv cache, `--offline`), the Dockerfile `FLAVOUR` argument replacing `EXTRAS`, and `scripts/check_hashes.py` with `tests/test_supply_chain.py`. `constraints.txt` is kept as the input to the compile. Not yet checked: that hashes cover the aarch64 wheels (the lists are universal, but no arm64 build was run), and whether Dependabot regenerates them.
 
 **Context.** Base and broker images are pinned by index digest and Python packages by version
 (`constraints.txt`), so the same version number is trusted to mean the same file. Nothing lets a node check

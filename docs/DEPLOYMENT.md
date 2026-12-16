@@ -241,7 +241,7 @@ variable through: to change it, add it to the edge service's `environment` in a 
 
 ## Real sensors
 Replace blocks in `infrastructure/docker/edge.toml`, grant the matching `devices:`, and build with
-`--build-arg EXTRAS="numpy opencv-python-headless onnxruntime"` for camera or SDR. None of these blocks has
+`--build-arg FLAVOUR=vision` for camera or SDR. None of these blocks has
 been run with hardware in a container; outside one, the SDR `soapy` source was tried briefly on a Pi with one
 bladeRF (experimental, docs/HARDWARE.md).
 

@@ -6,3 +6,4 @@
 !adapters
 !simulations
 **/__pycache__
+!infrastructure/docker/requirements-*.txt
