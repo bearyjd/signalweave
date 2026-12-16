@@ -477,7 +477,8 @@ def cam_event(kind, second, track=None, direction=None, dwell=None, flags=()):
 
 def test_camera_export_keeps_only_the_webcams_listed_fields_in_time_order():
     events = [cam_event("vision.person.exited", 20, "t2", "right", 4.5),
-              cam_event("vision.person.entered", 10, "t2", "left"), event(3), health("node-pi-cam", synthetic=True), health("node-pi-webcam")]
+              cam_event("vision.person.entered", 10, "t2", "left"), event(3),
+              health("node-pi-cam", synthetic=True), health("node-pi-webcam")]
     events[1]["metadata"]["secret_note"] = "x"
     rows = qs.camera_export(events)
     assert [r["event_type"] for r in rows] == ["sensor.health", "vision.person.entered", "vision.person.exited"]
