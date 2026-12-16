@@ -552,8 +552,10 @@ the API, the scripts and about 90 lines of tests.
    hash chain cannot fork across processes (tested with four connections writing at once). `verify_rollups` reads both sides
    in one `REPEATABLE READ` snapshot.
 8. *Retry.* `transient_errors` is `psycopg.OperationalError`: lost connection, disk full, lock wait, deadlock, serialization
-   failure. Ingest does not acknowledge those, as with SQLite. Core does **not** reconnect: after the server drops the
-   connection every call raises until core is restarted (the container restart policy does that).
+   failure. Ingest does not acknowledge those, as with SQLite. A connection the server drops is replaced at the
+   next statement outside a transaction (2026-12-16 audit; before that every call raised until core was restarted); the
+   transaction that was open on it fails and is not acknowledged. A malformed address is reported without the address
+   (libpq echoed it whole, password included).
 9. *Size.* `pg_database_size(current_database())`: the whole database, not only core's tables.
 10. *Deletion.* **Weaker than SQLite, and this is the main reason to keep SQLite for sites that make erasure promises.**
     SQLite runs `secure_delete` and truncates the WAL, so a deleted row is overwritten. On PostgreSQL a delete leaves a dead
@@ -574,7 +576,7 @@ image with `--pull=never`). The default CI run therefore does **not** exercise t
 psycopg 3.3, with one client.
 
 **Not done.** Any timing (the one-year summary was not run on PostgreSQL; the JSON queries cast text to `jsonb` per row, and an
-expression index or a `jsonb` column may be needed at scale); reconnecting; pooling; TLS beyond what libpq takes from the address
+expression index or a `jsonb` column may be needed at scale); pooling; TLS beyond what libpq takes from the address
 and environment; PostgreSQL 13 and older (the trigger uses `CREATE OR REPLACE TRIGGER`, 14+); a migration of an existing SQLite
 database (replay events through `CoreService.replay` instead); compose files, image, hash-pinned install and the
 two-host and Pi scripts, which still assume SQLite (`scripts/bench_summary.py`, `simulations` and `scripts/pi_*.py` open

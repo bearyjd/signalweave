@@ -192,3 +192,30 @@
   drawn" until the check "late answers start no further request" was added, which then fails too (4 preview requests, not 2).
   Running about 20 times
   against one API hits its login limit (429, "too many attempts"): restart the API between batches of 10.
+- [x] Round 3 audit of the code merged on 2026-12-16 (branch `feature/r3-audit-new-code`; probes and mutation, synthetic data, one host). Four fixes, each reproduced first:
+  - PostgreSQL storage: (1) a malformed address (`postgresql://u:pw@[::1`) was echoed whole, password included, in psycopg's
+    `ProgrammingError`; now `ValueError("the PostgreSQL address cannot be parsed")` and refused-connection errors have the address and
+    password replaced. (2) After the server dropped the connection every call raised until a restart (probe: `pg_terminate_backend`, then
+    two ingests both raised); a dropped connection is now replaced at the next statement outside a transaction (the open one fails, is
+    not acknowledged, and is retried by the edge). (3) The connection no longer leaks when `SET lock_timeout` fails. Tests in
+    `tests/test_postgres.py` (10 pass against PostgreSQL 16 in podman; with the old `storage_pg.py` the lost-connection and address tests fail).
+  - Container plugins: podman's `--memory N` alone leaves swap at N more (measured `memory.swap.max` 67108864 with `--memory 64m`, on a host
+    with 8 GB swap all in use); the command line now has `--memory-swap` equal to `--memory` (measured 0). Argv test updated;
+    `tests/container_backend_smoke.sh` passes with real podman and leaves no `sw-plugin-` container.
+  - Baseline: `detect_anomalies(min_history=0)` raised `StatisticsError` (median of nothing); it now needs at least one prior day.
+    Weekdays are parsed once instead of per pair of days: 400 days 59 ms to 10 ms. Test added. One-year summary: 1.23 s median of 7 at load 17-19
+    on 20 cores (not idle; the 1.5 s target holds even so, `scripts/bench_summary.py --days 365`); on an idle machine 0.75 s was measured earlier.
+  - Looked at, no defect found: SQL placeholders (`?` to `%s`, `%` doubled; JSON paths go through `_checked`; all values are bound), a NUL
+    in any identifier field is refused by validation before storage, the two rain triggers against SQLite on the simulated days (existing
+    tests), advisory-lock timeout (10 s, `LockNotAvailable`, transaction state reset), no connection left open after the tests, events from
+    a container are validated by the same `_checked` as the process backend (existing test), the container has no network, `--read-only`,
+    no capabilities, `no-new-privileges`, pids and cpu limits, DST and short or empty series in `rain_by_day`, `hour_of_week_baseline` and `detect_anomalies`.
+  - [ ] Unverified, not fixed (could not be reproduced here, or a design change): a plugin container is not swept if the edge itself is killed
+    with SIGKILL while the plugin ignores EOF on stdin (the `signalweave.plugin=1` label would allow a sweep by an owner id; a sweep without one could
+    stop another edge's containers); a failed `podman rm -f` is not retried; `read_paths` may name any directory, including one with a unix socket
+    (the operator's config, not the plugin's); a fall-back hour on a DST day counts both 02:00 hours in one cell of the hour-of-week baseline.
+  - [ ] Unverified, not fixed, dashboard zone editor (no browser here: Playwright is not installed, so `tests/dashboard_smoke.py` was not run): `refresh` takes
+    `previewGen` after the preview fetch resolves, so two overlapping fetches could leave the older frame as the backdrop; if the fetch itself fails (network)
+    the old frame stays behind the editor until the next success; a zero-width map would give `NaN` corners (the click cannot happen then). Read
+    from the code only: `textContent` only, no external assets (CSP `default-src 'self'`, `Cache-Control: no-store`), the backdrop is the server's
+    already-masked frame, corners are clamped to 0..1, and the frame is dropped on sign-out. PostgreSQL and the one-year summary on PostgreSQL remain unmeasured.

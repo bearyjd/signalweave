@@ -280,3 +280,10 @@ def test_summary_queries_read_only_what_the_analytics_use():
     assert core.rain_observations((T0 + timedelta(days=1)).isoformat().replace("+00:00", "Z")) == rains[1:]
     assert weather_effect({"2026-01-05": 3, "2026-01-06": 9}, rains) == weather_effect(
         {"2026-01-05": 3, "2026-01-06": 9}, core.events("weather.observation", since=since))
+
+
+def test_baseline_with_no_required_history_does_not_crash():
+    """min_history=0 used to reach median([]) on the first day of a weekday and raise StatisticsError."""
+    from signalweave_analytics.baseline import detect_anomalies
+    out = detect_anomalies({"2026-01-01": 1, "2026-01-08": 1, "2026-01-15": 5}, min_history=0)
+    assert [r["status"] for r in out][0] == "insufficient_data" and out[-1]["baseline"] == 1
