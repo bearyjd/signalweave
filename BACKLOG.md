@@ -142,7 +142,10 @@
   skipped without `SW_TEST_PG_DSN`, so the default CI run does not cover this backend; no timing (the one-year summary was not
   run on it); deletion is **weaker** than SQLite's (no `secure_delete`; dead tuples until VACUUM, old images stay in WAL,
   replicas and backups); core does not reconnect after a lost connection; not in the image, lock files, compose files or the
-  two-host/Pi scripts; the API and dashboard were not run against it; only PostgreSQL 16 with one client.
+  two-host/Pi scripts; the API and dashboard were not run against it; only PostgreSQL 16 with one client. SQLite path
+  unchanged: one-year summary on the same database, median of 5, base 0.879 and 0.844 s, this branch 0.855 and 0.848 s
+  (load about 3, 2026-12-16). CI as run here: ruff clean, `node --check` clean, pytest 678 passed, 8 skipped (7 PostgreSQL
+  tests without `SW_TEST_PG_DSN`, one other); with a server, `tests/postgres_run.sh`: 7 passed.
 - [x] Dashboard: a failed sign-out (server error or unreachable) now clears the page and says the session was not ended.
 - [x] Tests: the thresholds of tests/two_host/baseline.sh depended on the simulated time of day. The scenario now runs the
   shipped sensors plus a simulated weather sensor every 2 s; thresholds unchanged, waits back to 45 tries. Computed with
