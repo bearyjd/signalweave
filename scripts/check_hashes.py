@@ -5,8 +5,8 @@ Fails (exit 1) when:
 - a requirements-<flavour>.txt entry is not `name==version` with a sha256 hash, or there is an index/URL/editable line;
 - a version differs from infrastructure/docker/constraints.txt, or vision is not a superset of base;
 - the Dockerfile does not install with --require-hashes and --only-binary=:all:.
-GitHub actions not pinned by a full commit id are listed as a notice, not a failure: no id could be verified offline,
-so none are pinned yet (see the TODO in .github/workflows/ci.yml).
+- a GitHub action in .github/workflows is referenced by a tag or branch instead of `owner/name@<40 hex>` (local `./`
+  actions and `docker://` references are not checked).
 Usage: python scripts/check_hashes.py
 """
 from __future__ import annotations
@@ -25,6 +25,16 @@ USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
 
 def norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def action_errors(ref: str) -> list[str]:
+    """Problems with one `uses:` value: it must be `owner/name[/path]@<40 hex>`. Local and docker:// are skipped."""
+    ref = ref.strip("\"'")
+    if ref.startswith(("./", "docker://")):
+        return []
+    if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref):
+        return [f"action not pinned by a 40-hex commit id: {ref}"]
+    return []
 
 
 def parse_requirements(path: Path, errors: list[str]) -> dict[str, tuple[str, int]]:
@@ -91,8 +101,8 @@ def check() -> tuple[list[str], list[str]]:
     for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
         for n, line in enumerate(wf.read_text().splitlines(), 1):
             m = USES.match(line)
-            if m and not re.search(r"@[0-9a-f]{40}$", m.group(1)):
-                notices.append(f"{wf.name}:{n}: action not pinned by commit id: {m.group(1)}")
+            if m:
+                errors.extend(f"{wf.name}:{n}: {e}" for e in action_errors(m.group(1)))
     return errors, notices
 
 

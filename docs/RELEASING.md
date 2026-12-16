@@ -124,7 +124,17 @@ uv pip compile pyproject.toml --extra mqtt --extra api --extra vision --universa
 python scripts/check_hashes.py     # offline: every entry hashed, versions equal constraints.txt, Dockerfile flags
 ```
 `scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. The image build with these
-files has **not been run**. GitHub actions are still referenced by tag (TODO in `ci.yml`); Dependabot and Renovate propose version bumps for them, which would replace pins, so settle one tool before pinning.
+files has **not been run**. 
+
+### GitHub actions
+Every action in `.github/workflows/` is pinned by full commit id with the tag in a trailing comment
+(`uses: owner/name@<40 hex>  # v4.4.0`); `scripts/check_hashes.py` fails on a tag or branch reference. Dependabot
+(`github-actions`, weekly) is the one tool for updates; it rewrites the id and the comment together. Renovate is not
+used. To pin by hand: `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`, dereference an annotated tag
+(`git/tags/<sha>`, field `object.sha`), then check with `gh api repos/<owner>/<repo>/commits/<sha>`. The ids were
+looked up and verified that way on 2026-12-16 (the latest release of each major version already in use).
+`dependabot.yml` ignores major and minor version bumps of the `python` base image (3.12 to 3.13 is a minor change) (hashes and Pi runs were checked against
+3.12-slim) and the `latest` tag of `prom/prometheus`. Dependabot has not yet been seen to open a PR here.
 
 ### Signing an image (procedure only; not done, not tested)
 No image is published and none has been signed. When one is, per ADR-0013: create a cosign key pair once and keep

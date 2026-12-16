@@ -22,3 +22,31 @@ def test_unhashed_and_unpinned_entries_fail(tmp_path):
     assert any("bare has no --hash" in e for e in errors)
     assert any("loose>=3" in e for e in errors)
     assert any("--index-url" in e for e in errors)
+
+
+def test_actions_must_be_pinned_by_commit_id():
+    sha = "a" * 40
+    assert check_hashes.action_errors(f"actions/checkout@{sha}") == []
+    assert check_hashes.action_errors(f"github/codeql-action/init@{sha}") == []
+    assert check_hashes.action_errors("./local-action") == []
+    assert check_hashes.action_errors("docker://alpine:3.20") == []
+    for bad in ("actions/checkout@v4", "actions/checkout@main", "actions/checkout", f"actions/checkout@{sha[:39]}",
+                f"actions/checkout@{'A' * 40}"):
+        assert check_hashes.action_errors(bad), bad
+
+
+def test_workflow_with_a_tag_fails(tmp_path, monkeypatch):
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "x.yml").write_text("jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n")
+    monkeypatch.setattr(check_hashes, "ROOT", tmp_path)
+    errors, _ = check_hashes.check()
+    assert any("x.yml:4" in e and "actions/checkout@v4" in e for e in errors)
+
+
+def test_dependabot_ignores_python_minor_and_major_bumps():
+    # python:3.12-slim -> 3.13-slim is a semver minor change; ignoring only major would let it through.
+    text = (ROOT / ".github" / "dependabot.yml").read_text()
+    block = text.split("dependency-name: python", 1)[1].split("- package-ecosystem", 1)[0]
+    assert "version-update:semver-major" in block
+    assert "version-update:semver-minor" in block
