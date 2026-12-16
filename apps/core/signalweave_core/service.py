@@ -1,4 +1,4 @@
-"""Core ingest + storage (SQLite for the MVP; TimescaleDB is a later ADR-gated option)."""
+"""Core ingest + storage (SQLite only; the engine-specific part is behind storage.py, ADR-0017)."""
 from __future__ import annotations
 
 import hashlib
@@ -16,6 +16,8 @@ from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import validate_settings
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
 from signalweave_sdk import seconds_since
+
+from .storage import open_storage
 
 MAX_PAYLOAD = 64 * 1024
 KNOWN_FIELDS = frozenset({"<root>", "event_id", "schema_version", "sensor_id", "node_id", "event_type",
@@ -143,10 +145,8 @@ class CoreService:
                  backfill: bool = True):
         """backfill: fill a rollup that an older database lacks, holding the write lock while it does.
         Core does; the API passes False, so that it can never stall core's ingest."""
-        self.db = sqlite3.connect(db_path, timeout=10, check_same_thread=check_same_thread)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not just unlinked
-        self.db.executescript(SCHEMA + ROLLUP_SCHEMA)
+        self.storage = open_storage(db_path, SCHEMA + ROLLUP_SCHEMA, check_same_thread=check_same_thread)
+        self.db = self.storage.connection
         if backfill:
             self._backfill_rollups()
         self.profile = profile
@@ -212,7 +212,7 @@ class CoreService:
         """
         try:
             return self._ingest(payload, now, source_node)
-        except sqlite3.OperationalError:
+        except self.storage.transient_errors:
             raise  # transient (disk full, locked): do not acknowledge, the edge will retry
         except Exception as exc:  # noqa: BLE001 - no input may stop core
             log.warning("rejected an event that raised %s", type(exc).__name__)
@@ -635,9 +635,7 @@ class CoreService:
         return sum(len(tracks) for camera, tracks in inside.items() if camera not in failed)
 
     def storage_stats(self) -> dict:
-        (pages,) = self.db.execute("PRAGMA page_count").fetchone()
-        (size,) = self.db.execute("PRAGMA page_size").fetchone()
-        return {"database_bytes": pages * size,
+        return {"database_bytes": self.storage.size_bytes(),
                 "events_by_type": dict(self.db.execute(
                     "SELECT event_type, COUNT(*) FROM events GROUP BY event_type ORDER BY 1")),
                 "audit_records": self.db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]}
@@ -646,12 +644,11 @@ class CoreService:
         return self.db.execute("SELECT MAX(ts) FROM events").fetchone()[0]
 
     def close(self) -> None:
-        self.db.close()
+        self.storage.close()
 
     # -- retention and deletion --------------------------------------------
     def _truncate_wal(self) -> None:
-        # secure_delete cleans the database file; old row images linger in the WAL until truncated
-        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.storage.scrub_journal()
 
     def apply_retention(self, now: datetime) -> int:
         removed = 0
