@@ -557,8 +557,11 @@ adapter_is disabled && ok "recreate: $SENSOR still disabled" || soft_fail "after
 down_edge
 $PY -c "import secrets; print(secrets.token_urlsafe(48))" > "$EDGE_SECRETS/command.key"; chmod 644 "$EDGE_SECRETS/command.key"
 cmp -s "$EDGE_SECRETS/command.key" "$tmp/good.key" && die "test setup: keys equal"
+# Read the clock before "up", as for the restart and recreate above: the edge sends a burst when it starts and then
+# only 3 events at each whole minute, so a later reading can miss the burst and leave too few events in 90 s.
+T3=$(now_ts)
 up_edge "edge up with other key"
-T3=$(now_ts); wait_until 90 wait_edge_events "$T3" || die "edge not back with other key"
+wait_until 90 wait_edge_events "$T3" || die "edge not back with other key"
 SEQ4=$(push_seq "{\"adapters\":{\"$SENSOR\":{\"enabled\":true}}}"); isint "$SEQ4" || die "push 4 failed: $SEQ4"
 # wait until core has published it at least twice while the edge is up and subscribed
 wait_until 40 pub_set "$SEQ4" || die "core never published command $SEQ4"
@@ -587,10 +590,9 @@ wait_until 40 adapter_is ok && [ "$(rj "d['adapters']['$SENSOR']")" = "True" ] &
 # --- 5. node without SW_COMMAND_KEY ---------------------------------------------------------------------------------
 down_edge
 EDGE_KEY_FILE=/dev/null
+T5=$(now_ts)   # before "up", as for T3
 up_edge "edge up without key"
-# 180 s, not 90: with five stacks running at once on one machine this restart once took longer than 90 s (seen once,
-# the same step passed alone every time; the cause was not found, the edge log was empty)
-T5=$(now_ts); wait_until 180 wait_edge_events "$T5" || die "edge not back without key (container: $($ENGINE ps -a --filter "name=${EDG}" --format '{{.Names}} {{.Status}}' | tr '\n' ';'))"
+wait_until 180 wait_edge_events "$T5" || die "edge not back without key (container: $($ENGINE ps -a --filter "name=${EDG}" --format '{{.Names}} {{.Status}}' | tr '\n' ';'))"
 # an empty key file (/dev/null) is the deliberate "off" switch: no warning is logged for it by design
 keysize=$($ENGINE exec "$(ecid)" sh -c 'wc -c < /run/sw/command.key' 2>/dev/null | tr -d ' ') || keysize=ERR
 [ "$keysize" = 0 ] && ok "edge started with an empty command key (SW_COMMAND_KEY unset)" || soft_fail "edge key file size: $keysize"
