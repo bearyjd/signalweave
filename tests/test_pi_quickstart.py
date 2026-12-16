@@ -315,6 +315,7 @@ def test_a_whole_run_passes_all_six_checks_and_leaves_nothing(tmp_path, monkeypa
     written = "".join(f.read_text() for f in out.iterdir() if f.is_file())
     assert run.password not in written and "token-token" not in written
     assert "| pass |" in (out / "SUMMARY.md").read_text()
+    assert not (out / "camera-events.jsonl").exists()  # no real camera, nothing to export
 
 
 def test_a_second_run_is_refused_before_it_asks_or_touches_anything(tmp_path, monkeypatch):
@@ -462,3 +463,52 @@ def test_camera_arguments_are_checked(args):
 def test_no_camera_by_default_and_two_python_directories_are_accepted():
     a = qs.parse_args(["--host", "u@pi", "--pi-pythonpath", "/a/b:/c"])
     assert a.camera is None and a.camera_model is None and a.pi_pythonpath == "/a/b:/c"
+
+
+def cam_event(kind, second, track=None, direction=None, dwell=None, flags=()):
+    e = {"event_id": f"cam-{kind}-{second}", "event_type": kind, "sensor_id": "node-pi-webcam",
+         "timestamp": f"2026-12-14T09:01:{second:02d}.000Z", "quality": {"flags": list(flags)},
+         "provenance": {"synthetic": False, "adapter": "camera"}, "metadata": {}}
+    for k, v in (("track_id", track), ("direction", direction), ("dwell_s", dwell)):
+        if v is not None:
+            e["metadata"][k] = v
+    return e
+
+
+def test_camera_export_keeps_only_the_webcams_listed_fields_in_time_order():
+    events = [cam_event("vision.person.exited", 20, "t2", "right", 4.5),
+              cam_event("vision.person.entered", 10, "t2", "left"), event(3), health("node-pi-cam", synthetic=True), health("node-pi-webcam")]
+    events[1]["metadata"]["secret_note"] = "x"
+    rows = qs.camera_export(events)
+    assert [r["event_type"] for r in rows] == ["sensor.health", "vision.person.entered", "vision.person.exited"]
+    assert len(rows) == 3
+    assert all(set(r) <= {"event_type", "ts", "track_id", "direction", "dwell_s", "flags"} for r in rows)
+    out = [r for r in rows if r["event_type"] == "vision.person.exited"][0]
+    assert out == {"event_type": "vision.person.exited", "ts": "2026-12-14T09:01:20.000Z", "track_id": "t2",
+                   "direction": "right", "dwell_s": 4.5, "flags": []}
+    assert "secret_note" not in json.dumps(rows) and "event_id" not in json.dumps(rows)
+
+
+def test_a_run_with_a_camera_writes_the_export_before_the_database_goes(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests/dashboard_smoke.py").write_text("SW_IGNORE_TLS")
+    monkeypatch.setattr(qs, "ROOT", repo)
+    monkeypatch.setattr(qs, "Api", HappyApi)
+    out = tmp_path / "evidence"
+    out.mkdir()
+    shell = HappyShell()
+    shell.events += [health("node-pi-webcam"), cam_event("vision.person.entered", 10, "t1", "left"),
+                     cam_event("vision.person.exited", 15, "t1", "left", 5.0, ["low_light"])]
+    run, _ = make_run(out, monkeypatch, shell, *CAMERA)
+    now = [0.0]
+    run.clock = lambda: now[0]
+    run.sleep = lambda s: now.__setitem__(0, now[0] + s)
+    assert run.main() == 0, (run.errors, run.checks)
+    rows = [json.loads(line) for line in (out / "camera-events.jsonl").read_text().splitlines()]
+    assert [r["event_type"] for r in rows] == ["sensor.health", "vision.person.entered", "vision.person.exited"]
+    assert rows[2]["flags"] == ["low_light"] and rows[2]["dwell_s"] == 5.0
+    assert json.loads((out / "results.json").read_text())["camera_events_exported"] == 3
+    assert shell.calls.index(next(c for c in shell.calls if "select body" in c)) < \
+        shell.calls.index(next(c for c in shell.calls if c.endswith("down -v")))
+
