@@ -135,3 +135,28 @@ def test_first_run_camera_sensor_id_is_judged_for_completeness(tmp_path):
     firstrun.use(path, "cam", "camera", {})
     ids = [a.sensor_id for a in build_adapters(load(str(path), {}))]
     assert "node-1-cam" in ids and "node-1-cam".endswith("-cam")
+
+
+def test_documented_commands_take_config_after_the_subcommand(tmp_path, capsys):
+    cfg = str(tmp_path / "edge.toml")  # the form docs/DEPLOYMENT.md shows
+    assert firstrun.main(["init", "--config", cfg, "--node-id", "node-pi"]) == 0
+    assert firstrun.main(["status", "--config", cfg]) == 0
+    assert firstrun.main(["use", "gps", "gpsd", "--config", cfg]) == 0
+    assert firstrun.main(["remove", "wx", "--config", cfg]) == 0
+    capsys.readouterr()
+    assert firstrun.main(["status", "--config", cfg]) == 0
+    assert "wx" not in capsys.readouterr().out
+
+
+def test_remove_drops_one_sensor_and_keeps_the_rest(tmp_path):
+    text = firstrun.first_run_text("node-1") + '\n[extra]\nk = 1\n'
+    out = firstrun.drop(text, "wx")
+    assert [s["id"] for s in firstrun.sensors(out)] == ["gps", "sdr", "cam"]
+    assert tomllib_loads(out)["node"]["id"] == "node-1" and tomllib_loads(out)["extra"] == {"k": 1}
+    with pytest.raises(FirstRunError):
+        firstrun.drop(text, "nope")
+
+
+def tomllib_loads(text):
+    import tomllib
+    return tomllib.loads(text)

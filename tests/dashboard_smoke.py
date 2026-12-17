@@ -411,7 +411,7 @@ def first_run(page, tab, role: str) -> None:
         check(f"{role} first run: each real sensor row says real",
               page.locator("#sensors td:text-is('real')").count() == real, real)
         stats = page.locator("#stats .simbadge").count()
-        if fr["state"] == "mixed":
+        if mixed:
             check(f"{role} first run: with both kinds the figures are the real data's and say so",
                   stats == 0 and "(real only)" in page.inner_text("#stats"), page.inner_text("#stats"))
         else:
@@ -429,7 +429,7 @@ def first_run(page, tab, role: str) -> None:
         def total() -> int:  # what the arrivals chart adds up to
             return page.evaluate(f"() => {CHART_TOTAL}")
 
-        mixed = fr["state"] == "mixed" or summary["provenance"]["mixed"]
+        mixed = summary["provenance"]["mixed"]  # what the page decides on: vehicle events of both kinds, not sensors
         check(f"{role} first run: the source choice is offered only when both kinds exist",
               page.locator("#sourcebar").is_visible() == mixed, summary["provenance"])
         badges = page.locator("section[data-tab=Activity] h2 .simbadge").count()
@@ -470,9 +470,13 @@ def first_run(page, tab, role: str) -> None:
 
         tab("Radio")
         rf = get("/api/rf?hours=24")["provenance"]
+        rf_mixed = rf["real"] > 0 and rf["simulated"] > 0  # then the page starts on the real measurements
         check(f"{role} first run: Radio is labelled when its data includes simulated measurements",
               page.locator("#rf-source").is_visible() == (rf["simulated"] > 0)
-              and (rf["simulated"] == 0 or page.locator("#rf h2 .simbadge").count() >= 1), rf)
+              and (rf["simulated"] == 0 or (page.locator("#rf h2 .simbadge").count() >= 1) != rf_mixed), rf)
+        check(f"{role} first run: Radio offers the source choice only with both kinds, starting on real",
+              page.locator("#rfbar").is_visible() == rf_mixed
+              and (not rf_mixed or page.input_value("#rfpick") == "real"), rf)
         if role == "admin":
             tab("Admin")
             adapters, nodes = get("/api/adapters"), get("/api/nodes")

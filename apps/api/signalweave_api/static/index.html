@@ -64,6 +64,11 @@
 
   <section data-tab="Radio" hidden>
     <p class="muted">Receive-only, aggregate measurements. No identifiers or content.</p>
+    <div id="rfbar" class="sourceline" hidden>
+      <label>Data shown <select id="rfpick" aria-label="Data shown on the radio page">
+        <option value="real">Real only</option><option value="simulated">Simulated only</option>
+        <option value="all">Real and simulated together</option></select></label>
+    </div>
     <p id="rf-source" class="sourceline" hidden></p>
     <div id="rf"></div>
   </section>

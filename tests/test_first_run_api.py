@@ -191,3 +191,20 @@ def test_home_assistant_labels_simulated_only_data_and_ignores_simulated_sensors
     core = CoreService(str(mixed / "core.db"))
     assert dict(homeassistant.messages(core, NOW, ZoneInfo("UTC")))["signalweave/v1/state/data_source"] == "mixed"
     core.close()
+
+
+def test_radio_data_can_be_told_apart_by_source(tmp_path):
+    db = str(tmp_path / "core.db")
+    core = CoreService(db)
+    meta = {"band": "ism_915", "noise_floor_dbm": -90, "occupancy": 0.9}
+    say(core, "sdr", "n", synthetic=True, kind="rf.band_power", meta={**meta, "power_dbm": -70}, minutes_ago=3)
+    say(core, "sdr", "n", synthetic=False, kind="rf.band_power", meta={**meta, "power_dbm": -40}, minutes_ago=2)
+    core.close()
+    AuthStore(str(tmp_path / "auth.db")).set_user("viewer", PW, "viewer")
+    c = client(create_app(db, str(tmp_path / "auth.db"), secure_cookie=False))
+    power = {s: [p[1] for p in c.get(f"/api/rf?hours=24&source={s}").json()["band_power"].get("ism_915", [])]
+             for s in ("all", "real", "simulated")}
+    assert power == {"all": [-70, -40], "real": [-40], "simulated": [-70]}
+    both = c.get("/api/rf?hours=24&source=real").json()
+    assert both["source"] == "real" and both["provenance"] == {"real": 1, "simulated": 1}  # the counts stay whole
+    assert c.get("/api/rf?source=bogus").status_code == 422

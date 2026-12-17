@@ -155,7 +155,7 @@ $("#zonesend").onclick = async () => {
 // simulated, a banner that cannot be dismissed. The server sends codes; the texts are fixed here.
 const BANNER_TEXT = {
   simulated: "Showing simulated data: enable your real sensors.",
-  mixed: "Showing simulated and real data together: switch the remaining simulated sensors to real ones.",
+  mixed: "Showing simulated and real data together: switch the remaining simulated sensors to real ones (the weather sensor has no real type: remove it).",
   empty: "No data yet.",
   silent: "No sensor has reported recently.",
 };
@@ -165,7 +165,9 @@ const NEXT_STEP_TEXT = {
   enable_real: "Next step: on the node, run 'python -m signalweave_edge.firstrun use <sensor> <real type>' for one sensor, then restart the node (docs/DEPLOYMENT.md, First run).",
   finish_switching: "Next step: switch the sensors still marked SIMULATED the same way, or leave them as they are.",
 };
-let frTimer = null, activitySource = null;  // activitySource: which data the Activity charts show (null: not chosen yet)
+// activitySource, rfSource: which data the Activity charts and the Radio page show (null: not decided yet);
+// *Chosen: the viewer picked it, so real data appearing later does not move it
+let frTimer = null, activitySource = null, rfSource = null, activityChosen = false, rfChosen = false;
 
 const simBadge = () => el("span", "SIMULATED", "simbadge");
 const dataCell = (synthetic) => { const td = el("td"); if (synthetic) td.append(simBadge()); else td.textContent = "real"; return td; };
@@ -191,14 +193,17 @@ async function refreshFirstRun() {
   const mine = session;  // a refresh that outlives its sign-in must neither draw nor start another round
   clearTimeout(frTimer);
   try { drawFirstRun(await api("/api/first-run")); } catch { /* the banner keeps what it showed; a sign-out clears it */ }
-  if (mine === session) frTimer = setTimeout(() => refreshFirstRun(), 10000);
+  if (mine === session) {  // calls overlap (every tab click starts one): only the last timer set may live
+    clearTimeout(frTimer);
+    frTimer = setTimeout(() => refreshFirstRun(), 10000);
+  }
 }
 
 function forgetFirstRun() {
   clearTimeout(frTimer);
-  activitySource = null;
+  activitySource = rfSource = null; activityChosen = rfChosen = false;
   $("#simbanner").hidden = true; $("#simbanner").replaceChildren();
-  ["#overview-source", "#sourcebar", "#progresscard", "#rf-source"].forEach((s) => { $(s).hidden = true; });
+  ["#overview-source", "#sourcebar", "#progresscard", "#rf-source", "#rfbar"].forEach((s) => { $(s).hidden = true; });
   ["#overview-source", "#progress", "#sourcenote", "#rf-source"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("h2 .simbadge").forEach((n) => n.remove());
 }
@@ -208,7 +213,9 @@ function forgetFirstRun() {
 async function activityData() {
   const get = (src) => api(`/api/summary?days=90&source=${src}`);
   let s = await get(activitySource ?? "all");
-  if (activitySource === null || (!s.provenance.mixed && activitySource !== "all")) {
+  // not chosen by the viewer: real data once there is any real data beside the simulated, "all" while there is one kind
+  if (activitySource === null || (!s.provenance.mixed && activitySource !== "all")
+      || (!activityChosen && s.provenance.mixed && activitySource === "all")) {
     activitySource = s.provenance.mixed ? "real" : "all";
     if (s.source !== activitySource) s = await get(activitySource);
   }
@@ -218,7 +225,7 @@ async function activityData() {
   markHeadings($("section[data-tab=Activity]"), s.provenance.simulated > 0 && activitySource !== "real");
   return s;
 }
-$("#sourcepick").onchange = (ev) => { activitySource = ev.target.value; activity().catch(unlessSignedOut); };
+$("#sourcepick").onchange = (ev) => { activitySource = ev.target.value; activityChosen = true; activity().catch(unlessSignedOut); };
 
 async function drawProgress() {
   const p = await api(`/api/progress?days=90&source=${activitySource ?? "all"}`);
@@ -362,7 +369,15 @@ function waterfall(rows) {
 }
 
 async function radio() {
-  const data = await api("/api/rf?hours=24"), box = $("#rf");
+  const get = (src) => api(`/api/rf?hours=24&source=${src}`);
+  let data = await get(rfSource ?? "all");
+  const mixed = data.provenance.real > 0 && data.provenance.simulated > 0;  // radio measurements of both kinds
+  if (rfSource === null || (!mixed && rfSource !== "all") || (!rfChosen && mixed && rfSource === "all")) {
+    rfSource = mixed ? "real" : "all";
+    if (data.source !== rfSource) data = await get(rfSource);
+  }
+  $("#rfbar").hidden = !mixed; $("#rfpick").value = rfSource;
+  const box = $("#rf");
   const cards = [];
   for (const band of new Set([...Object.keys(data.band_power), ...Object.keys(data.spectrum)])) {
     const card = el("div", null, "card"), points = data.band_power[band] || [];
@@ -377,10 +392,12 @@ async function radio() {
   }
   box.replaceChildren(...(cards.length ? cards : [el("p", "No radio data yet.", "muted")]));
   const sim = data.provenance.simulated, real = data.provenance.real;  // the radio data cannot be filtered: label it
-  markHeadings(box, sim > 0);
+  markHeadings(box, sim > 0 && rfSource !== "real");
   $("#rf-source").hidden = !sim;
   $("#rf-source").replaceChildren(...(sim ? [simBadge(), el("span", `${sim} simulated and ${real} real measurement(s) in the last 24 hours.`)] : []));
 }
+
+$("#rfpick").onchange = (ev) => { rfSource = ev.target.value; rfChosen = true; radio().catch(unlessSignedOut); };
 
 async function admin() {
   if (!me) return;

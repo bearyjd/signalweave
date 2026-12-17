@@ -85,21 +85,26 @@ python -m signalweave_edge.firstrun use sdr sdr                       # SoapySDR
 python -m signalweave_edge.firstrun use cam camera --set source=/dev/video0 --set detector=yolox \
     --set model=/models/yolox_nano.onnx                                # --set takes JSON or text
 python -m signalweave_edge.firstrun use gps sim-gps                   # and back
+python -m signalweave_edge.firstrun remove wx                         # drop a sensor with no real type
 ```
 then restart the node. The command reads the result back the way the node does before it replaces the file
 (`edge.toml.bak` keeps the previous one), and never opens a device or a connection: whether the radio, camera or
 gpsd works shows when the node starts, in its log and in Admin, Adapters. `camera` starts with `detector = "motion"`
 (no model file, motion events only: use `yolox` for vehicles). `presence` and plugins need settings of their own:
-write those blocks by hand. Nothing here is measured on hardware: a switched sensor is `hardware-dependent` or
+write those blocks by hand. **There is no real weather adapter**: the simulated weather sensor `wx` cannot be
+switched, so the banner says "mixed" until you `remove wx` and the sensor has been silent for 15 minutes. After that the
+rain comparison has no weather source (its card keeps asking for wet and dry days that can only come from the simulated sensor). Nothing here is measured on hardware: a switched sensor is `hardware-dependent` or
 `experimental` as docs/HARDWARE.md says, never `proven`.
 
 ### Mixing simulated and real data
-The Activity charts never add the two together by accident. While both exist, the page starts on real data and offers
+The Activity charts never add the two together by accident. While both exist, the page starts on real data (also when a
+real sensor starts reporting while the page is open, unless the viewer has already chosen) and offers
 "Real only", "Simulated only" or "Real and simulated together" (and Overview's figures are the real data's, marked
 "(real only)"). `/api/summary` and `/api/progress` take `source=all|real|simulated` (default `all`); the summary also
 says how many real and simulated vehicle events its window holds (`provenance`). `/api/first-run` gives the state
 (`empty`, `simulated`, `mixed`, `real`) and a next-step code, `/api/sensors` a `synthetic` flag per sensor (the newest
-event decides, so a sensor switched to real counts as real at once), and `/api/rf` the counts for the radio page.
+event decides, so a sensor switched to real counts as real at once), and `/api/rf` the counts for the radio page. `/api/rf` also takes `source=all|real|simulated`; the Radio page starts on
+real measurements when both kinds exist and offers the same three choices.
 
 ### Learning progress
 Activity has a "Learning progress" card, from `/api/progress` (any signed-in role): for the unusual-days baseline

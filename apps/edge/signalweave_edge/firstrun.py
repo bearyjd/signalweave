@@ -2,13 +2,15 @@
 
     python -m signalweave_edge.firstrun init   [--config edge.toml] [--node-id node-1] [--force]
     python -m signalweave_edge.firstrun status [--config edge.toml]
+    python -m signalweave_edge.firstrun remove <sensor-id> [--config edge.toml]
     python -m signalweave_edge.firstrun use <sensor-id> <adapter-type> [--set key=value ...] [--config edge.toml]
 
 `init` writes a config in which every sensor is a labelled simulated adapter (`sim-*`; their events carry
 provenance.synthetic = true, and the dashboard marks them SIMULATED). `use` changes ONE adapter block of that file to
 another type, keeping its id, so nothing else has to be edited; the previous file is kept as `<config>.bak`. Nothing
 here opens a device or a network connection: the new adapter is only tried when the node starts. Restart the node
-afterwards. `use <id> sim-<kind>` goes back.
+afterwards. `use <id> sim-<kind>` goes back. There is no real weather adapter: `remove wx` drops the simulated
+weather sensor, which is the only way to reach a first-run state with real sensors alone.
 """
 from __future__ import annotations
 
@@ -124,6 +126,24 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
     return out
 
 
+def drop(text: str, sensor_id: str) -> str:
+    """The config without the adapter `sensor_id`; a table after the last adapter stays."""
+    head, chunks = _split(text)
+    found = [i for i, c in enumerate(chunks) if _id(c) == sensor_id]
+    if not found:
+        have = ", ".join(str(_id(c)) for c in chunks) or "none"
+        raise FirstRunError(f"no sensor {sensor_id!r}; the file has: {have}")
+    old = chunks[found[0]]
+    m = re.search(r"(?m)^\[(?!\[adapter\]\])(?!adapter[.\]])", old)
+    chunks[found[0]] = old[m.start():] if m else ""
+    out = head + "".join(chunks)
+    try:
+        tomllib.loads(out)
+    except tomllib.TOMLDecodeError as exc:
+        raise FirstRunError(f"the result is not valid TOML ({exc}); nothing was written") from None
+    return out
+
+
 def _write(path: Path, text: str, *, backup: bool) -> None:
     if backup and path.exists():
         path.with_name(path.name + ".bak").write_text(path.read_text())
@@ -154,6 +174,21 @@ def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None
     _write(path, out, backup=True)
 
 
+def remove(path: Path, sensor_id: str) -> None:
+    if not path.exists():
+        raise FirstRunError(f"{path} does not exist; run `init` first")
+    out = drop(path.read_text(), sensor_id)
+    tmp = path.with_name(path.name + ".check")
+    tmp.write_text(out)
+    try:
+        load(str(tmp), {})
+    except (ValueError, KeyError) as exc:
+        raise FirstRunError(f"the node would not accept the result ({exc}); nothing was changed") from None
+    finally:
+        tmp.unlink()
+    _write(path, out, backup=True)
+
+
 def parse_setting(item: str) -> tuple[str, Any]:
     key, sep, raw = item.partition("=")
     if not sep or not re.fullmatch(r"[a-z][a-z0-9_]*", key):
@@ -168,11 +203,16 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m signalweave_edge.firstrun", description=__doc__.split("\n\n")[0])
     ap.add_argument("--config", default=os.environ.get("SW_EDGE_CONFIG", "edge.toml"))
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("init", help="write a config with simulated sensors only")
+    # --config also after the subcommand, as docs/DEPLOYMENT.md writes it (SUPPRESS keeps a value given before it)
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--config", default=argparse.SUPPRESS)
+    p = sub.add_parser("init", parents=[shared], help="write a config with simulated sensors only")
     p.add_argument("--node-id", default=os.environ.get("SW_NODE_ID", "node-1"))
     p.add_argument("--force", action="store_true")
-    sub.add_parser("status", help="list each sensor and whether it is simulated")
-    p = sub.add_parser("use", help="switch one sensor to another adapter type")
+    sub.add_parser("status", parents=[shared], help="list each sensor and whether it is simulated")
+    p = sub.add_parser("remove", parents=[shared], help="drop one sensor (the simulated weather has no real type)")
+    p.add_argument("sensor_id")
+    p = sub.add_parser("use", parents=[shared], help="switch one sensor to another adapter type")
     p.add_argument("sensor_id")
     p.add_argument("adapter_type")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a setting (JSON or text)")
@@ -185,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "use":
             use(path, a.sensor_id, a.adapter_type, dict(parse_setting(s) for s in a.set))
             print(f"{a.sensor_id} is now {a.adapter_type}. Restart the node to apply it (old file: {path}.bak).")
+        elif a.cmd == "remove":
+            remove(path, a.sensor_id)
+            print(f"{a.sensor_id} is removed. Restart the node to apply it (old file: {path}.bak).")
         else:
             for s in sensors(path.read_text()):
                 print(f"{s['id']:<12} {s['type']:<12} {'SIMULATED' if s['simulated'] else 'real'}")

@@ -352,8 +352,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return out
 
     @app.get("/api/rf")
-    def rf(hours: float = Query(24, gt=0, le=24 * 7), who=Depends(viewer), c: CoreService = Depends(core)):
-        since = window(c, hours)
+    def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),
+           who=Depends(viewer), c: CoreService = Depends(core)):
+        """`source`: all (the default), real or simulated measurements only; `provenance` always counts both."""
+        since, syn = window(c, hours), SOURCES[source]
 
         def thin(rows: list) -> list:
             """At most RF_POINTS rows spread over the whole window, always including the newest."""
@@ -361,15 +363,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return rows[::-1][::step][::-1]
 
         power: dict[str, list] = {}
-        for e in c.events("rf.band_power", since=since):
+        for e in c.events("rf.band_power", since=since, synthetic=syn):
             m = e["metadata"]
             power.setdefault(m["band"], []).append(
                 [e["timestamp"], m["power_dbm"], m["noise_floor_dbm"], m["occupancy"]])
         spectrum: dict[str, list] = {}
-        for e in c.events("rf.spectrum", since=since):
+        for e in c.events("rf.spectrum", since=since, synthetic=syn):
             m = e["metadata"]
             spectrum.setdefault(m["band"], []).append([e["timestamp"], m["bins_dbm"]])
-        return {"band_power": {k: thin(v) for k, v in power.items()},
+        return {"source": source, "band_power": {k: thin(v) for k, v in power.items()},
                 "spectrum": {k: thin(v) for k, v in spectrum.items()},
                 "provenance": c.synthetic_counts(since, "rf.")}  # the radio page labels simulated data
 
