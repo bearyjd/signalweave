@@ -90,14 +90,24 @@ ISSUE = {"id": "a" * 16, "node": "edge-1", "sensor": "cam", "cause": "failed", "
 OFFLINE = {**ISSUE, "id": "b" * 16, "node": "edge-2", "sensor": None, "cause": "node_offline", "text": "Stopped."}
 
 
-def made_up(items: list[dict], suppressed: int = 0, empty: bool = False) -> str:
+SERVER = {**ISSUE, "id": "c" * 16, "node": None, "sensor": None, "cause": "ingest_silent",
+          "text": "Several nodes stopped.", "fix": "Check that the broker and core are running."}
+CHECKING = ("<b>Core was away</b> or its clock changed, so it cannot yet say all is well: 2 nodes not heard from "
+            "since. It can say more by 12:15:00Z.")
+
+
+def made_up(items: list[dict], suppressed: int = 0, empty: bool = False, checking: str | None = None,
+            suppressed_on: str | None = "edge-2") -> str:
     nodes = {}
     for i in items:
         nodes.setdefault(i["node"], {"node": i["node"], "suppressed": 0, "issues": []})["issues"].append(i)
     if suppressed:
-        nodes["edge-2"]["suppressed"] = suppressed
+        nodes[suppressed_on]["suppressed"] = suppressed
     live = [i for i in items if not i["ignored"]]
-    return json.dumps({"status": "attention" if live else "clear", "generated": "2026-01-01T00:00:00Z",
+    return json.dumps({"status": "attention" if live else "checking" if checking else "clear",
+                       "checking": ({"nodes": 2, "until": "2026-01-01T00:15:00Z", "text": checking}
+                                    if checking else None),
+                       "generated": "2026-01-01T00:00:00Z",
                        "nodes_seen": 0 if empty else 2,
                        "counts": {"error": len(live), "warning": 0, "ignored": len(items) - len(live),
                                   "suppressed": suppressed}, "nodes": list(nodes.values())})
@@ -143,6 +153,29 @@ def attention_panel(page, tab, role: str) -> None:
     check(f"{role} attention: only ignored items is not called all clear",
           "Nothing new needs attention" in box.inner_text() and FLAGGED_NONE not in box.inner_text(),
           box.inner_text()[:60])
+    answer[0] = made_up([], checking=CHECKING)
+    refresh()
+    check(f"{role} attention: checking after core was away is not called all clear",
+          "cannot yet say all is well" in box.inner_text() and FLAGGED_NONE not in box.inner_text()
+          and "No node has reported" not in box.inner_text(), box.inner_text()[:80])
+    check(f"{role} attention: markup in the checking line stays text",
+          box.locator("b").count() == 0 and "<b>Core was away</b>" in box.inner_text()
+          and "can say more by 12:15:00Z" in box.inner_text())
+    answer[0] = made_up([{**ISSUE, "ignored": True}], checking=CHECKING)
+    refresh()
+    check(f"{role} attention: only ignored items while checking is not called nothing new",
+          "cannot yet say all is well" in box.inner_text() and "Nothing new needs attention" not in box.inner_text()
+          and FLAGGED_NONE not in box.inner_text(), box.inner_text()[:80])
+    answer[0] = made_up([ISSUE], checking=CHECKING)
+    refresh()
+    check(f"{role} attention: the items are listed and the checking line stands under them",
+          box.locator("li").count() == 1 and box.inner_text().rstrip().endswith("12:15:00Z."), box.inner_text()[-60:])
+    answer[0] = made_up([SERVER, OFFLINE], suppressed=3, suppressed_on=None)
+    refresh()
+    check(f"{role} attention: the server item has its own heading and says what is hidden under it",
+          box.locator("h3").all_inner_texts()[0] == "Server (core and broker)"
+          and "3 items from nodes that went silent at the same time are hidden under this one" in box.inner_text()
+          and "hidden while it is offline" not in box.inner_text(), box.inner_text()[:120])
     answer[0] = made_up([ISSUE, OFFLINE], suppressed=3)
     refresh()
     expect(box.locator("li")).to_have_count(2)

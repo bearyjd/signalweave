@@ -283,6 +283,21 @@
   an admin "forget node" action (ignore for up to 168 h is the only acknowledgement). `tests/dashboard_smoke.py`: 102 passed,
   0 failed (its attention checks now wait for the answer; a stale expectation of "All clear" after ignoring the only item
   was corrected); `pytest tests` 754 passed, 11 skipped; ruff clean.
+  Absence is never recovery, 2026-12-17 (four confirmed bugs, tests failed first: tests/test_attention_resume.py): T1 a gap in
+  core (restart, suspend, clock step) while a node was already offline put its `node_offline` into the clear hold, hid it, and
+  showed the wrong cause then a false all-clear; T2 a core clock step back kept a resolved issue on the list for the step plus the
+  hold, and an ignore expired late by the step; F1 after downtime a node dead for days read "Nothing is currently flagged" for
+  15 minutes; F2 nodes silenced together by a broker or ingest fault were each told to check their power. Fix is structural, not
+  four patches: rules 1 to 5 in the `attention.py` docstring. A silence item (`node_offline`, `no_data`, `ingest_silent`) and
+  `node_conflict` remember a witness (the arrival and its event id, in `settings`) and `_plan` never moves one towards
+  clearing until something arrived after it; a step of core's clock moves the stored times (back: all of them; a forward
+  gap: the clear holds only); new `checking` state (`status`, `checking{nodes, until, text}`) after core resumes, until every
+  node has reported or a full window was observed; new cause `ingest_silent`, one item for at least 2 nodes (and half the live
+  nodes) silent within 5 minutes, the nodes hidden under it with a count. Fuzz: reference rewritten from the principle, five
+  nodes, scenario families (outages, core away 7 min to 2 days, clock steps both ways 1 min to 2 days), World invariants that do
+  not use the reference; `scripts/attention_mutants.py` has 20 new mutants (each fails by a wrong answer, not a crash).
+  Not done: core's own broker connection state is not recorded, so a broker that is down while one node talked is a node item;
+  `clock_suspect` and `push_refused` still end by aging (their evidence is core's own audit and commands).
   Time-base fixes, 2026-12-17 (tests failed first): order is arrival at core (`rowid`), durations are on core's receipt clock, and
   no event timestamp is read in `attention.py` (a node clock stepping back hid a failing sensor, kept a recovered one failed, or showed a
   live node offline); a far-ahead node clock stays `clock_suspect` (its stored `node_offline` is merged into it, tested at t=60, 1200,

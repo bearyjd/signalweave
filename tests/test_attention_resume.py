@@ -245,3 +245,18 @@ def test_nodes_that_were_silent_before_a_gap_do_not_make_a_server_item(core):
     run(core, 0, 300)
     found, out = run(core, 5000, 5000 + 960)[1]
     assert {k[2] for k in found} == {"node_offline"} and len(found) == 2  # nodes, not the server, after a gap
+
+
+def test_a_name_conflict_is_not_ended_by_core_being_away(core):
+    for i, instance in enumerate([1, 2, 1, 2, 1]):
+        put(core, "n1", "n1-supervisor", "node.status", at(i),
+            {"remote_settings": True, "commands_refused": 0, "instance": instance, "boot": 1, "seq": i})
+    assert ("n1", None, "node_conflict") in look(core, 10)[0]
+    for t in (400_000, 400_030, 400_330):  # core away for days: the evidence has aged out, nothing said it ended
+        found, out = look(core, t)
+        assert ("n1", None, "node_conflict") in found and out["status"] == "attention", t
+    for i in range(6):  # the node reports, now with one install number: that is the news
+        put(core, "n1", "n1-supervisor", "node.status", at(400_400 + i),
+            {"remote_settings": True, "commands_refused": 0, "instance": 1, "boot": 2, "seq": i})
+    run(core, 400_400, 400_400 + 700)
+    assert ("n1", None, "node_conflict") not in look(core, 400_400 + 701)[0]

@@ -181,7 +181,7 @@ function attentionItem(i) {
   if (me.role === "admin") {
     const b = el("button", i.ignored ? "Stop ignoring" : "Ignore for 24 hours", "quiet");
     b.type = "button";
-    b.setAttribute("aria-label", `${i.ignored ? "Stop ignoring" : "Ignore for 24 hours"}: ${i.node} ${i.sensor || ""} ${i.cause}`.replace(/ +/g, " "));
+    b.setAttribute("aria-label", `${i.ignored ? "Stop ignoring" : "Ignore for 24 hours"}: ${i.node || "server"} ${i.sensor || ""} ${i.cause}`.replace(/ +/g, " "));
     b.onclick = () => ignoreIssue(i.ignored ? "/api/attention/unignore" : "/api/attention/ignore", i.id, b);
     li.append(b);
   }
@@ -192,18 +192,23 @@ function renderAttention(a) {
   box.replaceChildren();
   const live = a.nodes.map((g) => ({ ...g, issues: g.issues.filter((i) => !i.ignored) })).filter((g) => g.issues.length);
   const ignoredCount = a.nodes.reduce((n, g) => n + g.issues.filter((i) => i.ignored).length, 0);
+  // After core was away the list is not "clear" about nodes it has not heard from since: one fixed line, from the server
+  const checking = a.checking ? el("p", a.checking.text, "muted checking") : null;
   if (!live.length) {
-    if (a.nodes_seen === 0) box.append(el("p", "No node has reported yet, so nothing can be checked.", "muted"));
+    if (checking) box.append(checking);
+    else if (a.nodes_seen === 0) box.append(el("p", "No node has reported yet, so nothing can be checked.", "muted"));
     else if (ignoredCount) box.append(el("p", `Nothing new needs attention. ${ignoredCount} ignored item${ignoredCount === 1 ? "" : "s"} below.`, "muted"));
     else box.append(el("p", "Nothing is currently flagged.", "ok"));
   }
   for (const g of live) {
-    box.append(el("h3", g.node));
+    box.append(el("h3", g.node === null ? "Server (core and broker)" : g.node));
     const ul = el("ul");
     g.issues.forEach((i) => ul.append(attentionItem(i)));
     box.append(ul);
-    if (g.suppressed) box.append(el("p", `${g.suppressed} more item${g.suppressed === 1 ? "" : "s"} on this node ${g.suppressed === 1 ? "is" : "are"} hidden while it is offline.`, "muted"));
+    if (g.suppressed && g.node === null) box.append(el("p", `${g.suppressed} item${g.suppressed === 1 ? "" : "s"} from nodes that went silent at the same time ${g.suppressed === 1 ? "is" : "are"} hidden under this one.`, "muted"));
+    else if (g.suppressed) box.append(el("p", `${g.suppressed} more item${g.suppressed === 1 ? "" : "s"} on this node ${g.suppressed === 1 ? "is" : "are"} hidden while it is offline.`, "muted"));
   }
+  if (live.length && checking) box.append(checking);
   const ignored = a.nodes.flatMap((g) => g.issues.filter((i) => i.ignored));
   if (ignored.length) {
     const d = el("details");
@@ -218,7 +223,7 @@ async function drawAttention(data) {
   const a = data || await api("/api/attention");
   attentionAsOf = a.generated;
   attentionStatus(false);
-  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.nodes]);
+  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes]);
   if (key === attentionShown) return;
   attentionShown = key;
   renderAttention(a);

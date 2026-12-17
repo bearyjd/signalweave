@@ -131,3 +131,38 @@ def test_an_ignore_holds_when_the_data_runs_ahead_of_the_wall_clock(tmp_path):
 
 def find_first(out):
     return next(i["id"] for g in out["nodes"] for i in g["issues"])
+
+
+def test_several_nodes_silent_together_are_one_server_item_in_the_api(tmp_path):
+    db, auth = str(tmp_path / "core.db"), str(tmp_path / "auth.db")
+    now = datetime.now(timezone.utc)
+    core = CoreService(db, profile="production")
+    for n in ("edge-a", "edge-b", "edge-c"):
+        t = now - timedelta(minutes=120)
+        put(core, n, f"{n}-supervisor", "node.status", t, {"remote_settings": True, "commands_refused": 0})
+        put(core, n, "cam", "sensor.health", t, {"state": "ok"})
+    core.close()
+    AuthStore(auth).set_user("viewer", PW, "viewer")
+    out = client((db, auth), "viewer").get("/api/attention").json()
+    assert out["status"] == "attention" and out["checking"] is None
+    assert [g["node"] for g in out["nodes"]] == [None]  # one group, for the server
+    item = out["nodes"][0]["issues"][0]
+    assert item["cause"] == "ingest_silent" and item["node"] is None and "powered" not in item["fix"]
+    assert out["nodes"][0]["suppressed"] == 6 and out["counts"]["error"] == 1
+
+
+def test_the_api_says_checking_after_core_was_away_and_never_clear(tmp_path):
+    db, auth = str(tmp_path / "core.db"), str(tmp_path / "auth.db")
+    now = datetime.now(timezone.utc)
+    core = CoreService(db, profile="production")
+    t = now - timedelta(minutes=5)
+    put(core, "edge-a", "edge-a-supervisor", "node.status", t, {"remote_settings": True, "commands_refused": 0})
+    core.close()
+    AuthStore(auth).set_user("viewer", PW, "viewer")
+    from signalweave_core.attention import Attention
+    core = CoreService(db, profile="production")
+    Attention(core).note_alive(now - timedelta(days=2))  # the list last ran two days ago: core was away
+    core.close()
+    out = client((db, auth), "viewer").get("/api/attention").json()
+    assert out["status"] == "checking" and out["nodes"] == []
+    assert out["checking"]["nodes"] == 1 and "cannot yet say" in out["checking"]["text"]

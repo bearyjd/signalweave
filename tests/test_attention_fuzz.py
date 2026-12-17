@@ -1,14 +1,19 @@
 """Randomised check of the needs-attention list against a deliberately simple reference.
 
-Each seeded scenario drives a real core with random events for several nodes and sensors (ok, degraded, failed health;
-node.status with and without a backlog; silences up to days; node clocks stepping forward and back; stamps so far ahead
-that core defers them; core's own clock stepping back; ignore and unignore; retention removing old rows; a restart of
-the list and of core; core away for minutes to days, or its clock set forward or back; stamps from 1970; settings
-commands refused for every reason; retention run by the real sweep) and, after every step, compares
-`Attention.report` with `Ref`, which is written here from the rules in docs/DEPLOYMENT.md ("Needs attention") and
-shares no code with the module. It also asserts invariants that do not depend on the reference (never "clear" while a
-known node is silent or a sensor has been failing past the debounce; ids; the one fix step each cause must carry; the
-suppressed count).
+Each seeded scenario drives a real core with random events for five nodes and their sensors (ok, degraded, failed
+health; node.status with and without a backlog; silences up to days; node clocks stepping forward and back; stamps so
+far ahead that core defers them; core's own clock stepping back; ignore and unignore; retention removing old rows; a
+restart of the list and of core; core away for minutes to days, or its clock set forward or back; stamps from 1970;
+settings commands refused for every reason; retention run by the real sweep). Seed n % 5 picks a family of extra moves:
+0 none, 1 outages (power lost at several nodes, or the broker down for all, with every node's heartbeat in between),
+2 core away (restarted after 7 minutes to 2 days, or suspended), 3 core's clock stepped either way by 1 minute to
+2 days, 4 all of them. After every step it compares `Attention.report` with `Ref`, which is written here from ONE
+PRINCIPLE, not from the module's code: absence of evidence is never evidence of recovery (see `Ref`). It also asserts
+invariants that do not depend on the reference, from what the World itself sent: a node that was listed as silent and
+sent nothing is still listed (alone, or under the server item); the list is never "clear" about a node not heard from
+since core resumed, inside the window; no stored time is ahead of core's clock; never "clear" while a known node is
+silent or a sensor has been failing past the debounce; ids; the one fix step each cause must carry; the suppressed
+count.
 
 Time is whole seconds on core's receipt clock (`t`); a node's stamp is `t + offset`, and the module must not look at it.
 Deterministic: seed n always gives the same scenario. `SW_FUZZ_SCENARIOS` changes the count (default 300).
