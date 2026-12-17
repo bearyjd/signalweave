@@ -275,4 +275,12 @@
   0.865 s median of 5 (load 2 to 3). Not done: notifications (the list is pull only), a per-node health card and first-run checklist
   (onboarding-6's second half), `clock_suspect` from a node's own clock offset (only core's deferral is used), no check on real hardware
   or on PostgreSQL (tables added to its schema, not run), and times and the backlog limit are choices, not tuned.
+  Review fixes, 2026-12-17 (each with a test that failed first): a node that reports again no longer shows `node_offline` nor
+  counts its sensors as suppressed during the clear hold; flap rule (bad time inside an episode, ok gaps under 5 min do not end it)
+  so a sensor bad 240 s in every 300 s is one raised issue, a lone blip is not; one time base (`attention.reference`) for raising,
+  expiring and ignoring, audit stays on the wall clock; a seen node stays offline when silent past 7 days or when its
+  `node.status` or all events were pruned (`nodes_seen` agrees); the panel redraws when `nodes_seen` or status changes. Not done:
+  an admin "forget node" action (ignore for up to 168 h is the only acknowledgement). `tests/dashboard_smoke.py`: 102 passed,
+  0 failed (its attention checks now wait for the answer; a stale expectation of "All clear" after ignoring the only item
+  was corrected); `pytest tests` 754 passed, 11 skipped; ruff clean.
 

@@ -119,7 +119,9 @@ def attention_panel(page, tab, role: str) -> None:
 
     def refresh() -> None:  # leave the Overview and come back: that asks the server again
         tab("Activity")
-        tab("Overview")
+        with page.expect_response("**/api/attention"):  # read the panel only once the answer has come and been drawn
+            tab("Overview")
+        page.wait_for_timeout(150)
 
     page.route("**/api/attention**", on_get)
     refresh()
@@ -185,7 +187,7 @@ def attention_panel(page, tab, role: str) -> None:
           posts and posts[0][0] == "/api/attention/ignore" and posts[0][1]["id"] == ISSUE["id"]
           and posts[0][2].get("x-signalweave") == "1", posts[:1])
     check("admin attention: an ignored item moves under Ignored", "Ignored (1)" in box.inner_text()
-          and "All clear" in box.inner_text())
+          and "Nothing new needs attention" in box.inner_text() and "All clear" not in box.inner_text())
     box.locator("summary").focus()
     page.keyboard.press("Enter")
     box.locator("details button").focus()
@@ -707,7 +709,9 @@ def main() -> None:
             print("skip handover to a viewer: SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")
 
         # expected: the signed-out probe, the wrong password, and no camera preview
-        expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview")}
+        # (the two 500s of the attention panel are made up by attention_panel to see its failure messages)
+        expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
+                    (500, "/api/attention"), (500, "/api/attention/ignore")}
         unexpected = sorted(set(bad_responses) - expected)
         check("no unexpected failed requests", not unexpected, unexpected or "")
         check("no script errors", not page_errors, page_errors or "")

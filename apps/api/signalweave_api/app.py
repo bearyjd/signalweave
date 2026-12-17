@@ -32,6 +32,7 @@ from signalweave_analytics import (
 )
 from signalweave_core import CoreService
 from signalweave_core.attention import IGNORE_HOURS, Attention
+from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import validate_settings
@@ -108,10 +109,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def reference(c: CoreService) -> datetime:
         """Wall-clock now. Only a simulated clock running far ahead moves it: ordinary skew on one
         node must not make the others look silent (core refuses timestamps over an hour ahead)."""
-        latest = c.latest_ts()
-        if latest and parse_ts(latest) > now() + timedelta(hours=1):
-            return parse_ts(latest)
-        return now()
+        return attention_reference(c, now())
 
     def window(c: CoreService, hours: float) -> str:
         return format_ts(reference(c) - timedelta(hours=hours))
@@ -284,7 +282,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if type(hours) is not int or hours not in IGNORE_HOURS:
             raise HTTPException(422, "hours must be one of " + ", ".join(map(str, IGNORE_HOURS)))
         try:
-            until = Attention(c).ignore(str(body.get("id", ""))[:64], hours, now(), who["name"])
+            until = Attention(c).ignore(str(body.get("id", ""))[:64], hours, reference(c), who["name"], now())
         except KeyError:
             raise HTTPException(404, "no such issue") from None
         return {"ignored_until": format_ts(until)}

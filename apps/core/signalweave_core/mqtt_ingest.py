@@ -25,6 +25,7 @@ from signalweave_events.commands import COMMAND_VERSION, MIN_KEY_LENGTH, sign
 
 from . import homeassistant
 from .attention import Attention
+from .attention import reference as attention_reference
 from .service import MAX_PAYLOAD, CoreService
 
 SESSION_EXPIRY_S = 7 * 24 * 3600
@@ -156,7 +157,7 @@ def main() -> None:
             next_sweep = time.monotonic() + (SWEEP_RETRY_S if sweep_failures else SWEEP_EVERY_S)
         if time.monotonic() >= next_attention:  # so that debounce runs whether or not anyone has the dashboard open
             try:
-                Attention(core).evaluate(datetime.now(timezone.utc))
+                Attention(core).evaluate(attention_reference(core, datetime.now(timezone.utc)))
             except Exception:  # noqa: BLE001 - a side list must not stop ingest
                 log.exception("could not update the needs-attention list")
                 core.db.rollback()

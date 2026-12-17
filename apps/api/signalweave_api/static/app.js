@@ -218,7 +218,7 @@ async function drawAttention(data) {
   const a = data || await api("/api/attention");
   attentionAsOf = a.generated;
   attentionStatus(false);
-  const key = me.role + JSON.stringify(a.nodes);
+  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.nodes]);
   if (key === attentionShown) return;
   attentionShown = key;
   renderAttention(a);

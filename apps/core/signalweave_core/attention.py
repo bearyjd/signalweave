@@ -6,9 +6,15 @@ commands and a few audit records, and names each problem with a cause from the c
 cause (TEXT below); no error string, exception message or anything else a node wrote reaches the output.
 
 A problem is raised only after it has lasted `raise_after_s[cause]`, and cleared only after it has been gone for
-`clear_after_s`, so a flapping sensor is one issue. Raised issues are rows of `attention_issues`, which is what makes an
-issue id stable across polls and restarts. While a node is offline one `node_offline` item stands for everything
-else on that node. Ignoring an issue (admin) is stored too, and ends when its time is up or its cause clears.
+`clear_after_s`, so a flapping sensor is one issue. Flap rule (sensor health): reports that are bad (failed or
+degraded) form one episode while the ok stretches between them are shorter than `flap_gap_s`; the issue is raised once
+the bad time inside the episode adds up to `raise_after_s`, so a sensor that is bad 240 s in every 300 s is raised, one
+short blip is not. A node that has been seen stays offline until it reports again: silence beyond
+`sensor_window_days`, or pruned `node.status` or events, does not make it healthy. Raised issues are rows of
+`attention_issues`, which is what makes an issue id stable across polls and restarts. While a node is offline one
+`node_offline` item stands for everything else on that node; once it reports again the item is hidden at once and does
+not suppress or count anything. Ignoring an issue (admin) is stored too, and ends when its time is up or its cause
+clears.
 
 Judgement, not measurement: the default times and the backlog limit below are choices, not tuned values.
 """
@@ -76,6 +82,7 @@ class Thresholds:
     sensor_window_days: int = 7  # a sensor with no health report for longer is gone, not broken
     clock_window_s: float = 7200.0  # how long a deferred future timestamp counts
     command_window_s: float = 86400.0  # how long a refused settings command counts
+    flap_gap_s: float = 300.0  # an ok stretch shorter than this does not end a run of bad reports (flap rule)
 
 
 @dataclass(frozen=True)
@@ -84,6 +91,16 @@ class Condition:
     sensor: str  # "" for the node itself
     cause: str
     since: datetime
+    bad_s: float | None = None  # bad time inside the episode, when that is not just now - since (flap rule)
+
+
+def reference(core: Any, wall: datetime) -> datetime:
+    """The time base of the list: wall-clock `wall`, unless the stored data runs over an hour ahead of it (simulated
+    or lab data), when it is the newest stored timestamp. Raising, expiring and ignoring all use this one base."""
+    latest = core.latest_ts()
+    if latest and parse_ts(latest) > wall + timedelta(hours=1):
+        return parse_ts(latest)
+    return wall
 
 
 def issue_id(node: str, sensor: str, cause: str) -> str:
@@ -153,6 +170,10 @@ class Attention:
                 out.setdefault(json.loads(detail).get("node"), when)
         return out
 
+    def _last_event(self, node: str) -> datetime | None:
+        row = self.db.execute("SELECT MAX(ts) FROM events WHERE node_id=?", (node,)).fetchone()
+        return parse_ts(row[0]) if row and row[0] else None
+
     def conditions(self, now: datetime, arrived_by: datetime | None = None) -> list[Condition]:
         th, core = self.th, self.core
         out: list[Condition] = []
@@ -160,13 +181,14 @@ class Attention:
         window = format_ts(now - timedelta(days=th.sensor_window_days))
         sensors = self._sensors(sort_key(window))
         clocks = self._clock_nodes(now)
-        for node in self._nodes():
+        nodes = self._nodes()
+        for node in nodes:
             report = core._current_report(node)
             meta = conforming("node.status", report.get("metadata", {})) if report else {}
             reported = parse_ts(report["timestamp"]) if report else None
             runs = {s: self._health_run(node, s, sort_key(window)) for s in sensors.get(node, [])}
             seen = [r[0][0] for r in runs.values() if r] + ([reported] if reported else [])
-            last = max(seen) if seen else None
+            last = max(seen) if seen else self._last_event(node)  # any event: the window and pruning must not hide it
             if last is not None and now - last > stale:
                 out.append(Condition(node, "", "node_offline", last + stale))
             if reported and core.node_conflict(node, arrived_by or now):
@@ -179,22 +201,42 @@ class Attention:
             for sensor, run in runs.items():
                 if run:
                     out += self._sensor_conditions(node, sensor, run, now, stale)
+        for node, first in self._gone_nodes(set(nodes)):  # every event of it was pruned: it has not reported since
+            out.append(Condition(node, "", "node_offline", first))
         return out
+
+    def _gone_nodes(self, present: set[str]) -> list[tuple[str, datetime]]:
+        return [(n, parse_ts(f)) for n, f in self.db.execute(
+            "SELECT node_id, first_seen FROM attention_issues WHERE cause='node_offline'") if n not in present]
 
     def _sensor_conditions(self, node: str, sensor: str, run: list, now: datetime, stale: timedelta):
         when, latest = run[0]
         state = latest["state"]
         if state in ("failed", "degraded"):
             cause = _health_cause(state, latest["error"])
-            since = when
-            for ts, m in run[1:]:  # back to where this run of bad reports began
-                if m["state"] not in ("failed", "degraded"):
-                    break
-                since = ts
-            return [Condition(node, sensor, cause, since)]
+            since, bad_s = self._episode(run, now)
+            return [Condition(node, sensor, cause, since, bad_s)]
         if state != "disabled" and now - when > stale:  # a heartbeat, "ok" or "recovered", that stopped
             return [Condition(node, sensor, "no_data", when + stale)]
         return []
+
+    def _episode(self, run: list, now: datetime) -> tuple[datetime, float]:
+        """The flap rule. `run` is newest first and starts with a bad report. Walk back over it: a bad report counts
+        for the time until the next report (or now); ok time is a gap, and a gap of `flap_gap_s` or more ends the
+        episode. Returns when the episode began and how long it was bad."""
+        since, bad_s, gap_s, until = run[0][0], 0.0, 0.0, now
+        for ts, m in run:
+            span = max(0.0, (until - ts).total_seconds())
+            until = ts
+            if m["state"] in ("failed", "degraded"):
+                bad_s += span
+                gap_s = 0.0
+                since = ts
+            else:
+                gap_s += span
+                if gap_s >= self.th.flap_gap_s:
+                    break
+        return since, bad_s
 
     def _push_conditions(self, node: str, meta: dict, now: datetime) -> list[Condition]:
         row = self.db.execute("SELECT state, issued FROM node_commands WHERE node_id=? AND state!='pending' "
@@ -218,7 +260,8 @@ class Attention:
             if iid in stored:
                 if stored[iid][5] is not None:
                     reset.append(iid)  # it came back before the hold ran out: still the same issue
-            elif seconds_since(now, min(c.since, now)) >= self.th.raise_after_s.get(c.cause, 0.0):
+            elif (c.bad_s if c.bad_s is not None else seconds_since(now, min(c.since, now))) \
+                    >= self.th.raise_after_s.get(c.cause, 0.0):
                 raise_.append(c)
         for iid, row in stored.items():
             if iid in wanted:
@@ -263,9 +306,14 @@ class Attention:
         ignored = {r[0]: r[1:] for r in self.db.execute("SELECT issue_id, actor, expires FROM attention_ignored")}
         rows = self.db.execute("SELECT issue_id, node_id, sensor_id, cause, severity, first_seen FROM attention_issues "
                                "ORDER BY node_id, sensor_id, cause").fetchall()
-        offline = {r[1] for r in rows if r[3] == "node_offline"}
+        # only a node that is still silent stands for its sensors: a node_offline row in its clear hold means the node
+        # reports again, so it neither hides the sensors' own items nor counts them as suppressed
+        held = {r[0] for r in self.db.execute("SELECT issue_id FROM attention_issues WHERE clear_since IS NOT NULL")}
+        offline = {r[1] for r in rows if r[3] == "node_offline" and r[0] not in held}
         by_node: dict[str, dict[str, Any]] = {}
         for iid, node, sensor, cause, severity, first in rows:
+            if cause == "node_offline" and iid in held:
+                continue
             group = by_node.setdefault(node, {"node": node, "suppressed": 0, "issues": []})
             if node in offline and cause != "node_offline":
                 group["suppressed"] += 1
@@ -288,15 +336,18 @@ class Attention:
                            "warning": sum(i["severity"] == "warning" for i in active),
                            "ignored": len(shown) - len(active),
                            "suppressed": sum(g["suppressed"] for g in groups)},
-                "nodes_seen": len(self._nodes()), "nodes": groups}
+                "nodes_seen": len({r[1] for r in rows if r[3] == "node_offline"} | set(self._nodes())),
+                "nodes": groups}
 
     # -- ignore (admin) ---------------------------------------------------------------------------------
     def _raised(self, iid: str) -> tuple | None:
         return self.db.execute("SELECT node_id, sensor_id, cause FROM attention_issues WHERE issue_id=?",
                                (iid,)).fetchone()
 
-    def ignore(self, iid: str, hours: int, now: datetime, actor: str) -> datetime:
-        """Stop showing an issue for `hours` hours or until its cause clears. KeyError: no such issue now."""
+    def ignore(self, iid: str, hours: int, now: datetime, actor: str, wall: datetime | None = None) -> datetime:
+        """Stop showing an issue for `hours` hours or until its cause clears. KeyError: no such issue now.
+        `now` is the list's time base (`reference`), used to store and to expire the ignore; the audit record is
+        stamped `wall` (default `now`)."""
         if hours not in IGNORE_HOURS:
             raise ValueError("hours must be one of " + ", ".join(map(str, IGNORE_HOURS)))
         row = self._raised(iid)
@@ -308,11 +359,12 @@ class Attention:
             self.db.execute("DELETE FROM attention_ignored WHERE issue_id=?", (iid,))
             self.db.execute("INSERT INTO attention_ignored VALUES (?,?,?,?)",
                             (iid, actor, format_ts(now), format_ts(until)))
-        self.core.audit(now, "attention.ignored", {"by": actor, "node": redact(row[0])[:64], "sensor": row[1] or None,
-                                                   "cause": row[2], "hours": hours})
+        self.core.audit(wall or now, "attention.ignored", {"by": actor, "node": redact(row[0])[:64],
+                                                   "sensor": row[1] or None, "cause": row[2], "hours": hours})
         return until
 
     def unignore(self, iid: str, now: datetime, actor: str) -> bool:
+        """`now` stamps the audit record: the wall clock."""
         row = self._raised(iid)
         if row is None:
             raise KeyError(iid)

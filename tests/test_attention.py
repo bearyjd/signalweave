@@ -371,3 +371,102 @@ def test_every_cause_is_documented():
         text = (docs / name).read_text()
         for cause in ATTENTION_CAUSES:
             assert f"`{cause}`" in text, (name, cause)
+
+
+# -- review fixes: held offline row, flapping, silent for weeks ---------------------------------------------
+def test_a_node_that_is_back_online_no_longer_hides_its_sensors_or_counts_them(core):
+    healthy(core, at(0))
+    found, out = issues(core, at(2000))  # silent: node_offline raised, the cam item is stood for
+    assert ("n1", None, "node_offline") in found and out["counts"]["suppressed"] == 1
+    healthy(core, at(2100))
+    health(core, "n1", "cam", at(2200), "failed")
+    status(core, "n1", at(2200))
+    for t in (2210, 2300):
+        found, out = issues(core, at(t))
+        assert ("n1", None, "node_offline") not in found  # it reports again: no "stopped reporting" in the hold
+        assert out["counts"]["suppressed"] == 0
+    status(core, "n1", at(2300))
+    health(core, "n1", "cam", at(2300), "failed")
+    found, out = issues(core, at(2320))
+    assert ("n1", "cam", "failed") in found and out["counts"]["suppressed"] == 0
+
+
+def flap(core, cycles, bad_s=240, ok_s=60, state="degraded"):
+    """cam alternates `bad_s` bad and `ok_s` ok; the list is evaluated every 30 s. Returns the end time."""
+    t = 0
+    att = Attention(core)
+    for _ in range(cycles):
+        for length, st in ((bad_s, state), (ok_s, "ok")):
+            health(core, "n1", "cam", at(t), st)
+            for step in range(0, length, 30):
+                status(core, "n1", at(t + step))
+                att.report(at(t + step + 1))
+            t += length
+    return t
+
+
+def test_a_sensor_that_is_bad_240_s_in_every_300_is_one_raised_issue(core):
+    end = flap(core, 12)
+    assert core.db.execute("SELECT COUNT(*) FROM attention_issues WHERE cause='degraded'").fetchone()[0] == 1
+    first = core.db.execute("SELECT first_seen FROM attention_issues").fetchone()[0]
+    assert first == format_ts(at(0))
+    found, _ = issues(core, at(end))
+    assert len([k for k in found if k[1] == "cam"]) == 1
+
+
+def test_one_short_blip_among_long_ok_stretches_is_not_raised_even_repeated(core):
+    t = 0
+    for _ in range(4):  # 60 s bad, then 20 minutes ok: never 5 minutes of bad within one episode
+        health(core, "n1", "cam", at(t), "degraded")
+        for step in range(0, 60, 30):
+            status(core, "n1", at(t + step))
+            Attention(core).report(at(t + step + 1))
+        health(core, "n1", "cam", at(t + 60), "ok")
+        for step in range(60, 1260, 60):
+            status(core, "n1", at(t + step))
+            health(core, "n1", "cam", at(t + step), "ok")
+            Attention(core).report(at(t + step + 1))
+        t += 1260
+    assert core.db.execute("SELECT COUNT(*) FROM attention_issues").fetchone()[0] == 0
+
+
+# -- a node that is silent for a long time stays offline ----------------------------------------------------
+@pytest.mark.parametrize("days", [8, 30])
+@pytest.mark.parametrize("prune_status", [False, True])
+def test_a_node_silent_for_more_than_the_sensor_window_stays_offline(core, days, prune_status):
+    healthy(core, at(0))
+    day = 86400
+    if prune_status:  # retention removed the node's old node.status
+        core.db.execute("DELETE FROM events WHERE event_type='node.status'")
+        core.db.commit()
+    for d in range(0, days + 1):
+        for extra in (0, CLEAR + 60):  # twice, so that a clear hold would have run out
+            found, out = issues(core, at(d * day + 3600 + extra))
+            if d >= 1:
+                assert ("n1", None, "node_offline") in found, d
+                assert out["status"] == "attention" and out["nodes_seen"] == 1
+    # reports again: the item clears after the hold
+    healthy(core, at(days * day + 7200))
+    issues(core, at(days * day + 7210))
+    found, out = issues(core, at(days * day + 7210 + CLEAR + 1))
+    assert not found and out["status"] == "clear"
+
+
+def test_a_node_whose_status_was_pruned_stays_offline(core):
+    healthy(core, at(0))
+    assert ("n1", None, "node_offline") in issues(core, at(2000))[0]
+    core.db.execute("DELETE FROM events WHERE event_type='node.status'")
+    core.db.commit()
+    for t in (40 * 86400, 40 * 86400 + CLEAR + 60):
+        found, out = issues(core, at(t))
+        assert ("n1", None, "node_offline") in found and out["status"] == "attention"
+
+
+def test_a_node_whose_events_were_all_pruned_stays_offline_and_counted(core):
+    healthy(core, at(0))
+    issues(core, at(2000))
+    core.db.execute("DELETE FROM events")
+    core.db.commit()
+    issues(core, at(60 * 86400))
+    found, out = issues(core, at(60 * 86400 + CLEAR + 60))
+    assert ("n1", None, "node_offline") in found and out["nodes_seen"] == 1 and out["status"] == "attention"

@@ -236,7 +236,20 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 
 - A problem is listed only after it has lasted a while (a failed or erroring sensor 1 minute, a degraded one or a
   backlog 5 minutes; a node is offline only after 15 minutes of silence), and is removed only after it has been gone for
-  10 minutes. A sensor that flaps is one item. These times are choices, not measurements.
+  10 minutes. These times are choices, not measurements.
+- Flap rule: bad reports (failed or degraded) separated by ok stretches shorter than 5 minutes are one episode, and the
+  item is listed once the bad time inside the episode adds up to the raise time. A sensor that is bad 240 s in every
+  300 s is therefore listed (once, with one id); a single short blip is not. A raised item stays one item through the
+  flapping and is removed only after 10 minutes of ok.
+- A node that has been seen stays "offline" until it reports again, however long it is silent: 7 days of silence, or
+  retention removing its old status reports or all its events, does not turn it healthy, and it still counts in
+  `nodes_seen`. "All clear" is shown only when no node is silent and no item is raised. The one way to stop seeing such
+  a node is an admin ignore (up to 168 hours; it is shown under "Ignored", never as "All clear"); there is no
+  "forget this node" action yet.
+- When a node reports again its "offline" item is hidden at once and its sensors' own items are listed (and no longer
+  counted as hidden).
+- All times (raise, hold, ignore expiry) use one time base: the wall clock, or, for simulated or lab data stamped more
+  than an hour ahead of it, the newest stored timestamp. Audit records keep the wall clock.
 - While a node is offline, one "node offline" item stands for it and its sensors' items are hidden, with a count.
 - An admin can ignore an item for 1, 24 or 168 hours (the dashboard offers 24). It comes back when the time is up, and an
   ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and

@@ -98,3 +98,33 @@ def test_an_ignore_survives_a_new_app_on_the_same_database(setup):
     assert client(setup, "admin").post("/api/attention/ignore", json={"id": iid}, headers=H).status_code == 200
     out = client(setup, "viewer").get("/api/attention").json()  # a fresh app, as after a restart
     assert find(out, iid)["ignored"] is True
+
+
+def test_an_ignore_holds_when_the_data_runs_ahead_of_the_wall_clock(tmp_path):
+    """A lab core whose events are stamped six months ahead: the API's reference clock is that future."""
+    db, auth = str(tmp_path / "core.db"), str(tmp_path / "auth.db")
+    future = datetime.now(timezone.utc) + timedelta(days=180)
+    core = CoreService(db, profile="lab")
+    put(core, "edge-a", "edge-a-supervisor", "node.status", future, {"remote_settings": True, "commands_refused": 0})
+    put(core, "edge-a", "cam", "sensor.health", future - timedelta(minutes=30),
+        {"state": "failed", "error": "PermissionError"})
+    put(core, "edge-a", "cam", "sensor.health", future, {"state": "failed", "error": "PermissionError"})
+    core.close()
+    store = AuthStore(auth)
+    for role in ("viewer", "admin"):
+        store.set_user(role, PW, role)
+    app = create_app(db, auth, profile="lab", secure_cookie=False)
+    viewer, admin = client((db, auth), "viewer", app), client((db, auth), "admin", app)
+    out = viewer.get("/api/attention").json()
+    iid = find_first(out)
+    until = admin.post("/api/attention/ignore", json={"id": iid, "hours": 24}, headers=H).json()["ignored_until"]
+    assert until > out["generated"]  # the ignore ends 24 h after the report's own time, not after the wall clock
+    for _ in range(2):
+        seen = viewer.get("/api/attention").json()
+        assert find(seen, iid)["ignored"] is True and seen["counts"]["ignored"] == 1
+    log = admin.get("/api/audit").json()["records"]
+    assert [r for r in log if r[1] == "attention.ignored"]
+
+
+def find_first(out):
+    return next(i["id"] for g in out["nodes"] for i in g["issues"])
