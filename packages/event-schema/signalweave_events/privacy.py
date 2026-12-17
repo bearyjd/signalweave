@@ -47,7 +47,7 @@ QUALITY_FLAGS = frozenset({"no_fix", "uncalibrated", "overflow", "rate_corrected
 # message that a node or an adapter wrote. Adding one needs its text in signalweave_core/attention.py.
 ATTENTION_CAUSES = frozenset({
     "no_data", "adapter_error", "device_missing", "permission_denied", "degraded", "failed", "clock_suspect",
-    "delivery_backlog", "node_offline", "node_conflict", "push_refused"})
+    "delivery_backlog", "node_offline", "node_conflict", "push_refused", "ingest_silent"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}

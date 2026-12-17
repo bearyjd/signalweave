@@ -642,7 +642,13 @@ back a problem that is only a blip, and not show a node's sensors as separate pr
 5. Time bases: order is arrival at core (`rowid`), never an event timestamp; durations are on core's receipt clock
    (`received_at`, audit `at`, the stored times of the list) against the list's `now` (`attention.reference`). An event
    timestamp is read nowhere in `attention.py`. `tests/test_attention_fuzz.py` compares the list with an independent
-   reference after every step of random scenarios; `scripts/attention_mutants.py` shows it catches ten broken variants.
+   reference after every step of random scenarios; `scripts/attention_mutants.py` shows it catches its broken variants.
+6. Absence of evidence is never evidence of recovery (rules in the `attention.py` docstring). A silence item ends only
+   when the node or sensor has sent something that arrived after it was raised (its stored witness, an arrival number);
+   a gap or restart of core delays raising, never clearing; after one the list says `checking` until every node has
+   reported or a full silence window has been observed; a step of core's clock moves the stored times with it.
+   Several nodes silent together are one `ingest_silent` item (the cause is probably the server), with the nodes
+   counted under it. These are costly to reverse only in the cause name; the thresholds are judgement.
 
 **Costly to reverse.** The ids (clients may keep an ignore by id) and the cause names (shown in the API). The times, the
 backlog limit and the wording are not: they can change without a migration.

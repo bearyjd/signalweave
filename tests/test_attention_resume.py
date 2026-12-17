@@ -143,8 +143,8 @@ def test_the_checking_state_says_when_it_can_say_more_and_names_no_value_from_a_
     found, out = look(core, 5000)
     assert out["status"] == "checking" and out["nodes"] == []
     c = out["checking"]
-    assert c["nodes"] == 2 and c["until"] == "2026-03-02T13:23:20Z"  # 5000 + 900 s after t0
-    assert c["text"].count("\n") == 0 and "13:23:20" in c["text"]
+    assert c["nodes"] == 2 and c["until"] == "2026-03-02T13:38:20Z"  # 5000 + 900 s after t0
+    assert c["text"].count("\n") == 0 and "13:38:20" in c["text"]
 
 
 def test_checking_ends_for_a_node_when_it_reports_and_when_all_have(core):

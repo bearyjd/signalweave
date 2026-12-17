@@ -272,6 +272,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   stores reports that are ahead of its clock), every node and sensor counts as last heard at that moment, and a sensor
   or backlog report from before the gap counts as starting then (the gap is not time spent failing): nothing is
   reported offline or quiet because of the gap, and a node that really is silent is reported 15 minutes after it. The
+  list says "checking" meanwhile, never "Nothing is currently flagged". The
   list uses the wall clock on a production core; a clock that was ahead and is put right does not hide a dead node. A
   sweep of retention right after core was away for longer than the retention period can remove a silent node's reports
   before it is noticed; that is not detected.
@@ -279,6 +280,27 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   their own timestamp says (a node that boots with no clock stamps 1970 and must not vanish). Pruning old events never ends an item that was raised: a node whose events were all removed stays offline
   and keeps the sensor and backlog items raised for it; a sensor with no stored health left keeps its item.
 - While a node is offline, one "node offline" item stands for it and its sensors' items are hidden, with a count.
+- Several nodes silent together. When at least 2 nodes, and at least half of the nodes heard from in the last day, stop
+  reporting within 5 minutes of each other, the list shows ONE item for the server ("Several nodes stopped reporting at
+  about the same time", cause `ingest_silent`, grouped under no node) whose one step is to check that the broker and core run
+  (`podman ps`, `podman logs`, restart what is not); the nodes are not each told to check their power: their items are
+  hidden under it with a count. When one of them reports, the item goes into its 10 minute hold, which keeps the
+  others hidden; the nodes that are still silent then show their own "stopped reporting". Core does not record that
+  its broker connection is down, so a broker that is down while only one node was talking is a single node item.
+  Nodes whose silence began only at a gap in core (below) are not counted: that is no evidence about the server.
+- Absence of evidence is never evidence of recovery. An item for a silent node or sensor, and the server item,
+  ends only when that node or sensor (or a member node) reports again, judged by arrival order at core and never by a
+  time: core being away, a restart, a suspend or a clock step does not clear, hold or hide it (an item that was on the
+  list before the gap is still there, with its own fix step, after it).
+- After core was away (restart after downtime, a suspend, its clock set forward or back by 5 minutes or more) the list
+  is not "Nothing is currently flagged" about nodes it has not heard from since: it says "checking", in one line, with
+  the time it can say more (15 minutes after core resumed, or earlier when every node has reported). Items already
+  on the list stay and are listed as before. A node that is dead for days, and a site power cut that took the server and
+  the node together, therefore never read as all clear.
+- Core's own clock. When it is stepped back by more than a second, the times the list stored (since when an item has
+  been listed, how long a clear hold has run, when an ignore ends) move with it, so a step does not keep a resolved
+  item on the list or an ignore beyond its time; when core was away (forward by 5 minutes or more), only the clear
+  holds move forward: time core was not looking does not count towards clearing.
 - An admin can ignore an item for 1, 24 or 168 hours (the dashboard offers 24). It comes back when the time is up, and an
   ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and
   written to the audit log (`attention.ignored`, `attention.unignored`).
@@ -287,6 +309,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | Item says | Cause | What to do |
 |---|---|---|
 | The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl status signalweave-edge`, or `podman ps`). |
+| Several nodes stopped reporting at about the same time | `ingest_silent` | On the server, check that the broker and core run (`podman ps`, `podman logs` on each) and restart what does not; see "When a node does not report". |
 | Two installs seem to be using this node name | `node_conflict` | Give each install its own node id in its `edge.toml`; see ADR-0016. |
 | The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl -u signalweave-edge`). |
 | The sensor's adapter reported an error | `adapter_error` | The same. |

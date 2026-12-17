@@ -79,7 +79,7 @@ def test_a_recovered_sensor_is_not_kept_failed_by_a_stale_stamp(core):
     assert ("failed", "cam") in shown(core, at(5120))[0]
     health(core, "n1", "cam", at(2000), at(5150), "ok")  # recovered, stamped by a clock that is 50 min behind
     status(core, "n1", at(2000), at(5150))
-    shown(core, at(5160))  # the item enters its hold
+    run(core, 5160, 5160 + 700)  # the item enters its hold, and core runs through it (time not run does not count)
     status(core, "n1", at(2000 + 700), at(5160 + 700))
     health(core, "n1", "cam", at(2000 + 700), at(5160 + 700), "ok")
     found, out = shown(core, at(5160 + 701))
@@ -167,7 +167,7 @@ def test_a_core_clock_step_forward_does_not_invent_offline_nodes_or_quiet_sensor
     two_nodes_reporting(core)
     assert shown(core, at(1180))[1]["status"] == "clear"
     found, out = shown(core, at(1180 + 3000))  # core's own clock jumped 50 minutes (NTP after boot, a long suspend)
-    assert found == {} and out["status"] == "clear"
+    assert found == {} and out["status"] == "checking"  # nothing invented, and nothing claimed about the nodes either
     for n in ("n1", "n2"):
         status(core, n, at(4200), at(4200))
         health(core, n, "cam", at(4200), at(4200), "ok")
@@ -180,7 +180,7 @@ def test_a_node_that_stays_silent_after_a_core_gap_is_reported_once_the_usual_ti
     two_nodes_reporting(core)
     shown(core, at(1180))
     shown(core, at(4180))  # the gap: silence is measured from here
-    assert run(core, 4180, 4180 + 890)[1]["status"] == "clear"
+    assert run(core, 4180, 4180 + 890)[1]["status"] == "checking"
     found, out = run(core, 4180 + 890, 4180 + 901)
     assert {("node_offline", None)} <= set(found) and out["counts"]["error"] == 2
 
@@ -189,9 +189,10 @@ def test_a_silent_node_is_reported_when_the_list_is_evaluated_as_often_as_core_d
     two_nodes_reporting(core)
     t = 1180
     while t <= 2100:
-        out = shown(core, at(t))[1]
+        found, out = shown(core, at(t))
         t += 30
-    assert out["counts"]["error"] == 2
+    # two nodes silent together are one server-side item, with both nodes and their sensors counted under it (rule 5)
+    assert out["counts"]["error"] == 1 and ("ingest_silent", None) in found and out["counts"]["suppressed"] == 4
 
 
 def test_a_core_restart_after_downtime_does_not_invent_offline_nodes(tmp_path):
@@ -202,7 +203,7 @@ def test_a_core_restart_after_downtime_does_not_invent_offline_nodes(tmp_path):
     c.close()
     c = CoreService(path, profile="production")  # down for 2 hours
     try:
-        assert shown(c, at(1180 + 7200))[1]["status"] == "clear"
+        assert shown(c, at(1180 + 7200))[1]["status"] == "checking"
     finally:
         c.close()
 
@@ -212,7 +213,7 @@ def test_a_core_clock_that_was_ahead_and_is_corrected_does_not_hide_a_dead_node(
     status(core, "n1", at(3 * 3600), at(3 * 3600))
     health(core, "n1", "cam", at(3 * 3600), at(3 * 3600), "ok")
     assert reference(core, at(0)) == at(0)  # a production core's list is never moved by a receipt in the future
-    assert shown(core, at(0))[1]["status"] == "clear"
+    assert shown(core, at(0))[1]["status"] == "checking"
     found, out = run(core, 0, 3600)
     assert ("node_offline", None) in found and out["status"] == "attention"
     assert run(core, 3600, 3600 + 3 * 3600)[1]["counts"]["error"] == 1
@@ -274,7 +275,7 @@ def test_a_stale_bad_report_after_a_gap_in_core_is_not_raised_at_once(core):
     status(core, "n1", at(100), at(100))
     assert shown(core, at(110))[0] == {}
     found, out = shown(core, at(2400))  # core restarted; the ok report is not in yet
-    assert found == {} and out["status"] == "clear"
+    assert found == {} and out["status"] == "checking"
     health(core, "n1", "cam", at(2410), at(2410), "ok")
     status(core, "n1", at(2410), at(2410))
     assert shown(core, at(2420))[0] == {}
