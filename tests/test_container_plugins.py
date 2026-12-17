@@ -182,7 +182,7 @@ def test_bad_events_are_still_refused(engine):
 
 
 
-def test_start_sweeps_only_this_sensors_leftover_containers(engine):
+def test_start_sweeps_only_this_sensors_leftover_containers(engine, tmp_path, monkeypatch):
     log = engine()
     (log.parent / "calls.log.ps").write_text("aaa111\nbbb222\n")
     a = make()
@@ -202,6 +202,14 @@ def test_start_sweeps_only_this_sensors_leftover_containers(engine):
     assert IsolatedAdapter("n-probe", "m", dict(a.config))._owner != a._owner
     assert f"signalweave.owner={a._owner}" in " ".join(a._container_argv("x"))
     assert make(container_owner="mine")._owner != make()._owner
+    # an edge started from another directory (a test edge next to a production one) has another owner id
+    here = os.getcwd()
+    try:
+        base = make()._owner
+        monkeypatch.chdir(tmp_path)
+        assert make()._owner != base
+    finally:
+        os.chdir(here)
 
 
 def test_failed_removal_is_retried_a_bounded_number_of_times(engine, monkeypatch, caplog):

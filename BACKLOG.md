@@ -232,8 +232,8 @@
     no capabilities, `no-new-privileges`, pids and cpu limits, DST and short or empty series in `rain_by_day`, `hour_of_week_baseline` and `detect_anomalies`.
   - [x] Fixed in round 4 (`feature/r4-audit-leftovers`), each reproduced with a test first: (1) a plugin container left after the edge was
     SIGKILLed is removed at the next start of the same sensor: containers carry `signalweave.owner=<id>`, the id a hash of OS user, node id,
-    sensor id and optional `container_owner`, and the sweep matches `signalweave.plugin=1` plus that owner only (another edge, node or sensor is
-    never touched; two edges of one user with the same node and sensor id and no `container_owner` would share an id). Real podman check added to
+    sensor id, Python prefix, working directory and optional `container_owner`, and the sweep matches `signalweave.plugin=1` plus that owner only (another edge, node or sensor is
+    never touched; two edges of one user with the same node and sensor id, venv and directory and no `container_owner` still share an id; documented in docs/PLUGIN-SDK.md). Real podman check added to
     `tests/container_backend_smoke.sh` (the sweep removes this owner's container, leaves another owner's; passes). (2) A failed `podman rm -f`
     (now with `--ignore`) is retried 3 times, 1 s apart, each failure logged as a warning, and a final error names the command to run by hand.
     (3) Hour-of-week baseline on DST days: the repeated hour (fall back) counts its first pass only, so a cell holds one hour, not two; an hour

@@ -213,9 +213,16 @@ class IsolatedAdapter(SensorAdapter):
         self._stopping = False
         self._engine_path: str | None = None
         self._container: str | None = None  # name of the running container
-        # Owner of this sensor's containers, stable across edge restarts and unique per node, sensor and OS user, so the
-        # sweep at start (_sweep) never touches the containers of another edge or sensor. `container_owner` adds to it.
-        who = f"{os.getuid()}\0{node_id}\0{sensor_id}\0{self.config.get('container_owner', '')}"
+        # Owner of this sensor's containers, stable across edge restarts and unique per node, sensor, OS user, install
+        # (Python prefix) and working directory, so the sweep at start (_sweep) never touches the containers of another
+        # edge or sensor. Two edges that share all of these (same venv, same directory) must set a different
+        # `container_owner`; it adds to the id.
+        try:
+            cwd = os.path.realpath(os.getcwd())
+        except OSError:  # a deleted launch directory is reported at start, not here
+            cwd = ""
+        who = "\0".join([str(os.getuid()), node_id, sensor_id, os.path.realpath(sys.prefix),
+                         cwd, str(self.config.get("container_owner", ""))])
         self._owner = hashlib.sha256(who.encode()).hexdigest()[:20]
         self._limits_enforced = False
         self.poll_timeout_s = float(c.get("poll_timeout_s", 5.0))
