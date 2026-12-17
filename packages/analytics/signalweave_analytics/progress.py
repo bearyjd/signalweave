@@ -33,6 +33,8 @@ TEMPLATES = {
         "collecting": "Rain comparison: {wet} wet and {dry} dry days collected, {needed} of each needed; "
                       "it depends on the weather.",
         "ready": "Rain comparison: {wet} wet and {dry} dry days collected.",
+        "no_source": "Rain comparison: there is no real weather source, so it cannot complete on real data; "
+                     "it needs weather observations (the simulated weather sensor is the only one).",
     },
 }
 NEEDS_DETECTOR = ("{name}: needs a vehicle detector; the camera reports motion only, so no arrivals are counted. "
@@ -73,13 +75,14 @@ def _hour_of_week_complete_on(daily: dict[str, int], skip: set[str], today: date
 def learning_progress(*, daily: dict[str, int], skip: set[str], baseline: dict[str, Any],
                       weather: dict[str, Any], today: date, min_history: int = 3,
                       min_days: int | None = None, tz: tzinfo = timezone.utc,
-                      needs_detector: bool = False) -> dict[str, Any]:
+                      needs_detector: bool = False, real_only: bool = False) -> dict[str, Any]:
     """`daily`: arrivals by local day (`arrivals_by_day`); `skip`: days that do not count (`incomplete_days`,
     which includes today); `baseline`: `hour_of_week_baseline` output; `weather`: `weather_effect_by_day` output;
     `today`: the viewer's local date; `tz`: the viewer's zone (a clock change moves the hour-of-week date).
     `min_history`/`min_days` are the detectors' settings. `needs_detector`: the cameras that feed the counts cannot
     emit vehicle events (motion detector); every feature then says so, with no date, because days with no arrivals
-    from such a camera are not data."""
+    from such a camera are not data. `real_only`: the view shows real data only; with no real weather
+    observation the rain comparison then says there is no real weather source (no real adapter exists)."""
     min_days = min_history if min_days is None else min_days
     min_history = max(1, min_history)
     have = [0] * 7  # complete days collected per weekday
@@ -131,6 +134,8 @@ def learning_progress(*, daily: dict[str, int], skip: set[str], baseline: dict[s
 
     wet, dry = weather["wet"]["days"], weather["dry"]["days"]
     r_status = "ready" if weather["enough_data"] else ("no_data" if not (wet or dry) else "collecting")
+    if r_status == "no_data" and real_only:
+        r_status = "no_source"
     rain = {"id": "rain_comparison", "status": r_status, "wet_days": wet, "dry_days": dry, "needed": 3,
             "text": _text("rain_comparison", r_status, wet=wet, dry=dry, needed=3)}
     features = [anomaly, hour, rain]

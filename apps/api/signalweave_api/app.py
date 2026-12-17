@@ -255,7 +255,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                      span=(min(daily), max(daily)) if daily else None)
         out = learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
                                 today=reference(c).astimezone(z).date(), tz=z,
-                                needs_detector=needs_detector(c, syn))
+                                needs_detector=needs_detector(c, syn), real_only=syn is False)
         return {"timezone": str(z), "source": source, "window_days": days, **out}
 
     @app.get("/api/first-run")
@@ -443,7 +443,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                  f"signalweave_audit_records {s['audit_records']}"]
         lines += [f'signalweave_events{{event_type="{t}",source="{"simulated" if syn else "real"}"}} {n}'
                   for t, syn, n in s["events_by_source"]]
-        stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values())
+        stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
         return PlainTextResponse("\n".join(lines) + "\n")
 

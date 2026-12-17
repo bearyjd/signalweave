@@ -287,3 +287,29 @@ def test_needs_detector_follows_the_source_and_unknown_nodes_are_not_judged(tmp_
         "timestamp_precision_ms": 200.0})
     core.close()
     assert c.get("/api/progress?source=real").json()["needs_detector"] is True  # still: the known one decides
+
+
+def test_metrics_stale_count_ignores_simulated_sensors(tmp_path):
+    """After a switch to real sensors the silent simulated ones must not keep the alert metric above zero."""
+    db = str(tmp_path / "core.db")
+    core = CoreService(db)
+    say(core, "n-gps", "n", synthetic=True, minutes_ago=300)  # silent simulated sensor
+    say(core, "n-cam", "n", synthetic=False, minutes_ago=300, kind="sensor.health", meta={"state": "ok", "poll_ms": 3.0})
+    core.close()
+    AuthStore(str(tmp_path / "auth.db"))
+    app = create_app(db, str(tmp_path / "auth.db"), secure_cookie=False, metrics_token="tok")
+    c = TestClient(app, base_url="http://localhost")
+    r = c.get("/metrics", headers={"authorization": "Bearer tok"})
+    assert r.status_code == 200
+    text = r.text
+    line = [x for x in text.splitlines() if x.startswith("signalweave_sensors_stale")][0]
+    assert line == "signalweave_sensors_stale 1"  # only the real camera is silent
+
+
+def test_rain_comparison_in_the_real_view_says_there_is_no_real_weather_source(tmp_path):
+    c = client(build(tmp_path, simulated=True, real=True))
+    rain = c.get("/api/progress?source=real").json()["features"][2]
+    assert rain["status"] == "no_source" and "no real weather source" in rain["text"]
+    assert "needs 3 wet" not in rain["text"] and "depends on the weather" not in rain["text"]
+    sim = c.get("/api/progress?source=simulated").json()["features"][2]
+    assert sim["status"] != "no_source"
