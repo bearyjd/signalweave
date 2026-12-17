@@ -1,0 +1,114 @@
+"""First run on simulated sensors and the one-step switch to a real one (signalweave_edge.firstrun)."""
+from datetime import datetime, timezone
+
+import pytest
+from signalweave_edge import firstrun
+from signalweave_edge.config import build_adapters, load
+from signalweave_edge.firstrun import FirstRunError
+
+
+def test_first_run_profile_is_all_simulated_and_loads(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-7")
+    cfg = load(str(path), {})
+    assert cfg.node_id == "node-7" and cfg.profile == "production" and cfg.clock == "real"
+    assert [a["type"] for a in cfg.adapters] == ["sim-gps", "sim-sdr", "sim-vision", "sim-weather"]
+    adapters = build_adapters(cfg)
+    assert adapters and all(a.synthetic for a in adapters)
+    assert all(s["simulated"] for s in firstrun.sensors(path.read_text()))
+    # its events say so
+    events = [e for a in adapters for e in a.poll(datetime(2026, 3, 2, 0, 30, tzinfo=timezone.utc))]
+    assert events and all(e.provenance["synthetic"] is True for e in events)
+
+
+def test_init_refuses_to_overwrite_without_force(tmp_path):
+    path = tmp_path / "edge.toml"
+    path.write_text("# mine\n")
+    with pytest.raises(FirstRunError, match="--force"):
+        firstrun.init(path, "node-1")
+    assert path.read_text() == "# mine\n"
+    firstrun.init(path, "node-1", force=True)
+    assert (tmp_path / "edge.toml.bak").read_text() == "# mine\n"
+
+
+@pytest.mark.parametrize("bad", ["Node", "1node", "no de", "a" * 50, ""])
+def test_init_rejects_a_bad_node_id(tmp_path, bad):
+    with pytest.raises(FirstRunError):
+        firstrun.init(tmp_path / "edge.toml", bad)
+    assert not (tmp_path / "edge.toml").exists()
+
+
+def test_switch_changes_one_block_and_keeps_the_rest(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    path.write_text(path.read_text() + "\n# a note of mine\n")
+    before = path.read_text()
+    firstrun.use(path, "gps", "gpsd", {"host": "10.0.0.5"})
+    after = path.read_text()
+    assert (tmp_path / "edge.toml.bak").read_text() == before
+    kinds = {s["id"]: (s["type"], s["simulated"]) for s in firstrun.sensors(after)}
+    assert kinds == {"gps": ("gpsd", False), "sdr": ("sim-sdr", True), "cam": ("sim-vision", True),
+                     "wx": ("sim-weather", True)}
+    assert "# a note of mine" in after and "visits_per_day = 1000" in after  # untouched
+    cfg = load(str(path), {})
+    gps = next(a for a in cfg.adapters if a["id"] == "gps")
+    assert gps == {"type": "gpsd", "id": "gps", "host": "10.0.0.5", "port": 2947}  # preset + the override
+    built = {a.sensor_id: a for a in build_adapters(cfg)}
+    assert built["node-1-gps"].synthetic is False and built["node-1-sdr"].synthetic is True
+
+
+def test_switch_back_to_simulated(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    firstrun.use(path, "gps", "gpsd", {})
+    firstrun.use(path, "gps", "sim-gps", {})
+    assert all(s["simulated"] for s in firstrun.sensors(path.read_text()))
+    assert "port" not in path.read_text().split("[[adapter]]")[1]  # the real block's settings are gone
+
+
+def test_switch_presets_are_valid_toml_with_nested_values(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    firstrun.use(path, "sdr", "sdr", {})
+    zones = [{"name": "drive", "polygon": [[0, 0], [1, 0], [1, 1]]}]
+    firstrun.use(path, "cam", "camera", {"source": "/dev/video2", "zones": zones})
+    cfg = load(str(path), {})
+    sdr = next(a for a in cfg.adapters if a["id"] == "sdr")
+    assert sdr["bands"] == [{"name": "ism_915", "center_hz": 915e6, "sample_rate": 2e6}] and sdr["source"] == "soapy"
+    cam = next(a for a in cfg.adapters if a["id"] == "cam")
+    assert cam["source"] == "/dev/video2" and cam["detector"] == "motion" and cam["zones"][0]["name"] == "drive"
+
+
+@pytest.mark.parametrize("sensor, kind, why", [
+    ("nope", "gpsd", "no sensor"), ("gps", "teleporter", "unknown adapter type"),
+    ("gps", "isolated", "plugins need"), ("gps", "sim-gps\nid", "unknown adapter type")])
+def test_switch_refusals_leave_the_file_alone(tmp_path, sensor, kind, why):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    before = path.read_text()
+    with pytest.raises(FirstRunError, match=why):
+        firstrun.use(path, sensor, kind, {})
+    assert path.read_text() == before and not (tmp_path / "edge.toml.bak").exists()
+
+
+def test_a_setting_that_makes_toml_invalid_is_refused(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    before = path.read_text()
+    with pytest.raises(FirstRunError):
+        firstrun.use(path, "gps", "gpsd", {"bad key": 1})
+    assert path.read_text() == before and not list(tmp_path.glob("*.check"))
+
+
+def test_cli(tmp_path, capsys):
+    cfg = str(tmp_path / "edge.toml")
+    assert firstrun.main(["--config", cfg, "init", "--node-id", "node-9"]) == 0
+    assert firstrun.main(["--config", cfg, "use", "gps", "gpsd", "--set", "port=2948", "--set", "host=gps.lan"]) == 0
+    capsys.readouterr()
+    assert firstrun.main(["--config", cfg, "status"]) == 0
+    out = capsys.readouterr().out
+    assert "gps" in out and "real" in out and out.count("SIMULATED") == 3
+    assert firstrun.main(["--config", cfg, "use", "gps", "bogus"]) == 1
+    assert firstrun.main(["--config", str(tmp_path / "none.toml"), "status"]) == 1
+    assert firstrun.main(["--config", cfg, "use", "gps", "gpsd", "--set", "oops"]) == 1
+    assert firstrun.parse_setting("n=3") == ("n", 3) and firstrun.parse_setting("h=gps.lan") == ("h", "gps.lan")

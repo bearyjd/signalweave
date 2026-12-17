@@ -1,0 +1,194 @@
+"""First run of an edge node on simulated sensors, then one sensor at a time to real ones.
+
+    python -m signalweave_edge.firstrun init   [--config edge.toml] [--node-id node-1] [--force]
+    python -m signalweave_edge.firstrun status [--config edge.toml]
+    python -m signalweave_edge.firstrun use <sensor-id> <adapter-type> [--set key=value ...] [--config edge.toml]
+
+`init` writes a config in which every sensor is a labelled simulated adapter (`sim-*`; their events carry
+provenance.synthetic = true, and the dashboard marks them SIMULATED). `use` changes ONE adapter block of that file to
+another type, keeping its id, so nothing else has to be edited; the previous file is kept as `<config>.bak`. Nothing
+here opens a device or a network connection: the new adapter is only tried when the node starts. Restart the node
+afterwards. `use <id> sim-<kind>` goes back.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from .config import _registry, load
+
+NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # what scripts/init_secrets.py allows
+SIMULATED = (("sim-gps", "gps", {}), ("sim-sdr", "sdr", {}),
+             # many visits, so that there is an arrival to show a few minutes after midnight UTC
+             ("sim-vision", "cam", {"visits_per_day": 1000}), ("sim-weather", "wx", {}))
+# what a real adapter needs to start at all; any of it can be replaced with --set
+PRESETS: dict[str, dict[str, Any]] = {
+    "gpsd": {"host": "127.0.0.1", "port": 2947},
+    "sdr": {"source": "soapy", "driver": "driver=bladerf", "period_s": 60,
+            "bands": [{"name": "ism_915", "center_hz": 915e6, "sample_rate": 2e6}]},
+    "camera": {"source": 0, "detector": "motion"},  # `motion` needs no model file; use yolox for vehicles
+}
+HEADER = """\
+# First-run edge configuration, written by `python -m signalweave_edge.firstrun init`.
+# Every sensor below is SIMULATED (type = "sim-..."): its events are labelled synthetic and the dashboard shows
+# SIMULATED next to them. Switch one sensor at a time with
+#   python -m signalweave_edge.firstrun use <id> <real type> [--set key=value ...]
+# and restart the node. See docs/DEPLOYMENT.md, "First run".
+"""
+
+
+class FirstRunError(ValueError):
+    """A request that cannot be carried out; the message says what to change."""
+
+
+def fmt(value: Any) -> str:
+    """A TOML value for the few shapes adapter settings have: scalars, lists and inline tables."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)  # a JSON string is a valid TOML basic string
+    if isinstance(value, list):
+        return "[" + ", ".join(fmt(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{k} = {fmt(v)}" for k, v in value.items()) + " }"
+    raise FirstRunError(f"cannot write a {type(value).__name__} value")
+
+
+def block(kind: str, sid: str, settings: dict[str, Any]) -> str:
+    return "[[adapter]]\n" + f"type = {fmt(kind)}\nid = {fmt(sid)}\n" + "".join(
+        f"{k} = {fmt(v)}\n" for k, v in settings.items())
+
+
+def first_run_text(node_id: str = "node-1") -> str:
+    if not NODE_ID.fullmatch(node_id):
+        raise FirstRunError("node id: lower-case letters, digits and '-', starting with a letter")
+    head = f'{HEADER}\n[node]\nid = "{node_id}"\nclock = "real"\ntick_s = 1.0\n\n[privacy]\nprofile = "production"\n'
+    return head + "".join("\n" + block(t, i, s) for t, i, s in SIMULATED)
+
+
+def _split(text: str) -> tuple[str, list[str]]:
+    """The part before the first adapter block, and each adapter block with the text up to the next one."""
+    parts = re.split(r"(?m)^(?=\[\[adapter\]\])", text)
+    return parts[0], parts[1:]
+
+
+def _id(chunk: str) -> str | None:
+    m = re.search(r'(?m)^id\s*=\s*"([^"]+)"', chunk)
+    return m.group(1) if m else None
+
+
+def _type(chunk: str) -> str | None:
+    m = re.search(r'(?m)^type\s*=\s*"([^"]+)"', chunk)
+    return m.group(1) if m else None
+
+
+def sensors(text: str) -> list[dict[str, Any]]:
+    """Each sensor in the config: id, adapter type, and whether it is simulated."""
+    return [{"id": _id(c), "type": _type(c), "simulated": (_type(c) or "").startswith("sim-")}
+            for c in _split(text)[1]]
+
+
+def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None = None) -> str:
+    """The config with the adapter `sensor_id` replaced by one of type `kind` (same id), everything else untouched.
+    Settings of the old block are dropped: they belonged to another adapter type."""
+    if kind not in _registry():
+        raise FirstRunError(f"unknown adapter type {kind!r}; known: {', '.join(sorted(_registry()))}")
+    if kind == "isolated":
+        raise FirstRunError("plugins need a manifest and grants: write that block by hand (docs/PLUGIN-SDK.md)")
+    head, chunks = _split(text)
+    found = [i for i, c in enumerate(chunks) if _id(c) == sensor_id]
+    if not found:
+        have = ", ".join(str(_id(c)) for c in chunks) or "none"
+        raise FirstRunError(f"no sensor {sensor_id!r}; the file has: {have}")
+    merged = {**PRESETS.get(kind, {}), **(settings or {})}
+    old = chunks[found[0]]
+    trailing = old[len(old.rstrip("\n")):]  # keep the blank line before the next block
+    chunks[found[0]] = block(kind, sensor_id, merged) + trailing
+    out = head + "".join(chunks)
+    try:
+        tomllib.loads(out)
+    except tomllib.TOMLDecodeError as exc:
+        raise FirstRunError(f"the result is not valid TOML ({exc}); nothing was written") from None
+    return out
+
+
+def _write(path: Path, text: str, *, backup: bool) -> None:
+    if backup and path.exists():
+        path.with_name(path.name + ".bak").write_text(path.read_text())
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def init(path: Path, node_id: str, force: bool = False) -> None:
+    if path.exists() and not force:
+        raise FirstRunError(f"{path} exists; pass --force to replace it (the old file is kept as {path}.bak)")
+    _write(path, first_run_text(node_id), backup=True)
+    load(str(path), {})  # it must load, or it is not written for the node to trip over
+
+
+def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None:
+    if not path.exists():
+        raise FirstRunError(f"{path} does not exist; run `init` first")
+    out = switch(path.read_text(), sensor_id, kind, settings)
+    tmp = path.with_name(path.name + ".check")
+    tmp.write_text(out)
+    try:
+        load(str(tmp), {})  # the node's own reading of the file, before it replaces the old one
+    except (ValueError, KeyError) as exc:
+        raise FirstRunError(f"the node would not accept the result ({exc}); nothing was changed") from None
+    finally:
+        tmp.unlink()
+    _write(path, out, backup=True)
+
+
+def parse_setting(item: str) -> tuple[str, Any]:
+    key, sep, raw = item.partition("=")
+    if not sep or not re.fullmatch(r"[a-z][a-z0-9_]*", key):
+        raise FirstRunError(f"--set wants key=value, got {item!r}")
+    try:
+        return key, json.loads(raw)
+    except json.JSONDecodeError:
+        return key, raw  # a bare word is text
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m signalweave_edge.firstrun", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--config", default=os.environ.get("SW_EDGE_CONFIG", "edge.toml"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("init", help="write a config with simulated sensors only")
+    p.add_argument("--node-id", default=os.environ.get("SW_NODE_ID", "node-1"))
+    p.add_argument("--force", action="store_true")
+    sub.add_parser("status", help="list each sensor and whether it is simulated")
+    p = sub.add_parser("use", help="switch one sensor to another adapter type")
+    p.add_argument("sensor_id")
+    p.add_argument("adapter_type")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a setting (JSON or text)")
+    a = ap.parse_args(argv)
+    path = Path(a.config)
+    try:
+        if a.cmd == "init":
+            init(path, a.node_id, a.force)
+            print(f"wrote {path}: all sensors simulated. Start the node, then switch sensors one at a time.")
+        elif a.cmd == "use":
+            use(path, a.sensor_id, a.adapter_type, dict(parse_setting(s) for s in a.set))
+            print(f"{a.sensor_id} is now {a.adapter_type}. Restart the node to apply it (old file: {path}.bak).")
+        else:
+            for s in sensors(path.read_text()):
+                print(f"{s['id']:<12} {s['type']:<12} {'SIMULATED' if s['simulated'] else 'real'}")
+    except (FirstRunError, OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
