@@ -126,3 +126,12 @@ def test_switch_keeps_tables_after_the_adapters(tmp_path):
     assert 'masked_zones = ["a"]' in text and text.count("[[adapter]]") == 4
     import tomllib
     assert tomllib.loads(text)["extra"]["masked_zones"] == ["a"]
+
+
+def test_first_run_camera_sensor_id_is_judged_for_completeness(tmp_path):
+    # the camera outage checks select sensor ids ending "-cam"; the node id is prefixed to the adapter id
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    firstrun.use(path, "cam", "camera", {})
+    ids = [a.sensor_id for a in build_adapters(load(str(path), {}))]
+    assert "node-1-cam" in ids and "node-1-cam".endswith("-cam")
