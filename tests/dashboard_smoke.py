@@ -103,10 +103,12 @@ def made_up(items: list[dict], suppressed: int = 0) -> str:
 
 def attention_panel(page, tab, role: str) -> None:
     """The needs-attention panel on the Overview. The server's answer is made up here so that the cases are fixed."""
-    answer, posts = [made_up([])], []
+    answer, posts, failing = [made_up([])], [], [False]
 
     def on_get(route) -> None:
-        if route.request.method == "GET":
+        if failing[0]:
+            route.fulfill(status=500, content_type="application/json", body='{"detail": "broken"}')
+        elif route.request.method == "GET":
             route.fulfill(content_type="application/json", body=answer[0])
         else:
             posts.append((route.request.url[len(URL):], route.request.post_data_json, route.request.headers))
@@ -137,11 +139,35 @@ def attention_panel(page, tab, role: str) -> None:
           and box.inner_text().count("What to do:") == 2)
     check(f"{role} attention: the suppressed count is shown",
           "3 more items on this node are hidden" in box.inner_text())
+    status = page.locator("#attentionstatus")
+    check(f"{role} attention: the time of the list is shown", status.inner_text().startswith("As of "),
+          status.inner_text())
+    failing[0] = True
+    refresh()
+    try:
+        expect(status).to_contain_text("Could not refresh", timeout=5000)
+    except AssertionError:
+        pass
+    check(f"{role} attention: a failed refresh says the list may be out of date, and the rest of the Overview stays",
+          "out of date" in status.inner_text() and box.locator("li").count() == 2
+          and page.locator("#stats").inner_text() != "", status.inner_text())
+    failing[0] = False
+    refresh()
+    expect(status).to_contain_text("As of ")
     buttons = box.locator("button")
     if role != "admin":
         check(f"{role} attention: no ignore button", buttons.count() == 0, buttons.count())
         return
     check("admin attention: an ignore button on every item", buttons.count() == 2, buttons.count())
+    failing[0] = True
+    buttons.first.click()
+    try:
+        expect(box).to_contain_text("Could not change that", timeout=5000)
+    except AssertionError:
+        pass
+    check("admin attention: a failed ignore says so and the button works again",
+          "Could not change that" in box.inner_text() and buttons.first.is_enabled(), box.inner_text()[:80])
+    failing[0] = False
     buttons.first.focus()
     page.keyboard.press("Enter")  # by keyboard alone
     page.wait_for_function("() => document.querySelector('#attention details')")

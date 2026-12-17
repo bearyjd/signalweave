@@ -209,9 +209,8 @@ class Attention:
         return []
 
     # -- state machine ---------------------------------------------------------------------------------
-    def evaluate(self, now: datetime, arrived_by: datetime | None = None) -> None:
-        """Move the stored issues to match the data at `now`. Writes only when something changes."""
-        wanted = {issue_id(c.node, c.sensor, c.cause): c for c in self.conditions(now, arrived_by)}
+    def _plan(self, now: datetime, wanted: dict[str, Condition]) -> tuple[list, list, list, list, list]:
+        """What to change so the stored issues match `wanted`: (raise, touch, reset, drop, expired)."""
         stored = {r[0]: r for r in self.db.execute(
             "SELECT issue_id, node_id, sensor_id, cause, first_seen, clear_since FROM attention_issues")}
         raise_, touch, reset, drop = [], [], [], []
@@ -230,10 +229,19 @@ class Attention:
                 drop.append(iid)
         expired = [r[0] for r in self.db.execute("SELECT issue_id FROM attention_ignored WHERE expires<=?",
                                                  (format_ts(now),))]
-        if not (raise_ or touch or reset or drop or expired):
+        return raise_, touch, reset, drop, expired
+
+    def evaluate(self, now: datetime, arrived_by: datetime | None = None) -> None:
+        """Move the stored issues to match the data at `now`. Writes only when something changes.
+
+        Core's loop and an API request can both get here. The stored rows are read again once the write lock is
+        held, so the one that loses the race finds the issue already raised and does not insert it twice."""
+        wanted = {issue_id(c.node, c.sensor, c.cause): c for c in self.conditions(now, arrived_by)}
+        if not any(self._plan(now, wanted)):
             return
         with self.db:
             self.core.storage.begin_write("attention")
+            raise_, touch, reset, drop, expired = self._plan(now, wanted)
             for c in raise_:
                 self.db.execute("INSERT INTO attention_issues VALUES (?,?,?,?,?,?,NULL)",
                                 (issue_id(c.node, c.sensor, c.cause), c.node, c.sensor, c.cause,

@@ -18,6 +18,7 @@ let session = 0, shown = 0;  // bumped at each sign-out and each tab shown, so o
 // api() has already shown the sign-in form when it throws this; callers with no message of their own ignore it.
 class SignedOut extends Error { constructor() { super("signed out"); } }
 const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
+const rethrowSignedOut = (e) => { if (e instanceof SignedOut) throw e; };  // for a failure the caller shows itself
 
 async function api(path, options = {}) {
   const mine = session;
@@ -152,11 +153,24 @@ $("#zonesend").onclick = async () => {
 
 // "Needs attention": fixed wording from the server, written with textContent only. Redrawn only when it changed, so
 // that a keyboard user's focus is not lost to the periodic refresh.
-let attentionShown = null;
+let attentionShown = null, attentionAsOf = null;
+// The time line says how old the list is, and says so loudly when a refresh failed, so an old "All clear" is never
+// mistaken for a current one.
+function attentionStatus(failed) {
+  const p = $("#attentionstatus");
+  if (failed) {
+    p.className = "error";
+    p.textContent = attentionAsOf ? `Could not refresh this list. It may be out of date: it was last loaded at ${when(attentionAsOf)}.`
+      : "The list could not be loaded.";
+  } else {
+    p.className = "muted";
+    p.textContent = `As of ${when(attentionAsOf)}`;
+  }
+}
 async function ignoreIssue(path, id, button) {
   button.disabled = true;
   try { await api(path, { method: "POST", body: JSON.stringify({ id, hours: 24 }) }); attentionShown = null; await drawAttention(); }
-  catch (e) { unlessSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
+  catch (e) { rethrowSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
 }
 function attentionItem(i) {
   const li = el("li");
@@ -197,6 +211,8 @@ function renderAttention(a) {
 }
 async function drawAttention(data) {
   const a = data || await api("/api/attention");
+  attentionAsOf = a.generated;
+  attentionStatus(false);
   const key = me.role + JSON.stringify(a.nodes);
   if (key === attentionShown) return;
   attentionShown = key;
@@ -207,9 +223,9 @@ async function overview() {
   const [sensors, vision, health, audits, summary, attention] = await Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300"),
     api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1"),
-    api("/api/attention").catch((e) => { unlessSignedOut(e); return null; })]);
+    api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; })]);
   if (attention) await drawAttention(attention);
-  else $("#attention").replaceChildren(el("p", "The list could not be loaded.", "muted"));
+  else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
   const list = Object.entries(sensors);
   const present = summary.vehicles_present;
   $("#stats").replaceChildren(
@@ -437,7 +453,7 @@ async function show(name) {
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-current", b.textContent === name ? "page" : "false"));
   await TABS[name]();
   if (mine !== shown) return;  // a later click or sign-in owns the refresh timer
-  if (name !== "Admin") timer = setInterval(() => TABS[tab]().catch(() => {}), 10000);
+  if (name !== "Admin") timer = setInterval(() => TABS[tab]().catch((e) => { if (!(e instanceof SignedOut) && tab === "Overview") attentionStatus(true); }), 10000);
 }
 
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
@@ -445,10 +461,11 @@ function forget() {
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
-    "#chain", "#audit", "#lab", "#attention"].forEach((s) => $(s).replaceChildren());
+    "#chain", "#audit", "#lab", "#attention", "#attentionstatus"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   attentionShown = null;
+  attentionAsOf = null;
   URL.revokeObjectURL($("#preview").src);
   $("#preview").removeAttribute("src");
   $("#zonename").value = "";

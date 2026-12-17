@@ -314,6 +314,28 @@ def test_issues_and_ignores_survive_a_restart(tmp_path):
     again.close()
 
 
+def test_two_writers_racing_to_raise_one_issue(tmp_path):
+    """Core's loop and an API request evaluate at once: the loser must not fail on the unique issue id."""
+    path = str(tmp_path / "core.db")
+    one = CoreService(path, profile="production")
+    two = CoreService(path, profile="production")
+    healthy(one, at(0))
+    health(one, "n1", "cam", at(10), "failed")
+    original = one.storage.begin_write
+
+    def other_wins_first(lock):
+        one.storage.begin_write = original
+        Attention(two).evaluate(at(100))  # runs between the first one's read and its write lock
+        original(lock)
+
+    one.storage.begin_write = other_wins_first
+    Attention(one).evaluate(at(100))  # raised IntegrityError before the stored rows were read under the lock
+    rows = one.db.execute("SELECT cause FROM attention_issues WHERE cause='failed'").fetchall()
+    assert len(rows) == 1
+    one.close()
+    two.close()
+
+
 # -- no free text -------------------------------------------------------------------------------------------
 def test_no_text_from_an_event_reaches_the_output(core):
     healthy(core, at(0))
