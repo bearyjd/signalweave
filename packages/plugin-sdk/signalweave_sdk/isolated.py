@@ -38,6 +38,7 @@ Container backend only (the supervisor must run on the host, never inside a cont
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
 import logging
 import math
@@ -62,6 +63,9 @@ from .adapter import SDK_API_VERSION, Capabilities, SensorAdapter
 from .sandbox import CONTAINER_LAYERS, KNOWN_LAYERS, LAYERS, SUPERVISOR_LAYERS
 
 log = logging.getLogger("signalweave.plugin")
+RM_ATTEMPTS = 3  # `podman rm -f` tries per container before giving up
+RM_RETRY_DELAY_S = 1.0
+RM_TIMEOUT_S = 15
 MAX_LINE = 4 * 1024 * 1024
 INBOX_MAX = 4  # lines (raw, unparsed) waiting for the next poll; the protocol never has more than one or two
 _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -209,6 +213,10 @@ class IsolatedAdapter(SensorAdapter):
         self._stopping = False
         self._engine_path: str | None = None
         self._container: str | None = None  # name of the running container
+        # Owner of this sensor's containers, stable across edge restarts and unique per node, sensor and OS user, so the
+        # sweep at start (_sweep) never touches the containers of another edge or sensor. `container_owner` adds to it.
+        who = f"{os.getuid()}\0{node_id}\0{sensor_id}\0{self.config.get('container_owner', '')}"
+        self._owner = hashlib.sha256(who.encode()).hexdigest()[:20]
         self._limits_enforced = False
         self.poll_timeout_s = float(c.get("poll_timeout_s", 5.0))
         self.start_timeout_s = float(c.get("start_timeout_s", 10.0))
@@ -260,6 +268,7 @@ class IsolatedAdapter(SensorAdapter):
                 self._refusal = f"{self.engine} was not found"
             else:
                 self._limits_enforced = self._cgroup_limits()
+                self._sweep()
         if not self._refusal:
             self._spawn()
 
@@ -394,7 +403,8 @@ class IsolatedAdapter(SensorAdapter):
                 "--memory-swap", f"{self.container_memory_mb}m",  # podman's default allows as much swap again
                 "--cpus", f"{cpus:.2f}",
                 "--tmpfs", f"{CONTAINER_SCRATCH}:rw,noexec,nosuid,size=64m", "--workdir", CONTAINER_SCRATCH,
-                "--label", "signalweave.plugin=1", "--env", f"PYTHONPATH={pythonpath}",
+                "--label", "signalweave.plugin=1", "--label", f"signalweave.owner={self._owner}",
+                "--env", f"PYTHONPATH={pythonpath}",
                 "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "PYTHONUNBUFFERED=1", "--env", "LANG=C.UTF-8",
                 "--env", f"HOME={CONTAINER_SCRATCH}", "--env", f"TMPDIR={CONTAINER_SCRATCH}"]
         for p in self.read_paths:
@@ -420,24 +430,51 @@ class IsolatedAdapter(SensorAdapter):
                      "require": [k for k in self.require if k not in SUPERVISOR_LAYERS],
                      "cpu_seconds_max": self.cpu_seconds_max})
 
+    def _sweep(self) -> None:
+        """Remove containers a previous edge of this sensor left behind (it was killed while the plugin ignored EOF on
+        stdin). Matches the plugin label and this sensor's owner id only; best effort, never fatal."""
+        eng = self._engine_path or self.engine
+        try:
+            ps = subprocess.run([eng, "ps", "-aq", "--filter", "label=signalweave.plugin=1",  # noqa: S603
+                                 "--filter", f"label=signalweave.owner={self._owner}"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=RM_TIMEOUT_S)
+            ids = [i for i in ps.stdout.split() if re.fullmatch(r"[0-9a-f]{6,64}", i)] if ps.returncode == 0 else []
+            if ids:
+                log.warning("%s: removing %d plugin container(s) left by an earlier edge", self.sensor_id, len(ids))
+                subprocess.run([eng, "rm", "-f", "-t", "0", "--ignore", *ids], stdin=subprocess.DEVNULL,  # noqa: S603
+                               capture_output=True, timeout=RM_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            log.warning("%s: the sweep for leftover plugin containers failed", self.sensor_id)
+
+    def _rm_container(self, name: str) -> None:
+        """`rm -f` by name, tried up to RM_ATTEMPTS times; says so when it never worked."""
+        eng = self._engine_path or self.engine
+        for attempt in range(1, RM_ATTEMPTS + 1):
+            try:
+                rm = subprocess.run([eng, "rm", "-f", "-t", "0", "--ignore", name], stdin=subprocess.DEVNULL,  # noqa: S603
+                                    capture_output=True, timeout=RM_TIMEOUT_S, start_new_session=True)
+                ok = rm.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+            if ok:
+                if attempt > 1:
+                    log.info("plugin container %s removed after %d attempts", name, attempt)
+                return
+            log.warning("plugin container %s could not be removed (attempt %d of %d)", name, attempt, RM_ATTEMPTS)
+            if attempt < RM_ATTEMPTS:
+                time.sleep(RM_RETRY_DELAY_S)
+        log.error("giving up on plugin container %s after %d attempts: remove it with `podman rm -f %s`; the next "
+                  "start of this sensor also sweeps it", name, RM_ATTEMPTS, name)
+
     def _remove_container(self, wait: bool) -> None:
         """Killing the `podman run` client does not stop the container: remove it by name."""
         name, self._container = self._container, None
         if name is None:
             return
-        try:
-            argv = [self._engine_path or self.engine, "rm", "-f", "-t", "0", name]
-            rm = subprocess.Popen(argv, stdin=subprocess.DEVNULL,  # noqa: S603
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        except OSError:
-            return
         if wait:
-            try:
-                rm.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                pass
+            self._rm_container(name)
         else:
-            threading.Thread(target=rm.wait, daemon=True).start()  # reaped, not waited for in poll
+            threading.Thread(target=self._rm_container, args=(name,), daemon=True).start()  # poll must not block
 
     def _kill(self) -> None:
         self._account()  # the last look before its children are orphaned to init
