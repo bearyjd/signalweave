@@ -364,6 +364,128 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     page.unroute("**/api/nodes/*/settings")
 
 
+BADGED = "document.querySelector('section[data-tab=Activity] h2 .simbadge')"
+CHART_TOTAL = ("[...document.querySelectorAll('#arrivals rect title')]"
+               ".reduce((a, t) => a + Number(t.textContent.split(': ')[1]), 0)")
+
+
+def first_run(page, tab, role: str) -> None:
+    """Simulated data is labelled wherever it is shown, the banner cannot be dismissed, and the Activity charts never
+    add real and simulated data together unless asked. Compares the page with what the API says, on any data the server
+    has: with no simulated sensor reporting, only the absence of the banner is checked."""
+
+    def get(path: str):
+        return page.request.get(URL + path).json()
+
+    fr, sensors, summary = get("/api/first-run"), get("/api/sensors"), get("/api/summary?days=90")
+    simulated = fr["state"] in ("simulated", "mixed")
+    banner = page.locator("#simbanner")
+    for name in (n for n in TABS if role == "admin" or n != "Admin"):  # a viewer's Admin tab shows nothing to wait for
+        tab(name)
+        shown = banner.is_visible()
+        check(f"{role} first run: the banner is {'shown' if simulated else 'not shown'} on {name}", shown == simulated,
+              fr["state"])
+    if not simulated:
+        for name in ("sensors list", "charts", "nodes table", "learning progress"):
+            not_run(f"{role} first run: {name} labelled", f"state is {fr['state']}: no simulated sensor is reporting")
+    else:
+        text = banner.inner_text()
+        if fr["state"] == "simulated":
+            check(f"{role} first run: the banner says to enable real sensors",
+                  text.startswith("Showing simulated data: enable your real sensors.") and "Next step:" in text, text)
+        else:
+            check(f"{role} first run: the banner says both kinds are shown",
+                  "simulated and real data together" in text, text)
+        check(f"{role} first run: the banner is a status message with nothing to dismiss",
+              banner.get_attribute("role") == "status" and banner.locator("button, a, input").count() == 0)
+        banner.click()
+        page.keyboard.press("Escape")
+        check(f"{role} first run: clicking it or pressing Escape does not remove it", banner.is_visible())
+        tab("Overview")
+        check(f"{role} first run: Overview has the SIMULATED line", "SIMULATED" in page.inner_text("#overview-source"))
+        want = sum(v["synthetic"] for v in sensors.values())
+        check(f"{role} first run: each simulated sensor row has a SIMULATED badge, no real one has",
+              page.locator("#sensors .simbadge").count() == want and want >= 1,
+              f"{page.locator('#sensors .simbadge').count()} of {want}")
+        real = len(sensors) - want
+        check(f"{role} first run: each real sensor row says real",
+              page.locator("#sensors td:text-is('real')").count() == real, real)
+        stats = page.locator("#stats .simbadge").count()
+        if fr["state"] == "mixed":
+            check(f"{role} first run: with both kinds the figures are the real data's and say so",
+                  stats == 0 and "(real only)" in page.inner_text("#stats"), page.inner_text("#stats"))
+        else:
+            check(f"{role} first run: each summary card carries the badge", stats == 4, stats)
+        kinds = {e["provenance"]["synthetic"] for e in get("/api/events?prefix=vision.&limit=40")}
+        check(f"{role} first run: the live events carry a badge or 'real' for each row",
+              page.locator("#feed .simbadge").count() >= (True in kinds)
+              and (False not in kinds or page.locator("#feed td:text-is('real')").count() >= 1))
+
+        tab("Activity")
+        sums = {}
+        for src in ("real", "simulated", "all"):
+            sums[src] = sum(get(f"/api/summary?days=90&source={src}")["arrivals_by_day"].values())
+
+        def total() -> int:  # what the arrivals chart adds up to
+            return page.evaluate(f"() => {CHART_TOTAL}")
+
+        mixed = fr["state"] == "mixed" or summary["provenance"]["mixed"]
+        check(f"{role} first run: the source choice is offered only when both kinds exist",
+              page.locator("#sourcebar").is_visible() == mixed, summary["provenance"])
+        badges = page.locator("section[data-tab=Activity] h2 .simbadge").count()
+        check(f"{role} first run: the heading badges are shown unless only real data is drawn",
+              (badges > 0) == (not mixed and summary["provenance"]["simulated"] > 0), badges)
+        if mixed:
+            check(f"{role} first run: it starts on real data", page.input_value("#sourcepick") == "real"
+                  and total() == sums["real"], (page.input_value("#sourcepick"), total(), sums["real"]))
+            page.focus("#sourcepick")
+            check(f"{role} first run: the choice can be focused",
+                  page.evaluate("document.activeElement.id") == "sourcepick")
+            page.keyboard.press("ArrowDown")  # real -> simulated, with the keyboard only
+            page.wait_for_function("() => document.querySelector('#sourcepick').value === 'simulated'")
+            page.wait_for_function(f"() => {BADGED}")
+            page.wait_for_function(f"() => {CHART_TOTAL} === {sums['simulated']}")
+            check(f"{role} first run: simulated only draws the simulated arrivals, badged",
+                  total() == sums["simulated"] and page.locator("section[data-tab=Activity] h2 .simbadge").count() > 0,
+                  (total(), sums["simulated"]))
+            page.select_option("#sourcepick", "all")
+            page.wait_for_function(f"() => {CHART_TOTAL} === {sums['all']}")
+            check(f"{role} first run: 'together' is real plus simulated, and says SIMULATED",
+                  sums["all"] == sums["real"] + sums["simulated"]
+                  and page.locator("section[data-tab=Activity] h2 .simbadge").count() > 0, sums)
+            page.select_option("#sourcepick", "real")
+            page.wait_for_function(f"() => !{BADGED}")
+            page.wait_for_function(f"() => {CHART_TOTAL} === {sums['real']}")
+            check(f"{role} first run: back to real removes the badges",
+                  total() == sums["real"] and page.locator("section[data-tab=Activity] h2 .simbadge").count() == 0)
+        source = page.input_value("#sourcepick") if mixed else "all"
+        progress = get(f"/api/progress?days=90&source={source}")["features"]
+        items = page.locator("#progress li")
+        check(f"{role} first run: a learning-progress line per feature, with the server's fixed text",
+              items.count() == 3 and [t.strip() for t in page.locator("#progress li span").all_inner_texts()]
+              == [f["text"] for f in progress], page.locator("#progress").inner_text())
+        check(f"{role} first run: each line has a progress bar named by its text",
+              page.locator("#progress li progress[aria-label]").count() == 3)
+        check(f"{role} first run: the opaque wording is gone", "needs 3 earlier" not in page.inner_text("body"))
+
+        tab("Radio")
+        rf = get("/api/rf?hours=24")["provenance"]
+        check(f"{role} first run: Radio is labelled when its data includes simulated measurements",
+              page.locator("#rf-source").is_visible() == (rf["simulated"] > 0)
+              and (rf["simulated"] == 0 or page.locator("#rf h2 .simbadge").count() >= 1), rf)
+        if role == "admin":
+            tab("Admin")
+            adapters, nodes = get("/api/adapters"), get("/api/nodes")
+            sim_nodes = {a["node_id"] for a in adapters if a["synthetic"]}
+            check(f"{role} first run: each adapter row says SIMULATED or real",
+                  page.locator("#adapters .simbadge").count() == sum(a["synthetic"] for a in adapters),
+                  page.locator("#adapters .simbadge").count())
+            check(f"{role} first run: the nodes table badges the nodes that have a simulated sensor",
+                  page.locator("#nodes .simbadge").count() == len(sim_nodes & {n["node_id"] for n in nodes}),
+                  (page.locator("#nodes .simbadge").count(), sorted(sim_nodes)))
+    tab("Overview")
+
+
 def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
@@ -485,6 +607,8 @@ def main() -> None:
         else:
             not_run("activity: visits by zone")
 
+        first_run(page, tab, "admin")
+
         tab("Radio")
         paths = page.locator("#rf svg path").count()
         waterfalls = page.locator("#rf canvas").count()
@@ -576,6 +700,10 @@ def main() -> None:
         logout_failure(page, tab, bad_responses)
 
         if VIEWER and VIEWER_PASSWORD:
+            sign_in(page, VIEWER, VIEWER_PASSWORD)
+            first_run(page, tab, "viewer")
+            page.click("#logout")
+            expect(page.locator("#login")).to_be_visible()
             role_handover(page, tab, signed_out)
         else:
             print("skip handover to a viewer: SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")

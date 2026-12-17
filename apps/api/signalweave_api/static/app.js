@@ -150,25 +150,112 @@ $("#zonesend").onclick = async () => {
   } catch (e) { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = e.message; }
 };
 
+// ---- First run and simulated data --------------------------------------------------------------------------------
+// Simulated data is never shown unlabelled: a SIMULATED badge beside it, and, while any sensor reporting now is
+// simulated, a banner that cannot be dismissed. The server sends codes; the texts are fixed here.
+const BANNER_TEXT = {
+  simulated: "Showing simulated data: enable your real sensors.",
+  mixed: "Showing simulated and real data together: switch the remaining simulated sensors to real ones.",
+  empty: "No data yet.",
+};
+const NEXT_STEP_TEXT = {
+  start_edge: "Next step: on a node, run 'python -m signalweave_edge.firstrun init', then start the node. Data appears within a minute or two.",
+  enable_real: "Next step: on the node, run 'python -m signalweave_edge.firstrun use <sensor> <real type>' for one sensor, then restart the node (docs/DEPLOYMENT.md, First run).",
+  finish_switching: "Next step: switch the sensors still marked SIMULATED the same way, or leave them as they are.",
+};
+let frTimer = null, activitySource = null;  // activitySource: which data the Activity charts show (null: not chosen yet)
+
+const simBadge = () => el("span", "SIMULATED", "simbadge");
+const dataCell = (synthetic) => { const td = el("td"); if (synthetic) td.append(simBadge()); else td.textContent = "real"; return td; };
+function markHeadings(root, on) {  // a badge in every card title under root while it shows simulated data
+  root.querySelectorAll("h2 .simbadge").forEach((n) => n.remove());
+  if (on) root.querySelectorAll("h2").forEach((h) => h.append(simBadge()));
+}
+
+function drawFirstRun(fr) {
+  const banner = $("#simbanner"), line = $("#overview-source");
+  const text = Object.hasOwn(BANNER_TEXT, fr.state) ? BANNER_TEXT[fr.state] : "";
+  const next = Object.hasOwn(NEXT_STEP_TEXT, fr.next_step) ? NEXT_STEP_TEXT[fr.next_step] : "";
+  banner.hidden = !text || fr.state === "real";
+  banner.className = fr.state === "empty" ? "simbanner info" : "simbanner";
+  banner.replaceChildren(...(banner.hidden ? [] : [el("span", text), el("span", ` ${next}`, "next")]));
+  const sim = fr.sensors.simulated, real = fr.sensors.real;
+  line.hidden = !sim;
+  line.replaceChildren(...(sim ? [simBadge(), el("span", `${sim} simulated and ${real} real sensor(s) reporting now.`)] : []));
+}
+
+async function refreshFirstRun() {
+  if (!me) return;
+  const mine = session;  // a refresh that outlives its sign-in must neither draw nor start another round
+  clearTimeout(frTimer);
+  try { drawFirstRun(await api("/api/first-run")); } catch { /* the banner keeps what it showed; a sign-out clears it */ }
+  if (mine === session) frTimer = setTimeout(() => refreshFirstRun(), 10000);
+}
+
+function forgetFirstRun() {
+  clearTimeout(frTimer);
+  activitySource = null;
+  $("#simbanner").hidden = true; $("#simbanner").replaceChildren();
+  ["#overview-source", "#sourcebar", "#progresscard", "#rf-source"].forEach((s) => { $(s).hidden = true; });
+  ["#overview-source", "#progress", "#sourcenote", "#rf-source"].forEach((s) => $(s).replaceChildren());
+  document.querySelectorAll("h2 .simbadge").forEach((n) => n.remove());
+}
+
+// Activity: one source of data at a time. With real and simulated data both present the page starts on the real data
+// and offers the choice; the charts never add the two together unless the viewer picks "together".
+async function activityData() {
+  const get = (src) => api(`/api/summary?days=90&source=${src}`);
+  let s = await get(activitySource ?? "all");
+  if (activitySource === null || (!s.provenance.mixed && activitySource !== "all")) {
+    activitySource = s.provenance.mixed ? "real" : "all";
+    if (s.source !== activitySource) s = await get(activitySource);
+  }
+  $("#sourcebar").hidden = !s.provenance.mixed;
+  $("#sourcepick").value = activitySource;
+  $("#sourcenote").textContent = `${s.provenance.real} real and ${s.provenance.simulated} simulated vehicle events in the last 90 days.`;
+  markHeadings($("section[data-tab=Activity]"), s.provenance.simulated > 0 && activitySource !== "real");
+  return s;
+}
+$("#sourcepick").onchange = (ev) => { activitySource = ev.target.value; activity().catch(unlessSignedOut); };
+
+async function drawProgress() {
+  const p = await api(`/api/progress?days=90&source=${activitySource ?? "all"}`);
+  const measure = { anomaly_baseline: (f) => [f.status === "ready" ? f.needed : f.collected, f.needed],
+    hour_of_week: (f) => [f.cells_ready, f.cells_total], rain_comparison: (f) => [Math.min(f.wet_days, f.dry_days), f.needed] };
+  $("#progresscard").hidden = false;
+  $("#progress").replaceChildren(...p.features.filter((f) => Object.hasOwn(measure, f.id)).map((f) => {
+    const [value, max] = measure[f.id](f), bar = el("progress");
+    bar.max = max; bar.value = value; bar.setAttribute("aria-label", f.text);
+    const li = el("li"); li.append(el("span", f.text), bar); return li;
+  }));
+  return p;
+}
+// ---- end of first run and simulated data -------------------------------------------------------------------------
+
 async function overview() {
-  const [sensors, vision, health, audits, summary] = await Promise.all([
+  const [sensors, vision, health, audits, firstSummary] = await Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300"),
     api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1")]);
   const list = Object.entries(sensors);
+  // real and simulated data are never added together here: with both, the figures are the real data's, and say so
+  const summary = firstSummary.provenance.mixed ? await api("/api/summary?days=1&source=real") : firstSummary;
+  const only = firstSummary.provenance.mixed ? " (real only)" : "";
   const present = summary.vehicles_present;
-  $("#stats").replaceChildren(
+  const cards = [
     stat("Sensors reporting", `${list.filter(([, s]) => !s.stale).length} of ${list.length}`),
-    stat("Arrivals, last 24 h", Object.values(summary.arrivals_by_day).reduce((a, b) => a + b, 0)),
-    stat("Vehicles present", present),
-    stat("Median visit", summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`));
-  table($("#sensors"), ["Sensor", "State", "Last seen", "Poll"], list.map(([id, s]) => {
+    stat(`Arrivals, last 24 h${only}`, Object.values(summary.arrivals_by_day).reduce((a, b) => a + b, 0)),
+    stat(`Vehicles present${only}`, present),
+    stat(`Median visit${only}`, summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`)];
+  if (summary.provenance.simulated > 0 && summary.source !== "real") cards.forEach((c) => c.append(simBadge()));
+  $("#stats").replaceChildren(...cards);
+  table($("#sensors"), ["Sensor", "State", "Last seen", "Poll", "Data"], list.map(([id, s]) => {
     const state = s.stale ? "silent" : s.reported_state;
     return [id, el("td", state, ["ok", "recovered"].includes(state) ? "good" : state === "disabled" ? "muted" : "bad"), when(s.last_seen),
-      s.poll_ms == null ? "" : `${s.poll_ms} ms`];
+      s.poll_ms == null ? "" : `${s.poll_ms} ms`, dataCell(s.synthetic)];
   }));
   const feed = [...vision, ...health.filter((e) => !["ok", "disabled"].includes(e.metadata.state)), ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
-  table($("#feed"), ["Time", "Event", "Zone", "Detail"],
-    feed.map((e) => [when(e.timestamp), e.event_type, e.zone || "", describe(e)]));
+  table($("#feed"), ["Time", "Event", "Zone", "Detail", "Data"],
+    feed.map((e) => [when(e.timestamp), e.event_type, e.zone || "", describe(e), dataCell(e.provenance.synthetic)]));
   if (me.role !== "viewer") {
     const zones = await api("/api/zones");
     if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
@@ -218,7 +305,8 @@ function bars(node, entries) {
 }
 
 async function activity() {
-  const s = await api("/api/summary?days=90");
+  const s = await activityData();
+  const progress = await drawProgress();
   bars($("#arrivals"), Object.entries(s.arrivals_by_day));
   table($("#weeks"), ["Week", "Arrivals", "Departures"], Object.entries(s.arrivals_by_week).reverse().slice(0, 8)
     .map(([w, n]) => [w, n, s.departures_by_week[w] ?? 0]));
@@ -245,8 +333,8 @@ async function activity() {
   const odd = s.anomalies.filter((a) => a.status !== "normal" && a.status !== "insufficient_data").reverse();
   table($("#anomalies"), ["Day", "Arrivals", "Usual", "Verdict"], odd.map((a) => [a.day, a.value, a.baseline, a.status.replaceAll("_", " ")]));
   const waiting = s.anomalies.filter((a) => a.status === "insufficient_data").length;
-  $("#coverage").textContent = `${waiting} day(s) lack enough history to judge (needs 3 earlier same weekdays). ` +
-    `${s.incomplete_days.length} day(s) have incomplete data.`;
+  $("#coverage").textContent = `${waiting} day(s) are not judged yet: see Learning progress above. ` +
+    `${s.incomplete_days.length} day(s) have incomplete data (${progress.gap_days} before today).`;
 }
 
 function line(points) {
@@ -286,6 +374,10 @@ async function radio() {
     cards.push(card);
   }
   box.replaceChildren(...(cards.length ? cards : [el("p", "No radio data yet.", "muted")]));
+  const sim = data.provenance.simulated, real = data.provenance.real;  // the radio data cannot be filtered: label it
+  markHeadings(box, sim > 0);
+  $("#rf-source").hidden = !sim;
+  $("#rf-source").replaceChildren(...(sim ? [simBadge(), el("span", `${sim} simulated and ${real} real measurement(s) in the last 24 hours.`)] : []));
 }
 
 async function admin() {
@@ -302,16 +394,22 @@ async function admin() {
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
   const commands = await api("/api/commands");
-  table($("#nodes"), ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog"], nodes.map((n) => [
+  const nodeData = (id) => {  // simulated if any of the node's sensors is; "real" only when all are known and real
+    const mine = adapters.filter((a) => a.node_id === id), sim = mine.filter((a) => a.synthetic).length;
+    if (!mine.length) return "unknown";
+    const td = el("td"); if (sim) td.append(simBadge()); if (sim < mine.length) td.append(el("span", sim ? " and real" : "real"));
+    return td;
+  };
+  table($("#nodes"), ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog", "Data"], nodes.map((n) => [
     el("td", n.conflict ? `${n.node_id}: two edges are using this node id` : n.node_id, n.conflict ? "bad" : ""),
     el("td", n.reported ? `${when(n.reported)}${n.stale ? " (silent)" : ""}` : "never", n.stale ? "bad" : n.reported ? "good" : "muted"),
     n.remote_settings === null ? "unknown" : n.remote_settings ? "on" : "off",
-    n.commands_refused ?? "unknown", n.spool_backlog ?? "unknown"]));
+    n.commands_refused ?? "unknown", n.spool_backlog ?? "unknown", nodeData(n.node_id)]));
   const head = ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"];
   if (me.role === "admin") head.push("");
   table($("#adapters"), head, adapters.map((a) => {
     const off = !a.enabled;
-    const row = [a.node_id, a.sensor_id, a.adapter, a.version, a.synthetic ? "simulated" : "real", a.requires_hardware ? "needed" : "no",
+    const row = [a.node_id, a.sensor_id, a.adapter, a.version, dataCell(a.synthetic), a.requires_hardware ? "needed" : "no",
       el("td", a.state, ["ok", "recovered"].includes(a.state) ? "good" : a.state === "disabled" ? "muted" : "bad")];
     if (me.role === "admin") {
       const b = el("button", off ? "Enable" : "Disable", off ? "" : "quiet"); b.type = "button";
@@ -375,6 +473,7 @@ const TABS = { Overview: overview, Activity: activity, Radio: radio, Admin: admi
 async function show(name) {
   const mine = ++shown;
   tab = name;
+  refreshFirstRun();
   clearInterval(timer);
   clearTimeout(poll);
   document.querySelectorAll("section[data-tab]").forEach((s) => (s.hidden = s.dataset.tab !== name));
@@ -386,6 +485,7 @@ async function show(name) {
 
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
 function forget() {
+  forgetFirstRun();
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",

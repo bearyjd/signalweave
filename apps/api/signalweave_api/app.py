@@ -366,7 +366,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             m = e["metadata"]
             spectrum.setdefault(m["band"], []).append([e["timestamp"], m["bins_dbm"]])
         return {"band_power": {k: thin(v) for k, v in power.items()},
-                "spectrum": {k: thin(v) for k, v in spectrum.items()}}
+                "spectrum": {k: thin(v) for k, v in spectrum.items()},
+                "provenance": c.synthetic_counts(since, "rf.")}  # the radio page labels simulated data
 
     @app.get("/api/storage")
     def storage(who=Depends(operator), c: CoreService = Depends(core)):
