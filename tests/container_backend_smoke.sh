@@ -40,6 +40,15 @@ def gone(seconds=10):
         time.sleep(0.2)
     return not containers()
 
+def gone_name(name, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        out = subprocess.run([ENGINE, "ps", "-aq", "--filter", "name=^" + name + "$"], capture_output=True, text=True)
+        if not out.stdout.split():
+            return True
+        time.sleep(0.2)
+    return False
+
 def drive(a, rounds=400):
     got = []
     for _ in range(rounds):
@@ -124,6 +133,25 @@ try:
     check(gone(), "no container left after the crash")
 finally:
     a.stop()
+
+# An edge killed with SIGKILL while its plugin ignores EOF leaves the container: the next start sweeps it, by owner only.
+def leftover(name, owner):
+    r = subprocess.run([ENGINE, "run", "-d", "--rm", "--name", name, "--pull", "never", "--network", "none",
+                        "--label", "signalweave.plugin=1", "--label", "signalweave.owner=" + owner,
+                        os.environ["SMOKE_IMG"], "sleep", "300"], capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0, f"{name} started {r.stderr[-200:]}")
+
+a = make("ok")
+leftover("sw-plugin-sweep-mine", a._owner)
+leftover("sw-plugin-sweep-other", "someoneelse")
+a.start()
+try:
+    check(gone_name("sw-plugin-sweep-mine"), "the sweep at start removed this sensor's leftover container")
+    check(not gone_name("sw-plugin-sweep-other", 1), "another owner's container was not touched")
+finally:
+    a.stop()
+    subprocess.run([ENGINE, "rm", "-f", "-t", "0", "sw-plugin-sweep-other"], capture_output=True)
+check(gone(), "nothing left after the sweep check")
 
 check(gone(), "no plugin container left at the end")
 print("PASS")
