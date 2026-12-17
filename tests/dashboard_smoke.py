@@ -410,6 +410,7 @@ def first_run(page, tab, role: str) -> None:
         real = len(sensors) - want
         check(f"{role} first run: each real sensor row says real",
               page.locator("#sensors td:text-is('real')").count() == real, real)
+        mixed = summary["provenance"]["mixed"]  # what the page decides on: vehicle events of both kinds, not sensors
         stats = page.locator("#stats .simbadge").count()
         if mixed:
             check(f"{role} first run: with both kinds the figures are the real data's and say so",
@@ -429,7 +430,6 @@ def first_run(page, tab, role: str) -> None:
         def total() -> int:  # what the arrivals chart adds up to
             return page.evaluate(f"() => {CHART_TOTAL}")
 
-        mixed = summary["provenance"]["mixed"]  # what the page decides on: vehicle events of both kinds, not sensors
         check(f"{role} first run: the source choice is offered only when both kinds exist",
               page.locator("#sourcebar").is_visible() == mixed, summary["provenance"])
         badges = page.locator("section[data-tab=Activity] h2 .simbadge").count()
