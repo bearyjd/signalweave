@@ -36,8 +36,39 @@ to `proven` by anything in this file.
 
 ### 1.3 RF awareness
 
-Not researched in this run: the market pass returned no products for this area. We make no market claim about RF.
-Treat "no consumer product does passive, identifier-free RF activity sensing" as an untested hypothesis.
+Researched in a second pass on 2026-12-17 (the first pass returned nothing). Only pages that were opened are cited; anything seen
+only in search results is marked "snippet only". Pricing was mostly not stated on the pages opened.
+
+| Product | Setup effort | Top complaints (source) |
+|---|---|---|
+| [rtl_433](https://github.com/merbanan/rtl_433) | Distro package or source build; needs an RTL-SDR or SoapySDR radio; some decoders are off by default; may need the DVB kernel driver blacklisted. | README: "should not be assumed secure", MQTT output "can be controlled by anyone with a radio sender". |
+| [rtl_433 HA autodiscovery add-on](https://github.com/pbkhrv/rtl_433-hass-addons/blob/main/rtl_433_mqtt_autodiscovery/README.md) | About 5 UI steps, but needs rtl_433 already publishing to MQTT; run once, register devices, then stop. | Transient devices such as TPMS add many unwanted devices ([README](https://github.com/pbkhrv/rtl_433-hass-addons/blob/main/rtl_433_mqtt_autodiscovery/README.md)); one user saw about 35 entities for 2 weather stations, and battery changes can change a sensor's ID ([forum](https://community.home-assistant.io/t/mqtt-autodiscovery-and-too-many-entities/716443)). |
+| [Kismet](https://www.kismetwireless.net/docs/readme/installing/linux/) | Some distro packages are very old; source build needs many dependencies, `suidinstall`, a group change and a re-login. | Needs tuning on 1 GB or less of RAM and a `tracker_device_timeout` for long-lived installs ([tuning](https://www.kismetwireless.net/docs/readme/tuning/tuning/)). |
+| [PiAware image](https://flightaware.com/adsb/piaware/build/) | Flash the image, plug in the SDR and antenna, claim the device (the lowest-friction setup seen); page says about 2 h and about USD 100 in parts. | The gain procedure differs by install type; edits to `/etc/default/dump1090-fa` are overwritten at restart ([forum](https://discussions.flightaware.com/t/for-beginners-how-to-change-set-gain/34596)). |
+| [ADSB-Ultrafeeder](https://github.com/sdr-enthusiasts/docker-adsb-ultrafeeder) | Five-step Docker compose setup; builds for amd64, armv7 and arm64. | Documented caveats, not user complaints: MLAT needs a correct location and clock; autogain needs 90 min uninterrupted; graph writes wear SD cards. |
+| [OpenWebRX](https://github.com/jketterl/openwebrx/wiki/Setup-Guide) | Pi SD image is the easiest path; SSH is off, default user removed, Wi-Fi needs a country set. | Packaged driver support is limited; manual setup is "for advanced users only". |
+| [Gqrx](https://github.com/gqrx-sdr/gqrx) | Desktop app; devices may need udev rules or drivers. | A single-user GUI, not a headless multi-node monitor (inference); no mention of frequency correction on the page. |
+| [ESPresense](https://espresense.com/guides/calibration/) | One ESP32 per room plus an MQTT broker. | Calibration is manual and per device type; users report very different distances per phone or watch ([forum](https://community.home-assistant.io/t/espresense-calibration-help/617296)). |
+| [Home Assistant Private BLE Device](https://www.home-assistant.io/integrations/private_ble_device/) | Adding it is easy, but getting the phone's key needs a Mac with the same iCloud account, a rooted Android phone, or a Windows registry export. | The key-extraction burden is documented on the same page. |
+| [ESPectre](https://esphome.io/components/espectre/) | Minimal YAML on an ESP32; needs about 10 s of a still room to calibrate. | "Cannot tell whether a person who stays still is in the room"; users report manual threshold tuning and seasonal false positives ([forum](https://community.home-assistant.io/t/espectre-wi-fi-motion-detection-for-home-assistant/961251)). |
+
+Seen but not usable as evidence: room-assistant (repo page only, maintenance status not confirmed), SDR++ (no complaints found),
+Electrosense (its domain redirected to a for-sale page on 2026-12-17; kits mentioned only in search snippets).
+
+What others do for privacy:
+- BLE presence tools are identifier-centric: ESPresense tracks by MAC, and the supported answer to address randomisation is to enrol the phone's key so one person can be followed across address changes ([HA](https://www.home-assistant.io/integrations/private_ble_device/)). This is the opposite of SignalWeave's no-identity-graph rule.
+- rtl_433 output is per device and identifier-rich; no privacy filter was found in the pages opened.
+- ESPectre is the closest to identifier-free (a motion boolean from Wi-Fi CSI, processed on the ESP32) but makes no explicit privacy claim and does not count people or report RF activity levels.
+- Academic crowd counting by hashing probe-request MACs: snippet only, no source page opened.
+
+Setup and calibration pain seen across these: per-node, per-device-type calibration (ESPresense), a still room needed for a baseline
+(ESPectre), gain as a recurring trap whose method differs by install (ADS-B), and ID and entity churn from discovery (rtl_433). No
+calibration coverage was found for PPM, gain or sample-rate quirks in the Gqrx README or the OpenWebRX Setup Guide.
+
+Where SignalWeave differs or is behind (inference, not measurement):
+- Different: none of the products opened emits aggregate-only, identifier-free RF activity events with a tested forbidden-key list. This rests on one search round, so absence of a product here is weak evidence.
+- Behind on setup: PiAware is flash, plug in, claim; Ultrafeeder is five steps; SignalWeave's Pi quick start takes about 45 minutes, with no user test comparing them.
+- Behind on ecosystem: no Home Assistant add-on or SD image for SignalWeave's radio path.
 
 ### 1.4 Fleet, enrolment and updates
 
@@ -71,7 +102,7 @@ Different (some of this is inference, flagged):
 Behind (from AGENTS.md and the repo review, not market sources):
 - Setup is a multi-stage manual path (docs/DEPLOYMENT.md, "not run as written"); mature products have browser onboarding or a one-line join.
 - No in-dashboard zone editing parity with Frigate (masks absent by ADR-0010), no named presets, no live tuning feedback.
-- SDR is experimental; the arm64 image has never been built and the CI workflow has never run.
+- SDR is experimental; the arm64 image builds in GitHub CI under QEMU (2026-12-16) but nothing has been run from it, and the CI workflow has run green on GitHub.
 - Health is a bare word per sensor; no grouped "needs attention" view; no push channel.
 
 ### 1.7 Could not verify (market)
@@ -83,7 +114,7 @@ Behind (from AGENTS.md and the repo review, not market sources):
 - Onboarding flows for Ring, Arlo, Verkada, UniFi, Reolink, Eufy; Ubiquiti help (403).
 - balenaCloud flashing flow and any LAN-only mode; Mender on Pi 5; Tailscale pricing; ESPHome adoption and Improv.
 - Consent UX for presence detection in any product; seasonality or weather correction in any product; Xovis; Butlr primary docs.
-- Whether any product offers RF awareness or cross-sensor fusion: not searched.
+- Cross-sensor fusion in any product: not searched. RF pass: pricing for most tools, complaints for SDR++, room-assistant and Electrosense, Kismet GitHub issues, and the academic MAC-hashing papers (snippets only).
 
 ## 2. UX findings per friction point
 
@@ -246,7 +277,7 @@ Ordering is by (user friction removed) / effort. Friction is judged from the rep
 | mDNS advertisement allowed, opt-out | onboarding-3 | New broadcast surface |
 | Notification delivery: LAN only, or any cloud push | health-ops-4, analytics-alerts-4 | Default is no external calls |
 | Feedback storage and retention; ADR-0010 vocabulary | analytics-alerts-6, health-ops-10, and the dropped camera-setup-2 and -6 | New stored data and wider push surface |
-| Update strategy and arm64 | health-ops-7 | Arm64 image never built |
+| Update strategy and arm64 | health-ops-7 | Arm64 image only built in CI under QEMU, never run |
 | Unauthenticated notice route; first-run defaults | privacy-consent-5, -7 | Changes access and out-of-box defaults |
 
 ### 4.4 First three things to build
