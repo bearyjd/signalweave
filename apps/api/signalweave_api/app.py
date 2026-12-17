@@ -31,6 +31,7 @@ from signalweave_analytics import (
     zone_counts,
 )
 from signalweave_core import CoreService
+from signalweave_core.attention import IGNORE_HOURS, Attention
 from signalweave_core.service import TooManyCommands
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import validate_settings
@@ -271,6 +272,29 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                for n in c.node_status(reference(c))):
             out["pushes"] = "off"
         return out
+
+    @app.get("/api/attention")
+    def attention(who=Depends(viewer), c: CoreService = Depends(core)):
+        """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention)."""
+        return Attention(c).report(reference(c), arrived_by=now())
+
+    @app.post("/api/attention/ignore")
+    def attention_ignore(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        hours = body.get("hours", 24)
+        if type(hours) is not int or hours not in IGNORE_HOURS:
+            raise HTTPException(422, "hours must be one of " + ", ".join(map(str, IGNORE_HOURS)))
+        try:
+            until = Attention(c).ignore(str(body.get("id", ""))[:64], hours, now(), who["name"])
+        except KeyError:
+            raise HTTPException(404, "no such issue") from None
+        return {"ignored_until": format_ts(until)}
+
+    @app.post("/api/attention/unignore")
+    def attention_unignore(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        try:
+            return {"removed": Attention(c).unignore(str(body.get("id", ""))[:64], now(), who["name"])}
+        except KeyError:
+            raise HTTPException(404, "no such issue") from None
 
     @app.get("/api/commands")
     def commands(who=Depends(operator), c: CoreService = Depends(core)):

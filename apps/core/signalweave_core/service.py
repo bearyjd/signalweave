@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS node_commands (
   PRIMARY KEY (node_id, seq));
 CREATE TABLE IF NOT EXISTS presence_withdrawals (
   node_id TEXT NOT NULL, ref TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (node_id, ref));
+CREATE TABLE IF NOT EXISTS attention_issues (
+  issue_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, sensor_id TEXT NOT NULL, cause TEXT NOT NULL,
+  severity TEXT NOT NULL, first_seen TEXT NOT NULL, clear_since TEXT);
+CREATE TABLE IF NOT EXISTS attention_ignored (
+  issue_id TEXT PRIMARY KEY, actor TEXT NOT NULL, at TEXT NOT NULL, expires TEXT NOT NULL);
 """
 
 # Rain per 15 minutes of UTC (ADR-0015). Triggers keep it, so that no delete can leave a total behind:

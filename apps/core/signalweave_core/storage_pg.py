@@ -31,7 +31,8 @@ from .storage import _checked
 log = logging.getLogger("signalweave.core")
 
 # one number per kind of writer; held until the end of the transaction
-LOCKS = {"schema": 0x5357_0001, "audit": 0x5357_0002, "commands": 0x5357_0003, "backfill": 0x5357_0004}
+LOCKS = {"schema": 0x5357_0001, "audit": 0x5357_0002, "commands": 0x5357_0003, "backfill": 0x5357_0004,
+         "attention": 0x5357_0005}
 WRITES = ("INSERT", "UPDATE", "DELETE")
 LOCK_TIMEOUT = "10s"  # SQLite's busy timeout is 10 s as well
 
@@ -57,6 +58,13 @@ CREATE TABLE IF NOT EXISTS node_commands (
 CREATE TABLE IF NOT EXISTS presence_withdrawals (
   node_id TEXT COLLATE "C" NOT NULL, ref TEXT COLLATE "C" NOT NULL, ts TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (node_id, ref));
+CREATE TABLE IF NOT EXISTS attention_issues (
+  issue_id TEXT COLLATE "C" PRIMARY KEY, node_id TEXT COLLATE "C" NOT NULL, sensor_id TEXT COLLATE "C" NOT NULL,
+  cause TEXT COLLATE "C" NOT NULL, severity TEXT COLLATE "C" NOT NULL, first_seen TEXT COLLATE "C" NOT NULL,
+  clear_since TEXT COLLATE "C");
+CREATE TABLE IF NOT EXISTS attention_ignored (
+  issue_id TEXT COLLATE "C" PRIMARY KEY, actor TEXT NOT NULL, at TEXT COLLATE "C" NOT NULL,
+  expires TEXT COLLATE "C" NOT NULL);
 CREATE TABLE IF NOT EXISTS rollup_weather (
   bucket TEXT COLLATE "C" PRIMARY KEY, observations BIGINT NOT NULL, raining BIGINT NOT NULL);
 
