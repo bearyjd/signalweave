@@ -9,6 +9,7 @@ Runs only tests; it reads and writes nothing outside a temporary directory and h
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -99,7 +100,8 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
     "F1_no_checking_state": [
         ("if resume is None or not pending:", "if True:")],
     "F1_checking_ignores_sensors": [
-        ("                    if resumed and run[0].meta[\"state\"] not in", "                    if False and run[0].meta[\"state\"] not in")],
+        ('                    if resumed and run[0].meta["state"] not in',
+         '                    if False and run[0].meta["state"] not in')],
     "F1_checking_ends_when_the_list_is_empty_of_items_it_just_dropped": [
         ("pending = self._pending()", "pending = {n for n, s in self.unheard}")],
     "F1_checking_counts_the_node_that_has_an_item": [
@@ -109,7 +111,8 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
         ("if len(best) < 2 or len(best) < th.together_fraction * live or all(x[0] in listed for x in best):",
          "if True:")],
     "F2_one_node_is_a_server_item": [
-        ("if len(best) < 2 or len(best) < th.together_fraction * live", "if len(best) < 1 or len(best) < th.together_fraction * live")],
+        ("if len(best) < 2 or len(best) < th.together_fraction * live",
+         "if len(best) < 1 or len(best) < th.together_fraction * live")],
     "F2_a_few_of_many_are_a_server_item": [
         ("len(best) < th.together_fraction * live or all(", "all(")],
     "F2_server_item_raised_again_for_the_nodes_it_left": [
@@ -120,8 +123,8 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
         ("if not self._rebased(newest, gap) and redact(node)[:64] not in clocks:",
          "if redact(node)[:64] not in clocks:")],
     "F2_the_server_item_ends_without_a_report": [
-        ("            elif any(self._after(n, self._life_mark(n), mark) for n, mark in w[\"marks\"].items()):  # a member reported",
-         "            elif True:  # a member reported")],
+        ('            elif any(self._after(n, self._life_mark(n), mark) for n, mark in w["marks"].items()):',
+         "            elif True:")],
     "wrong_fix_for_device_missing": [
         ("Check that the device is plugged in and shows up on the node, then restart the edge service.",
          "Restart the edge service on the node.")],
@@ -149,7 +152,12 @@ def run(mutant: list[tuple[str, str]], scenarios: str) -> tuple[bool, str]:
                               "-o", f"pythonpath={paths}",
                               str(ROOT / "tests" / "test_attention_fuzz.py")], cwd=ROOT, env=env,
                              capture_output=True, text=True, timeout=900)
-        last = (out.stdout.strip().splitlines() or ["(no output)"])[-1]
+        lines = out.stdout.strip().splitlines() or ["(no output)"]
+        last = lines[-1]
+        # a mutant that only breaks the module (it raises inside it) proves nothing: it must fail by a wrong answer
+        crash = [x for x in lines if re.search(r"(attention|service)\.py:\d+: \w*(Error|Exception)", x)]
+        if out.returncode and crash:
+            return True, f"CRASHED, not caught by a wrong answer: {crash[0][:100]}"
         return out.returncode == 0, last
 
 

@@ -50,7 +50,7 @@ FIX = {"node_offline": "powered and on the network", "failed": "Restart the edge
 # on whenever a node can refuse at all (a command that ran out of time with them off is the one that does)
 PUSH_FIX = {"invalid_setting": "this node supports", "unsupported": "this node supports", "expired": "node's clock",
             "failed": "edge service's log", "no_key": "command key"}
-SENSORS = {"n1": ["cam", "gps"], "n2": ["cam"], "n3": ["sdr", "gps"]}
+SENSORS = {"n1": ["cam", "gps"], "n2": ["cam"], "n3": ["sdr", "gps"], "n4": ["cam"], "n5": ["gps"]}
 
 
 def at(s):
@@ -407,7 +407,7 @@ class World:
         if m in (1, 4) and roll < 0.30:
             self.heartbeat()
         elif m in (1, 4) and roll < 0.40:  # power lost at some nodes, or the broker down for all of them
-            self.dead = set(r.sample(sorted(SENSORS), r.choice([1, 2, 3, 3])))
+            self.dead = set(r.sample(sorted(SENSORS), r.choice([1, 2, 2, 3, 5])))
         elif m in (1, 4) and roll < 0.48:
             self.dead = set()
         elif m in (2, 4) and 0.50 <= roll < 0.56:  # core away: restarted after minutes to days, or suspended
@@ -561,6 +561,7 @@ class World:
         active = [i for i in got.values() if not i["ignored"]]
         pending = self.ref.pending
         assert out["status"] == ("attention" if active else "checking" if pending else "clear")
+        assert (out["checking"] is not None) == bool(pending), (out["checking"], pending)
         if pending:
             until = format_ts(at(self.ref.resume + STALE))
             assert out["checking"]["nodes"] == len(pending) and out["checking"]["until"] == until, out["checking"]
