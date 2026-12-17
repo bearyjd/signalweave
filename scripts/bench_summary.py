@@ -140,7 +140,8 @@ def main() -> None:
                 began = time.perf_counter()
                 client.get("/api/attention").raise_for_status()
                 attn.append(time.perf_counter() - began)
-            print(f"/api/attention: median of {a.runs} = {median(attn):.3f} s (min {min(attn):.3f}, max {max(attn):.3f})")
+            print(f"/api/attention: median of {a.runs} = {median(attn):.3f} s "
+                  f"(min {min(attn):.3f}, max {max(attn):.3f})")
         print("weather:", response.json()["weather"], "load:", " ".join(f"{x:.0f}" for x in os.getloadavg()))
 
 
