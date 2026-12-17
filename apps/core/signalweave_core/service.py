@@ -668,9 +668,13 @@ class CoreService:
     def apply_retention(self, now: datetime) -> int:
         removed = 0
         for cat, days in self.retention.days.items():
-            cutoff = sort_key(format_ts(now - timedelta(days=days)))
+            when = now - timedelta(days=days)
+            # health and status reports age from when core received them: a node that boots with no clock stamps
+            # 1970, and the needs-attention list must not lose such a node to the sweep
             removed += self.db.execute(
-                "DELETE FROM events WHERE retention=? AND ts<?", (cat, cutoff)).rowcount
+                "DELETE FROM events WHERE retention=? AND ((ts<? AND event_type NOT IN ('sensor.health', "
+                "'node.status')) OR (event_type IN ('sensor.health', 'node.status') AND substr(received_at, 1, 19)<?))",
+                (cat, sort_key(format_ts(when)), format_ts(when)[:19])).rowcount
         # a late copy of a withdrawn device's events would be swept by its own retention, so the notice can go too
         self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
             now - timedelta(days=self.retention.days["short"] + 1))),))

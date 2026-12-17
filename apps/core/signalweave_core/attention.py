@@ -28,6 +28,12 @@ Time bases (the one rule for this module; every comparison below follows it):
   list's `now`, which is `reference()`: the same clock. Never a node's event timestamp, never a difference between
   two nodes' timestamps, and never the wall clock directly. Elapsed time is `seconds_since` on `min(then, now)`
   (`_age`), so a record that is "in the future" because core's own clock stepped back counts as zero age, not infinite.
+* Core's own gaps. The receipt clock cannot tell a node that went quiet from core not having been looking (a restart
+  after downtime, a suspend, a clock set forward or back by `core_gap_s` or more, receipts that are ahead of `now`).
+  Each evaluation stores the time it ran; when the next one finds that more than `core_gap_s` away, or finds new
+  receipts ahead of `now`, the list notes `resume` (that time) and the last arrival so far. Silence of a node or a
+  sensor is then counted from `resume` for everything that arrived up to then, so a gap invents no `node_offline` or
+  `no_data`; a node that really is silent is reported `stale_after_s` after `resume`.
 * An event timestamp is read nowhere in this module; it is a claim by the node. The one way a node's clock reaches the
   list is core deferring events stamped too far ahead (the `defer.future_timestamp` audit record): `clock_suspect`.
 
@@ -86,6 +92,19 @@ MISSING_ERRORS = frozenset({"FileNotFoundError", "NotADirectoryError", "NoSuchDe
 # severity order of the list
 _ORDER = {"error": 0, "warning": 1}
 IGNORE_HOURS = (1, 24, 168)
+STATE_KEY = "attention_alive"  # row of `settings`: when the list last ran, and the last gap (see "Core's own gaps")
+
+# The fix step of a push_refused item by the reason the command was refused (node.command reasons and core's own).
+# A reason that is not here, or none (a command that ran out of time with remote settings off), gets TEXT's step.
+PUSH_FIX: dict[str, str] = {
+    "invalid_setting": "Send a change this node supports (check the sensor names and values), as described in "
+                       + DOC + ".",
+    "unsupported": "Send a change this node supports: that sensor cannot be changed remotely, as described in "
+                   + DOC + ".",
+    "expired": "Set the node's clock (enable time synchronisation), then send the change again.",
+    "failed": "Read the edge service's log on the node once for the error, then send the change again.",
+    "no_key": "Give core the node's command key, as described in " + DOC + ", then send the change again.",
+}
 
 
 @dataclass(frozen=True)
@@ -102,6 +121,7 @@ class Thresholds:
     clock_window_s: float = 7200.0  # how long a deferred future timestamp counts
     command_window_s: float = 86400.0  # how long a refused settings command counts
     flap_gap_s: float = 300.0  # an ok stretch shorter than this does not end a run of bad reports (flap rule)
+    core_gap_s: float = 300.0  # evaluations this far apart (either way) are a gap in core, not silence of the nodes
 
 
 @dataclass(frozen=True)
@@ -114,10 +134,14 @@ class Condition:
 
 
 def reference(core: Any, wall: datetime) -> datetime:
-    """The time base of the list: wall-clock `wall`, unless core's own receipt clock runs over an hour ahead of it
-    (simulated or lab data stored with a simulated `now`), when it is the receipt time of the newest arrival. It is
-    never taken from a node's event timestamp, so one node's wrong clock cannot move it. Raising, expiring and
-    ignoring all use this one base, and it is the clock `events.received_at` is on."""
+    """The time base of the list: wall-clock `wall`, unless a lab core's receipt clock runs over an hour ahead of it
+    (simulated data stored with a simulated `now`), when it is the receipt time of the newest arrival. A production
+    core is always on `wall`: a receipt ahead of it means core's clock was wrong and has been put right, and the list
+    must not follow it (the gap rule handles that). It is never taken from a node's event timestamp, so one node's wrong
+    clock cannot move it. Raising, expiring and ignoring all use this one base; it is the clock `events.received_at`
+    is on."""
+    if core.profile == "production":
+        return wall
     row = core.db.execute("SELECT received_at FROM events ORDER BY rowid DESC LIMIT 1").fetchone()
     if row and parse_ts(row[0]) > wall + timedelta(hours=1):
         return parse_ts(row[0])
@@ -228,11 +252,52 @@ class Attention:
                 out.setdefault(json.loads(detail).get("node"), when)
         return out
 
-    def _last_event(self, node: str) -> datetime | None:
-        """When core last received anything from the node."""
-        row = self.db.execute("SELECT received_at FROM events WHERE rowid=(SELECT MAX(rowid) FROM events "
+    def _last_event(self, node: str) -> Arrival | None:
+        """The last thing core received from the node."""
+        row = self.db.execute("SELECT rowid, received_at FROM events WHERE rowid=(SELECT MAX(rowid) FROM events "
                               "WHERE node_id=?)", (node,)).fetchone()
-        return parse_ts(row[0]) if row else None
+        return Arrival(parse_ts(row[1]), {}, row[0]) if row else None
+
+    # -- core's own gaps ------------------------------------------------------------------------------------
+    def _state(self) -> tuple[datetime | None, datetime | None, int]:
+        """(when the list last ran, the last gap's resume time, the last arrival that gap covers)."""
+        row = self.db.execute("SELECT value FROM settings WHERE key=?", (STATE_KEY,)).fetchone()
+        if not row:
+            return None, None, 0
+        d = json.loads(row[0])
+        return (parse_ts(d["alive"]), parse_ts(d["resume"]) if d["resume"] else None, int(d["row"]))
+
+    def _observe(self, now: datetime) -> None:
+        """Note that the list runs at `now`, and whether core has been away: the previous run is more than
+        `core_gap_s` from `now` (either way), or receipts that arrived since the last gap are ahead of `now`."""
+        alive, resume, last_row = self._state()
+        top, newest = self.db.execute("SELECT COALESCE(MAX(rowid), 0), (SELECT received_at FROM events WHERE rowid="
+                                      "(SELECT MAX(rowid) FROM events)) FROM events").fetchone()
+        last_row = min(last_row, top)  # rows that were removed free their numbers
+        gap = alive is not None and abs((now - alive).total_seconds()) > self.th.core_gap_s
+        ahead = top > last_row and newest is not None and (parse_ts(newest) - now).total_seconds() > self.th.core_gap_s
+        if gap or ahead:
+            resume, last_row = now, top
+        self._store(now, resume, last_row)
+
+    def _store(self, alive: datetime, resume: datetime | None, last_row: int) -> None:
+        value = json.dumps({"alive": format_ts(alive), "resume": format_ts(resume) if resume else None,
+                            "row": last_row})
+        with self.db:
+            self.core.storage.begin_write("attention")
+            self.db.execute(self.core.storage.upsert_setting_sql, (STATE_KEY, value))
+
+    def note_alive(self, now: datetime) -> None:
+        """Record that the list ran at `now` without evaluating it: for a caller that stands in for the runs of a
+        long stretch (core runs it every 30 s), so that the stretch is not taken for a gap."""
+        _, resume, last_row = self._state()
+        self._store(now, resume, last_row)
+
+    def _seen(self, arrival: Arrival) -> datetime:
+        """When the arrival counts as received for measuring silence: a gap in core moves everything that arrived
+        before it to the end of the gap (no one can say what the nodes did meanwhile)."""
+        _, resume, last_row = self._state()
+        return resume if resume is not None and arrival.row <= last_row else arrival.at
 
     def conditions(self, now: datetime, arrived_by: datetime | None = None) -> list[Condition]:
         """What is wrong at `now` (the list's receipt clock). `arrived_by` is accepted and ignored: receipts are
@@ -254,7 +319,8 @@ class Attention:
                     for s in sensors.get(node, [])}
             # the receipt of the node's last arrival (not a stamp, nor the largest receipt time: core's clock may step)
             seen = [r[0] for r in runs.values() if r] + ([head] if head else [])
-            last = max(seen, key=lambda a: a.row).at if seen else self._last_event(node)
+            newest = max(seen, key=lambda a: a.row) if seen else self._last_event(node)
+            last = self._seen(newest) if newest else None
             if last is not None and _age(now, last) > th.stale_after_s:
                 out.append(Condition(node, "", "node_offline", last + timedelta(seconds=th.stale_after_s)))
             if head and core.node_conflict(node, now):
@@ -298,8 +364,9 @@ class Attention:
             cause = _health_cause(state, latest.meta["error"])
             since, bad_s = self._episode(run, now)
             return [Condition(node, sensor, cause, since, bad_s)]
-        if state != "disabled" and _age(now, latest.at) > self.th.stale_after_s:  # a heartbeat that stopped
-            return [Condition(node, sensor, "no_data", latest.at + timedelta(seconds=self.th.stale_after_s))]
+        seen = self._seen(latest)
+        if state != "disabled" and _age(now, seen) > self.th.stale_after_s:  # a heartbeat that stopped
+            return [Condition(node, sensor, "no_data", seen + timedelta(seconds=self.th.stale_after_s))]
         return []
 
     def _episode(self, run: list[Arrival], now: datetime) -> tuple[datetime, float]:
@@ -333,6 +400,13 @@ class Attention:
             return [Condition(node, "", "push_refused", issued)]
         return []
 
+    def _push_reason(self, node: str) -> str | None:
+        """Why the node's newest refused settings command was refused (the stored reason, a closed word). Not the newest
+        command: an item that is in its clear hold because a later change was accepted still needs its own fix."""
+        row = self.db.execute("SELECT reason FROM node_commands WHERE node_id=? AND state='rejected' "
+                              "ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
+        return row[0] if row else None
+
     # -- state machine ---------------------------------------------------------------------------------
     def _plan(self, now: datetime, wanted: dict[str, Condition]) -> tuple[list, list, list, list, list]:
         """What to change so the stored issues match `wanted`: (raise, touch, reset, drop, expired)."""
@@ -363,6 +437,7 @@ class Attention:
 
         Core's loop and an API request can both get here. The stored rows are read again once the write lock is
         held, so the one that loses the race finds the issue already raised and does not insert it twice."""
+        self._observe(now)
         wanted = {issue_id(c.node, c.sensor, c.cause): c for c in self.conditions(now, arrived_by)}
         if not any(self._plan(now, wanted)):
             return
@@ -404,6 +479,8 @@ class Attention:
                 group["suppressed"] += 1
                 continue
             _, text, fix = TEXT[cause]
+            if cause == "push_refused":
+                fix = PUSH_FIX.get(self._push_reason(node), fix)
             group["issues"].append({
                 "id": iid, "node": node, "sensor": sensor or None, "cause": cause, "severity": severity,
                 "first_seen": first, "text": text, "fix": fix, "ignored": iid in ignored,

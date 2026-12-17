@@ -256,8 +256,8 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 - Time. Order is the order in which events reached core, never a node's timestamp: the latest report of a sensor is the
   last one to arrive, so a node whose clock steps back (or is far behind) neither hides a failing sensor nor makes a
   recovered one look failed, and a live node with a wrong clock is not shown as offline. Durations (raise, hold, silence,
-  ignore expiry) run on core's own clock, the time each event was received: the wall clock, or, for simulated or lab
-  data received with a clock more than an hour ahead of it, the receipt time of the newest event. A node's timestamp
+  ignore expiry) run on core's own clock, the time each event was received: the wall clock, or, on a lab core
+  holding simulated data received with a clock more than an hour ahead of it, the receipt time of the newest event. A node's timestamp
   is never compared with another node's or with core's clock. Audit records keep the wall clock. A node silent for
   15 minutes is measured from its last arrival; a sensor health report older than 7 days from a sensor that is not
   on the list does not count as that node's last sign of life (its status reports do).
@@ -267,7 +267,15 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   the offline item is hidden behind the clock item, and the clock item hides the node's sensors with a count, as an
   offline node does. When the node stops sending altogether, the clock item ends after 2 hours and "stopped reporting"
   shows. A node that core has only ever deferred is listed too.
-- Retention. Pruning old events never ends an item that was raised: a node whose events were all removed stays offline
+- Core being away. Silence is measured on core's receipt clock, which cannot tell a quiet node from core not looking.
+  When core restarts after downtime, is suspended, or its clock is set forward or back by 5 minutes or more (or it
+  stores reports that are ahead of its clock), every node and sensor counts as last heard at that moment: nothing is
+  reported offline or quiet because of the gap, and a node that really is silent is reported 15 minutes after it. The
+  list uses the wall clock on a production core; a clock that was ahead and is put right does not hide a dead node. A
+  sweep of retention right after core was away for longer than the retention period can remove a silent node's reports
+  before it is noticed; that is not detected.
+- Retention. Health and status reports are kept for the retention period from when core received them, whatever
+  their own timestamp says (a node that boots with no clock stamps 1970 and must not vanish). Pruning old events never ends an item that was raised: a node whose events were all removed stays offline
   and keeps the sensor and backlog items raised for it; a sensor with no stored health left keeps its item.
 - While a node is offline, one "node offline" item stands for it and its sensors' items are hidden, with a count.
 - An admin can ignore an item for 1, 24 or 168 hours (the dashboard offers 24). It comes back when the time is up, and an
@@ -287,7 +295,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |
 | The node's clock seems wrong | `clock_suspect` | Turn on time synchronisation on the node (`timedatectl set-ntp true`) and restart the edge service. |
 | The node holds events it cannot deliver | `delivery_backlog` | Check the network between node and server and that the broker runs. |
-| The node did not accept the last settings change | `push_refused` | Check that the node was started with `SW_COMMAND_KEY` (remote settings on), then send the change again. |
+| The node did not accept the last settings change | `push_refused` | By the reason the node or core gave: the change is not one the node supports (send a supported one); the node's clock is wrong (set it); the node failed to apply it (read its log); core has no key for the node; or, when it ran out of time with remote settings off, check that the node was started with `SW_COMMAND_KEY`. Then send the change again. |
 
 ## Limits
 `SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;

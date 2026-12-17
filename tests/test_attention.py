@@ -37,8 +37,13 @@ def status(core, node, when, **meta):
         {"remote_settings": True, "commands_refused": 0, **meta})
 
 
-def issues(core, now, **kw):
-    out = Attention(core, Thresholds(**kw) if kw else None).report(now)
+def issues(core, now, gap=False, **kw):
+    """The list at `now`. As a running core evaluates it every 30 s, the run before this one was 30 s earlier unless
+    `gap` (core was away: see "Core's own gaps" in attention.py)."""
+    att = Attention(core, Thresholds(**kw) if kw else None)
+    if not gap:
+        att.note_alive(now - timedelta(seconds=30))
+    out = att.report(now)
     return {(i["node"], i["sensor"], i["cause"]): i for g in out["nodes"] for i in g["issues"]}, out
 
 

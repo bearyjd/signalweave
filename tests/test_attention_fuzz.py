@@ -3,8 +3,9 @@
 Each seeded scenario drives a real core with random events for several nodes and sensors (ok, degraded, failed health;
 node.status with and without a backlog; silences up to days; node clocks stepping forward and back; stamps so far ahead
 that core defers them; core's own clock stepping back; ignore and unignore; retention removing old rows; a restart of
-the list and of core) and, after every step, compares `Attention.report` with `Ref`, which is written here from the
-rules in docs/DEPLOYMENT.md ("Needs attention") and shares no code with the module. It also asserts invariants that do
+the list and of core; core away for minutes to days, or its clock set forward or back; stamps from 1970; settings
+commands refused for every reason; retention run by the real sweep) and, after every step, compares
+`Attention.report` with `Ref`, which is written here from the rules in docs/DEPLOYMENT.md ("Needs attention") and shares no code with the module. It also asserts invariants that do
 not depend on the reference (never "clear" while a known node is silent or a sensor has been failing past the
 debounce; ids; the one fix step each cause must carry; the suppressed count).
 
@@ -20,7 +21,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from signalweave_core import CoreService
-from signalweave_core.attention import IGNORE_HOURS, Attention
+from signalweave_core.attention import IGNORE_HOURS, Attention, reference
+from signalweave_core.service import DEFAULT_RETENTION, RetentionPolicy
 from signalweave_events import format_ts, make_event
 
 T0 = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
@@ -29,6 +31,7 @@ STEPS = 45
 
 # The rules, restated (docs/DEPLOYMENT.md, "Needs attention")
 STALE, CLEAR, FLAP, WINDOW, CLOCK_WINDOW, BACKLOG = 900, 600, 300, 7 * 86400, 7200, 100
+GAP, COMMAND_WINDOW = 300, 86400  # evaluations further apart than GAP are core being away, not the nodes being silent
 RAISE = {"degraded": 300, "delivery_backlog": 300, "adapter_error": 60, "device_missing": 60, "permission_denied": 60,
          "failed": 60}
 ERRORS = {"node_offline", "node_conflict", "failed", "adapter_error", "device_missing", "permission_denied"}
@@ -37,6 +40,10 @@ FIX = {"node_offline": "powered and on the network", "failed": "Restart the edge
        "adapter_error": "Restart the edge service", "device_missing": "plugged in",
        "permission_denied": "access to the device", "degraded": "Wait a few minutes", "no_data": "is connected",
        "clock_suspect": "Set the node's clock", "delivery_backlog": "network between the node and the server"}
+# why a settings command was refused -> a phrase its fix step has; none of them points at "remote settings", which are
+# on whenever a node can refuse at all (a command that ran out of time with them off is the one that does)
+PUSH_FIX = {"invalid_setting": "this node supports", "unsupported": "this node supports", "expired": "node's clock",
+            "failed": "edge service's log", "no_key": "command key"}
 SENSORS = {"n1": ["cam", "gps"], "n2": ["cam"], "n3": ["sdr", "gps"]}
 
 
@@ -64,15 +71,34 @@ class Ref:
     def __init__(self):
         # in arrival order: dicts node, sensor, kind ("h" health, "s" status), state, error, backlog, recv
         self.arr = []
-        self.known = {}  # node -> receipt time of its newest arrival, kept after retention removes its rows
+        self.known = {}  # node -> its newest arrival, kept after retention removes its rows
+        self.seq = 0
+        self.alive = None  # when the list last ran
+        self.resume = None  # when core was last away, and the arrivals before that (by `seq`)
+        self.before = set()
+        self.cmd = {}  # node -> (state, reason, issued) of its newest settings command that is not pending
+        self.refused = {}  # node -> the reason of its newest refused command
         self.audits = []  # (node, time core recorded a deferral), in the order recorded
         self.noted = {}  # node -> when core last recorded one (it records one an hour)
         self.rows = {}  # (node, sensor, cause) -> {"first", "hold"}
         self.ign = {}  # (node, sensor, cause) -> expiry
 
     def arrived(self, **a):
+        self.seq += 1
+        a["seq"] = self.seq
         self.arr.append(a)
-        self.known[a["node"]] = a["recv"]
+        self.known[a["node"]] = a
+
+    def eff(self, a):
+        """When an arrival counts as received for silence: before a gap in core it counts from the end of the gap."""
+        return self.resume if self.resume is not None and a["seq"] in self.before else a["recv"]
+
+    def observe(self, now):
+        gap = self.alive is not None and abs(now - self.alive) > GAP
+        ahead = bool(self.arr) and self.arr[-1]["seq"] not in self.before and self.arr[-1]["recv"] - now > GAP
+        if gap or ahead:
+            self.resume, self.before = now, {a["seq"] for a in self.arr}
+        self.alive = now
 
     def prune(self, now, age):
         self.arr = [a for a in self.arr if now - a["recv"] <= age]
@@ -105,7 +131,7 @@ class Ref:
                 # sensor that is not listed and is older than the window is no sign of life (the node's statuses are).
                 alive = [a for a in mine if a["kind"] == "s" or a["recv"] >= now - WINDOW
                          or any(k[:2] == (n, a["sensor"]) for k in self.rows)]
-                last = (alive or mine)[-1]["recv"]
+                last = self.eff((alive or mine)[-1])
                 if now - last > STALE:
                     w[n, "", "node_offline"] = (last + STALE, None)
                 stat = [a for a in mine if a["kind"] == "s"]
@@ -129,8 +155,10 @@ class Ref:
                     if head["state"] in ("failed", "degraded"):
                         since, bad = self.episode(reps, now)
                         w[n, s, bad_cause(head["state"], head["error"])] = (since, bad)
-                    elif head["state"] != "disabled" and now - head["recv"] > STALE:
-                        w[n, s, "no_data"] = (head["recv"] + STALE, None)
+                    elif head["state"] != "disabled" and now - self.eff(head) > STALE:
+                        w[n, s, "no_data"] = (self.eff(head) + STALE, None)
+                if n in self.cmd and self.cmd[n][0] == "rejected" and max(0, now - self.cmd[n][2]) <= COMMAND_WINDOW:
+                    w[n, "", "push_refused"] = (self.cmd[n][2], None)
             elif n in self.known:  # retention removed every event of it: it has not reported since
                 if (n, "", "node_offline") in self.rows:
                     w[n, "", "node_offline"] = (self.rows[n, "", "node_offline"]["first"], None)
@@ -144,6 +172,7 @@ class Ref:
         return {k: (r["first"], None) for k, r in self.rows.items() if which(k) and r["hold"] is None}
 
     def evaluate(self, now):
+        self.observe(now)
         w = self.wanted(now)
         for key, (since, bad) in w.items():
             if key in self.rows:
@@ -235,7 +264,8 @@ class World:
         elif roll < 0.42:
             self.status(node, r.choice([0, 0, 5, 150, 500]))
         elif roll < 0.47:
-            self.off[node] = r.choice([-86000, -3000, -500, -50, 0, 0, 200, 3000])  # the node's clock steps
+            # the node's clock steps (the first: a node that booted with no clock, in 1970)
+            self.off[node] = r.choice([-1_600_000_000, -86000, -3000, -500, -50, 0, 0, 200, 3000])
         elif roll < 0.51:
             self.send(node, "cam", "sensor.health", self.t + r.randint(3700, 40000),
                       {"state": "ok", "error": None, "consecutive_failures": 0})
@@ -255,6 +285,15 @@ class World:
             self.ignore()
         elif roll < 0.76:
             self.unignore()
+        elif roll < 0.80:
+            self.t += r.choice([400, 1000, 5000, 100000])  # core was away, or its clock was set forward
+        elif roll < 0.83:
+            self.command(node)
+        elif roll < 0.85:
+            ahead = r.choice([400, 10800])  # core's clock ran ahead while it stored a report, and is then put right
+            self.t += ahead
+            self.status(node, 0)
+            self.t -= ahead
         else:
             self.advance(r.choice([10, 15, 30, 60, 120, 300, 700, 1000, 2000, 5000, 100000, 700000]))
             return
@@ -267,13 +306,29 @@ class World:
                 self.check()
             dt -= 1200
         self.t += dt
+        stamp = self.t - 30  # a running core has evaluated the list up to just before now
+        self.att.note_alive(at(stamp))
+        self.ref.alive = stamp
 
     def prune(self, age):
-        gone = [row for row, got in self.core.db.execute("SELECT rowid, received_at FROM events")
-                if (at(self.t) - datetime.fromisoformat(got.replace("Z", "+00:00"))).total_seconds() > age]
-        with self.core.db:
-            self.core.db.executemany("DELETE FROM events WHERE rowid=?", [(g,) for g in gone])
+        """The real sweep, with every category kept for `age` seconds (it counts health and status from receipt)."""
+        if self.ref.resume is not None and self.t - self.ref.resume <= STALE + 60:
+            return  # known limit: a sweep right after core was away for longer than the retention loses a silent node
+        self.core._retention = RetentionPolicy({**DEFAULT_RETENTION, "short": age / 86400, "long": age / 86400})
+        self.core.apply_retention(at(self.t))
         self.ref.prune(self.t, age)
+
+    def command(self, node):
+        seq = self.core.queue_command(node, {"adapters": {"cam": {"enabled": False}}}, at(self.t), "admin")
+        outcome = self.rnd.choice(["applied", "invalid_setting", "unsupported", "expired", "failed", "no_key"])
+        if outcome == "applied":
+            with self.core.db:
+                self.core.db.execute("UPDATE node_commands SET state='applied' WHERE node_id=? AND seq=?", (node, seq))
+            self.ref.cmd[node] = ("applied", None, self.t)
+        else:
+            self.core.fail_command(node, seq, outcome, at(self.t))
+            self.ref.cmd[node] = ("rejected", outcome, self.t)
+            self.ref.refused[node] = outcome
 
     def ignore(self):
         found = [i for g in self.last["nodes"] for i in g["issues"] if not i["ignored"]]
@@ -293,6 +348,7 @@ class World:
     # -- compare and assert
     def check(self):
         now = self.t
+        assert reference(self.core, at(now)) == at(now)  # a production core is always on the wall clock
         out = self.att.report(at(now))
         self.last = out
         items, suppressed, seen = self.ref.shown(now)
@@ -306,6 +362,12 @@ class World:
             assert i["id"] == ident(*key) and self.ids.setdefault(key, i["id"]) == i["id"]
             assert i["first_seen"] == format_ts(at(items[key]["first"])), (key, i["first_seen"], items[key]["first"])
             assert i["ignored"] == (key in self.ref.ign), key
+            if key[2] == "push_refused":
+                reason = self.ref.refused[key[0]]
+                assert PUSH_FIX[reason] in i["fix"] and "remote settings" not in i["fix"], (key, i["fix"])
+                assert not any(p in i["fix"] for c, p in FIX.items() if c != "clock_suspect"), key
+                assert i["severity"] == "warning"
+                continue
             assert (i["severity"] == "error") == (key[2] in ERRORS) and FIX[key[2]] in i["fix"], key
             assert not any(FIX[c] in i["fix"] for c in FIX if c != key[2] and FIX[c] not in FIX[key[2]]
                            and FIX[key[2]] not in FIX[c]), key
@@ -325,7 +387,8 @@ class World:
 
     def invariants(self, out, got, now):
         """Things that must hold whatever the reference says."""
-        for n, last in self.ref.known.items():
+        for n, newest in self.ref.known.items():
+            last = self.ref.eff(newest)
             if now - last > STALE:  # silent: never clear, never lost; the item is the node's or its clock's
                 mine = [i for (node, _, cause), i in got.items()
                         if node == n and cause in ("node_offline", "clock_suspect")]

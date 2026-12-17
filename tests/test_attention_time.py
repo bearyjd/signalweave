@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from signalweave_core import CoreService
-from signalweave_core.attention import TEXT, Attention
+from signalweave_core.attention import PUSH_FIX, TEXT, Attention, reference
 from signalweave_events import make_event
 
 T0 = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
@@ -35,6 +35,13 @@ def status(core, node, ts, received):
 def shown(core, now):
     out = Attention(core).report(now)
     return {(i["cause"], i["sensor"]): i for g in out["nodes"] for i in g["issues"]}, out
+
+
+def run(core, start, end, step=30):
+    """The list evaluated every 30 s as a running core does; the result of the last one (at `end`)."""
+    for t in range(start, end, step):
+        shown(core, at(t))
+    return shown(core, at(end))
 
 
 @pytest.fixture
@@ -110,11 +117,10 @@ def test_a_node_whose_clock_is_far_ahead_stays_a_clock_problem_not_offline(core,
 
 def test_the_clock_problem_gives_way_to_offline_when_the_node_goes_quiet_for_good(core):
     clock_node(core)
-    shown(core, at(60))
-    found, out = shown(core, at(60 + 7300))  # the last deferred event is over the clock window old
+    found, out = run(core, 60, 60 + 7300)  # the last deferred event is over the clock window old
     assert ("node_offline", None) in found and found[("node_offline", None)]["fix"] == TEXT["node_offline"][2]
     assert [i["cause"] for i in out["nodes"][0]["issues"]] == ["node_offline"]  # the clock item is in its hold
-    assert not shown(core, at(60 + 7300 + 601))[0].keys() - {("node_offline", None)}
+    assert not run(core, 60 + 7300, 60 + 7300 + 601)[0].keys() - {("node_offline", None)}
 
 
 def test_a_node_that_was_never_stored_but_is_deferred_is_still_listed(core):
@@ -122,3 +128,128 @@ def test_a_node_that_was_never_stored_but_is_deferred_is_still_listed(core):
                {"state": "ok", "error": None, "consecutive_failures": 0}) == "deferred"
     found, out = shown(core, at(10))
     assert ("clock_suspect", None) in found and out["status"] == "attention" and out["nodes_seen"] == 1
+
+
+# -- review fixes: a node clock at 1970, a core gap, a core clock that was ahead, the fix step of a refusal ------
+def test_retention_does_not_make_a_live_failing_node_vanish_when_its_stamps_are_in_1970(core):
+    """A node that booted with no RTC stamps 1970, and core receives it now: retention counts from receipt."""
+    old = datetime(1970, 1, 2, tzinfo=timezone.utc)
+    for k in range(10):
+        status(core, "n1", old + timedelta(seconds=60 * k), at(60 * k))
+        health(core, "n1", "cam", old + timedelta(seconds=60 * k), at(60 * k), "degraded")
+    assert ("degraded", "cam") not in run(core, 0, 250)[0]  # not yet: it needs 300 s
+    assert core.apply_retention(at(250)) == 0
+    found, out = run(core, 250, 700)
+    assert ("degraded", "cam") in found and out["status"] == "attention" and out["nodes_seen"] == 1
+    assert ("node_offline", None) in run(core, 700, 540 + 1000)[0]  # and when it goes quiet it is reported as such
+
+
+def test_retention_still_removes_old_operational_events_by_their_receipt(core):
+    status(core, "n1", at(0), at(0))
+    health(core, "n1", "cam", at(0), at(0), "ok")
+    assert core.apply_retention(at(0) + timedelta(days=800)) == 2
+
+
+def two_nodes_reporting(core, until=1140):
+    for k in range(0, until // 60 + 1):
+        for n in ("n1", "n2"):
+            status(core, n, at(60 * k), at(60 * k))
+            if k % 5 == 0:
+                health(core, n, "cam", at(60 * k), at(60 * k), "ok")
+
+
+def test_a_core_clock_step_forward_does_not_invent_offline_nodes_or_quiet_sensors(core):
+    two_nodes_reporting(core)
+    assert shown(core, at(1180))[1]["status"] == "clear"
+    found, out = shown(core, at(1180 + 3000))  # core's own clock jumped 50 minutes (NTP after boot, a long suspend)
+    assert found == {} and out["status"] == "clear"
+    for n in ("n1", "n2"):
+        status(core, n, at(4200), at(4200))
+        health(core, n, "cam", at(4200), at(4200), "ok")
+    found, out = shown(core, at(4230))
+    assert found == {} and out["status"] == "clear"
+    assert core.db.execute("SELECT COUNT(*) FROM attention_issues").fetchone()[0] == 0
+
+
+def test_a_node_that_stays_silent_after_a_core_gap_is_reported_once_the_usual_time_has_passed(core):
+    two_nodes_reporting(core)
+    shown(core, at(1180))
+    shown(core, at(4180))  # the gap: silence is measured from here
+    assert run(core, 4180, 4180 + 890)[1]["status"] == "clear"
+    found, out = run(core, 4180 + 890, 4180 + 901)
+    assert {("node_offline", None)} <= set(found) and out["counts"]["error"] == 2
+
+
+def test_a_silent_node_is_reported_when_the_list_is_evaluated_as_often_as_core_does(core):
+    two_nodes_reporting(core)
+    t = 1180
+    while t <= 2100:
+        out = shown(core, at(t))[1]
+        t += 30
+    assert out["counts"]["error"] == 2
+
+
+def test_a_core_restart_after_downtime_does_not_invent_offline_nodes(tmp_path):
+    path = str(tmp_path / "core.db")
+    c = CoreService(path, profile="production")
+    two_nodes_reporting(c)
+    assert shown(c, at(1180))[1]["status"] == "clear"
+    c.close()
+    c = CoreService(path, profile="production")  # down for 2 hours
+    try:
+        assert shown(c, at(1180 + 7200))[1]["status"] == "clear"
+    finally:
+        c.close()
+
+
+def test_a_core_clock_that_was_ahead_and_is_corrected_does_not_hide_a_dead_node(core):
+    """Core stored a report at wall + 3 h; the clock is then put right and the node says nothing more."""
+    status(core, "n1", at(3 * 3600), at(3 * 3600))
+    health(core, "n1", "cam", at(3 * 3600), at(3 * 3600), "ok")
+    assert reference(core, at(0)) == at(0)  # a production core's list is never moved by a receipt in the future
+    assert shown(core, at(0))[1]["status"] == "clear"
+    found, out = run(core, 0, 3600)
+    assert ("node_offline", None) in found and out["status"] == "attention"
+    assert run(core, 3600, 3600 + 3 * 3600)[1]["counts"]["error"] == 1
+
+
+def test_a_lab_core_with_simulated_receipts_keeps_the_simulated_clock(tmp_path):
+    c = CoreService(str(tmp_path / "lab.db"), profile="lab")
+    try:
+        future = datetime.now(timezone.utc) + timedelta(days=180)
+        status(c, "n1", future, future)
+        assert reference(c, datetime.now(timezone.utc)) == future
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize("reason,words", [("invalid_setting", "supports"), ("unsupported", "supports"),
+                                          ("expired", "clock"), ("failed", "log"), ("no_key", "key")])
+def test_the_fix_for_a_refused_change_follows_the_reason(core, reason, words):
+    healthy_node(core)
+    seq = core.queue_command("n1", {"adapters": {"cam": {"enabled": False}}}, at(0), "admin")
+    core.fail_command("n1", seq, reason, at(6))
+    found, _ = shown(core, at(10))
+    fix = found[("push_refused", None)]["fix"]
+    assert words in fix and "remote settings" not in fix and fix.endswith(".")
+    assert reason not in fix
+
+
+def test_a_change_that_ran_out_of_time_with_pushes_off_points_at_remote_settings(core):
+    healthy_node(core)
+    seq = core.queue_command("n1", {"adapters": {"cam": {"enabled": False}}}, at(0), "admin")
+    core.db.execute("UPDATE node_commands SET state='expired' WHERE seq=?", (seq,))
+    core.db.commit()
+    put(core, "n1", "n1-supervisor", "node.status", at(8), at(8), {"remote_settings": False, "commands_refused": 0})
+    assert "remote settings" in shown(core, at(10))[0][("push_refused", None)]["fix"]
+
+
+def test_every_reason_a_node_or_core_gives_has_its_own_fix_step():
+    from signalweave_events.privacy import EVENT_TYPES
+    reasons = set(EVENT_TYPES["node.command"]["reason"]) | {"no_key"}
+    assert reasons <= set(PUSH_FIX)
+
+
+def healthy_node(core):
+    status(core, "n1", at(0), at(0))
+    health(core, "n1", "cam", at(0), at(0), "ok")

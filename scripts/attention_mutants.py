@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CORE = ROOT / "apps" / "core" / "signalweave_core"
 
-# name -> list of (exact text in attention.py, what to put there)
+# name -> list of (exact text in attention.py, what to put there); "service.py::" before the text: in service.py
 MUTANTS: dict[str, list[tuple[str, str]]] = {
     "held_offline_row_hides_live_sensors": [
         ('offline = {r[1] for r in rows if r[3] == "node_offline" and r[0] not in held}',
@@ -40,11 +40,28 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
         ('if node in offline and cause != "node_offline" and not (cause == "clock_suspect" and iid not in held):',
          'if node in offline and cause != "node_offline":')],
     "silence_measured_from_the_largest_receipt": [
-        ("last = max(seen, key=lambda a: a.row).at if seen", "last = max(a.at for a in seen) if seen")],
+        ("newest = max(seen, key=lambda a: a.row) if seen", "newest = max(seen, key=lambda a: a.at) if seen")],
     "pruned_sensor_item_dropped": [
         ("out += self._carried(node, sensor)", "pass")],
     "ignore_survives_its_cause": [
         ('self.db.execute("DELETE FROM attention_ignored WHERE issue_id=?", (iid,))  # the cause cleared', "pass")],
+    "retention_counts_health_from_the_node_stamp": [
+        ("service.py::event_type IN ('sensor.health', 'node.status') AND substr(received_at, 1, 19)<?",
+         "service.py::event_type IN ('sensor.health', 'node.status') AND ts<?")],
+    "a_gap_in_core_is_not_noticed": [
+        ("if gap or ahead:", "if False:")],
+    "receipts_ahead_of_now_are_not_noticed": [
+        ("ahead = top > last_row and", "ahead = False and")],
+    "silence_ignores_the_gap_for_nodes": [
+        ("last = self._seen(newest) if newest else None", "last = newest.at if newest else None")],
+    "silence_ignores_the_gap_for_sensors": [
+        ("        seen = self._seen(latest)\n", "        seen = latest.at\n")],
+    "the_list_follows_a_production_receipt_ahead_of_the_wall_clock": [
+        ('if core.profile == "production":', "if False:")],
+    "one_fix_for_every_refusal": [
+        ("fix = PUSH_FIX.get(self._push_reason(node), fix)", "pass")],
+    "fix_follows_only_the_newest_command": [
+        ("WHERE node_id=? AND state='rejected' \"\n", "WHERE node_id=? \"\n")],
     "wrong_fix_for_device_missing": [
         ("Check that the device is plugged in and shows up on the node, then restart the edge service.",
          "Restart the edge service on the node.")],
@@ -55,13 +72,14 @@ def run(mutant: list[tuple[str, str]], scenarios: str) -> tuple[bool, str]:
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "signalweave_core"
         shutil.copytree(CORE, copy, ignore=shutil.ignore_patterns("__pycache__"))
-        path = copy / "attention.py"
-        text = path.read_text()
         for old, new in mutant:
+            name, old = old.split("::", 1) if old.startswith("service.py::") else ("attention.py", old)
+            path = copy / name
+            text = path.read_text()
+            new = new.removeprefix("service.py::")
             if text.count(old) != 1:
-                return False, f"the text to change is not in attention.py exactly once: {old[:60]!r}"
-            text = text.replace(old, new)
-        path.write_text(text)
+                return False, f"the text to change is not in {name} exactly once: {old[:60]!r}"
+            path.write_text(text.replace(old, new))
         env = dict(os.environ, SW_FUZZ_SCENARIOS=scenarios,
                    PYTHONPATH=os.pathsep.join([tmp, os.environ.get("PYTHONPATH", "")]))
         # pytest puts the tree's own apps/core first (pyproject `pythonpath`): put the copy there instead

@@ -290,4 +290,11 @@
   pruned; ignore expiry compared as times, not text. `tests/test_attention_fuzz.py`: 300 seeded scenarios against an independent
   reference, 3000 tried once; `scripts/attention_mutants.py` shows it fails for each of 10 broken variants. Limit: a health report
   older than 7 days from an unlisted sensor is not a sign of life for its node (statuses are).
-
+  Review fixes, 2026-12-17 (tests failed first, fuzz extended): retention counts `sensor.health` and `node.status` from receipt
+  (a node stamping 1970 vanished from the list); a gap in core (restart after downtime, clock step of 5 min or more either way,
+  receipts ahead of `now`) restarts silence at the gap (`settings` row `attention_alive`), so it invents no `node_offline` or
+  `no_data`; a production core's list is always on the wall clock (a core clock that was ahead and corrected no longer hides dead
+  nodes), only a lab core follows receipts; the `push_refused` fix follows the stored reason (`PUSH_FIX`). The fuzz now has stamps
+  from 1970, core away, clock ahead, refused commands and the real retention sweep; `scripts/attention_mutants.py` has 8 new mutants.
+  Not done: a sweep right after core was away for longer than retention can remove a silent node unseen. The no_data rows of a sensor
+  that really went quiet still show for their 10-minute clear hold after it reports (by design, as for every cause).
