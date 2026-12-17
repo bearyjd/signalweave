@@ -226,3 +226,33 @@ def test_hour_of_week_baseline_by_weekday_hour_and_rain():
     assert skipped["days"]["all"][0] == 3
     spanned = hour_of_week_baseline(evs, strata=strata, min_days=2, span=("2026-01-05", "2026-01-26"))
     assert spanned == out
+
+
+def _utc_ev(ts: str, n: int) -> dict:
+    return {"event_type": "vision.vehicle.entered", "timestamp": ts, "node_id": "n", "sensor_id": "n-cam",
+            "event_id": f"{ts}-{n}", "metadata": {}}
+
+
+def test_hour_of_week_baseline_dst_fall_back_counts_the_repeated_hour_once():
+    from zoneinfo import ZoneInfo
+
+    from signalweave_analytics import hour_of_week_baseline
+    ny = ZoneInfo("America/New_York")
+    # Sunday 2026-10-25: one arrival at 01:30 local. Sunday 2026-11-01 (fall back): one in each pass of the 01:00 hour.
+    evs = [_utc_ev("2026-10-25T05:30:00Z", 0), _utc_ev("2026-11-01T05:30:00Z", 0), _utc_ev("2026-11-01T06:30:00Z", 1)]
+    out = hour_of_week_baseline(evs, ny, min_days=1, span=("2026-10-25", "2026-11-01"))
+    assert out["all"][6][1] == 1  # the first pass only: median of 1 and 1, not 1 and 2
+    assert out["all"][6][2] == 0
+
+
+def test_hour_of_week_baseline_dst_spring_forward_hour_is_not_a_quiet_zero():
+    from zoneinfo import ZoneInfo
+
+    from signalweave_analytics import hour_of_week_baseline
+    ny = ZoneInfo("America/New_York")
+    # Sunday 2026-03-01 has an arrival at 02:30; on 2026-03-08 (spring forward) 02:00 does not exist.
+    evs = [_utc_ev("2026-03-01T07:30:00Z", 0), _utc_ev("2026-03-08T08:30:00Z", 1)]  # 08:30Z = 04:30 EDT
+    out = hour_of_week_baseline(evs, ny, min_days=1, span=("2026-03-01", "2026-03-08"))
+    assert out["all"][6][2] == 1  # the missing hour's day is left out, not counted as 0
+    assert out["all"][6][4] == 0.5
+    assert hour_of_week_baseline(evs, ny, min_days=2, span=("2026-03-01", "2026-03-08"))["all"][6][2] is None
