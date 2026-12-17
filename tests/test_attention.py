@@ -470,3 +470,50 @@ def test_a_node_whose_events_were_all_pruned_stays_offline_and_counted(core):
     issues(core, at(60 * 86400))
     found, out = issues(core, at(60 * 86400 + CLEAR + 60))
     assert ("n1", None, "node_offline") in found and out["nodes_seen"] == 1 and out["status"] == "attention"
+
+
+# -- a dead sensor on a live node is not forgotten --------------------------------------------------------
+@pytest.mark.parametrize("kind", ["failed_once", "silent_since_start"])
+def test_a_dead_sensor_on_a_live_node_stays_listed_after_the_sensor_window(core, kind):
+    day = 86400
+    status(core, "n1", at(0))
+    health(core, "n1", "gps", at(0))
+    if kind == "failed_once":  # the edge sends health only at the transition, so there is one old event
+        health(core, "n1", "cam", at(0), "failed", "RuntimeError")
+        key = ("n1", "cam", "adapter_error")
+    else:
+        health(core, "n1", "cam", at(0))
+        key = ("n1", "cam", "no_data")
+    for d in range(1, 12):
+        status(core, "n1", at(d * day))
+        health(core, "n1", "gps", at(d * day))
+        for extra in (60, 60 + CLEAR):  # twice, so that a clear hold would have run out
+            found, out = issues(core, at(d * day + extra))
+            assert key in found and out["status"] == "attention", d
+    # the sensor reports ok again: the item clears after the hold
+    health(core, "n1", "cam", at(12 * day))
+    health(core, "n1", "gps", at(12 * day))
+    status(core, "n1", at(12 * day))
+    issues(core, at(12 * day + 10))
+    found, out = issues(core, at(12 * day + 10 + CLEAR + 1))
+    assert key not in found and out["status"] == "clear"
+
+
+def test_a_problem_that_returns_inside_the_hold_is_the_same_issue(core):
+    healthy(core, at(0))
+    health(core, "n1", "cam", at(10), "failed")
+    first = issues(core, at(100))[0][("n1", "cam", "failed")]["first_seen"]
+    health(core, "n1", "cam", at(110), "recovered")
+    status(core, "n1", at(110))
+    issues(core, at(120))  # the hold starts
+    assert core.db.execute("SELECT clear_since FROM attention_issues").fetchone()[0] is not None
+    health(core, "n1", "cam", at(300), "failed")
+    status(core, "n1", at(300))
+    found, _ = issues(core, at(310))  # it came back before the hold ran out
+    assert found[("n1", "cam", "failed")]["first_seen"] == first
+    assert core.db.execute("SELECT clear_since FROM attention_issues").fetchone()[0] is None
+    health(core, "n1", "cam", at(800), "recovered")
+    status(core, "n1", at(800))
+    issues(core, at(810))  # a new hold, not the old one that ran out at 120 + CLEAR
+    assert ("n1", "cam", "failed") in issues(core, at(810 + CLEAR - 5))[0]
+    assert ("n1", "cam", "failed") not in issues(core, at(810 + CLEAR + 5))[0]

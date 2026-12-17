@@ -231,7 +231,7 @@ was removed on withdrawal.
 
 ## Needs attention
 
-The top of the dashboard's Overview says "All clear", or lists what is wrong, grouped by node, each with one sentence and
+The top of the dashboard's Overview says "Nothing is currently flagged", or lists what is wrong, grouped by node, each with one sentence and
 one step to take. It needs no log reading; the same list is `GET /api/attention` (any signed-in user). Rules:
 
 - A problem is listed only after it has lasted a while (a failed or erroring sensor 1 minute, a degraded one or a
@@ -243,9 +243,14 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   flapping and is removed only after 10 minutes of ok.
 - A node that has been seen stays "offline" until it reports again, however long it is silent: 7 days of silence, or
   retention removing its old status reports or all its events, does not turn it healthy, and it still counts in
-  `nodes_seen`. "All clear" is shown only when no node is silent and no item is raised. The one way to stop seeing such
-  a node is an admin ignore (up to 168 hours; it is shown under "Ignored", never as "All clear"); there is no
+  `nodes_seen`. "Nothing is currently flagged" is shown only when no node is silent and no item is raised. The one way to stop seeing such
+  a node is an admin ignore (up to 168 hours; it is shown under "Ignored", never as "Nothing is currently flagged"); there is no
   "forget this node" action yet.
+- Likewise a sensor that is on the list (failed, erroring or quiet) stays there, whatever the age of its last health
+  report, until it reports ok again; an edge sends health only when a state changes. Only an admin ignore (up to
+  168 hours) stops showing a sensor that was removed for good. "Nothing is currently flagged" is not a promise: a
+  problem is shown only after the raise time above, and a sensor whose health says ok while its data has stopped is
+  not detected.
 - When a node reports again its "offline" item is hidden at once and its sensors' own items are listed (and no longer
   counted as hidden).
 - All times (raise, hold, ignore expiry) use one time base: the wall clock, or, for simulated or lab data stamped more

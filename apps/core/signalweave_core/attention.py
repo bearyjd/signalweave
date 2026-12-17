@@ -9,8 +9,10 @@ A problem is raised only after it has lasted `raise_after_s[cause]`, and cleared
 `clear_after_s`, so a flapping sensor is one issue. Flap rule (sensor health): reports that are bad (failed or
 degraded) form one episode while the ok stretches between them are shorter than `flap_gap_s`; the issue is raised once
 the bad time inside the episode adds up to `raise_after_s`, so a sensor that is bad 240 s in every 300 s is raised, one
-short blip is not. A node that has been seen stays offline until it reports again: silence beyond
-`sensor_window_days`, or pruned `node.status` or events, does not make it healthy. Raised issues are rows of
+short blip is not. A node that has been seen stays offline until it reports again, and a sensor that is
+on the list stays there until it reports ok again: silence beyond `sensor_window_days` (which only decides which
+sensors are looked at when none is listed yet; a sensor removed for good is ignored by an admin), or pruned
+`node.status` or events, does not make it healthy. Raised issues are rows of
 `attention_issues`, which is what makes an issue id stable across polls and restarts. While a node is offline one
 `node_offline` item stands for everything else on that node; once it reports again the item is hidden at once and does
 not suppress or count anything. Ignoring an issue (admin) is stored too, and ends when its time is up or its cause
@@ -141,6 +143,15 @@ class Attention:
             out.setdefault(node, []).append(sensor)
         return out
 
+    def _listed_sensors(self) -> dict[str, set[str]]:
+        """Sensors with a stored issue. A sensor that failed or went quiet and has not reported since stays on the
+        list however long ago that was, as a node does: an edge sends health only when the state changes, so a sensor
+        that has been dead for a week has one old report and the window must not turn it into 'all clear'."""
+        out: dict[str, set[str]] = {}
+        for node, sensor in self.db.execute("SELECT node_id, sensor_id FROM attention_issues WHERE sensor_id!=''"):
+            out.setdefault(node, set()).add(sensor)
+        return out
+
     def _health_run(self, node: str, sensor: str, since: str) -> list[tuple[datetime, dict]]:
         """Newest first: this sensor's latest health reports."""
         rows = self.db.execute(
@@ -180,13 +191,17 @@ class Attention:
         stale = timedelta(seconds=th.stale_after_s)
         window = format_ts(now - timedelta(days=th.sensor_window_days))
         sensors = self._sensors(sort_key(window))
+        listed = self._listed_sensors()  # a sensor that is already on the list is not dropped by the window
+        for node, names in listed.items():
+            sensors[node] = sorted(set(sensors.get(node, [])) | names)
         clocks = self._clock_nodes(now)
         nodes = self._nodes()
         for node in nodes:
             report = core._current_report(node)
             meta = conforming("node.status", report.get("metadata", {})) if report else {}
             reported = parse_ts(report["timestamp"]) if report else None
-            runs = {s: self._health_run(node, s, sort_key(window)) for s in sensors.get(node, [])}
+            runs = {s: self._health_run(node, s, "" if s in listed.get(node, ()) else sort_key(window))
+                    for s in sensors.get(node, [])}
             seen = [r[0][0] for r in runs.values() if r] + ([reported] if reported else [])
             last = max(seen) if seen else self._last_event(node)  # any event: the window and pruning must not hide it
             if last is not None and now - last > stale:

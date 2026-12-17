@@ -23,6 +23,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+FLAGGED_NONE = "Nothing is currently flagged"  # the empty list says this, never "all clear"
 URL = os.environ.get("SW_URL", "http://localhost:8080").rstrip("/")
 USER, PASSWORD = os.environ.get("SW_USER", "me"), os.environ["SW_PASSWORD"]
 WRITE = os.environ.get("SW_WRITE_TESTS") == "1"
@@ -127,18 +128,20 @@ def attention_panel(page, tab, role: str) -> None:
     refresh()
     box = page.locator("#attention")
     try:
-        expect(box).to_contain_text("All clear", timeout=5000)
+        expect(box).to_contain_text(FLAGGED_NONE, timeout=5000)
     except AssertionError:
         pass
-    check(f"{role} attention: all clear is said in words", "All clear" in box.inner_text(), box.inner_text()[:60])
+    check(f"{role} attention: the empty list says nothing is flagged", FLAGGED_NONE in box.inner_text(),
+          box.inner_text()[:60])
     answer[0] = made_up([], empty=True)
     refresh()
     check(f"{role} attention: no nodes seen is not called all clear",
-          "No node has reported" in box.inner_text() and "All clear" not in box.inner_text(), box.inner_text()[:60])
+          "No node has reported" in box.inner_text() and FLAGGED_NONE not in box.inner_text(),
+          box.inner_text()[:60])
     answer[0] = made_up([{**ISSUE, "ignored": True}])
     refresh()
     check(f"{role} attention: only ignored items is not called all clear",
-          "Nothing new needs attention" in box.inner_text() and "All clear" not in box.inner_text(),
+          "Nothing new needs attention" in box.inner_text() and FLAGGED_NONE not in box.inner_text(),
           box.inner_text()[:60])
     answer[0] = made_up([ISSUE, OFFLINE], suppressed=3)
     refresh()
@@ -187,7 +190,8 @@ def attention_panel(page, tab, role: str) -> None:
           posts and posts[0][0] == "/api/attention/ignore" and posts[0][1]["id"] == ISSUE["id"]
           and posts[0][2].get("x-signalweave") == "1", posts[:1])
     check("admin attention: an ignored item moves under Ignored", "Ignored (1)" in box.inner_text()
-          and "Nothing new needs attention" in box.inner_text() and "All clear" not in box.inner_text())
+          and "Nothing new needs attention" in box.inner_text() 
+          and FLAGGED_NONE not in box.inner_text())
     box.locator("summary").focus()
     page.keyboard.press("Enter")
     box.locator("details button").focus()
@@ -540,7 +544,7 @@ def main() -> None:
         check("overview: the needs-attention panel is shown first",
               page.locator("#attentiontitle").inner_text() == "Needs attention"
               and page.evaluate("() => document.querySelector('#attentioncard').nextElementSibling.id") == "stats"
-              and ("All clear" in panel or panel.count("What to do:") >= 1), panel[:80])
+              and (FLAGGED_NONE in panel or panel.count("What to do:") >= 1), panel[:80])
         attention_panel(page, tab, "admin")
 
         stats = page.locator("#stats .card")
