@@ -1,0 +1,141 @@
+"""Simulated and real data told apart by the API: source filter, provenance counts, first-run state, progress."""
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient
+from signalweave_api.app import create_app
+from signalweave_api.auth import AuthStore
+from signalweave_core import CoreService
+from signalweave_events import make_event
+from signalweave_sim import Scenario, run_scenario
+
+PW = "correct horse battery"
+H = {"x-signalweave": "1"}
+NOW = datetime.now(timezone.utc)
+START = NOW.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=3)
+
+
+def say(core, sensor, node, *, synthetic, minutes_ago=1, kind="gps.fix", meta=None, adapter="a"):
+    at = NOW - timedelta(minutes=minutes_ago)
+    e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=at, adapter=adapter,
+                   metadata=meta or {"fix": "3d"}, synthetic=synthetic)
+    assert core.ingest(json.dumps(e.to_dict()), at) == "accepted"
+
+
+def build(tmp_path, *, simulated=False, real=False):
+    db = str(tmp_path / "core.db")
+    if simulated:
+        run_scenario(Scenario(days=3, start=START, tick_s=600, period_s=600, db_path=db)).core.close()
+    core = CoreService(db)
+    if real:  # one real camera: an arrival an hour ago and its heartbeat, on a node of its own
+        say(core, "real-cam", "real", synthetic=False, minutes_ago=60, kind="vision.vehicle.entered",
+            meta={"track_id": "t1", "category": "car", "color": "red"})
+        say(core, "real-cam", "real", synthetic=False, kind="sensor.health", meta={"state": "ok", "poll_ms": 3.0})
+    if simulated:  # the scenario ended days ago: one simulated sensor is reporting now
+        say(core, "sim-gps", "sim", synthetic=True)
+    core.close()
+    store = AuthStore(str(tmp_path / "auth.db"))
+    for role in ("viewer", "operator"):
+        store.set_user(role, PW, role)
+    return create_app(db, str(tmp_path / "auth.db"), secure_cookie=False)
+
+
+def client(app, role="viewer"):
+    c = TestClient(app, base_url="http://localhost")
+    assert c.post("/api/login", json={"username": role, "password": PW}, headers=H).status_code == 200
+    return c
+
+
+def test_empty_server(tmp_path):
+    c = client(build(tmp_path))
+    fr = c.get("/api/first-run").json()
+    assert (fr["state"], fr["next_step"], fr["sensors"]) == ("empty", "start_edge", {"simulated": 0, "real": 0})
+    s = c.get("/api/summary").json()
+    assert s["provenance"] == {"real": 0, "simulated": 0, "mixed": False} and s["source"] == "all"
+    p = c.get("/api/progress").json()
+    assert [f["status"] for f in p["features"]] == ["no_data", "no_data", "no_data"]
+    assert all(f["text"] for f in p["features"])
+
+
+def test_simulated_only(tmp_path):
+    c = client(build(tmp_path, simulated=True))
+    fr = c.get("/api/first-run").json()
+    assert fr["state"] == "simulated" and fr["next_step"] == "enable_real" and fr["sensors"] == {
+        "simulated": 1, "real": 0}  # the scenario's own sensors went silent days ago
+    assert all(v["synthetic"] for v in c.get("/api/sensors").json().values())
+    s = c.get("/api/summary").json()
+    assert s["provenance"]["real"] == 0 and s["provenance"]["simulated"] > 0 and s["provenance"]["mixed"] is False
+    sim = c.get("/api/summary?source=simulated").json()
+    assert sim["arrivals_by_day"] == s["arrivals_by_day"] and sim["source"] == "simulated"
+    real = c.get("/api/summary?source=real").json()
+    assert real["arrivals_by_day"] == {} and real["vehicles_present"] == 0 and real["anomalies"] == []
+
+
+def test_mixed_data_is_labelled_and_separable(tmp_path):
+    c = client(build(tmp_path, simulated=True, real=True))
+    s_all, s_real, s_sim = (c.get(f"/api/summary?source={k}").json() for k in ("all", "real", "simulated"))
+    assert s_all["provenance"]["mixed"] is True and s_all["provenance"] == s_real["provenance"] == s_sim["provenance"]
+    assert sum(s_real["arrivals_by_day"].values()) == 1  # the one real arrival, nothing simulated
+    assert sum(s_sim["arrivals_by_day"].values()) + 1 == sum(s_all["arrivals_by_day"].values())
+    fr = c.get("/api/first-run").json()
+    assert fr["state"] == "mixed" and fr["next_step"] == "finish_switching"
+    assert fr["sensors"] == {"simulated": 1, "real": 1}
+    sensors = c.get("/api/sensors").json()
+    assert sensors["real-cam"]["synthetic"] is False
+    assert any(v["synthetic"] for k, v in sensors.items() if k != "real-cam")
+    assert c.get("/api/progress?source=real").json()["source"] == "real"
+
+
+def test_a_sensor_switched_to_real_is_real(tmp_path):
+    """Same sensor id, simulated before and real after: the newest event decides."""
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    say(core, "n-gps", "n", synthetic=True, minutes_ago=9)
+    say(core, "n-gps", "n", synthetic=False, minutes_ago=2)
+    core.close()
+    c = client(app)
+    assert c.get("/api/sensors").json()["n-gps"]["synthetic"] is False
+    assert c.get("/api/first-run").json()["state"] == "real"
+
+
+def test_silent_simulated_sensor_does_not_hold_the_banner(tmp_path):
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    say(core, "n-gps", "n", synthetic=True, minutes_ago=300)
+    say(core, "m-gps", "m", synthetic=False)
+    core.close()
+    assert client(app).get("/api/first-run").json()["state"] == "real"
+
+
+def test_progress_for_a_few_days_of_simulated_history(tmp_path):
+    p = client(build(tmp_path, simulated=True)).get("/api/progress").json()
+    anomaly, hour, rain = p["features"]
+    assert anomaly["id"] == "anomaly_baseline" and anomaly["needed"] == 3 and anomaly["status"] == "collecting"
+    assert anomaly["collected"] in (0, 1) and anomaly["first_result"] > p["today"]
+    assert hour["status"] == "collecting" and hour["cells_ready"] == 0
+    assert rain["id"] == "rain_comparison"
+    assert p["timezone"] == "UTC" and p["window_days"] == 35
+
+
+def test_progress_follows_the_time_zone_parameter(tmp_path):
+    c = client(build(tmp_path, simulated=True))
+    utc = c.get("/api/progress?tz=UTC").json()
+    kiritimati = c.get("/api/progress?tz=Pacific/Kiritimati").json()  # UTC+14: a different calendar day
+    assert kiritimati["timezone"] == "Pacific/Kiritimati"
+    assert c.get("/api/progress?tz=Not/AZone").status_code == 422
+    assert utc["today"] <= kiritimati["today"]
+
+
+def test_roles_and_input_checks(tmp_path):
+    app = build(tmp_path, simulated=True)
+    anon = TestClient(app, base_url="http://localhost")
+    for path in ("/api/first-run", "/api/progress", "/api/summary?source=real"):
+        assert anon.get(path).status_code == 401
+        assert client(app, "viewer").get(path).status_code == 200  # read-only data for every role
+    v = client(app, "viewer")
+    assert v.get("/api/summary?source=bogus").status_code == 422
+    assert v.get("/api/progress?source=bogus").status_code == 422
+    assert v.post("/api/first-run", headers=H).status_code == 405
