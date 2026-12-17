@@ -66,6 +66,10 @@ LEFTOVERS = """() => [
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
+  // the list belongs to whoever is signed in; with nobody signed in it is empty, and it never has admin buttons for a viewer
+  ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent ? ["attention"] : []),
+  ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
+      ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
   ...[...document.querySelectorAll("#data input, #zonename")].filter((i) => i.value).map((i) => "typed " + i.name)]"""
 
@@ -76,6 +80,80 @@ def sign_in(page, user: str, password: str) -> None:
     page.click("#login button")
     expect(page.locator("#whoname")).to_contain_text(user)
     page.wait_for_selector(TABS["Overview"])
+
+
+ISSUE = {"id": "a" * 16, "node": "edge-1", "sensor": "cam", "cause": "failed", "severity": "error",
+         "first_seen": "2026-01-01T00:00:00Z", "text": "<img src=x onerror=window.pwned=1>", "ignored": False,
+         "ignored_until": None, "fix": "<b>Restart</b> the edge service."}
+OFFLINE = {**ISSUE, "id": "b" * 16, "node": "edge-2", "sensor": None, "cause": "node_offline", "text": "Stopped."}
+
+
+def made_up(items: list[dict], suppressed: int = 0) -> str:
+    nodes = {}
+    for i in items:
+        nodes.setdefault(i["node"], {"node": i["node"], "suppressed": 0, "issues": []})["issues"].append(i)
+    if suppressed:
+        nodes["edge-2"]["suppressed"] = suppressed
+    live = [i for i in items if not i["ignored"]]
+    return json.dumps({"status": "attention" if live else "clear", "generated": "2026-01-01T00:00:00Z",
+                       "counts": {"error": len(live), "warning": 0, "ignored": len(items) - len(live),
+                                  "suppressed": suppressed}, "nodes": list(nodes.values())})
+
+
+def attention_panel(page, tab, role: str) -> None:
+    """The needs-attention panel on the Overview. The server's answer is made up here so that the cases are fixed."""
+    answer, posts = [made_up([])], []
+
+    def on_get(route) -> None:
+        if route.request.method == "GET":
+            route.fulfill(content_type="application/json", body=answer[0])
+        else:
+            posts.append((route.request.url[len(URL):], route.request.post_data_json, route.request.headers))
+            answer[0] = made_up([{**ISSUE, "ignored": "ignore" in route.request.url and "unignore" not in route.request.url}])
+            route.fulfill(content_type="application/json", body=json.dumps({"ignored_until": "2026-01-02T00:00:00Z"}))
+
+    def refresh() -> None:  # leave the Overview and come back: that asks the server again
+        tab("Activity")
+        tab("Overview")
+
+    page.route("**/api/attention**", on_get)
+    refresh()
+    box = page.locator("#attention")
+    try:
+        expect(box).to_contain_text("All clear", timeout=5000)
+    except AssertionError:
+        pass
+    check(f"{role} attention: all clear is said in words", "All clear" in box.inner_text(), box.inner_text()[:60])
+    answer[0] = made_up([ISSUE, OFFLINE], suppressed=3)
+    refresh()
+    expect(box.locator("li")).to_have_count(2)
+    check(f"{role} attention: grouped by node", box.locator("h3").all_inner_texts() == ["edge-1", "edge-2"])
+    check(f"{role} attention: markup in a text stays text",
+          box.locator("img, b").count() == 0 and "<img" in box.inner_text()
+          and page.evaluate("() => window.pwned === undefined"))
+    check(f"{role} attention: each item has one fix step", box.locator("li").count() == 2
+          and box.inner_text().count("What to do:") == 2)
+    check(f"{role} attention: the suppressed count is shown", "3 more items on this node are hidden" in box.inner_text())
+    buttons = box.locator("button")
+    if role != "admin":
+        check(f"{role} attention: no ignore button", buttons.count() == 0, buttons.count())
+        return
+    check("admin attention: an ignore button on every item", buttons.count() == 2, buttons.count())
+    buttons.first.focus()
+    page.keyboard.press("Enter")  # by keyboard alone
+    page.wait_for_function("() => document.querySelector('#attention details')")
+    check("admin attention: ignoring by keyboard posts the id with the anti-forgery header",
+          posts and posts[0][0] == "/api/attention/ignore" and posts[0][1]["id"] == ISSUE["id"]
+          and posts[0][2].get("x-signalweave") == "1", posts[:1])
+    check("admin attention: an ignored item moves under Ignored", "Ignored (1)" in box.inner_text()
+          and "All clear" in box.inner_text())
+    box.locator("summary").focus()
+    page.keyboard.press("Enter")
+    box.locator("details button").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => !document.querySelector('#attention details')")
+    check("admin attention: stop ignoring by keyboard", posts[-1][0] == "/api/attention/unignore", posts[-1][0])
+    page.unroute("**/api/attention**")
 
 
 def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
@@ -182,6 +260,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     sign_in(page, VIEWER, VIEWER_PASSWORD)
     signed_out[0] = False
     check("handover: the second user is a viewer", page.inner_text("#whoname") == f"{VIEWER} (viewer)")
+
     left = page.evaluate(LEFTOVERS)
     check("handover: nothing of the admin's is left for a viewer", not left, left or "")
     for route in held:
@@ -191,6 +270,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     check("handover: the admin's late answers are not drawn", not left, left or "")
     # the two held refreshes had not reached their preview request: they must not send it once answered after sign-out
     check("handover: the admin's late answers start no further request", previews[0] == 2, previews[0])
+    attention_panel(page, tab, "viewer")
 
     signed_out[0] = True
     page.click("#logout")
@@ -414,6 +494,13 @@ def main() -> None:
         if not arrivals and EXPECT_ARRIVALS:
             check("arrivals: the server has some in the last 90 days", False,
                   "none; seed data, or set SW_EXPECT_ARRIVALS=0 if none are expected")
+
+        panel = page.locator("#attention").inner_text()
+        check("overview: the needs-attention panel is shown first",
+              page.locator("#attentiontitle").inner_text() == "Needs attention"
+              and page.evaluate("() => document.querySelector('#attentioncard').nextElementSibling.id") == "stats"
+              and ("All clear" in panel or panel.count("What to do:") >= 1), panel[:80])
+        attention_panel(page, tab, "admin")
 
         stats = page.locator("#stats .card")
         check("overview: four summary cards", stats.count() == 4,

@@ -150,10 +150,66 @@ $("#zonesend").onclick = async () => {
   } catch (e) { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = e.message; }
 };
 
+// "Needs attention": fixed wording from the server, written with textContent only. Redrawn only when it changed, so
+// that a keyboard user's focus is not lost to the periodic refresh.
+let attentionShown = null;
+async function ignoreIssue(path, id, button) {
+  button.disabled = true;
+  try { await api(path, { method: "POST", body: JSON.stringify({ id, hours: 24 }) }); attentionShown = null; await drawAttention(); }
+  catch (e) { unlessSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
+}
+function attentionItem(i) {
+  const li = el("li");
+  const head = el("p");
+  head.append(el("span", i.severity === "error" ? "Problem" : "Warning", `sev ${i.severity}`),
+    el("span", i.sensor ? `${i.sensor}: ${i.text}` : i.text));
+  li.append(head, el("p", `What to do: ${i.fix}`), el("p", `Since ${when(i.first_seen)} (${i.cause})`, "muted"));
+  if (me.role === "admin") {
+    const b = el("button", i.ignored ? "Stop ignoring" : "Ignore for 24 hours", "quiet");
+    b.type = "button";
+    b.setAttribute("aria-label", `${i.ignored ? "Stop ignoring" : "Ignore for 24 hours"}: ${i.node} ${i.sensor || ""} ${i.cause}`.replace(/ +/g, " "));
+    b.onclick = () => ignoreIssue(i.ignored ? "/api/attention/unignore" : "/api/attention/ignore", i.id, b);
+    li.append(b);
+  }
+  return li;
+}
+function renderAttention(a) {
+  const box = $("#attention");
+  box.replaceChildren();
+  const live = a.nodes.map((g) => ({ ...g, issues: g.issues.filter((i) => !i.ignored) })).filter((g) => g.issues.length);
+  if (!live.length) box.append(el("p", "All clear. Every node and sensor is reporting.", "ok"));
+  for (const g of live) {
+    box.append(el("h3", g.node));
+    const ul = el("ul");
+    g.issues.forEach((i) => ul.append(attentionItem(i)));
+    box.append(ul);
+    if (g.suppressed) box.append(el("p", `${g.suppressed} more item${g.suppressed === 1 ? "" : "s"} on this node ${g.suppressed === 1 ? "is" : "are"} hidden while it is offline.`, "muted"));
+  }
+  const ignored = a.nodes.flatMap((g) => g.issues.filter((i) => i.ignored));
+  if (ignored.length) {
+    const d = el("details");
+    d.append(el("summary", `Ignored (${ignored.length})`));
+    const ul = el("ul");
+    ignored.forEach((i) => ul.append(attentionItem(i)));
+    d.append(ul);
+    box.append(d);
+  }
+}
+async function drawAttention(data) {
+  const a = data || await api("/api/attention");
+  const key = me.role + JSON.stringify(a.nodes);
+  if (key === attentionShown) return;
+  attentionShown = key;
+  renderAttention(a);
+}
+
 async function overview() {
-  const [sensors, vision, health, audits, summary] = await Promise.all([
+  const [sensors, vision, health, audits, summary, attention] = await Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300"),
-    api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1")]);
+    api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1"),
+    api("/api/attention").catch((e) => { unlessSignedOut(e); return null; })]);
+  if (attention) await drawAttention(attention);
+  else $("#attention").replaceChildren(el("p", "The list could not be loaded.", "muted"));
   const list = Object.entries(sensors);
   const present = summary.vehicles_present;
   $("#stats").replaceChildren(
@@ -389,9 +445,10 @@ function forget() {
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
-    "#chain", "#audit", "#lab"].forEach((s) => $(s).replaceChildren());
+    "#chain", "#audit", "#lab", "#attention"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
+  attentionShown = null;
   URL.revokeObjectURL($("#preview").src);
   $("#preview").removeAttribute("src");
   $("#zonename").value = "";
