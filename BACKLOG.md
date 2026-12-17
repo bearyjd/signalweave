@@ -230,12 +230,27 @@
     tests), advisory-lock timeout (10 s, `LockNotAvailable`, transaction state reset), no connection left open after the tests, events from
     a container are validated by the same `_checked` as the process backend (existing test), the container has no network, `--read-only`,
     no capabilities, `no-new-privileges`, pids and cpu limits, DST and short or empty series in `rain_by_day`, `hour_of_week_baseline` and `detect_anomalies`.
-  - [ ] Unverified, not fixed (could not be reproduced here, or a design change): a plugin container is not swept if the edge itself is killed
-    with SIGKILL while the plugin ignores EOF on stdin (the `signalweave.plugin=1` label would allow a sweep by an owner id; a sweep without one could
-    stop another edge's containers); a failed `podman rm -f` is not retried; `read_paths` may name any directory, including one with a unix socket
-    (the operator's config, not the plugin's); a fall-back hour on a DST day counts both 02:00 hours in one cell of the hour-of-week baseline.
-  - [ ] Unverified, not fixed, dashboard zone editor (no browser here: Playwright is not installed, so `tests/dashboard_smoke.py` was not run): `refresh` takes
-    `previewGen` after the preview fetch resolves, so two overlapping fetches could leave the older frame as the backdrop; if the fetch itself fails (network)
-    the old frame stays behind the editor until the next success; a zero-width map would give `NaN` corners (the click cannot happen then). Read
-    from the code only: `textContent` only, no external assets (CSP `default-src 'self'`, `Cache-Control: no-store`), the backdrop is the server's
-    already-masked frame, corners are clamped to 0..1, and the frame is dropped on sign-out. PostgreSQL and the one-year summary on PostgreSQL remain unmeasured.
+  - [x] Fixed in round 4 (`feature/r4-audit-leftovers`), each reproduced with a test first: (1) a plugin container left after the edge was
+    SIGKILLed is removed at the next start of the same sensor: containers carry `signalweave.owner=<id>`, the id a hash of OS user, node id,
+    sensor id, Python prefix, working directory and optional `container_owner`, and the sweep matches `signalweave.plugin=1` plus that owner only (another edge, node or sensor is
+    never touched; two edges of one user with the same node and sensor id, venv and directory and no `container_owner` still share an id; documented in docs/PLUGIN-SDK.md). Real podman check added to
+    `tests/container_backend_smoke.sh` (the sweep removes this owner's container, leaves another owner's; passes). (2) A failed `podman rm -f`
+    (now with `--ignore`) is retried 3 times, 1 s apart, each failure logged as a warning, and a final error names the command to run by hand.
+    (3) Hour-of-week baseline on DST days: the repeated hour (fall back) counts its first pass only, so a cell holds one hour, not two; an hour
+    that does not exist (spring forward) leaves that day out of that cell's median instead of counting a 0 (a cell below `min_days` is None).
+    Tests for both days in `tests/test_pipeline.py`. One-year summary 0.84 s median of 5 (`scripts/bench_summary.py --days 365`, load 2).
+  - [ ] Unverified, not fixed: `read_paths` may name any directory, including one with a unix socket (the operator's config, not the plugin's).
+  - [x] Dashboard zone editor run in a browser (2026-12-17, Playwright 1.66 with Chromium in a scratch virtualenv outside the repo; API on
+    localhost with a 3-day simulated database, a camera "n/cam" with its zones, `SW_VIEWER_USER`/`SW_VIEWER_PASSWORD` set). Before any change:
+    64 passed, 0 failed (the editor and the existing overlay checks all passed; the first run failed only because the data had no camera zones).
+    Reading the code found three real faults, fixed: `previewGen` was taken after the fetch resolved (two overlapping refreshes: the older answer
+    arriving last won); a failed request (network) kept the old frame behind the editor, and so did a frame that cannot be decoded; a click on a
+    map with no size gave `NaN` corners. New checks in `tests/dashboard_smoke.py` (`preview_editor`): overlapping refreshes, failed request,
+    undrawable frame, no-size map, draw and save by the settings push (answered by the test, nothing written), reload, the masked zone never
+    shown (`SW_MASKED_ZONE`, else not run), frame and blob dropped on sign-out. With the fixes: 77 passed, 0 failed (a review found the overlap check read only the map's viewBox, so deleting `if (gen !== previewGen) return;` still passed; it now also checks the visible `#preview` image is the newer frame, and that mutation fails it: 76 passed, 1 failed). Each fix broken on purpose
+    in `app.js`: the generation taken after the fetch fails the overlap check; no catch around the fetch fails "no stale frame after a failed
+    request" (and "no script errors"); no drop on an undrawable frame fails its check; no size guard fails the no-size check (1 corner);
+    sign-out without revoking the frame fails the sign-out check (`alive`). The masked-zone check was not broken on purpose (no code of the
+    page to break: the server never reports a masked zone). One trial each; the 10 s refresh timer can add a third held preview, which the
+    check allows. Not measured: a real camera frame, more than one camera (the overlay is offered for one), other browsers.
+    PostgreSQL and the one-year summary on PostgreSQL remain unmeasured.

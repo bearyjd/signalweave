@@ -68,7 +68,9 @@ inside the full compose stack is `tests/compose_plugin_smoke.sh` (passed once, 2
 For a kernel without Landlock (stock Raspberry Pi OS), add `backend = "container"` and `container_image` to the same
 `type = "isolated"` block. Each plugin then runs in its own rootless podman container (`--network none`,
 `--read-only`, `--cap-drop ALL`, `no-new-privileges`, `--pids-limit`, `--memory`, `--cpus`, `--pull never`), speaking
-the same protocol; every event is still checked as above. `read_paths` are mounted read-only at the same path (the
+the same protocol (the start of a sensor removes its own leftover containers, matched by an owner id made from the OS user, node
+and sensor id, Python prefix and working directory; two edges that share all of those must set a different `container_owner`
+in the block, or one removes the other's live container); every event is still checked as above. `read_paths` are mounted read-only at the same path (the
 files must be readable by the image's user, uid 10001), `devices` are passed with `--device`, the scratch directory
 is a tmpfs. `require` defaults to `rlimit, seccomp, container`; `container_limits` (supervisor-attested: podman has
 the cpu, memory and pids controllers) can be added to refuse a host that would ignore the limits. The CPU limit is

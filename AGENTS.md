@@ -32,7 +32,8 @@
   Chromium, not in the project extras). Run after changing `static/` or API routes. `SW_VIEWER_USER` and
   `SW_VIEWER_PASSWORD` (a viewer account) add the sign-out handover check; `SW_IGNORE_TLS=1` accepts a private CA.
   The data must include vehicle arrivals or the run fails; `SW_EXPECT_ARRIVALS=0`, for a server where none are
-  expected, reports those checks as not run.
+  expected, reports those checks as not run. `SW_MASKED_ZONE` names a zone the one camera masks (the editor check
+  that it never shows; else not run). Needs one camera with zones, or the editor checks fail. Restart the API between batches of about 10 runs (login limit).
 - The CI workflow runs on GitHub (bearyjd/signalweave); the same steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).

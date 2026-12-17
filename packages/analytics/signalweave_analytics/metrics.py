@@ -214,6 +214,27 @@ def zone_counts(events: Iterable[Ev]) -> dict[str, int]:
     return dict(c.most_common())
 
 
+def _missing_hours(first: date, last: date, tz: tzinfo) -> dict[str, set[int]]:
+    """Local hours that do not exist (spring forward), per day; only days whose UTC offset changes are examined."""
+    out: dict[str, set[int]] = {}
+    day, one = first, timedelta(1)
+    while day <= last:
+        nxt = day + one
+        if (datetime(day.year, day.month, day.day, tzinfo=tz).utcoffset()
+                != datetime(nxt.year, nxt.month, nxt.day, tzinfo=tz).utcoffset()):
+            for h in range(24):
+                naive = datetime(day.year, day.month, day.day, h)
+                if naive.replace(tzinfo=tz).astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) != naive:
+                    out.setdefault(day.isoformat(), set()).add(h)
+        day = nxt
+    return out
+
+
+def _cell(per: Counter, days: list[str], hour: int, gaps: dict[str, set[int]], min_days: int) -> float | None:
+    real = [d for d in days if hour not in gaps.get(d, ())]
+    return median(per[d, hour] for d in real) if len(real) >= min_days else None
+
+
 def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
                           event_type: str = "vision.vehicle.entered",
                           skip: set[str] | None = None, strata: dict[str, bool] | None = None,
@@ -223,7 +244,10 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
     (outages, today) are left out, as in detect_anomalies. With `strata` ({day: wet}) there are also grids for
     wet and dry days. `span` is the first and last local day covered (default: the days of the events given;
     pass the keys of `arrivals_by_day` to avoid reading every heartbeat's time).
-    A cell with fewer than `min_days` days behind it is None, never a guess."""
+    A cell with fewer than `min_days` days behind it is None, never a guess.
+    Daylight saving: when a local hour happens twice (fall back) only its first pass is counted, so the cell holds one
+    hour of arrivals, not two; when an hour does not exist (spring forward) that day is left out of that cell's median
+    instead of counting as a quiet 0."""
     skip = skip or set()
     per: Counter[tuple[str, int]] = Counter()
     seen: set[date] = set()
@@ -233,7 +257,7 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
             continue
         t = local_time(e, tz)
         seen.add(t.date())
-        if e["event_type"] == event_type:
+        if e["event_type"] == event_type and not t.fold:  # fold=1: the repeated hour's second pass is not counted
             visit = (e.get("node_id"), e["metadata"].get("track_id") or e.get("event_id"), t.date(), t.hour)
             if visit not in counted:
                 counted.add(visit)
@@ -248,12 +272,12 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
         return {**out, **{k: [[None] * 24 for _ in range(7)] for k in groups}, "days": {k: [0] * 7 for k in groups}}
     first, last = min(seen), max(seen)
     all_days = [(first + timedelta(i)).isoformat() for i in range((last - first).days + 1)]
+    gaps = _missing_hours(first, last, tz)
     for name, keep in groups.items():
         by_weekday: list[list[str]] = [[] for _ in range(7)]
         for d in all_days:
             if d not in skip and keep(d):
                 by_weekday[date.fromisoformat(d).weekday()].append(d)
-        out[name] = [[median(per[d, h] for d in days) if len(days) >= min_days else None for h in range(24)]
-                     for days in by_weekday]
+        out[name] = [[_cell(per, days, h, gaps, min_days) for h in range(24)] for days in by_weekday]
         out.setdefault("days", {})[name] = [len(days) for days in by_weekday]
     return out

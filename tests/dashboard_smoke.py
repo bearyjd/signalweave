@@ -6,6 +6,7 @@ Needs an admin account and data from the last 90 days, vehicle arrivals included
 checks that need one are listed as "not run". SW_EXPECT_ARRIVALS=0, for a server where none are expected, lists those
 checks as "not run" without failing. SW_VIEWER_USER and SW_VIEWER_PASSWORD name a viewer account
 and add a check that nothing of the admin's is left for a viewer who signs in next in the same tab.
+SW_MASKED_ZONE names a zone that the one camera offering the preview masks (the editor checks that it never shows).
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
 exported day, so use it on a throwaway copy of the database only.
@@ -15,7 +16,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -25,8 +28,20 @@ USER, PASSWORD = os.environ.get("SW_USER", "me"), os.environ["SW_PASSWORD"]
 WRITE = os.environ.get("SW_WRITE_TESTS") == "1"
 EXPECT_ARRIVALS = os.environ.get("SW_EXPECT_ARRIVALS", "1") != "0"
 VIEWER, VIEWER_PASSWORD = os.environ.get("SW_VIEWER_USER"), os.environ.get("SW_VIEWER_PASSWORD")
+MASKED = os.environ.get("SW_MASKED_ZONE")  # a zone the camera masks: it must never be reported, listed, drawn or sent
 PIXEL = base64.b64decode(  # a 1x1 PNG
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+
+
+def png(width: int, height: int) -> bytes:
+    """A solid grey PNG of this size: frames with different shapes tell the editor's map which one it drew."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + b"\x80" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 # each tab and something that exists only once its data has been drawn
 TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "Radio": "#rf > *", "Admin": "#audit tr td"}
 
@@ -187,6 +202,168 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.unroute("**/api/preview")
 
 
+def preview_editor(page, tab, signed_out: list[bool]) -> None:
+    """The zone editor drawn over the preview: overlapping refreshes, failed frames, saving, reload, sign-out.
+    The preview and the settings push are answered here, so nothing is written to the server."""
+    wide, tall = png(64, 32), png(32, 64)  # maps of 640x320 and 640x1280
+    mode, held, sent = ["ok"], [], []
+
+    def on_preview(route) -> None:
+        if mode[0] == "hold":
+            held.append(route)
+        elif mode[0] == "abort":
+            route.abort()
+        elif mode[0] == "garbage":
+            route.fulfill(content_type="image/png", body=b"this is not an image")
+        else:
+            route.fulfill(content_type="image/png", body=wide)
+
+    def on_push(route) -> None:
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(content_type="application/json", body=json.dumps({"seq": 7, "state": "pending"}))
+
+    page.route("**/api/preview", on_preview)
+    page.route("**/api/nodes/*/settings", on_push)
+    svg, backdrop = page.locator("#zones-map svg"), page.locator("#zones-map image.backdrop")
+
+    def refresh() -> None:
+        page.click("#tabs button:text-is('Overview')")
+
+    def view_box() -> str:
+        return svg.get_attribute("viewBox")
+
+    tab("Admin")
+    tab("Overview")
+    expect(page.locator("#preview")).to_be_visible()
+    page.click("#zoneedit")
+    if page.locator("#zonecam option").count() != 1:
+        not_run("preview editor: all checks", "more than one camera: the preview is offered for one only")
+        page.click("#zonecancel")
+        page.unroute("**/api/preview")
+        page.unroute("**/api/nodes/*/settings")
+        return
+    page.check("#zoneoverlay")
+    expect(backdrop).to_have_count(1)
+    check("preview editor: the map takes the first frame's shape", view_box() == "0 0 640 320", view_box())
+
+    # two refreshes at once, the newer one's frame arriving first: the older frame must not replace it
+    mode[0] = "hold"
+    refresh()
+    refresh()
+    for _ in range(50):
+        if len(held) >= 2:
+            break
+        page.wait_for_timeout(100)
+    # (a third is the 10 s timer's refresh, if it fired meanwhile: the last request is still the newest)
+    check("preview editor: two preview requests are in flight", len(held) >= 2, len(held))
+    if len(held) >= 2:
+        held[-1].fulfill(content_type="image/png", body=tall)
+        page.wait_for_timeout(300)
+        for route in held[:-1]:
+            route.fulfill(content_type="image/png", body=wide)
+        page.wait_for_timeout(800)
+    check("preview editor: an older refresh answered last does not replace the newer frame",
+          view_box() == "0 0 640 1280", view_box())
+    shape = page.evaluate(
+        "() => { const i = document.getElementById('preview'); return [i.naturalWidth, i.naturalHeight]; }")
+    check("preview editor: the visible preview image is still the newer (tall) frame", shape == [32, 64], shape)
+    mode[0] = "ok"
+
+    # a request that fails, and a frame that cannot be drawn, leave no old frame behind
+    mode[0] = "abort"
+    refresh()
+    page.wait_for_timeout(800)
+    gone = (page.locator("#preview").get_attribute("src") is None and backdrop.count() == 0
+            and page.locator("#zoneoverlayrow").is_hidden() and page.locator("#previewcard").is_hidden())
+    check("preview editor: no stale frame after a failed request", gone)
+    mode[0] = "ok"
+    refresh()
+    expect(page.locator("#zoneoverlayrow")).to_be_visible()
+    mode[0] = "garbage"
+    refresh()
+    page.wait_for_timeout(800)
+    check("preview editor: no stale frame after a frame that cannot be drawn",
+          backdrop.count() == 0 and page.locator("#zoneoverlayrow").is_hidden())
+    mode[0] = "ok"
+    refresh()
+    expect(page.locator("#zoneoverlayrow")).to_be_visible()
+    page.check("#zoneoverlay")
+    expect(backdrop).to_have_count(1)
+
+    # a click on a map that has no size (its tab is hidden) places no corner
+    page.evaluate("""() => {
+      const box = document.getElementById("zones-map"), s = box.querySelector("svg");
+      box.style.display = "none";
+      s.dispatchEvent(new MouseEvent("click", { clientX: 5, clientY: 5, bubbles: true }));
+      box.style.display = "";
+    }""")
+    nan = page.evaluate("document.querySelector('#zones-map svg').outerHTML.includes('NaN')")
+    check("preview editor: a click on a map with no size places no corner",
+          page.locator("#zones-map circle").count() == 0 and not nan, page.locator("#zones-map circle").count())
+
+    # draw a zone over the frame and save it by the settings push
+    box = svg.bounding_box()
+    for fx, fy in ((0.2, 0.2), (0.8, 0.2), (0.5, 0.8)):
+        svg.click(position={"x": box["width"] * fx, "y": box["height"] * fy})
+    page.fill("#zonename", "porch")
+    page.click("#zoneadd")
+    page.click("#zonesend")
+    expect(page.locator("#zonemsg")).to_contain_text("Sent")
+    zones = sent[0]["zones"] if sent else {}
+    drawn = [z for cam in zones.values() for z in cam]
+    numbers = [v for z in drawn for pt in z["polygon"] for v in pt]
+    check("preview editor: saving pushes the new zone with the old ones, all corners numbers inside the image",
+          sorted(z["name"] for z in drawn) == ["driveway", "porch"] and numbers
+          and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in numbers), json.dumps(sent)[:200])
+    if MASKED:
+        check("preview editor: the masked zone is not in what is sent", MASKED not in json.dumps(sent))
+    else:
+        not_run("preview editor: the masked zone is not in what is sent", "SW_MASKED_ZONE is not set")
+
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+    expect(page.locator("#preview")).to_be_visible()
+    check("preview editor: after a reload the editor is closed and shows no frame behind the map",
+          page.locator("#zonedraft").is_hidden() and not page.locator("#zoneoverlay").is_checked()
+          and page.locator("#zones-map image.backdrop").count() == 0)
+    if MASKED:  # the camera edited here: another camera may have a zone of the same name that is not masked
+        cam = page.locator("#zonecam").input_value()
+        mine = [z for z in page.request.get(URL + "/api/zones").json() if f"{z['node_id']}/{z['sensor_id']}" == cam]
+        page.click("#zoneedit")
+        listed = page.inner_text("#zonelist") + page.inner_text("#zones-map")
+        check("preview editor: after a reload the masked zone is not reported, listed or drawn for that camera",
+              mine and MASKED not in json.dumps(mine) and MASKED not in listed, [z["zone"] for z in mine])
+        page.click("#zonecancel")
+    else:
+        not_run("preview editor: after a reload the masked zone is not reported, listed or drawn",
+                "SW_MASKED_ZONE is not set")
+
+    # signing out with the editor open over a frame drops the frame; the next sign-in starts clean
+    page.click("#zoneedit")
+    page.check("#zoneoverlay")
+    expect(backdrop).to_have_count(1)
+    href = backdrop.get_attribute("href")
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+    # an image, not fetch(): the page's CSP refuses fetch() of a blob whether or not it is still alive
+    alive = page.evaluate("""href => new Promise((done) => {
+      const img = new Image();
+      img.onload = () => done("alive"); img.onerror = () => done("revoked"); img.src = href;
+    })""", href)
+    left = page.evaluate(LEFTOVERS)
+    check("preview editor: sign-out drops the frame and the blob behind the map",
+          alive == "revoked" and not left and backdrop.count() == 0, f"{alive} {left}")
+    sign_in(page, USER, PASSWORD)
+    signed_out[0] = False
+    expect(page.locator("#preview")).to_be_visible()
+    check("preview editor: the next sign-in has no editor and no frame behind the map",
+          page.locator("#zonedraft").is_hidden() and not page.locator("#zoneoverlay").is_checked()
+          and page.locator("#zones-map image.backdrop").count() == 0)
+    page.unroute("**/api/preview")
+    page.unroute("**/api/nodes/*/settings")
+
+
 def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
@@ -286,6 +463,8 @@ def main() -> None:
             not_run("overlay: draws behind the editor", f"{cameras} cameras: the preview is offered for one only")
         page.click("#zonecancel")
         page.unroute("**/api/preview")
+
+        preview_editor(page, tab, signed_out)
 
         tab("Activity")
         if arrivals:
