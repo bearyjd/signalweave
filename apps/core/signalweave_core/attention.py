@@ -217,6 +217,7 @@ class Arrival(NamedTuple):
     at: datetime
     meta: dict
     row: int
+    event: str = ""  # the event's id (its witness: row numbers are freed when retention removes rows)
 
 
 class Attention:
@@ -225,7 +226,7 @@ class Attention:
         self.db = core.db
         self.th = thresholds or Thresholds()
         self.reported: set[str] = set()  # set by `conditions`: see there
-        self.pending: set[str] = set()
+        self.unheard: set[tuple[str, str]] = set()
 
     # -- detection (read only) ---------------------------------------------------------------------------
     def _nodes(self) -> list[str]:
@@ -256,23 +257,23 @@ class Attention:
 
     def _health_run(self, node: str, sensor: str, since: datetime | None) -> list[Arrival]:
         """This sensor's latest health reports, last to arrive first (not by their timestamps)."""
-        sql = ("SELECT rowid, received_at, body FROM events WHERE event_type='sensor.health' AND node_id=? AND "
-               "sensor_id=?")
+        sql = ("SELECT rowid, received_at, body, event_id FROM events WHERE event_type='sensor.health' AND "
+               "node_id=? AND sensor_id=?")
         args: tuple = (node, sensor)
         if since is not None:
             sql, args = sql + " AND substr(received_at, 1, 19) >= ?", (*args, format_ts(since)[:19])
         rows = self.db.execute(sql + " ORDER BY rowid DESC LIMIT 50", args).fetchall()
-        return [Arrival(parse_ts(at), conforming("sensor.health", json.loads(body).get("metadata", {})), row)
-                for row, at, body in rows]
+        return [Arrival(parse_ts(at), conforming("sensor.health", json.loads(body).get("metadata", {})), row, event)
+                for row, at, body, event in rows]
 
     def _status_head(self, node: str) -> Arrival | None:
         """The last `node.status` of the node's supervisor to arrive (whatever its stamp)."""
         row = self.db.execute(
-            "SELECT rowid, received_at FROM events WHERE node_id=? AND sensor_id=? AND "
+            "SELECT rowid, received_at, event_id FROM events WHERE node_id=? AND sensor_id=? AND "
             "event_type='node.status' ORDER BY rowid DESC LIMIT 1", (node, f"{node}-supervisor")).fetchone()
         if row is None:
             return None
-        return Arrival(parse_ts(row[1]), {}, row[0])
+        return Arrival(parse_ts(row[1]), {}, row[0], row[2])
 
     def _backlog_since(self, node: str, newest: datetime, gap: tuple) -> datetime:
         """When core received the first of the current run of reports (last to arrive first, the last 48) whose
@@ -314,9 +315,9 @@ class Attention:
 
     def _last_event(self, node: str) -> Arrival | None:
         """The last thing core received from the node."""
-        row = self.db.execute("SELECT rowid, received_at FROM events WHERE rowid=(SELECT MAX(rowid) FROM events "
-                              "WHERE node_id=?)", (node,)).fetchone()
-        return Arrival(parse_ts(row[1]), {}, row[0]) if row else None
+        row = self.db.execute("SELECT rowid, received_at, event_id FROM events WHERE rowid=(SELECT MAX(rowid) FROM "
+                              "events WHERE node_id=?)", (node,)).fetchone()
+        return Arrival(parse_ts(row[1]), {}, row[0], row[2]) if row else None
 
     # -- core's own gaps ------------------------------------------------------------------------------------
     def _state(self) -> tuple[datetime | None, datetime | None, int]:
@@ -399,8 +400,8 @@ class Attention:
     def conditions(self, now: datetime, arrived_by: datetime | None = None) -> list[Condition]:
         """What is wrong at `now` (the list's receipt clock). `arrived_by` is accepted and ignored: receipts are
         stamped on the same clock as `now`. Also sets `self.reported` (the stored items in NEEDS_REPORT whose node
-        or sensor has reported since they were raised) and `self.pending` (nodes the list cannot yet speak for after
-        a gap in core): see "Rules" 2 and 3."""
+        or sensor has reported since they were raised) and `self.unheard` ((node, sensor or "") not heard from
+        since core resumed, inside the window after it): see "Rules" 2 and 3."""
         th, core = self.th, self.core
         out: list[Condition] = []
         window = now - timedelta(days=th.sensor_window_days)
@@ -412,9 +413,7 @@ class Attention:
             sensors[node] = sorted(set(sensors.get(node, [])) | names)
         clocks = self._clock_nodes(now)
         nodes = self._nodes()
-        newest_row: dict[str, int] = {}  # node -> arrival number of its last sign of life
-        head_row: dict[str, int] = {}  # node -> arrival number of its last status
-        sensor_row: dict[tuple[str, str], int] = {}  # (node, sensor) -> arrival number of its last health report
+        head_of: dict[str, Arrival] = {}  # node -> its last status
         silent: list[tuple[str, datetime]] = []  # silent nodes that went quiet on core's own evidence (rule 5)
         live = 0  # nodes heard from within `recent_s`
         pending: set[tuple[str, str]] = set()  # (node, sensor or ""): not heard since a gap, window not over
@@ -429,20 +428,19 @@ class Attention:
             newest = max(seen, key=lambda a: a.row) if seen else self._last_event(node)
             last = self._seen(newest, gap) if newest else None
             if newest:
-                newest_row[node] = newest.row
                 if _age(now, last) <= th.recent_s:
                     live += 1
                 if resumed and self._rebased(newest, gap):
                     pending.add((node, ""))
             if head:
-                head_row[node] = head.row
+                head_of[node] = head
             if last is not None and _age(now, last) > th.stale_after_s:
                 out.append(Condition(node, "", "node_offline", last + timedelta(seconds=th.stale_after_s),
-                                     witness={"row": newest.row}))
+                                     witness=self._life_mark(node)))
                 if not self._rebased(newest, gap) and redact(node)[:64] not in clocks:
                     silent.append((node, last))
             if head and core.node_conflict(node, now):
-                out.append(Condition(node, "", "node_conflict", head.at, witness={"row": head.row}))
+                out.append(Condition(node, "", "node_conflict", head.at, witness=self._mark(head)))
             if redact(node)[:64] in clocks:
                 out.append(Condition(node, "", "clock_suspect", clocks[redact(node)[:64]]))
             if head and (meta.get("spool_backlog") or 0) >= th.backlog:
@@ -453,7 +451,6 @@ class Attention:
             out += self._push_conditions(node, meta, now)
             for sensor, run in runs.items():
                 if run:
-                    sensor_row[node, sensor] = run[0].row
                     out += self._sensor_conditions(node, sensor, run, now, gap)
                     if resumed and run[0].meta["state"] not in ("failed", "degraded", "disabled") \
                             and self._rebased(run[0], gap):
@@ -470,14 +467,14 @@ class Attention:
             for sensor, cause in self.db.execute("SELECT sensor_id, cause FROM attention_issues WHERE node_id=? AND "
                                                  "(sensor_id!='' OR cause='delivery_backlog')", (node,)).fetchall():
                 out += [c for c in self._carried(node, sensor) if c.cause == cause]
-        ingest = self._together(silent, live, newest_row)
+        ingest = self._together(silent, live)
         if ingest:
             out.append(ingest)
-        self.reported = self._reported(newest_row, head_row, sensor_row)
-        self.pending = self._pending(pending)
+        self.reported = self._reported(head_of)
+        self.unheard = pending
         return out
 
-    def _together(self, silent: list[tuple[str, datetime]], live: int, newest_row: dict[str, int]) -> Condition | None:
+    def _together(self, silent: list[tuple[str, datetime]], live: int) -> Condition | None:
         """Rule 5: the largest group of silent nodes whose last signs of life are within `together_s` of each other,
         when it has at least 2 nodes and at least `together_fraction` of the live nodes, and at least one of them is
         newly silent (has no `node_offline` item yet): a group that is already on the list as separate items, as the
@@ -494,13 +491,47 @@ class Attention:
         since = min(x[1] for x in best) + timedelta(seconds=th.stale_after_s)
         members = sorted(x[0] for x in best)
         return Condition("", "", "ingest_silent", since,
-                         witness={"nodes": members, "rows": {n: newest_row[n] for n in members}})
+                         witness={"nodes": members, "marks": {n: self._life_mark(n) for n in members}})
 
-    def _reported(self, newest_row: dict[str, int], head_row: dict[str, int],
-                  sensor_row: dict[tuple[str, str], int]) -> set[str]:
+    @staticmethod
+    def _mark(arrival: Arrival) -> dict:
+        """What identifies an arrival later: its number, and its id (the number is reused once retention has
+        removed the rows above it)."""
+        return {"row": arrival.row, "event": arrival.event}
+
+    def _life_mark(self, node: str) -> dict | None:
+        """The node's last health or status report to arrive, whatever its age: what a node must have sent more of
+        to have reported since (not the window of `conditions`, which only decides what the silence rule looks at)."""
+        best = None
+        for kind in ("sensor.health", "node.status"):
+            row = self.db.execute("SELECT rowid, event_id FROM events WHERE rowid=(SELECT MAX(rowid) FROM events "
+                                  "WHERE node_id=? AND event_type=?)", (node, kind)).fetchone()
+            if row and (best is None or row[0] > best[0]):
+                best = row
+        if best is None:  # a node that has only ever sent other things
+            last = self._last_event(node)
+            return self._mark(last) if last else None
+        return {"row": best[0], "event": best[1]}
+
+    def _sensor_mark(self, node: str, sensor: str) -> dict | None:
+        row = self.db.execute("SELECT rowid, event_id FROM events WHERE rowid=(SELECT MAX(rowid) FROM events WHERE "
+                              "node_id=? AND sensor_id=? AND event_type='sensor.health')", (node, sensor)).fetchone()
+        return {"row": row[0], "event": row[1]} if row else None
+
+    def _after(self, node: str, mark: dict | None, was: dict) -> bool:
+        """Has `node` sent something that arrived after the one `was` names? `mark` is its latest now: a higher
+        number, or the marked event is gone (retention removes the oldest first, so what is left came after it)."""
+        if mark is None:
+            return False
+        if mark["row"] > was["row"]:
+            return True
+        return self.db.execute("SELECT 1 FROM events WHERE node_id=? AND event_id=?",
+                               (node, was["event"])).fetchone() is None
+
+    def _reported(self, head_of: dict[str, Arrival]) -> set[str]:
         """Rule 2: the stored items in NEEDS_REPORT whose node or sensor has sent something since the item was raised
-        (by arrival number, never by a time). An item with no witness (stored before witnesses) counts as reported:
-        the old rule applies to it."""
+        (by arrival, never by a time). An item with no witness (stored before witnesses) counts as reported: the old
+        rule applies to it."""
         witnesses, out = self._witnesses(), set()
         rows = self.db.execute("SELECT issue_id, node_id, sensor_id, cause FROM attention_issues WHERE cause IN "
                                "('node_offline', 'no_data', 'ingest_silent', 'node_conflict')").fetchall()
@@ -509,23 +540,24 @@ class Attention:
             if w is None:
                 out.add(iid)
             elif cause == "node_offline":
-                if newest_row.get(node, -1) > w["row"]:
+                if self._after(node, self._life_mark(node), w):
                     out.add(iid)
             elif cause == "no_data":
-                if sensor_row.get((node, sensor), -1) > w["row"]:
+                if self._after(node, self._sensor_mark(node, sensor), w):
                     out.add(iid)
             elif cause == "node_conflict":
-                if head_row.get(node, -1) > w["row"]:
+                head = head_of.get(node)
+                if head and self._after(node, self._mark(head), w):
                     out.add(iid)
-            elif any(newest_row.get(n, -1) > r for n, r in w["rows"].items()):  # ingest_silent: a member reported
+            elif any(self._after(n, self._life_mark(n), mark) for n, mark in w["marks"].items()):  # a member reported
                 out.add(iid)
         return out
 
-    def _pending(self, pending: set[tuple[str, str]]) -> set[str]:
+    def _pending(self) -> set[str]:
         """Rule 3: the nodes the list cannot yet speak for: nothing heard from them (or from a sensor of theirs) since
-        core resumed, and nothing already on the list about it."""
+        core resumed, and nothing on the list about it (as the list stands after this evaluation)."""
         stored = {(n, s, c) for n, s, c in self.db.execute("SELECT node_id, sensor_id, cause FROM attention_issues")}
-        return {n for n, s in pending if (n, "", "node_offline") not in stored and (n, s, "no_data") not in stored
+        return {n for n, s in self.unheard if (n, "", "node_offline") not in stored and (n, s, "no_data") not in stored
                 and (n, "", "clock_suspect") not in stored}
 
     def _carried(self, node: str, sensor: str) -> list[Condition]:
@@ -548,7 +580,7 @@ class Attention:
         seen = self._seen(latest, gap)
         if state != "disabled" and _age(now, seen) > self.th.stale_after_s:  # a heartbeat that stopped
             return [Condition(node, sensor, "no_data", seen + timedelta(seconds=self.th.stale_after_s),
-                              witness={"row": latest.row})]
+                              witness=self._mark(latest))]
         return []
 
     def _episode(self, run: list[Arrival], now: datetime, gap: tuple) -> tuple[datetime, float]:
@@ -724,10 +756,11 @@ class Attention:
         """Rule 3: after a gap in core, until every known node has reported or a full silence window has been
         observed. Fixed wording; the only value in it is a count and the time the list can say more."""
         resume = self._state()[1]
-        if resume is None or not self.pending:
+        pending = self._pending()
+        if resume is None or not pending:
             return None
         until = resume + timedelta(seconds=self.th.stale_after_s)
-        n = len(self.pending)
+        n = len(pending)
         return {"nodes": n, "until": format_ts(until),
                 "text": f"Core was away or its clock changed, so it cannot yet say all is well: {n} node"
                         f"{'' if n == 1 else 's'} not heard from since. It can say more by {format_ts(until)[11:19]}Z."}

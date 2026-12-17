@@ -37,8 +37,8 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
     "offline_hides_clock_suspect": [
         ('if cause == "node_offline" and (iid in held or node in clock):',
          'if cause == "node_offline" and iid in held:'),
-        ('if node in offline and cause != "node_offline" and not (cause == "clock_suspect" and iid not in held):',
-         'if node in offline and cause != "node_offline":')],
+        ('if node in offline and not (cause == "clock_suspect" and iid not in held):',
+         'if node in offline:')],
     "silence_measured_from_the_largest_receipt": [
         ("newest = max(seen, key=lambda a: a.row) if seen", "newest = max(seen, key=lambda a: a.at) if seen")],
     "pruned_sensor_item_dropped": [
@@ -75,6 +75,53 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
     "clock_item_for_a_node_that_lost_power": [
         ("clock_window_s: float = 900.0", "clock_window_s: float = 7200.0"),
         ("service.py::FUTURE_NOTE = timedelta(minutes=5)", "service.py::FUTURE_NOTE = timedelta(hours=1)")],
+    # -- W1: absence of evidence is never evidence of recovery
+    "T1_a_gap_clears_a_silence_item": [
+        ("if row[3] in NEEDS_REPORT and iid not in reported:", "if False:")],
+    "T1_a_gap_hides_a_silence_item_in_its_hold": [
+        ("if row[3] in NEEDS_REPORT and iid not in reported:", "if row[3] in NEEDS_REPORT and False:"),
+        ('offline = {r[1] for r in rows if r[3] == "node_offline" and r[0] not in held}',
+         'offline = {r[1] for r in rows if r[3] == "node_offline" and r[0] not in held}; held = set()')],
+    "T1_any_arrival_below_the_witness_is_news": [
+        ('if mark["row"] > was["row"]:', 'if mark["row"] >= was["row"]:')],
+    "T1_witness_is_never_refreshed": [
+        ("if c.witness is not None and iid in stored and witnesses.get(iid) != c.witness}",
+         "if c.witness is not None and iid in stored and iid not in witnesses}")],
+    "T2_a_step_back_does_not_move_a_hold": [
+        ("if step < -self.th.step_s or step > self.th.core_gap_s:", "if step > self.th.core_gap_s:")],
+    "T2_a_step_back_does_not_move_first_seen": [
+        ("format_ts(parse_ts(first) + step) if back else first", "first")],
+    "T2_a_step_back_does_not_move_an_ignore": [
+        ("(format_ts(parse_ts(made) + step), format_ts(parse_ts(expires) + step), iid))",
+         "(format_ts(parse_ts(made) + step), expires, iid))")],
+    "T2_a_gap_counts_towards_a_clear_hold": [
+        ("if step < -self.th.step_s or step > self.th.core_gap_s:", "if step < -self.th.step_s:")],
+    "F1_no_checking_state": [
+        ("if resume is None or not pending:", "if True:")],
+    "F1_checking_ignores_sensors": [
+        ("                    if resumed and run[0].meta[\"state\"] not in", "                    if False and run[0].meta[\"state\"] not in")],
+    "F1_checking_ends_when_the_list_is_empty_of_items_it_just_dropped": [
+        ("pending = self._pending()", "pending = {n for n, s in self.unheard}")],
+    "F1_checking_counts_the_node_that_has_an_item": [
+        ('return {n for n, s in self.unheard if (n, "", "node_offline") not in stored',
+         'return {n for n, s in self.unheard if False')],
+    "F2_no_server_item": [
+        ("if len(best) < 2 or len(best) < th.together_fraction * live or all(x[0] in listed for x in best):",
+         "if True:")],
+    "F2_one_node_is_a_server_item": [
+        ("if len(best) < 2 or len(best) < th.together_fraction * live", "if len(best) < 1 or len(best) < th.together_fraction * live")],
+    "F2_a_few_of_many_are_a_server_item": [
+        ("len(best) < th.together_fraction * live or all(", "all(")],
+    "F2_server_item_raised_again_for_the_nodes_it_left": [
+        (" or all(x[0] in listed for x in best):", ":")],
+    "F2_nodes_are_not_hidden_under_the_server_item": [
+        ("                if node in under_server:", "                if False:")],
+    "F2_silence_that_began_at_a_gap_is_a_server_item": [
+        ("if not self._rebased(newest, gap) and redact(node)[:64] not in clocks:",
+         "if redact(node)[:64] not in clocks:")],
+    "F2_the_server_item_ends_without_a_report": [
+        ("            elif any(self._after(n, self._life_mark(n), mark) for n, mark in w[\"marks\"].items()):  # a member reported",
+         "            elif True:  # a member reported")],
     "wrong_fix_for_device_missing": [
         ("Check that the device is plugged in and shows up on the node, then restart the edge service.",
          "Restart the edge service on the node.")],
