@@ -89,7 +89,7 @@ ISSUE = {"id": "a" * 16, "node": "edge-1", "sensor": "cam", "cause": "failed", "
 OFFLINE = {**ISSUE, "id": "b" * 16, "node": "edge-2", "sensor": None, "cause": "node_offline", "text": "Stopped."}
 
 
-def made_up(items: list[dict], suppressed: int = 0) -> str:
+def made_up(items: list[dict], suppressed: int = 0, empty: bool = False) -> str:
     nodes = {}
     for i in items:
         nodes.setdefault(i["node"], {"node": i["node"], "suppressed": 0, "issues": []})["issues"].append(i)
@@ -97,6 +97,7 @@ def made_up(items: list[dict], suppressed: int = 0) -> str:
         nodes["edge-2"]["suppressed"] = suppressed
     live = [i for i in items if not i["ignored"]]
     return json.dumps({"status": "attention" if live else "clear", "generated": "2026-01-01T00:00:00Z",
+                       "nodes_seen": 0 if empty else 2,
                        "counts": {"error": len(live), "warning": 0, "ignored": len(items) - len(live),
                                   "suppressed": suppressed}, "nodes": list(nodes.values())})
 
@@ -128,6 +129,15 @@ def attention_panel(page, tab, role: str) -> None:
     except AssertionError:
         pass
     check(f"{role} attention: all clear is said in words", "All clear" in box.inner_text(), box.inner_text()[:60])
+    answer[0] = made_up([], empty=True)
+    refresh()
+    check(f"{role} attention: no nodes seen is not called all clear",
+          "No node has reported" in box.inner_text() and "All clear" not in box.inner_text(), box.inner_text()[:60])
+    answer[0] = made_up([{**ISSUE, "ignored": True}])
+    refresh()
+    check(f"{role} attention: only ignored items is not called all clear",
+          "Nothing new needs attention" in box.inner_text() and "All clear" not in box.inner_text(),
+          box.inner_text()[:60])
     answer[0] = made_up([ISSUE, OFFLINE], suppressed=3)
     refresh()
     expect(box.locator("li")).to_have_count(2)

@@ -76,7 +76,26 @@ def test_issue_ids_are_stable_and_distinct():
 def test_all_clear_when_everything_reports(core):
     healthy(core, at(0))
     found, out = issues(core, at(60))
-    assert not found and out["status"] == "clear" and out["nodes"] == []
+    assert not found and out["status"] == "clear" and out["nodes"] == [] and out["nodes_seen"] == 1
+
+
+def test_an_empty_database_reports_no_nodes_seen(core):
+    out = Attention(core).report(at(0))
+    assert out["status"] == "clear" and out["nodes_seen"] == 0
+
+
+def test_a_clock_step_back_does_not_end_the_clear_hold(core):
+    iid = broken(core)
+    att = Attention(core)
+    att.ignore(iid, 24, at(100), "admin")
+    status(core, "n1", at(1000))
+    health(core, "n1", "cam", at(1000), "ok")
+    att.report(at(1010))  # the issue enters its hold, clear_since = at(1010)
+    att.report(at(980))  # the clock went back 30 s: the hold goes on
+    found, out = issues(core, at(980))
+    assert ("n1", "cam", "failed") in found and found[("n1", "cam", "failed")]["ignored"] is True
+    assert core.db.execute("SELECT COUNT(*) FROM attention_ignored").fetchone()[0] == 1
+    assert ("n1", "cam", "failed") not in issues(core, at(1010 + CLEAR + 1))[0]
 
 
 @pytest.mark.parametrize("error,state,cause", [

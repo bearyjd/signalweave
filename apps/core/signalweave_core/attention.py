@@ -225,7 +225,8 @@ class Attention:
                 continue
             if row[5] is None:
                 touch.append(iid)
-            elif seconds_since(now, parse_ts(row[5])) >= self.th.clear_after_s:
+            # not seconds_since: it answers inf for a clock step back, which would end the hold at once
+            elif (now - parse_ts(row[5])).total_seconds() >= self.th.clear_after_s:
                 drop.append(iid)
         expired = [r[0] for r in self.db.execute("SELECT issue_id FROM attention_ignored WHERE expires<=?",
                                                  (format_ts(now),))]
@@ -287,7 +288,7 @@ class Attention:
                            "warning": sum(i["severity"] == "warning" for i in active),
                            "ignored": len(shown) - len(active),
                            "suppressed": sum(g["suppressed"] for g in groups)},
-                "nodes": groups}
+                "nodes_seen": len(self._nodes()), "nodes": groups}
 
     # -- ignore (admin) ---------------------------------------------------------------------------------
     def _raised(self, iid: str) -> tuple | None:

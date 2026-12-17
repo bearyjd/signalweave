@@ -191,7 +191,12 @@ function renderAttention(a) {
   const box = $("#attention");
   box.replaceChildren();
   const live = a.nodes.map((g) => ({ ...g, issues: g.issues.filter((i) => !i.ignored) })).filter((g) => g.issues.length);
-  if (!live.length) box.append(el("p", "All clear. Every node and sensor is reporting.", "ok"));
+  const ignoredCount = a.nodes.reduce((n, g) => n + g.issues.filter((i) => i.ignored).length, 0);
+  if (!live.length) {
+    if (a.nodes_seen === 0) box.append(el("p", "No node has reported yet, so nothing can be checked.", "muted"));
+    else if (ignoredCount) box.append(el("p", `Nothing new needs attention. ${ignoredCount} ignored item${ignoredCount === 1 ? "" : "s"} below.`, "muted"));
+    else box.append(el("p", "All clear. Every node and sensor is reporting.", "ok"));
+  }
   for (const g of live) {
     box.append(el("h3", g.node));
     const ul = el("ul");
