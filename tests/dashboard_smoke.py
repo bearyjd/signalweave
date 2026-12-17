@@ -135,8 +135,10 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
 
     page.route("**/api/preview", on_preview)
 
-    signed_out[0] = False
+    # the viewer's sign-out just before: a first-run refresh still queued on the server answers 401 after it, so the
+    # flag stays up until this sign-in has completed
     sign_in(page, USER, PASSWORD)
+    signed_out[0] = False
     tab("Admin")
     page.fill("input[name=since]", "2026-01-01")
     tab("Overview")
@@ -706,6 +708,7 @@ def main() -> None:
         if VIEWER and VIEWER_PASSWORD:
             sign_in(page, VIEWER, VIEWER_PASSWORD)
             first_run(page, tab, "viewer")
+            signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
             page.click("#logout")
             expect(page.locator("#login")).to_be_visible()
             role_handover(page, tab, signed_out)
