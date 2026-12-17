@@ -1,4 +1,5 @@
 """First run on simulated sensors and the one-step switch to a real one (signalweave_edge.firstrun)."""
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -160,3 +161,30 @@ def test_remove_drops_one_sensor_and_keeps_the_rest(tmp_path):
 def tomllib_loads(text):
     import tomllib
     return tomllib.loads(text)
+
+
+def test_built_first_run_camera_outage_is_a_gap_in_incomplete_days_and_the_brief(tmp_path):
+    """End to end: the id the node really gives the sensor (node id prefix) is the one the gap checks select."""
+    from datetime import timedelta
+
+    from signalweave_analytics import incomplete_days
+    from signalweave_core import CoreService
+    from signalweave_events import make_event
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    sid = next(a.sensor_id for a in build_adapters(load(str(path), {})) if a.sensor_id.endswith("cam"))
+    assert sid == "node-1-cam"
+    t0 = datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc)
+    core, evs = CoreService(), []
+    for i in range(6 * 72):
+        when = t0 + timedelta(minutes=10 * i)
+        if "2026-01-06T05" < when.isoformat() < "2026-01-06T09":
+            continue  # the camera is silent for four hours
+        e = make_event(sensor_id=sid, node_id="node-1", event_type="sensor.health", when=when, adapter="t",
+                       metadata={"state": "ok"}, synthetic=True)
+        evs.append(e.to_dict())
+        assert core.ingest(json.dumps(e.to_dict()), when) == "accepted"
+    now = t0 + timedelta(hours=72)
+    assert incomplete_days(evs, now=now) == {"2026-01-06", "2026-01-08"}
+    brief = core.camera_health_brief(t0.isoformat().replace("+00:00", "Z"))
+    assert brief and incomplete_days(brief, now=now) == {"2026-01-06", "2026-01-08"}

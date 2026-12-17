@@ -234,7 +234,7 @@ async function drawProgress() {
   $("#progresscard").hidden = false;
   $("#progress").replaceChildren(...p.features.filter((f) => Object.hasOwn(measure, f.id)).map((f) => {
     const [value, max] = measure[f.id](f), bar = el("progress");
-    bar.max = max; bar.value = value; bar.setAttribute("aria-label", f.text);
+    bar.max = max; bar.value = f.status === "needs_detector" ? 0 : value; bar.setAttribute("aria-label", f.text);
     const li = el("li"); li.append(el("span", f.text), bar); return li;
   }));
   return p;

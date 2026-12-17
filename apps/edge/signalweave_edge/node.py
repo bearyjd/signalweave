@@ -306,7 +306,9 @@ class EdgeNode:
             out = [make("sensor.adapter", {
                 "adapter": a.adapter_name, "version": a.adapter_version, "synthetic": a.synthetic,
                 "requires_hardware": caps.requires_hardware,
-                "timestamp_precision_ms": caps.timestamp_precision_ms})]
+                "timestamp_precision_ms": caps.timestamp_precision_ms,
+                "vision_events": any(t.startswith("vision.") for t in caps.event_types),
+                "vehicle_events": any(t.startswith("vision.vehicle.") for t in caps.event_types)})]
             masked = self.privacy.policy.masked_zones
             out += [make("sensor.zones", {"polygon": polygon}, zone=name)
                     for name, polygon in a.describe_zones() if name not in masked]

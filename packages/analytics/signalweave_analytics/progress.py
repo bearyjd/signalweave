@@ -35,6 +35,11 @@ TEMPLATES = {
         "ready": "Rain comparison: {wet} wet and {dry} dry days collected.",
     },
 }
+NEEDS_DETECTOR = ("{name}: needs a vehicle detector; the camera reports motion only, so no arrivals are counted. "
+                  "Switch it with: firstrun use <camera id> camera --set detector=yolox --set model=<model file> "
+                  "(docs/DEPLOYMENT.md, First run).")
+NAMES = {"anomaly_baseline": "Anomaly baseline", "hour_of_week": "Hour-of-week baseline",
+         "rain_comparison": "Rain comparison"}
 
 
 def _occurrence(today: date, weekday: int, after: int) -> date:
@@ -67,11 +72,14 @@ def _hour_of_week_complete_on(daily: dict[str, int], skip: set[str], today: date
 
 def learning_progress(*, daily: dict[str, int], skip: set[str], baseline: dict[str, Any],
                       weather: dict[str, Any], today: date, min_history: int = 3,
-                      min_days: int | None = None, tz: tzinfo = timezone.utc) -> dict[str, Any]:
+                      min_days: int | None = None, tz: tzinfo = timezone.utc,
+                      needs_detector: bool = False) -> dict[str, Any]:
     """`daily`: arrivals by local day (`arrivals_by_day`); `skip`: days that do not count (`incomplete_days`,
     which includes today); `baseline`: `hour_of_week_baseline` output; `weather`: `weather_effect_by_day` output;
     `today`: the viewer's local date; `tz`: the viewer's zone (a clock change moves the hour-of-week date).
-    `min_history`/`min_days` are the detectors' settings."""
+    `min_history`/`min_days` are the detectors' settings. `needs_detector`: the cameras that feed the counts cannot
+    emit vehicle events (motion detector); every feature then says so, with no date, because days with no arrivals
+    from such a camera are not data."""
     min_days = min_history if min_days is None else min_days
     min_history = max(1, min_history)
     have = [0] * 7  # complete days collected per weekday
@@ -125,5 +133,12 @@ def learning_progress(*, daily: dict[str, int], skip: set[str], baseline: dict[s
     r_status = "ready" if weather["enough_data"] else ("no_data" if not (wet or dry) else "collecting")
     rain = {"id": "rain_comparison", "status": r_status, "wet_days": wet, "dry_days": dry, "needed": 3,
             "text": _text("rain_comparison", r_status, wet=wet, dry=dry, needed=3)}
+    features = [anomaly, hour, rain]
+    if needs_detector:
+        for f in features:
+            f.update(status="needs_detector", text=NEEDS_DETECTOR.format(name=NAMES[f["id"]]))
+            for k in ("first_result", "complete_on"):
+                if k in f:
+                    f[k] = None
     return {"today": today.isoformat(), "gap_days": gaps, "complete_days_by_weekday": have,
-            "features": [anomaly, hour, rain]}
+            "needs_detector": needs_detector, "features": features}

@@ -69,7 +69,7 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
                       "consecutive_failures": NUM, "started": BOOL, "poll_ms": NUM},
     # what this sensor is (shown in the dashboard) and the property zones it watches; never masks
     "sensor.adapter": {"adapter": LABEL, "version": VERSION, "synthetic": BOOL, "requires_hardware": BOOL,
-                       "timestamp_precision_ms": NUM},
+                       "timestamp_precision_ms": NUM, "vision_events": BOOL, "vehicle_events": BOOL},
     "sensor.zones": {"polygon": NUMS},
     # the node's answer to a settings command from the server (ADR-0010)
     "node.command": {"seq": NUM, "result": frozenset({"applied", "rejected"}),

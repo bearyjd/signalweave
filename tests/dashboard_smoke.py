@@ -414,11 +414,20 @@ def first_run(page, tab, role: str) -> None:
               page.locator("#sensors td:text-is('real')").count() == real, real)
         mixed = summary["provenance"]["mixed"]  # what the page decides on: vehicle events of both kinds, not sensors
         stats = page.locator("#stats .simbadge").count()
-        if mixed:
+        # Overview's figures are labelled by the one-day summary's flag, which must cover every span they use
+        # (`vehicles_present` looks back a week): a week of both kinds with a day of one must still say "real only"
+        day = get("/api/summary?days=1")
+        day_mixed = day["provenance"]["mixed"]
+        present = get("/api/summary?days=1&source=real" if day_mixed else "/api/summary?days=1")["vehicles_present"]
+        shown = page.locator("#stats .card:has-text('Vehicles present')").inner_text()
+        if day_mixed:
             check(f"{role} first run: with both kinds the figures are the real data's and say so",
                   stats == 0 and "(real only)" in page.inner_text("#stats"), page.inner_text("#stats"))
         else:
-            check(f"{role} first run: each summary card carries the badge", stats == 4, stats)
+            check(f"{role} first run: each summary card carries the badge",
+                  stats == (4 if day["provenance"]["simulated"] > 0 else 0), stats)
+        check(f"{role} first run: Vehicles present is the labelled source's count ({present}), never an unlabelled mix",
+              str(present) in shown and ("(real only)" in shown) == day_mixed, shown)
         kinds = {e["provenance"]["synthetic"] for e in get("/api/events?prefix=vision.&limit=40")}
         check(f"{role} first run: the live events carry a badge or 'real' for each row",
               page.locator("#feed .simbadge").count() >= (True in kinds)

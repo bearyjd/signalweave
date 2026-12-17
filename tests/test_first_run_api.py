@@ -208,3 +208,82 @@ def test_radio_data_can_be_told_apart_by_source(tmp_path):
     both = c.get("/api/rf?hours=24&source=real").json()
     assert both["source"] == "real" and both["provenance"] == {"real": 1, "simulated": 1}  # the counts stay whole
     assert c.get("/api/rf?source=bogus").status_code == 422
+
+
+def test_overview_vehicles_present_is_labelled_when_an_older_simulated_visit_is_counted(tmp_path):
+    """A simulated scenario ended 2 days ago leaving 3 unmatched entries, one real vehicle entered today: the
+    one-day summary must say `mixed`, because `vehicles_present` looks back a week."""
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    for i in range(3):
+        say(core, "sim-cam", "sim", synthetic=True, minutes_ago=2 * 1440 + i, kind="vision.vehicle.entered",
+            meta={"track_id": f"s{i}", "category": "car", "color": "red"})
+    say(core, "real-cam", "real", synthetic=False, minutes_ago=30, kind="vision.vehicle.entered",
+        meta={"track_id": "r1", "category": "car", "color": "red"})
+    core.close()
+    c = client(app)
+    one = c.get("/api/summary?days=1").json()
+    assert one["vehicles_present"] == 4
+    assert one["provenance"]["mixed"] is True and one["provenance"]["simulated"] == 3  # the span it counted over
+    assert c.get("/api/summary?days=1&source=real").json()["vehicles_present"] == 1
+    assert c.get("/api/summary?days=1&source=simulated").json()["vehicles_present"] == 3
+
+
+def _camera_says(core, vision, vehicles, synthetic=False):
+    say(core, "n-cam", "n", synthetic=synthetic, kind="sensor.adapter", adapter="edge-supervisor", meta={
+        "adapter": "camera", "version": "1.0", "synthetic": synthetic, "requires_hardware": True,
+        "timestamp_precision_ms": 200.0, "vision_events": vision, "vehicle_events": vehicles})
+
+
+def _quiet_camera_days(core, days=9, synthetic=False):
+    for d in range(days, -1, -1):
+        for m in range(0, 1440, 10):
+            at = NOW - timedelta(days=d) - timedelta(minutes=m)
+            if at > NOW:
+                continue
+            e = make_event(sensor_id="n-cam", node_id="n", event_type="sensor.health", when=at, adapter="a",
+                           metadata={"state": "ok"}, synthetic=synthetic)
+            core.ingest(json.dumps(e.to_dict()), at)
+
+
+def test_progress_says_a_motion_camera_needs_a_vehicle_detector(tmp_path):
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    _camera_says(core, True, False)  # detector = motion: motion.detected only
+    _quiet_camera_days(core)
+    core.close()
+    p = client(app).get("/api/progress?days=35").json()
+    assert p["needs_detector"] is True
+    for f in p["features"]:
+        assert f["status"] == "needs_detector" and "needs a vehicle detector" in f["text"]
+        assert "detector=yolox" in f["text"] and f.get("first_result") is None and f.get("complete_on") is None
+
+
+def test_progress_keeps_its_dates_for_a_camera_that_can_see_vehicles(tmp_path):
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    _camera_says(core, True, True)  # yolox: a quiet day is data
+    _quiet_camera_days(core)
+    core.close()
+    p = client(app).get("/api/progress?days=35").json()
+    assert p["needs_detector"] is False and p["features"][0]["status"] != "needs_detector"
+
+
+def test_needs_detector_follows_the_source_and_unknown_nodes_are_not_judged(tmp_path):
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    _camera_says(core, True, False)  # a real motion camera
+    say(core, "s-cam", "s", synthetic=True, kind="sensor.adapter", adapter="edge-supervisor", meta={
+        "adapter": "sim-vision", "version": "1.0", "synthetic": True, "requires_hardware": False,
+        "timestamp_precision_ms": 1.0, "vision_events": True, "vehicle_events": True})
+    core.close()
+    c = client(app)
+    assert c.get("/api/progress?source=real").json()["needs_detector"] is True
+    assert c.get("/api/progress?source=simulated").json()["needs_detector"] is False
+    assert c.get("/api/progress?source=all").json()["needs_detector"] is False  # the simulated camera sees vehicles
+    core = CoreService(str(tmp_path / "core.db"))  # an older node: no such keys
+    say(core, "o-cam", "o", synthetic=False, kind="sensor.adapter", adapter="edge-supervisor", minutes_ago=0, meta={
+        "adapter": "camera", "version": "1.0", "synthetic": False, "requires_hardware": True,
+        "timestamp_precision_ms": 200.0})
+    core.close()
+    assert c.get("/api/progress?source=real").json()["needs_detector"] is True  # still: the known one decides

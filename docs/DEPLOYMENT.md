@@ -90,7 +90,10 @@ python -m signalweave_edge.firstrun remove wx                         # drop a s
 then restart the node. The command reads the result back the way the node does before it replaces the file
 (`edge.toml.bak` keeps the previous one), and never opens a device or a connection: whether the radio, camera or
 gpsd works shows when the node starts, in its log and in Admin, Adapters. `camera` starts with `detector = "motion"`
-(no model file, motion events only: use `yolox` for vehicles). `presence` and plugins need settings of their own:
+(no model file, motion events only: use `yolox` for vehicles). **The motion preset produces no arrival statistics**:
+it emits `motion.detected` only, never `vision.vehicle.*`, so Overview's arrivals stay at 0 and the learning-progress
+card says "needs a vehicle detector" instead of a date. The one fix is `use cam camera --set detector=yolox --set model=<file>`
+and a restart. `presence` and plugins need settings of their own:
 write those blocks by hand. **There is no real weather adapter**: the simulated weather sensor `wx` cannot be
 switched, so the banner says "mixed" until you `remove wx` and the sensor has been silent for 15 minutes. After that the
 rain comparison has no weather source (its card keeps asking for wet and dry days that can only come from the simulated sensor). Nothing here is measured on hardware: a switched sensor is `hardware-dependent` or
@@ -101,7 +104,7 @@ The Activity charts never add the two together by accident. While both exist, th
 real sensor starts reporting while the page is open, unless the viewer has already chosen) and offers
 "Real only", "Simulated only" or "Real and simulated together" (and Overview's figures are the real data's, marked
 "(real only)"). `/api/summary` and `/api/progress` take `source=all|real|simulated` (default `all`); the summary also
-says how many real and simulated vehicle events its window holds (`provenance`). `/api/first-run` gives the state
+says how many real and simulated vehicle events it covers (`provenance`: its window or the last 7 days, whichever is longer, because `vehicles_present` looks back a week; `mixed` is judged over that span). `/api/first-run` gives the state
 (`empty`, `simulated`, `mixed`, `real`) and a next-step code, `/api/sensors` a `synthetic` flag per sensor (the newest
 event decides, so a sensor switched to real counts as real at once), and `/api/rf` the counts for the radio page. `/api/rf` also takes `source=all|real|simulated`; the Radio page starts on
 real measurements when both kinds exist and offers the same three choices.
@@ -113,7 +116,10 @@ hour-of-week baseline (weekdays that have their 3 days, hours ready of 168) and 
 3 of each). It counts days as the detectors do: a day with a camera gap, or one that is not over, does not count; a quiet
 day with a healthy camera does. Dates are local calendar dates in the dashboard's time zone, so a 23- or 25-hour
 day moves nothing; a Sunday hour that does not exist on the spring-forward day needs one more day for that one cell
-and the card says so. The dates assume no further gaps, and the rain comparison names none because it depends on the weather.
+and the card says so. When the cameras of the chosen source say (in their `sensor.adapter` event: `vision_events`, `vehicle_events`)
+that they cannot emit vehicle events, as with `detector = "motion"`, every line reads "needs a vehicle detector" with the
+`firstrun use` step and no date, because zero-arrival days from such a camera are not data (a node that does not say is not
+judged). The dates assume no further gaps, and the rain comparison names none because it depends on the weather.
 
 ## Pi edge quick start (experimental)
 **Status: experimental.** `scripts/pi_quickstart.py` ran once against a Pi 5 and passed its six checks

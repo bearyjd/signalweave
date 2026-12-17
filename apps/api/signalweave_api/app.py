@@ -175,6 +175,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
         return hide_location(c.events(type, prefix=prefix, limit=limit, exclude=hidden), who["role"])
 
+    PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
     SOURCES = {"all": None, "real": False, "simulated": True}
 
     def analysis(c: CoreService, days: int, z: ZoneInfo, synthetic: bool | None) -> dict:
@@ -205,8 +206,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
         dwell = dwell_durations(evs)
         occupancy = occupancy_series(evs, tz=z)
-        counts = c.synthetic_counts(a["since"])
-        weather_counts = c.synthetic_counts(a["since"], "weather.")
+        # provenance covers every span a figure uses: the window, and the week `vehicles_present` looks back over
+        since = min(a["since"], window(c, PRESENT_SPAN_DAYS * 24))
+        counts = c.synthetic_counts(since)
+        weather_counts = c.synthetic_counts(since, "weather.")
         total = {k: counts[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
         return {
             "timezone": str(z),
@@ -230,6 +233,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             "incomplete_days": sorted(skip & set(daily)),
         }
 
+    def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
+        """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
+        as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
+        latest: dict[tuple[str, str], dict] = {}
+        for e in c.events("sensor.adapter", synthetic=synthetic):
+            latest[e["node_id"], e["sensor_id"]] = e["metadata"]
+        cams = [m for m in latest.values() if m.get("vision_events") is True]
+        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
+
     @app.get("/api/progress")
     def progress(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                  source: str = Query("all", pattern="^(all|real|simulated)$"),
@@ -242,7 +254,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         base = hour_of_week_baseline(a["evs"], z, skip=a["skip"], strata=a["strata"],
                                      span=(min(daily), max(daily)) if daily else None)
         out = learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
-                                today=reference(c).astimezone(z).date(), tz=z)
+                                today=reference(c).astimezone(z).date(), tz=z,
+                                needs_detector=needs_detector(c, syn))
         return {"timezone": str(z), "source": source, "window_days": days, **out}
 
     @app.get("/api/first-run")
