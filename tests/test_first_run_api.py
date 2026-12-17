@@ -120,6 +120,18 @@ def test_progress_for_a_few_days_of_simulated_history(tmp_path):
     assert p["timezone"] == "UTC" and p["window_days"] == 35
 
 
+def test_progress_carries_provenance_so_a_client_can_tell_simulated_from_real(tmp_path):
+    mixed_dir, sim_dir = tmp_path / "mixed", tmp_path / "sim"
+    mixed_dir.mkdir()
+    sim_dir.mkdir()
+    c = client(build(mixed_dir, simulated=True, real=True))
+    for source in ("all", "real", "simulated"):  # the label describes the data in the window, whichever view is asked
+        prov = c.get(f"/api/progress?source={source}").json()["provenance"]
+        assert prov["mixed"] is True and prov["real"] >= 1 and prov["simulated"] >= 1
+    only = client(build(sim_dir, simulated=True)).get("/api/progress").json()["provenance"]
+    assert only["mixed"] is False and only["real"] == 0 and only["simulated"] > 0
+
+
 def test_progress_follows_the_time_zone_parameter(tmp_path):
     c = client(build(tmp_path, simulated=True))
     utc = c.get("/api/progress?tz=UTC").json()

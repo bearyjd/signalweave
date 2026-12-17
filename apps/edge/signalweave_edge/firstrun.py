@@ -161,7 +161,8 @@ def init(path: Path, node_id: str, force: bool = False) -> None:
 
 def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None:
     if not path.exists():
-        raise FirstRunError(f"{path} does not exist; run `init` first")
+        raise FirstRunError(f"{path} does not exist. If you ran `init` with --config <path>, pass the same --config "
+                            "(or set SW_EDGE_CONFIG); otherwise run `init` first")
     out = switch(path.read_text(), sensor_id, kind, settings)
     tmp = path.with_name(path.name + ".check")
     tmp.write_text(out)
@@ -176,7 +177,8 @@ def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None
 
 def remove(path: Path, sensor_id: str) -> None:
     if not path.exists():
-        raise FirstRunError(f"{path} does not exist; run `init` first")
+        raise FirstRunError(f"{path} does not exist. If you ran `init` with --config <path>, pass the same --config "
+                            "(or set SW_EDGE_CONFIG); otherwise run `init` first")
     out = drop(path.read_text(), sensor_id)
     tmp = path.with_name(path.name + ".check")
     tmp.write_text(out)

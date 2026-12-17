@@ -256,7 +256,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         out = learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
                                 today=reference(c).astimezone(z).date(), tz=z,
                                 needs_detector=needs_detector(c, syn), real_only=syn is False)
-        return {"timezone": str(z), "source": source, "window_days": days, **out}
+        counts = c.synthetic_counts(a["since"])
+        weather_counts = c.synthetic_counts(a["since"], "weather.")
+        total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary: rain of the other kind skews
+        return {"timezone": str(z), "source": source, "window_days": days,
+                "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])}, **out}
 
     @app.get("/api/first-run")
     def first_run(who=Depends(viewer), c: CoreService = Depends(core)):

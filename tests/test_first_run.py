@@ -188,3 +188,22 @@ def test_built_first_run_camera_outage_is_a_gap_in_incomplete_days_and_the_brief
     assert incomplete_days(evs, now=now) == {"2026-01-06", "2026-01-08"}
     brief = core.camera_health_brief(t0.isoformat().replace("+00:00", "Z"))
     assert brief and incomplete_days(brief, now=now) == {"2026-01-06", "2026-01-08"}
+
+
+def test_commands_find_the_file_through_sw_edge_config_and_the_error_says_how(tmp_path, capsys, monkeypatch):
+    cfg = tmp_path / "elsewhere" / "edge.toml"
+    cfg.parent.mkdir()
+    assert firstrun.main(["init", "--config", str(cfg), "--node-id", "node-pi"]) == 0
+    monkeypatch.chdir(tmp_path)  # no ./edge.toml here, as after `init --config ~/sw-edge/edge.toml`
+    monkeypatch.delenv("SW_EDGE_CONFIG", raising=False)
+    capsys.readouterr()
+    assert firstrun.main(["use", "gps", "gpsd"]) == 1  # the documented line without the flag, nothing to find
+    err = capsys.readouterr().err
+    assert "--config" in err and "SW_EDGE_CONFIG" in err and "run `init` first" in err  # says how to point at the file
+    monkeypatch.setenv("SW_EDGE_CONFIG", str(cfg))  # the documented `export SW_EDGE_CONFIG=...`
+    assert firstrun.main(["use", "gps", "gpsd"]) == 0
+    assert firstrun.main(["remove", "wx"]) == 0
+    capsys.readouterr()
+    assert firstrun.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "gps" in out and "wx" not in out

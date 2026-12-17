@@ -80,6 +80,7 @@ counted, so the banner goes away once the simulated ones are switched or stopped
 ### Switching a sensor to a real one
 One command changes one sensor in `edge.toml` and keeps its id, so nothing else is edited and the dashboard keeps one row:
 ```bash
+export SW_EDGE_CONFIG=~/sw-edge/edge.toml   # the file `init` wrote; or add --config ~/sw-edge/edge.toml to each command
 python -m signalweave_edge.firstrun use gps gpsd                      # settings of a gpsd on this host
 python -m signalweave_edge.firstrun use sdr sdr                       # SoapySDR, bladeRF, one band (experimental)
 python -m signalweave_edge.firstrun use cam camera --set source=/dev/video0 --set detector=yolox \

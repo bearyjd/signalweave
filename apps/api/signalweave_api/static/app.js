@@ -162,7 +162,7 @@ const BANNER_TEXT = {
 const NEXT_STEP_TEXT = {
   start_edge: "Next step: on a node, run 'python -m signalweave_edge.firstrun init', then start the node. Data appears within a minute or two.",
   check_edge: "Next step: check that the node is running and can reach this server; the stored history is unchanged.",
-  enable_real: "Next step: on the node, run 'python -m signalweave_edge.firstrun use <sensor> <real type>' for one sensor, then restart the node (docs/DEPLOYMENT.md, First run).",
+  enable_real: "Next step: on the node, run 'python -m signalweave_edge.firstrun use <sensor> <type> --config <your edge.toml>' for one sensor (sensors: gps, sdr, cam, wx; real types: gpsd, sdr, camera), then restart the node (docs/DEPLOYMENT.md, First run).",
   finish_switching: "Next step: switch the sensors still marked SIMULATED the same way, or leave them as they are.",
 };
 // activitySource, rfSource: which data the Activity charts and the Radio page show (null: not decided yet);
