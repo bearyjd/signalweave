@@ -251,14 +251,16 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     refresh()
     refresh()
     for _ in range(50):
-        if len(held) == 2:
+        if len(held) >= 2:
             break
         page.wait_for_timeout(100)
-    check("preview editor: two preview requests are in flight", len(held) == 2, len(held))
-    if len(held) == 2:
-        held[1].fulfill(content_type="image/png", body=tall)
+    # (a third is the 10 s timer's refresh, if it fired meanwhile: the last request is still the newest)
+    check("preview editor: two preview requests are in flight", len(held) >= 2, len(held))
+    if len(held) >= 2:
+        held[-1].fulfill(content_type="image/png", body=tall)
         page.wait_for_timeout(300)
-        held[0].fulfill(content_type="image/png", body=wide)
+        for route in held[:-1]:
+            route.fulfill(content_type="image/png", body=wide)
         page.wait_for_timeout(800)
     check("preview editor: an older refresh answered last does not replace the newer frame",
           view_box() == "0 0 640 1280", view_box())
@@ -341,7 +343,11 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     signed_out[0] = True
     page.click("#logout")
     expect(page.locator("#login")).to_be_visible()
-    alive = page.evaluate("href => fetch(href).then(() => 'alive', () => 'revoked')", href)
+    # an image, not fetch(): the page's CSP refuses fetch() of a blob whether or not it is still alive
+    alive = page.evaluate("""href => new Promise((done) => {
+      const img = new Image();
+      img.onload = () => done("alive"); img.onerror = () => done("revoked"); img.src = href;
+    })""", href)
     left = page.evaluate(LEFTOVERS)
     check("preview editor: sign-out drops the frame and the blob behind the map",
           alive == "revoked" and not left and backdrop.count() == 0, f"{alive} {left}")
