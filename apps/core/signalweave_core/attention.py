@@ -216,9 +216,17 @@ class Attention:
             for sensor, run in runs.items():
                 if run:
                     out += self._sensor_conditions(node, sensor, run, now, stale)
+                else:  # its health events were pruned: it has not reported ok since, so the item stands
+                    out += self._carried(node, sensor)
         for node, first in self._gone_nodes(set(nodes)):  # every event of it was pruned: it has not reported since
             out.append(Condition(node, "", "node_offline", first))
         return out
+
+    def _carried(self, node: str, sensor: str) -> list[Condition]:
+        """The sensor items already raised (and not in a clear hold) for a sensor that has no stored health left."""
+        return [Condition(node, sensor, cause, parse_ts(first)) for cause, first in self.db.execute(
+            "SELECT cause, first_seen FROM attention_issues WHERE node_id=? AND sensor_id=? AND clear_since IS NULL",
+            (node, sensor))]
 
     def _gone_nodes(self, present: set[str]) -> list[tuple[str, datetime]]:
         return [(n, parse_ts(f)) for n, f in self.db.execute(

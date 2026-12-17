@@ -517,3 +517,32 @@ def test_a_problem_that_returns_inside_the_hold_is_the_same_issue(core):
     issues(core, at(810))  # a new hold, not the old one that ran out at 120 + CLEAR
     assert ("n1", "cam", "failed") in issues(core, at(810 + CLEAR - 5))[0]
     assert ("n1", "cam", "failed") not in issues(core, at(810 + CLEAR + 5))[0]
+
+
+@pytest.mark.parametrize("kind", ["failed_once", "silent_since_start"])
+def test_a_listed_sensor_stays_listed_when_retention_removes_its_health_events(core, kind):
+    day = 86400
+    status(core, "n1", at(0))
+    health(core, "n1", "gps", at(0))
+    if kind == "failed_once":
+        health(core, "n1", "cam", at(0), "failed", "RuntimeError")
+        key = ("n1", "cam", "adapter_error")
+    else:
+        health(core, "n1", "cam", at(0))
+        key = ("n1", "cam", "no_data")
+    status(core, "n1", at(2300))
+    health(core, "n1", "gps", at(2300))
+    assert key in issues(core, at(2400))[0]
+    core.db.execute("DELETE FROM events WHERE event_type='sensor.health' AND sensor_id='cam'")
+    for d in range(1, 4):
+        status(core, "n1", at(d * day))
+        health(core, "n1", "gps", at(d * day))
+        for extra in (60, 60 + CLEAR):
+            found, out = issues(core, at(d * day + extra))
+            assert key in found and out["status"] == "attention", d
+    health(core, "n1", "cam", at(5 * day))  # it reports ok again: now it clears
+    health(core, "n1", "gps", at(5 * day))
+    status(core, "n1", at(5 * day))
+    issues(core, at(5 * day + 10))
+    found, out = issues(core, at(5 * day + 10 + CLEAR + 1))
+    assert key not in found and out["status"] == "clear"
