@@ -200,7 +200,8 @@ def test_push_refused(core):
 def test_every_cause_is_reachable():
     """The parametrised and single tests above cover all of them; this fails if a cause is added unexercised."""
     covered = {"failed", "degraded", "adapter_error", "permission_denied", "device_missing", "device_unreachable",
-               "no_data", "node_offline", "clock_suspect", "delivery_backlog", "node_conflict", "push_refused", "ingest_silent"}
+               "no_data", "node_offline", "clock_suspect", "delivery_backlog", "node_conflict", "push_refused",
+               "ingest_silent"}
     assert covered == ATTENTION_CAUSES
 
 
