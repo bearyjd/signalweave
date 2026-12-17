@@ -28,14 +28,17 @@ def setup(tmp_path):
     db, auth = str(tmp_path / "core.db"), str(tmp_path / "auth.db")
     now = datetime.now(timezone.utc)
     core = CoreService(db, profile="production")
-    for node in ("edge-a", "edge-b"):  # edge-b went quiet two hours ago, with three sensors
-        t = now - timedelta(minutes=1 if node == "edge-a" else 120)
-        put(core, node, f"{node}-supervisor", "node.status", t, {"remote_settings": True, "commands_refused": 0})
-        for s in ("gps", "sdr") if node == "edge-a" else ("cam", "gps", "sdr"):
-            put(core, node, s, "sensor.health", t, {"state": "ok"})
+    t = now - timedelta(minutes=120)  # edge-b went quiet two hours ago, with three sensors; events arrive in time order
+    put(core, "edge-b", "edge-b-supervisor", "node.status", t, {"remote_settings": True, "commands_refused": 0})
+    for s in ("cam", "gps", "sdr"):
+        put(core, "edge-b", s, "sensor.health", t, {"state": "ok"})
     put(core, "edge-a", "cam", "sensor.health", now - timedelta(minutes=40), {"state": "ok"})
     put(core, "edge-a", "cam", "sensor.health", now - timedelta(minutes=30),
         {"state": "failed", "error": "PermissionError"})
+    t = now - timedelta(minutes=1)
+    put(core, "edge-a", "edge-a-supervisor", "node.status", t, {"remote_settings": True, "commands_refused": 0})
+    for s in ("gps", "sdr"):
+        put(core, "edge-a", s, "sensor.health", t, {"state": "ok"})
     core.close()
     store = AuthStore(auth)
     for role in ("viewer", "operator", "admin"):

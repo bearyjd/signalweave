@@ -274,7 +274,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/attention")
     def attention(who=Depends(viewer), c: CoreService = Depends(core)):
         """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention)."""
-        return Attention(c).report(reference(c), arrived_by=now())
+        return Attention(c).report(reference(c))
 
     @app.post("/api/attention/ignore")
     def attention_ignore(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):

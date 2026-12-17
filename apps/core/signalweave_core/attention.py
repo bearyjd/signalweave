@@ -196,13 +196,13 @@ class Attention:
                 for row, at, body in rows]
 
     def _status_head(self, node: str) -> Arrival | None:
-        """The last `node.status` of the node's supervisor to arrive (whatever its stamp), with its metadata."""
+        """The last `node.status` of the node's supervisor to arrive (whatever its stamp)."""
         row = self.db.execute(
-            "SELECT rowid, received_at, body FROM events WHERE node_id=? AND sensor_id=? AND "
+            "SELECT rowid, received_at FROM events WHERE node_id=? AND sensor_id=? AND "
             "event_type='node.status' ORDER BY rowid DESC LIMIT 1", (node, f"{node}-supervisor")).fetchone()
         if row is None:
             return None
-        return Arrival(parse_ts(row[1]), conforming("node.status", json.loads(row[2]).get("metadata", {})), row[0])
+        return Arrival(parse_ts(row[1]), {}, row[0])
 
     def _backlog_since(self, node: str, newest: datetime) -> datetime:
         """When core received the first of the current run of reports (last to arrive first, the last 48) whose
@@ -247,13 +247,14 @@ class Attention:
         clocks = self._clock_nodes(now)
         nodes = self._nodes()
         for node in nodes:
-            head = self._status_head(node)
-            meta = head.meta if head else {}
+            head = self._status_head(node)  # when it arrived: this is all that is read from it for time
+            report = core._current_report(node)  # what it says: a late retry of an older report must not win
+            meta = conforming("node.status", report.get("metadata", {})) if report else {}
             runs = {s: self._health_run(node, s, None if s in listed.get(node, ()) else window)
                     for s in sensors.get(node, [])}
-            # the latest receipt of any event of the node (never a stamp); the window and pruning must not hide it
+            # the receipt of the last arrival of the node (never a stamp, nor the largest receipt time: core's clock may step)
             seen = [r[0] for r in runs.values() if r] + ([head] if head else [])
-            last = max(a.at for a in seen) if seen else self._last_event(node)
+            last = max(seen, key=lambda a: a.row).at if seen else self._last_event(node)
             if last is not None and _age(now, last) > th.stale_after_s:
                 out.append(Condition(node, "", "node_offline", last + timedelta(seconds=th.stale_after_s)))
             if head and core.node_conflict(node, now):
@@ -274,6 +275,10 @@ class Attention:
                 out.append(Condition(node, "", "clock_suspect", when))
         for node, first in self._gone_nodes(set(nodes)):  # every event of it was pruned: it has not reported since
             out.append(Condition(node, "", "node_offline", first))
+            # what was raised for it stands too (its count under the node's item does not fall because rows were pruned)
+            for sensor, cause in self.db.execute("SELECT sensor_id, cause FROM attention_issues WHERE node_id=? AND "
+                                                 "(sensor_id!='' OR cause='delivery_backlog')", (node,)).fetchall():
+                out += [c for c in self._carried(node, sensor) if c.cause == cause]
         return out
 
     def _carried(self, node: str, sensor: str) -> list[Condition]:
@@ -338,8 +343,7 @@ class Attention:
             if iid in stored:
                 if stored[iid][5] is not None:
                     reset.append(iid)  # it came back before the hold ran out: still the same issue
-            elif (c.bad_s if c.bad_s is not None else seconds_since(now, min(c.since, now))) \
-                    >= self.th.raise_after_s.get(c.cause, 0.0):
+            elif (c.bad_s if c.bad_s is not None else _age(now, c.since)) >= self.th.raise_after_s.get(c.cause, 0.0):
                 raise_.append(c)
         for iid, row in stored.items():
             if iid in wanted:
