@@ -86,7 +86,7 @@ a test, a row here and a row in docs/DEPLOYMENT.md, "Needs attention".
 | `permission_denied` | error | the error class is `PermissionError` |
 | `degraded` | warning | the latest state is `degraded`, with no error class |
 | `no_data` | warning | the latest health report is `ok` or `recovered` and over 15 minutes old |
-| `clock_suspect` | warning | core deferred an event from this node for a timestamp far ahead in the last 2 hours |
+| `clock_suspect` | warning | core deferred an event from this node for a timestamp far ahead in the last 15 minutes, and has stored none from it since |
 | `delivery_backlog` | warning | `node.status.spool_backlog` is 100 or more |
 | `push_refused` | warning | the node's latest settings command was rejected, or expired while it has pushes off (last 24 h) |
 

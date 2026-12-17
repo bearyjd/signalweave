@@ -262,14 +262,15 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   15 minutes is measured from its last arrival; a sensor health report older than 7 days from a sensor that is not
   on the list does not count as that node's last sign of life (its status reports do).
 - A node with a wrong clock. Core does not store events stamped more than an hour ahead of its own clock (it defers
-  them), so such a node looks silent. While core has deferred events of a node in the last 2 hours the node is listed
-  as "clock seems wrong" and not as "stopped reporting" (its fix is the clock, not power); the silence is still tracked,
+  them), so such a node looks silent. While core has deferred events of a node in the last 15 minutes (it notes one every
+  5 minutes) and has stored none of its events since, the node is listed as "clock seems wrong" and not as "stopped reporting" (its fix is the clock, not power); the silence is still tracked,
   the offline item is hidden behind the clock item, and the clock item hides the node's sensors with a count, as an
-  offline node does. When the node stops sending altogether, the clock item ends after 2 hours and "stopped reporting"
-  shows. A node that core has only ever deferred is listed too.
+  offline node does. When the node stops sending altogether (power lost), the clock item ends after 15 minutes and "stopped reporting"
+  shows; when core stores an event of the node again, the clock item ends at once. A node that core has only ever deferred is listed too.
 - Core being away. Silence is measured on core's receipt clock, which cannot tell a quiet node from core not looking.
   When core restarts after downtime, is suspended, or its clock is set forward or back by 5 minutes or more (or it
-  stores reports that are ahead of its clock), every node and sensor counts as last heard at that moment: nothing is
+  stores reports that are ahead of its clock), every node and sensor counts as last heard at that moment, and a sensor
+  or backlog report from before the gap counts as starting then (the gap is not time spent failing): nothing is
   reported offline or quiet because of the gap, and a node that really is silent is reported 15 minutes after it. The
   list uses the wall clock on a production core; a clock that was ahead and is put right does not hide a dead node. A
   sweep of retention right after core was away for longer than the retention period can remove a silent node's reports

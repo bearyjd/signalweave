@@ -31,7 +31,8 @@ SCENARIOS = int(os.environ.get("SW_FUZZ_SCENARIOS", "300"))
 STEPS = 45
 
 # The rules, restated (docs/DEPLOYMENT.md, "Needs attention")
-STALE, CLEAR, FLAP, WINDOW, CLOCK_WINDOW, BACKLOG = 900, 600, 300, 7 * 86400, 7200, 100
+STALE, CLEAR, FLAP, WINDOW, CLOCK_WINDOW, BACKLOG = 900, 600, 300, 7 * 86400, 900, 100
+DEFER_NOTE = 300  # core notes a far-future clock this often (the audit record the clock item rests on)
 GAP, COMMAND_WINDOW = 300, 86400  # evaluations further apart than GAP are core being away, not the nodes being silent
 RAISE = {"degraded": 300, "delivery_backlog": 300, "adapter_error": 60, "device_missing": 60, "permission_denied": 60,
          "failed": 60}
@@ -77,9 +78,8 @@ class Ref:
         self.alive = None  # when the list last ran
         self.resume = None  # when core was last away, and the arrivals before that (by `seq`)
         self.before = set()
-        self.cmd = {}  # node -> (state, reason, issued) of its newest settings command that is not pending
-        self.refused = {}  # node -> the reason of its newest refused command
-        self.audits = []  # (node, time core recorded a deferral), in the order recorded
+        self.cmds = {}  # node -> [(state, reason, issued)] of its settings commands that are not pending, oldest first
+        self.audits = []  # (node, time core recorded a deferral, arrivals so far), in the order recorded
         self.noted = {}  # node -> when core last recorded one (it records one an hour)
         self.rows = {}  # (node, sensor, cause) -> {"first", "hold"}
         self.ign = {}  # (node, sensor, cause) -> expiry
@@ -106,17 +106,30 @@ class Ref:
 
     def deferred(self, node, now):
         last = self.noted.get(node)
-        if last is None or not 0 <= now - last < 3600:
+        if last is None or not 0 <= now - last < DEFER_NOTE:
             self.noted[node] = now
-            self.audits.append((node, now))
+            self.audits.append((node, now, self.seq))
+
+    def remote_off(self, node):
+        """Does the node's current report say remote settings are off (its last status to arrive, if any is left)?"""
+        stat = [a for a in self.arr if a["node"] == node and a["kind"] == "s"]
+        return bool(stat) and stat[-1]["remote"] is False
+
+    def push_reason(self, node):
+        """The reason of the newest command that raises `push_refused` (none for one that ran out of time)."""
+        off = self.remote_off(node)
+        for state, reason, _ in reversed(self.cmds.get(node, [])):
+            if state == "rejected" or (state == "expired" and off):
+                return reason
+        return None
 
     def episode(self, reps, now):
-        since, bad, gap, until = reps[-1]["recv"], 0, 0, now
+        since, bad, gap, until = self.eff(reps[-1]), 0, 0, now
         for a in reversed(reps):
-            span = max(0, until - a["recv"])
-            until = min(until, a["recv"])
+            span = max(0, until - self.eff(a))  # reports from before a gap in core count from its end
+            until = min(until, self.eff(a))
             if a["state"] in ("failed", "degraded"):
-                bad, gap, since = bad + span, 0, a["recv"]
+                bad, gap, since = bad + span, 0, self.eff(a)
             else:
                 gap += span
                 if gap >= FLAP:
@@ -125,7 +138,7 @@ class Ref:
 
     def wanted(self, now):
         w = {}
-        for n in sorted(set(self.known) | {m for m, _ in self.audits}):
+        for n in sorted(set(self.known) | {m for m, _, _ in self.audits}):
             mine = [a for a in self.arr if a["node"] == n]
             if mine:
                 # The newest arrival, not the largest receipt time (core's clock may step back). A health report from a
@@ -137,11 +150,11 @@ class Ref:
                     w[n, "", "node_offline"] = (last + STALE, None)
                 stat = [a for a in mine if a["kind"] == "s"]
                 if stat and stat[-1]["backlog"] >= BACKLOG:
-                    since = stat[-1]["recv"]
+                    since = self.eff(stat[-1])
                     for a in reversed(stat[-48:]):
                         if a["backlog"] < BACKLOG:
                             break
-                        since = a["recv"]
+                        since = self.eff(a)
                     w[n, "", "delivery_backlog"] = (since, None)
                 for s in sorted({a["sensor"] for a in mine if a["kind"] == "h"} | {k[1] for k in self.rows
                                                                                       if k[0] == n and k[1]}):
@@ -158,15 +171,20 @@ class Ref:
                         w[n, s, bad_cause(head["state"], head["error"])] = (since, bad)
                     elif head["state"] != "disabled" and now - self.eff(head) > STALE:
                         w[n, s, "no_data"] = (self.eff(head) + STALE, None)
-                if n in self.cmd and self.cmd[n][0] == "rejected" and max(0, now - self.cmd[n][2]) <= COMMAND_WINDOW:
-                    w[n, "", "push_refused"] = (self.cmd[n][2], None)
+                if n in self.cmds:
+                    state, _, issued = self.cmds[n][-1]
+                    if (state == "rejected" or (state == "expired" and self.remote_off(n))) \
+                            and max(0, now - issued) <= COMMAND_WINDOW:
+                        w[n, "", "push_refused"] = (issued, None)
             elif n in self.known:  # retention removed every event of it: it has not reported since
                 if (n, "", "node_offline") in self.rows:
                     w[n, "", "node_offline"] = (self.rows[n, "", "node_offline"]["first"], None)
                 w.update(self.standing(lambda k, n=n: k[0] == n and (k[1] or k[2] == "delivery_backlog")))
-            recent = [at_ for m, at_ in self.audits if m == n and now - at_ <= CLOCK_WINDOW]
-            if recent:
-                w[n, "", "clock_suspect"] = (recent[-1], None)
+            # the node's newest record; a node with an event stored since it has its clock right again
+            noted = [(at_, seq) for m, at_, seq in self.audits if m == n]
+            if noted and now - noted[-1][0] <= CLOCK_WINDOW \
+                    and not any(a["node"] == n and a["seq"] > noted[-1][1] for a in self.arr):
+                w[n, "", "clock_suspect"] = (noted[-1][0], None)
         return w
 
     def standing(self, which):
@@ -220,6 +238,7 @@ class World:
         self.ref = Ref()
         self.t = 0
         self.off = dict.fromkeys(SENSORS, 0)  # each node's clock minus core's
+        self.remote = dict.fromkeys(SENSORS, True)  # what each node's status says about remote settings
         self.n = 0
         self.ids = {}
         self.last = None
@@ -240,17 +259,17 @@ class World:
     def status(self, node, backlog):
         stamp = self.t + self.off[node]
         out = self.send(node, f"{node}-supervisor", "node.status", stamp,
-                        {"remote_settings": True, "commands_refused": 0, "spool_backlog": backlog})
-        self.record(out, node, f"{node}-supervisor", "s", None, None, backlog, stamp)
+                        {"remote_settings": self.remote[node], "commands_refused": 0, "spool_backlog": backlog})
+        self.record(out, node, f"{node}-supervisor", "s", None, None, backlog, stamp, self.remote[node])
 
-    def record(self, out, node, sensor, kind, state, error, backlog, stamp):
+    def record(self, out, node, sensor, kind, state, error, backlog, stamp, remote=None):
         if stamp > self.t + 3600:
             assert out == "deferred"
             self.ref.deferred(node, self.t)
         else:
             assert out == "accepted"
             self.ref.arrived(node=node, sensor=sensor, kind=kind, state=state, error=error, backlog=backlog,
-                             recv=self.t)
+                             recv=self.t, remote=remote)
 
     # -- one random step
     def step(self):
@@ -263,6 +282,7 @@ class World:
                 if state in ("degraded", "failed") else None
             self.health(node, sensor, state, error)
         elif roll < 0.42:
+            self.remote[node] = r.random() < 0.7
             self.status(node, r.choice([0, 0, 5, 150, 500]))
         elif roll < 0.47:
             # the node's clock steps (the first: a node that booted with no clock, in 1970)
@@ -301,11 +321,11 @@ class World:
         self.t += self.rnd.randint(1, 20)
 
     def advance(self, dt):
-        if dt > 1200:  # the list is brought up to date every 30 s in a running core: not skipped across a long silence
-            for part in (30, 1170):
+        if dt > 1500:  # the list is brought up to date every 30 s in a running core: not skipped across a long silence
+            for part in (30, 1170, 300):  # the last is the longest debounce: what a gap left bad is raised by then
                 self.t += part
                 self.check()
-            dt -= 1200
+            dt -= 1500
         self.t += dt
         stamp = self.t - 30  # a running core has evaluated the list up to just before now
         self.att.note_alive(at(stamp))
@@ -321,15 +341,16 @@ class World:
 
     def command(self, node):
         seq = self.core.queue_command(node, {"adapters": {"cam": {"enabled": False}}}, at(self.t), "admin")
-        outcome = self.rnd.choice(["applied", "invalid_setting", "unsupported", "expired", "failed", "no_key"])
-        if outcome == "applied":
+        outcome = self.rnd.choice(["applied", "invalid_setting", "unsupported", "expired", "failed", "no_key",
+                                   "ran_out"])
+        if outcome in ("applied", "ran_out"):  # ran out of time: core's own expiry, no reason
+            state = "applied" if outcome == "applied" else "expired"
             with self.core.db:
-                self.core.db.execute("UPDATE node_commands SET state='applied' WHERE node_id=? AND seq=?", (node, seq))
-            self.ref.cmd[node] = ("applied", None, self.t)
+                self.core.db.execute("UPDATE node_commands SET state=? WHERE node_id=? AND seq=?", (state, node, seq))
+            self.ref.cmds.setdefault(node, []).append((state, None, self.t))
         else:
             self.core.fail_command(node, seq, outcome, at(self.t))
-            self.ref.cmd[node] = ("rejected", outcome, self.t)
-            self.ref.refused[node] = outcome
+            self.ref.cmds.setdefault(node, []).append(("rejected", outcome, self.t))
 
     def ignore(self):
         found = [i for g in self.last["nodes"] for i in g["issues"] if not i["ignored"]]
@@ -364,8 +385,11 @@ class World:
             assert i["first_seen"] == format_ts(at(items[key]["first"])), (key, i["first_seen"], items[key]["first"])
             assert i["ignored"] == (key in self.ref.ign), key
             if key[2] == "push_refused":
-                reason = self.ref.refused[key[0]]
-                assert PUSH_FIX[reason] in i["fix"] and "remote settings" not in i["fix"], (key, i["fix"])
+                reason = self.ref.push_reason(key[0])
+                if reason is None:  # ran out of time with remote settings off: that is the step
+                    assert "remote settings are on" in i["fix"], (key, i["fix"])
+                else:
+                    assert PUSH_FIX[reason] in i["fix"] and "remote settings" not in i["fix"], (key, i["fix"])
                 assert not any(p in i["fix"] for c, p in FIX.items() if c != "clock_suspect"), key
                 assert i["severity"] == "warning"
                 continue
@@ -405,10 +429,11 @@ class World:
                     if a["state"] not in ("failed", "degraded"):
                         break
                     tail.append(a)
-                if tail and now - min(a["recv"] for a in tail) > 300 and now - last <= STALE:
+                if tail and now - min(self.ref.eff(a) for a in tail) > 300 and now - last <= STALE:
                     own = [i for (node, sen, _), i in got.items() if node == n and sen == s]
+                    since = min(self.ref.eff(a) for a in tail)
                     assert own or any(c in ("node_offline", "clock_suspect") for (node, _, c) in got if node == n), \
-                        f"t={now}: {n}/{s} has been failing since {min(a['recv'] for a in tail)} and is not listed"
+                        f"t={now}: {n}/{s} has been failing since {since} and is not listed"
         # the suppressed count is exactly the stored items that no line shows and no merge or hold explains
         rows = self.core.db.execute("SELECT issue_id, node_id, cause, clear_since FROM attention_issues").fetchall()
         hidden_offline = [r for r in rows if r[2] == "node_offline" and (r[3] is not None or any(

@@ -19,6 +19,9 @@ from signalweave_sdk import seconds_since
 from .storage import open_storage
 
 MAX_PAYLOAD = 64 * 1024
+# a node whose clock is far ahead is noted this often (other deferrals once an hour): the needs-attention list takes a
+# note older than a few of these to mean the node has stopped sending, which is a power problem, not a clock one
+FUTURE_NOTE = timedelta(minutes=5)
 KNOWN_FIELDS = frozenset({"<root>", "event_id", "schema_version", "sensor_id", "node_id", "event_type",
                           "timestamp", "timestamp_uncertainty_ms", "zone", "confidence", "quality", "stage",
                           "retention_category", "privacy_class", "provenance", "metadata"})
@@ -403,12 +406,16 @@ class CoreService:
             f"AND ts<=? AND {self.storage.jtext('body', 'metadata.enrollment_ref')}=?",
             (node, d["event_id"], ts, ref)).rowcount
 
-    def _defer(self, now: datetime, node: str, reason: str, **detail: str) -> str:
+    def _defer(self, now: datetime, node: str, reason: str, **detail: Any) -> str:
         if len(self._deferred_noted) > 1000:
             self._deferred_noted.clear()
         last = self._deferred_noted.get((node, reason))
-        if last is None or not timedelta(0) <= now - last < timedelta(hours=1):  # not once per retry
+        every = FUTURE_NOTE if reason == "future_timestamp" else timedelta(hours=1)
+        if last is None or not timedelta(0) <= now - last < every:  # not once per retry
             self._deferred_noted[node, reason] = now
+            if reason == "future_timestamp":
+                # the newest stored event: a later one from this node means its clock is right again (needs attention)
+                detail["after_row"] = self.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
             self.audit(now, f"defer.{reason}", {"node": redact(node)[:64], **detail})
         self.counters["deferred"] += 1
         return "deferred"

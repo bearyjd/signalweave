@@ -53,15 +53,28 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
     "receipts_ahead_of_now_are_not_noticed": [
         ("ahead = top > last_row and", "ahead = False and")],
     "silence_ignores_the_gap_for_nodes": [
-        ("last = self._seen(newest) if newest else None", "last = newest.at if newest else None")],
+        ("last = self._seen(newest, gap) if newest else None", "last = newest.at if newest else None")],
     "silence_ignores_the_gap_for_sensors": [
-        ("        seen = self._seen(latest)\n", "        seen = latest.at\n")],
+        ("        seen = self._seen(latest, gap)\n", "        seen = latest.at\n")],
     "the_list_follows_a_production_receipt_ahead_of_the_wall_clock": [
         ('if core.profile == "production":', "if False:")],
     "one_fix_for_every_refusal": [
         ("fix = PUSH_FIX.get(self._push_reason(node), fix)", "pass")],
     "fix_follows_only_the_newest_command": [
-        ("WHERE node_id=? AND state='rejected' \"\n", "WHERE node_id=? \"\n")],
+        ('states = "(\'rejected\', \'expired\')" if off else "(\'rejected\')"',
+         'states = "(\'rejected\', \'applied\')"')],
+    "fix_of_an_expired_change_is_an_older_refusals": [
+        ('states = "(\'rejected\', \'expired\')" if off else "(\'rejected\')"', 'states = "(\'rejected\')"')],
+    "a_gap_in_core_counts_as_bad_time": [
+        ("            seen = self._seen(report, gap)\n", "            seen = report.at\n")],
+    "a_gap_in_core_counts_as_backlog_time": [
+        ("since = self._seen(Arrival(parse_ts(received), {}, row), gap)", "since = parse_ts(received)"),
+        ("self._backlog_since(node, self._seen(head, gap), gap)", "self._backlog_since(node, head.at, gap)")],
+    "clock_item_outlives_the_fix": [
+        ('and not self._stored_since(node, d.get("after_row")):', ":")],
+    "clock_item_for_a_node_that_lost_power": [
+        ("clock_window_s: float = 900.0", "clock_window_s: float = 7200.0"),
+        ("service.py::FUTURE_NOTE = timedelta(minutes=5)", "service.py::FUTURE_NOTE = timedelta(hours=1)")],
     "wrong_fix_for_device_missing": [
         ("Check that the device is plugged in and shows up on the node, then restart the edge service.",
          "Restart the edge service on the node.")],

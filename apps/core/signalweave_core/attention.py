@@ -33,7 +33,9 @@ Time bases (the one rule for this module; every comparison below follows it):
   Each evaluation stores the time it ran; when the next one finds that more than `core_gap_s` away, or finds new
   receipts ahead of `now`, the list notes `resume` (that time) and the last arrival so far. Silence of a node or a
   sensor is then counted from `resume` for everything that arrived up to then, so a gap invents no `node_offline` or
-  `no_data`; a node that really is silent is reported `stale_after_s` after `resume`.
+  `no_data`; a node that really is silent is reported `stale_after_s` after `resume`. The same holds for how long
+  something has been wrong (the flap rule's bad time, a backlog's start): a report from before the gap counts from
+  `resume`, so one stale bad report is not raised the moment core is back (`_seen`).
 * An event timestamp is read nowhere in this module; it is a claim by the node. The one way a node's clock reaches the
   list is core deferring events stamped too far ahead (the `defer.future_timestamp` audit record): `clock_suspect`.
 
@@ -118,7 +120,7 @@ class Thresholds:
         "permission_denied": 60.0, "failed": 60.0})
     backlog: int = 100  # events waiting in the node's spool
     sensor_window_days: int = 7  # a sensor with no health report for longer is gone, not broken
-    clock_window_s: float = 7200.0  # how long a deferred future timestamp counts
+    clock_window_s: float = 900.0  # how long a deferred future timestamp counts (core notes one every 5 minutes)
     command_window_s: float = 86400.0  # how long a refused settings command counts
     flap_gap_s: float = 300.0  # an ok stretch shorter than this does not end a run of bad reports (flap rule)
     core_gap_s: float = 300.0  # evaluations this far apart (either way) are a gap in core, not silence of the nodes
@@ -228,29 +230,43 @@ class Attention:
             return None
         return Arrival(parse_ts(row[1]), {}, row[0])
 
-    def _backlog_since(self, node: str, newest: datetime) -> datetime:
+    def _backlog_since(self, node: str, newest: datetime, gap: tuple) -> datetime:
         """When core received the first of the current run of reports (last to arrive first, the last 48) whose
-        backlog is over the limit."""
+        backlog is over the limit; a report from before a gap in core counts from the end of the gap."""
         since = newest
-        for received, body in self.db.execute(
-                "SELECT received_at, body FROM events WHERE node_id=? AND sensor_id=? AND event_type='node.status' "
-                "ORDER BY rowid DESC LIMIT 48", (node, f"{node}-supervisor")):
+        for row, received, body in self.db.execute(
+                "SELECT rowid, received_at, body FROM events WHERE node_id=? AND sensor_id=? AND "
+                "event_type='node.status' ORDER BY rowid DESC LIMIT 48", (node, f"{node}-supervisor")):
             if (conforming("node.status", json.loads(body).get("metadata", {}))["spool_backlog"] or 0) \
                     < self.th.backlog:
                 break
-            since = parse_ts(received)
+            since = self._seen(Arrival(parse_ts(received), {}, row), gap)
         return since
 
     def _clock_nodes(self, now: datetime) -> dict[str, datetime]:
-        """Nodes whose events core recently deferred for a timestamp far ahead (core records it once an hour), with
-        the newest such record. The record's time is core's receipt clock."""
+        """Nodes whose events core recently deferred for a timestamp far ahead (core records one every 5 minutes for
+        as long as it goes on), with the newest such record. The record's time is core's receipt clock. A node that
+        has had an event stored since the record (a later arrival, by `rowid`: the record says which was the newest
+        when it was written) has its clock right again and is not listed."""
         out: dict[str, datetime] = {}
+        seen: set = set()
         for at, detail in self.core.db.execute(
                 "SELECT at, detail FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
-            when = parse_ts(at)
-            if _age(now, when) <= self.th.clock_window_s:
-                out.setdefault(json.loads(detail).get("node"), when)
+            when, d = parse_ts(at), json.loads(detail)
+            node = d.get("node")
+            if node in seen:
+                continue  # only the newest record of a node says anything
+            seen.add(node)
+            if _age(now, when) <= self.th.clock_window_s and not self._stored_since(node, d.get("after_row")):
+                out[node] = when
         return out
+
+    def _stored_since(self, node: str, after_row: Any) -> bool:
+        """Has core stored an event of the node (as the audit record spells it) after arrival number `after_row`?"""
+        if not isinstance(after_row, int):
+            return False  # a record that does not say: it stands until it ages out
+        return any(redact(n)[:64] == node for (n,) in self.db.execute(
+            "SELECT DISTINCT node_id FROM events WHERE rowid>?", (after_row,)))
 
     def _last_event(self, node: str) -> Arrival | None:
         """The last thing core received from the node."""
@@ -293,10 +309,11 @@ class Attention:
         _, resume, last_row = self._state()
         self._store(now, resume, last_row)
 
-    def _seen(self, arrival: Arrival) -> datetime:
-        """When the arrival counts as received for measuring silence: a gap in core moves everything that arrived
-        before it to the end of the gap (no one can say what the nodes did meanwhile)."""
-        _, resume, last_row = self._state()
+    def _seen(self, arrival: Arrival, gap: tuple | None = None) -> datetime:
+        """When the arrival counts as received for measuring time (silence, and how long something has been wrong):
+        a gap in core moves everything that arrived before it to the end of the gap (no one can say what the nodes
+        did meanwhile). `gap` is `(resume, last_row)`, read once per evaluation."""
+        resume, last_row = gap if gap is not None else self._state()[1:]
         return resume if resume is not None and arrival.row <= last_row else arrival.at
 
     def conditions(self, now: datetime, arrived_by: datetime | None = None) -> list[Condition]:
@@ -305,6 +322,7 @@ class Attention:
         th, core = self.th, self.core
         out: list[Condition] = []
         window = now - timedelta(days=th.sensor_window_days)
+        gap = self._state()[1:]
         sensors = self._sensors(window)
         listed = self._listed_sensors()  # a sensor that is already on the list is not dropped by the window
         for node, names in listed.items():
@@ -320,7 +338,7 @@ class Attention:
             # the receipt of the node's last arrival (not a stamp, nor the largest receipt time: core's clock may step)
             seen = [r[0] for r in runs.values() if r] + ([head] if head else [])
             newest = max(seen, key=lambda a: a.row) if seen else self._last_event(node)
-            last = self._seen(newest) if newest else None
+            last = self._seen(newest, gap) if newest else None
             if last is not None and _age(now, last) > th.stale_after_s:
                 out.append(Condition(node, "", "node_offline", last + timedelta(seconds=th.stale_after_s)))
             if head and core.node_conflict(node, now):
@@ -328,11 +346,12 @@ class Attention:
             if redact(node)[:64] in clocks:
                 out.append(Condition(node, "", "clock_suspect", clocks[redact(node)[:64]]))
             if head and (meta.get("spool_backlog") or 0) >= th.backlog:
-                out.append(Condition(node, "", "delivery_backlog", self._backlog_since(node, head.at)))
+                since = self._backlog_since(node, self._seen(head, gap), gap)
+                out.append(Condition(node, "", "delivery_backlog", since))
             out += self._push_conditions(node, meta, now)
             for sensor, run in runs.items():
                 if run:
-                    out += self._sensor_conditions(node, sensor, run, now)
+                    out += self._sensor_conditions(node, sensor, run, now, gap)
                 else:  # its health events were pruned: it has not reported ok since, so the item stands
                     out += self._carried(node, sensor)
         known = {redact(n)[:64] for n in nodes}
@@ -357,30 +376,32 @@ class Attention:
         return [(n, parse_ts(f)) for n, f in self.db.execute(
             "SELECT node_id, first_seen FROM attention_issues WHERE cause='node_offline'") if n not in present]
 
-    def _sensor_conditions(self, node: str, sensor: str, run: list[Arrival], now: datetime):
+    def _sensor_conditions(self, node: str, sensor: str, run: list[Arrival], now: datetime, gap: tuple):
         latest = run[0]  # the last report to arrive
         state = latest.meta["state"]
         if state in ("failed", "degraded"):
             cause = _health_cause(state, latest.meta["error"])
-            since, bad_s = self._episode(run, now)
+            since, bad_s = self._episode(run, now, gap)
             return [Condition(node, sensor, cause, since, bad_s)]
-        seen = self._seen(latest)
+        seen = self._seen(latest, gap)
         if state != "disabled" and _age(now, seen) > self.th.stale_after_s:  # a heartbeat that stopped
             return [Condition(node, sensor, "no_data", seen + timedelta(seconds=self.th.stale_after_s))]
         return []
 
-    def _episode(self, run: list[Arrival], now: datetime) -> tuple[datetime, float]:
+    def _episode(self, run: list[Arrival], now: datetime, gap: tuple) -> tuple[datetime, float]:
         """The flap rule. `run` is last-arrived first and starts with a bad report. Walk back over it: a bad report
         counts for the time until the next report (or now); ok time is a gap, and a gap of `flap_gap_s` or more ends
-        the episode. Returns when the episode began (receipt clock) and how long it was bad."""
-        since, bad_s, gap_s, until = run[0].at, 0.0, 0.0, now
+        the episode. Reports from before a gap in core count from the end of the gap, so the gap is not bad time.
+        Returns when the episode began (receipt clock) and how long it was bad."""
+        since, bad_s, gap_s, until = self._seen(run[0], gap), 0.0, 0.0, now
         for report in run:
-            span = max(0.0, (until - report.at).total_seconds())  # a receipt clock that stepped back adds nothing
-            until = min(until, report.at)
+            seen = self._seen(report, gap)
+            span = max(0.0, (until - seen).total_seconds())  # a receipt clock that stepped back adds nothing
+            until = min(until, seen)
             if report.meta["state"] in ("failed", "degraded"):
                 bad_s += span
                 gap_s = 0.0
-                since = report.at
+                since = seen
             else:
                 gap_s += span
                 if gap_s >= self.th.flap_gap_s:
@@ -401,11 +422,16 @@ class Attention:
         return []
 
     def _push_reason(self, node: str) -> str | None:
-        """Why the node's newest refused settings command was refused (the stored reason, a closed word). Not the newest
+        """Why the command that stands for the node's `push_refused` item was refused (the stored reason, a closed
+        word; none for a command that ran out of time). That is the newest command that raises the item: a rejected
+        one, or an expired one while the node reports remote settings off (see `_push_conditions`). Not the newest
         command: an item that is in its clear hold because a later change was accepted still needs its own fix."""
-        row = self.db.execute("SELECT reason FROM node_commands WHERE node_id=? AND state='rejected' "
+        report = self.core._current_report(node)
+        off = conforming("node.status", report.get("metadata", {})).get("remote_settings") is False if report else False
+        states = "('rejected', 'expired')" if off else "('rejected')"
+        row = self.db.execute(f"SELECT state, reason FROM node_commands WHERE node_id=? AND state IN {states} "
                               "ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
-        return row[0] if row else None
+        return row[1] if row and row[0] == "rejected" else None
 
     # -- state machine ---------------------------------------------------------------------------------
     def _plan(self, now: datetime, wanted: dict[str, Condition]) -> tuple[list, list, list, list, list]:

@@ -637,7 +637,8 @@ back a problem that is only a blip, and not show a node's sensors as separate pr
 4. Suppression (node offline hides its sensors' items) is applied when the list is built, not stored, so the sensors'
    own state keeps being tracked. A silent node that core is deferring for a far-future clock shows `clock_suspect` as
    its one primary item (its stored `node_offline` is merged into it); `node_offline` shows again when the deferral
-   records are older than `clock_window_s`.
+   records are older than `clock_window_s` (15 minutes; core notes a far-future clock every 5 minutes, and a node with
+   an event stored since the record, by `rowid`, is not listed).
 5. Time bases: order is arrival at core (`rowid`), never an event timestamp; durations are on core's receipt clock
    (`received_at`, audit `at`, the stored times of the list) against the list's `now` (`attention.reference`). An event
    timestamp is read nowhere in `attention.py`. `tests/test_attention_fuzz.py` compares the list with an independent

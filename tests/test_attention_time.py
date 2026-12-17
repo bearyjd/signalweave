@@ -94,19 +94,24 @@ def test_a_live_node_with_a_clock_far_behind_is_not_offline(core):
     assert found == {} and out["status"] == "clear"
 
 
-def clock_node(core):
-    """n1 reports fine until t=0, then its clock jumps a day ahead: core defers (and so does not store) every event."""
+def defer(core, t):
+    assert put(core, "n1", "cam", "sensor.health", at(t) + timedelta(days=1), at(t),
+               {"state": "ok", "error": None, "consecutive_failures": 0}) == "deferred"
+
+
+def clock_node(core, until=60):
+    """n1 reports fine until t=0, then its clock jumps a day ahead: core defers (and so does not store) every event,
+    one every 30 s up to `until`."""
     status(core, "n1", at(0), at(0))
     health(core, "n1", "cam", at(0), at(0), "ok")
     health(core, "n1", "gps", at(0), at(0), "ok")
-    for t in (30, 60):
-        assert put(core, "n1", "cam", "sensor.health", at(t) + timedelta(days=1), at(t),
-                   {"state": "ok", "error": None, "consecutive_failures": 0}) == "deferred"
+    for t in range(30, until + 1, 30):
+        defer(core, t)
 
 
 @pytest.mark.parametrize("t,suppressed", [(60, 0), (1200, 2), (3000, 2)])
 def test_a_node_whose_clock_is_far_ahead_stays_a_clock_problem_not_offline(core, t, suppressed):
-    clock_node(core)
+    clock_node(core, until=t)
     found, out = shown(core, at(t))
     assert ("clock_suspect", None) in found and ("node_offline", None) not in found
     assert found[("clock_suspect", None)]["fix"] == TEXT["clock_suspect"][2]
@@ -253,3 +258,79 @@ def test_every_reason_a_node_or_core_gives_has_its_own_fix_step():
 def healthy_node(core):
     status(core, "n1", at(0), at(0))
     health(core, "n1", "cam", at(0), at(0), "ok")
+
+
+def sensor_health_ok():
+    return {"state": "ok", "error": None, "consecutive_failures": 0}
+
+
+def test_a_stale_bad_report_after_a_gap_in_core_is_not_raised_at_once(core):
+    """A degraded report 10 s before core went away for 40 min: the first list after the gap must not count the gap
+    as time the sensor was bad (it needs 5 minutes of it), and the ok report that was queued clears it."""
+    status(core, "n1", at(0), at(0))
+    health(core, "n1", "cam", at(0), at(0), "ok")
+    run(core, 0, 90)
+    health(core, "n1", "cam", at(100), at(100), "degraded")
+    status(core, "n1", at(100), at(100))
+    assert shown(core, at(110))[0] == {}
+    found, out = shown(core, at(2400))  # core restarted; the ok report is not in yet
+    assert found == {} and out["status"] == "clear"
+    health(core, "n1", "cam", at(2410), at(2410), "ok")
+    status(core, "n1", at(2410), at(2410))
+    assert shown(core, at(2420))[0] == {}
+    # a sensor that stays bad after the gap is raised once it has been bad for the debounce, counted from the gap
+    health(core, "n1", "cam", at(2430), at(2430), "degraded")
+    assert shown(core, at(2440))[0] == {}
+    found, _ = run(core, 2440, 2430 + 301)
+    assert ("degraded", "cam") in found
+
+
+def test_a_core_clock_step_forward_does_not_raise_a_sensor_that_was_bad_for_seconds(core):
+    status(core, "n1", at(0), at(0))
+    health(core, "n1", "cam", at(0), at(0), "ok")
+    health(core, "n1", "cam", at(100), at(100), "degraded")
+    status(core, "n1", at(100), at(100))
+    assert shown(core, at(110))[0] == {}
+    found, _ = shown(core, at(110 + 3000))
+    assert ("degraded", "cam") not in found
+
+
+def test_a_backlog_report_from_before_a_gap_in_core_is_not_raised_at_once(core):
+    put(core, "n1", "n1-supervisor", "node.status", at(0), at(0),
+        {"remote_settings": True, "commands_refused": 0, "spool_backlog": 500})
+    shown(core, at(10))
+    found, _ = shown(core, at(1200))  # core was away; the drained report is not in yet
+    assert ("delivery_backlog", None) not in found
+
+
+def test_a_node_that_has_fixed_its_clock_is_not_a_clock_problem(core):
+    status(core, "n1", at(0), at(0))
+    health(core, "n1", "cam", at(0), at(0), "ok")
+    for t in range(30, 600, 30):
+        defer(core, t)
+    assert ("clock_suspect", None) in run(core, 600, 630)[0]
+    for t in range(660, 1500, 30):  # the clock is put right: the node reports normally again
+        status(core, "n1", at(t), at(t))
+        health(core, "n1", "cam", at(t), at(t), "ok")
+        shown(core, at(t))
+    assert ("clock_suspect", None) not in shown(core, at(1500))[0]
+
+
+def test_a_node_that_lost_power_is_offline_not_a_clock_problem_a_few_minutes_after_its_last_deferral(core):
+    clock_node(core, until=600)  # deferring every 30 s, then silent: the cord was pulled
+    found, out = run(core, 600, 600 + 1100)
+    assert ("node_offline", None) in found and ("clock_suspect", None) not in found
+    assert found[("node_offline", None)]["fix"] == TEXT["node_offline"][2]
+
+
+def test_the_fix_for_an_expired_change_with_pushes_off_is_not_an_older_refusals(core):
+    healthy_node(core)
+    cmd = {"adapters": {"cam": {"enabled": False}}}
+    first = core.queue_command("n1", cmd, at(0), "admin")
+    core.fail_command("n1", first, "invalid_setting", at(6))
+    second = core.queue_command("n1", cmd, at(20), "admin")
+    core.db.execute("UPDATE node_commands SET state='expired' WHERE seq=?", (second,))
+    core.db.commit()
+    put(core, "n1", "n1-supervisor", "node.status", at(30), at(30), {"remote_settings": False, "commands_refused": 0})
+    fix = shown(core, at(40))[0][("push_refused", None)]["fix"]
+    assert "remote settings" in fix and "supports" not in fix
