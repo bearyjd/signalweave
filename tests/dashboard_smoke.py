@@ -259,9 +259,10 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     # (a third is the 10 s timer's refresh, if it fired meanwhile: the last request is still the newest)
     check("preview editor: two preview requests are in flight", len(held) >= 2, len(held))
     if len(held) >= 2:
-        held[-1].fulfill(content_type="image/png", body=tall)
+        pending = list(held)  # one snapshot: the timer's refresh may add a request while these are answered
+        pending[-1].fulfill(content_type="image/png", body=tall)
         page.wait_for_timeout(300)
-        for route in held[:-1]:
+        for route in pending[:-1]:
             route.fulfill(content_type="image/png", body=wide)
         page.wait_for_timeout(800)
     check("preview editor: an older refresh answered last does not replace the newer frame",
@@ -314,9 +315,14 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     zones = sent[0]["zones"] if sent else {}
     drawn = [z for cam in zones.values() for z in cam]
     numbers = [v for z in drawn for pt in z["polygon"] for v in pt]
+    names = sorted(z["name"] for z in drawn)
+    # with a masked zone configured (SW_MASKED_ZONE) the old zones are exactly the visible ones; on plain
+    # simulated data the camera also has its unmasked zones, so: the old one kept, the new one added, no repeats
+    names_ok = (names == ["driveway", "porch"] if MASKED else
+                "driveway" in names and "porch" in names and len(names) == len(set(names)))
     check("preview editor: saving pushes the new zone with the old ones, all corners numbers inside the image",
-          sorted(z["name"] for z in drawn) == ["driveway", "porch"] and numbers
-          and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in numbers), json.dumps(sent)[:200])
+          names_ok and numbers and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in numbers),
+          json.dumps(sent)[:200])
     if MASKED:
         check("preview editor: the masked zone is not in what is sent", MASKED not in json.dumps(sent))
     else:
