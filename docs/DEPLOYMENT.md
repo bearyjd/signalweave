@@ -67,7 +67,7 @@ python -m signalweave_edge.firstrun init --config ~/sw-edge/edge.toml --node-id 
 python -m signalweave_edge.firstrun status --config ~/sw-edge/edge.toml                  # what is simulated, what is real
 ```
 (Run it with the same `PYTHONPATH` as the node, see "Edge" below. `init` refuses to overwrite a file without
-`--force`, and keeps the old one as `edge.toml.bak`.) The file it writes is the same as the shipped
+`--force`, and keeps the old one as `edge.toml.bak`.) The file it writes has the four simulated sensors of the shipped
 `infrastructure/docker/edge.toml`, with `visits_per_day = 1000` on the simulated camera so that an arrival shows a few
 minutes after midnight UTC rather than about 06:00. Start the node as usual; a fresh server needs nothing else.
 
