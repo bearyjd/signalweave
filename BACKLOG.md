@@ -260,3 +260,19 @@
     page to break: the server never reports a masked zone). One trial each; the 10 s refresh timer can add a third held preview, which the
     check allows. Not measured: a real camera frame, more than one camera (the overlay is offered for one), other browsers.
     PostgreSQL and the one-year summary on PostgreSQL remain unmeasured.
+- [x] W1 Needs-attention panel (research/MARKET-AND-UX.md section 4; health-ops-1, -2, onboarding-6, rf-and-fleet-3), on branch
+  `feature/w1-needs-attention`, 2026-12-17, synthetic data only, no hardware. Closed cause list (11 codes, `ATTENTION_CAUSES`, ADR-0018,
+  docs/EVENT-SCHEMA.md), fixed text per cause, stable ids, debounce (raise after it lasts, clear after 10 min), node suppression with a
+  count, `GET /api/attention` (viewer), admin ignore/unignore (audited, stored, ends when the cause clears), a panel at the top of
+  Overview, operator table in docs/DEPLOYMENT.md. Verified by: `tests/test_attention.py` (30 tests: every cause, debounce, flapping,
+  suppression, ignore and its expiry, restart, no event text in output, docs list every cause) and `tests/test_attention_api.py` (session,
+  viewer reads, viewer/operator refused, anti-forgery header, audit chain, new app on the same database); `tests/dashboard_smoke.py` in a
+  browser (Chromium via Playwright, API on localhost with simulated data, admin and viewer): 91 passed, 0 failed, including the new
+  checks (real answer shown; made-up answers: all clear, grouped by node, markup stays text, one fix step per item, suppressed count,
+  no ignore button for a viewer, ignore and stop ignoring by keyboard with the anti-forgery header, sign-out leaves nothing). Broken on
+  purpose: ignore button for every role fails 3 checks; `innerHTML` for the text fails 3. Cost on a synthetic year (951,920 events,
+  `scripts/bench_summary.py --days 365`): `/api/attention` median 0.012 s of 5, with one failed sensor 0.005 s; the one-year summary
+  0.865 s median of 5 (load 2 to 3). Not done: notifications (the list is pull only), a per-node health card and first-run checklist
+  (onboarding-6's second half), `clock_suspect` from a node's own clock offset (only core's deferral is used), no check on real hardware
+  or on PostgreSQL (tables added to its schema, not run), and times and the backlog limit are choices, not tuned.
+

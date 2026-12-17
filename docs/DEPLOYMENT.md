@@ -229,6 +229,34 @@ was removed on withdrawal.
 - Upgrade core before edges: an older core rejects `node.status` and records each one in its audit log; other
   data is not affected.
 
+## Needs attention
+
+The top of the dashboard's Overview says "All clear", or lists what is wrong, grouped by node, each with one sentence and
+one step to take. It needs no log reading; the same list is `GET /api/attention` (any signed-in user). Rules:
+
+- A problem is listed only after it has lasted a while (a failed or erroring sensor 1 minute, a degraded one or a
+  backlog 5 minutes; a node is offline only after 15 minutes of silence), and is removed only after it has been gone for
+  10 minutes. A sensor that flaps is one item. These times are choices, not measurements.
+- While a node is offline, one "node offline" item stands for it and its sensors' items are hidden, with a count.
+- An admin can ignore an item for 1, 24 or 168 hours (the dashboard offers 24). It comes back when the time is up, and an
+  ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and
+  written to the audit log (`attention.ignored`, `attention.unignored`).
+- Core updates the list every 30 seconds while it runs, so the times above hold without anyone opening the dashboard.
+
+| Item says | Cause | What to do |
+|---|---|---|
+| The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl status signalweave-edge`, or `podman ps`). |
+| Two installs seem to be using this node name | `node_conflict` | Give each install its own node id in its `edge.toml`; see ADR-0016. |
+| The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl -u signalweave-edge`). |
+| The sensor's adapter reported an error | `adapter_error` | The same. |
+| The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), then restart the edge service. |
+| Not allowed to open its device | `permission_denied` | Add the edge service's user to the device's group (video, plugdev, dialout), then restart it. |
+| The sensor is failing some readings | `degraded` | Wait a few minutes; if it stays, check the device and cabling. |
+| The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |
+| The node's clock seems wrong | `clock_suspect` | Turn on time synchronisation on the node (`timedatectl set-ntp true`) and restart the edge service. |
+| The node holds events it cannot deliver | `delivery_backlog` | Check the network between node and server and that the broker runs. |
+| The node did not accept the last settings change | `push_refused` | Check that the node was started with `SW_COMMAND_KEY` (remote settings on), then send the change again. |
+
 ## Limits
 `SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;
 nothing is lost. `SW_DB_WARN_MB` (default 2048) makes the dashboard and the core log warn when the

@@ -321,3 +321,12 @@ def test_no_text_from_an_event_reaches_the_output(core):
     out = Attention(core)
     out.report(at(100))
     assert "SecretThing" not in json.dumps(out.report(at(110)))
+
+
+def test_every_cause_is_documented():
+    from pathlib import Path
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    for name in ("EVENT-SCHEMA.md", "DEPLOYMENT.md"):
+        text = (docs / name).read_text()
+        for cause in ATTENTION_CAUSES:
+            assert f"`{cause}`" in text, (name, cause)

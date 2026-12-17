@@ -620,3 +620,27 @@ JSON queries of this backend fail where SQLite's do not (such a body cannot pass
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
 - Whether to move detection to a server and ship frames over the LAN (privacy cost) or keep it on the Pi.
 
+### ADR-0018: The needs-attention list is derived by core and its state is stored in core's database
+Status: accepted (W1 of research/MARKET-AND-UX.md).
+
+**Context.** Operators read logs to learn what is wrong. A list has to name each problem the same way every time, hold
+back a problem that is only a blip, and not show a node's sensors as separate problems when the node is down.
+
+**Decision.**
+1. Causes are a closed list (`ATTENTION_CAUSES`) derived from events core already stores. No new event type or metadata
+   key, so no envelope change. The text is fixed per cause; no event value is copied into it.
+2. An issue id is a hash of node, sensor and cause, so it is the same on every poll and after a restart.
+3. Raised issues and ignores are rows in `attention_issues` and `attention_ignored` (SQLite, and the experimental
+   PostgreSQL schema). Raising looks at how long the condition has lasted in the data (`since`); clearing waits for the
+   condition to be absent for a hold time, measured with `seconds_since` against core's own clock, which the tests inject.
+   The API and core both run the same evaluation; it writes only when something changes.
+4. Suppression (node offline hides its sensors' items) is applied when the list is built, not stored, so the sensors'
+   own state keeps being tracked.
+
+**Costly to reverse.** The ids (clients may keep an ignore by id) and the cause names (shown in the API). The times, the
+backlog limit and the wording are not: they can change without a migration.
+
+**Consequences.** `GET /api/attention` writes to the database when an issue changes state, so a read-only database
+copy needs the same evaluation to run elsewhere. Cost on a synthetic year (about 950,000 events) is about 12 ms; see
+BACKLOG.md.
+
