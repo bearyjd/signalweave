@@ -12,6 +12,7 @@
   <nav id="tabs" hidden></nav>
   <div id="who" hidden><span id="whoname"></span> <button id="logout" class="quiet">Sign out</button></div>
 </header>
+<div id="simbanner" class="simbanner" role="status" hidden></div>
 <main>
   <form id="login" class="card narrow" hidden>
     <h2>Sign in</h2>
@@ -22,6 +23,7 @@
   </form>
 
   <section data-tab="Overview" hidden>
+    <p id="overview-source" class="sourceline" hidden></p>
     <div id="stats" class="stats"></div>
     <div class="card" id="presencecard" hidden><h2>Household presence</h2><table id="presence"></table></div>
     <div class="card" id="zonecard" hidden><h2>Property zones</h2><div id="zones-map"></div>
@@ -44,6 +46,14 @@
   </section>
 
   <section data-tab="Activity" hidden>
+    <div id="sourcebar" class="sourceline" hidden>
+      <label>Data shown <select id="sourcepick" aria-label="Data shown in the charts">
+        <option value="real">Real only</option><option value="simulated">Simulated only</option>
+        <option value="all">Real and simulated together</option></select></label>
+      <span id="sourcenote"></span>
+    </div>
+    <div class="card" id="progresscard" hidden><h2>Learning progress</h2><ul id="progress" class="progress"></ul>
+      <p class="muted">What the unusual-days and hour-of-week views have collected so far, against what they need.</p></div>
     <div class="card"><h2>Vehicle arrivals per day</h2><div id="arrivals" class="chart"></div></div>
     <div class="card"><h2>Per week</h2><table id="weeks"></table></div>
     <div class="card"><h2>Rain and arrivals</h2><table id="weather"></table><p id="weathernote" class="muted"></p></div>
@@ -54,6 +64,12 @@
 
   <section data-tab="Radio" hidden>
     <p class="muted">Receive-only, aggregate measurements. No identifiers or content.</p>
+    <div id="rfbar" class="sourceline" hidden>
+      <label>Data shown <select id="rfpick" aria-label="Data shown on the radio page">
+        <option value="real">Real only</option><option value="simulated">Simulated only</option>
+        <option value="all">Real and simulated together</option></select></label>
+    </div>
+    <p id="rf-source" class="sourceline" hidden></p>
     <div id="rf"></div>
   </section>
 

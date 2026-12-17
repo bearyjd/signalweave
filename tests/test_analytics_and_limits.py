@@ -132,6 +132,32 @@ def test_a_camera_describes_itself_and_its_zones_once_an_hour_but_never_its_mask
     assert all(CoreService().ingest(json.dumps(e), T0) == "accepted" for e in sent)
 
 
+def _kinds_flags(adapter):
+    sent = _described(adapter)
+    meta = next(e for e in sent if e["event_type"] == "sensor.adapter")["metadata"]
+    assert all(CoreService().ingest(json.dumps(e), T0) == "accepted" for e in sent)
+    return meta["vision_events"], meta["vehicle_events"]
+
+
+def test_the_sensor_description_says_whether_it_sees_images_and_vehicles():
+    from signalweave_adapter_env import SimWeather
+    from signalweave_adapter_vision import SimVision
+    from signalweave_sdk import Capabilities, SensorAdapter
+
+    class MotionOnly(SensorAdapter):
+        synthetic = True
+
+        def capabilities(self):
+            return Capabilities(("vision.motion",), timestamp_precision_ms=200.0)
+
+        def poll(self, now):
+            return []
+
+    assert _kinds_flags(SimVision("cam", "n", {"seed": 1})) == (True, True)
+    assert _kinds_flags(MotionOnly("m", "n")) == (True, False)  # a motion-only camera never sees vehicles
+    assert _kinds_flags(SimWeather("wx", "n", {"seed": 1})) == (False, False)
+
+
 def test_a_sensor_that_cannot_describe_itself_still_polls(caplog):
     from signalweave_sdk import SensorAdapter
 
