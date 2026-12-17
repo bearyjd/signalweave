@@ -283,4 +283,11 @@
   an admin "forget node" action (ignore for up to 168 h is the only acknowledgement). `tests/dashboard_smoke.py`: 102 passed,
   0 failed (its attention checks now wait for the answer; a stale expectation of "All clear" after ignoring the only item
   was corrected); `pytest tests` 754 passed, 11 skipped; ruff clean.
+  Time-base fixes, 2026-12-17 (tests failed first): order is arrival at core (`rowid`), durations are on core's receipt clock, and
+  no event timestamp is read in `attention.py` (a node clock stepping back hid a failing sensor, kept a recovered one failed, or showed a
+  live node offline); a far-ahead node clock stays `clock_suspect` (its stored `node_offline` is merged into it, tested at t=60, 1200,
+  3000); a node never stored but deferred is listed; retention keeps the sensor and backlog items of a node whose events were all
+  pruned; ignore expiry compared as times, not text. `tests/test_attention_fuzz.py`: 300 seeded scenarios against an independent
+  reference, 3000 tried once; `scripts/attention_mutants.py` shows it fails for each of 10 broken variants. Limit: a health report
+  older than 7 days from an unlisted sensor is not a sign of life for its node (statuses are).
 
