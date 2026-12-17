@@ -82,8 +82,9 @@ a test, a row here and a row in docs/DEPLOYMENT.md, "Needs attention".
 | `ingest_silent` | error | at least 2 nodes (and at least half of the nodes heard from in the last day) went silent within 5 minutes of each other: the cause is probably the broker or core, not each node. It has no node (`node` is null); the nodes stand under it with a count |
 | `node_conflict` | error | the node's recent reports alternate between install numbers (ADR-0016) |
 | `failed` | error | the sensor's latest `sensor.health` state is `failed`, with no error class |
-| `adapter_error` | error | `failed` or `degraded` with an error class that is not one of the next two |
+| `adapter_error` | error | `failed` or `degraded` with an error class that is none of the next three |
 | `device_missing` | error | the error class is `FileNotFoundError` or `NotADirectoryError` (and two like names) |
+| `device_unreachable` | error | the error class is `ConnectionError`, `TimeoutError`, `OSError` or a connection subclass (a camera that cannot be opened, a stream or daemon that does not answer) |
 | `permission_denied` | error | the error class is `PermissionError` |
 | `degraded` | warning | the latest state is `degraded`, with no error class |
 | `no_data` | warning | the latest health report is `ok` or `recovered` and over 15 minutes old |

@@ -126,8 +126,12 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
         ('            elif any(self._after(n, self._life_mark(n), mark) for n, mark in w["marks"].items()):',
          "            elif True:")],
     "wrong_fix_for_device_missing": [
-        ("Check that the device is plugged in and shows up on the node, then restart the edge service.",
-         "Restart the edge service on the node.")],
+        ('"Check that the device is plugged in and shows up on the node, or that the file the sensor "',
+         '"Restart the edge service on the node. "')],
+    "F1_ignored_items_are_reported_clear": [
+        ('"ignored" if shown else "clear"', '"clear"')],
+    "F1_unreachable_device_is_an_adapter_error": [
+        ("    if error in UNREACHABLE_ERRORS:\n        return \"device_unreachable\"\n", "")],
 }
 
 

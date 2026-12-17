@@ -42,13 +42,14 @@ GAP, COMMAND_WINDOW = 300, 86400  # evaluations further apart than GAP are core 
 STEP, TOGETHER, FRACTION, RECENT = 1, 300, 0.5, 86400  # a step back beyond this is a step; nodes silent within TOGETHER
 SILENT = {"node_offline", "no_data", "ingest_silent"}  # only a report from the node ends these
 RAISE = {"degraded": 300, "delivery_backlog": 300, "adapter_error": 60, "device_missing": 60, "permission_denied": 60,
-         "failed": 60}
+         "device_unreachable": 60, "failed": 60}
 ERRORS = {"node_offline", "node_conflict", "failed", "adapter_error", "device_missing", "permission_denied",
-          "ingest_silent"}
+          "device_unreachable", "ingest_silent"}
 # the one fix step, by cause: a phrase that step must contain and that no other cause's step contains
 FIX = {"node_offline": "powered and on the network", "failed": "Restart the edge service",
        "adapter_error": "Restart the edge service", "device_missing": "plugged in",
-       "permission_denied": "access to the device", "degraded": "Wait a few minutes", "no_data": "is connected",
+       "permission_denied": "access to the device", "device_unreachable": "cable and power",
+       "degraded": "Wait a few minutes", "no_data": "is connected",
        "clock_suspect": "Set the node's clock", "delivery_backlog": "network between the node and the server",
        "ingest_silent": "broker and core are running"}
 # why a settings command was refused -> a phrase its fix step has; none of them points at "remote settings", which are
@@ -71,6 +72,8 @@ def bad_cause(state, error):
         return "permission_denied"
     if error in ("FileNotFoundError", "NotADirectoryError"):
         return "device_missing"
+    if error in ("OSError", "ConnectionError", "TimeoutError", "ConnectionRefusedError"):
+        return "device_unreachable"  # a restart of the edge does not fix an unplugged or unreachable device
     if error:
         return "adapter_error"
     return "failed" if state == "failed" else "degraded"
@@ -438,7 +441,8 @@ class World:
         if roll < 0.30:
             sensor = r.choice(SENSORS[node])
             state = r.choices(["ok", "degraded", "failed", "recovered", "disabled"], [40, 20, 25, 5, 5])[0]
-            error = r.choice([None, None, "RuntimeError", "PermissionError", "FileNotFoundError", "OSError"]) \
+            error = r.choice([None, None, "RuntimeError", "PermissionError", "FileNotFoundError", "OSError",
+                              "ConnectionError", "TimeoutError"]) \
                 if state in ("degraded", "failed") else None
             self.health(node, sensor, state, error)
         elif roll < 0.42:
@@ -565,7 +569,8 @@ class World:
         assert {g["node"] or "" for g in out["nodes"]} == {k[0] for k in items} | set(suppressed)
         active = [i for i in got.values() if not i["ignored"]]
         pending = self.ref.pending
-        assert out["status"] == ("attention" if active else "checking" if pending else "clear")
+        # never "clear" while anything stands, ignored or not: an ignored error is still an error
+        assert out["status"] == ("attention" if active else "checking" if pending else "ignored" if got else "clear")
         assert (out["checking"] is not None) == bool(pending), (out["checking"], pending)
         if pending:
             until = format_ts(at(self.ref.resume + STALE))
@@ -615,8 +620,7 @@ class World:
                 mine = [i for (node, _, cause), i in got.items()
                         if node == n and cause in ("node_offline", "clock_suspect")]
                 assert mine or server or self.reported_since_raise(n), f"t={now}: silent {n} has no item"
-                if out["status"] == "clear":
-                    assert all(i["ignored"] for i in mine)
+                assert not mine or out["status"] != "clear"  # even when every item of it is ignored
             for s in SENSORS[n]:  # a sensor failing without a break for longer than any debounce is covered
                 reps = [a for a in self.ref.arr if a["node"] == n and a["sensor"] == s and a["kind"] == "h"]
                 if not any(k[:2] == (n, s) for k in self.ref.rows):  # a sensor not on the list: a week's reports

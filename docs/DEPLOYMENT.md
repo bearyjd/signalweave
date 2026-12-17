@@ -303,7 +303,8 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   holds move forward: time core was not looking does not count towards clearing.
 - An admin can ignore an item for 1, 24 or 168 hours (the dashboard offers 24). It comes back when the time is up, and an
   ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and
-  written to the audit log (`attention.ignored`, `attention.unignored`).
+  written to the audit log (`attention.ignored`, `attention.unignored`). An ignored item still stands, so the API's
+  `status` is `ignored` (not `clear`) while only ignored items are listed; `clear` means nothing is listed at all.
 - Core updates the list every 30 seconds while it runs, so the times above hold without anyone opening the dashboard.
 
 | Item says | Cause | What to do |
@@ -313,7 +314,8 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | Two installs seem to be using this node name | `node_conflict` | Give each install its own node id in its `edge.toml`; see ADR-0016. |
 | The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl -u signalweave-edge`). |
 | The sensor's adapter reported an error | `adapter_error` | The same. |
-| The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), then restart the edge service. |
+| The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), or that the file the sensor reads exists, then restart the edge service. |
+| The sensor cannot reach its device or source | `device_unreachable` | Check the device's cable and power, or that its network address (a camera stream, gpsd) can be reached from the node. A restart does not help until that is so. |
 | Not allowed to open its device | `permission_denied` | Add the edge service's user to the device's group (video, plugdev, dialout), then restart it. |
 | The sensor is failing some readings | `degraded` | Wait a few minutes; if it stays, check the device and cabling. |
 | The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |

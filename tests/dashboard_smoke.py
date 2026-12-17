@@ -104,7 +104,7 @@ def made_up(items: list[dict], suppressed: int = 0, empty: bool = False, checkin
     if suppressed:
         nodes[suppressed_on]["suppressed"] = suppressed
     live = [i for i in items if not i["ignored"]]
-    return json.dumps({"status": "attention" if live else "checking" if checking else "clear",
+    return json.dumps({"status": ("attention" if live else "checking" if checking else "ignored" if items else "clear"),
                        "checking": ({"nodes": 2, "until": "2026-01-01T00:15:00Z", "text": checking}
                                     if checking else None),
                        "generated": "2026-01-01T00:00:00Z",

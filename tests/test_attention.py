@@ -105,8 +105,9 @@ def test_a_clock_step_back_does_not_end_the_clear_hold(core):
 
 @pytest.mark.parametrize("error,state,cause", [
     (None, "failed", "failed"), (None, "degraded", "degraded"), ("RuntimeError", "failed", "adapter_error"),
-    ("OSError", "degraded", "adapter_error"), ("PermissionError", "failed", "permission_denied"),
-    ("FileNotFoundError", "failed", "device_missing")])
+    ("OSError", "degraded", "device_unreachable"), ("ConnectionError", "failed", "device_unreachable"),
+    ("TimeoutError", "failed", "device_unreachable"), ("ConnectionRefusedError", "failed", "device_unreachable"),
+    ("PermissionError", "failed", "permission_denied"), ("FileNotFoundError", "failed", "device_missing")])
 def test_sensor_health_causes(core, error, state, cause):
     healthy(core, at(0))
     health(core, "n1", "cam", at(10), state, error)
@@ -115,6 +116,23 @@ def test_sensor_health_causes(core, error, state, cause):
     found, _ = issues(core, at(1000))
     assert found[("n1", "cam", cause)]["severity"] == TEXT[cause][0]
     assert found[("n1", "cam", cause)]["text"] == TEXT[cause][1]
+
+
+@pytest.mark.parametrize("error", ["ConnectionError", "TimeoutError", "OSError"])
+def test_an_unreachable_device_is_not_told_to_restart_the_edge(core, error):
+    """A camera that cannot be opened (an unplugged one, a stream that does not answer) raises ConnectionError or
+    TimeoutError: a restart of the edge service does not fix that, so the fix step is about the device and its link."""
+    healthy(core, at(0))
+    health(core, "n1", "cam", at(10), "failed", error)
+    status(core, "n1", at(1000))
+    health(core, "n1", "gps", at(1000))
+    found, _ = issues(core, at(1000))
+    item = found[("n1", "cam", "device_unreachable")]
+    assert not any(k[2] == "adapter_error" for k in found)
+    assert item["severity"] == "error" and "cable" in item["fix"] and "Restart the edge service" not in item["fix"]
+    assert error not in json.dumps(item)
+    # a file the sensor reads is as missing as a device: the step does not say only "plugged in"
+    assert "file" in TEXT["device_missing"][2]
 
 
 def test_no_data_is_a_silent_sensor_not_a_failed_one(core):
@@ -181,8 +199,8 @@ def test_push_refused(core):
 
 def test_every_cause_is_reachable():
     """The parametrised and single tests above cover all of them; this fails if a cause is added unexercised."""
-    covered = {"failed", "degraded", "adapter_error", "permission_denied", "device_missing", "no_data", "node_offline",
-               "clock_suspect", "delivery_backlog", "node_conflict", "push_refused", "ingest_silent"}
+    covered = {"failed", "degraded", "adapter_error", "permission_denied", "device_missing", "device_unreachable",
+               "no_data", "node_offline", "clock_suspect", "delivery_backlog", "node_conflict", "push_refused", "ingest_silent"}
     assert covered == ATTENTION_CAUSES
 
 
@@ -270,11 +288,22 @@ def broken(core):
     return found[("n1", "cam", "failed")]["id"]
 
 
+def test_ignored_items_are_never_reported_as_clear(core):
+    """An ignored error still stands: the API says so (status `ignored`), it is never `clear` while one is listed."""
+    iid = broken(core)
+    att = Attention(core)
+    att.ignore(iid, 24, at(100), "admin")
+    _, out = issues(core, at(110))
+    assert out["status"] == "ignored" and out["counts"]["error"] == 0 and out["counts"]["ignored"] == 1
+    att.unignore(iid, at(120), "admin")
+    assert issues(core, at(130))[1]["status"] == "attention"
+
+
 def test_ignore_hides_it_from_the_count_and_is_audited(core):
     iid = broken(core)
     until = Attention(core).ignore(iid, 24, at(100), "admin")
     found, out = issues(core, at(110))
-    assert found[("n1", "cam", "failed")]["ignored"] is True and out["status"] == "clear"
+    assert found[("n1", "cam", "failed")]["ignored"] is True and out["status"] == "ignored"
     assert out["counts"]["ignored"] == 1 and format_ts(until) == found[("n1", "cam", "failed")]["ignored_until"]
     rec = [r for r in core.audit_log() if r[1] == "attention.ignored"]
     assert rec and rec[0][2] == {"by": "admin", "node": "n1", "sensor": "cam", "cause": "failed", "hours": 24}

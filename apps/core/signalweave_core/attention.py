@@ -102,7 +102,11 @@ TEXT: dict[str, tuple[str, str, str]] = {
     "adapter_error": ("error", "This sensor's adapter reported an error.",
                       "Restart the edge service on the node; if it fails again, see " + DOC + "."),
     "device_missing": ("error", "The device this sensor needs cannot be found.",
-                       "Check that the device is plugged in and shows up on the node, then restart the edge service."),
+                       "Check that the device is plugged in and shows up on the node, or that the file the sensor "
+                       "reads exists, then restart the edge service."),
+    "device_unreachable": ("error", "This sensor cannot reach its device or source.",
+                           "Check the device's cable and power, or that its network address can be reached from the "
+                           "node; if it stays this way, see " + DOC + "."),
     "permission_denied": ("error", "This sensor is not allowed to open its device.",
                           "Give the edge service's user access to the device, as described in " + DOC + "."),
     "degraded": ("warning", "This sensor is failing some of its readings.",
@@ -125,6 +129,10 @@ assert set(TEXT) == ATTENTION_CAUSES and {v[0] for v in TEXT.values()} <= ATTENT
 # exception class names that a sensor.health event can carry (never a message), by what they mean
 PERMISSION_ERRORS = frozenset({"PermissionError"})
 MISSING_ERRORS = frozenset({"FileNotFoundError", "NotADirectoryError", "NoSuchDeviceError", "DeviceNotFoundError"})
+# the link to the device or stream is down (a camera that cannot be opened, a gpsd that does not answer): a restart of
+# the edge service does not fix an unplugged or unreachable device, so it is not an `adapter_error`
+UNREACHABLE_ERRORS = frozenset({"ConnectionError", "TimeoutError", "OSError", "ConnectionRefusedError",
+                                "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError"})
 # severity order of the list
 _ORDER = {"error": 0, "warning": 1}
 IGNORE_HOURS = (1, 24, 168)
@@ -154,7 +162,7 @@ class Thresholds:
     # a node is offline only after 15 minutes of silence, a sensor fails only after repeated failures)
     raise_after_s: dict[str, float] = field(default_factory=lambda: {
         "degraded": 300.0, "delivery_backlog": 300.0, "adapter_error": 60.0, "device_missing": 60.0,
-        "permission_denied": 60.0, "failed": 60.0})
+        "device_unreachable": 60.0, "permission_denied": 60.0, "failed": 60.0})
     backlog: int = 100  # events waiting in the node's spool
     sensor_window_days: int = 7  # a sensor with no health report for longer is gone, not broken
     clock_window_s: float = 900.0  # how long a deferred future timestamp counts (core notes one every 5 minutes)
@@ -207,6 +215,8 @@ def _health_cause(state: str, error: str | None) -> str:
         return "permission_denied"
     if error in MISSING_ERRORS:
         return "device_missing"
+    if error in UNREACHABLE_ERRORS:
+        return "device_unreachable"
     if error:
         return "adapter_error"
     return "failed" if state == "failed" else "degraded"
@@ -743,7 +753,9 @@ class Attention:
         shown = [i for g in groups for i in g["issues"]]
         active = [i for i in shown if not i["ignored"]]
         checking = self._checking()
-        return {"status": "attention" if active else "checking" if checking else "clear", "generated": format_ts(now),
+        # `ignored`: nothing new, but an item that was ignored still stands. Never `clear` while one is listed.
+        status = "attention" if active else "checking" if checking else "ignored" if shown else "clear"
+        return {"status": status, "generated": format_ts(now),
                 "checking": checking,
                 "counts": {"error": sum(i["severity"] == "error" for i in active),
                            "warning": sum(i["severity"] == "warning" for i in active),
