@@ -286,7 +286,10 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   (`podman ps`, `podman logs`, restart what is not); the nodes are not each told to check their power: their items are
   hidden under it with a count. When one of them reports, the item goes into its 10 minute hold, which keeps the
   others hidden; the nodes that are still silent then show their own "stopped reporting". Core does not record that
-  its broker connection is down, so a broker that is down while only one node was talking is a single node item.
+  its broker connection is down, so a broker that is down while only one node was talking is a single node item; when
+  it is the only node core knows, its fix step names the broker and core first. When at least 2 nodes (and half of those known)
+  have events deferred as stamped in the future at once, core's own clock is the likely cause: one `server_clock` item, with
+  their `clock_suspect` items under it with a count.
   Nodes whose silence began only at a gap in core (below) are not counted: that is no evidence about the server.
 - Absence of evidence is never evidence of recovery. An item for a silent node or sensor, and the server item,
   ends only when that node or sensor (or a member node) reports again, judged by arrival order at core and never by a
@@ -309,7 +312,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 
 | Item says | Cause | What to do |
 |---|---|---|
-| The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl status signalweave-edge`, or `podman ps`). |
+| The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl status signalweave-edge`, or `podman ps`); with only one node known, check the broker and core on the server first. |
 | Several nodes stopped reporting at about the same time | `ingest_silent` | On the server, check that the broker and core run (`podman ps`, `podman logs` on each) and restart what does not; see "When a node does not report". |
 | Two installs seem to be using this node name | `node_conflict` | Give each install its own node id in its `edge.toml`; see ADR-0016. |
 | The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl -u signalweave-edge`). |
@@ -320,6 +323,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | The sensor is failing some readings | `degraded` | Wait a few minutes; if it stays, check the device and cabling. |
 | The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |
 | The node's clock seems wrong | `clock_suspect` | Turn on time synchronisation on the node (`timedatectl set-ntp true`) and restart the edge service. |
+| Several nodes' events are held back as stamped in the future | `server_clock` | Core's own clock is probably behind (not each node's): on the server check the date and time, turn on time synchronisation, and restart core. |
 | The node holds events it cannot deliver | `delivery_backlog` | Check the network between node and server and that the broker runs. |
 | The node did not accept the last settings change | `push_refused` | By the reason the node or core gave: the change is not one the node supports (send a supported one); the node's clock is wrong (set it); the node failed to apply it (read its log); core has no key for the node; or, when it ran out of time with remote settings off, check that the node was started with `SW_COMMAND_KEY`. Then send the change again. |
 

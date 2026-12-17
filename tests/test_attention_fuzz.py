@@ -45,13 +45,14 @@ RAISE = {"degraded": 300, "delivery_backlog": 300, "adapter_error": 60, "device_
          "device_unreachable": 60, "failed": 60}
 ERRORS = {"node_offline", "node_conflict", "failed", "adapter_error", "device_missing", "permission_denied",
           "device_unreachable", "ingest_silent"}
+SERVER_FIX = "broker and core are running"  # also in the fix of a node's silence when it is the only node there is
 # the one fix step, by cause: a phrase that step must contain and that no other cause's step contains
 FIX = {"node_offline": "powered and on the network", "failed": "Restart the edge service",
        "adapter_error": "Restart the edge service", "device_missing": "plugged in",
        "permission_denied": "access to the device", "device_unreachable": "cable and power",
        "degraded": "Wait a few minutes", "no_data": "is connected",
        "clock_suspect": "Set the node's clock", "delivery_backlog": "network between the node and the server",
-       "ingest_silent": "broker and core are running"}
+       "ingest_silent": SERVER_FIX, "server_clock": "check the date and time"}
 # why a settings command was refused -> a phrase its fix step has; none of them points at "remote settings", which are
 # on whenever a node can refuse at all (a command that ran out of time with them off is the one that does)
 PUSH_FIX = {"invalid_setting": "this node supports", "unsupported": "this node supports", "expired": "node's clock",
@@ -72,7 +73,7 @@ def bad_cause(state, error):
         return "permission_denied"
     if error in ("FileNotFoundError", "NotADirectoryError"):
         return "device_missing"
-    if error in ("OSError", "ConnectionError", "TimeoutError", "ConnectionRefusedError"):
+    if error in ("ConnectionError", "TimeoutError", "ConnectionRefusedError"):  # not a bare OSError: a full disk too
         return "device_unreachable"  # a restart of the edge does not fix an unplugged or unreachable device
     if error:
         return "adapter_error"
@@ -191,7 +192,7 @@ class Ref:
 
     def wanted(self, now):
         w, silent, live, pend = {}, [], 0, set()
-        clock = {n for n in self.known if self.clock_item(n, now)}
+        clock = {n for n in set(self.known) | {m for m, _, _ in self.audits} if self.clock_item(n, now)}
         resumed = self.resume is not None and now - self.resume <= STALE
         for n in sorted(set(self.known) | {m for m, _, _ in self.audits}):
             mine = [a for a in self.arr if a["node"] == n]
@@ -250,6 +251,9 @@ class Ref:
         server = self.together(silent, live)
         if server:
             w["", "", "ingest_silent"] = server
+        if len(clock) >= 2 and len(clock) >= FRACTION * len(set(self.known) | clock):
+            # several nodes deferred at once: core's own clock is behind, not each node's clock wrong
+            w["", "", "server_clock"] = (min(w[n, "", "clock_suspect"][0] for n in clock), None, None)
         self.unheard = pend
         return w
 
@@ -325,13 +329,20 @@ class Ref:
         silent = {k[0] for k in self.rows if k[2] == "node_offline" and k not in held}
         clock = {k[0] for k in self.rows if k[2] == "clock_suspect" and k not in held}
         under = {m for k, r in self.rows.items() if k[2] == "ingest_silent" for m in r["wit"]}
+        if ("", "", "server_clock") in self.rows and ("", "", "server_clock") not in held:
+            under_clock = clock  # their clock items stand under core's clock item
+        else:
+            under_clock = set()
         items, suppressed = {}, {}
         for key in self.rows:
             n, _, cause = key
             if cause == "node_offline" and (key in held or n in clock):
                 continue  # in its hold, or merged into the clock item
+            if cause == "clock_suspect" and key not in held and n in under_clock:
+                suppressed[""] = suppressed.get("", 0) + 1
+                continue
             if n in silent and not (cause == "clock_suspect" and key not in held):
-                if n in under:
+                if n in under or n in under_clock:
                     suppressed[""] = suppressed.get("", 0) + 1
                     continue
                 if cause != "node_offline":
@@ -426,6 +437,12 @@ class World:
             self.ref.noted = {}
         elif m in (2, 4) and 0.56 <= roll < 0.60:
             self.t += r.choice([301, 900, 5000, 172800])
+        elif m in (3, 4) and 0.70 <= roll < 0.78:  # core's clock is behind: several nodes' stamps look far ahead
+            for node in r.sample(sorted(SENSORS), r.choice([2, 3, 5])):
+                if node not in self.dead:
+                    self.send(node, "cam", "sensor.health", self.t + r.randint(3700, 40000),
+                              {"state": "ok", "error": None, "consecutive_failures": 0})
+                    self.ref.deferred(node, self.t)
         elif m in (3, 4) and 0.60 <= roll < 0.70:  # core's clock stepped, either way, 1 minute to 2 days
             self.t += r.choice([-1, 1]) * r.choice([60, 200, 600, 3000, 3 * 3600, 86400, 172800])
         else:
@@ -561,8 +578,11 @@ class World:
                 assert i["severity"] == "warning"
                 continue
             assert (i["severity"] == "error") == (key[2] in ERRORS) and FIX[key[2]] in i["fix"], key
+            # the only node there is may be silent because of the server: its step says so; with others it does not
+            lone = key[2] == "node_offline" and seen == 1
+            assert lone == (SERVER_FIX in i["fix"]) or key[2] == "ingest_silent", key
             assert not any(FIX[c] in i["fix"] for c in FIX if c != key[2] and FIX[c] not in FIX[key[2]]
-                           and FIX[key[2]] not in FIX[c]), key
+                           and FIX[key[2]] not in FIX[c] and not (lone and c == "ingest_silent")), key
             assert (i["sensor"] is None) == (key[1] == "")
             assert (i["node"] is None) == (key[0] == "")
         assert {g["node"] or "": g["suppressed"] for g in out["nodes"] if g["suppressed"]} == suppressed
@@ -598,7 +618,7 @@ class World:
     def invariants(self, out, got, now):
         """Things that must hold whatever the reference says: the principle, from what arrived (never from a time)."""
         own = {n for (n, _, cause) in got if cause in ("node_offline", "clock_suspect") and n}
-        server = any(cause == "ingest_silent" for (_, _, cause) in got)
+        server = any(cause in ("ingest_silent", "server_clock") for (_, _, cause) in got)
         for n, count in self.arrivals.items():
             if count == self.heard.get(n):  # nothing arrived from it since the last check
                 if n in self.covered:
@@ -645,7 +665,8 @@ class World:
         assert len(rows) == len(got) + out["counts"]["suppressed"] + len(hidden_offline)
         for g in out["nodes"]:
             if g["suppressed"]:
-                assert any(i["cause"] in ("node_offline", "clock_suspect", "ingest_silent") for i in g["issues"])
+                assert any(i["cause"] in ("node_offline", "clock_suspect", "ingest_silent", "server_clock")
+                           for i in g["issues"])
 
     def reported_since_raise(self, n):
         """A node can be silent without an item only in its clear hold: it had reported (a hold is only ever started

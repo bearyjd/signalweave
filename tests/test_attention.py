@@ -105,7 +105,7 @@ def test_a_clock_step_back_does_not_end_the_clear_hold(core):
 
 @pytest.mark.parametrize("error,state,cause", [
     (None, "failed", "failed"), (None, "degraded", "degraded"), ("RuntimeError", "failed", "adapter_error"),
-    ("OSError", "degraded", "device_unreachable"), ("ConnectionError", "failed", "device_unreachable"),
+    ("OSError", "degraded", "adapter_error"), ("ConnectionError", "failed", "device_unreachable"),
     ("TimeoutError", "failed", "device_unreachable"), ("ConnectionRefusedError", "failed", "device_unreachable"),
     ("PermissionError", "failed", "permission_denied"), ("FileNotFoundError", "failed", "device_missing")])
 def test_sensor_health_causes(core, error, state, cause):
@@ -118,7 +118,7 @@ def test_sensor_health_causes(core, error, state, cause):
     assert found[("n1", "cam", cause)]["text"] == TEXT[cause][1]
 
 
-@pytest.mark.parametrize("error", ["ConnectionError", "TimeoutError", "OSError"])
+@pytest.mark.parametrize("error", ["ConnectionError", "TimeoutError", "ConnectionResetError"])
 def test_an_unreachable_device_is_not_told_to_restart_the_edge(core, error):
     """A camera that cannot be opened (an unplugged one, a stream that does not answer) raises ConnectionError or
     TimeoutError: a restart of the edge service does not fix that, so the fix step is about the device and its link."""
@@ -133,6 +133,43 @@ def test_an_unreachable_device_is_not_told_to_restart_the_edge(core, error):
     assert error not in json.dumps(item)
     # a file the sensor reads is as missing as a device: the step does not say only "plugged in"
     assert "file" in TEXT["device_missing"][2]
+
+
+def test_a_bare_os_error_is_not_told_to_check_the_cable(core):
+    """The edge sends only the class name: OSError is also a full disk or an I/O error, not only an unplugged device."""
+    healthy(core, at(0))
+    health(core, "n1", "cam", at(10), "failed", "OSError")
+    status(core, "n1", at(1000))
+    health(core, "n1", "gps", at(1000))
+    found, _ = issues(core, at(1000))
+    assert ("n1", "cam", "device_unreachable") not in found
+    assert "cable" not in found[("n1", "cam", "adapter_error")]["fix"]
+
+
+def test_a_core_clock_behind_the_nodes_is_one_server_item_not_a_wrong_clock_on_each(core):
+    """Three nodes with correct clocks, core's clock 2 h behind: every event is deferred as future. The cause and the
+    fix are on core, not at each node."""
+    for n in ("n1", "n2", "n3"):
+        core.audit(at(0), "defer.future_timestamp", {"node": n, "event_type": "gps.fix"})
+    found, out = issues(core, at(60))
+    assert (None, None, "server_clock") in found
+    assert not any(k[2] in ("clock_suspect", "node_offline") for k in found)
+    assert "Set the node's clock" not in json.dumps(out) and out["counts"]["suppressed"] == 3
+    # one node alone is still that node's clock
+    core.db.execute("DELETE FROM audit WHERE kind='defer.future_timestamp'")
+    core.audit(at(0), "defer.future_timestamp", {"node": "n1", "event_type": "gps.fix"})
+    assert ("n1", None, "clock_suspect") in issues(core, at(60))[0]
+
+
+def test_one_node_that_stops_reporting_is_also_told_about_the_server(core):
+    healthy(core, at(0))
+    found, _ = issues(core, at(1200))
+    fix = found[("n1", None, "node_offline")]["fix"]
+    assert "broker" in fix and "core" in fix and "powered" in fix
+    healthy(core, at(0), nodes=("n2",))
+    status(core, "n2", at(2000))
+    found, _ = issues(core, at(2000))
+    assert "broker" not in found[("n1", None, "node_offline")]["fix"]
 
 
 def test_no_data_is_a_silent_sensor_not_a_failed_one(core):
@@ -201,7 +238,7 @@ def test_every_cause_is_reachable():
     """The parametrised and single tests above cover all of them; this fails if a cause is added unexercised."""
     covered = {"failed", "degraded", "adapter_error", "permission_denied", "device_missing", "device_unreachable",
                "no_data", "node_offline", "clock_suspect", "delivery_backlog", "node_conflict", "push_refused",
-               "ingest_silent"}
+               "ingest_silent", "server_clock"}
     assert covered == ATTENTION_CAUSES
 
 

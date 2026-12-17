@@ -118,7 +118,7 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
     "F2_server_item_raised_again_for_the_nodes_it_left": [
         (" or all(x[0] in listed for x in best):", ":")],
     "F2_nodes_are_not_hidden_under_the_server_item": [
-        ("                if node in under_server:", "                if False:")],
+        ("                if node in under_server or node in under_clock:", "                if False:")],
     "F2_silence_that_began_at_a_gap_is_a_server_item": [
         ("if not self._rebased(newest, gap) and redact(node)[:64] not in clocks:",
          "if redact(node)[:64] not in clocks:")],
@@ -130,6 +130,16 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
          '"Restart the edge service on the node. "')],
     "F1_ignored_items_are_reported_clear": [
         ('"ignored" if shown else "clear"', '"clear"')],
+    "T1_each_deferred_node_gets_its_own_clock_item": [
+        ("        if len(clocks) >= 2 and", "        if False and")],
+    "T1_clock_items_are_not_counted_under_the_server_clock": [
+        ('            if cause == "clock_suspect" and iid not in held and node in under_clock:',
+         "            if False:")],
+    "F1_bare_os_error_is_unreachable": [
+        ('"ConnectionError", "TimeoutError", "ConnectionRefusedError",',
+         '"ConnectionError", "OSError", "TimeoutError", "ConnectionRefusedError",')],
+    "F2_the_only_node_is_told_to_check_its_power_only": [
+        ('            if cause == "node_offline" and nodes_seen == 1:', "            if False:")],
     "F1_unreachable_device_is_an_adapter_error": [
         ("    if error in UNREACHABLE_ERRORS:\n        return \"device_unreachable\"\n", "")],
 }

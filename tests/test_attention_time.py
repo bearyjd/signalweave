@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from signalweave_core import CoreService
-from signalweave_core.attention import PUSH_FIX, TEXT, Attention, reference
+from signalweave_core.attention import ONLY_NODE_FIX, PUSH_FIX, TEXT, Attention, reference
 from signalweave_events import make_event
 
 T0 = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
@@ -123,7 +123,7 @@ def test_a_node_whose_clock_is_far_ahead_stays_a_clock_problem_not_offline(core,
 def test_the_clock_problem_gives_way_to_offline_when_the_node_goes_quiet_for_good(core):
     clock_node(core)
     found, out = run(core, 60, 60 + 7300)  # the last deferred event is over the clock window old
-    assert ("node_offline", None) in found and found[("node_offline", None)]["fix"] == TEXT["node_offline"][2]
+    assert ("node_offline", None) in found and found[("node_offline", None)]["fix"] == ONLY_NODE_FIX
     assert [i["cause"] for i in out["nodes"][0]["issues"]] == ["node_offline"]  # the clock item is in its hold
     assert not run(core, 60 + 7300, 60 + 7300 + 601)[0].keys() - {("node_offline", None)}
 
@@ -321,7 +321,7 @@ def test_a_node_that_lost_power_is_offline_not_a_clock_problem_a_few_minutes_aft
     clock_node(core, until=600)  # deferring every 30 s, then silent: the cord was pulled
     found, out = run(core, 600, 600 + 1100)
     assert ("node_offline", None) in found and ("clock_suspect", None) not in found
-    assert found[("node_offline", None)]["fix"] == TEXT["node_offline"][2]
+    assert found[("node_offline", None)]["fix"] == ONLY_NODE_FIX
 
 
 def test_the_fix_for_an_expired_change_with_pushes_off_is_not_an_older_refusals(core):

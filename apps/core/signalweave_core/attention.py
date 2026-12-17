@@ -119,6 +119,10 @@ TEXT: dict[str, tuple[str, str, str]] = {
                          "Check the network between the node and the server, and that the broker is running."),
     "push_refused": ("warning", "This node did not accept the last settings change.",
                      "Check that remote settings are on for the node, as described in " + DOC + "."),
+    "server_clock": ("warning", "Several nodes' events are being held back as stamped in the future, so core's own "
+                                "clock is probably the one that is wrong.",
+                     "On the server, check the date and time (enable time synchronisation) and restart core; the "
+                     "nodes' clocks are probably right."),
     "ingest_silent": ("error", "Several nodes stopped reporting at about the same time, so the cause is probably on "
                                "the server, not at each node.",
                       "On the server, check that the broker and core are running (podman ps; podman logs on each), and "
@@ -131,8 +135,13 @@ PERMISSION_ERRORS = frozenset({"PermissionError"})
 MISSING_ERRORS = frozenset({"FileNotFoundError", "NotADirectoryError", "NoSuchDeviceError", "DeviceNotFoundError"})
 # the link to the device or stream is down (a camera that cannot be opened, a gpsd that does not answer): a restart of
 # the edge service does not fix an unplugged or unreachable device, so it is not an `adapter_error`
-UNREACHABLE_ERRORS = frozenset({"ConnectionError", "TimeoutError", "OSError", "ConnectionRefusedError",
+# (not a bare OSError: the edge sends only the class name, and that is also a full disk or an I/O error)
+UNREACHABLE_ERRORS = frozenset({"ConnectionError", "TimeoutError", "ConnectionRefusedError",
                                 "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError"})
+# With one node there is no second one to compare: its silence may be the server's (the broker or core)
+ONLY_NODE_FIX = ("Only one node reports, so the cause may be on the server: check that the broker and core are running "
+                 "(podman ps; podman logs on each). If they are, check that the node is powered and on the network, "
+                 "then that its edge service is running.")
 # severity order of the list
 _ORDER = {"error": 0, "warning": 1}
 IGNORE_HOURS = (1, 24, 168)
@@ -480,6 +489,10 @@ class Attention:
         ingest = self._together(silent, live)
         if ingest:
             out.append(ingest)
+        # several nodes deferred at once: core's own clock is behind (one node's clock is wrong by itself, not several)
+        every = known | set(clocks) | {n for n, _ in self._gone_nodes(set(nodes))}
+        if len(clocks) >= 2 and len(clocks) >= th.together_fraction * len(every):
+            out.append(Condition("", "", "server_clock", min(clocks.values())))
         self.reported = self._reported(head_of)
         self.unheard = pending
         return out
@@ -722,6 +735,9 @@ class Attention:
         clock = {r[1] for r in rows if r[3] == "clock_suspect" and r[0] not in held}
         witnesses = self._witnesses()
         under_server = {n for r in rows if r[3] == "ingest_silent" for n in witnesses.get(r[0], {}).get("nodes", [])}
+        # their clock items stand under core's clock item while it is on the list (not in its hold)
+        under_clock = clock if any(r[3] == "server_clock" and r[0] not in held for r in rows) else set()
+        nodes_seen = len({r[1] for r in rows if r[1]} | set(self._nodes()))
         by_node: dict[str, dict[str, Any]] = {}
 
         def group(node: str) -> dict[str, Any]:
@@ -730,14 +746,19 @@ class Attention:
         for iid, node, sensor, cause, severity, first in rows:
             if cause == "node_offline" and (iid in held or node in clock):
                 continue
+            if cause == "clock_suspect" and iid not in held and node in under_clock:
+                group("")["suppressed"] += 1
+                continue
             if node in offline and not (cause == "clock_suspect" and iid not in held):
-                if node in under_server:
+                if node in under_server or node in under_clock:
                     group("")["suppressed"] += 1
                     continue
                 if cause != "node_offline":
                     group(node)["suppressed"] += 1
                     continue
             _, text, fix = TEXT[cause]
+            if cause == "node_offline" and nodes_seen == 1:
+                fix = ONLY_NODE_FIX
             if cause == "push_refused":
                 fix = PUSH_FIX.get(self._push_reason(node), fix)
             group(node)["issues"].append({
@@ -761,7 +782,7 @@ class Attention:
                            "warning": sum(i["severity"] == "warning" for i in active),
                            "ignored": len(shown) - len(active),
                            "suppressed": sum(g["suppressed"] for g in groups)},
-                "nodes_seen": len({r[1] for r in rows if r[1]} | set(self._nodes())),
+                "nodes_seen": nodes_seen,
                 "nodes": groups}
 
     def _checking(self) -> dict[str, Any] | None:

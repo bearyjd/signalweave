@@ -84,11 +84,12 @@ a test, a row here and a row in docs/DEPLOYMENT.md, "Needs attention".
 | `failed` | error | the sensor's latest `sensor.health` state is `failed`, with no error class |
 | `adapter_error` | error | `failed` or `degraded` with an error class that is none of the next three |
 | `device_missing` | error | the error class is `FileNotFoundError` or `NotADirectoryError` (and two like names) |
-| `device_unreachable` | error | the error class is `ConnectionError`, `TimeoutError`, `OSError` or a connection subclass (a camera that cannot be opened, a stream or daemon that does not answer) |
+| `device_unreachable` | error | the error class is `ConnectionError`, `TimeoutError` or a connection subclass; a bare `OSError` is `adapter_error`, as it is also a full disk or an I/O error (a camera that cannot be opened, a stream or daemon that does not answer) |
 | `permission_denied` | error | the error class is `PermissionError` |
 | `degraded` | warning | the latest state is `degraded`, with no error class |
 | `no_data` | warning | the latest health report is `ok` or `recovered` and over 15 minutes old |
 | `clock_suspect` | warning | core deferred an event from this node for a timestamp far ahead in the last 15 minutes, and has stored none from it since |
+| `server_clock` | warning | core deferred events for a timestamp far ahead from at least 2 nodes (and at least half of the nodes it knows) at once: core's own clock is probably the one that is behind. It has no node; the nodes' `clock_suspect` items stand under it with a count |
 | `delivery_backlog` | warning | `node.status.spool_backlog` is 100 or more |
 | `push_refused` | warning | the node's latest settings command was rejected, or expired while it has pushes off (last 24 h) |
 

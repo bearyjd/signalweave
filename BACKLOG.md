@@ -296,7 +296,9 @@
   nodes) silent within 5 minutes, the nodes hidden under it with a count. Fuzz: reference rewritten from the principle, five
   nodes, scenario families (outages, core away 7 min to 2 days, clock steps both ways 1 min to 2 days), World invariants that do
   not use the reference; `scripts/attention_mutants.py` has 20 new mutants (each fails by a wrong answer, not a crash).
-  Not done: core's own broker connection state is not recorded, so a broker that is down while one node talked is a node item;
+  Not done: core's own broker connection state is not recorded, so a broker that is down while one node talked is a node item
+  (its fix step names the broker and core when it is the only node known; a bare `OSError` is `adapter_error`; several nodes
+  deferred at once give `server_clock`, core's clock behind);
   `clock_suspect` and `push_refused` still end by aging (their evidence is core's own audit and commands).
   Time-base fixes, 2026-12-17 (tests failed first): order is arrival at core (`rowid`), durations are on core's receipt clock, and
   no event timestamp is read in `attention.py` (a node clock stepping back hid a failing sensor, kept a recovered one failed, or showed a
