@@ -222,8 +222,9 @@ def test_summary_weather_agrees_with_the_observations(tmp_path, monkeypatch, zon
     monkeypatch.setattr(api, "ZoneInfo", lambda name: seven if name == "Test/Seven" else ZoneInfo(name))
     fallbacks = []
     observations = CoreService.rain_observations
-    monkeypatch.setattr(CoreService, "rain_observations",
-                        lambda self, since, synthetic=None: fallbacks.append(since) or observations(self, since, synthetic))
+    monkeypatch.setattr(
+        CoreService, "rain_observations",
+        lambda self, since, synthetic=None: fallbacks.append(since) or observations(self, since, synthetic))
     db, auth, password = str(tmp_path / "core.db"), str(tmp_path / "auth.db"), "correct horse battery"
     core = CoreService(db)
     core.throwaway_data()
