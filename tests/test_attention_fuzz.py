@@ -5,9 +5,10 @@ node.status with and without a backlog; silences up to days; node clocks steppin
 that core defers them; core's own clock stepping back; ignore and unignore; retention removing old rows; a restart of
 the list and of core; core away for minutes to days, or its clock set forward or back; stamps from 1970; settings
 commands refused for every reason; retention run by the real sweep) and, after every step, compares
-`Attention.report` with `Ref`, which is written here from the rules in docs/DEPLOYMENT.md ("Needs attention") and shares no code with the module. It also asserts invariants that do
-not depend on the reference (never "clear" while a known node is silent or a sensor has been failing past the
-debounce; ids; the one fix step each cause must carry; the suppressed count).
+`Attention.report` with `Ref`, which is written here from the rules in docs/DEPLOYMENT.md ("Needs attention") and
+shares no code with the module. It also asserts invariants that do not depend on the reference (never "clear" while a
+known node is silent or a sensor has been failing past the debounce; ids; the one fix step each cause must carry; the
+suppressed count).
 
 Time is whole seconds on core's receipt clock (`t`); a node's stamp is `t + offset`, and the module must not look at it.
 Deterministic: seed n always gives the same scenario. `SW_FUZZ_SCENARIOS` changes the count (default 300).
