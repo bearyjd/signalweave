@@ -16,8 +16,9 @@ from .metrics import (
     wet_days,
     zone_counts,
 )
+from .progress import learning_progress
 
 __all__ = ["arrivals_by_day", "dwell_durations", "hour_of_week_baseline", "hour_of_week_heatmap", "wet_days",
-           "incomplete_days", "local_time",
+           "incomplete_days", "learning_progress", "local_time",
            "occupancy_series", "sensor_health", "detect_anomalies",
            "rain_by_day", "rain_totals", "weather_effect", "weather_effect_by_day", "weekly", "zone_counts"]
