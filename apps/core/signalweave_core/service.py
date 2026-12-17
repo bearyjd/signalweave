@@ -675,6 +675,8 @@ class CoreService:
         return {"database_bytes": self.storage.size_bytes(),
                 "events_by_type": dict(self.db.execute(
                     "SELECT event_type, COUNT(*) FROM events GROUP BY event_type ORDER BY 1")),
+                "events_by_source": [(t, bool(s), n) for t, s, n in self.db.execute(
+                    "SELECT event_type, synthetic, COUNT(*) FROM events GROUP BY event_type, synthetic ORDER BY 1, 2")],
                 "audit_records": self.db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]}
 
     def latest_ts(self) -> str | None:

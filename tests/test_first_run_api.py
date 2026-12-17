@@ -139,3 +139,36 @@ def test_roles_and_input_checks(tmp_path):
     assert v.get("/api/summary?source=bogus").status_code == 422
     assert v.get("/api/progress?source=bogus").status_code == 422
     assert v.post("/api/first-run", headers=H).status_code == 405
+
+
+def test_all_sensors_silent_is_not_empty(tmp_path):
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    say(core, "n-gps", "n", synthetic=False, minutes_ago=300)
+    core.close()
+    fr = client(app).get("/api/first-run").json()
+    assert (fr["state"], fr["next_step"]) == ("silent", "check_edge")
+
+
+def test_simulated_weather_with_real_arrivals_is_mixed(tmp_path):
+    app = build(tmp_path, real=True)
+    core = CoreService(str(tmp_path / "core.db"))
+    say(core, "wx", "sim", synthetic=True, kind="weather.observation", meta={"temp_c": 5.0, "raining": True})
+    core.close()
+    s = client(app).get("/api/summary").json()
+    assert s["provenance"]["mixed"] is True and s["provenance"]["real"] == 1
+
+
+def test_metrics_and_home_assistant_keep_simulated_apart(tmp_path):
+    from zoneinfo import ZoneInfo
+
+    from signalweave_core import homeassistant
+    app = build(tmp_path, simulated=True, real=True)
+    r = TestClient(app, base_url="http://localhost").get("/metrics")
+    assert r.status_code == 404  # no token configured here: check the helper directly instead
+    core = CoreService(str(tmp_path / "core.db"))
+    stats = core.storage_stats()["events_by_source"]
+    assert any(syn for _, syn, _ in stats) and any(not syn for _, syn, _ in stats)
+    msgs = dict(homeassistant.messages(core, NOW, ZoneInfo("UTC")))
+    assert msgs["signalweave/v1/state/vehicles_present"] == "1"  # the real camera's, not the simulated visits
+    core.close()

@@ -110,8 +110,12 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
         raise FirstRunError(f"no sensor {sensor_id!r}; the file has: {have}")
     merged = {**PRESETS.get(kind, {}), **(settings or {})}
     old = chunks[found[0]]
-    trailing = old[len(old.rstrip("\n")):]  # keep the blank line before the next block
-    chunks[found[0]] = block(kind, sensor_id, merged) + trailing
+    # a table after the adapter ([privacy], ...) is not part of it: the last block runs to the end of the file
+    m = re.search(r"(?m)^\[(?!\[adapter\]\])(?!adapter[.\]])", old)
+    tail = old[m.start():] if m else ""
+    body = old[:m.start()] if m else old
+    trailing = body[len(body.rstrip("\n")):]  # keep the blank line before the next block
+    chunks[found[0]] = block(kind, sensor_id, merged) + trailing + tail
     out = head + "".join(chunks)
     try:
         tomllib.loads(out)

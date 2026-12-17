@@ -157,9 +157,11 @@ const BANNER_TEXT = {
   simulated: "Showing simulated data: enable your real sensors.",
   mixed: "Showing simulated and real data together: switch the remaining simulated sensors to real ones.",
   empty: "No data yet.",
+  silent: "No sensor has reported recently.",
 };
 const NEXT_STEP_TEXT = {
   start_edge: "Next step: on a node, run 'python -m signalweave_edge.firstrun init', then start the node. Data appears within a minute or two.",
+  check_edge: "Next step: check that the node is running and can reach this server; the stored history is unchanged.",
   enable_real: "Next step: on the node, run 'python -m signalweave_edge.firstrun use <sensor> <real type>' for one sensor, then restart the node (docs/DEPLOYMENT.md, First run).",
   finish_switching: "Next step: switch the sensors still marked SIMULATED the same way, or leave them as they are.",
 };
@@ -177,7 +179,7 @@ function drawFirstRun(fr) {
   const text = Object.hasOwn(BANNER_TEXT, fr.state) ? BANNER_TEXT[fr.state] : "";
   const next = Object.hasOwn(NEXT_STEP_TEXT, fr.next_step) ? NEXT_STEP_TEXT[fr.next_step] : "";
   banner.hidden = !text || fr.state === "real";
-  banner.className = fr.state === "empty" ? "simbanner info" : "simbanner";
+  banner.className = fr.state === "empty" || fr.state === "silent" ? "simbanner info" : "simbanner";
   banner.replaceChildren(...(banner.hidden ? [] : [el("span", text), el("span", ` ${next}`, "next")]));
   const sim = fr.sensors.simulated, real = fr.sensors.real;
   line.hidden = !sim;

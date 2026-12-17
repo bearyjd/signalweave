@@ -206,10 +206,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         dwell = dwell_durations(evs)
         occupancy = occupancy_series(evs, tz=z)
         counts = c.synthetic_counts(a["since"])
+        weather_counts = c.synthetic_counts(a["since"], "weather.")
+        total = {k: counts[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
         return {
             "timezone": str(z),
             "source": source,
-            "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
+            "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])},
             "arrivals_by_day": daily,
             "departures_by_day": departures,
             "arrivals_by_week": weekly(daily),
@@ -249,9 +251,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced)."""
         live = [v for v in c.sensor_status(reference(c)).values() if not v["stale"]]
         simulated = sum(v["synthetic"] for v in live)
-        state = ("empty" if not live else "simulated" if simulated == len(live)
+        known = bool(c.sensor_status(reference(c)))  # sensors that have reported before, all silent now
+        state = (("silent" if known else "empty") if not live else "simulated" if simulated == len(live)
                  else "real" if not simulated else "mixed")
-        step = {"empty": "start_edge", "simulated": "enable_real", "mixed": "finish_switching", "real": "none"}[state]
+        step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
+                "mixed": "finish_switching", "real": "none"}[state]
         counts = c.synthetic_counts(window(c, 24), "")
         return {"state": state, "next_step": step, "sensors": {"simulated": simulated, "real": len(live) - simulated},
                 "events_24h": counts}
@@ -422,7 +426,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         lines = [f"signalweave_database_bytes {s['database_bytes']}",
                  f"signalweave_database_warn_bytes {db_warn_bytes}",
                  f"signalweave_audit_records {s['audit_records']}"]
-        lines += [f'signalweave_events{{event_type="{k}"}} {v}' for k, v in s["events_by_type"].items()]
+        lines += [f'signalweave_events{{event_type="{t}",source="{"simulated" if syn else "real"}"}} {n}'
+                  for t, syn, n in s["events_by_source"]]
         stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values())
         lines.append(f"signalweave_sensors_stale {stale}")
         return PlainTextResponse("\n".join(lines) + "\n")

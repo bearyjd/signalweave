@@ -112,3 +112,17 @@ def test_cli(tmp_path, capsys):
     assert firstrun.main(["--config", str(tmp_path / "none.toml"), "status"]) == 1
     assert firstrun.main(["--config", cfg, "use", "gps", "gpsd", "--set", "oops"]) == 1
     assert firstrun.parse_setting("n=3") == ("n", 3) and firstrun.parse_setting("h=gps.lan") == ("h", "gps.lan")
+
+
+def test_switch_keeps_tables_after_the_adapters(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    path.write_text(path.read_text() + '\n[extra]\nmasked_zones = ["a"]\n')
+    firstrun.use(path, "gps", "gpsd", {})  # an early block
+    assert 'masked_zones = ["a"]' in path.read_text()
+    last = firstrun.sensors(path.read_text())[-1]["id"]
+    firstrun.use(path, last, "sim-weather", {})  # the block right before the table
+    text = path.read_text()
+    assert 'masked_zones = ["a"]' in text and text.count("[[adapter]]") == 4
+    import tomllib
+    assert tomllib.loads(text)["extra"]["masked_zones"] == ["a"]

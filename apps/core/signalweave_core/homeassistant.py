@@ -22,12 +22,13 @@ SENSORS = {"arrivals_today": "Vehicle arrivals today", "vehicles_present": "Vehi
 
 def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, str]]:
     """Retained (topic, payload) pairs: discovery configs followed by current states."""
-    evs = core.events(prefix="vision.vehicle.", since=format_ts(now - timedelta(days=2)))
+    evs = core.events(prefix="vision.vehicle.", since=format_ts(now - timedelta(days=2)),
+                      synthetic=False)  # simulated visits must not drive automations
     today = now.astimezone(tz).date()
     values = {
         "arrivals_today": arrivals_by_day([e for e in evs if local_time(e, tz).date() == today], tz)
         .get(today.isoformat(), 0),
-        "vehicles_present": core.vehicles_present(now),
+        "vehicles_present": core.vehicles_present(now, synthetic=False),
         "silent_sensors": sum(s["stale"] for s in core.sensor_status(now).values()),
     }
     out = []
@@ -37,7 +38,7 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
             {"name": name, "unique_id": uid, "state_topic": f"{PREFIX}/{key}", "device": DEVICE})))
         out.append((f"{PREFIX}/{key}", str(values[key])))
     latest: dict[str, dict] = {}
-    for e in core.events("presence.enrolled_device"):
+    for e in core.events("presence.enrolled_device", synthetic=False):
         latest[e["metadata"]["enrollment_ref"]] = e["metadata"]
     for ref, meta in latest.items():
         uid = f"signalweave_presence_{ref}"
