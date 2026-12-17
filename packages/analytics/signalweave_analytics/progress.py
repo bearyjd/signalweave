@@ -9,7 +9,7 @@ count. A day inside the covered range with no arrivals but a healthy camera coun
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone, tzinfo
 from typing import Any
 
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -47,12 +47,31 @@ def _text(feature: str, status: str, **values: Any) -> str:
                                                  for k, v in values.items()})
 
 
+def _hour_of_week_complete_on(daily: dict[str, int], skip: set[str], today: date, tz: tzinfo,
+                              min_days: int) -> date | None:
+    """The first date on which `hour_of_week_baseline` has all 168 cells, if every day from today on is complete.
+    Found by running the real function with the covered range grown by whole days (quiet days inside it count, as
+    in the baseline), so a clock change (a day without an hour needs one more day for that weekday) is judged by
+    the baseline's own rule."""
+    from .metrics import hour_of_week_baseline
+    first = min([today.isoformat(), *daily])
+    kept = {d for d in skip if d < today.isoformat()}
+    for n in range(1, 7 * (min_days + 3) + 8):
+        x = today + timedelta(n)
+        base = hour_of_week_baseline([], tz, skip=kept | {x.isoformat()}, span=(first, x.isoformat()),
+                                     min_days=min_days)
+        if all(c is not None for row in base["all"] for c in row):
+            return x
+    return None
+
+
 def learning_progress(*, daily: dict[str, int], skip: set[str], baseline: dict[str, Any],
                       weather: dict[str, Any], today: date, min_history: int = 3,
-                      min_days: int | None = None) -> dict[str, Any]:
+                      min_days: int | None = None, tz: tzinfo = timezone.utc) -> dict[str, Any]:
     """`daily`: arrivals by local day (`arrivals_by_day`); `skip`: days that do not count (`incomplete_days`,
     which includes today); `baseline`: `hour_of_week_baseline` output; `weather`: `weather_effect_by_day` output;
-    `today`: the viewer's local date. `min_history`/`min_days` are the detectors' settings."""
+    `today`: the viewer's local date; `tz`: the viewer's zone (a clock change moves the hour-of-week date).
+    `min_history`/`min_days` are the detectors' settings."""
     min_days = min_history if min_days is None else min_days
     min_history = max(1, min_history)
     have = [0] * 7  # complete days collected per weekday
@@ -95,6 +114,8 @@ def learning_progress(*, daily: dict[str, int], skip: set[str], baseline: dict[s
         h_status = "collecting"
     else:
         h_status = "partial"  # every weekday has its days, but some hours were skipped (clock change, outage)
+    if done is not None and h_status in ("no_data", "collecting"):
+        done = _hour_of_week_complete_on(daily, skip, today, tz, min_days) or done
     hour = {"id": "hour_of_week", "status": h_status, "collected": 7 - len(short), "needed": min_days,
             "cells_ready": cells, "cells_total": 168,
             "complete_on": done.isoformat() if done and h_status in ("no_data", "collecting") else None,

@@ -242,7 +242,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         base = hour_of_week_baseline(a["evs"], z, skip=a["skip"], strata=a["strata"],
                                      span=(min(daily), max(daily)) if daily else None)
         out = learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
-                                today=reference(c).astimezone(z).date())
+                                today=reference(c).astimezone(z).date(), tz=z)
         return {"timezone": str(z), "source": source, "window_days": days, **out}
 
     @app.get("/api/first-run")

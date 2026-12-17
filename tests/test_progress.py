@@ -12,7 +12,7 @@ def run(daily, today, skip=None, tz="UTC", weather=NO_WEATHER, min_history=3):
     span = (min(daily), max(daily)) if daily else None
     base = hour_of_week_baseline([], ZoneInfo(tz), skip=skip, span=span)
     out = learning_progress(daily=daily, skip=skip, baseline=base, weather=weather, today=today,
-                            min_history=min_history)
+                            min_history=min_history, tz=ZoneInfo(tz))
     return {f["id"]: f for f in out["features"]}, out
 
 
@@ -120,3 +120,44 @@ def test_settings_follow_the_detectors():
     assert f["anomaly_baseline"]["status"] == "ready" and f["anomaly_baseline"]["needed"] == 1
     f, _ = run({}, date(2026, 3, 9), min_history=0)  # the detector raises 0 to 1
     assert f["anomaly_baseline"]["needed"] == 1
+
+
+def _first_complete_date(daily, skip, today, tz, min_days=3):
+    """The first date on which hour_of_week_baseline is complete, adding complete days as time passes."""
+    zone = ZoneInfo(tz)
+    for n in range(1, 120):
+        x = today + timedelta(n)
+        grown = dict(daily) | {(today + timedelta(i)).isoformat(): 5 for i in range(n)} | {x.isoformat(): 5}
+        sk = {d for d in skip if d < today.isoformat()} | {x.isoformat()}
+        base = hour_of_week_baseline([], zone, skip=sk, span=(min(grown), max(grown)), min_days=min_days)
+        if all(c is not None for row in base["all"] for c in row):
+            return x
+    return None
+
+
+def test_hour_of_week_date_is_the_first_day_the_baseline_is_complete():
+    import random
+    rng = random.Random(20260311)
+    zones = ["UTC", "America/New_York", "Europe/London", "Australia/Lord_Howe", "Australia/Sydney", "Asia/Kolkata"]
+    starts = [date(2026, 3, 1), date(2026, 3, 20), date(2026, 10, 20), date(2026, 3, 22), date(2026, 4, 1)]
+    checked = 0
+    while checked < 480:
+        tz = zones[checked % len(zones)]
+        today = rng.choice(starts) + timedelta(rng.randrange(0, 12))
+        n = rng.randrange(0, 10)
+        daily = {(today - timedelta(i)).isoformat(): 5 for i in range(1, n + 1) if rng.random() < 0.85}
+        skip = {d for d in daily if rng.random() < 0.15}
+        f, _ = run(daily, today, skip=skip, tz=tz)
+        h = f["hour_of_week"]
+        assert h["status"] in ("no_data", "collecting", "ready", "partial"), h
+        if h["status"] in ("no_data", "collecting"):
+            want = _first_complete_date(daily, skip | {today.isoformat()}, today, tz)
+            assert h["complete_on"] == want.isoformat(), (tz, today, sorted(daily), sorted(skip), h, want)
+        checked += 1
+
+
+def test_spring_forward_in_the_window_moves_the_hour_of_week_date_a_day():
+    # New York, today Wednesday 2026-03-11, three days collected: the 8 March Sunday has 23 hours
+    f, _ = run(days(date(2026, 3, 8), 3), date(2026, 3, 11), tz="America/New_York")
+    assert f["hour_of_week"]["complete_on"] == "2026-03-30"
+    assert run(days(date(2026, 3, 8), 3), date(2026, 3, 11), tz="UTC")[0]["hour_of_week"]["complete_on"] == "2026-03-29"
