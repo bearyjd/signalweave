@@ -80,7 +80,7 @@
   dwell, direction counts, precision and recall only with passes (tests/test_camera_report.py, synthetic fixtures). The
   report says every time that it is one scene and one trial. Still to do: a real run with a passes file; nothing about
   detection rate is measured yet (the item above stays open).
-- [ ] Camera: direction is almost always `stationary` in the real run (2026-12-16, 1 of 7 tracks left/right). Checked
+- [ ] Camera: direction is almost always `stationary` in the real run (2026-12-16, 1 of the 6 tracks seen in the first 8 minutes had left/right). Checked
   the tracker (tests/test_vision.py, synthetic crossings): a person crossing the frame at 4 to 8 fps and 3 to 7 s is
   reported `right`/`left` correctly, so no tracker bug was found and behaviour is unchanged. What the tracker does
   explain: a step between detections larger than a box width gives IoU 0 and a new track each time (no event at all,
