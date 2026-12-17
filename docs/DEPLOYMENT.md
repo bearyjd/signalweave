@@ -59,6 +59,57 @@ permissions: until then its event ids are made without it. Deleting it, or the `
 number. Upgrading changes the simulated sensors' event ids once, so a simulated node restarted right after the
 upgrade stores the current simulated day a second time.
 
+## First run on simulated sensors
+A new edge node can start with every sensor simulated, so the dashboard shows data within minutes, and then move to
+real sensors one at a time. Nothing here needs hardware, and the long soak test is optional.
+```bash
+python -m signalweave_edge.firstrun init --config ~/sw-edge/edge.toml --node-id node-pi   # all sensors simulated
+python -m signalweave_edge.firstrun status --config ~/sw-edge/edge.toml                  # what is simulated, what is real
+```
+(Run it with the same `PYTHONPATH` as the node, see "Edge" below. `init` refuses to overwrite a file without
+`--force`, and keeps the old one as `edge.toml.bak`.) The file it writes is the same as the shipped
+`infrastructure/docker/edge.toml`, with `visits_per_day = 1000` on the simulated camera so that an arrival shows a few
+minutes after midnight UTC rather than about 06:00. Start the node as usual; a fresh server needs nothing else.
+
+What you see: every simulated event carries `provenance.synthetic = true`. The dashboard shows a **SIMULATED** badge
+beside simulated sensors, events, adapters, nodes, radio and chart data, and a banner that cannot be dismissed,
+"Showing simulated data: enable your real sensors", with the next step, for as long as a sensor that reported in
+the last 15 minutes is simulated. With no data at all the banner says so and names `init`. Silent sensors are not
+counted, so the banner goes away once the simulated ones are switched or stopped.
+
+### Switching a sensor to a real one
+One command changes one sensor in `edge.toml` and keeps its id, so nothing else is edited and the dashboard keeps one row:
+```bash
+python -m signalweave_edge.firstrun use gps gpsd                      # settings of a gpsd on this host
+python -m signalweave_edge.firstrun use sdr sdr                       # SoapySDR, bladeRF, one band (experimental)
+python -m signalweave_edge.firstrun use cam camera --set source=/dev/video0 --set detector=yolox \
+    --set model=/models/yolox_nano.onnx                                # --set takes JSON or text
+python -m signalweave_edge.firstrun use gps sim-gps                   # and back
+```
+then restart the node. The command reads the result back the way the node does before it replaces the file
+(`edge.toml.bak` keeps the previous one), and never opens a device or a connection: whether the radio, camera or
+gpsd works shows when the node starts, in its log and in Admin, Adapters. `camera` starts with `detector = "motion"`
+(no model file, motion events only: use `yolox` for vehicles). `presence` and plugins need settings of their own:
+write those blocks by hand. Nothing here is measured on hardware: a switched sensor is `hardware-dependent` or
+`experimental` as docs/HARDWARE.md says, never `proven`.
+
+### Mixing simulated and real data
+The Activity charts never add the two together by accident. While both exist, the page starts on real data and offers
+"Real only", "Simulated only" or "Real and simulated together" (and Overview's figures are the real data's, marked
+"(real only)"). `/api/summary` and `/api/progress` take `source=all|real|simulated` (default `all`); the summary also
+says how many real and simulated vehicle events its window holds (`provenance`). `/api/first-run` gives the state
+(`empty`, `simulated`, `mixed`, `real`) and a next-step code, `/api/sensors` a `synthetic` flag per sensor (the newest
+event decides, so a sensor switched to real counts as real at once), and `/api/rf` the counts for the radio page.
+
+### Learning progress
+Activity has a "Learning progress" card, from `/api/progress` (any signed-in role): for the unusual-days baseline
+("1 of 3 same weekdays collected (Monday); first result expected on 2026-03-23 if no more data is missed"), the
+hour-of-week baseline (weekdays that have their 3 days, hours ready of 168) and the rain comparison (wet and dry days,
+3 of each). It counts days as the detectors do: a day with a camera gap, or one that is not over, does not count; a quiet
+day with a healthy camera does. Dates are local calendar dates in the dashboard's time zone, so a 23- or 25-hour
+day moves nothing; a Sunday hour that does not exist on the spring-forward day needs one more day for that one cell
+and the card says so. The dates assume no further gaps, and the rain comparison names none because it depends on the weather.
+
 ## Pi edge quick start (experimental)
 **Status: experimental.** `scripts/pi_quickstart.py` ran once against a Pi 5 and passed its six checks
 (2026-12-14, research/HARDWARE-BENCHMARKS.md). The **steps by hand below have not been run as written**. In that run

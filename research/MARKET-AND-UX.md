@@ -247,6 +247,8 @@ Ordering is by (user friction removed) / effort. Friction is judged from the rep
 
 ### 4.1 Software-only, now
 
+Status: W2 built (2026-12-17, branch feature/w2-simulated-first-run; see BACKLOG.md for what was verified and how).
+
 | Rank | Workstream | Merges | Effort | Friction removed | Depends on |
 |---|---|---|---|---|---|
 | 1 | W1 Needs-attention panel with closed cause codes, debounce, node-level grouping | health-ops-1, -2, onboarding-6, rf-and-fleet-3 | M | High: replaces log reading for every failure | New closed `cause` key in `privacy.py` with a test and EVENT-SCHEMA.md |
