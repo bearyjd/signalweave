@@ -18,10 +18,13 @@ def at(s):
     return T0 + timedelta(seconds=s)
 
 
-def put(core, node, sensor, kind, when, meta, n=[0]):
-    n[0] += 1
+_n = [0]
+
+
+def put(core, node, sensor, kind, when, meta):
+    _n[0] += 1
     e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=when, adapter="synthetic", synthetic=True,
-                   event_id=f"ev-{n[0]:08d}", metadata=meta, retention_category="long")
+                   event_id=f"ev-{_n[0]:08d}", metadata=meta, retention_category="long")
     assert core.ingest(json.dumps(e.to_dict()), when) == "accepted"
 
 
