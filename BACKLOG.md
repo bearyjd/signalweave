@@ -230,10 +230,16 @@
     tests), advisory-lock timeout (10 s, `LockNotAvailable`, transaction state reset), no connection left open after the tests, events from
     a container are validated by the same `_checked` as the process backend (existing test), the container has no network, `--read-only`,
     no capabilities, `no-new-privileges`, pids and cpu limits, DST and short or empty series in `rain_by_day`, `hour_of_week_baseline` and `detect_anomalies`.
-  - [ ] Unverified, not fixed (could not be reproduced here, or a design change): a plugin container is not swept if the edge itself is killed
-    with SIGKILL while the plugin ignores EOF on stdin (the `signalweave.plugin=1` label would allow a sweep by an owner id; a sweep without one could
-    stop another edge's containers); a failed `podman rm -f` is not retried; `read_paths` may name any directory, including one with a unix socket
-    (the operator's config, not the plugin's); a fall-back hour on a DST day counts both 02:00 hours in one cell of the hour-of-week baseline.
+  - [x] Fixed in round 4 (`feature/r4-audit-leftovers`), each reproduced with a test first: (1) a plugin container left after the edge was
+    SIGKILLed is removed at the next start of the same sensor: containers carry `signalweave.owner=<id>`, the id a hash of OS user, node id,
+    sensor id, Python prefix, working directory and optional `container_owner`, and the sweep matches `signalweave.plugin=1` plus that owner only (another edge, node or sensor is
+    never touched; two edges of one user with the same node and sensor id, venv and directory and no `container_owner` still share an id; documented in docs/PLUGIN-SDK.md). Real podman check added to
+    `tests/container_backend_smoke.sh` (the sweep removes this owner's container, leaves another owner's; passes). (2) A failed `podman rm -f`
+    (now with `--ignore`) is retried 3 times, 1 s apart, each failure logged as a warning, and a final error names the command to run by hand.
+    (3) Hour-of-week baseline on DST days: the repeated hour (fall back) counts its first pass only, so a cell holds one hour, not two; an hour
+    that does not exist (spring forward) leaves that day out of that cell's median instead of counting a 0 (a cell below `min_days` is None).
+    Tests for both days in `tests/test_pipeline.py`. One-year summary 0.84 s median of 5 (`scripts/bench_summary.py --days 365`, load 2).
+  - [ ] Unverified, not fixed: `read_paths` may name any directory, including one with a unix socket (the operator's config, not the plugin's).
   - [ ] Unverified, not fixed, dashboard zone editor (no browser here: Playwright is not installed, so `tests/dashboard_smoke.py` was not run): `refresh` takes
     `previewGen` after the preview fetch resolves, so two overlapping fetches could leave the older frame as the backdrop; if the fetch itself fails (network)
     the old frame stays behind the editor until the next success; a zero-width map would give `NaN` corners (the click cannot happen then). Read

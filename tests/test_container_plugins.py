@@ -24,8 +24,14 @@ with open(log, "a") as f:
     f.write(json.dumps(args) + "\\n")
 if args[:1] == ["info"]:
     print(json.dumps({controllers}))
+elif args[:1] == ["ps"]:
+    if os.path.exists(log + ".ps"):
+        print(open(log + ".ps").read())
 elif args[:1] == ["rm"]:
-    pass
+    left = int(open(log + ".rmfail").read()) if os.path.exists(log + ".rmfail") else 0
+    if left > 0:
+        open(log + ".rmfail", "w").write(str(left - 1))
+        sys.exit(1)
 else:
     i = args.index({image!r})
     os.execve({python!r}, [{python!r}, "-m", "signalweave_sdk.child"],
@@ -174,3 +180,57 @@ def test_bad_events_are_still_refused(engine):
     assert a.health.resource["rejected"] == 1
 
 
+
+
+def test_start_sweeps_only_this_sensors_leftover_containers(engine, tmp_path, monkeypatch):
+    log = engine()
+    (log.parent / "calls.log.ps").write_text("aaa111\nbbb222\n")
+    a = make()
+    a.start()
+    try:
+        seen = calls(log)
+    finally:
+        a.stop()
+    ps = next(c for c in seen if c[0] == "ps")
+    assert "label=signalweave.plugin=1" in ps and f"label=signalweave.owner={a._owner}" in ps
+    rm = next(c for c in seen if c[0] == "rm" and "aaa111" in c)
+    assert rm[-2:] == ["aaa111", "bbb222"]
+    assert seen.index(ps) < seen.index(rm)
+    # another sensor, or another node, has another owner id: its containers are not matched
+    other = IsolatedAdapter("n-other", "n", dict(a.config))
+    assert other._owner != a._owner
+    assert IsolatedAdapter("n-probe", "m", dict(a.config))._owner != a._owner
+    assert f"signalweave.owner={a._owner}" in " ".join(a._container_argv("x"))
+    assert make(container_owner="mine")._owner != make()._owner
+    # an edge started from another directory (a test edge next to a production one) has another owner id
+    here = os.getcwd()
+    try:
+        base = make()._owner
+        monkeypatch.chdir(tmp_path)
+        assert make()._owner != base
+    finally:
+        os.chdir(here)
+
+
+def test_failed_removal_is_retried_a_bounded_number_of_times(engine, monkeypatch, caplog):
+    from signalweave_sdk import isolated
+    monkeypatch.setattr(isolated, "RM_RETRY_DELAY_S", 0.0)
+    log = engine()
+    (log.parent / "calls.log.rmfail").write_text("2")
+    a = make()
+    a.start()
+    caplog.set_level("INFO", logger="signalweave.plugin")
+    a.stop()
+    rms = [c for c in calls(log) if c[0] == "rm" and "-t" in c]
+    assert len(rms) == 3  # two failures, then success
+    assert "-f" in rms[0] and "--ignore" in rms[0]
+    assert "could not be removed" in caplog.text and "removed after" in caplog.text
+    # always failing: bounded, with a clear last message
+    (log.parent / "calls.log.rmfail").write_text("99")
+    log.write_text("")
+    caplog.clear()
+    b = make()
+    b.start()
+    b.stop()
+    assert len([c for c in calls(log) if c[0] == "rm" and "-t" in c]) == isolated.RM_ATTEMPTS
+    assert "giving up" in caplog.text and "podman rm -f" in caplog.text
