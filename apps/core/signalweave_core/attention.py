@@ -55,8 +55,9 @@ RULES (the design; each is tested in tests/test_attention_resume.py and modelled
 4. A step of core's own clock is a step in stored times, not a duration: after a step back of more than a second every
    stored time is moved by the step, so that elapsed time is preserved (a hold started 5 minutes before a 50 minute
    step back keeps the 5 minutes it had, it does not wait out the step as well); after a forward gap of `core_gap_s`
-   or more only the clear holds move forward, so that time core did not observe does not count towards clearing. A forward gap leaves
-   `first_seen` and an ignore's expiry alone (the ignore's time is up, which is the visible direction).
+   or more only the clear holds move forward, so that time core did not observe does not count towards clearing. A
+   forward gap leaves `first_seen` and an ignore's expiry alone (the ignore's time is up, which is the visible
+   direction).
 5. Several nodes that go silent in the same short window (`together_s`; at least 2, and at least `together_fraction`
    of the nodes heard from in the last `recent_s`) are one server-side item, `ingest_silent`, with the broker and
    core as its one fix step; those nodes are "silent, probably because of this": hidden with a visible count under it,
