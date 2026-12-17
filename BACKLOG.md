@@ -264,7 +264,7 @@
   Built: `python -m signalweave_edge.firstrun init|status|use` (all-simulated config; one-step switch of a sensor keeping its id);
   `source=all|real|simulated` on `/api/summary` and `/api/progress` (before this the summary added simulated and real arrivals together
   without saying so); `/api/first-run`, a `synthetic` flag in `/api/sensors`, `provenance` in `/api/summary` and `/api/rf`;
-  `signalweave_analytics.learning_progress`; dashboard badges, banner, source choice and progress card. No new event type or metadata key.
+  `signalweave_analytics.learning_progress`; dashboard badges, banner, source choice and progress card. Two new `sensor.adapter` metadata keys (`vision_events`, `vehicle_events`; booleans, in privacy.py and EVENT-SCHEMA.md), tested in `tests/test_analytics_and_limits.py`; no new event type.
   Verified by tests: `tests/test_first_run.py` (profile loads, all adapters synthetic, switch keeps the other blocks and comments, refusals
   leave the file alone), `tests/test_progress.py` (empty, one of three, ready, gaps, quiet day, spring-forward and fall-back dates, a missing hour,
   rain), `tests/test_first_run_api.py` (empty, simulated, mixed, a switched sensor, a silent one, roles, bad parameters). In a browser
