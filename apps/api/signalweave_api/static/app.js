@@ -78,12 +78,22 @@ function drawZones(zones) {
     if (pts.length > 1) s.append(svg("polyline", { points: pts.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: "draft" }));
     pts.forEach(([x, y]) => s.append(svg("circle", { cx: x * W, cy: y * H, r: 4 })));
     s.onclick = (ev) => {
-      const r = s.getBoundingClientRect(), clamp = (v) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
+      const r = s.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return;  // not laid out (a hidden tab): a click here has no position
+      const clamp = (v) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
       zoneDraft.points.push([clamp((ev.clientX - r.left) / r.width), clamp((ev.clientY - r.top) / r.height)]);
       showDraft();
     };
   }
   box.replaceChildren(s);
+}
+
+function dropPreview() {  // no frame to show or to draw behind the editor
+  URL.revokeObjectURL($("#preview").src);
+  $("#preview").removeAttribute("src");
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  if (zoneDraft) showDraft();
 }
 
 function showDraft() {
@@ -166,24 +176,29 @@ async function overview() {
     const home = await api("/api/presence");
     $("#presencecard").hidden = !home.length;
     table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]));
-    const mine = session, r = await fetch("/api/preview"), frame = await r.blob();
+    // the generation is taken before the request: of two overlapping refreshes only the later one may set the frame
+    const mine = session, gen = ++previewGen;
+    let r = null, frame = null;
+    try { r = await fetch("/api/preview"); frame = r.ok ? await r.blob() : null; } catch { r = null; }
     if (mine !== session) throw new SignedOut();
-    $("#previewcard").hidden = !r.ok;
-    const gen = ++previewGen;
-    if (!r.ok) {  // the camera deletes its frame when it closes: do not keep a picture of the property
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      previewUrl = null;
-      if (zoneDraft) showDraft();
+    if (gen !== previewGen) return;  // a newer refresh (or a sign-out) owns the frame now
+    $("#previewcard").hidden = !frame;
+    if (!frame) {  // refused, or the request failed: the camera deletes its frame when it closes, so keep no picture of the property
+      dropPreview();
     } else {
       URL.revokeObjectURL($("#preview").src); $("#preview").src = URL.createObjectURL(frame);
-      const keep = previewUrl, img = new Image(), url = URL.createObjectURL(frame);
+      const img = new Image(), url = URL.createObjectURL(frame);
       img.onload = () => {
         if (mine !== session || gen !== previewGen) { URL.revokeObjectURL(url); return; }
         if (img.naturalWidth > 0) previewAspect = img.naturalHeight / img.naturalWidth;
-        previewUrl = url; if (keep) URL.revokeObjectURL(keep);
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = url;
         if (zoneDraft) showDraft();
       };
-      img.onerror = () => URL.revokeObjectURL(url);
+      img.onerror = () => {  // a frame that cannot be drawn: the older one is out of date too
+        URL.revokeObjectURL(url);
+        if (mine === session && gen === previewGen) dropPreview();
+      };
       img.src = url;
     }
   }
