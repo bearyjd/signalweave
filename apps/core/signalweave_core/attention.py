@@ -252,7 +252,7 @@ class Attention:
             meta = conforming("node.status", report.get("metadata", {})) if report else {}
             runs = {s: self._health_run(node, s, None if s in listed.get(node, ()) else window)
                     for s in sensors.get(node, [])}
-            # the receipt of the last arrival of the node (never a stamp, nor the largest receipt time: core's clock may step)
+            # the receipt of the node's last arrival (not a stamp, nor the largest receipt time: core's clock may step)
             seen = [r[0] for r in runs.values() if r] + ([head] if head else [])
             last = max(seen, key=lambda a: a.row).at if seen else self._last_event(node)
             if last is not None and _age(now, last) > th.stale_after_s:

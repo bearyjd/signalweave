@@ -62,7 +62,8 @@ class Ref:
     """What the list must say, from the full record of what arrived (nothing is ever forgotten here)."""
 
     def __init__(self):
-        self.arr = []  # in arrival order: dicts node, sensor, kind ("h" health, "s" status), state, error, backlog, recv
+        # in arrival order: dicts node, sensor, kind ("h" health, "s" status), state, error, backlog, recv
+        self.arr = []
         self.known = {}  # node -> receipt time of its newest arrival, kept after retention removes its rows
         self.audits = []  # (node, time core recorded a deferral), in the order recorded
         self.noted = {}  # node -> when core last recorded one (it records one an hour)
@@ -101,7 +102,7 @@ class Ref:
             mine = [a for a in self.arr if a["node"] == n]
             if mine:
                 # The newest arrival, not the largest receipt time (core's clock may step back). A health report from a
-                # sensor that is not listed and is older than the window is not a sign of life (the node's statuses are).
+                # sensor that is not listed and is older than the window is no sign of life (the node's statuses are).
                 alive = [a for a in mine if a["kind"] == "s" or a["recv"] >= now - WINDOW
                          or any(k[:2] == (n, a["sensor"]) for k in self.rows)]
                 last = (alive or mine)[-1]["recv"]
@@ -122,7 +123,7 @@ class Ref:
                         reps = [a for a in reps if a["recv"] >= now - WINDOW]
                     reps = reps[-50:]
                     if not reps:  # retention removed its reports: what was raised for it stands
-                        w.update(self.standing(lambda k: k[:2] == (n, s)))
+                        w.update(self.standing(lambda k, n=n, s=s: k[:2] == (n, s)))
                         continue
                     head = reps[-1]
                     if head["state"] in ("failed", "degraded"):
@@ -133,7 +134,7 @@ class Ref:
             elif n in self.known:  # retention removed every event of it: it has not reported since
                 if (n, "", "node_offline") in self.rows:
                     w[n, "", "node_offline"] = (self.rows[n, "", "node_offline"]["first"], None)
-                w.update(self.standing(lambda k: k[0] == n and (k[1] or k[2] == "delivery_backlog")))
+                w.update(self.standing(lambda k, n=n: k[0] == n and (k[1] or k[2] == "delivery_backlog")))
             recent = [at_ for m, at_ in self.audits if m == n and now - at_ <= CLOCK_WINDOW]
             if recent:
                 w[n, "", "clock_suspect"] = (recent[-1], None)
@@ -202,7 +203,8 @@ class World:
 
     def health(self, node, sensor, state, error):
         stamp = self.t + self.off[node]
-        out = self.send(node, sensor, "sensor.health", stamp, {"state": state, "error": error, "consecutive_failures": 0})
+        meta = {"state": state, "error": error, "consecutive_failures": 0}
+        out = self.send(node, sensor, "sensor.health", stamp, meta)
         self.record(out, node, sensor, "h", state, error, 0, stamp)
 
     def status(self, node, backlog):
@@ -298,7 +300,8 @@ class World:
         for g in out["nodes"]:
             for i in g["issues"]:
                 got[i["node"], i["sensor"] or "", i["cause"]] = i
-        assert set(got) == set(items), f"t={now}: only in list {sorted(set(got) - set(items))}, only in reference {sorted(set(items) - set(got))}"
+        extra, missing = sorted(set(got) - set(items)), sorted(set(items) - set(got))
+        assert not extra and not missing, f"t={now}: only in the list {extra}, only in the reference {missing}"
         for key, i in got.items():
             assert i["id"] == ident(*key) and self.ids.setdefault(key, i["id"]) == i["id"]
             assert i["first_seen"] == format_ts(at(items[key]["first"])), (key, i["first_seen"], items[key]["first"])
@@ -324,7 +327,8 @@ class World:
         """Things that must hold whatever the reference says."""
         for n, last in self.ref.known.items():
             if now - last > STALE:  # silent: never clear, never lost; the item is the node's or its clock's
-                mine = [i for (node, _, cause), i in got.items() if node == n and cause in ("node_offline", "clock_suspect")]
+                mine = [i for (node, _, cause), i in got.items()
+                        if node == n and cause in ("node_offline", "clock_suspect")]
                 assert mine, f"t={now}: silent {n} has no item"
                 if out["status"] == "clear":
                     assert all(i["ignored"] for i in mine)

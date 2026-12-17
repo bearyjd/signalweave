@@ -253,8 +253,22 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   not detected.
 - When a node reports again its "offline" item is hidden at once and its sensors' own items are listed (and no longer
   counted as hidden).
-- All times (raise, hold, ignore expiry) use one time base: the wall clock, or, for simulated or lab data stamped more
-  than an hour ahead of it, the newest stored timestamp. Audit records keep the wall clock.
+- Time. Order is the order in which events reached core, never a node's timestamp: the latest report of a sensor is the
+  last one to arrive, so a node whose clock steps back (or is far behind) neither hides a failing sensor nor makes a
+  recovered one look failed, and a live node with a wrong clock is not shown as offline. Durations (raise, hold, silence,
+  ignore expiry) run on core's own clock, the time each event was received: the wall clock, or, for simulated or lab
+  data received with a clock more than an hour ahead of it, the receipt time of the newest event. A node's timestamp
+  is never compared with another node's or with core's clock. Audit records keep the wall clock. A node silent for
+  15 minutes is measured from its last arrival; a sensor health report older than 7 days from a sensor that is not
+  on the list does not count as that node's last sign of life (its status reports do).
+- A node with a wrong clock. Core does not store events stamped more than an hour ahead of its own clock (it defers
+  them), so such a node looks silent. While core has deferred events of a node in the last 2 hours the node is listed
+  as "clock seems wrong" and not as "stopped reporting" (its fix is the clock, not power); the silence is still tracked,
+  the offline item is hidden behind the clock item, and the clock item hides the node's sensors with a count, as an
+  offline node does. When the node stops sending altogether, the clock item ends after 2 hours and "stopped reporting"
+  shows. A node that core has only ever deferred is listed too.
+- Retention. Pruning old events never ends an item that was raised: a node whose events were all removed stays offline
+  and keeps the sensor and backlog items raised for it; a sensor with no stored health left keeps its item.
 - While a node is offline, one "node offline" item stands for it and its sensors' items are hidden, with a count.
 - An admin can ignore an item for 1, 24 or 168 hours (the dashboard offers 24). It comes back when the time is up, and an
   ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and

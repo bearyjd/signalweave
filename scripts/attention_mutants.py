@@ -1,5 +1,5 @@
-"""Show that tests/test_attention_fuzz.py can fail: break the needs-attention module on purpose, one bug class at a time,
-in a throwaway copy of signalweave_core, and run the fuzz test against the copy. Every mutant must be caught.
+"""Show that tests/test_attention_fuzz.py can fail: break the needs-attention module on purpose, one bug class at
+a time, in a throwaway copy of signalweave_core, and run the fuzz test against the copy. Every mutant must be caught.
 
     python scripts/attention_mutants.py            # all; exit 1 if a mutant survives (or the clean copy fails)
     python scripts/attention_mutants.py NAME ...   # some
@@ -35,7 +35,8 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
     "health_ordered_by_event_stamp": [
         ("ORDER BY rowid DESC LIMIT 50", "ORDER BY ts DESC LIMIT 50")],
     "offline_hides_clock_suspect": [
-        ('if cause == "node_offline" and (iid in held or node in clock):', 'if cause == "node_offline" and iid in held:'),
+        ('if cause == "node_offline" and (iid in held or node in clock):',
+         'if cause == "node_offline" and iid in held:'),
         ('if node in offline and cause != "node_offline" and not (cause == "clock_suspect" and iid not in held):',
          'if node in offline and cause != "node_offline":')],
     "silence_measured_from_the_largest_receipt": [
