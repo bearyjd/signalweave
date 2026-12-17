@@ -18,6 +18,25 @@ sensors are looked at when none is listed yet; a sensor removed for good is igno
 not suppress or count anything. Ignoring an issue (admin) is stored too, and ends when its time is up or its cause
 clears.
 
+Time bases (the one rule for this module; every comparison below follows it):
+
+* ORDER is the order of arrival at core (`rowid`), never an event timestamp. A node's clock may step either way, so a
+  report stamped earlier can be the newer one. "Latest report", "newest run", "which report is current" all mean the
+  last to arrive.
+* DURATIONS are measured on core's receipt clock: `events.received_at` (the `now` core was given when it stored the
+  event), `audit.at`, and the list's own stored times (`first_seen`, `clear_since`, ignore expiry), all against the
+  list's `now`, which is `reference()`: the same clock. Never a node's event timestamp, never a difference between
+  two nodes' timestamps, and never the wall clock directly. Elapsed time is `seconds_since` on `min(then, now)`
+  (`_age`), so a record that is "in the future" because core's own clock stepped back counts as zero age, not infinite.
+* An event timestamp is read nowhere in this module; it is a claim by the node. The one way a node's clock reaches the
+  list is core deferring events stamped too far ahead (the `defer.future_timestamp` audit record): `clock_suspect`.
+
+A node whose events core is deferring for a far-future clock is reporting, with a clock that is wrong, so its item is
+`clock_suspect`, and it is not also labelled `node_offline` (the fix for that is a clock, not power): while that record
+is recent (`clock_window_s`) the silence stays stored as `node_offline` but is merged into the `clock_suspect` item,
+which then stands for the node's sensors with a count, as `node_offline` does. When the records stop (the node went
+quiet for good), `node_offline` shows.
+
 Judgement, not measurement: the default times and the backlog limit below are choices, not tuned values.
 """
 from __future__ import annotations
@@ -26,13 +45,11 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import ATTENTION_CAUSES, ATTENTION_SEVERITIES, conforming, redact
 from signalweave_sdk import seconds_since
-
-from .service import sort_key
 
 DOC = "docs/DEPLOYMENT.md, section Needs attention"
 
@@ -97,12 +114,19 @@ class Condition:
 
 
 def reference(core: Any, wall: datetime) -> datetime:
-    """The time base of the list: wall-clock `wall`, unless the stored data runs over an hour ahead of it (simulated
-    or lab data), when it is the newest stored timestamp. Raising, expiring and ignoring all use this one base."""
-    latest = core.latest_ts()
-    if latest and parse_ts(latest) > wall + timedelta(hours=1):
-        return parse_ts(latest)
+    """The time base of the list: wall-clock `wall`, unless core's own receipt clock runs over an hour ahead of it
+    (simulated or lab data stored with a simulated `now`), when it is the receipt time of the newest arrival. It is
+    never taken from a node's event timestamp, so one node's wrong clock cannot move it. Raising, expiring and
+    ignoring all use this one base, and it is the clock `events.received_at` is on."""
+    row = core.db.execute("SELECT received_at FROM events ORDER BY rowid DESC LIMIT 1").fetchone()
+    if row and parse_ts(row[0]) > wall + timedelta(hours=1):
+        return parse_ts(row[0])
     return wall
+
+
+def _age(now: datetime, then: datetime) -> float:
+    """Seconds from `then` to `now` on the receipt clock; zero when `then` is ahead (core's clock stepped back)."""
+    return seconds_since(now, min(then, now))
 
 
 def issue_id(node: str, sensor: str, cause: str) -> str:
@@ -120,6 +144,13 @@ def _health_cause(state: str, error: str | None) -> str:
     return "failed" if state == "failed" else "degraded"
 
 
+class Arrival(NamedTuple):
+    """One stored report: when core received it (receipt clock) and its place in arrival order."""
+    at: datetime
+    meta: dict
+    row: int
+
+
 class Attention:
     def __init__(self, core: Any, thresholds: Thresholds | None = None):
         self.core = core
@@ -135,11 +166,12 @@ class Attention:
             "SELECT x FROM n WHERE x IS NOT NULL").fetchall()
         return [r[0] for r in rows]
 
-    def _sensors(self, since: str) -> dict[str, list[str]]:
+    def _sensors(self, since: datetime) -> dict[str, list[str]]:
+        """Sensors that reported health since `since` (receipt clock; to the second, as the text is not fixed width)."""
         out: dict[str, list[str]] = {}
         for node, sensor in self.db.execute(
-                "SELECT DISTINCT node_id, sensor_id FROM events WHERE event_type='sensor.health' AND ts>=? "
-                "ORDER BY node_id, sensor_id", (since,)):
+                "SELECT DISTINCT node_id, sensor_id FROM events WHERE event_type='sensor.health' "
+                "AND substr(received_at, 1, 19) >= ? ORDER BY node_id, sensor_id", (format_ts(since)[:19],)):
             out.setdefault(node, []).append(sensor)
         return out
 
@@ -152,72 +184,94 @@ class Attention:
             out.setdefault(node, set()).add(sensor)
         return out
 
-    def _health_run(self, node: str, sensor: str, since: str) -> list[tuple[datetime, dict]]:
-        """Newest first: this sensor's latest health reports."""
-        rows = self.db.execute(
-            "SELECT ts, body FROM events WHERE event_type='sensor.health' AND ts>=? AND node_id=? AND sensor_id=? "
-            "ORDER BY ts DESC, event_id DESC LIMIT 50", (since, node, sensor)).fetchall()
-        return [(parse_ts(ts), conforming("sensor.health", json.loads(body).get("metadata", {}))) for ts, body in rows]
+    def _health_run(self, node: str, sensor: str, since: datetime | None) -> list[Arrival]:
+        """This sensor's latest health reports, last to arrive first (not by their timestamps)."""
+        sql = ("SELECT rowid, received_at, body FROM events WHERE event_type='sensor.health' AND node_id=? AND "
+               "sensor_id=?")
+        args: tuple = (node, sensor)
+        if since is not None:
+            sql, args = sql + " AND substr(received_at, 1, 19) >= ?", (*args, format_ts(since)[:19])
+        rows = self.db.execute(sql + " ORDER BY rowid DESC LIMIT 50", args).fetchall()
+        return [Arrival(parse_ts(at), conforming("sensor.health", json.loads(body).get("metadata", {})), row)
+                for row, at, body in rows]
+
+    def _status_head(self, node: str) -> Arrival | None:
+        """The last `node.status` of the node's supervisor to arrive (whatever its stamp), with its metadata."""
+        row = self.db.execute(
+            "SELECT rowid, received_at, body FROM events WHERE node_id=? AND sensor_id=? AND "
+            "event_type='node.status' ORDER BY rowid DESC LIMIT 1", (node, f"{node}-supervisor")).fetchone()
+        if row is None:
+            return None
+        return Arrival(parse_ts(row[1]), conforming("node.status", json.loads(row[2]).get("metadata", {})), row[0])
 
     def _backlog_since(self, node: str, newest: datetime) -> datetime:
-        """When the current run of reports with a backlog over the limit began (within the last 48 reports)."""
+        """When core received the first of the current run of reports (last to arrive first, the last 48) whose
+        backlog is over the limit."""
         since = newest
-        for (body,) in self.db.execute(
-                "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='node.status' "
-                "ORDER BY ts DESC, event_id DESC LIMIT 48", (node, f"{node}-supervisor")):
-            e = json.loads(body)
-            if (conforming("node.status", e.get("metadata", {}))["spool_backlog"] or 0) < self.th.backlog:
+        for received, body in self.db.execute(
+                "SELECT received_at, body FROM events WHERE node_id=? AND sensor_id=? AND event_type='node.status' "
+                "ORDER BY rowid DESC LIMIT 48", (node, f"{node}-supervisor")):
+            if (conforming("node.status", json.loads(body).get("metadata", {}))["spool_backlog"] or 0) \
+                    < self.th.backlog:
                 break
-            since = min(since, parse_ts(e["timestamp"]))
+            since = parse_ts(received)
         return since
 
     def _clock_nodes(self, now: datetime) -> dict[str, datetime]:
-        """Nodes whose events core recently deferred for a timestamp far ahead (core records it once an hour)."""
+        """Nodes whose events core recently deferred for a timestamp far ahead (core records it once an hour), with
+        the newest such record. The record's time is core's receipt clock."""
         out: dict[str, datetime] = {}
         for at, detail in self.core.db.execute(
                 "SELECT at, detail FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
             when = parse_ts(at)
-            if seconds_since(now, when) <= self.th.clock_window_s:
+            if _age(now, when) <= self.th.clock_window_s:
                 out.setdefault(json.loads(detail).get("node"), when)
         return out
 
     def _last_event(self, node: str) -> datetime | None:
-        row = self.db.execute("SELECT MAX(ts) FROM events WHERE node_id=?", (node,)).fetchone()
-        return parse_ts(row[0]) if row and row[0] else None
+        """When core last received anything from the node."""
+        row = self.db.execute("SELECT received_at FROM events WHERE rowid=(SELECT MAX(rowid) FROM events "
+                              "WHERE node_id=?)", (node,)).fetchone()
+        return parse_ts(row[0]) if row else None
 
     def conditions(self, now: datetime, arrived_by: datetime | None = None) -> list[Condition]:
+        """What is wrong at `now` (the list's receipt clock). `arrived_by` is accepted and ignored: receipts are
+        stamped on the same clock as `now`."""
         th, core = self.th, self.core
         out: list[Condition] = []
-        stale = timedelta(seconds=th.stale_after_s)
-        window = format_ts(now - timedelta(days=th.sensor_window_days))
-        sensors = self._sensors(sort_key(window))
+        window = now - timedelta(days=th.sensor_window_days)
+        sensors = self._sensors(window)
         listed = self._listed_sensors()  # a sensor that is already on the list is not dropped by the window
         for node, names in listed.items():
             sensors[node] = sorted(set(sensors.get(node, [])) | names)
         clocks = self._clock_nodes(now)
         nodes = self._nodes()
         for node in nodes:
-            report = core._current_report(node)
-            meta = conforming("node.status", report.get("metadata", {})) if report else {}
-            reported = parse_ts(report["timestamp"]) if report else None
-            runs = {s: self._health_run(node, s, "" if s in listed.get(node, ()) else sort_key(window))
+            head = self._status_head(node)
+            meta = head.meta if head else {}
+            runs = {s: self._health_run(node, s, None if s in listed.get(node, ()) else window)
                     for s in sensors.get(node, [])}
-            seen = [r[0][0] for r in runs.values() if r] + ([reported] if reported else [])
-            last = max(seen) if seen else self._last_event(node)  # any event: the window and pruning must not hide it
-            if last is not None and now - last > stale:
-                out.append(Condition(node, "", "node_offline", last + stale))
-            if reported and core.node_conflict(node, arrived_by or now):
-                out.append(Condition(node, "", "node_conflict", reported))
+            # the latest receipt of any event of the node (never a stamp); the window and pruning must not hide it
+            seen = [r[0] for r in runs.values() if r] + ([head] if head else [])
+            last = max(a.at for a in seen) if seen else self._last_event(node)
+            if last is not None and _age(now, last) > th.stale_after_s:
+                out.append(Condition(node, "", "node_offline", last + timedelta(seconds=th.stale_after_s)))
+            if head and core.node_conflict(node, now):
+                out.append(Condition(node, "", "node_conflict", head.at))
             if redact(node)[:64] in clocks:
                 out.append(Condition(node, "", "clock_suspect", clocks[redact(node)[:64]]))
-            if reported and (meta.get("spool_backlog") or 0) >= th.backlog:
-                out.append(Condition(node, "", "delivery_backlog", self._backlog_since(node, reported)))
+            if head and (meta.get("spool_backlog") or 0) >= th.backlog:
+                out.append(Condition(node, "", "delivery_backlog", self._backlog_since(node, head.at)))
             out += self._push_conditions(node, meta, now)
             for sensor, run in runs.items():
                 if run:
-                    out += self._sensor_conditions(node, sensor, run, now, stale)
+                    out += self._sensor_conditions(node, sensor, run, now)
                 else:  # its health events were pruned: it has not reported ok since, so the item stands
                     out += self._carried(node, sensor)
+        known = {redact(n)[:64] for n in nodes}
+        for node, when in clocks.items():  # deferred, never stored: core knows the node only by this record
+            if node not in known:
+                out.append(Condition(node, "", "clock_suspect", when))
         for node, first in self._gone_nodes(set(nodes)):  # every event of it was pruned: it has not reported since
             out.append(Condition(node, "", "node_offline", first))
         return out
@@ -232,29 +286,29 @@ class Attention:
         return [(n, parse_ts(f)) for n, f in self.db.execute(
             "SELECT node_id, first_seen FROM attention_issues WHERE cause='node_offline'") if n not in present]
 
-    def _sensor_conditions(self, node: str, sensor: str, run: list, now: datetime, stale: timedelta):
-        when, latest = run[0]
-        state = latest["state"]
+    def _sensor_conditions(self, node: str, sensor: str, run: list[Arrival], now: datetime):
+        latest = run[0]  # the last report to arrive
+        state = latest.meta["state"]
         if state in ("failed", "degraded"):
-            cause = _health_cause(state, latest["error"])
+            cause = _health_cause(state, latest.meta["error"])
             since, bad_s = self._episode(run, now)
             return [Condition(node, sensor, cause, since, bad_s)]
-        if state != "disabled" and now - when > stale:  # a heartbeat, "ok" or "recovered", that stopped
-            return [Condition(node, sensor, "no_data", when + stale)]
+        if state != "disabled" and _age(now, latest.at) > self.th.stale_after_s:  # a heartbeat that stopped
+            return [Condition(node, sensor, "no_data", latest.at + timedelta(seconds=self.th.stale_after_s))]
         return []
 
-    def _episode(self, run: list, now: datetime) -> tuple[datetime, float]:
-        """The flap rule. `run` is newest first and starts with a bad report. Walk back over it: a bad report counts
-        for the time until the next report (or now); ok time is a gap, and a gap of `flap_gap_s` or more ends the
-        episode. Returns when the episode began and how long it was bad."""
-        since, bad_s, gap_s, until = run[0][0], 0.0, 0.0, now
-        for ts, m in run:
-            span = max(0.0, (until - ts).total_seconds())
-            until = ts
-            if m["state"] in ("failed", "degraded"):
+    def _episode(self, run: list[Arrival], now: datetime) -> tuple[datetime, float]:
+        """The flap rule. `run` is last-arrived first and starts with a bad report. Walk back over it: a bad report
+        counts for the time until the next report (or now); ok time is a gap, and a gap of `flap_gap_s` or more ends
+        the episode. Returns when the episode began (receipt clock) and how long it was bad."""
+        since, bad_s, gap_s, until = run[0].at, 0.0, 0.0, now
+        for report in run:
+            span = max(0.0, (until - report.at).total_seconds())  # a receipt clock that stepped back adds nothing
+            until = min(until, report.at)
+            if report.meta["state"] in ("failed", "degraded"):
                 bad_s += span
                 gap_s = 0.0
-                since = ts
+                since = report.at
             else:
                 gap_s += span
                 if gap_s >= self.th.flap_gap_s:
@@ -262,12 +316,13 @@ class Attention:
         return since, bad_s
 
     def _push_conditions(self, node: str, meta: dict, now: datetime) -> list[Condition]:
+        # the newest command is the highest `seq` (it rises with every command), not the latest `issued`
         row = self.db.execute("SELECT state, issued FROM node_commands WHERE node_id=? AND state!='pending' "
-                              "ORDER BY issued DESC, seq DESC LIMIT 1", (node,)).fetchone()
+                              "ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
         if not row:
             return []
         state, issued = row[0], parse_ts(row[1])
-        if seconds_since(now, issued) > self.th.command_window_s:
+        if _age(now, issued) > self.th.command_window_s:
             return []
         if state == "rejected" or (state == "expired" and meta.get("remote_settings") is False):
             return [Condition(node, "", "push_refused", issued)]
@@ -292,10 +347,11 @@ class Attention:
             if row[5] is None:
                 touch.append(iid)
             # not seconds_since: it answers inf for a clock step back, which would end the hold at once
-            elif (now - parse_ts(row[5])).total_seconds() >= self.th.clear_after_s:
+            elif (now - parse_ts(row[5])).total_seconds() >= self.th.clear_after_s:  # signed: a step back holds
                 drop.append(iid)
-        expired = [r[0] for r in self.db.execute("SELECT issue_id FROM attention_ignored WHERE expires<=?",
-                                                 (format_ts(now),))]
+        # compared as times, not as text: format_ts drops trailing zeros, so the text of two times is not in order
+        expired = [r[0] for r in self.db.execute("SELECT issue_id, expires FROM attention_ignored")
+                   if parse_ts(r[1]) <= now]
         return raise_, touch, reset, drop, expired
 
     def evaluate(self, now: datetime, arrived_by: datetime | None = None) -> None:
@@ -330,15 +386,17 @@ class Attention:
         rows = self.db.execute("SELECT issue_id, node_id, sensor_id, cause, severity, first_seen FROM attention_issues "
                                "ORDER BY node_id, sensor_id, cause").fetchall()
         # only a node that is still silent stands for its sensors: a node_offline row in its clear hold means the node
-        # reports again, so it neither hides the sensors' own items nor counts them as suppressed
+        # reports again, so it neither hides the sensors' own items nor counts them as suppressed. A silent node whose
+        # clock is the reason (a clock_suspect row that is not in its hold) shows clock_suspect, not node_offline.
         held = {r[0] for r in self.db.execute("SELECT issue_id FROM attention_issues WHERE clear_since IS NOT NULL")}
         offline = {r[1] for r in rows if r[3] == "node_offline" and r[0] not in held}
+        clock = {r[1] for r in rows if r[3] == "clock_suspect" and r[0] not in held}
         by_node: dict[str, dict[str, Any]] = {}
         for iid, node, sensor, cause, severity, first in rows:
-            if cause == "node_offline" and iid in held:
+            if cause == "node_offline" and (iid in held or node in clock):
                 continue
             group = by_node.setdefault(node, {"node": node, "suppressed": 0, "issues": []})
-            if node in offline and cause != "node_offline":
+            if node in offline and cause != "node_offline" and not (cause == "clock_suspect" and iid not in held):
                 group["suppressed"] += 1
                 continue
             _, text, fix = TEXT[cause]
@@ -359,7 +417,7 @@ class Attention:
                            "warning": sum(i["severity"] == "warning" for i in active),
                            "ignored": len(shown) - len(active),
                            "suppressed": sum(g["suppressed"] for g in groups)},
-                "nodes_seen": len({r[1] for r in rows if r[3] == "node_offline"} | set(self._nodes())),
+                "nodes_seen": len({r[1] for r in rows} | set(self._nodes())),
                 "nodes": groups}
 
     # -- ignore (admin) ---------------------------------------------------------------------------------

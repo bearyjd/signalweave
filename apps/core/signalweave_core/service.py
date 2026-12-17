@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
 CREATE INDEX IF NOT EXISTS ix_events_status ON events(node_id, sensor_id) WHERE event_type='node.status';
+CREATE INDEX IF NOT EXISTS ix_events_health ON events(node_id, sensor_id) WHERE event_type='sensor.health';
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL,
   detail TEXT NOT NULL, hash TEXT NOT NULL);

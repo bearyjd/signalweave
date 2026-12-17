@@ -55,7 +55,7 @@ def test_a_node_clock_stepping_back_does_not_hide_a_failing_sensor(core):
 
 
 def test_the_same_step_when_core_stamps_arrival_with_the_stamp(core):
-    """The probe as first reported: ok at 1000, then failed at 600..840 (receipt = stamp, so core's own clock is back)."""
+    """The probe as first reported: ok at 1000, then failed at 600..840 (receipt = stamp: core's clock is back too)."""
     status(core, "n1", at(1000), at(1000))
     health(core, "n1", "cam", at(1000), at(1000), "ok")
     for s in range(600, 841, 60):
@@ -73,7 +73,6 @@ def test_a_recovered_sensor_is_not_kept_failed_by_a_stale_stamp(core):
     health(core, "n1", "cam", at(2000), at(5150), "ok")  # recovered, stamped by a clock that is 50 min behind
     status(core, "n1", at(2000), at(5150))
     shown(core, at(5160))  # the item enters its hold
-    found, out = shown(core, at(5160 + 700))
     status(core, "n1", at(2000 + 700), at(5160 + 700))
     health(core, "n1", "cam", at(2000 + 700), at(5160 + 700), "ok")
     found, out = shown(core, at(5160 + 701))
@@ -113,8 +112,9 @@ def test_the_clock_problem_gives_way_to_offline_when_the_node_goes_quiet_for_goo
     clock_node(core)
     shown(core, at(60))
     found, out = shown(core, at(60 + 7300))  # the last deferred event is over the clock window old
-    assert ("node_offline", None) in found and "clock_suspect" not in {c for c, _ in found}
-    assert found[("node_offline", None)]["fix"] == TEXT["node_offline"][2]
+    assert ("node_offline", None) in found and found[("node_offline", None)]["fix"] == TEXT["node_offline"][2]
+    assert [i["cause"] for i in out["nodes"][0]["issues"]] == ["node_offline"]  # the clock item is in its hold
+    assert not shown(core, at(60 + 7300 + 601))[0].keys() - {("node_offline", None)}
 
 
 def test_a_node_that_was_never_stored_but_is_deferred_is_still_listed(core):
