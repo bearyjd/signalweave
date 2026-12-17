@@ -253,6 +253,10 @@ settings a custom CA certificate, `secrets/ca.crt`. Checked once against Home As
 the same container network: counts and a presence entity appeared, updated, and the presence entity
 was removed on withdrawal.
 
+The states count real events only: simulated visits and simulated sensors never drive them. The "Data source"
+entity says what the last two days hold (`real`, `simulated only`, `mixed` or `none`), so zeros on a simulated-only
+first run are not read as a quiet street.
+
 ## When a node does not report
 - The edge log (`journalctl -u signalweave-edge`, or `podman logs`) says why it cannot use the broker, once, and
   again when the reason changes: the name does not resolve, the connection is refused or times out, the broker's

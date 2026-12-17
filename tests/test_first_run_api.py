@@ -172,3 +172,22 @@ def test_metrics_and_home_assistant_keep_simulated_apart(tmp_path):
     msgs = dict(homeassistant.messages(core, NOW, ZoneInfo("UTC")))
     assert msgs["signalweave/v1/state/vehicles_present"] == "1"  # the real camera's, not the simulated visits
     core.close()
+
+
+def test_home_assistant_labels_simulated_only_data_and_ignores_simulated_sensors(tmp_path):
+    from zoneinfo import ZoneInfo
+
+    from signalweave_core import homeassistant
+    build(tmp_path, simulated=True)
+    core = CoreService(str(tmp_path / "core.db"))
+    msgs = dict(homeassistant.messages(core, NOW, ZoneInfo("UTC")))
+    assert msgs["signalweave/v1/state/data_source"] == "simulated only"
+    assert msgs["signalweave/v1/state/silent_sensors"] == "0"  # simulated sensors are not silent real ones
+    assert json.loads(msgs["homeassistant/sensor/signalweave_data_source/config"])["name"] == "Data source"
+    core.close()
+    mixed = tmp_path / "m"
+    mixed.mkdir()
+    build(mixed, simulated=True, real=True)
+    core = CoreService(str(mixed / "core.db"))
+    assert dict(homeassistant.messages(core, NOW, ZoneInfo("UTC")))["signalweave/v1/state/data_source"] == "mixed"
+    core.close()

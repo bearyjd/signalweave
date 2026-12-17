@@ -17,7 +17,15 @@ from .service import CoreService
 DEVICE = {"identifiers": ["signalweave"], "name": "SignalWeave"}
 PREFIX = "signalweave/v1/state"
 SENSORS = {"arrivals_today": "Vehicle arrivals today", "vehicles_present": "Vehicles present",
-           "silent_sensors": "Silent sensors"}
+           "silent_sensors": "Silent real sensors", "data_source": "Data source"}
+
+
+def data_source(core: CoreService, now: datetime) -> str:
+    """Which kind of data the other states rest on, since they count real events only."""
+    c = core.synthetic_counts(format_ts(now - timedelta(days=2)), prefix="")
+    if c["real"] and c["simulated"]:
+        return "mixed"
+    return "real" if c["real"] else "simulated only" if c["simulated"] else "none"
 
 
 def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, str]]:
@@ -29,7 +37,9 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
         "arrivals_today": arrivals_by_day([e for e in evs if local_time(e, tz).date() == today], tz)
         .get(today.isoformat(), 0),
         "vehicles_present": core.vehicles_present(now, synthetic=False),
-        "silent_sensors": sum(s["stale"] for s in core.sensor_status(now).values()),
+        # simulated sensors are not real ones that went quiet
+        "silent_sensors": sum(s["stale"] for s in core.sensor_status(now).values() if not s["synthetic"]),
+        "data_source": data_source(core, now),
     }
     out = []
     for key, name in SENSORS.items():
