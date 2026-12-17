@@ -294,7 +294,8 @@ def test_metrics_stale_count_ignores_simulated_sensors(tmp_path):
     db = str(tmp_path / "core.db")
     core = CoreService(db)
     say(core, "n-gps", "n", synthetic=True, minutes_ago=300)  # silent simulated sensor
-    say(core, "n-cam", "n", synthetic=False, minutes_ago=300, kind="sensor.health", meta={"state": "ok", "poll_ms": 3.0})
+    say(core, "n-cam", "n", synthetic=False, minutes_ago=300, kind="sensor.health",
+        meta={"state": "ok", "poll_ms": 3.0})
     core.close()
     AuthStore(str(tmp_path / "auth.db"))
     app = create_app(db, str(tmp_path / "auth.db"), secure_cookie=False, metrics_token="tok")
