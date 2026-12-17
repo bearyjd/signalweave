@@ -172,6 +172,29 @@ wait_edge_events() {  # more than 3 events from the edge reached core after <ts>
   local n; n=$(core_q "select count(*) from events where node_id='$NODE' and ts>'$1'")
   isint "$n" && [ "$n" -gt 3 ]
 }
+delivery_dump() {  # <since-ts>: when the edge is not "back", show what it stored and what core kept or refused
+  # never aborts (set -e is on): the caller still has to report its own failure
+  echo "diag: waited for events after $1; edge spool, last 16 rows (seq sent event_id; type and time only while unsent):"
+  $ENGINE exec -i "$(ecid)" python - <<'PY' 2>&1 | sed 's/^/diag:   /' || echo "diag: the spool could not be read"
+import json, sqlite3
+db = sqlite3.connect("/data/spool.db")
+q = "select seq, sent, substr(event_id,1,8), payload from spool order by seq desc limit 16"
+for seq, sent, ref, payload in reversed(db.execute(q).fetchall()):
+    d = json.loads(payload) if payload else {}  # an acknowledged row keeps only its id
+    print(seq, sent, ref, d.get("event_type", ""), d.get("timestamp", ""))
+PY
+  echo "diag: core, last 16 events stored (received_at ts type sensor event_id) and last 12 audit rows:"
+  $ENGINE exec -i "$(scid core)" python - "$NODE" <<'PY' 2>&1 | sed 's/^/diag:   /' || echo "diag: core could not be read"
+import sqlite3, sys
+db = sqlite3.connect("/data/core.db")
+q = ("select received_at, ts, event_type, sensor_id, substr(event_id,1,8) from events where node_id=? "
+     "order by rowid desc limit 16")
+for row in reversed(db.execute(q, (sys.argv[1],)).fetchall()):
+    print(*row)
+for row in reversed(db.execute("select at, kind, detail from audit order by id desc limit 12").fetchall()):
+    print(*row)
+PY
+}
 now_ts() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
 health_count() {  # <state> <since-ts> <sensor-clause>: sensor.health events of that state
   core_q "select count(*) from events where node_id='$NODE' and event_type='sensor.health' and ts>'$2' and $3 and json_extract(body,'\$.metadata.state')='$1'"
@@ -524,10 +547,11 @@ LASTSEQ=$CTRL
 # --- 3. restart of the edge container keeps the applied state ---------------------------------------------------
 # state now: wx disabled. Restart (same container), then recreate (new container, same volume).
 S0=$($ENGINE inspect "$(ecid)" --format '{{.State.StartedAt}}')
+SPOOL_BEFORE=$(spool_q "select max(seq) from spool")   # for the failure report below
 T1=$(now_ts)
 $ENGINE restart -t 5 "$(ecid)" >/dev/null || die "edge restart"
 [ "$($ENGINE inspect "$(ecid)" --format '{{.State.StartedAt}}')" != "$S0" ] && edge_running && ok "edge process was restarted (StartedAt changed)" || die "restart did not restart the container"
-wait_until 90 wait_edge_events "$T1" || die "edge did not come back after restart"
+wait_until 90 wait_edge_events "$T1" || { echo "diag: last spool seq before the restart: $SPOOL_BEFORE"; delivery_dump "$T1"; die "edge did not come back after restart"; }
 [ "$(rj "d['adapters']['$SENSOR']")" = "False" ] && [ "$(rj "d['last_seq']")" = "$LASTSEQ" ] \
   && ok "restart: remote.json kept (disabled, last_seq=$LASTSEQ)" || soft_fail "remote.json after restart: $(remote_json)"
 disabled_seen() { local n; n=$(health_count disabled "$1" "sensor_id='$SENSOR'"); isint "$n" && [ "$n" -ge 1 ]; }
@@ -540,10 +564,10 @@ adapter_is disabled && ok "restart: $SENSOR still reported disabled (not ok, not
 # the log survives a restart, so this shows only that no further 'applied' line appeared (a second apply would add one)
 [ "$(applied_lines "$SEQ3")" = 1 ] && [ "$(applied_lines "$CTRL")" = 1 ] \
   && ok "restart: nothing was applied a second time (still one 'applied' line each for $SEQ3 and $CTRL)" || soft_fail "restart re-applied: $SEQ3 $(applied_lines "$SEQ3")x, $CTRL $(applied_lines "$CTRL")x"
-T2=$(now_ts)
 down_edge
+T2=$(now_ts)   # after "down": the old container can add nothing now
 up_edge "edge up (recreate)"
-wait_until 90 wait_edge_events "$T2" || die "edge did not come back after recreate"
+wait_until 90 wait_edge_events "$T2" || { delivery_dump "$T2"; die "edge did not come back after recreate"; }
 [ "$(rj "d['adapters']['$SENSOR']")" = "False" ] && [ "$(rj "d['last_seq']")" = "$LASTSEQ" ] \
   && ok "recreated container: remote.json persisted on the edge's own volume" || soft_fail "remote.json after recreate: $(remote_json)"
 wait_until 40 disabled_seen "$T2" && ok "recreate: core received a 'disabled' health event for $SENSOR" || soft_fail "recreate: no disabled health event for $SENSOR"
@@ -557,8 +581,12 @@ adapter_is disabled && ok "recreate: $SENSOR still disabled" || soft_fail "after
 down_edge
 $PY -c "import secrets; print(secrets.token_urlsafe(48))" > "$EDGE_SECRETS/command.key"; chmod 644 "$EDGE_SECRETS/command.key"
 cmp -s "$EDGE_SECRETS/command.key" "$tmp/good.key" && die "test setup: keys equal"
+# Read the clock after "down" and before "up", as for the recreate above: the edge sends a burst when it starts and
+# then only a few events (usually 3) at each whole minute, so a later reading can miss the burst and leave too few
+# events in 90 s.
+T3=$(now_ts)
 up_edge "edge up with other key"
-T3=$(now_ts); wait_until 90 wait_edge_events "$T3" || die "edge not back with other key"
+wait_until 90 wait_edge_events "$T3" || { delivery_dump "$T3"; die "edge not back with other key"; }
 SEQ4=$(push_seq "{\"adapters\":{\"$SENSOR\":{\"enabled\":true}}}"); isint "$SEQ4" || die "push 4 failed: $SEQ4"
 # wait until core has published it at least twice while the edge is up and subscribed
 wait_until 40 pub_set "$SEQ4" || die "core never published command $SEQ4"
@@ -587,10 +615,11 @@ wait_until 40 adapter_is ok && [ "$(rj "d['adapters']['$SENSOR']")" = "True" ] &
 # --- 5. node without SW_COMMAND_KEY ---------------------------------------------------------------------------------
 down_edge
 EDGE_KEY_FILE=/dev/null
+# 180 s, not 90: with five stacks running at once on one machine this step once took longer than 90 s. The start
+# time was then read after "up", which may explain it: it passed alone every time and the cause was not proven.
+T5=$(now_ts)   # before "up", as for T3
 up_edge "edge up without key"
-# 180 s, not 90: with five stacks running at once on one machine this restart once took longer than 90 s (seen once,
-# the same step passed alone every time; the cause was not found, the edge log was empty)
-T5=$(now_ts); wait_until 180 wait_edge_events "$T5" || die "edge not back without key (container: $($ENGINE ps -a --filter "name=${EDG}" --format '{{.Names}} {{.Status}}' | tr '\n' ';'))"
+wait_until 180 wait_edge_events "$T5" || { delivery_dump "$T5"; die "edge not back without key (container: $($ENGINE ps -a --filter "name=${EDG}" --format '{{.Names}} {{.Status}}' | tr '\n' ';'))"; }
 # an empty key file (/dev/null) is the deliberate "off" switch: no warning is logged for it by design
 keysize=$($ENGINE exec "$(ecid)" sh -c 'wc -c < /run/sw/command.key' 2>/dev/null | tr -d ' ') || keysize=ERR
 [ "$keysize" = 0 ] && ok "edge started with an empty command key (SW_COMMAND_KEY unset)" || soft_fail "edge key file size: $keysize"
