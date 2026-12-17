@@ -66,8 +66,9 @@ LEFTOVERS = """() => [
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
-  // the list belongs to whoever is signed in; with nobody signed in it is empty, and it never has admin buttons for a viewer
-  ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent ? ["attention"] : []),
+  // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
+  ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
+      ? ["attention"] : []),
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
@@ -109,7 +110,8 @@ def attention_panel(page, tab, role: str) -> None:
             route.fulfill(content_type="application/json", body=answer[0])
         else:
             posts.append((route.request.url[len(URL):], route.request.post_data_json, route.request.headers))
-            answer[0] = made_up([{**ISSUE, "ignored": "ignore" in route.request.url and "unignore" not in route.request.url}])
+            ignoring = route.request.url.endswith("/api/attention/ignore")
+            answer[0] = made_up([{**ISSUE, "ignored": ignoring}])
             route.fulfill(content_type="application/json", body=json.dumps({"ignored_until": "2026-01-02T00:00:00Z"}))
 
     def refresh() -> None:  # leave the Overview and come back: that asks the server again
@@ -133,7 +135,8 @@ def attention_panel(page, tab, role: str) -> None:
           and page.evaluate("() => window.pwned === undefined"))
     check(f"{role} attention: each item has one fix step", box.locator("li").count() == 2
           and box.inner_text().count("What to do:") == 2)
-    check(f"{role} attention: the suppressed count is shown", "3 more items on this node are hidden" in box.inner_text())
+    check(f"{role} attention: the suppressed count is shown",
+          "3 more items on this node are hidden" in box.inner_text())
     buttons = box.locator("button")
     if role != "admin":
         check(f"{role} attention: no ignore button", buttons.count() == 0, buttons.count())
