@@ -241,7 +241,7 @@
     arriving last won); a failed request (network) kept the old frame behind the editor, and so did a frame that cannot be decoded; a click on a
     map with no size gave `NaN` corners. New checks in `tests/dashboard_smoke.py` (`preview_editor`): overlapping refreshes, failed request,
     undrawable frame, no-size map, draw and save by the settings push (answered by the test, nothing written), reload, the masked zone never
-    shown (`SW_MASKED_ZONE`, else not run), frame and blob dropped on sign-out. With the fixes: 76 passed, 0 failed. Each fix broken on purpose
+    shown (`SW_MASKED_ZONE`, else not run), frame and blob dropped on sign-out. With the fixes: 77 passed, 0 failed (a review found the overlap check read only the map's viewBox, so deleting `if (gen !== previewGen) return;` still passed; it now also checks the visible `#preview` image is the newer frame, and that mutation fails it: 76 passed, 1 failed). Each fix broken on purpose
     in `app.js`: the generation taken after the fetch fails the overlap check; no catch around the fetch fails "no stale frame after a failed
     request" (and "no script errors"); no drop on an undrawable frame fails its check; no size guard fails the no-size check (1 corner);
     sign-out without revoking the frame fails the sign-out check (`alive`). The masked-zone check was not broken on purpose (no code of the

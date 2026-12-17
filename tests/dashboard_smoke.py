@@ -264,6 +264,9 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
         page.wait_for_timeout(800)
     check("preview editor: an older refresh answered last does not replace the newer frame",
           view_box() == "0 0 640 1280", view_box())
+    shape = page.evaluate(
+        "() => { const i = document.getElementById('preview'); return [i.naturalWidth, i.naturalHeight]; }")
+    check("preview editor: the visible preview image is still the newer (tall) frame", shape == [32, 64], shape)
     mode[0] = "ok"
 
     # a request that fails, and a frame that cannot be drawn, leave no old frame behind
