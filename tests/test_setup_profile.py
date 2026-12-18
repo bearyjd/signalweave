@@ -318,3 +318,20 @@ def test_main_passes_the_profile_retention_to_the_running_stack(tmp_path):
                     "--profile", str(f), "--retention", "short=3"], host=h, out=out) == 0
     call = next(a for a in h.argv if "set_retention" in " ".join(a))
     assert json.loads(call[-1]) == {"standard": 45, "short": 3}
+
+
+@pytest.mark.parametrize("host", ["my_host", "*.lan", "sw.lan."])
+def test_check_json_still_reports_bad_typed_host_and_node_as_rows(tmp_path, host):
+    out = Tty(False)
+    code = si.main(["--check", "--json", "--host", host, "--node", "Bad_Node", "--secrets", str(tmp_path / "s")],
+                   host=FakeHost(tmp_path), out=out)
+    data = json.loads(out.getvalue())          # structured output, not a profile sentence
+    assert code == 1 and any(r["status"] == "fail" for r in data["checks"])
+
+
+def test_typed_host_that_is_not_allowed_is_not_saved_to_a_profile(tmp_path):
+    out = Tty(False)
+    f = tmp_path / "p.toml"
+    assert si.main(["--no-start", "--host", "my_host", "--save-profile", str(f), "--secrets", str(tmp_path / "s")],
+                   host=FakeHost(tmp_path), out=out) == 1
+    assert not f.exists()

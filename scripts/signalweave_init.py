@@ -804,10 +804,11 @@ def choices(a: argparse.Namespace):
             given.retention[key] = int(days)
         except ValueError:
             raise sp.ProfileError("bad_value") from None
+    # Typed hosts and node ids are not checked here: the preflight reports them as rows (so --check --json stays
+    # structured) and a saved profile is validated when written. Typed retention has no preflight row, so check it now.
+    sp.validate(sp.Profile(retention=given.retention))
     base = sp.load(Path(a.profile)) if a.profile else sp.Profile()
-    out = sp.merge(base, given)
-    sp.validate(out)  # a typed value is held to the same rules as a file
-    return out
+    return sp.merge(base, given)
 
 
 def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
