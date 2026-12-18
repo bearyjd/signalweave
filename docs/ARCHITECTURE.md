@@ -700,8 +700,8 @@ that could start collection (ADR-0010).
    Renewal is an explicit admin action and never turns anything on; the admin's ordinary adapter switch does that, so the
    new direction stays a deliberate act. Core cannot make a node stop that has pushes off or is offline; it says "stop
    sent, waiting" and the needs-attention list still shows the node.
-4. *Consent clock.* Judged by the wall clock but never earlier than the latest time seen (`consent_seen`), which only
-   moves by steps of up to 7 days: a clock set back cannot revive or stretch a consent, a clock set forward ends it early
+4. *Consent clock.* Judged by the wall clock but never earlier than the latest time seen (`consent_seen`), which moves at
+   once by steps of up to 7 days and, after a longer jump, only once a second reading follows within 7 days: a clock set back cannot revive or stretch a consent, a clock set forward ends it early
    (the safe side), and one wild reading cannot hold the clock in the future for good. Expiry is a latch (state
    `expired`), so no later reading un-expires it.
 5. *Forget.* One request counts (changes nothing, not even the audit log); a second with `confirm: "forget"` and the

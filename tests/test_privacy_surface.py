@@ -260,3 +260,40 @@ def test_forget_updates_rollups(core):
     put(core, "n1", "w1", "weather.observation", d(hours=1), {"temp_c": 1.0, "raining": True})
     ps.forget(core, d(2), "ann", expect=1, sensor="w1")
     assert core.verify_rollups()
+
+
+# -- review fixes ------------------------------------------------------------------------------------
+def test_statement_claims_stopped_only_once_the_node_applied_the_stop(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    assert ps.consent_sweep(core, d(31)) == 1  # queued, not applied
+    text = [i["text"] for i in ps.statement(core, d(31), "production")["items"] if i["id"] == "consent"][0]
+    assert "is stopped" not in text and "waiting" in text
+    core.db.execute("UPDATE node_commands SET state='applied'")
+    ps.consent_sweep(core, d(31, minutes=1))
+    text = [i["text"] for i in ps.statement(core, d(31, minutes=1), "production")["items"] if i["id"] == "consent"][0]
+    assert "collection is stopped" in text
+
+
+def test_guard_works_again_after_a_gap_longer_than_a_week(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    ps.consent_sweep(core, d(1))
+    ps.consent_sweep(core, d(10))  # the core was off for 9 days: this reading is not yet trusted
+    ps.set_consent(core, "n1", "gps1", 30, d(10), "ann")
+    ps.consent_sweep(core, d(11))  # a second reading in step confirms it
+    ps.consent_sweep(core, d(11, hours=1))
+    view = ps.consents_view(core, d(2))["consents"][0]  # clock set back 9 days
+    assert view["remaining_s"] == 28 * 86400 + 23 * 3600  # judged from day 11, not day 2
+
+
+def test_one_wild_forward_reading_still_does_not_hold_the_clock(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    ps.consent_sweep(core, d(1))
+    ps.consent_sweep(core, d(3650))
+    ps.consent_sweep(core, d(2))
+    ps.consent_sweep(core, d(3))
+    assert ps.consents_view(core, d(3))["consents"][0]["state"] == "expired"  # latch from the wild reading
+    ps.set_consent(core, "n1", "gps1", 30, d(3), "ann")
+    assert ps.consents_view(core, d(3))["consents"][0]["ends"] == format_ts(d(33))

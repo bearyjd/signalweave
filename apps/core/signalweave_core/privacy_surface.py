@@ -69,19 +69,32 @@ def _put(c, key: str, value: Any) -> None:
 def clock(c, now: datetime, *, advance: bool = False) -> datetime:
     """The time consent is judged by: the wall clock, but never earlier than the latest time seen. A clock set back
     cannot bring an expired consent to life or stretch a running one; a clock set forward expires consents early,
-    which is the safe side. Only steps of up to a week move the stored time, so one wild reading cannot hold the
-    consent clock far in the future for good."""
-    seen_s = _get(c, "consent_seen")
+    which is the safe side. A step forward of up to a week moves the stored time at once. A longer step (core down
+    for weeks, or one wild reading) is only noted as a candidate: the stored time follows it once a second reading
+    comes within a week after it, so one wild reading cannot hold the consent clock in the future, and a real long
+    gap does not freeze the clock-set-back guard for good."""
+    seen_s, cand_s = _get(c, "consent_seen"), _get(c, "consent_cand")
     seen = parse_ts(seen_s) if seen_s else None
+    cand = parse_ts(cand_s) if cand_s else None
+    new_cand = cand
     if seen is None:
         eff, new = now, now
     else:
         eff = max(now, seen)
         step = (now - seen).total_seconds()  # signed: seconds_since reads a backward step as infinite
-        new = now if 0 < step <= MAX_TRUSTED_STEP.total_seconds() else seen
-    if advance and (seen is None or new != seen):
+        new = seen
+        if 0 < step <= MAX_TRUSTED_STEP.total_seconds():
+            new, new_cand = now, None
+        elif step > 0:
+            since_cand = (now - cand).total_seconds() if cand else 0.0
+            if 0 < since_cand <= MAX_TRUSTED_STEP.total_seconds():
+                new, new_cand = now, None  # a second reading in step with the first long jump confirms it
+            else:
+                new_cand = now
+    if advance and (seen is None or new != seen or new_cand != cand):
         with c.db:
             _put(c, "consent_seen", format_ts(new))
+            _put(c, "consent_cand", format_ts(new_cand) if new_cand else None)
     return eff
 
 
@@ -225,8 +238,11 @@ def statement(c, now: datetime, profile: str) -> dict[str, Any]:
         what = f"{r['node_id']}/{r['sensor_id']}"
         if r["state"] == "active":
             items.append({"id": "consent", "text": f"Consent for {what} ends {r['ends']}."})
-        else:
+        elif r["stopped"]:
             items.append({"id": "consent", "text": f"Consent for {what} ended {r['ends']}; collection is stopped."})
+        else:
+            items.append({"id": "consent",
+                          "text": f"Consent for {what} ended {r['ends']}; the stop was sent, waiting for the node."})
     return {"level": retention_level(c), "profile": profile, "items": items, "consents": view["consents"]}
 
 
