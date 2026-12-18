@@ -335,3 +335,17 @@ def test_typed_host_that_is_not_allowed_is_not_saved_to_a_profile(tmp_path):
     assert si.main(["--no-start", "--host", "my_host", "--save-profile", str(f), "--secrets", str(tmp_path / "s")],
                    host=FakeHost(tmp_path), out=out) == 1
     assert not f.exists()
+
+
+def test_edge_save_profile_keeps_the_server_retention_and_stack_choices(tmp_path, capsys):
+    cfg = tmp_path / "edge.toml"
+    firstrun.main(["init", "--config", str(cfg), "--node-id", "porch"])
+    full = tmp_path / "full.toml"
+    full.write_text('version = 1\n[server]\napi_port = 9443\nhosts = ["sw.lan"]\nstack = "full"\n'
+                    '[retention]\nstandard = 90\n[edge]\nnode_id = "old"\n[sensors]\ngps = "real"\n')
+    assert firstrun.main(["save-profile", str(full), "--config", str(cfg)]) == 0
+    prof = sp.load(full)
+    assert prof.api_port == 9443 and prof.hosts == ["sw.lan"] and prof.stack == "full"
+    assert prof.retention == {"standard": 90}
+    assert prof.node_id == "porch" and prof.sensors["gps"] == "simulated"   # the edge choices are the new ones
+    assert "replaced" in capsys.readouterr().out

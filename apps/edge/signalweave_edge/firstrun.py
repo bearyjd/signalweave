@@ -292,8 +292,16 @@ def main(argv: list[str] | None = None) -> int:
                 init(path, a.node_id or "node-1", a.force)
                 print(f"wrote {path}: all sensors simulated. Start the node, then switch sensors one at a time.")
         elif a.cmd == "save-profile":
-            state = setup_profile.write(a.file, profile_of(path))
-            print(f"{a.file}: {state} (node id and sensor choices only; zones and settings stay in {path})")
+            prof = profile_of(path)
+            if a.file.exists():  # one profile serves server and edge: keep the sections this command does not own
+                try:
+                    prof = setup_profile.merge(setup_profile.load(a.file), prof)
+                except setup_profile.ProfileError:
+                    raise setup_profile.ProfileError("exists_not_profile") from None
+                prof.sensors = profile_of(path).sensors  # the config is the truth for sensors, not the old file
+            state = setup_profile.write(a.file, prof)
+            print(f"{a.file}: {state} (node id and sensor choices updated; other sections kept; "
+                  f"zones and settings stay in {path})")
         elif a.cmd == "use":
             use(path, a.sensor_id, a.adapter_type, dict(parse_setting(s) for s in a.set))
             print(f"{a.sensor_id} is now {a.adapter_type}. Restart the node to apply it (old file: {path}.bak).")
