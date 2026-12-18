@@ -779,11 +779,11 @@ def analytics_cards(page, tab, role: str) -> None:
             arg="|".join(d["lines"]))
         cells = page.locator("#baseline td")
         tag = f"{role} analytics ({source})"
+        labels = cells.evaluate_all("(c) => c.map((x) => x.getAttribute('aria-label') || '')")
         check(f"{tag}: the grid has 7 rows of 24 cells, each with a text and an aria-label",
               page.locator("#baseline tr").count() == 8 and cells.count() == 168 and all(want)
-              and all(a.strip() for a in cells.evaluate_all("(c) => c.map((x) => x.getAttribute('aria-label'))")))
+              and all(a.strip() for a in labels))
         learning = [i for i, v in enumerate(want) if v == "?"]
-        labels = cells.evaluate_all("(c) => c.map((x) => x.getAttribute('aria-label'))")
         check(f"{tag}: a learning cell says '?' and 'still learning'; a ready cell says its typical value",
               all("still learning" in labels[i] for i in learning)
               and all("typical" in labels[i] for i in range(168) if i not in learning),

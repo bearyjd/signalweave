@@ -419,4 +419,10 @@
   +05:30, -03:30 and southern DST, near spring-forward and fall-back days, against a reference that walks real UTC hours; clock steps back
   and forward; a long downtime; 23- and 25-hour days; the missing and the repeated hour), tests/test_digest_api.py (roles, bad arguments,
   an outage on real data through the API). Mutation checks: 17 mutants of the new code, 15 caught by the tests, 2 equivalent (merging of touching
-  stretches, clipping an outage end to now: neither changes any answer). Browser results: see the smoke note below.
+  stretches, clipping an outage end to now: neither changes any answer). Browser (Playwright, Chromium; API on 28990 with the 30-day simulated database, a real camera with 16 days of history,
+  an outage and a quiet hour, admin and viewer accounts): 222 passed, 0 failed, 3 not run (masked zone not set; real walk start needs
+  SW_WRITE_TESTS). New checks per account and per source (real, simulated, all): the 7x24 grid with a text and an aria-label in every cell
+  (120 cells still learning on the real source), learning cells say so, the digest lines equal the server's, the unusual table equals the
+  server's, no incomplete hour is called unusual, one tab stop, arrow keys, edge. Each broken on purpose in a copy of `app.js`: learning cell
+  shown as 0, no aria-label, every cell a tab stop (4 failed), digest ignoring the source, a digest line dropped: all five fail the run (3 by
+  waiting for the page to match the API until time out). Not measured: a screen reader, other browsers, real data, a Pi.
