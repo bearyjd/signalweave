@@ -286,3 +286,41 @@ def test_the_api_captures_the_previous_value_checks_roles_and_reverts(tmp_path):
     assert cmds[done.json()["seq"]]["actor"] == "admin"
     again = admin.post("/api/nodes/n/settings/revert", json=body, headers=h)
     assert again.status_code == 409 and again.json()["detail"] == REVERT_REFUSALS["already_reverted"]
+
+
+def test_previous_follows_earlier_pending_and_applied_pushes_not_only_the_last_report(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from signalweave_api.app import create_app
+    from signalweave_api.auth import AuthStore
+
+    db, auth, pw = str(tmp_path / "c.db"), str(tmp_path / "a.db"), "a long enough password"
+    AuthStore(auth).set_user("admin", pw, "admin")
+    core, now = CoreService(db), datetime.now(timezone.utc)
+    for e in Rig().tick():
+        e["timestamp"] = format_ts(now)
+        core.ingest(json.dumps(e), now)
+    core.close()
+    c, h = TestClient(create_app(db, auth, secure_cookie=False), base_url="http://localhost"), {"x-signalweave": "1"}
+    c.post("/api/login", json={"username": "admin", "password": pw}, headers=h)
+
+    def post(on):
+        return c.post("/api/nodes/n/settings", json={"adapters": {"s1": {"enabled": on}}}, headers=h).json()["seq"]
+
+    def previous(seq):
+        core = CoreService(db)
+        try:
+            row = core.db.execute("SELECT previous FROM node_command_meta WHERE node_id='n' AND seq=?",
+                                  (seq,)).fetchone()
+            return json.loads(row[0])["adapters"]["s1"]["enabled"]
+        finally:
+            core.close()
+
+    a = post(False)   # A is still waiting: B must see s1 as off, though the node still reports it on
+    b = post(True)
+    assert previous(a) is True and previous(b) is False
+    core = CoreService(db)
+    answer(core, "n", a, "applied", when=now)  # applied but not yet reported again
+    core.close()
+    d = post(False)
+    assert previous(d) is True  # B (on) is still pending: it is what the node will have

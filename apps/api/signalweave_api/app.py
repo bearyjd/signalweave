@@ -317,10 +317,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return c.node_status(reference(c), arrived_by=now())
 
     def previous_settings(c: CoreService, node: str, settings: dict) -> dict | None:
-        """What the node reported before this push, in the same vocabulary, so that the push can be reverted. None
+        """What the node had before this push (its last report, overlaid with its own pending and applied commands
+        that the report may not show yet), in the same vocabulary, so that the push can be reverted. None
         if any part is unknown (never reported, or a camera with no zones: a push cannot make zones empty)."""
         prev: dict = {}
+        sent = c.commanded_settings(node)
         enabled = {a["sensor_id"]: a["enabled"] for a in adapters(None, c) if a["node_id"] == node}
+        enabled.update({s: v["enabled"] for s, v in sent["adapters"].items() if s in enabled})
         for sensor in settings.get("adapters", {}):
             if sensor not in enabled:
                 return None
@@ -329,6 +332,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         for z in current_zones(c):
             if z["node_id"] == node:
                 reported.setdefault(z["sensor_id"], []).append({"name": z["zone"], "polygon": z["polygon"]})
+        reported.update({s: zs for s, zs in sent["zones"].items() if s in reported})
         for sensor in settings.get("zones", {}):
             if sensor not in reported:
                 return None

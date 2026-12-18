@@ -417,6 +417,16 @@ class CoreService:
                         "result_text": PUSH_RESULTS[result], "reason": r[4]})
         return out
 
+    def commanded_settings(self, node: str) -> dict[str, dict]:
+        """What the node's own pending and applied commands say, oldest first, newer over older, per sensor. The
+        node's last report can be older than these (reports come hourly), so a push must start from this view."""
+        out: dict[str, dict] = {"adapters": {}, "zones": {}}
+        for (raw,) in self.db.execute("SELECT settings FROM node_commands WHERE node_id=? "
+                                      "AND state IN ('pending', 'applied') ORDER BY seq", (node,)).fetchall():
+            for kind in out:
+                out[kind].update(json.loads(raw).get(kind, {}))
+        return out
+
     def revert_blocker(self, node: str, seq: int) -> str | None:
         """Why command `seq` of `node` cannot be reverted now (a key of `REVERT_REFUSALS`), or None. Reverting
         undoes only a push the node applied, only once, and only while nothing newer touches the same sensors:
