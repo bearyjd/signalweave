@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from signalweave_events import parse_ts
 from signalweave_events.commands import COMMAND_VERSION, MIN_KEY_LENGTH, sign
 
-from . import homeassistant
+from . import homeassistant, privacy_surface
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import MAX_PAYLOAD, CoreService
@@ -167,6 +167,11 @@ def main() -> None:
                 publish_commands(core, keys_dir, lambda t, p: c.publish(t, p, qos=1), datetime.now(timezone.utc))
             except Exception:  # noqa: BLE001 - a settings problem must not stop ingest
                 log.exception("could not publish commands")
+            try:  # ends the consent that has run out, and queues the command that stops the collection
+                privacy_surface.consent_sweep(core, datetime.now(timezone.utc))
+            except Exception:  # noqa: BLE001 - tried again at the next tick
+                log.exception("consent sweep failed")
+                core.db.rollback()
             next_commands = time.monotonic() + COMMAND_EVERY_S
         if home_assistant and c.is_connected() and time.monotonic() >= next_publish:
             try:

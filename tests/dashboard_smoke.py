@@ -63,10 +63,11 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "storage", "nodes", "adapters", "cmdmsg", "commands",
-      "retention", "retentionmsg", "datamsg", "chain", "audit", "lab", "maintnode", "maintmsg"]
+      "retention", "retentionmsg", "datamsg", "privacy", "levelmsg", "consents", "consentmsg", "forgetmsg",
+      "chain", "audit", "lab", "maintnode", "maintmsg"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, "
-                                   + "#maintenancetools, .admin")]
+                                   + "#maintenancetools, #privacycard, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
@@ -247,6 +248,130 @@ def with_maintenance(answer: str, items: list[dict]) -> str:
     out["maintenance"] = items
     out["counts"]["maintenance"] = len(items)
     return json.dumps(out)
+
+
+PRIVACY = {"level": "standard", "profile": "production", "levels": ["minimal", "standard", "extended"],
+           "consents": [], "items": [
+               {"id": "keep-standard", "text": "Standard data is kept for 90 days. <img src=x onerror=window.pwned=1>"},
+               {"id": "consent", "text": "Consent for edge-1/gps ends 2026-02-01T00:00:00Z."}]}
+CONSENTS = {"days": [30, 90, 365], "consents": [
+    {"node_id": "edge-1", "sensor_id": "gps", "state": "active", "ends": "2026-02-01T00:00:00Z",
+     "remaining_s": 5, "stopped": False},
+    {"node_id": "edge-1", "sensor_id": "wifi", "state": "expired", "ends": "2026-01-01T00:00:00Z",
+     "remaining_s": 0, "stopped": True}],
+    "without_deadline": [{"node_id": "edge-2", "sensor_id": "cam"}]}
+
+
+def privacy_panel(page, tab, role: str) -> None:
+    """The privacy statement on the Overview and, for an admin, the controls. The server's answers are made up here."""
+    posts, asked, outcome = [], [], ["ok"]
+
+    def on_privacy(route) -> None:
+        route.fulfill(content_type="application/json", body=json.dumps(PRIVACY))
+
+    def on_other(route) -> None:
+        req = route.request
+        asked.append(req.url[len(URL):])
+        if req.method == "GET":
+            route.fulfill(content_type="application/json", body=json.dumps(CONSENTS))
+            return
+        body = req.post_data_json
+        posts.append((req.url[len(URL):], req.method, body, req.headers))
+        if req.url.endswith("/forget"):
+            if "confirm" not in body:
+                route.fulfill(content_type="application/json", body=json.dumps(
+                    {"dry_run": True, "count": 0 if body.get("sensor") == "none" else 5,
+                     "by_type": {"sensor.health": 5}}))
+            elif outcome[0] == "changed":
+                route.fulfill(status=409, content_type="application/json",
+                              body='{"detail": "the data changed since the count: now 6"}')
+            else:
+                route.fulfill(content_type="application/json", body='{"dry_run": false, "removed": 5}')
+        else:
+            route.fulfill(content_type="application/json",
+                          body='{"ends": "2026-05-01T00:00:00Z", "level": "minimal", "applies": "next sweep"}')
+
+    page.route("**/api/privacy", on_privacy)
+    page.route("**/api/privacy/**", on_other)
+    tab("Activity")
+    with page.expect_response("**/api/privacy"):
+        tab("Overview")
+    page.wait_for_timeout(150)
+    card = page.locator("#privacycard")
+    check(f"{role} privacy: the statement is shown to every role, one sentence per line",
+          card.is_visible() and page.locator("#privacy li").count() == 2
+          and page.locator("#privacy li").first.inner_text().startswith("Standard data is kept for 90 days"),
+          page.locator("#privacy li").all_inner_texts())
+    check(f"{role} privacy: markup in the statement stays text",
+          page.locator("#privacy img").count() == 0 and page.evaluate("window.pwned") is None)
+    if role != "admin":
+        tab("Activity")
+        asked.clear()
+        page.wait_for_timeout(100)
+        check("viewer privacy: no controls are shown and no operator-only route is asked",
+              not page.locator("#privacycontrols").is_visible() and not any("consents" in a for a in asked), asked)
+        page.unroute("**/api/privacy")
+        page.unroute("**/api/privacy/**")
+        return
+    tab("Admin")
+    page.wait_for_selector("#consents tr td")
+    check("admin privacy: the controls are shown, with the level the server reports",
+          page.locator("#privacycontrols").is_visible() and page.input_value("#levelpick") == "standard"
+          and page.locator("#levelpick option").count() == 3)
+    texts = page.locator("#consents tr:has(td)").all_inner_texts()
+    check("admin privacy: each consent says when it ends, or that it ended and the sensor is stopped",
+          len(texts) == 3 and "consent ends 2026-02-01 00:00:00Z" in texts[0]
+          and "consent ended 2026-01-01 00:00:00Z; stopped" in texts[1] and "no deadline" in texts[2], texts)
+    page.select_option("#levelpick", "minimal")
+    page.click("#levelform button")
+    expect(page.locator("#levelmsg")).to_contain_text("next sweep")
+    check("admin privacy: a level change sends the level and says when it applies",
+          posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal"}) and posts[-1][3]["x-signalweave"] == "1",
+          posts[-1][:3])
+    page.locator("#consents tr:has(td)").nth(2).locator("select").select_option("90")
+    page.locator("#consents tr:has(td)").nth(2).locator("button", has_text="Set deadline").click()
+    expect(page.locator("#consentmsg")).to_contain_text("now ends")
+    check("admin privacy: setting a deadline sends the node, the sensor and the chosen days",
+          posts[-1][:3] == ("/api/privacy/consent", "POST", {"node_id": "edge-2", "sensor_id": "cam", "days": 90}),
+          posts[-1][:3])
+    check("admin privacy: an expired consent is renewed explicitly, and says it does not switch on",
+          "does not switch on" in page.locator("#consents tr:has(td)").nth(1).inner_text())
+    # forget: count first, nothing deleted until a confirmed second request
+    check("admin forget: the Forget button is off until a count has been made", page.locator("#forgetgo").is_disabled())
+    page.fill("#forgetform input[name=sensor]", "cam1")
+    page.click("#forgetcount")
+    expect(page.locator("#forgetmsg")).to_contain_text("5 events match")
+    check("admin forget: the count request carries no confirmation and enables Forget",
+          posts[-1][1:3] == ("POST", {"sensor": "cam1"}) and page.locator("#forgetgo").is_enabled(), posts[-1][2])
+    n = len(posts)
+    page.once("dialog", lambda d: d.dismiss())
+    page.click("#forgetgo")
+    page.wait_for_timeout(300)
+    check("admin forget: cancelling the confirmation deletes nothing", len(posts) == n)
+    page.fill("#forgetform input[name=zone]", "yard")
+    check("admin forget: changing the filter switches Forget off again", page.locator("#forgetgo").is_disabled())
+    page.click("#forgetcount")
+    expect(page.locator("#forgetmsg")).to_contain_text("5 events match")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#forgetgo")
+    expect(page.locator("#forgetmsg")).to_have_text("Deleted 5 events.")
+    check("admin forget: the confirmed request repeats the filter and the counted number",
+          posts[-1][2] == {"sensor": "cam1", "zone": "yard", "confirm": "forget", "expect": 5}, posts[-1][2])
+    check("admin forget: Forget is off again after a deletion", page.locator("#forgetgo").is_disabled())
+    outcome[0] = "changed"
+    page.click("#forgetcount")
+    expect(page.locator("#forgetmsg")).to_contain_text("5 events match")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#forgetgo")
+    expect(page.locator("#forgetmsg")).to_contain_text("data changed since the count")
+    page.fill("#forgetform input[name=sensor]", "none")
+    page.fill("#forgetform input[name=zone]", "")
+    page.click("#forgetcount")
+    expect(page.locator("#forgetmsg")).to_contain_text("0 events match")
+    check("admin forget: nothing to delete leaves Forget off", page.locator("#forgetgo").is_disabled())
+    page.unroute("**/api/privacy")
+    page.unroute("**/api/privacy/**")
+    tab("Overview")
 
 
 def maintenance_panel(page, tab, role: str) -> None:
@@ -445,6 +570,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     check("handover: the admin's late answers start no further request", previews[0] == 2, previews[0])
     attention_panel(page, tab, "viewer")
     maintenance_panel(page, tab, "viewer")
+    privacy_panel(page, tab, "viewer")
 
     signed_out[0] = True
     page.click("#logout")
@@ -817,6 +943,7 @@ def main() -> None:
               and (FLAGGED_NONE in panel or panel.count("What to do:") >= 1), panel[:80])
         attention_panel(page, tab, "admin")
         maintenance_panel(page, tab, "admin")
+        privacy_panel(page, tab, "admin")
 
         stats = page.locator("#stats .card")
         check("overview: four summary cards", stats.count() == 4,

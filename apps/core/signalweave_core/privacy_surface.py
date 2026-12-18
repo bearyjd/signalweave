@@ -1,0 +1,289 @@
+"""The privacy surface (ADR-0020): what this install stores and for how long, retention levels, consent that
+expires, and forgetting data by range, sensor or zone.
+
+Nothing here stores new personal data. Consent records hold a node id, a sensor id (both label-shaped, validated
+against what the node reported), a deadline and a state. Every change is an audit record. All text shown to a
+user is a fixed template filled with numbers and labels, never free text.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from typing import Any
+
+from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import NAME, ZONE, redact
+from signalweave_sdk import seconds_since
+
+from .service import DEFAULT_RETENTION, TooManyCommands, sort_key
+
+# A closed list of levels, each a concrete set of retention days. None is longer than the standard one by more than
+# the sweep already allows per category, and none keeps very short-lived data past a day.
+LEVELS: dict[str, dict[str, int]] = {
+    "minimal": {"ephemeral": 1, "short": 3, "standard": 30, "long": 365, "audit": 365},
+    "standard": dict(DEFAULT_RETENTION),
+    "extended": {"ephemeral": 1, "short": 14, "standard": 180, "long": 730, "audit": 365},
+}
+CONSENT_DAYS = (30, 90, 365)
+RETRY_S = 600.0  # a stop command that did not get through is queued again after this long
+# a clock that jumps by more than this is not trusted to move the consent clock (see `clock`)
+MAX_TRUSTED_STEP = timedelta(days=7)
+# adapters whose collection is about people or places: the dashboard suggests a deadline for these
+CONSENT_PREFIXES = ("gps", "wifi", "ble", "bluetooth", "presence")
+CATEGORY_TEXT = {"ephemeral": "Very short-lived data", "short": "Short-term data", "standard": "Standard data",
+                 "long": "Long-term data", "audit": "The audit log of changes"}
+
+
+class ForgetChanged(ValueError):
+    """The data matching a deletion is not what the dry run counted."""
+
+
+def retention_level(c) -> str:
+    days = c.retention.days
+    for name, wanted in LEVELS.items():
+        if days == wanted:
+            return name
+    return "custom"
+
+
+def set_retention_level(c, level: str, now: datetime, actor: str) -> dict[str, Any]:
+    """Applies at the next sweep. Data the old setting already deleted is not brought back."""
+    if level not in LEVELS:
+        raise ValueError("unknown retention level")
+    c.set_retention(dict(LEVELS[level]), now, actor)
+    c.audit(now, "retention.level", {"by": redact(actor)[:64], "level": level})
+    return {"level": level, "days": c.retention.days, "applies": "next sweep"}
+
+
+# -- settings helpers --------------------------------------------------------------------------------
+def _get(c, key: str) -> Any:
+    row = c.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _put(c, key: str, value: Any) -> None:
+    c.db.execute(c.storage.upsert_setting_sql, (key, json.dumps(value, sort_keys=True)))
+
+
+# -- consent -----------------------------------------------------------------------------------------
+def clock(c, now: datetime, *, advance: bool = False) -> datetime:
+    """The time consent is judged by: the wall clock, but never earlier than the latest time seen. A clock set back
+    cannot bring an expired consent to life or stretch a running one; a clock set forward expires consents early,
+    which is the safe side. Only steps of up to a week move the stored time, so one wild reading cannot hold the
+    consent clock far in the future for good."""
+    seen_s = _get(c, "consent_seen")
+    seen = parse_ts(seen_s) if seen_s else None
+    if seen is None:
+        eff, new = now, now
+    else:
+        eff = max(now, seen)
+        step = (now - seen).total_seconds()  # signed: seconds_since reads a backward step as infinite
+        new = now if 0 < step <= MAX_TRUSTED_STEP.total_seconds() else seen
+    if advance and (seen is None or new != seen):
+        with c.db:
+            _put(c, "consent_seen", format_ts(new))
+    return eff
+
+
+def known_sensors(c) -> dict[tuple[str, str], dict]:
+    latest: dict[tuple[str, str], dict] = {}
+    for e in c.events("sensor.adapter"):
+        latest[e["node_id"], e["sensor_id"]] = e["metadata"]
+    return latest
+
+
+def needs_consent(meta: dict) -> bool:
+    adapter = str(meta.get("adapter", ""))
+    return bool(meta.get("vision_events")) or adapter.startswith(CONSENT_PREFIXES)
+
+
+def _records(c) -> dict[str, dict]:
+    return _get(c, "consents") or {}
+
+
+def _key(node: str, sensor: str) -> str:
+    return f"{node}/{sensor}"
+
+
+def set_consent(c, node: str, sensor: str, days: int, now: datetime, actor: str) -> dict:
+    """Grant or renew: a new deadline `days` from now. Renewing never switches a stopped collection back on; an admin
+    does that with the ordinary adapter switch."""
+    if days not in CONSENT_DAYS:
+        raise ValueError(f"days must be one of {', '.join(map(str, CONSENT_DAYS))}")
+    if (node, sensor) not in known_sensors(c):
+        raise ValueError("unknown sensor")
+    eff = clock(c, now, advance=True)
+    deadline = format_ts(eff + timedelta(days=days))
+    with c.db:
+        c.storage.begin_write("audit")
+        records = _records(c)
+        renewed = _key(node, sensor) in records
+        records[_key(node, sensor)] = {"deadline": deadline, "state": "active", "stopped": False, "seq": None,
+                                          "queued_at": None}
+        _put(c, "consents", records)
+    c.audit(now, "consent.renewed" if renewed else "consent.granted",
+            {"by": redact(actor)[:64], "node": redact(node)[:64], "sensor": redact(sensor)[:64], "days": days,
+             "ends": deadline})
+    return {"ends": deadline, "state": "active"}
+
+
+def clear_consent(c, node: str, sensor: str, now: datetime, actor: str) -> None:
+    """Drop the deadline. Collection carries on as set; it just no longer ends by itself."""
+    with c.db:
+        c.storage.begin_write("audit")
+        records = _records(c)
+        if records.pop(_key(node, sensor), None) is None:
+            raise ValueError("no consent deadline for that sensor")
+        _put(c, "consents", records)
+    c.audit(now, "consent.cleared", {"by": redact(actor)[:64], "node": redact(node)[:64],
+                                      "sensor": redact(sensor)[:64]})
+
+
+def consent_sweep(c, now: datetime) -> int:
+    """Expire what has run out and make sure the node is told to stop. Returns how many commands were queued.
+    An expired consent stays expired until renewed; a stop that never got through is queued again."""
+    eff = clock(c, now, advance=True)
+    queued = 0
+    with c.db:
+        c.storage.begin_write("audit")
+        records = _records(c)
+        expired = [k for k, r in sorted(records.items()) if r["state"] == "active"
+                   and eff >= parse_ts(r["deadline"])]
+        for k in expired:
+            records[k].update(state="expired", stopped=False, seq=None)
+        if expired:
+            _put(c, "consents", records)
+    for k in expired:
+        node, sensor = k.split("/", 1)
+        c.audit(now, "consent.expired", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
+    records = _records(c)
+    changed = False
+    for k, r in sorted(records.items()):
+        if r["state"] != "expired" or r["stopped"]:
+            continue
+        node, sensor = k.split("/", 1)
+        state = None
+        if r["seq"] is not None:
+            row = c.db.execute("SELECT state FROM node_commands WHERE node_id=? AND seq=?", (node, r["seq"])).fetchone()
+            state = row[0] if row else None
+        if state == "applied":
+            r["stopped"], changed = True, True
+            c.audit(now, "consent.stopped", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
+        elif state == "pending":
+            continue
+        elif r.get("queued_at") and seconds_since(now, parse_ts(r["queued_at"])) < RETRY_S:
+            continue
+        else:  # never queued, or the last command failed, was refused or ran out: try again, not in a tight loop
+            try:
+                r["seq"] = c.queue_command(node, {"adapters": {sensor: {"enabled": False}}}, now, "consent-expiry")
+                r["queued_at"] = format_ts(now)
+                changed, queued = True, queued + 1
+            except (TooManyCommands, ValueError):
+                continue
+    if changed:
+        with c.db:
+            c.storage.begin_write("audit")
+            fresh = _records(c)
+            for k, r in records.items():
+                if k in fresh and fresh[k]["state"] == "expired":  # not renewed while this ran
+                    fresh[k] = r
+            _put(c, "consents", fresh)
+    return queued
+
+
+def consents_view(c, now: datetime) -> dict[str, Any]:
+    eff = clock(c, now)
+    known = known_sensors(c)
+    out = []
+    for k, r in sorted(_records(c).items()):
+        node, sensor = k.split("/", 1)
+        out.append({"node_id": node, "sensor_id": sensor, "state": r["state"], "ends": r["deadline"],
+                    "remaining_s": max(0.0, (parse_ts(r["deadline"]) - eff).total_seconds()),
+                    "stopped": r["stopped"]})
+    # sensors that would suggest a deadline but have none
+    have = {(o["node_id"], o["sensor_id"]) for o in out}
+    suggest = [{"node_id": n, "sensor_id": s} for (n, s), m in sorted(known.items())
+               if needs_consent(m) and (n, s) not in have]
+    return {"consents": out, "without_deadline": suggest, "days": list(CONSENT_DAYS)}
+
+
+# -- the plain statement -----------------------------------------------------------------------------
+def days_text(n: int) -> str:
+    return f"{n} day" + ("" if n == 1 else "s")
+
+
+def statement(c, now: datetime, profile: str) -> dict[str, Any]:
+    days = c.retention.days
+    items = [{"id": f"keep-{cat}", "text": f"{CATEGORY_TEXT[cat]} is kept for {days_text(days[cat])}."}
+             for cat in DEFAULT_RETENTION]
+    items.append({"id": "identifiers",
+                  "text": "Device addresses, plates and faces are not stored." if profile == "production"
+                  else "This is the lab profile: synthetic identifier events are accepted."})
+    items.append({"id": "deletion", "text": "An admin can delete data for a time range, a sensor or a zone."})
+    view = consents_view(c, now)
+    for r in view["consents"]:
+        what = f"{r['node_id']}/{r['sensor_id']}"
+        if r["state"] == "active":
+            items.append({"id": "consent", "text": f"Consent for {what} ends {r['ends']}."})
+        else:
+            items.append({"id": "consent", "text": f"Consent for {what} ended {r['ends']}; collection is stopped."})
+    return {"level": retention_level(c), "profile": profile, "items": items, "consents": view["consents"]}
+
+
+# -- forget ------------------------------------------------------------------------------------------
+def _where(since: str | None, until: str | None, sensor: str | None, zone: str | None) -> tuple[str, list]:
+    if not (since or until or sensor or zone):
+        raise ValueError("give a time range, a sensor or a zone")
+    if sensor is not None and not NAME.fullmatch(sensor):
+        raise ValueError("bad sensor id")
+    if zone is not None and not ZONE.fullmatch(zone):
+        raise ValueError("bad zone name")
+    # the audit trail is not data about people, and must outlive a deletion
+    clauses, args = ["stage!='audit'", "substr(event_type,1,6)!='audit.'"], []
+    if since:
+        clauses.append("ts>=?")
+        args.append(sort_key(since))
+    if until:
+        clauses.append("ts<?")
+        args.append(sort_key(until))
+    if sensor:
+        clauses.append("sensor_id=?")
+        args.append(sensor)
+    if zone:
+        clauses.append("zone=?")
+        args.append(zone)
+    return " AND ".join(clauses), args
+
+
+def forget_count(c, *, since: str | None = None, until: str | None = None, sensor: str | None = None,
+                 zone: str | None = None) -> dict[str, Any]:
+    """What a deletion would remove. Changes nothing, not even the audit log."""
+    where, args = _where(since, until, sensor, zone)
+    rows = c.db.execute(f"SELECT event_type, COUNT(*) FROM events WHERE {where} GROUP BY event_type", args).fetchall()
+    return {"count": sum(n for _, n in rows), "by_type": dict(sorted(rows))}
+
+
+def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = None, until: str | None = None,
+           sensor: str | None = None, zone: str | None = None) -> int:
+    """Delete what matches, but only if it is still `expect` rows (what the dry run said)."""
+    where, args = _where(since, until, sensor, zone)
+    with c.db:
+        c.storage.begin_write("audit")
+        (n,) = c.db.execute(f"SELECT COUNT(*) FROM events WHERE {where}", args).fetchone()
+        if n != expect:
+            raise ForgetChanged(f"the data changed since the count: now {n}")
+        c.db.execute(f"DELETE FROM events WHERE {where}", args)
+        if not sensor and not zone:  # enrolment withdrawal notices are only ever tied to time
+            clauses, targs = [], []
+            if since:
+                clauses.append("ts>=?")
+                targs.append(sort_key(since))
+            if until:
+                clauses.append("ts<?")
+                targs.append(sort_key(until))
+            c.db.execute("DELETE FROM presence_withdrawals WHERE " + " AND ".join(clauses), targs)
+    c.audit(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
+                                       "sensor": redact(sensor)[:64] if sensor else None,
+                                       "zone": redact(zone)[:64] if zone else None, "removed": n})
+    c._truncate_wal()
+    return n

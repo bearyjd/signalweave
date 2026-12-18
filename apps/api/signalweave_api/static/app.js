@@ -377,6 +377,7 @@ async function overview() {
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300"),
     api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1"),
     api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; })]);
+  api("/api/privacy").then(drawPrivacy).catch(() => {});  // a side card: its failure must not stop the page
   if (attention) await drawAttention(attention);
   else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
   $("#maintenancetools").hidden = me.role !== "admin";
@@ -605,6 +606,7 @@ async function admin() {
     if (me.role === "admin") form.append(el("button", "Save"));
   }
   if (me.role !== "admin") return;
+  await drawPrivacyControls();
   const log = await api("/api/audit?limit=100");
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
@@ -622,6 +624,66 @@ async function setAdapter(a, enable) {
   } catch (e) { if (!(e instanceof SignedOut)) $("#cmdmsg").textContent = e.message; }
   admin().catch(() => {});
 }
+
+function drawPrivacy(p) {
+  $("#privacy").replaceChildren(...p.items.map((i) => el("li", i.text)));
+  $("#privacycard").hidden = false;
+}
+
+async function drawPrivacyControls() {
+  const [p, c] = await Promise.all([api("/api/privacy"), api("/api/privacy/consents")]);
+  const pick = $("#levelpick");
+  if (!$("#levelform").contains(document.activeElement)) {
+    pick.replaceChildren(...p.levels.map((l) => Object.assign(el("option", l), { value: l })));
+    if (p.level === "custom") pick.prepend(Object.assign(el("option", "custom (edited by hand)"), { value: "", disabled: true }));
+    pick.value = p.level === "custom" ? "" : p.level;
+  }
+  const rows = [
+    ...c.consents.map((r) => [r.node_id, r.sensor_id,
+      el("td", r.state === "active" ? `consent ends ${when(r.ends)}` : r.stopped ? `consent ended ${when(r.ends)}; stopped` : `consent ended ${when(r.ends)}; stop sent, waiting`,
+        r.state === "active" ? "good" : "bad"), consentButtons(c.days, r, r.state === "active" ? "Renew" : "Renew (does not switch on)")]),
+    ...c.without_deadline.map((r) => [r.node_id, r.sensor_id, el("td", "no deadline", "muted"), consentButtons(c.days, r, "Set deadline")])];
+  table($("#consents"), ["Node", "Sensor", "Consent", ""], rows);
+}
+
+function consentButtons(days, r, label) {
+  const td = el("td"), sel = el("select");
+  sel.setAttribute("aria-label", `Days of consent for ${r.sensor_id}`);
+  days.forEach((d) => sel.append(Object.assign(el("option", `${d} days`), { value: d })));
+  const b = el("button", label); b.type = "button";
+  b.onclick = async () => {
+    try {
+      const out = await api("/api/privacy/consent", { method: "POST",
+        body: JSON.stringify({ node_id: r.node_id, sensor_id: r.sensor_id, days: Number(sel.value) }) });
+      $("#consentmsg").textContent = `Consent for ${r.sensor_id} now ends ${when(out.ends)}.`;
+    } catch (e) { if (!(e instanceof SignedOut)) $("#consentmsg").textContent = e.message; }
+    drawPrivacyControls().catch(unlessSignedOut);
+  };
+  td.append(sel, b);
+  if (r.state) {
+    const x = el("button", "Remove deadline", "quiet"); x.type = "button";
+    x.onclick = async () => {
+      if (!confirm(`Remove the consent deadline for ${r.sensor_id}? Collection then carries on with no end date.`)) return;
+      try { await api("/api/privacy/consent/clear", { method: "POST", body: JSON.stringify({ node_id: r.node_id, sensor_id: r.sensor_id }) }); $("#consentmsg").textContent = "Deadline removed."; }
+      catch (e) { if (!(e instanceof SignedOut)) $("#consentmsg").textContent = e.message; }
+      drawPrivacyControls().catch(unlessSignedOut);
+    };
+    td.append(x);
+  }
+  return td;
+}
+
+let forgetPlan = null;  // what the last count said: the exact request that Forget will confirm
+function forgetBody() {
+  const f = $("#forgetform"), v = (n) => f[n].value.trim();
+  const body = {};
+  if (v("since")) body.since = `${v("since")}T00:00:00Z`;
+  if (v("until")) body.until = `${v("until")}T00:00:00Z`;
+  if (v("sensor")) body.sensor = v("sensor");
+  if (v("zone")) body.zone = v("zone");
+  return body;
+}
+function forgetReset() { forgetPlan = null; $("#forgetgo").disabled = true; }
 
 const TABS = { Overview: overview, Activity: activity, Radio: radio, Admin: admin };
 
@@ -644,7 +706,7 @@ function forget() {
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
-    "#chain", "#audit", "#lab", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
+    "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, #maintenancetools, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   attentionShown = null;
@@ -656,6 +718,8 @@ function forget() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null; previewGen++; $("#zoneoverlay").checked = false;
   $("#data").reset();
+  $("#forgetform").reset(); forgetReset();
+  $("#privacycard").hidden = true;
   zoneDraft = null;
 }
 
@@ -706,6 +770,38 @@ $("#retention").onsubmit = async (ev) => {
   const days = Object.fromEntries([...new FormData(ev.target)].map(([k, v]) => [k, Number(v)]));
   try { await api("/api/retention", { method: "PUT", body: JSON.stringify(days) }); $("#retentionmsg").textContent = "Saved."; }
   catch (e) { if (!(e instanceof SignedOut)) $("#retentionmsg").textContent = e.message; }
+};
+$("#forgetform").oninput = () => { forgetReset(); $("#forgetmsg").textContent = ""; };
+$("#levelform").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const level = $("#levelpick").value;
+  if (!level) return;
+  try {
+    await api("/api/privacy/level", { method: "PUT", body: JSON.stringify({ level }) });
+    $("#levelmsg").textContent = `Level ${level} saved. It applies at the next sweep; data already deleted does not come back.`;
+  } catch (e) { if (!(e instanceof SignedOut)) $("#levelmsg").textContent = e.message; }
+  admin().catch(() => {});
+};
+$("#forgetcount").onclick = async () => {
+  forgetReset();
+  const body = forgetBody();
+  if (!$("#forgetform").reportValidity()) return;
+  try {
+    const out = await api("/api/privacy/forget", { method: "POST", body: JSON.stringify(body) });
+    const kinds = Object.entries(out.by_type).map(([k, n]) => `${k}: ${n}`).join(", ");
+    $("#forgetmsg").textContent = `${out.count} events match${kinds ? ` (${kinds})` : ""}. Nothing has been deleted.`;
+    if (out.count > 0) { forgetPlan = { body, count: out.count }; $("#forgetgo").disabled = false; }
+  } catch (e) { if (!(e instanceof SignedOut)) $("#forgetmsg").textContent = e.message; }
+};
+$("#forgetgo").onclick = async () => {
+  const plan = forgetPlan;
+  if (!plan || !confirm(`Permanently delete ${plan.count} events? This cannot be undone and is recorded in the audit log.`)) return;
+  forgetReset();
+  try {
+    const out = await api("/api/privacy/forget", { method: "POST",
+      body: JSON.stringify({ ...plan.body, confirm: "forget", expect: plan.count }) });
+    $("#forgetmsg").textContent = `Deleted ${out.removed} events.`;
+  } catch (e) { if (!(e instanceof SignedOut)) $("#forgetmsg").textContent = e.message; }
 };
 function range() {
   const f = $("#data");

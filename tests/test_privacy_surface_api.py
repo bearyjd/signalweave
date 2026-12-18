@@ -1,0 +1,148 @@
+"""The privacy routes: roles, anti-forgery header, dry run, audit. Synthetic events only."""
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient
+from signalweave_api.app import create_app
+from signalweave_api.auth import AuthStore
+from signalweave_core import CoreService
+from signalweave_events import make_event
+
+PW = "correct horse battery"
+H = {"x-signalweave": "1"}
+_n = [0]
+
+
+def put(core, node, sensor, kind, when, meta, zone=None):
+    _n[0] += 1
+    e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=when, adapter="synthetic", synthetic=True,
+                   event_id=f"pa-{_n[0]:08d}", metadata=meta, zone=zone)
+    assert core.ingest(json.dumps(e.to_dict()), when) == "accepted"
+
+
+@pytest.fixture
+def setup(tmp_path):
+    db, auth = str(tmp_path / "core.db"), str(tmp_path / "auth.db")
+    now = datetime.now(timezone.utc)
+    core = CoreService(db, profile="production")
+    put(core, "n1", "gps1", "sensor.adapter", now - timedelta(hours=5),
+        {"adapter": "gps", "version": "1", "synthetic": True, "requires_hardware": False})
+    for i in range(5):
+        put(core, "n1", "cam1", "sensor.health", now - timedelta(hours=4 - i), {"state": "ok"}, zone="yard")
+    core.close()
+    store = AuthStore(auth)
+    for role in ("viewer", "operator", "admin"):
+        store.set_user(role, PW, role)
+    return db, auth
+
+
+def client(setup, role=None):
+    db, auth = setup
+    c = TestClient(create_app(db, auth, secure_cookie=False), base_url="http://localhost")
+    if role:
+        assert c.post("/api/login", json={"username": role, "password": PW}, headers=H).status_code == 200
+    return c
+
+
+def n_events(setup):
+    core = CoreService(setup[0])
+    try:
+        return core.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    finally:
+        core.close()
+
+
+def test_statement_needs_a_session_and_any_role_reads_it(setup):
+    assert client(setup).get("/api/privacy").status_code == 401
+    out = client(setup, "viewer").get("/api/privacy").json()
+    assert out["level"] == "standard" and out["levels"] == ["minimal", "standard", "extended"]
+    assert any("90 days" in i["text"] for i in out["items"])
+
+
+@pytest.mark.parametrize("role", ["viewer", "operator"])
+def test_changes_are_admin_only(setup, role):
+    c = client(setup, role)
+    before = n_events(setup)
+    for method, path, body in [
+            ("put", "/api/privacy/level", {"level": "minimal"}),
+            ("post", "/api/privacy/consent", {"node_id": "n1", "sensor_id": "gps1", "days": 30}),
+            ("post", "/api/privacy/consent/clear", {"node_id": "n1", "sensor_id": "gps1"}),
+            ("post", "/api/privacy/forget", {"sensor": "cam1"}),
+            ("post", "/api/privacy/forget", {"sensor": "cam1", "confirm": "forget", "expect": 5})]:
+        assert getattr(c, method)(path, json=body, headers=H).status_code == 403, path
+    assert n_events(setup) == before
+    assert client(setup, "admin").get("/api/retention").json()["standard"] == 90
+
+
+def test_header_is_required_for_writes(setup):
+    c = client(setup, "admin")
+    assert c.post("/api/privacy/forget", json={"sensor": "cam1"}).status_code == 403
+
+
+def test_level_change_is_audited_and_visible(setup):
+    c = client(setup, "admin")
+    assert c.put("/api/privacy/level", json={"level": "minimal"}, headers=H).json()["applies"] == "next sweep"
+    assert c.put("/api/privacy/level", json={"level": "bogus"}, headers=H).status_code == 422
+    assert c.get("/api/privacy").json()["level"] == "minimal"
+    audit = c.get("/api/audit").json()
+    assert audit["chain_intact"] and any(r[1] == "retention.level" and r[2]["by"] == "admin" for r in audit["records"])
+
+
+def test_forget_dry_run_then_confirm(setup):
+    c = client(setup, "admin")
+    before = n_events(setup)
+    dry = c.post("/api/privacy/forget", json={"sensor": "cam1", "zone": "yard"}, headers=H).json()
+    assert dry == {"dry_run": True, "count": 5, "by_type": {"sensor.health": 5}}
+    assert n_events(setup) == before
+    assert c.post("/api/privacy/forget", json={"sensor": "cam1", "confirm": "yes", "expect": 5},
+                  headers=H).status_code == 422
+    assert c.post("/api/privacy/forget", json={"sensor": "cam1", "confirm": "forget"}, headers=H).status_code == 422
+    assert c.post("/api/privacy/forget", json={"sensor": "cam1", "confirm": "forget", "expect": 4},
+                  headers=H).status_code == 409
+    assert n_events(setup) == before
+    done = c.post("/api/privacy/forget", json={"sensor": "cam1", "zone": "yard", "confirm": "forget", "expect": 5},
+                  headers=H).json()
+    assert done == {"dry_run": False, "removed": 5} and n_events(setup) == before - 5
+    audit = c.get("/api/audit").json()
+    assert audit["chain_intact"]
+    rec = [r for r in audit["records"] if r[1] == "privacy.forgotten"]
+    assert len(rec) == 1 and rec[0][2]["removed"] == 5 and rec[0][2]["sensor"] == "cam1"
+
+
+def test_forget_needs_a_criterion_and_valid_values(setup):
+    c = client(setup, "admin")
+    for body in ({}, {"sensor": "no good!"}, {"since": "yesterday"}, {"sensor": 5}, {"zone": "z" * 99}):
+        assert c.post("/api/privacy/forget", json=body, headers=H).status_code == 422, body
+    assert n_events(setup) == 6
+
+
+def test_forget_by_time_range(setup):
+    c = client(setup, "admin")
+    now = datetime.now(timezone.utc)
+    body = {"since": (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "until": (now - timedelta(hours=3, minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    dry = c.post("/api/privacy/forget", json=body, headers=H).json()
+    assert dry["count"] == 2  # the adapter description (5 h ago) and the first reading (4 h ago)
+    out = c.post("/api/privacy/forget", json={**body, "confirm": "forget", "expect": 2}, headers=H).json()
+    assert out["removed"] == 2
+
+
+def test_consent_routes(setup):
+    c = client(setup, "admin")
+    assert c.post("/api/privacy/consent", json={"node_id": "n1", "sensor_id": "gps1", "days": 30},
+                  headers=H).status_code == 200
+    for body in ({"node_id": "n1", "sensor_id": "gps1", "days": 45}, {"node_id": "n1", "sensor_id": "x", "days": 30},
+                 {"node_id": "n1", "sensor_id": "gps1", "days": True}, {"node_id": 1, "sensor_id": "g", "days": 30}):
+        assert c.post("/api/privacy/consent", json=body, headers=H).status_code == 422, body
+    view = c.get("/api/privacy/consents").json()
+    assert view["consents"][0]["state"] == "active" and view["days"] == [30, 90, 365]
+    text = " ".join(i["text"] for i in client(setup, "viewer").get("/api/privacy").json()["items"])
+    assert "Consent for n1/gps1 ends" in text
+    assert client(setup, "viewer").get("/api/privacy/consents").status_code == 403
+    assert c.post("/api/privacy/consent/clear", json={"node_id": "n1", "sensor_id": "gps1"}, headers=H).json() == \
+        {"cleared": True}
+    assert c.post("/api/privacy/consent/clear", json={"node_id": "n1", "sensor_id": "gps1"},
+                  headers=H).status_code == 422
