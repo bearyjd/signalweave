@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from signalweave_analytics import (
     arrivals_by_day,
+    baseline_drift,
     detect_anomalies,
     dwell_durations,
     hour_of_week_baseline,
@@ -26,12 +28,13 @@ from signalweave_analytics import (
     occupancy_series,
     rain_by_day,
     rain_totals,
+    unusual_bands,
     weather_effect_by_day,
     weekly,
     wet_days,
     zone_counts,
 )
-from signalweave_core import CoreService
+from signalweave_core import CoreService, advisories, opsmetrics
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
@@ -244,6 +247,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         cams = [m for m in latest.values() if m.get("vision_events") is True]
         return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
 
+    def progress_of(c: CoreService, a: dict, z: ZoneInfo, syn: bool | None) -> dict:
+        daily = a["daily"]
+        base = hour_of_week_baseline(a["evs"], z, skip=a["skip"], strata=a["strata"],
+                                     span=(min(daily), max(daily)) if daily else None)
+        return learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
+                                 today=reference(c).astimezone(z).date(), tz=z,
+                                 needs_detector=needs_detector(c, syn), real_only=syn is False)
+
+    def progress_for(c: CoreService) -> dict:
+        """What the metrics read: real data only, the card's default window."""
+        return progress_of(c, analysis(c, 35, tz, False), tz, False)
+
     @app.get("/api/progress")
     def progress(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                  source: str = Query("all", pattern="^(all|real|simulated)$"),
@@ -252,12 +267,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         what each needs, and when each is expected to start. Fixed-template texts only."""
         z, syn = zone(tz_override), SOURCES[source]
         a = analysis(c, days, z, syn)
-        daily = a["daily"]
-        base = hour_of_week_baseline(a["evs"], z, skip=a["skip"], strata=a["strata"],
-                                     span=(min(daily), max(daily)) if daily else None)
-        out = learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
-                                today=reference(c).astimezone(z).date(), tz=z,
-                                needs_detector=needs_detector(c, syn), real_only=syn is False)
+        out = progress_of(c, a, z, syn)
         counts = c.synthetic_counts(a["since"])
         weather_counts = c.synthetic_counts(a["since"], "weather.")
         total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary: rain of the other kind skews
@@ -386,10 +396,47 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             out["pushes"] = "off"
         return out
 
+    SLOW_S = 300.0  # drift and the RF baseline read weeks of data: kept this long (monotonic), not per request
+    slow: dict = {"at": None, "value": None}
+
+    def slow_checks(c: CoreService) -> dict:
+        """The baseline drift (real arrivals, last 120 days) and the learned RF baseline (real readings, 21 days)."""
+        held = slow["at"]
+        if held is not None and 0 <= time.monotonic() - held < SLOW_S:
+            return slow["value"]
+        ref = reference(c)
+        try:
+            a = analysis(c, 120, tz, False)
+            rf = unusual_bands(c.events("rf.band_power", since=format_ts(ref - timedelta(days=21)), synthetic=False,
+                                        limit=200000), ref)
+            value = {"drift": baseline_drift(a["daily"], a["skip"]), "rf": rf}
+        except Exception:  # noqa: BLE001 - an extra check must never take the needs-attention list down with it
+            logging.getLogger("signalweave.api").exception("the baseline checks failed")
+            value = {"drift": {"status": "not_enough_data"}, "rf": {"status": "not_enough_data", "cells": 0,
+                                                                   "experimental": True, "items": []}}
+        slow.update(at=time.monotonic(), value=value)
+        return value
+
+    def attention_report(c: CoreService) -> dict:
+        """The list, and the advisories beside it (computed again each time; see signalweave_core.advisories)."""
+        att = Attention(c)
+        ref = reference(c)
+        out = att.report(ref)
+        quiet = att.silent_nodes() | {m["node"] for m in out["maintenance"] if m["node"]}
+        out["advisories"] = (advisories.restart_loops(c.node_status(ref), quiet)
+                             + advisories.drift_item(slow_checks(c)["drift"]))
+        return out
+
     @app.get("/api/attention")
     def attention(who=Depends(viewer), c: CoreService = Depends(core)):
         """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention)."""
-        return Attention(c).report(reference(c))
+        return attention_report(c)
+
+    @app.get("/api/rf/baseline")
+    def rf_baseline(who=Depends(operator), c: CoreService = Depends(core)):
+        """EXPERIMENTAL. Bands that are louder or quieter than usual for this hour, from stored `rf.band_power`
+        readings only (real ones, last 21 days; kept up to 5 minutes). Fixed-template texts; no claim about hardware."""
+        return slow_checks(c)["rf"]
 
     @app.post("/api/attention/ignore")
     def attention_ignore(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
@@ -591,6 +638,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                   for t, syn, n in s["events_by_source"]]
         stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
+        report = attention_report(c)
+        rf = slow_checks(c)["rf"]
+        per_node: dict[str, int] = {}
+        for i in rf["items"]:
+            per_node[i["node"]] = per_node.get(i["node"], 0) + 1
+        lines += opsmetrics.lines(report, progress_for(c), report["advisories"], per_node if rf["cells"] else None)
         return PlainTextResponse("\n".join(lines) + "\n")
 
     # -- dashboard ---------------------------------------------------------

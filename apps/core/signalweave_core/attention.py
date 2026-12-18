@@ -935,6 +935,12 @@ class Attention:
                 "nodes_seen": nodes_seen,
                 "nodes": groups}
 
+    def silent_nodes(self) -> set[str]:
+        """Nodes that stand as `node_offline` now (not in a clear hold, so not reporting again): what a node's last
+        report says about itself is stale for them. A read of stored rows; call `report` or `evaluate` first."""
+        return {r[0] for r in self.db.execute(
+            "SELECT node_id FROM attention_issues WHERE cause='node_offline' AND clear_since IS NULL")}
+
     def _leave_out_maintained(self, by_node: dict[str, dict[str, Any]], maint: dict) -> dict[tuple[str, str], int]:
         """Take what is in maintenance out of the groups (they are only a view: stored issues are untouched). Returns
         how many each maintenance holds. A node's maintenance holds its sensors' items too, and the count of what stood

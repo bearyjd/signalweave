@@ -12,12 +12,21 @@ from zoneinfo import ZoneInfo
 from signalweave_analytics import arrivals_by_day, local_time
 from signalweave_events import format_ts
 
+from .advisories import restart_loops
+from .attention import Attention
+from .attention import reference as attention_reference
 from .service import CoreService
 
 DEVICE = {"identifiers": ["signalweave"], "name": "SignalWeave"}
 PREFIX = "signalweave/v1/state"
 SENSORS = {"arrivals_today": "Vehicle arrivals today", "vehicles_present": "Vehicles present",
            "silent_sensors": "Silent real sensors", "data_source": "Data source"}
+# What the needs-attention list says (counts of what a person sees: ignored items and maintenance are not counted),
+# as plain numbers. Not the items' text: nothing a node wrote, and no node or sensor name, reaches Home Assistant.
+ATTENTION_SENSORS = {"attention_errors": "Problems needing attention", "attention_warnings": "Warnings",
+                     "in_maintenance": "Nodes and sensors in maintenance",
+                     "restart_loops": "Nodes restarting in a loop"}
+ATTENTION_PROBLEM = "needs_attention"  # a binary_sensor (device_class problem): on while any problem is standing
 
 
 def data_source(core: CoreService, now: datetime) -> str:
@@ -41,12 +50,23 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
         "silent_sensors": sum(s["stale"] for s in core.sensor_status(now).values() if not s["synthetic"]),
         "data_source": data_source(core, now),
     }
+    report = Attention(core).report(attention_reference(core, now))
+    quiet = Attention(core).silent_nodes() | {m["node"] for m in report["maintenance"] if m["node"]}
+    values |= {"attention_errors": report["counts"]["error"], "attention_warnings": report["counts"]["warning"],
+               "in_maintenance": report["counts"]["maintenance"],
+               "restart_loops": len(restart_loops(core.node_status(attention_reference(core, now)), quiet))}
     out = []
-    for key, name in SENSORS.items():
+    for key, name in {**SENSORS, **ATTENTION_SENSORS}.items():
         uid = f"signalweave_{key}"
         out.append((f"homeassistant/sensor/{uid}/config", json.dumps(
             {"name": name, "unique_id": uid, "state_topic": f"{PREFIX}/{key}", "device": DEVICE})))
         out.append((f"{PREFIX}/{key}", str(values[key])))
+    uid = f"signalweave_{ATTENTION_PROBLEM}"
+    out.append((f"homeassistant/binary_sensor/{uid}/config", json.dumps(
+        {"name": "Needs attention", "unique_id": uid, "device_class": "problem",
+         "state_topic": f"{PREFIX}/{ATTENTION_PROBLEM}", "device": DEVICE})))
+    standing = values["attention_errors"] or values["attention_warnings"]
+    out.append((f"{PREFIX}/{ATTENTION_PROBLEM}", "ON" if standing else "OFF"))
     latest: dict[str, dict] = {}
     for e in core.events("presence.enrolled_device", synthetic=False):
         latest[e["metadata"]["enrollment_ref"]] = e["metadata"]

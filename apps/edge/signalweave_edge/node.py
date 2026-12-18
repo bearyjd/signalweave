@@ -15,6 +15,7 @@ from signalweave_sdk import SensorAdapter, not_after, seconds_since
 
 from .privacy import PrivacyFilter
 from .remote import RemoteControl
+from .restart_guard import RestartGuard
 from .spool import Spool
 from .transport import Backpressure, Transport
 
@@ -33,7 +34,8 @@ class EdgeNode:
                  spool: Spool, transport: Transport, *, require_ack: bool = False,
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
                  remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None,
-                 status_s: float = 0.0, instance: int = 0, salt_ids: bool = True):
+                 status_s: float = 0.0, instance: int = 0, salt_ids: bool = True,
+                 guard: RestartGuard | None = None):
         if not require_ack and not transport.confirms_delivery:
             raise ValueError("this transport does not confirm delivery: require_ack must be on, "
                              "or events would be delivered at most once")
@@ -51,6 +53,7 @@ class EdgeNode:
         self.require_ack, self.retry_after = require_ack, retry_after
         self.heartbeat_s = heartbeat_s
         self._beats: dict[str, datetime] = {}
+        self.guard = guard  # reports earlier unclean starts and the wait this start made (restart_guard.py)
         self.status_s = status_s  # how often to report this node's own state; 0: never
         self._status_at: datetime | None = None
         # which process run, and which report of it: core orders reports by these when they arrive out of order, and
@@ -277,7 +280,9 @@ class EdgeNode:
                       "privacy_dropped": sum(v for why, v in self.privacy.dropped.items() if why != "masked_zone"),
                       "started": started, "instance": self.instance,
                       "session_takeovers": self.transport.session_takeovers,
-                      "boot": self._boot, "seq": self._status_count})
+                      "boot": self._boot, "seq": self._status_count,
+                      **({"restarts_recent": self.guard.recent(now), "restart_backoff_s": self.guard.backoff_s}
+                         if self.guard else {})})
 
     def _describe(self, a: SensorAdapter, now: datetime) -> list[Event]:
         """What this sensor is and which zones it watches, once an hour. Not a sign of life: core
