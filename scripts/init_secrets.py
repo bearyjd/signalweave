@@ -55,6 +55,9 @@ def revoke(root: Path, node: str) -> None:
 
 
 def write(path: Path, text: str, mode: int = 0o644) -> None:
+    """Write a file; a file that already has this content and mode is left alone (not even its time changes)."""
+    if path.exists() and path.read_text() == text and (path.stat().st_mode & 0o777) == mode:
+        return
     path.write_text(text)
     path.chmod(mode)
 
@@ -91,6 +94,8 @@ def make_cert(root: Path, name: str, hosts: list[str]) -> None:
             "-out", str(root / f"{name}.crt"))
     for p in (ext, root / f"{name}.csr"):
         p.unlink()
+    if (root / "ca.srl").exists():
+        (root / "ca.srl").chmod(0o600)  # openssl makes it with the umask's mode
     (root / f"{name}.key").chmod(0o644)  # see module docstring
     (root / f"{name}.crt").chmod(0o644)
 

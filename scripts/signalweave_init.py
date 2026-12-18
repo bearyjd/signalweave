@@ -1,0 +1,695 @@
+#!/usr/bin/env python3
+"""Set up a SignalWeave server in one command, and check a host before you do.
+
+    python scripts/signalweave_init.py                    # preflight, secrets and certificates, start the stack,
+                                                          # first admin account; prints the URL and CA path
+    python scripts/signalweave_init.py --check            # the preflight alone: reads and probes, changes nothing
+    python scripts/signalweave_init.py --check --json     # the same, machine readable (see docs/DEPLOYMENT.md)
+    python scripts/signalweave_init.py --host server.lan --node porch     # extra certificate name, a node account
+    python scripts/signalweave_init.py --check --camera /dev/video0 --node porch   # edge side: camera and node id
+
+It reuses scripts/init_secrets.py (same files, same layout, same compose file) and the account store of the API
+(`python -m signalweave_api.users`). Running it again changes nothing that works: an existing secret, certificate or
+account is never replaced or rotated unless you say so (`--reissue-certs`, `--reset-admin`). A half-finished earlier
+run is completed. The first admin password is made here from the operating system's random source, goes to the API's
+account tool on its standard input (never a command line), is stored there only as a salted hash, and is printed once,
+to a terminal. If standard output is not a terminal it is not printed and no account is made.
+
+The preflight sends no packet off this machine and makes no network call. It opens no camera unless you pass `--camera`.
+The camera frame-rate probe is a quick check of 10 seconds, NOT a benchmark: it makes nothing `proven` (AGENTS.md).
+"""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import init_secrets  # noqa: E402  (same directory)
+
+ROOT = Path(__file__).resolve().parent.parent
+PROJECT = "signalweave"
+IMAGE = "signalweave:local"
+ADMIN = "admin"
+SCHEMA = 1
+STATUSES = ("pass", "warn", "fail", "not_checked")
+HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+EXPECTED = ("ca.crt", "ca.key", "broker.crt", "broker.key", "api.crt", "api.key", "passwd", "acl", "clients.json",
+            "core.password", "metrics-token")
+MIN_YEAR, MAX_YEAR = 2025, 2100
+GIB = 1024 ** 3
+
+# The closed set of check ids, each with its fixed wording per status: (text, fix step or None). Nothing from the
+# environment goes into these strings. `detail` (terminal only, never in --json) carries local facts.
+MESSAGES: dict[str, dict[str, tuple[str, str | None]]] = {
+    "runtime": {
+        "pass": ("A container engine and a compose tool were found.", None),
+        "fail": ("No container engine with a compose tool was found.",
+                 "Install podman and podman-compose (docs/DEPLOYMENT.md), then run this again."),
+    },
+    "rootless": {
+        "pass": ("The container engine runs without root.", None),
+        "warn": ("The container engine runs as root; the stack is verified only rootless.",
+                 "Use rootless podman (docs/DEPLOYMENT.md)."),
+        "not_checked": ("Not checked: there is no container engine, or it did not answer.",
+                        "Install podman and run this again."),
+    },
+    "openssl": {
+        "pass": ("openssl was found, so certificates can be made.", None),
+        "fail": ("openssl was not found, so certificates cannot be made.", "Install openssl, then run this again."),
+    },
+    "ports": {
+        "pass": ("The dashboard and broker ports are free.", None),
+        "warn": ("The dashboard and broker ports are held by this install's running stack.", None),
+        "fail": ("A needed port is already in use.",
+                 "Stop what uses it, or choose other ports with --api-port and --mqtt-port."),
+    },
+    "disk": {
+        "pass": ("There is plenty of free disk space (2 GiB or more).", None),
+        "warn": ("Free disk space is low (under 2 GiB).", "Free some space on the disk that holds the install."),
+        "fail": ("Free disk space is very low (under 500 MiB).", "Free some space on the disk that holds the install."),
+    },
+    "storage_path": {
+        "pass": ("The install directory and secrets directory can be written.", None),
+        "fail": ("The install directory or secrets directory cannot be written.",
+                 "Run as the owner of the directory, or choose a writable one with --secrets."),
+    },
+    "clock": {
+        "pass": ("The system clock is plausible.", None),
+        "fail": ("The system clock is far off (before 2025 or after 2100); certificates would be wrong.",
+                 "Set the date and time, turn on NTP, then run this again."),
+    },
+    "ntp": {
+        "pass": ("The clock is synchronised by NTP.", None),
+        "warn": ("The clock is not synchronised by NTP.", "Turn on NTP (for example: timedatectl set-ntp true)."),
+        "not_checked": ("Not checked: this platform does not report NTP state.", None),
+    },
+    "lan_address": {
+        "pass": ("The certificates will carry the LAN address and the names you gave.", None),
+        "warn": ("The LAN address is missing, not a private one, or an existing certificate does not carry it.",
+                 "Pass the address or name edges will use with --host; to replace old certificates add "
+                 "--reissue-certs."),
+        "fail": ("A name given with --host is not a valid host name or address.",
+                 "Use letters, digits, dots and hyphens, or an IP address."),
+    },
+    "existing_install": {
+        "pass": ("Install state was read: init creates what is missing and keeps everything that exists.", None),
+        "warn": ("A half-finished earlier install was found; init completes it and keeps what exists.",
+                 "Run init (without --check) to complete it."),
+    },
+    "camera_device": {
+        "pass": ("The camera device exists and can be read.", None),
+        "fail": ("The camera device was not found or cannot be read.",
+                 "Check the cable and the device path, and that your user may read it."),
+        "not_checked": ("Not checked: no camera was selected.", "Pass --camera /dev/videoN to check one."),
+    },
+    "camera_fps": {
+        "pass": ("In a 10 second quick check frames came at 5 per second or more. This is not a benchmark.", None),
+        "warn": ("In a 10 second quick check frames came at under 5 per second. This is not a benchmark.",
+                 "Try another USB port or cable, or close other programs using the camera."),
+        "fail": ("In a 10 second quick check almost no frames came. This is not a benchmark.",
+                 "Try another USB port or cable, or close other programs using the camera."),
+        "not_checked": ("Not checked: no camera was selected, it did not pass, or OpenCV is not installed.", None),
+    },
+    "node_conflict": {
+        "pass": ("This node id is not in use on this server.", None),
+        "warn": ("This node id is already in use on this server.",
+                 "Give the new node another id, or stop the other edge first (reusing it is for replacing that node)."),
+        "fail": ("This node id is not valid.", "Use lowercase letters, digits and hyphens, starting with a letter."),
+        "not_checked": ("Not checked: no node id was given, or this host has no install to compare with.", None),
+    },
+}
+CHECK_IDS = tuple(MESSAGES)
+
+
+@dataclass
+class Result:
+    id: str
+    status: str
+    detail: str = ""                      # terminal only
+    data: dict = field(default_factory=dict)   # numbers, booleans and a validated address only
+
+    @property
+    def text(self) -> str:
+        return MESSAGES[self.id][self.status][0]
+
+    @property
+    def fix(self) -> str | None:
+        return MESSAGES[self.id][self.status][1]
+
+    def as_json(self) -> dict:
+        return {"id": self.id, "status": self.status, "text": self.text, "fix": self.fix, "data": self.data}
+
+
+@dataclass
+class Config:
+    secrets_dir: Path
+    root: Path = ROOT
+    env_file: Path | None = None
+    hosts: list[str] = field(default_factory=list)
+    nodes: list[str] = field(default_factory=list)
+    api_port: int = 8443
+    mqtt_port: int = 8883
+    profile: str = "server"
+    camera: str | None = None
+    core_db: Path | None = None
+    check_only: bool = False
+
+    @property
+    def env_path(self) -> Path:
+        return self.env_file or self.root / "signalweave.env"
+
+
+class Host:
+    """Everything the preflight learns from the machine goes through here, so tests can fake it. All reads."""
+
+    def which(self, name: str) -> str | None:
+        return shutil.which(name)
+
+    def run(self, cmd: list[str], timeout: float = 15, input: str | None = None, env: dict[str, str] | None = None,
+            cwd: Path | None = None) -> tuple[int, str] | None:
+        """Run a command: (return code, output), or None if it is missing, times out or cannot start. `input` goes
+        to its standard input, so a secret never needs to be in `cmd`."""
+        if self.which(cmd[0]) is None:
+            return None
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input, check=False,
+                                  env={**os.environ, **env} if env else None, cwd=cwd)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+    def free_bytes(self, path: Path) -> int | None:
+        try:
+            st = os.statvfs(path)
+        except OSError:
+            return None
+        return st.f_bavail * st.f_frsize
+
+    def writable(self, path: Path) -> bool:
+        return os.access(path, os.W_OK | os.X_OK)
+
+    def port_free(self, addr: str, port: int) -> bool:
+        """Bind and release, local only. Nothing is sent."""
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind((addr, port))
+            except OSError:
+                return False
+        return True
+
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+    def lan_address(self) -> str | None:
+        """The address the kernel would use for a route outside, found without sending anything: connect() on a UDP
+        socket only picks a route. 192.0.2.1 is reserved for documentation (RFC 5737) and never answers."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            try:
+                s.connect(("192.0.2.1", 9))
+                return s.getsockname()[0]
+            except OSError:
+                return None
+
+    def is_char_device(self, path: str) -> bool:
+        try:
+            return stat.S_ISCHR(os.stat(path).st_mode) and os.access(path, os.R_OK)
+        except OSError:
+            return False
+
+    def probe_fps(self, device: str, seconds: float) -> float | None:
+        """Frames per second over `seconds`, or None if OpenCV is missing. Frames are counted and dropped."""
+        try:
+            import cv2  # type: ignore
+        except ImportError:
+            return None
+        cap = cv2.VideoCapture(device)
+        frames, start = 0, time.monotonic()
+        try:
+            while time.monotonic() - start < seconds:
+                ok, _ = cap.read()
+                frames += 1 if ok else 0
+                if not ok:
+                    time.sleep(0.05)
+        finally:
+            cap.release()
+        return frames / seconds
+
+    def sleep(self, s: float) -> None:
+        time.sleep(s)
+
+
+# ---------------------------------------------------------------- engine
+
+def engine_of(host: Host) -> tuple[str, list[str]] | None:
+    """(engine, compose command) for the first usable pair."""
+    if host.which("podman") and host.which("podman-compose"):
+        return "podman", ["podman-compose"]
+    if host.which("docker"):
+        probe = host.run(["docker", "compose", "version"])
+        if probe and probe[0] == 0:
+            return "docker", ["docker", "compose"]
+    return None
+
+
+def container_id(host: Host, engine: str, service: str) -> str | None:
+    got = host.run([engine, "ps", "-q", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                    "--filter", f"label=com.docker.compose.service={service}"])
+    if not got or got[0] != 0:
+        return None
+    ids = got[1].split()
+    return ids[0] if ids else None
+
+
+def stack_running(host: Host, engine: str) -> bool:
+    return container_id(host, engine, "api") is not None
+
+
+# ---------------------------------------------------------------- the preflight (read only)
+
+def secrets_state(d: Path) -> str:
+    """none | partial | complete, by the files init_secrets makes."""
+    have = [(d / n).exists() for n in EXPECTED]
+    return "none" if not any(have) else "complete" if all(have) else "partial"
+
+
+def cert_names(host: Host, crt: Path) -> set[str] | None:
+    got = host.run(["openssl", "x509", "-in", str(crt), "-noout", "-ext", "subjectAltName"])
+    if not got or got[0] != 0:
+        return None
+    return set(re.findall(r"(?:IP Address|DNS):([^,\s]+)", got[1]))
+
+
+def wanted_names(cfg: Config, lan: str | None) -> list[str]:
+    names = [h for h in cfg.hosts]
+    if lan and lan not in names:
+        names.append(lan)
+    return names
+
+
+def used_node_ids(cfg: Config) -> set[str]:
+    """Node accounts of this install, and (if --core-db) node ids in that database, opened read-only."""
+    ids: set[str] = set()
+    clients = cfg.secrets_dir / "clients.json"
+    try:
+        ids |= {u for u in json.loads(clients.read_text()) if u not in ("core", "homeassistant")}
+    except (OSError, ValueError):
+        pass
+    if cfg.core_db and cfg.core_db.exists():
+        import sqlite3
+        try:
+            db = sqlite3.connect(f"file:{cfg.core_db}?mode=ro", uri=True, timeout=2)
+            try:
+                ids |= {r[0] for r in db.execute("SELECT DISTINCT node_id FROM events")}
+            finally:
+                db.close()
+        except sqlite3.Error:
+            pass
+    return ids
+
+
+def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Result]:
+    """Run the checks in `want` (all if None). Reads and probes only."""
+    def on(i: str) -> bool:
+        return want is None or i in want
+
+    out: list[Result] = []
+    eng = engine_of(host)
+    lan = host.lan_address()
+    if lan is not None:
+        try:
+            ipaddress.ip_address(lan)
+        except ValueError:
+            lan = None
+    if on("runtime"):
+        out.append(Result("runtime", "pass" if eng else "fail", eng[0] if eng else ""))
+    if on("rootless"):
+        out.append(rootless_check(host, eng))
+    if on("openssl"):
+        out.append(Result("openssl", "pass" if host.which("openssl") else "fail"))
+    if on("ports"):
+        out.append(ports_check(host, cfg, eng, lan))
+    if on("disk") or on("storage_path"):
+        out.extend(disk_checks(host, cfg, on))
+    if on("clock"):
+        now = host.now()
+        out.append(Result("clock", "pass" if MIN_YEAR <= now.year <= MAX_YEAR else "fail", data={"year": now.year}))
+    if on("ntp"):
+        out.append(ntp_check(host))
+    if on("lan_address"):
+        out.append(lan_check(host, cfg, lan))
+    if on("existing_install"):
+        state = secrets_state(cfg.secrets_dir)
+        kept = f"{state}" + ("" if state == "none" else f", {cfg.secrets_dir}")
+        out.append(Result("existing_install", "warn" if state == "partial" else "pass", kept,
+                          {"state": state, "env_file": cfg.env_path.exists()}))
+    if on("camera_device") or on("camera_fps"):
+        out.extend(camera_checks(host, cfg, on))
+    if on("node_conflict"):
+        out.append(node_check(cfg))
+    return out
+
+
+def rootless_check(host: Host, eng: tuple[str, list[str]] | None) -> Result:
+    if not eng:
+        return Result("rootless", "not_checked")
+    if eng[0] == "podman":
+        got = host.run(["podman", "info", "--format", "{{.Host.Security.Rootless}}"])
+        if not got or got[0] != 0:
+            return Result("rootless", "not_checked")
+        return Result("rootless", "pass" if got[1].strip().lower() == "true" else "warn")
+    got = host.run(["docker", "info", "--format", "{{.SecurityOptions}}"])
+    if not got or got[0] != 0:
+        return Result("rootless", "not_checked")
+    return Result("rootless", "pass" if "rootless" in got[1] else "warn")
+
+
+def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, lan: str | None) -> Result:
+    addrs = {"127.0.0.1"} | ({lan} if lan else set())
+    busy = [p for p in (cfg.api_port, cfg.mqtt_port) for a in addrs if not host.port_free(a, p)]
+    data = {"api_port": cfg.api_port, "mqtt_port": cfg.mqtt_port, "busy": sorted(set(busy))}
+    if not busy:
+        return Result("ports", "pass", data=data)
+    if eng and stack_running(host, eng[0]):
+        return Result("ports", "warn", data=data)
+    return Result("ports", "fail", ", ".join(str(p) for p in sorted(set(busy))), data)
+
+
+def nearest_existing(p: Path) -> Path:
+    p = p.absolute()
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    return p
+
+
+def disk_checks(host: Host, cfg: Config, on) -> list[Result]:
+    out = []
+    spot = nearest_existing(cfg.secrets_dir)
+    if on("disk"):
+        free = host.free_bytes(spot)
+        status = "fail" if free is None or free < GIB // 2 else "warn" if free < 2 * GIB else "pass"
+        out.append(Result("disk", status, data={"free_mb": None if free is None else free // (1024 * 1024)}))
+    if on("storage_path"):
+        ok = host.writable(spot) and host.writable(nearest_existing(cfg.env_path.parent))
+        out.append(Result("storage_path", "pass" if ok else "fail", str(spot)))
+    return out
+
+
+def ntp_check(host: Host) -> Result:
+    got = host.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"])
+    if not got or got[0] != 0 or got[1].strip() not in ("yes", "no"):
+        return Result("ntp", "not_checked")
+    return Result("ntp", "pass" if got[1].strip() == "yes" else "warn")
+
+
+def lan_check(host: Host, cfg: Config, lan: str | None) -> Result:
+    bad = [h for h in cfg.hosts if not HOST_RE.match(h)]
+    if bad:
+        return Result("lan_address", "fail")
+    names = wanted_names(cfg, lan)
+    data = {"address": lan, "private": None}
+    status = "pass"
+    if lan is None:
+        status = "warn"
+    else:
+        data["private"] = ipaddress.ip_address(lan).is_private
+        if not data["private"]:
+            status = "warn"
+    for crt in ("broker.crt", "api.crt"):  # an existing certificate is never replaced, so say if it misses a name
+        have = cert_names(host, cfg.secrets_dir / crt) if (cfg.secrets_dir / crt).exists() else None
+        if have is not None and not set(names) <= have:
+            status = "warn"
+            data["certificate_missing_name"] = True
+    return Result("lan_address", status, ", ".join(names), data)
+
+
+def camera_checks(host: Host, cfg: Config, on) -> list[Result]:
+    out = []
+    if cfg.camera is None:
+        if on("camera_device"):
+            out.append(Result("camera_device", "not_checked"))
+        if on("camera_fps"):
+            out.append(Result("camera_fps", "not_checked"))
+        return out
+    present = host.is_char_device(cfg.camera)
+    if on("camera_device"):
+        out.append(Result("camera_device", "pass" if present else "fail", cfg.camera))
+    if on("camera_fps"):
+        if not present:
+            out.append(Result("camera_fps", "not_checked"))
+        else:
+            fps = host.probe_fps(cfg.camera, 10)
+            if fps is None:
+                out.append(Result("camera_fps", "not_checked"))
+            else:
+                status = "pass" if fps >= 5 else "warn" if fps >= 1 else "fail"
+                out.append(Result("camera_fps", status, f"{fps:.1f} frames per second", {"fps": round(fps, 1)}))
+    return out
+
+
+def node_check(cfg: Config) -> Result:
+    if not cfg.nodes:
+        return Result("node_conflict", "not_checked")
+    node = cfg.nodes[0]
+    if not init_secrets.NODE_RE.match(node) or node in ("core", "homeassistant", "state"):
+        return Result("node_conflict", "fail")
+    if secrets_state(cfg.secrets_dir) == "none" and not cfg.core_db:
+        return Result("node_conflict", "not_checked")
+    return Result("node_conflict", "warn" if node in used_node_ids(cfg) else "pass", node)
+
+
+# ---------------------------------------------------------------- output
+
+def render(results: list[Result], out, next_step: str) -> None:
+    out.write("SignalWeave preflight (reads and probes only; nothing is changed or sent)\n")
+    for r in results:
+        label = r.status.replace("_", " ").upper()
+        line = f"  {label:<12} {r.id:<17} {r.text}"
+        out.write(line + (f" [{r.detail}]" if r.detail else "") + "\n")
+        if r.status in ("warn", "fail") and r.fix:
+            out.write(f"  {'':<12} {'':<17} Fix: {r.fix}\n")
+    out.write(f"\nNext: {next_step}\n")
+
+
+def to_json(results: list[Result]) -> str:
+    counts = {s: sum(r.status == s for r in results) for s in STATUSES}
+    return json.dumps({"schema": SCHEMA, "ok": counts["fail"] == 0, "counts": counts,
+                       "checks": [r.as_json() for r in results]}, indent=1)
+
+
+def next_step_for(results: list[Result], check_only: bool) -> str:
+    for r in results:
+        if r.status == "fail":
+            return r.fix or "fix the failed check and run this again."
+    return ("run `python scripts/signalweave_init.py` to set the server up." if check_only
+            else "open the dashboard address above.")
+
+
+# ---------------------------------------------------------------- init (changes things)
+
+def write_env(cfg: Config, lan: str | None) -> str:
+    """Non-secret compose settings. An existing file is kept as it is. Returns created | kept | differs."""
+    names = wanted_names(cfg, lan)
+    bind = lan or "127.0.0.1"
+    lines = {"SW_SECRETS": str(cfg.secrets_dir.absolute()), "SW_MQTT_BIND": bind, "SW_API_BIND": bind,
+             "SW_MQTT_PORT": str(cfg.mqtt_port), "SW_API_PORT": str(cfg.api_port),
+             "SW_HOSTNAME": ",".join(names) if names else "localhost"}
+    text = "# Written by scripts/signalweave_init.py. Holds no secret. Use: podman-compose --env-file <this file> ...\n"
+    text += "".join(f"{k}={v}\n" for k, v in lines.items())
+    path = cfg.env_path
+    if path.exists():
+        return "kept" if path.read_text() == text else "differs"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    return "created"
+
+
+def read_env(path: Path) -> dict[str, str]:
+    env = {}
+    for line in path.read_text().splitlines():
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            env[k] = v
+    return env
+
+
+def compose(host: Host, eng: tuple[str, list[str]], cfg: Config, *args: str, env: dict[str, str]):
+    cmd = [*eng[1], "-p", PROJECT, "-f", str(cfg.root / "compose.secure.yml"), "--profile", cfg.profile, *args]
+    return host.run(cmd, timeout=1800, env=env, cwd=cfg.root)
+
+
+def wait_api(host: Host, eng: str, tries: int = 60) -> str | None:
+    for _ in range(tries):
+        cid = container_id(host, eng, "api")
+        if cid:
+            got = host.run([eng, "inspect", "-f", "{{.State.Health.Status}}", cid])
+            if got and got[0] == 0 and got[1].strip() == "healthy":
+                return cid
+        host.sleep(2)
+    return None
+
+
+def admin_count(host: Host, eng: str, cid: str) -> int | None:
+    code = ("import sqlite3;print(sqlite3.connect('/data/auth.db').execute("
+            "\"select count(*) from users where name='admin' or role='admin'\").fetchone()[0])")
+    got = host.run([eng, "exec", cid, "python", "-c", code])
+    if not got or got[0] != 0:
+        return None
+    try:
+        return int(got[1].strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+
+
+def set_admin(host: Host, eng: str, cid: str, password: str) -> bool:
+    """The password goes in on standard input; the command line holds no secret."""
+    got = host.run([eng, "exec", "-i", cid, "python", "-m", "signalweave_api.users", "add", ADMIN, "--role", "admin"],
+                   input=password + "\n", timeout=60)
+    return bool(got and got[0] == 0)
+
+
+def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool) -> int:
+    results = preflight(host, cfg, want=set(CHECK_IDS) - {"camera_device", "camera_fps", "node_conflict"}
+                        | ({"camera_device", "camera_fps"} if cfg.camera else set()))
+    blocking = [r for r in results if r.status == "fail" and not (r.id in ("runtime",) and not start)]
+    if not start:
+        blocking = [r for r in blocking if r.id not in ("ports",)]
+    render(results, out, next_step_for(blocking, False) if blocking else "continuing.")
+    if blocking:
+        return 1
+    show_credential = bool(getattr(out, "isatty", lambda: False)())
+    lan = host.lan_address()
+    eng = engine_of(host)
+    nodes = list(cfg.nodes) or (["node-a"] if cfg.profile == "full" else [])
+    names = wanted_names(cfg, lan)
+
+    out.write("\nCreating what is missing (nothing that exists is replaced):\n")
+    before = secrets_state(cfg.secrets_dir)
+    if reissue:
+        for n in ("broker.crt", "broker.key", "api.crt", "api.key"):
+            (cfg.secrets_dir / n).unlink(missing_ok=True)
+    init_secrets.init(cfg.secrets_dir, nodes, names)
+    did = {"none": "created", "partial": "completed", "complete": "kept"}[before]
+    out.write(f"  secrets and certificates: {did}\n")
+    env_state = write_env(cfg, lan)
+    out.write(f"  compose settings file:    {env_state}\n")
+    if env_state == "differs":
+        out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
+    if not start or not eng:
+        out.write("\nNot started (--no-start). Start it with the compose command in docs/DEPLOYMENT.md, then run this "
+                  "again "
+                  "to make the first admin account.\n")
+        return 0
+
+    env = read_env(cfg.env_path)
+    if not image_exists(host, eng[0]):
+        out.write("  building the image (first run takes a while)...\n")
+        built = compose(host, eng, cfg, "build", env=env)
+        if not built or built[0] != 0:
+            out.write("The image build failed. Run it by hand to see why: podman-compose -f compose.secure.yml build\n")
+            return 1
+    done = compose(host, eng, cfg, "up", "-d", env=env)
+    if not done or done[0] != 0:
+        out.write("The stack did not start. Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n")
+        return 1
+    if reissue:
+        compose(host, eng, cfg, "restart", env=env)
+    out.write("  stack:                    started (or already running)\n")
+    cid = wait_api(host, eng[0])
+    if not cid:
+        out.write("The dashboard service did not become healthy in 2 minutes. Look at: podman logs <api container>\n")
+        return 1
+
+    password = None
+    count = admin_count(host, eng[0], cid)
+    if count is None:
+        out.write("  first admin account:      could not be checked; none was made\n")
+    elif count > 0 and not reset_admin:
+        out.write("  first admin account:      exists; kept\n")
+    elif not show_credential:
+        out.write("  first admin account:      not made: standard output is not a terminal, and the password is shown "
+                  "once, only on a terminal. Run this again in a terminal.\n")
+    else:
+        password = secrets.token_urlsafe(18)
+        if set_admin(host, eng[0], cid, password):
+            out.write(f"  first admin account:      {'password reset' if count else 'created'}\n")
+        else:
+            password = None
+            out.write("  first admin account:      could not be made; run this again\n")
+
+    scheme_host = names[0] if names else "localhost"
+    out.write("\nSignalWeave is running.\n")
+    out.write(f"  Dashboard:       https://{scheme_host}:{cfg.api_port}\n")
+    ca = cfg.secrets_dir.absolute() / "ca.crt"
+    out.write(f"  CA certificate:  {ca}  (trust it in your browser; copy it to each edge)\n")
+    if password:
+        out.write(f"  First admin:     {ADMIN} / {password}\n")
+        out.write("  This password is shown once and is not stored anywhere in readable form.\n")
+        out.write("  If you lose it: python scripts/signalweave_init.py --reset-admin\n")
+    out.write("\nNext: open the dashboard, sign in and trust the CA certificate"
+              + ("; then add an edge with --node <id>." if not nodes else ".") + "\n")
+    return 0
+
+
+def image_exists(host: Host, engine: str) -> bool:
+    got = host.run([engine, "image", "inspect", IMAGE])
+    return bool(got and got[0] == 0)
+
+
+# ---------------------------------------------------------------- command line
+
+def parse(argv: list[str] | None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--check", action="store_true", help="preflight only: read and probe, change nothing")
+    ap.add_argument("--json", action="store_true", help="with --check: machine-readable result")
+    ap.add_argument("--secrets", type=Path, default=ROOT / "secrets", help="secrets directory (default ./secrets)")
+    ap.add_argument("--host", action="append", default=[], help="DNS name or IP edges will use (repeatable)")
+    ap.add_argument("--node", action="append", default=[], help="node id: make its account, or check it with --check")
+    ap.add_argument("--profile", choices=["server", "full"], default="server")
+    ap.add_argument("--api-port", type=int, default=8443)
+    ap.add_argument("--mqtt-port", type=int, default=8883)
+    ap.add_argument("--camera", help="video device to check (edge side), for example /dev/video0")
+    ap.add_argument("--core-db", type=Path, help="with --check: also compare --node with ids in this core database")
+    ap.add_argument("--no-start", action="store_true", help="write secrets and settings, do not start the stack")
+    ap.add_argument("--reset-admin", action="store_true", help="make a NEW password for the admin account")
+    ap.add_argument("--reissue-certs", action="store_true", help="replace the broker and API certificates")
+    a = ap.parse_args(argv)
+    for p in (a.api_port, a.mqtt_port):
+        if not 1 <= p <= 65535:
+            ap.error("port out of range")
+    if a.json and not a.check:
+        ap.error("--json goes with --check")
+    return a
+
+
+def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
+    a = parse(argv)
+    host = host or Host()
+    out = out or sys.stdout
+    cfg = Config(secrets_dir=a.secrets, hosts=a.host, nodes=a.node, api_port=a.api_port, mqtt_port=a.mqtt_port,
+                 profile=a.profile, camera=a.camera, core_db=a.core_db, check_only=a.check)
+    if a.check:
+        results = preflight(host, cfg)
+        if a.json:
+            out.write(to_json(results) + "\n")
+        else:
+            render(results, out, next_step_for(results, True))
+        return 1 if any(r.status == "fail" for r in results) else 0
+    return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
