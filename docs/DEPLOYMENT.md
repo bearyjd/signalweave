@@ -13,7 +13,72 @@
 
 Docker and the arm64 image build are untried.
 
-## Single host
+## Quick start: `scripts/signalweave_init.py`
+
+One command sets up a server (rootless podman and openssl needed; nothing else is installed or fetched):
+```bash
+python3 scripts/signalweave_init.py --check          # first, if you like: reads and probes, changes nothing
+python3 scripts/signalweave_init.py --node porch     # secrets, certificates, settings, stack, first admin account
+```
+It runs the preflight, stops if a check fails (with one fix step), then: makes `secrets/` with `scripts/init_secrets.py` (the same
+files and layout as the manual path), writes `signalweave.env` (compose settings, no secret, mode 0600: the LAN address, the ports and
+`SW_HOSTNAME`), starts the `server` profile of `compose.secure.yml` (`--profile full` adds a local edge), makes the first admin account and
+prints, **to your terminal only**: the dashboard URL, the CA certificate path (`secrets/ca.crt`: trust it in your browser, copy it to each
+Pi) and the one-time admin password. `--node <id>` makes that node's account (repeatable; also on later runs); `--host <name or IP>` adds a
+name to the certificates (repeatable; the LAN address is always included); `--no-start` stops before the stack (run it again to finish).
+
+- **Idempotent.** A second run changes no file (not even a time stamp) and shows no secret. It never replaces or rotates an existing
+  secret, certificate, settings file or account. A half-finished run is completed: missing files are made, existing ones kept.
+  Replacing is explicit: `--reissue-certs` (new broker and API certificates, same CA; the stack is restarted),
+  `--reset-admin` (a new admin password), and the old way for a node password (delete `<id>.password`, run again).
+- **The first admin password** is 24 characters from the operating system's random source. It is handed to the API's account tool on its
+  standard input (never a command line, so not in `ps`), stored only as the salted scrypt hash the API always uses, and printed once. If
+  standard output is not a terminal (a pipe, a file, a log), no account is made and nothing is printed; run it again in a terminal. It
+  is not in any container log or file. **Lost it?** `python3 scripts/signalweave_init.py --reset-admin` makes a new one and ends the
+  admin's sessions. Login limits and password rules are untouched. If the stack cannot be asked whether an admin exists, none is made.
+- **File permissions.** `secrets/` is mode 0700, `ca.key` and `clients.json` 0600. The other files in it (certificates, keys the
+  broker and API read, node passwords) are world-readable *inside* that directory because rootless containers run as other user ids
+  (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
+- **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then copy `secrets/ca.crt` and
+  `secrets/porch.password` to the Pi as in "Server plus Pi" below.
+- Ports 8443 (dashboard) and 8883 (broker) bind the LAN address found; change with `--api-port`, `--mqtt-port`. The compose project is
+  `signalweave` (`--project`). Restart later with `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d`.
+- Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
+  login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
+  Not run: Docker, arm64, a machine without a LAN address, a Pi.
+
+### Preflight (`--check`)
+Read-only: it reads files and asks tools questions (`podman info`, `timedatectl`, `openssl x509`), binds and releases local ports, and asks
+the kernel which local address routes outward without sending a packet. It makes no network call and creates no file or directory.
+Where the host cannot be probed it says **NOT CHECKED** with the reason; that is never a pass. Exit status 1 only if a check fails.
+
+| id | Checks | Statuses |
+|---|---|---|
+| `runtime` | a container engine and a compose tool | pass, fail |
+| `rootless` | the engine runs without root | pass, warn, not_checked |
+| `openssl` | openssl present for certificates | pass, fail |
+| `ports` | dashboard and broker ports free (or held by this install's stack) | pass, warn, fail |
+| `disk` | free space where the install lives (2 GiB, 500 MiB) | pass, warn, fail |
+| `storage_path` | install and secrets directories writable | pass, fail |
+| `clock` | system clock between 2025 and 2100 | pass, fail |
+| `ntp` | clock synchronised, if the platform says | pass, warn, not_checked |
+| `lan_address` | the LAN address and names the certificates will carry; an existing certificate that lacks them | pass, warn, fail |
+| `existing_install` | secrets state: none, partial or complete (what init keeps, what it completes) | pass, warn |
+| `camera_device` | with `--camera /dev/videoN`: the device exists and is readable | pass, fail, not_checked |
+| `camera_fps` | 10 second frame count (needs OpenCV): a quick check, **not a benchmark**; it proves nothing about the camera | pass, warn, fail, not_checked |
+| `node_conflict` | with `--node <id>`: the id is already an account on this server (and, with `--core-db <path>`, in that database, opened read-only) | pass, warn, fail, not_checked |
+
+`camera_fps` thresholds (5 and 1 frames per second) are our own choice for "a quick look", not a requirement of any adapter. The node check
+only reports; it changes nothing about connecting (ADR-0016). Run it on the server (it needs this install's `secrets/clients.json`); on a
+Pi it says not checked. `--json` (with `--check`) prints one document: `{"schema": 1, "ok": bool, "counts": {pass, warn, fail, not_checked},
+"checks": [{"id", "status", "text", "fix", "data"}]}`. `id` and `status` come from the closed sets above; `text` and `fix` are fixed
+wording from the script; `data` holds numbers, booleans and the validated LAN address only. No host name, device name or path is in it
+(the human output may show local paths in brackets).
+
+## Manual setup (reference)
+What `signalweave_init.py` does, step by step. Use it to understand or repair an install.
+
+### Single host
 
 ```bash
 python3 scripts/init_secrets.py secrets --node node-a
@@ -23,7 +88,7 @@ podman exec -it signalweave_api_1 python -m signalweave_api.users add admin --ro
 Open `https://localhost:8443` and trust `secrets/ca.crt`. Ports bind 127.0.0.1 unless
 `SW_API_BIND` / `SW_MQTT_BIND` say otherwise.
 
-## Server plus Pi
+### Server plus Pi
 1. Server: `init_secrets.py secrets --node porch --host server.lan`, then `SW_MQTT_BIND=<LAN IP>
    SW_API_BIND=<LAN IP> SW_HOSTNAME=server.lan ... --profile server up -d`.
 2. Pi: copy `secrets/ca.crt` and `secrets/porch.password` (only these) into `./secrets/`, then

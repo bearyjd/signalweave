@@ -10,7 +10,7 @@ claims, synthetic-first, no external network by default). This is a plan, not a 
 to `proven` by anything in this file.
 
 Status (2026-12-17): W1, the Needs-attention panel, is built on `feature/w1-needs-attention` (ADR-0018, BACKLOG.md);
-the other workstreams are not started.
+W2 is built (BACKLOG.md); W3, the server `init` command and read-only preflight, is built on `feature/w3-server-init` (`scripts/signalweave_init.py`, BACKLOG.md); the other workstreams are not started.
 
 ## 1. Market landscape
 

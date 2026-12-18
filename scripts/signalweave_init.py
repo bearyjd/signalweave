@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import init_secrets  # noqa: E402  (same directory)
 
 ROOT = Path(__file__).resolve().parent.parent
-PROJECT = "signalweave"
+PROJECT = "signalweave"   # the compose project name; --project changes it (several installs, tests)
 IMAGE = "signalweave:local"
 ADMIN = "admin"
 SCHEMA = 1
@@ -163,6 +163,7 @@ class Config:
     api_port: int = 8443
     mqtt_port: int = 8883
     profile: str = "server"
+    project: str = PROJECT
     camera: str | None = None
     core_db: Path | None = None
     check_only: bool = False
@@ -264,8 +265,8 @@ def engine_of(host: Host) -> tuple[str, list[str]] | None:
     return None
 
 
-def container_id(host: Host, engine: str, service: str) -> str | None:
-    got = host.run([engine, "ps", "-q", "--filter", f"label=com.docker.compose.project={PROJECT}",
+def container_id(host: Host, engine: str, service: str, project: str = PROJECT) -> str | None:
+    got = host.run([engine, "ps", "-q", "--filter", f"label=com.docker.compose.project={project}",
                     "--filter", f"label=com.docker.compose.service={service}"])
     if not got or got[0] != 0:
         return None
@@ -273,8 +274,8 @@ def container_id(host: Host, engine: str, service: str) -> str | None:
     return ids[0] if ids else None
 
 
-def stack_running(host: Host, engine: str) -> bool:
-    return container_id(host, engine, "api") is not None
+def stack_running(host: Host, engine: str, project: str = PROJECT) -> bool:
+    return container_id(host, engine, "api", project) is not None
 
 
 # ---------------------------------------------------------------- the preflight (read only)
@@ -382,7 +383,7 @@ def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, lan:
     data = {"api_port": cfg.api_port, "mqtt_port": cfg.mqtt_port, "busy": sorted(set(busy))}
     if not busy:
         return Result("ports", "pass", data=data)
-    if eng and stack_running(host, eng[0]):
+    if eng and stack_running(host, eng[0], cfg.project):
         return Result("ports", "warn", data=data)
     return Result("ports", "fail", ", ".join(str(p) for p in sorted(set(busy))), data)
 
@@ -527,13 +528,13 @@ def read_env(path: Path) -> dict[str, str]:
 
 
 def compose(host: Host, eng: tuple[str, list[str]], cfg: Config, *args: str, env: dict[str, str]):
-    cmd = [*eng[1], "-p", PROJECT, "-f", str(cfg.root / "compose.secure.yml"), "--profile", cfg.profile, *args]
+    cmd = [*eng[1], "-p", cfg.project, "-f", str(cfg.root / "compose.secure.yml"), "--profile", cfg.profile, *args]
     return host.run(cmd, timeout=1800, env=env, cwd=cfg.root)
 
 
-def wait_api(host: Host, eng: str, tries: int = 60) -> str | None:
+def wait_api(host: Host, eng: str, project: str, tries: int = 60) -> str | None:
     for _ in range(tries):
-        cid = container_id(host, eng, "api")
+        cid = container_id(host, eng, "api", project)
         if cid:
             got = host.run([eng, "inspect", "-f", "{{.State.Health.Status}}", cid])
             if got and got[0] == 0 and got[1].strip() == "healthy":
@@ -608,7 +609,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if reissue:
         compose(host, eng, cfg, "restart", env=env)
     out.write("  stack:                    started (or already running)\n")
-    cid = wait_api(host, eng[0])
+    cid = wait_api(host, eng[0], cfg.project)
     if not cid:
         out.write("The dashboard service did not become healthy in 2 minutes. Look at: podman logs <api container>\n")
         return 1
@@ -630,7 +631,9 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             password = None
             out.write("  first admin account:      could not be made; run this again\n")
 
-    scheme_host = names[0] if names else "localhost"
+    # the stack listens on the LAN address (or loopback if there is none), so a name that is only loopback would not connect
+    reachable = [n for n in names if n != "localhost" and not n.startswith("127.")]
+    scheme_host = reachable[0] if reachable else "127.0.0.1"
     out.write("\nSignalWeave is running.\n")
     out.write(f"  Dashboard:       https://{scheme_host}:{cfg.api_port}\n")
     ca = cfg.secrets_dir.absolute() / "ca.crt"
@@ -656,9 +659,11 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--check", action="store_true", help="preflight only: read and probe, change nothing")
     ap.add_argument("--json", action="store_true", help="with --check: machine-readable result")
     ap.add_argument("--secrets", type=Path, default=ROOT / "secrets", help="secrets directory (default ./secrets)")
+    ap.add_argument("--env-file", type=Path, help="compose settings file to write (default ./signalweave.env)")
     ap.add_argument("--host", action="append", default=[], help="DNS name or IP edges will use (repeatable)")
     ap.add_argument("--node", action="append", default=[], help="node id: make its account, or check it with --check")
     ap.add_argument("--profile", choices=["server", "full"], default="server")
+    ap.add_argument("--project", default=PROJECT, help="compose project name (default signalweave)")
     ap.add_argument("--api-port", type=int, default=8443)
     ap.add_argument("--mqtt-port", type=int, default=8883)
     ap.add_argument("--camera", help="video device to check (edge side), for example /dev/video0")
@@ -670,6 +675,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     for p in (a.api_port, a.mqtt_port):
         if not 1 <= p <= 65535:
             ap.error("port out of range")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,40}", a.project):
+        ap.error("project name: lowercase letters, digits, - and _")
     if a.json and not a.check:
         ap.error("--json goes with --check")
     return a
@@ -679,8 +686,8 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     a = parse(argv)
     host = host or Host()
     out = out or sys.stdout
-    cfg = Config(secrets_dir=a.secrets, hosts=a.host, nodes=a.node, api_port=a.api_port, mqtt_port=a.mqtt_port,
-                 profile=a.profile, camera=a.camera, core_db=a.core_db, check_only=a.check)
+    cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=a.host, nodes=a.node, api_port=a.api_port, mqtt_port=a.mqtt_port,
+                 profile=a.profile, project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check)
     if a.check:
         results = preflight(host, cfg)
         if a.json:

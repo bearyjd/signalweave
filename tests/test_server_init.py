@@ -579,3 +579,14 @@ def test_init_secrets_write_leaves_identical_files_alone(tmp_path):
     assert p.stat().st_mtime_ns == older
     si.init_secrets.write(p, "y", 0o600)
     assert p.read_text() == "y"
+
+
+@needs_openssl
+def test_the_printed_url_is_one_the_stack_listens_on(tmp_path):
+    """The stack binds the LAN address, so a loopback-only name must not be the URL."""
+    h = FakeHost(tmp_path)
+    c = si.Config(secrets_dir=tmp_path / "secrets", root=ROOT, env_file=tmp_path / "signalweave.env",
+                  hosts=["localhost"])
+    out = Tty(True)
+    assert si.init(h, c, out, start=True, reset_admin=False, reissue=False) == 0
+    assert "https://192.168.1.50:8443" in out.getvalue()
