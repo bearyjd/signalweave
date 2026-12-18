@@ -100,7 +100,7 @@ MESSAGES: dict[str, dict[str, tuple[str, str | None]]] = {
         "pass": ("The certificates will carry the LAN address and the names you gave.", None),
         "warn": ("The LAN address is missing, not a private one, or an existing certificate does not carry it.",
                  "Pass the address or name edges will use with --host; to replace old certificates add "
-                 "--reissue-certs."),
+                 "--reissue-certs. Init binds a public address only with --allow-public-bind."),
         "fail": ("A name given with --host is not a valid host name or address.",
                  "Use letters, digits, dots and hyphens, or an IP address."),
     },
@@ -167,6 +167,7 @@ class Config:
     camera: str | None = None
     core_db: Path | None = None
     check_only: bool = False
+    allow_public_bind: bool = False
 
     @property
     def env_path(self) -> Path:
@@ -205,6 +206,7 @@ class Host:
     def port_free(self, addr: str, port: int) -> bool:
         """Bind and release, local only. Nothing is sent."""
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as container engines bind: TIME_WAIT is not busy
             try:
                 s.bind((addr, port))
             except OSError:
@@ -379,8 +381,15 @@ def rootless_check(host: Host, eng: tuple[str, list[str]] | None) -> Result:
 
 def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, lan: str | None) -> Result:
     addrs = {"127.0.0.1"} | ({lan} if lan else set())
-    busy = [p for p in (cfg.api_port, cfg.mqtt_port) for a in addrs if not host.port_free(a, p)]
-    data = {"api_port": cfg.api_port, "mqtt_port": cfg.mqtt_port, "busy": sorted(set(busy))}
+    api_port, mqtt_port = cfg.api_port, cfg.mqtt_port
+    if cfg.env_path.exists():  # an existing settings file is kept, and compose binds the ports in it
+        try:
+            kept = read_env(cfg.env_path)
+            api_port, mqtt_port = int(kept.get("SW_API_PORT", api_port)), int(kept.get("SW_MQTT_PORT", mqtt_port))
+        except (OSError, ValueError):
+            pass
+    busy = [p for p in (api_port, mqtt_port) for a in addrs if not host.port_free(a, p)]
+    data = {"api_port": api_port, "mqtt_port": mqtt_port, "busy": sorted(set(busy))}
     if not busy:
         return Result("ports", "pass", data=data)
     if eng and stack_running(host, eng[0], cfg.project):
@@ -571,8 +580,18 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     render(results, out, next_step_for(blocking, False) if blocking else "continuing.")
     if blocking:
         return 1
-    show_credential = bool(getattr(out, "isatty", lambda: False)())
     lan = host.lan_address()
+    if lan and not cfg.allow_public_bind:
+        try:
+            public = not ipaddress.ip_address(lan).is_private
+        except ValueError:
+            public = False
+        if public:
+            out.write(f"\nThe LAN address {lan} is not a private one. Init would bind the broker and the dashboard to "
+                      "it, open to whoever can reach it.\nUse a private address, or add --allow-public-bind if that "
+                      "is meant.\n")
+            return 1
+    show_credential = bool(getattr(out, "isatty", lambda: False)())
     eng = engine_of(host)
     nodes = list(cfg.nodes) or (["node-a"] if cfg.profile == "full" else [])
     names = wanted_names(cfg, lan)
@@ -596,6 +615,14 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         return 0
 
     env = read_env(cfg.env_path)
+    if env_state == "differs":  # the kept file decides what compose binds, so it decides the address shown too
+        names = [n for n in env.get("SW_HOSTNAME", "").split(",") if n]
+        api_port = env.get("SW_API_PORT", str(cfg.api_port))
+        bind = env.get("SW_API_BIND", "127.0.0.1")
+        if bind not in names:
+            names.append(bind)
+    else:
+        api_port = str(cfg.api_port)
     if not image_exists(host, eng[0]):
         out.write("  building the image (first run takes a while)...\n")
         built = compose(host, eng, cfg, "build", env=env)
@@ -615,11 +642,13 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         return 1
 
     password = None
+    admin_ready = False
     count = admin_count(host, eng[0], cid)
     if count is None:
         out.write("  first admin account:      could not be checked; none was made\n")
     elif count > 0 and not reset_admin:
         out.write("  first admin account:      exists; kept\n")
+        admin_ready = True
     elif not show_credential:
         out.write("  first admin account:      not made: standard output is not a terminal, and the password is shown "
                   "once, only on a terminal. Run this again in a terminal.\n")
@@ -627,6 +656,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         password = secrets.token_urlsafe(18)
         if set_admin(host, eng[0], cid, password):
             out.write(f"  first admin account:      {'password reset' if count else 'created'}\n")
+            admin_ready = True
         else:
             password = None
             out.write("  first admin account:      could not be made; run this again\n")
@@ -634,14 +664,19 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     # the stack listens on the LAN address (or loopback if there is none): a loopback-only name would not connect
     reachable = [n for n in names if n != "localhost" and not n.startswith("127.")]
     scheme_host = reachable[0] if reachable else "127.0.0.1"
-    out.write("\nSignalWeave is running.\n")
-    out.write(f"  Dashboard:       https://{scheme_host}:{cfg.api_port}\n")
+    out.write("\nSignalWeave is running.\n" if admin_ready else
+              "\nSignalWeave is running, but there is no admin account to sign in with.\n")
+    out.write(f"  Dashboard:       https://{scheme_host}:{api_port}\n")
     ca = cfg.secrets_dir.absolute() / "ca.crt"
     out.write(f"  CA certificate:  {ca}  (trust it in your browser; copy it to each edge)\n")
     if password:
         out.write(f"  First admin:     {ADMIN} / {password}\n")
         out.write("  This password is shown once and is not stored anywhere in readable form.\n")
         out.write("  If you lose it: python scripts/signalweave_init.py --reset-admin\n")
+    if not admin_ready:
+        out.write("\nNext: run this again in a terminal (it makes the first admin account), or with --reset-admin "
+                  "if one exists.\n")
+        return 1
     out.write("\nNext: open the dashboard, sign in and trust the CA certificate"
               + ("; then add an edge with --node <id>." if not nodes else ".") + "\n")
     return 0
@@ -670,6 +705,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--core-db", type=Path, help="with --check: also compare --node with ids in this core database")
     ap.add_argument("--no-start", action="store_true", help="write secrets and settings, do not start the stack")
     ap.add_argument("--reset-admin", action="store_true", help="make a NEW password for the admin account")
+    ap.add_argument("--allow-public-bind", action="store_true",
+                    help="bind to a LAN address that is not private (open to whoever can reach it)")
     ap.add_argument("--reissue-certs", action="store_true", help="replace the broker and API certificates")
     a = ap.parse_args(argv)
     for p in (a.api_port, a.mqtt_port):
@@ -688,7 +725,7 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     out = out or sys.stdout
     cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=a.host, nodes=a.node,
                  api_port=a.api_port, mqtt_port=a.mqtt_port, profile=a.profile, project=a.project,
-                 camera=a.camera, core_db=a.core_db, check_only=a.check)
+                 camera=a.camera, core_db=a.core_db, check_only=a.check, allow_public_bind=a.allow_public_bind)
     if a.check:
         results = preflight(host, cfg)
         if a.json:

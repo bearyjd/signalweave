@@ -501,7 +501,8 @@ def test_no_secret_in_output_arguments_or_environment(tmp_path, capsys):
 def test_the_credential_is_not_written_where_it_cannot_be_kept_private(tmp_path):
     h = FakeHost(tmp_path)
     code, text = init_cli(h, tmp_path, tty=False)    # redirected to a file or a log
-    assert code == 0 and password_in(text) is None and "not a terminal" in text
+    assert code == 1 and password_in(text) is None and "not a terminal" in text
+    assert "no admin account" in text and "open the dashboard, sign in" not in text and "is running.\n" not in text
     assert h.admins == 0 and h.stdin == []           # and no account was made that nobody could learn the password of
 
 
@@ -525,7 +526,7 @@ def test_an_unknown_admin_state_never_creates_or_replaces_an_account(tmp_path):
             return super().run(cmd, **kw)
     h = Unsure(tmp_path)
     code, text = init_cli(h, tmp_path)
-    assert code == 0 and h.stdin == [] and "none was made" in text
+    assert code == 1 and h.stdin == [] and "none was made" in text and "no admin account" in text
 
 
 @needs_openssl
@@ -566,7 +567,8 @@ def test_existing_env_file_is_kept_even_if_it_differs(tmp_path):
     h = FakeHost(tmp_path)
     (tmp_path / "signalweave.env").write_text("SW_API_PORT=9999\n")
     code, text = init_cli(h, tmp_path)
-    assert code == 0 and (tmp_path / "signalweave.env").read_text() == "SW_API_PORT=9999\n" and "differs" in text
+    assert (tmp_path / "signalweave.env").read_text() == "SW_API_PORT=9999\n" and "differs" in text
+    assert "https://" in text and ":9999" in text and ":8443" not in text
 
 
 def test_init_secrets_write_leaves_identical_files_alone(tmp_path):
@@ -590,3 +592,56 @@ def test_the_printed_url_is_one_the_stack_listens_on(tmp_path):
     out = Tty(True)
     assert si.init(h, c, out, start=True, reset_admin=False, reissue=False) == 0
     assert "https://192.168.1.50:8443" in out.getvalue()
+
+
+@needs_openssl
+def test_a_rerun_with_other_flags_prints_the_address_of_the_kept_settings(tmp_path):
+    h = FakeHost(tmp_path)
+    assert init_cli(h, tmp_path, "--api-port", "9443")[0] == 0
+    code, text = init_cli(h, tmp_path)  # same machine, flags forgotten
+    assert code == 0 and "https://server.lan:9443" in text and ":8443" not in text
+
+
+@needs_openssl
+def test_a_rerun_after_the_lan_address_changed_prints_an_address_the_stack_has(tmp_path):
+    h = FakeHost(tmp_path)
+    c = lambda: si.Config(secrets_dir=tmp_path / "secrets", root=ROOT, env_file=tmp_path / "signalweave.env")  # noqa
+    assert si.init(h, c(), Tty(True), start=True, reset_admin=False, reissue=False) == 0
+    h.lan = "10.0.0.9"
+    out = Tty(True)
+    si.init(h, c(), out, start=True, reset_admin=False, reissue=False)
+    assert "https://192.168.1.50:8443" in out.getvalue() and "10.0.0.9:8443" not in out.getvalue()
+
+
+def test_a_public_lan_address_is_not_bound_without_the_flag(tmp_path):
+    h = FakeHost(tmp_path, lan="8.8.4.4")
+    code, text = init_cli(h, tmp_path)
+    assert code == 1 and "--allow-public-bind" in text and not (tmp_path / "signalweave.env").exists()
+    assert not (tmp_path / "secrets").exists()
+    out = Tty(True)
+    c = si.Config(secrets_dir=tmp_path / "secrets", root=ROOT, env_file=tmp_path / "signalweave.env",
+                  allow_public_bind=True)
+    assert si.init(h, c, out, start=False, reset_admin=False, reissue=False) == 0
+    assert "SW_API_BIND=8.8.4.4" in (tmp_path / "signalweave.env").read_text()
+
+
+def test_port_free_ignores_time_wait():
+    import socket
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 28905))
+    srv.listen(1)
+    cl = socket.create_connection(("127.0.0.1", 28905))
+    conn, _ = srv.accept()
+    conn.close()  # the side that closes first keeps the TIME_WAIT entry
+    cl.close()
+    srv.close()
+    assert si.Host().port_free("127.0.0.1", 28905)
+
+
+def test_the_ports_check_reads_the_ports_of_a_kept_settings_file(tmp_path):
+    h = FakeHost(tmp_path)
+    (tmp_path / "signalweave.env").write_text("SW_API_PORT=9999\nSW_MQTT_PORT=9998\n")
+    h.busy = {("127.0.0.1", 9999)}
+    r = one(h, cfg(tmp_path), "ports")
+    assert r.status == "fail" and r.data["busy"] == [9999]
