@@ -111,6 +111,40 @@ function showDraft() {
 }
 
 // Admins only. The editor is only for the camera chosen; the node checks every zone again before applying.
+// Walk test (experimental): per zone seen or not seen yet, counts only. Everything from the server is set as text.
+function drawWalk(out) {
+  $("#walkbox").hidden = !out.tests.length && me.role !== "admin";
+  $("#walknote").textContent = out.note;
+  $("#walklist").replaceChildren(...out.tests.map((t) => {
+    const box = el("div", null, "walkcam"), head = el("p", `${t.node_id}/${t.sensor_id}: ${t.state === "running" ? `running, about ${t.seconds_left} s left (walk through each zone)` : "finished"}${t.simulated ? " (simulated events)" : ""}`);
+    box.append(head);
+    const ul = el("ul");
+    t.zones.forEach((z) => {
+      const li = el("li", `${z.zone}: ${z.text}${z.count ? ` (${z.count})` : ""}`, z.seen ? "good" : "muted");
+      if (z.what) li.append(el("div", `${z.what} ${z.fix}`, "muted"));
+      ul.append(li);
+    });
+    box.append(ul);
+    if (t.state === "running" && me.role === "admin") {
+      const b = el("button", "Stop walk test", "quiet"); b.type = "button";
+      b.onclick = () => walkCall("/api/walktests/stop", t.node_id, t.sensor_id);
+      box.append(b);
+    }
+    return box;
+  }));
+}
+async function walkCall(path, node, sensor) {
+  try {
+    await api(path, { method: "POST", body: JSON.stringify({ node, sensor }) });
+    $("#walkmsg").textContent = "";
+    drawWalk(await api("/api/walktests"));
+  } catch (e) { if (!(e instanceof SignedOut)) $("#walkmsg").textContent = e.message; }
+}
+$("#walkstart").onclick = () => {
+  const [node, sensor] = $("#zonecam").value.split("/");
+  walkCall("/api/walktests", node, sensor);
+};
+
 function zoneTools(zones) {
   const cams = [...new Map(zones.map((z) => [`${z.node_id}/${z.sensor_id}`, z])).keys()];
   $("#zonetools").hidden = me.role !== "admin" || !cams.length;
@@ -128,6 +162,19 @@ $("#zoneedit").onclick = () => {
     $("#zonemsg").textContent = ""; showDraft();
   }).catch(unlessSignedOut);
 };
+// Presets: a closed list from the server, a starting shape that is placed as the corners being drawn
+let zonePresets = [];
+function fillPresets() {
+  $("#zonepreset").replaceChildren(el("option", "Preset...", ""), ...zonePresets.map((p) => Object.assign(el("option", p.name), { value: p.name })));
+}
+$("#zonepresetplace").onclick = () => {
+  const p = zonePresets.find((x) => x.name === $("#zonepreset").value);
+  if (!zoneDraft || !p) { $("#zonemsg").textContent = "Choose a preset first."; return; }
+  zoneDraft.points = p.polygon.map(([x, y]) => [x, y]);
+  $("#zonename").value = p.name; $("#zonemsg").textContent = ""; showDraft();
+};
+$("#zoneclear").onclick = () => { if (zoneDraft) { zoneDraft.points = []; showDraft(); } };
+
 $("#zoneadd").onclick = () => {
   const name = $("#zonename").value.trim();
   if (!/^[A-Za-z][A-Za-z0-9 _-]{0,31}$/.test(name)) { $("#zonemsg").textContent = "A name: letters, digits, space, _ or -, starting with a letter."; return; }
@@ -405,6 +452,7 @@ async function overview() {
     const zones = await api("/api/zones");
     if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
     zoneTools(zones);
+    drawWalk(await api("/api/walktests"));
     const home = await api("/api/presence");
     $("#presencecard").hidden = !home.length;
     table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]));
@@ -641,11 +689,11 @@ async function show(name) {
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
 function forget() {
   forgetFirstRun();
-  ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#sensors", "#feed",
+  ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
     "#chain", "#audit", "#lab", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
-  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, #maintenancetools, .admin").forEach((n) => (n.hidden = true));
+  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   attentionShown = null;
   attentionAsOf = null;

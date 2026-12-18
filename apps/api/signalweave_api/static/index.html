@@ -40,17 +40,23 @@
     <div class="card" id="zonecard" hidden><h2>Property zones</h2><div id="zones-map"></div>
       <p class="muted">As reported by the camera. Privacy masks are never shown here.</p>
       <div id="zonetools" hidden>
-        <p><select id="zonecam" aria-label="Camera"></select> <button id="zoneedit" type="button">Edit zones</button></p>
+        <p><select id="zonecam" aria-label="Camera"></select> <button id="zoneedit" type="button">Edit zones</button>
+          <button id="walkstart" type="button">Start walk test</button></p>
         <div id="zonedraft" hidden>
           <p class="muted">Click the map to place the corners of a zone, name it, then add it. Sending applies the zones on the node at once.</p>
           <p><input id="zonename" maxlength="32" placeholder="Zone name" aria-label="Zone name">
             <button id="zoneadd" type="button">Add this zone</button> <button id="zoneundo" type="button" class="quiet">Undo corner</button></p>
+          <p><select id="zonepreset" aria-label="Zone preset"></select> <button id="zonepresetplace" type="button">Place preset</button>
+            <button id="zoneclear" type="button" class="quiet">Clear corners</button></p>
+          <p class="muted">A preset is only a starting shape: place it, then fix its corners to match the scene (undo a corner and click a new one) before you add it.</p>
           <p id="zoneoverlayrow" hidden><label><input type="checkbox" id="zoneoverlay"> Draw over the camera preview (the privacy-masked frame of the one camera this node serves; tick only if it is the camera being edited)</label></p>
           <ul id="zonelist"></ul>
           <p><button id="zonesend" type="button">Send to node</button> <button id="zonecancel" type="button" class="quiet">Cancel</button></p>
         </div>
         <p id="zonemsg" class="muted"></p>
-      </div></div>
+      </div>
+      <div id="walkbox" hidden><h3>Walk test <span class="muted">(experimental)</span></h3>
+        <p class="muted" id="walknote"></p><div id="walklist"></div><p id="walkmsg" class="muted"></p></div></div>
     <div class="card"><h2>Sensors</h2><div class="scroll"><table id="sensors"></table></div></div>
     <div class="card"><h2>Live events</h2><div class="scroll tall"><table id="feed"></table></div></div>
     <div class="card" id="previewcard" hidden><h2>Camera preview (privacy-masked)</h2><img id="preview" alt="Masked camera preview"></div>
