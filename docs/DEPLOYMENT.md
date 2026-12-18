@@ -47,6 +47,50 @@ name to the certificates (repeatable; the LAN address is always included); `--no
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
   Not run: Docker, arm64, a machine without a LAN address, a Pi.
 
+### Saved setup profile (experimental)
+
+A setup profile is one plain TOML file with the choices of a setup, so that a reinstall or a second server or node repeats them
+without asking again. Write it with `--save-profile FILE`, read it with `--profile FILE` (the old words `--profile server|full`
+still mean the compose profile, now also `--stack`; to read a file called `server` write `./server`). What you type wins over the
+file; lists (`hosts`, `nodes`) are joined.
+```bash
+python3 scripts/signalweave_init.py --save-profile setup.toml --host sw.lan --node porch --api-port 9443   # keep the choices
+python3 scripts/signalweave_init.py --check --profile setup.toml    # the preflight runs against the profile's ports and names
+python3 scripts/signalweave_init.py --profile setup.toml            # on the new server
+python3 -m signalweave_edge.firstrun save-profile setup.toml        # on a node: its id and which sensors are real
+python3 -m signalweave_edge.firstrun init --profile setup.toml      # on the next node (--node-id wins over the file)
+```
+```toml
+version = 1
+[server]                  # ports 1..65535; stack "server" or "full"; hosts are LAN names or IPs; nodes get accounts
+api_port = 8443
+mqtt_port = 8883
+stack = "server"
+hosts = ["sw.lan"]
+nodes = ["porch"]
+[retention]               # days per category (ephemeral, short, standard, long, audit); 1..3650, audit at least 30
+standard = 90
+[edge]
+node_id = "porch"
+[sensors]                 # gps, sdr, cam, wx: "simulated", "real" or "none" ("real" = the preset of `use`; no real weather)
+gps = "real"
+sdr = "simulated"
+```
+- **No secret, ever.** The keys are a closed list; an unknown section or key, a wrong type or a value outside its range is refused with a
+  fixed sentence that repeats nothing from the file, and a file with a higher `version` says it was made by a newer version. There is
+  no key for a password, key, token, certificate or address of a device, and none can be added in the file. Reading a profile never
+  changes a secret, certificate or account (`tests/test_setup_profile.py` greps a profile after a full init and compares the
+  secrets directory before and after an import). Zones, their names and presets are not stored: they live in the edge config.
+- **Retention** is applied to a running stack (the same setting the dashboard's admin changes, recorded in the audit log as `init`);
+  setting the same days again changes nothing. With `--no-start` it is not applied, and says so. `--retention CATEGORY=DAYS` does the same from
+  the command line. It is only kept in a profile if you gave it (init cannot read it back from the stack).
+- `--save-profile` writes atomically, leaves an identical file alone, and refuses to replace a file that is not a setup profile. It
+  cannot be combined with `--check` (which changes nothing).
+- The edge side keeps the node id and, for the first-run sensors (`gps`, `sdr`, `cam`, `wx`), whether each is simulated, real or absent;
+  real sensors are only tried when the node starts. A sensor of another kind is left out of the profile, not guessed.
+- Verified by tests with faked probes (round trip, no secret, idempotency, bad and newer files, preflight against the profile).
+  Not run: a second real server or Pi from one profile.
+
 ### Preflight (`--check`)
 Read-only: it reads files and asks tools questions (`podman info`, `timedatectl`, `openssl x509`), binds and releases local ports, and asks
 the kernel which local address routes outward without sending a packet. It makes no network call and creates no file or directory.
