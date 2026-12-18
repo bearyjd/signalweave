@@ -4,6 +4,8 @@
     python -m signalweave_edge.firstrun status [--config edge.toml]
     python -m signalweave_edge.firstrun remove <sensor-id> [--config edge.toml]
     python -m signalweave_edge.firstrun use <sensor-id> <adapter-type> [--set key=value ...] [--config edge.toml]
+    python -m signalweave_edge.firstrun init --profile setup.toml     # node id and real sensors, from a profile
+    python -m signalweave_edge.firstrun save-profile setup.toml       # write those choices of this config to a profile
 
 `init` writes a config in which every sensor is a labelled simulated adapter (`sim-*`; their events carry
 provenance.synthetic = true, and the dashboard marks them SIMULATED). `use` changes ONE adapter block of that file to
@@ -23,6 +25,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from . import setup_profile
 from .config import _registry, load
 
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # what scripts/init_secrets.py allows
@@ -191,6 +194,63 @@ def remove(path: Path, sensor_id: str) -> None:
     _write(path, out, backup=True)
 
 
+# profile sensor id -> the real adapter type (its settings are the presets, as with `use`); weather has none
+REAL_TYPE = {"gps": "gpsd", "sdr": "sdr", "cam": "camera"}
+
+
+def profile_of(path: Path) -> setup_profile.Profile:
+    """The sensor part of the setup profile for this config: the node id and, for each first-run sensor id, whether
+    it is simulated, real or absent. A sensor of another kind (a plugin, a different id) is left out, not guessed.
+    Zones, presets and every other setting stay in the config and are not copied."""
+    if not path.exists():
+        raise FirstRunError(f"{path} does not exist; nothing to save")
+    text = path.read_text()
+    try:
+        node_id = tomllib.loads(text).get("node", {}).get("id")
+    except tomllib.TOMLDecodeError as exc:
+        raise FirstRunError(f"{path} is not valid TOML ({exc})") from None
+    prof = setup_profile.Profile()
+    if isinstance(node_id, str) and NODE_ID.fullmatch(node_id):
+        prof.node_id = node_id
+    found = {s["id"]: s for s in sensors(text)}
+    for _, sid, _ in SIMULATED:
+        s = found.get(sid)
+        if s is None:
+            prof.sensors[sid] = "none"
+        elif s["simulated"]:
+            prof.sensors[sid] = "simulated"
+        elif s["type"] == REAL_TYPE.get(sid):
+            prof.sensors[sid] = "real"
+    return prof
+
+
+def apply_profile(text: str, prof: setup_profile.Profile) -> str:
+    """The first-run config text changed to the sensor choices of the profile (the same switch as `use`)."""
+    for sid, mode in prof.sensors.items():
+        if mode == "real":
+            if sid not in REAL_TYPE:
+                raise FirstRunError("the profile asks for a real weather sensor; there is none")
+            text = switch(text, sid, REAL_TYPE[sid])
+        elif mode == "none":
+            text = drop(text, sid)
+    return text
+
+
+def init_from_profile(path: Path, prof: setup_profile.Profile, node_id: str | None, force: bool = False) -> None:
+    if path.exists() and not force:
+        raise FirstRunError(f"{path} exists; pass --force to replace it (the old file is kept as {path}.bak)")
+    out = apply_profile(first_run_text(node_id or prof.node_id or "node-1"), prof)
+    tmp = path.with_name(path.name + ".check")
+    tmp.write_text(out)
+    try:
+        load(str(tmp), {})
+    except (ValueError, KeyError) as exc:
+        raise FirstRunError(f"the node would not accept the result ({exc}); nothing was written") from None
+    finally:
+        tmp.unlink()
+    _write(path, out, backup=True)
+
+
 def parse_setting(item: str) -> tuple[str, Any]:
     key, sep, raw = item.partition("=")
     if not sep or not re.fullmatch(r"[a-z][a-z0-9_]*", key):
@@ -209,9 +269,12 @@ def main(argv: list[str] | None = None) -> int:
     shared = argparse.ArgumentParser(add_help=False)
     shared.add_argument("--config", default=argparse.SUPPRESS)
     p = sub.add_parser("init", parents=[shared], help="write a config with simulated sensors only")
-    p.add_argument("--node-id", default=os.environ.get("SW_NODE_ID", "node-1"))
+    p.add_argument("--node-id", default=os.environ.get("SW_NODE_ID"))
     p.add_argument("--force", action="store_true")
+    p.add_argument("--profile", type=Path, help="setup profile: node id and which sensors are real (DEPLOYMENT.md)")
     sub.add_parser("status", parents=[shared], help="list each sensor and whether it is simulated")
+    p = sub.add_parser("save-profile", parents=[shared], help="write the node id and sensor choices to a file")
+    p.add_argument("file", type=Path)
     p = sub.add_parser("remove", parents=[shared], help="drop one sensor (the simulated weather has no real type)")
     p.add_argument("sensor_id")
     p = sub.add_parser("use", parents=[shared], help="switch one sensor to another adapter type")
@@ -222,8 +285,15 @@ def main(argv: list[str] | None = None) -> int:
     path = Path(a.config)
     try:
         if a.cmd == "init":
-            init(path, a.node_id, a.force)
-            print(f"wrote {path}: all sensors simulated. Start the node, then switch sensors one at a time.")
+            if a.profile:
+                init_from_profile(path, setup_profile.load(a.profile), a.node_id, a.force)  # --node-id wins
+                print(f"wrote {path} from {a.profile}. Real sensors are tried only when the node starts.")
+            else:
+                init(path, a.node_id or "node-1", a.force)
+                print(f"wrote {path}: all sensors simulated. Start the node, then switch sensors one at a time.")
+        elif a.cmd == "save-profile":
+            state = setup_profile.write(a.file, profile_of(path))
+            print(f"{a.file}: {state} (node id and sensor choices only; zones and settings stay in {path})")
         elif a.cmd == "use":
             use(path, a.sensor_id, a.adapter_type, dict(parse_setting(s) for s in a.set))
             print(f"{a.sensor_id} is now {a.adapter_type}. Restart the node to apply it (old file: {path}.bak).")
@@ -233,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for s in sensors(path.read_text()):
                 print(f"{s['id']:<12} {s['type']:<12} {'SIMULATED' if s['simulated'] else 'real'}")
-    except (FirstRunError, OSError, tomllib.TOMLDecodeError) as exc:
+    except (FirstRunError, setup_profile.ProfileError, OSError, tomllib.TOMLDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

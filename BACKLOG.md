@@ -362,3 +362,18 @@
   `ca.key`, `ca.srl` and `clients.json` stay world-readable inside the 0700 directory (rootless container user ids; unchanged); the
   `--reset-admin` hint does not repeat `--project` or `--secrets`; the `camera_fps` thresholds are our own; the node-conflict check sees
   only accounts and, with `--core-db`, a database file readable on the same host.
+- [x] W8 saved setup profile (research/MARKET-AND-UX.md section 4; onboarding-8), 2026-12-18. Experimental.
+  Built: one TOML file with a closed key list (ports, compose stack, LAN names, node ids, retention days, edge node id, which of
+  gps/sdr/cam/wx are simulated, real or none), `apps/edge/signalweave_edge/setup_profile.py` (standard library only; loaded by path from
+  `scripts/signalweave_init.py`); `--save-profile FILE`, `--profile FILE`, `--stack`, `--retention CATEGORY=DAYS` on init (the old
+  `--profile server|full` still works); `python -m signalweave_edge.firstrun save-profile FILE` and `init --profile FILE`. Retention is
+  applied to a running stack through core's own `set_retention` (audit-logged as `init`), once. Docs: DEPLOYMENT.md "Saved setup profile".
+  Verified by tests: `tests/test_setup_profile.py` (46: round trip and stable bytes, 22 bad files with fixed text that repeats nothing,
+  newer version, no secret after a full init (grep over the profile for the admin password, every secrets file's content and key words),
+  an import changes no file in `secrets/`, save twice keeps the file, a non-profile file is never replaced, preflight on the profile's
+  ports, retention applied once and not without a stack, edge round trip and rerun with `--force` identical). Five mutants broken on purpose
+  (unknown keys accepted, newer accepted, foreign file replaced, legacy `--profile full` lost, retention not passed on): all caught after one
+  test was added for the last.
+  Not done / not verified: a second real server or Pi set up from one profile; retention is not read back from a stack, so a saved profile has
+  it only if you gave it; zones and presets are not in the profile (by design); IPv6 names are refused (as in `--host`); a sensor `real` means the
+  preset of `use`, so a real camera or radio still needs `--set` by hand; no dashboard part, so no browser smoke run.

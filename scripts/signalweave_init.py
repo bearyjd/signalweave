@@ -7,6 +7,8 @@
     python scripts/signalweave_init.py --check --json     # the same, machine readable (see docs/DEPLOYMENT.md)
     python scripts/signalweave_init.py --host server.lan --node porch     # extra certificate name, a node account
     python scripts/signalweave_init.py --check --camera /dev/video0 --node porch   # edge side: camera and node id
+    python scripts/signalweave_init.py --save-profile setup.toml --api-port 9443 --host sw.lan   # keep the choices
+    python scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
 
 It reuses scripts/init_secrets.py (same files, same layout, same compose file) and the account store of the API
 (`python -m signalweave_api.users`). Running it again changes nothing that works: an existing secret, certificate or
@@ -38,6 +40,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import init_secrets  # noqa: E402  (same directory)
+
+
+def _load_setup_profile():
+    """apps/edge/signalweave_edge/setup_profile.py by path: it uses the standard library only, so this works on a
+    host where SignalWeave is not installed (the package's __init__ would pull in the whole edge)."""
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "apps/edge/signalweave_edge/setup_profile.py"
+    spec = importlib.util.spec_from_file_location("signalweave_setup_profile", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses look the module up
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sp = _load_setup_profile()
 
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = "signalweave"   # the compose project name; --project changes it (several installs, tests)
@@ -168,6 +185,7 @@ class Config:
     core_db: Path | None = None
     check_only: bool = False
     allow_public_bind: bool = False
+    retention: dict[str, int] = field(default_factory=dict)   # days per category, from a setup profile
 
     @property
     def env_path(self) -> Path:
@@ -592,6 +610,21 @@ def set_admin(host: Host, eng: str, cid: str, password: str) -> bool:
     return bool(got and got[0] == 0)
 
 
+def set_retention(host: Host, eng: str, cid: str, days: dict[str, int]) -> str:
+    """Set retention days in the running core's database (the same call the dashboard's admin makes). Days only; no
+    secret. Returns unchanged | changed | failed."""
+    code = ("import json,sys;from datetime import datetime,timezone;from signalweave_core.service import CoreService;"
+            "d=json.loads(sys.argv[1]);c=CoreService('/data/core.db',backfill=False);"
+            "same=all(c.retention.days.get(k)==v for k,v in d.items());"
+            "same or c.set_retention(d,datetime.now(timezone.utc),'init');c.close();"
+            "print('unchanged' if same else 'changed')")
+    got = host.run([eng, "exec", cid, "python", "-c", code, json.dumps(days, sort_keys=True)], timeout=60)
+    if not got or got[0] != 0 or not got[1].strip():
+        return "failed"
+    last = got[1].strip().splitlines()[-1]
+    return last if last in ("unchanged", "changed") else "failed"
+
+
 def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool) -> int:
     results = preflight(host, cfg, want=set(CHECK_IDS) - {"camera_device", "camera_fps", "node_conflict"}
                         | ({"camera_device", "camera_fps"} if cfg.camera else set()))
@@ -631,6 +664,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
         out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
+    if cfg.retention and (not start or not eng):
+        out.write("  retention days:           not applied (the stack is not started); run this again once it runs\n")
     if not start or not eng:
         out.write("\nNot started (--no-start). Start it with the compose command in docs/DEPLOYMENT.md, then run this "
                   "again "
@@ -664,6 +699,11 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if not cid:
         out.write("The dashboard service did not become healthy in 2 minutes. Look at: podman logs <api container>\n")
         return 1
+
+    if cfg.retention:
+        state = set_retention(host, eng[0], cid, cfg.retention)
+        out.write(f"  retention days:           {state}" + ("; set it on the dashboard instead\n" if state == "failed"
+                                                           else "\n"))
 
     password = None
     admin_ready = False
@@ -721,10 +761,16 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--env-file", type=Path, help="compose settings file to write (default ./signalweave.env)")
     ap.add_argument("--host", action="append", default=[], help="DNS name or IP edges will use (repeatable)")
     ap.add_argument("--node", action="append", default=[], help="node id: make its account, or check it with --check")
-    ap.add_argument("--profile", choices=["server", "full"], default="server")
+    ap.add_argument("--stack", choices=["server", "full"], help="compose profile (default server)")
+    ap.add_argument("--profile", metavar="FILE", help="setup profile to read. The words server and "
+                    "full still mean --stack, as before; for a file of that name write ./server")
+    ap.add_argument("--save-profile", type=Path, metavar="FILE",
+                    help="write the choices of this run to a setup profile (no secret goes in it)")
+    ap.add_argument("--retention", action="append", default=[], metavar="CATEGORY=DAYS",
+                    help="keep events of a retention category this many days (repeatable; applied to a started stack)")
     ap.add_argument("--project", default=PROJECT, help="compose project name (default signalweave)")
-    ap.add_argument("--api-port", type=int, default=8443)
-    ap.add_argument("--mqtt-port", type=int, default=8883)
+    ap.add_argument("--api-port", type=int, help="default 8443")
+    ap.add_argument("--mqtt-port", type=int, help="default 8883")
     ap.add_argument("--camera", help="video device to check (edge side), for example /dev/video0")
     ap.add_argument("--core-db", type=Path, help="with --check: also compare --node with ids in this core database")
     ap.add_argument("--no-start", action="store_true", help="write secrets and settings, do not start the stack")
@@ -733,9 +779,14 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
                     help="bind to a LAN address that is not private (open to whoever can reach it)")
     ap.add_argument("--reissue-certs", action="store_true", help="replace the broker and API certificates")
     a = ap.parse_args(argv)
+    if a.profile in ("server", "full"):  # the old spelling of --stack
+        a.stack = a.stack or a.profile
+        a.profile = None
     for p in (a.api_port, a.mqtt_port):
-        if not 1 <= p <= 65535:
+        if p is not None and not 1 <= p <= 65535:
             ap.error("port out of range")
+    if a.check and a.save_profile:
+        ap.error("--check changes nothing, so it cannot write a profile")
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,40}", a.project):
         ap.error("project name: lowercase letters, digits, - and _")
     if a.json and not a.check:
@@ -743,13 +794,35 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     return a
 
 
+def choices(a: argparse.Namespace):
+    """The setup profile (if any) with the command line on top: what is typed wins, lists are joined."""
+    given = sp.Profile(api_port=a.api_port, mqtt_port=a.mqtt_port, stack=a.stack, hosts=list(dict.fromkeys(a.host)),
+                       nodes=list(dict.fromkeys(a.node)))
+    for item in a.retention:
+        key, _, days = item.partition("=")
+        try:
+            given.retention[key] = int(days)
+        except ValueError:
+            raise sp.ProfileError("bad_value") from None
+    base = sp.load(Path(a.profile)) if a.profile else sp.Profile()
+    out = sp.merge(base, given)
+    sp.validate(out)  # a typed value is held to the same rules as a file
+    return out
+
+
 def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
     a = parse(argv)
     host = host or Host()
     out = out or sys.stdout
-    cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=a.host, nodes=a.node,
-                 api_port=a.api_port, mqtt_port=a.mqtt_port, profile=a.profile, project=a.project,
-                 camera=a.camera, core_db=a.core_db, check_only=a.check, allow_public_bind=a.allow_public_bind)
+    try:
+        chosen = choices(a)
+    except sp.ProfileError as exc:
+        out.write(f"{exc}\n")
+        return 1
+    cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=chosen.hosts, nodes=chosen.nodes,
+                 api_port=chosen.api_port or 8443, mqtt_port=chosen.mqtt_port or 8883, profile=chosen.stack or "server",
+                 project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check,
+                 allow_public_bind=a.allow_public_bind, retention=chosen.retention)
     if a.check:
         results = preflight(host, cfg)
         if a.json:
@@ -757,6 +830,17 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         else:
             render(results, out, next_step_for(results, True))
         return 1 if any(r.status == "fail" for r in results) else 0
+    if a.save_profile:
+        # the node ids and sensors of a profile read here pass through, so one file can serve server and edge
+        keep = sp.Profile(api_port=cfg.api_port, mqtt_port=cfg.mqtt_port, stack=cfg.profile, hosts=chosen.hosts,
+                          nodes=chosen.nodes, retention=chosen.retention, node_id=chosen.node_id,
+                          sensors=chosen.sensors)
+        try:
+            state = sp.write(a.save_profile, keep)
+        except (sp.ProfileError, OSError) as exc:
+            out.write(f"Setup profile not written: {exc}\n")
+            return 1
+        out.write(f"Setup profile {a.save_profile}: {state}. It holds choices only, no secret.\n")
     return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs)
 
 
