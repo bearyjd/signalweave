@@ -107,6 +107,33 @@ def test_digest_with_a_camera_outage(tmp_path):
     assert sim["arrivals"] == 0 and sim["source"] == "simulated"
 
 
+def test_summary_baseline_excludes_an_outage_on_a_past_day_at_any_time_of_day(tmp_path):
+    """The outage is two days back, so it is inside the baseline whatever hour this runs at."""
+    now = datetime.now(timezone.utc)
+    midnight = hour_floor(now, timezone.utc).replace(hour=0)
+    down = midnight - timedelta(days=2) + 12 * HOUR  # silent from 12:05 to 13:55 that day
+    down_from, down_to = down + timedelta(minutes=5), down + 2 * HOUR - timedelta(minutes=5)
+
+    def populate(core):
+        t = midnight - timedelta(days=28)
+        while t < now - timedelta(minutes=1):
+            if not down_from < t < down_to:
+                put(core, "sensor.health", t, {"state": "ok", "poll_ms": 1.0})
+            t += timedelta(minutes=15)
+        h, n = midnight - timedelta(days=28), 0
+        while h < midnight:
+            for j in range(0 if down <= h < down + 2 * HOUR else 8):
+                n += 1
+                put(core, "vision.vehicle.entered", h + timedelta(minutes=j * 7), {"track_id": f"t{n}"})
+            h += HOUR
+
+    s = client(build(tmp_path, populate)).get("/api/summary?days=30&tz=UTC").json()["baseline_hour_of_week"]
+    wd = down.weekday()
+    for hour in (12, 13):
+        assert s["outage_hours"]["all"][wd][hour] == 1, hour  # fails if outages are not passed to the baseline
+        assert s["all"][wd][hour] == 8, hour  # the quiet outage hours are not in the typical value
+
+
 def test_digest_in_another_time_zone_has_the_same_real_hours(tmp_path):
     c = client(build(tmp_path))
     utc, kir = c.get("/api/digest?tz=UTC").json(), c.get("/api/digest?tz=Asia/Kolkata").json()
