@@ -305,13 +305,14 @@ def privacy_panel(page, tab, role: str) -> None:
     check(f"{role} privacy: markup in the statement stays text",
           page.locator("#privacy img").count() == 0 and page.evaluate("window.pwned") is None)
     if role != "admin":
-        tab("Activity")
         asked.clear()
-        page.wait_for_timeout(100)
+        page.click("#tabs button:text-is('Admin')")  # a viewer's Admin tab has nothing to wait for
+        page.wait_for_timeout(400)
         check("viewer privacy: no controls are shown and no operator-only route is asked",
               not page.locator("#privacycontrols").is_visible() and not any("consents" in a for a in asked), asked)
         page.unroute("**/api/privacy")
         page.unroute("**/api/privacy/**")
+        tab("Overview")
         return
     tab("Admin")
     page.wait_for_selector("#consents tr td")

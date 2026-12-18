@@ -391,3 +391,23 @@
   Not done / not verified: a second real server or Pi set up from one profile; retention is not read back from a stack, so a saved profile has
   it only if you gave it; zones and presets are not in the profile (by design); IPv6 names are refused (as in `--host`); a sensor `real` means the
   preset of `use`, so a real camera or radio still needs `--set` by hand; no dashboard part, so no browser smoke run.
+
+- [x] W7 privacy surface (research/MARKET-AND-UX.md section 4; privacy-consent-3, -4, -2, -6), 2026-12-18, on branch
+  `feature/w7-privacy-surface`, synthetic data only, no hardware. Experimental (ADR-0020). Built: `apps/core/signalweave_core/privacy_surface.py`;
+  `GET /api/privacy` (any role: fixed sentences from the real retention days, profile and consent records), `PUT /api/privacy/level`
+  (`minimal|standard|extended`, admin, audited as `retention.changed` and `retention.level`, applies at the next sweep, never restores deleted data),
+  consent deadlines of 30/90/365 days per known sensor (`POST /api/privacy/consent`, `.../consent/clear`, `GET .../consents` operator; renewal is
+  explicit and never switches a sensor on; at the deadline core's loop queues the existing disable command and retries it every 10 minutes until the
+  node reports it applied), `POST /api/privacy/forget` (dry run counts and changes nothing, not even the audit log; the confirmed request needs the
+  counted number and answers 409 if it moved; time range, sensor and zone; `audit.*` events survive; audit `privacy.forgotten`). Dashboard: a
+  statement card on the Overview for every role, "Privacy controls" for admins. Consent clock: wall clock never earlier than the latest time seen,
+  which moves only by steps of up to 7 days; expiry is latched.
+  Verified by: `tests/test_privacy_surface.py` (20: levels, statement, grant/expire/renew/clear, retry spacing, clock set back, small step back, a
+  ten-year forward step then restore, months of downtime, UTC across a DST date, dry run changes nothing, range/sensor/zone deletion, audit chain, stale
+  count, rollups) and `tests/test_privacy_surface_api.py` (9: roles, anti-forgery header, dry run then confirm, 409, validation, consent routes);
+  17 smoke checks in `tests/dashboard_smoke.py` (`privacy_panel`; four broken on purpose and each failed: no reset of Forget on input, no counted
+  number sent, innerHTML, wrong level; the viewer check failed once admin hiding was removed).
+  Not done / not verified: privacy-consent-5 and -7 (owner decision); a real node stopping on expiry (only the command is checked, not an edge);
+  the "24 h counts timeline" and "pause all" of privacy-consent-3; PostgreSQL run of the new code (it uses only the `settings` table and
+  existing statements); `tests/dashboard_smoke.py` still has one failure that is also on the base branch in this environment ("preview editor: saving
+  pushes the new zone with the old ones").
