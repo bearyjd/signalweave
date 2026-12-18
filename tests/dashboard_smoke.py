@@ -63,9 +63,9 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "storage", "nodes", "adapters", "cmdmsg", "commands",
-      "retention", "retentionmsg", "datamsg", "chain", "audit", "lab"]
+      "retention", "retentionmsg", "datamsg", "chain", "audit", "lab", "maintnode", "maintmsg"]
       .filter((id) => document.getElementById(id).textContent),
-  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin")]
+  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, #maintenancetools, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
@@ -236,6 +236,96 @@ def attention_panel(page, tab, role: str) -> None:
     page.unroute("**/api/attention**")
 
 
+MAINT = {"node": "edge-1", "sensor": None, "until": "2026-01-01T04:00:00Z", "by": "admin", "held": 2,
+         "text": "In maintenance until 2026-01-01T04:00Z."}
+MAINT_SENSOR = {**MAINT, "node": "<b>edge-9</b>", "sensor": "<i>cam</i>", "held": 1}
+
+
+def with_maintenance(answer: str, items: list[dict]) -> str:
+    out = json.loads(answer)
+    out["maintenance"] = items
+    out["counts"]["maintenance"] = len(items)
+    return json.dumps(out)
+
+
+def maintenance_panel(page, tab, role: str) -> None:
+    """Maintenance rows in the needs-attention panel, and the admin's control. The server's answer is made up here."""
+    answer, posts, failing = [with_maintenance(made_up([OFFLINE]), [MAINT, MAINT_SENSOR])], [], [False]
+
+    def on_route(route) -> None:
+        if route.request.method == "GET":
+            route.fulfill(content_type="application/json", body=answer[0])
+        elif failing[0]:
+            route.fulfill(status=500, content_type="application/json", body='{"detail": "broken"}')
+        else:
+            posts.append((route.request.url[len(URL):], route.request.post_data_json, route.request.headers))
+            ending = route.request.url.endswith("/end")
+            answer[0] = with_maintenance(made_up([OFFLINE]), [] if ending else [MAINT])
+            route.fulfill(content_type="application/json", body=json.dumps({"until": "2026-01-01T04:00:00Z"}))
+
+    def refresh() -> None:
+        tab("Activity")
+        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
+            tab("Overview")
+        page.wait_for_timeout(150)
+
+    page.route("**/api/attention**", on_route)
+    refresh()
+    box = page.locator("#attention")
+    expect(box.locator("h3", has_text="In maintenance")).to_have_count(1)
+    rows = box.locator("h3", has_text="In maintenance").locator("xpath=following-sibling::ul[1]/li")
+    texts = rows.all_inner_texts()
+    check(f"{role} maintenance: each target is a row with its fixed end time and what it holds back",
+          len(texts) == 2 and "edge-1: In maintenance until 2026-01-01T04:00Z. (2 items held back)" in texts[0]
+          and "(1 item held back)" in texts[1], texts)
+    check(f"{role} maintenance: markup in a node or sensor name stays text",
+          "<b>edge-9</b> / <i>cam</i>" in texts[1] and box.locator("b, i").count() == 0, texts[-1:])
+    check(f"{role} maintenance: other items are still listed and the target is not called a problem",
+          box.locator("h3").all_inner_texts() == ["edge-2", "In maintenance"] and "Stopped." in box.inner_text()
+          and "Problem" not in texts[0], box.locator("h3").all_inner_texts())
+    tools = page.locator("#maintnode")
+    if role != "admin":
+        check(f"{role} maintenance: no end button and no control", box.locator("button").count() == 0
+              and not page.locator("#maintstart").is_visible(), box.locator("button").count())
+        page.unroute("**/api/attention**")
+        return
+    check("admin maintenance: the control is shown with the real nodes and sensors, and the 4 hour default",
+          page.locator("#maintstart").is_visible() and tools.locator("option").count() >= 2
+          and page.locator("#maintminutes").input_value() == "240"
+          and "(whole node)" in tools.locator("option").first.inner_text(), tools.locator("option").count())
+    check("admin maintenance: the control says what maintenance does not hold back",
+          "never held back" in page.locator("#maintstart").locator("xpath=../following-sibling::p[2]").inner_text())
+    failing[0] = True
+    page.click("#maintstart")
+    try:
+        expect(page.locator("#maintmsg")).to_contain_text("Could not change that", timeout=5000)
+    except AssertionError:
+        pass
+    msg = page.locator("#maintmsg").inner_text()
+    check("admin maintenance: a failed start says so", "Could not change that" in msg, msg)
+    failing[0] = False
+    answer[0] = with_maintenance(made_up([OFFLINE]), [])
+    refresh()
+    page.select_option("#maintminutes", "60")
+    page.locator("#maintstart").focus()
+    page.keyboard.press("Enter")  # by keyboard alone
+    page.wait_for_function("() => document.querySelector('#attention').innerText.includes('In maintenance until')")
+    node, sensor = json.loads(tools.input_value())
+    check("admin maintenance: starting posts the target and minutes with the anti-forgery header",
+          posts and posts[0][0] == "/api/attention/maintenance"
+          and posts[0][1] == {"node": node, "sensor": sensor, "minutes": 60}
+          and posts[0][2].get("x-signalweave") == "1", posts[:1])
+    ender = box.locator("button", has_text="End maintenance")
+    check("admin maintenance: the row has an End button with a name", ender.count() == 1
+          and "edge-1" in (ender.first.get_attribute("aria-label") or ""), ender.count())
+    ender.first.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => !document.querySelector('#attention').innerText.includes('In maintenance')")
+    check("admin maintenance: ending posts the target", posts[-1][0] == "/api/attention/maintenance/end"
+          and posts[-1][1] == {"node": "edge-1", "sensor": None}, posts[-1])
+    page.unroute("**/api/attention**")
+
+
 def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     """Sign out while the server answers 500, then while it cannot be reached: the page is cleared all the same."""
     requests: list[str] = []
@@ -353,6 +443,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     # the two held refreshes had not reached their preview request: they must not send it once answered after sign-out
     check("handover: the admin's late answers start no further request", previews[0] == 2, previews[0])
     attention_panel(page, tab, "viewer")
+    maintenance_panel(page, tab, "viewer")
 
     signed_out[0] = True
     page.click("#logout")
@@ -724,6 +815,7 @@ def main() -> None:
               and page.evaluate("() => document.querySelector('#attentioncard').nextElementSibling.id") == "stats"
               and (FLAGGED_NONE in panel or panel.count("What to do:") >= 1), panel[:80])
         attention_panel(page, tab, "admin")
+        maintenance_panel(page, tab, "admin")
 
         stats = page.locator("#stats .card")
         check("overview: four summary cards", stats.count() == 4,
@@ -900,7 +992,8 @@ def main() -> None:
         # expected: the signed-out probe, the wrong password, and no camera preview
         # (the two 500s of the attention panel are made up by attention_panel to see its failure messages)
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
-                    (500, "/api/attention"), (500, "/api/attention/ignore")}
+                    (500, "/api/attention"), (500, "/api/attention/ignore"),
+                    (500, "/api/attention/maintenance")}
         unexpected = sorted(set(bad_responses) - expected)
         check("no unexpected failed requests", not unexpected, unexpected or "")
         check("no script errors", not page_errors, page_errors or "")

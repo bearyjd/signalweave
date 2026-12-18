@@ -181,7 +181,8 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
          "(node, row[1])).fetchone()[0])  # the list's copy")],
     # -- W4 maintenance (a view over the stored issues; a time fact like an ignore's expiry)
     "TIME_maintenance_not_moved_by_a_step_back": [
-        ("(format_ts(parse_ts(made) + step), format_ts(parse_ts(expires) + step),\n                                     node, sensor))",
+        ("(format_ts(parse_ts(made) + step), format_ts(parse_ts(expires) + step),\n"
+         "                                     node, sensor))",
          "(format_ts(parse_ts(made) + step), expires,\n                                     node, sensor))")],
     "W4_maintenance_never_ends": [
         ("if now < until <= top:", "if until <= top:")],

@@ -379,6 +379,7 @@ async function overview() {
     api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; })]);
   if (attention) await drawAttention(attention);
   else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
+  $("#maintenancetools").hidden = me.role !== "admin";
   if (me.role === "admin") drawMaintenanceTools(sensors);
   const list = Object.entries(sensors);
   // real and simulated data are never added together here: with both, the figures are the real data's, and say so
@@ -644,7 +645,7 @@ function forget() {
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
     "#chain", "#audit", "#lab", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
-  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin").forEach((n) => (n.hidden = true));
+  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, #maintenancetools, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   attentionShown = null;
   attentionAsOf = null;
