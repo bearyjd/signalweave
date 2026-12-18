@@ -544,6 +544,17 @@ def test_a_node_whose_events_were_all_pruned_stays_offline_and_counted(core):
     assert ("n1", None, "node_offline") in found and out["nodes_seen"] == 1 and out["status"] == "attention"
 
 
+@pytest.mark.parametrize("state", ["failed", "degraded"])
+def test_a_sensor_whose_only_report_is_bad_and_older_than_the_window_is_flagged_the_first_time(core, state):
+    """Upgrade, a restored database or core down for a week: the list never raised it, silence is not health."""
+    day = 86400
+    status(core, "n1", at(0))
+    health(core, "n1", "gps", at(0), state, "RuntimeError")
+    status(core, "n1", at(10 * day))
+    found, out = issues(core, at(10 * day + 60))
+    assert any(k[:2] == ("n1", "gps") for k in found) and out["status"] == "attention"
+
+
 # -- a dead sensor on a live node is not forgotten --------------------------------------------------------
 @pytest.mark.parametrize("kind", ["failed_once", "silent_since_start"])
 def test_a_dead_sensor_on_a_live_node_stays_listed_after_the_sensor_window(core, kind):

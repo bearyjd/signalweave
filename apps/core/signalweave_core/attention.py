@@ -11,7 +11,7 @@ degraded) form one episode while the ok stretches between them are shorter than 
 the bad time inside the episode adds up to `raise_after_s`, so a sensor that is bad 240 s in every 300 s is raised, one
 short blip is not. A node that has been seen stays offline until it reports again, and a sensor that is
 on the list stays there until it reports ok again: silence beyond `sensor_window_days` (which only decides which
-sensors are looked at when none is listed yet; a sensor removed for good is ignored by an admin), or pruned
+sensors are looked at when none is listed yet and whose last report was not bad; a sensor removed for good is ignored by an admin), or pruned
 `node.status` or events, does not make it healthy. Raised issues are rows of
 `attention_issues`, which is what makes an issue id stable across polls and restarts. While a node is offline one
 `node_offline` item stands for everything else on that node; once it reports again the item is hidden at once and does
@@ -322,6 +322,17 @@ class Attention:
             out.setdefault(node, set()).add(sensor)
         return out
 
+    def _bad_sensors(self) -> dict[str, set[str]]:
+        """Sensors whose newest health report (by arrival) is failed or degraded, however old it is. One that never
+        reached the list (an upgrade, a restored database, core away for over a week) must not read as healthy."""
+        out: dict[str, set[str]] = {}
+        for node, sensor, body in self.db.execute(
+                "SELECT node_id, sensor_id, body FROM events WHERE rowid IN (SELECT MAX(rowid) FROM events "
+                "WHERE event_type='sensor.health' GROUP BY node_id, sensor_id)"):
+            if conforming("sensor.health", json.loads(body).get("metadata", {})).get("state") in ("failed", "degraded"):
+                out.setdefault(node, set()).add(sensor)
+        return out
+
     def _health_run(self, node: str, sensor: str, since: datetime | None) -> list[Arrival]:
         """This sensor's latest health reports, last to arrive first (not by their timestamps)."""
         sql = ("SELECT rowid, received_at, body, event_id FROM events WHERE event_type='sensor.health' AND "
@@ -513,6 +524,8 @@ class Attention:
         resumed = gap[0] is not None and _age(now, gap[0]) <= th.stale_after_s  # inside the window after a gap
         sensors = self._sensors(window)
         listed = self._listed_sensors()  # a sensor that is already on the list is not dropped by the window
+        for node, names in self._bad_sensors().items():  # nor is one whose last word was bad, listed or not
+            listed.setdefault(node, set()).update(names)
         for node, names in listed.items():
             sensors[node] = sorted(set(sensors.get(node, [])) | names)
         clocks = self._clock_nodes(now)

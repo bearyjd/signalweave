@@ -200,12 +200,17 @@ class Ref:
         """The last arrival of the node, whatever its age: what it must send more of to have reported since."""
         return max((a["seq"] for a in self.arr if a["node"] == n), default=None)
 
+    def last_bad(self, n, s):
+        """Is the newest health report of the sensor, whatever its age, failed or degraded?"""
+        reps = [a for a in self.arr if a["node"] == n and a["kind"] == "h" and a["sensor"] == s]
+        return bool(reps) and reps[-1]["state"] in ("failed", "degraded")
+
     def life(self, n, now):
         """The arrival that counts as the node's last sign of life: its newest. A health report from a sensor that is
         not listed and is older than the window is no sign of life (the node's statuses are)."""
         mine = [a for a in self.arr if a["node"] == n]
         alive = [a for a in mine if a["kind"] == "s" or a["recv"] >= now - WINDOW
-                 or any(k[:2] == (n, a["sensor"]) for k in self.rows)]
+                 or any(k[:2] == (n, a["sensor"]) for k in self.rows) or self.last_bad(n, a["sensor"])]
         return (alive or mine)[-1] if mine else None
 
     def wanted(self, now):
@@ -238,7 +243,8 @@ class Ref:
                 for s in sorted({a["sensor"] for a in mine if a["kind"] == "h"} | {k[1] for k in self.rows
                                                                                       if k[0] == n and k[1]}):
                     reps = [a for a in mine if a["kind"] == "h" and a["sensor"] == s]
-                    if not any(k[:2] == (n, s) for k in self.rows):  # a sensor not yet listed must be in the window
+                    if not any(k[:2] == (n, s) for k in self.rows) and not self.last_bad(n, s):
+                        # a sensor not yet listed, whose last word was not bad, must be in the window
                         reps = [a for a in reps if a["recv"] >= now - WINDOW]
                     reps = reps[-50:]
                     if not reps:  # retention removed its reports: what was raised for it stands
@@ -453,12 +459,12 @@ class World:
             self.dead = set()
         elif m in (2, 4) and 0.50 <= roll < 0.56:  # core away: restarted after minutes to days, or suspended
             self.core.close()
-            self.t += r.choice([400, 700, 1800, 3 * 3600, 86400, 2 * 86400])
+            self.t += r.choice([400, 700, 1800, 3 * 3600, 86400, 2 * 86400, 9 * 86400])
             self.core = CoreService(self.path, profile="production")
             self.att = Attention(self.core)
             self.ref.noted = {}
         elif m in (2, 4) and 0.56 <= roll < 0.60:
-            self.t += r.choice([301, 900, 5000, 172800])
+            self.t += r.choice([301, 900, 5000, 172800, 10 * 86400])
         elif m in (3, 4) and 0.70 <= roll < 0.78:  # core's clock is behind: several nodes' stamps look far ahead
             for node in r.sample(sorted(SENSORS), r.choice([2, 3, 5])):
                 if node not in self.dead:
@@ -716,7 +722,8 @@ class World:
                 assert not mine or out["status"] != "clear"  # even when every item of it is ignored
             for s in SENSORS[n]:  # a sensor failing without a break for longer than any debounce is covered
                 reps = [a for a in self.ref.arr if a["node"] == n and a["sensor"] == s and a["kind"] == "h"]
-                if not any(k[:2] == (n, s) for k in self.ref.rows):  # a sensor not on the list: a week's reports
+                if not any(k[:2] == (n, s) for k in self.ref.rows) and not self.ref.last_bad(n, s):
+                    # a sensor not on the list whose last word was not bad: a week's reports
                     reps = [a for a in reps if a["recv"] >= now - WINDOW]
                 if not reps:
                     continue
