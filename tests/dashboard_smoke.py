@@ -456,6 +456,14 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.unroute("**/api/preview")
 
 
+def settle(page, condition: str) -> None:
+    """Wait up to 15 s for a condition that a slow refresh makes true; a check that follows reports if it never was."""
+    try:
+        page.wait_for_function(f"() => {condition}", timeout=15000)
+    except Exception:  # noqa: BLE001 - the check after this call fails with its own message
+        pass
+
+
 def preview_editor(page, tab, signed_out: list[bool]) -> None:
     """The zone editor drawn over the preview: overlapping refreshes, failed frames, saving, reload, sign-out.
     The preview and the settings push are answered here, so nothing is written to the server."""
@@ -527,6 +535,7 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     # a request that fails, and a frame that cannot be drawn, leave no old frame behind
     mode[0] = "abort"
     refresh()
+    settle(page, "document.getElementById('previewcard').hidden")  # a slow refresh (much data) is waited for
     page.wait_for_timeout(800)
     gone = (page.locator("#preview").get_attribute("src") is None and backdrop.count() == 0
             and page.locator("#zoneoverlayrow").is_hidden() and page.locator("#previewcard").is_hidden())
@@ -536,6 +545,7 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     expect(page.locator("#zoneoverlayrow")).to_be_visible()
     mode[0] = "garbage"
     refresh()
+    settle(page, "document.getElementById('zoneoverlayrow').hidden")
     page.wait_for_timeout(800)
     check("preview editor: no stale frame after a frame that cannot be drawn",
           backdrop.count() == 0 and page.locator("#zoneoverlayrow").is_hidden())
