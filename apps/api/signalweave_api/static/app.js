@@ -60,6 +60,15 @@ function describe(e) {
 
 let previewUrl = null, previewAspect = 9 / 16, previewGen = 0;  // own copy of the masked preview frame, drawn behind the zone editor
 let zoneDraft = null;  // {node, sensor, zones: [{zone, polygon}], points: []} while an admin edits zones
+// Experimental (W10): boxes of the latest detections over the preview frame, and suggested zones. Both are numbers and
+// fixed words from the server; nothing of them is kept once the editor closes, the frame goes or the user signs out.
+let detBoxes = [], detGen = 0, suggestions = [], suggestNote = "";
+const KINDS = ["person", "vehicle", "animal", "package", "motion"];  // the closed class list; anything else is not drawn
+function resetExtras() {
+  detBoxes = []; detGen++; suggestions = []; suggestNote = "";
+  $("#zoneboxes").checked = false;
+  $("#zoneboxmsg").textContent = ""; $("#zonesuggestmsg").textContent = ""; $("#zonesuggestnote").textContent = "";
+}
 
 function drawZones(zones) {
   $("#zonecard").hidden = !zones.length && !zoneDraft;
@@ -68,11 +77,27 @@ function drawZones(zones) {
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Property zones", class: "zonemap" });
   s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
   if (backdrop) s.append(svg("image", { href: previewUrl, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
+  const unit = (v) => typeof v === "number" && v >= 0 && v <= 1;
   zones.filter((z) => z.polygon.length >= 3).forEach((z, i) => {
     s.append(svg("polygon", { points: z.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: `zone z${i % 4}` }));
     const label = svg("text", { x: z.polygon[0][0] * W + 6, y: z.polygon[0][1] * H + 16 });
     label.textContent = z.zone; s.append(label);
   });
+  if (zoneDraft && backdrop && $("#zoneboxes").checked) {  // latest detections: a box and a class name, nothing else
+    detBoxes.filter((b) => KINDS.includes(b.kind) && b.box.length === 4 && b.box.every(unit)).forEach((b) => {
+      const [x1, y1, x2, y2] = b.box;
+      s.append(svg("rect", { x: x1 * W, y: y1 * H, width: (x2 - x1) * W, height: (y2 - y1) * H, class: "detbox" }));
+      const t = svg("text", { x: x1 * W + 3, y: Math.max(12, y1 * H - 3), class: "detlabel" });
+      t.textContent = b.kind; s.append(t);
+    });
+  }
+  if (zoneDraft) {  // dashed outlines of suggested zones, to accept or discard
+    suggestions.forEach((g, i) => {
+      s.append(svg("polygon", { points: g.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: "suggestion" }));
+      const t = svg("text", { x: g.polygon[0][0] * W + 6, y: g.polygon[0][1] * H + 16, class: "suggestlabel" });
+      t.textContent = `Suggestion ${i + 1} (experimental)`; s.append(t);
+    });
+  }
   if (zoneDraft) {  // corners placed so far
     s.classList.add("editing");
     const pts = zoneDraft.points;
@@ -94,6 +119,7 @@ function dropPreview() {  // no frame to show or to draw behind the editor
   $("#preview").removeAttribute("src");
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
+  detBoxes = []; detGen++;
   if (zoneDraft) showDraft();
 }
 
@@ -102,13 +128,61 @@ function showDraft() {
   if (!zoneDraft) return;
   // /api/preview is one frame from one camera, with no node or sensor: offer it only when there is one camera to edit
   $("#zoneoverlayrow").hidden = !previewUrl || $("#zonecam").options.length > 1;
+  $("#zoneboxrow").hidden = $("#zoneoverlayrow").hidden || !$("#zoneoverlay").checked;
+  $("#zonesuggestrow").hidden = $("#zoneoverlayrow").hidden;
+  if ($("#zoneboxrow").hidden) $("#zoneboxes").checked = false;
   drawZones(zoneDraft.zones);
+  drawSuggestions();
   $("#zonelist").replaceChildren(...zoneDraft.zones.map((z, i) => {
     const li = el("li", z.zone), b = el("button", "Remove", "quiet"); b.type = "button";
     b.onclick = () => { zoneDraft.zones.splice(i, 1); showDraft(); };
     li.append(b); return li;
   }));
 }
+
+// Latest detections over the preview (experimental). Fetched only while the box is ticked, through the guarded route.
+async function loadBoxes(mine = session, gen = previewGen) {
+  if (!zoneDraft || !$("#zoneboxes").checked) return;
+  const mineBoxes = ++detGen;
+  let out = null;
+  try { out = await api("/api/preview/detections"); } catch (e) { if (e instanceof SignedOut) throw e; }
+  if (mine !== session || gen !== previewGen || mineBoxes !== detGen || !zoneDraft) return;  // a newer frame or request owns it
+  detBoxes = out && Array.isArray(out.boxes) ? out.boxes : [];
+  $("#zoneboxmsg").textContent = out ? `${out.note} ${detBoxes.length ? "" : "Nothing detected in the latest frame."}`.trim() : "No detections available now.";
+  showDraft();
+}
+$("#zoneboxes").onchange = () => { detBoxes = []; detGen++; if ($("#zoneboxes").checked) loadBoxes().catch(unlessSignedOut); else showDraft(); };
+
+// Suggested zones (experimental): computed on the server from coarse counts; accepted into the editor or discarded.
+function drawSuggestions() {
+  $("#zonesuggestnote").textContent = suggestNote;
+  $("#zonesuggestlist").replaceChildren(...suggestions.map((g, i) => {
+    const li = el("li", `Suggestion ${i + 1}: ${g.reason} Experimental, a suggestion, check it.`);
+    const ok = el("button", "Accept into the editor", "quiet"), no = el("button", "Discard", "quiet");
+    ok.type = no.type = "button";
+    ok.onclick = () => {
+      let n = 1; while (zoneDraft.zones.some((z) => z.zone === `Suggested ${n}`)) n++;
+      zoneDraft.zones.push({ zone: `Suggested ${n}`, polygon: g.polygon.map(([x, y]) => [x, y]) });
+      suggestions.splice(suggestions.indexOf(g), 1); showDraft();
+    };
+    no.onclick = () => { suggestions.splice(suggestions.indexOf(g), 1); showDraft(); };
+    li.append(" ", ok, " ", no); return li;
+  }));
+}
+$("#zonesuggest").onclick = async () => {
+  const mine = session;
+  let out = null;
+  $("#zonesuggestmsg").textContent = "";
+  try { out = await api("/api/zones/suggestions"); }
+  catch (e) { if (e instanceof SignedOut) return; $("#zonesuggestmsg").textContent = "No suggestions available now (the camera needs a fresh preview and some activity)."; }
+  if (mine !== session || !zoneDraft) return;
+  const unit = (v) => typeof v === "number" && v >= 0 && v <= 1;
+  suggestions = out && Array.isArray(out.suggestions) ? out.suggestions.filter((g) => Array.isArray(g.polygon) && g.polygon.length >= 3
+    && g.polygon.every((p) => Array.isArray(p) && p.length === 2 && p.every(unit))) : [];
+  suggestNote = out ? String(out.note || "") : "";
+  if (out && !suggestions.length) $("#zonesuggestmsg").textContent = "Nothing to suggest yet. Experimental, a suggestion, check it.";
+  showDraft();
+};
 
 // Admins only. The editor is only for the camera chosen; the node checks every zone again before applying.
 // Walk test (experimental): per zone seen or not seen yet, counts only. Everything from the server is set as text.
@@ -161,7 +235,7 @@ $("#zoneedit").onclick = () => {
     zonePresets = presets; fillPresets();
     zoneDraft = { node, sensor, points: [], zones: all.filter((z) => z.node_id === node && z.sensor_id === sensor)
       .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
-    $("#zonemsg").textContent = ""; showDraft();
+    resetExtras(); $("#zonemsg").textContent = ""; showDraft();
   }).catch(unlessSignedOut);
 };
 // Presets: a starting shape that is placed as the corners being drawn
@@ -186,13 +260,13 @@ $("#zoneadd").onclick = () => {
 };
 $("#zoneoverlay").onchange = () => { if (zoneDraft) showDraft(); };
 $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
-$("#zonecancel").onclick = () => { zoneDraft = null; $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; overview().catch(unlessSignedOut); };
+$("#zonecancel").onclick = () => { zoneDraft = null; resetExtras(); $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; overview().catch(unlessSignedOut); };
 $("#zonesend").onclick = async () => {
   if (!zoneDraft.zones.length) { $("#zonemsg").textContent = "Add at least one zone."; return; }
   try {
     const out = await api(`/api/nodes/${encodeURIComponent(zoneDraft.node)}/settings`, { method: "POST", body: JSON.stringify({
       zones: { [zoneDraft.sensor]: zoneDraft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } }) });
-    zoneDraft = null; $("#zonedraft").hidden = true;
+    zoneDraft = null; resetExtras(); $("#zonedraft").hidden = true;
     $("#zonemsg").textContent = out.pushes === "off"
       ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
       : `Sent (command ${out.seq}). The map updates when the node confirms.`;
@@ -474,7 +548,7 @@ async function overview() {
         if (img.naturalWidth > 0) previewAspect = img.naturalHeight / img.naturalWidth;
         if (previewUrl) URL.revokeObjectURL(previewUrl);
         previewUrl = url;
-        if (zoneDraft) showDraft();
+        if (zoneDraft) { showDraft(); loadBoxes(mine, gen).catch(unlessSignedOut); }
       };
       img.onerror = () => {  // a frame that cannot be drawn: the older one is out of date too
         URL.revokeObjectURL(url);
@@ -729,6 +803,7 @@ function forget() {
   $("#zonename").value = "";
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null; previewGen++; $("#zoneoverlay").checked = false;
+  resetExtras(); $("#zonesuggestlist").replaceChildren();
   $("#data").reset();
   zoneDraft = null;
 }

@@ -50,6 +50,11 @@
             <button id="zoneclear" type="button" class="quiet">Clear corners</button></p>
           <p class="muted">A preset is only a starting shape: place it, then fix its corners to match the scene (undo a corner and click a new one) before you add it.</p>
           <p id="zoneoverlayrow" hidden><label><input type="checkbox" id="zoneoverlay"> Draw over the camera preview (the privacy-masked frame of the one camera this node serves; tick only if it is the camera being edited)</label></p>
+          <p id="zoneboxrow" hidden><label><input type="checkbox" id="zoneboxes"> Show the latest detections on the frame (experimental: a detector's guess, boxes and a class name only; off by default)</label>
+            <span id="zoneboxmsg" class="muted"></span></p>
+          <p id="zonesuggestrow" hidden><button id="zonesuggest" type="button" class="quiet">Suggest zones (experimental, a suggestion, check it)</button>
+            <span id="zonesuggestmsg" class="muted"></span></p>
+          <p id="zonesuggestnote" class="muted"></p><ul id="zonesuggestlist"></ul>
           <ul id="zonelist"></ul>
           <p><button id="zonesend" type="button">Send to node</button> <button id="zonecancel" type="button" class="quiet">Cancel</button></p>
         </div>
