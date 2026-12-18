@@ -339,7 +339,7 @@ def test_the_fix_for_an_expired_change_with_pushes_off_is_not_an_older_refusals(
     assert "remote settings" in fix and "supports" not in fix
 
 
-# -- a step back of core's own clock moves every time the list reads, not only the ones it stored itself -----------------
+# -- a step back of core's own clock moves every time the list reads, not only the ones it stored itself ------------
 @pytest.mark.parametrize("quiet", [0, 600, 1200, 1800, 2400, 3000])
 def test_a_clock_item_does_not_outlive_a_step_back_of_core_clock_when_the_node_loses_power(core, quiet):
     """The deferral records are core's receipt clock too. n1 is deferred until t=1470, core's clock steps back 3000 s,
@@ -356,7 +356,7 @@ def test_a_clock_item_does_not_outlive_a_step_back_of_core_clock_when_the_node_l
 
 
 def test_a_step_back_of_core_clock_keeps_the_time_a_refused_command_has_left(core):
-    """`issued` of the newest refused command is a time of the old clock too: it must not stand for 24 h plus the step."""
+    """`issued` of the newest refused command is a time of the old clock too: not 24 h plus the step."""
     status(core, "n1", at(0), at(0))
     seq = core.queue_command("n1", {"adapters": {"cam": {"enabled": False}}}, at(0), "admin")
     core.fail_command("n1", seq, "invalid_setting", at(6))
@@ -375,7 +375,7 @@ def test_a_step_back_of_core_clock_keeps_the_time_a_refused_command_has_left(cor
 
 
 def test_an_unobserved_record_ahead_of_core_clock_is_not_taken_for_a_fresh_one_forever(core):
-    """The list did not run before the step, so the record cannot be moved with it: it counts from when it is first seen,
+    """The list did not run before the step, so the record cannot be moved with it: it counts from when it is seen,
     and ends a clock window later (it is not clamped to 'just now' for as long as the step is long)."""
     clock_node(core, until=1470)
     found, _ = run(core, 1500 - 3000, 1500 - 3000 + 1000)

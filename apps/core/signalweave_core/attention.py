@@ -96,7 +96,8 @@ RULES (the design; each is tested in tests/test_attention_resume.py and modelled
    after core is back is more likely one cause upstream of them (broker, core, the network to the server) than several
    independent power losses, and a wrong "check each node's power" sends an operator on a round of sites, while the
    server item costs one look at the broker; the fix step is one, and it is the same as in a run without a gap. A
-   node that reports after the gap is not silent and is no part of it. The item has the members as its witness: when one of them reports, it goes into its
+   node that reports after the gap is not silent and is no part of it. The item has the members as its witness: when
+   one of them reports, it goes into its
    hold, which keeps the others hidden under it, and they show their own `node_offline` after it. Core's own ingest
    health is not an input: core stores no signal for a broker that is down (docs/DEPLOYMENT.md says so).
 
@@ -255,7 +256,7 @@ def _age(now: datetime, then: datetime, stored: bool = False) -> float:
       `_seen` moves every earlier arrival to the end of it), so the age is zero: the node's silence counts from now,
       a delay of at most that step, never a silence that is invented.
     * `stored=True`: a time the list owns (first_seen, clear_since, ignores, resume, `stamps`): `_rebase` moves them
-      with every step, so one that is still ahead is unknown, not fresh: it is infinitely old and is evidence of nothing."""
+      with every step, so one that is still ahead is unknown, not fresh: it is infinitely old, evidence of nothing."""
     if stored and then > now + timedelta(seconds=_STEP_TOLERANCE_S):
         return float("inf")
     return seconds_since(now, min(then, now))
@@ -517,7 +518,7 @@ class Attention:
         clocks = self._clock_nodes(now)
         nodes = self._nodes()
         head_of: dict[str, Arrival] = {}  # node -> its last status
-        silent: list[tuple[str, datetime, bool]] = []  # silent nodes: (node, last arrival, it came before a gap) (rule 5)
+        silent: list[tuple[str, datetime, bool]] = []  # (node, last arrival, before a gap) of silent nodes (rule 5)
         live = 0  # nodes heard from within `recent_s`
         pending: set[tuple[str, str]] = set()  # (node, sensor or ""): not heard since a gap, window not over
         for node in nodes:

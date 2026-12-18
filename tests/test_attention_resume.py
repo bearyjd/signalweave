@@ -280,7 +280,8 @@ def test_a_node_silent_since_before_a_gap_is_not_grouped_with_one_that_went_quie
         look(core, t)
     found, out = run(core, 5300, 5300 + 1000)[1]
     assert (None, None, "ingest_silent") in found and ("n3", None, "node_offline") in found
-    assert not [k for k in found if k[0] in ("n1", "n2")] and out["counts"]["suppressed"] == 5  # n1, n2 and their cameras; n3's camera
+    assert not [k for k in found if k[0] in ("n1", "n2")]
+    assert out["counts"]["suppressed"] == 5  # n1, n2, their cameras, n3's
 
 
 def test_a_name_conflict_is_not_ended_by_core_being_away(core):

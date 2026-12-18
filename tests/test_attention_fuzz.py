@@ -7,9 +7,10 @@ restart of the list and of core; core away for minutes to days, or its clock set
 settings commands refused for every reason; retention run by the real sweep). Seed n % 6 picks a family of extra moves:
 0 none, 1 outages (power lost at several nodes, or the broker down for all, with every node's heartbeat in between),
 2 core away (restarted after 7 minutes to 2 days, or suspended), 3 core's clock stepped either way by 1 minute to
-2 days, 4 all of them, 5 core's clock stepped in the middle of every kind of fault (power lost, a node's clock far ahead,
-the broker down, a backlog, a refused command, an ignore, retention, a restart). After every step it compares `Attention.report` with `Ref`, which is written here from ONE
-PRINCIPLE, not from the module's code: absence of evidence is never evidence of recovery (see `Ref`). It also asserts
+2 days, 4 all of them, 5 core's clock stepped in the middle of every kind of fault (power lost, a node's clock far
+ahead, the broker down, a backlog, a refused command, an ignore, retention, a restart). After every step it compares
+`Attention.report` with `Ref`, which is written here from ONE PRINCIPLE, not from the module's code: absence of
+evidence is never evidence of recovery (see `Ref`). It also asserts
 invariants that do not depend on the reference, from what the World itself sent: a node that was listed as silent and
 sent nothing is still listed (alone, or under the server item); the list is never "clear" about a node not heard from
 since core resumed, inside the window; no stored time is ahead of core's clock; never "clear" while a known node is
@@ -106,8 +107,9 @@ class Ref:
         self.cmds = {}  # node -> [[state, reason, issued, seen]] of its settings commands that are not pending
         self.audits = []  # [node, time core recorded a deferral, arrivals so far, seen], in the order recorded
         # `seen`: the list has run since the record. A time core wrote is on core's clock of then: the list takes a
-        # copy when it first sees the record (a record ahead of its clock is counted from now), and a step back of core's
-        # clock moves the copies with it, as it moves every time the list keeps. Ref reads no other time of a record.
+        # copy when it first sees the record (a record ahead of its clock is counted from now), and a step back of
+        # core's clock moves the copies with it, as it moves every time the list keeps. Ref reads no other time
+        # of a record.
         self.noted = {}  # node -> when core last recorded one (it records one an hour)
         self.rows = {}  # (node, sensor, cause) -> {"first", "held": seconds watched in the clear hold or None, "wit"}
         self.ign = {}  # (node, sensor, cause) -> expiry
@@ -373,7 +375,8 @@ class Ref:
 class World:
     def __init__(self, seed, path):
         self.rnd = random.Random(seed)
-        self.mode = seed % 6  # 0 anything; 1 outages of several nodes; 2 core away; 3 core's clock steps; 4 all of it; 5 steps x faults
+        # 0 anything; 1 outages of several nodes; 2 core away; 3 core's clock steps; 4 all of it; 5 steps x faults
+        self.mode = seed % 6
         self.path = str(path)
         self.core = CoreService(self.path, profile="production")
         self.att = Attention(self.core)
@@ -693,7 +696,8 @@ class World:
                 f"t={now}: clear {unheard} unheard since core resumed at {self.disc}"
         # a stored time is never ahead of the list's own clock (a step back must not leave them in the future)
         stored = self.core.db.execute("SELECT first_seen, clear_since FROM attention_issues").fetchall()
-        assert all(v is None or parse_ts(v) <= at(now + STEP) for row in stored for v in row), stored  # a step of <= 1 s is not one
+        assert all(v is None or parse_ts(v) <= at(now + STEP) for row in stored for v in row), \
+            stored  # a step of <= 1 s is not one
         for n, newest in self.ref.known.items():
             last = self.ref.eff(newest)
             if now - last > STALE:  # silent: never clear, never lost: the node's item, its clock's or the server's
