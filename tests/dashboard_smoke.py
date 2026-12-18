@@ -130,7 +130,9 @@ def attention_panel(page, tab, role: str) -> None:
 
     def refresh() -> None:  # leave the Overview and come back: that asks the server again
         tab("Activity")
-        with page.expect_response("**/api/attention"):  # read the panel only once the answer has come and been drawn
+        # the Overview draws the panel when the slowest of its requests is back, and on a larger database that is
+        # /api/sensors, not the attention answer: wait for both, then for the drawing
+        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
             tab("Overview")
         page.wait_for_timeout(150)
 
