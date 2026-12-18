@@ -26,8 +26,8 @@ Time bases (the one rule for this module; every comparison below follows it):
 * DURATIONS are measured on core's receipt clock: `events.received_at` (the `now` core was given when it stored the
   event), `audit.at`, and the list's own stored times (`first_seen`, `clear_since`, ignore expiry), all against the
   list's `now`, which is `reference()`: the same clock. Never a node's event timestamp, never a difference between
-  two nodes' timestamps, and never the wall clock directly. Elapsed time is `seconds_since` on `min(then, now)`
-  (`_age`), so a record that is "in the future" because core's own clock stepped back counts as zero age, not infinite.
+  two nodes' timestamps, and never the wall clock directly. Every elapsed time is `_age`, the one function (see its
+  docstring and the table below): a time that is ahead of `now` is never silently "zero seconds ago".
 * Core's own gaps. The receipt clock cannot tell a node that went quiet from core not having been looking (a restart
   after downtime, a suspend, a clock set forward or back by `core_gap_s` or more, receipts that are ahead of `now`).
   Each evaluation stores the time it ran; when the next one finds that more than `core_gap_s` away, or finds new
@@ -36,6 +36,33 @@ Time bases (the one rule for this module; every comparison below follows it):
   a gap invents no `node_offline` or `no_data`, and one stale bad report is not raised the moment core is back:
   `_seen`); it never ends, holds or hides one (rules 1 to 3 below). Durations the list stored (`first_seen`,
   `clear_since`, an ignore's expiry, `resume`) are rebased by `_observe` when core's own clock steps (rule 4).
+
+EVERY TIME THE LIST KEEPS OR READS (time fact -> base -> rebased where). Two rules cover the table: a time lives in
+exactly one of two places, and only `_rebase` moves a stored time; only `_age` turns a time into an age.
+
+  time fact                               base                   rebased / read where
+  first_seen, clear_since (issues)        list `now`, stored     `_rebase`: back step: both; forward gap: clear_since
+  attention_ignored.at, .expires          list `now`, stored     `_rebase` (back step); expiry read in `_plan`
+  `resume` (end of the last gap)          list `now`, stored     `_rebase` (back step), returned to `_observe`
+  `alive` (when the list last ran)        list `now`, stored     set to `now` each run: the step is measured against it
+  `stamps`: audit.at of a deferral        core receipt clock     copied by `_import_stamps`, moved by `_rebase`; the
+    record, node_commands.issued          of then                record's own column is NEVER read for an age (T1)
+  events.received_at (arrivals)           core receipt clock     not moved: arrivals before a gap or a step of more than
+                                                                `core_gap_s` count from `resume` (`_seen`); a smaller
+                                                                step makes `_age` zero (the silence starts later by at
+                                                                most the step); the grouping of rule 5 compares arrival
+                                                                times only on one side of a gap
+  Condition.since, window starts          derived from the above computed afresh each run from the rows above
+  service.node_conflict receipts          core receipt clock     not moved (service.py): receipts ahead of `now` are
+                                                                left out, so a conflict is raised again only once new
+                                                                reports arrive after a step back; a raised one stands
+                                                                (rule 2)
+  audit stamps of attention.ignored etc.  wall clock             written only, never read
+
+A new time fact must be added to this table, to `_rebase` (or be derived from a row that is), and to
+scripts/attention_mutants.py (a mutant that leaves it out), and tests/test_attention_fuzz.py (family 5) must move it.
+A deferral record names the newest row (`after_row`) of its moment; if retention empties the events table, the row
+numbers start again from 1 and such a record can stand one `clock_window_s` too long (bounded, not modelled).
 
 RULES (the design; each is tested in tests/test_attention_resume.py and modelled in tests/test_attention_fuzz.py):
 
@@ -61,8 +88,15 @@ RULES (the design; each is tested in tests/test_attention_resume.py and modelled
 5. Several nodes that go silent in the same short window (`together_s`; at least 2, and at least `together_fraction`
    of the nodes heard from in the last `recent_s`) are one server-side item, `ingest_silent`, with the broker and
    core as its one fix step; those nodes are "silent, probably because of this": hidden with a visible count under it,
-   not each told to check their power. Nodes whose silence is only the gap's `resume` do not count (that is no
-   evidence about the server). The item has the members as its witness: when one of them reports, it goes into its
+   not each told to check their power. THE SAME SILENCE GIVES THE SAME ANSWER whether or not the list was running
+   when it began: nodes whose last arrivals (their real receipt times, not `resume`) are within `together_s` of each
+   other, from before a gap in core, and that have still said nothing a full window after it, are grouped the same way
+   (arrivals are compared only with others on the same side of the gap; the item counts from the end of the gap).
+   Why the server item and not a neutral sentence on each node: two or more nodes quiet at once and still quiet
+   after core is back is more likely one cause upstream of them (broker, core, the network to the server) than several
+   independent power losses, and a wrong "check each node's power" sends an operator on a round of sites, while the
+   server item costs one look at the broker; the fix step is one, and it is the same as in a run without a gap. A
+   node that reports after the gap is not silent and is no part of it. The item has the members as its witness: when one of them reports, it goes into its
    hold, which keeps the others hidden under it, and they show their own `node_offline` after it. Core's own ingest
    health is not an input: core stores no signal for a broker that is down (docs/DEPLOYMENT.md says so).
 

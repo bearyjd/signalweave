@@ -119,9 +119,16 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
         (" or all(x[0] in listed for x in best):", ":")],
     "F2_nodes_are_not_hidden_under_the_server_item": [
         ("                if node in under_server or node in under_clock:", "                if False:")],
-    "F2_silence_that_began_at_a_gap_is_a_server_item": [
-        ("if not self._rebased(newest, gap) and redact(node)[:64] not in clocks:",
-         "if redact(node)[:64] not in clocks:")],
+    "F1_silence_before_a_gap_is_never_grouped": [
+        ("                if redact(node)[:64] not in clocks:\n                    # a node that went quiet before",
+         "                if not self._rebased(newest, gap) and redact(node)[:64] not in clocks:\n                    # a node that went quiet before")],
+    "F1_a_group_before_a_gap_counts_from_the_old_arrival": [
+        ("since = (gap[0] if best[0][2] else min(x[1] for x in best)) + timedelta(seconds=th.stale_after_s)",
+         "since = min(x[1] for x in best) + timedelta(seconds=th.stale_after_s)")],
+    "F1_grouping_compares_across_a_gap": [
+        ("group = [x for x in silent if x[2] == before\n                     and timedelta(0)", "group = [x for x in silent if timedelta(0)")],
+    "F1_a_gap_node_is_grouped_by_the_gap_end": [
+        ("silent.append((node, newest.at if rebased else last, rebased))", "silent.append((node, last, rebased))")],
     "F2_the_server_item_ends_without_a_report": [
         ('            elif any(self._after(n, self._life_mark(n), mark) for n, mark in w["marks"].items()):',
          "            elif True:")],
@@ -142,6 +149,30 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
         ('            if cause == "node_offline" and nodes_seen == 1:', "            if False:")],
     "F1_unreachable_device_is_an_adapter_error": [
         ("    if error in UNREACHABLE_ERRORS:\n        return \"device_unreachable\"\n", "")],
+    # -- time facts: one mutant for each that is not rebased (the table in attention.py)
+    "TIME_deferral_stamps_not_moved_by_a_step_back": [
+        ("moved = {k: format_ts(parse_ts(v) + step) for k, v in self._stamps().items()}",
+         "moved = {k: (v if k.startswith('audit:') else format_ts(parse_ts(v) + step)) for k, v in self._stamps().items()}")],
+    "TIME_command_stamps_not_moved_by_a_step_back": [
+        ("moved = {k: format_ts(parse_ts(v) + step) for k, v in self._stamps().items()}",
+         "moved = {k: (v if k.startswith('cmd:') else format_ts(parse_ts(v) + step)) for k, v in self._stamps().items()}")],
+    "TIME_resume_not_moved_by_a_step_back": [
+        ("return resume + step if back and resume is not None else resume", "return resume")],
+    "TIME_clear_since_not_moved_by_a_step_back": [
+        ("format_ts(parse_ts(since) + step) if since is not None else None, iid))",
+         "since, iid))")],
+    "TIME_a_record_ahead_of_the_list_is_fresh": [
+        ("new[key] = when if when else format_ts(parse_ts(then) if parse_ts(then) <= limit else now)",
+         "new[key] = when if when else then")],
+    "TIME_a_future_stored_time_is_clamped_to_zero_age": [
+        ('    if stored and then > now + timedelta(seconds=_STEP_TOLERANCE_S):\n        return float("inf")\n', ""),
+        ("moved = {k: format_ts(parse_ts(v) + step) for k, v in self._stamps().items()}", "moved = self._stamps()")],
+    "TIME_clock_item_reads_the_record_column": [
+        ("            when = parse_ts(stamp) if stamp else now\n",
+         "            when = parse_ts(self.core.db.execute('SELECT at FROM audit WHERE id=?', (rid,)).fetchone()[0])\n")],
+    "TIME_command_age_reads_the_issued_column": [
+        ("        issued = parse_ts(stamp) if stamp else now  # the list's copy",
+         "        issued = parse_ts(self.db.execute('SELECT issued FROM node_commands WHERE node_id=? AND seq=?', (node, row[1])).fetchone()[0])  # the list's copy")],
 }
 
 
@@ -176,7 +207,7 @@ def run(mutant: list[tuple[str, str]], scenarios: str) -> tuple[bool, str]:
 
 
 def main(names: list[str]) -> int:
-    scenarios = os.environ.get("SW_FUZZ_SCENARIOS", "300")
+    scenarios = os.environ.get("SW_FUZZ_SCENARIOS", "360")
     survived = 0
     ok, last = run([], scenarios)
     print(f"{'clean copy':45s} {'passes' if ok else 'FAILS (the fuzz test is broken)'}  {last}")

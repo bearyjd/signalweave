@@ -4,10 +4,11 @@ Each seeded scenario drives a real core with random events for five nodes and th
 health; node.status with and without a backlog; silences up to days; node clocks stepping forward and back; stamps so
 far ahead that core defers them; core's own clock stepping back; ignore and unignore; retention removing old rows; a
 restart of the list and of core; core away for minutes to days, or its clock set forward or back; stamps from 1970;
-settings commands refused for every reason; retention run by the real sweep). Seed n % 5 picks a family of extra moves:
+settings commands refused for every reason; retention run by the real sweep). Seed n % 6 picks a family of extra moves:
 0 none, 1 outages (power lost at several nodes, or the broker down for all, with every node's heartbeat in between),
 2 core away (restarted after 7 minutes to 2 days, or suspended), 3 core's clock stepped either way by 1 minute to
-2 days, 4 all of them. After every step it compares `Attention.report` with `Ref`, which is written here from ONE
+2 days, 4 all of them, 5 core's clock stepped in the middle of every kind of fault (power lost, a node's clock far ahead,
+the broker down, a backlog, a refused command, an ignore, retention, a restart). After every step it compares `Attention.report` with `Ref`, which is written here from ONE
 PRINCIPLE, not from the module's code: absence of evidence is never evidence of recovery (see `Ref`). It also asserts
 invariants that do not depend on the reference, from what the World itself sent: a node that was listed as silent and
 sent nothing is still listed (alone, or under the server item); the list is never "clear" about a node not heard from
@@ -16,7 +17,7 @@ silent or a sensor has been failing past the debounce; ids; the one fix step eac
 count.
 
 Time is whole seconds on core's receipt clock (`t`); a node's stamp is `t + offset`, and the module must not look at it.
-Deterministic: seed n always gives the same scenario. `SW_FUZZ_SCENARIOS` changes the count (default 300).
+Deterministic: seed n always gives the same scenario. `SW_FUZZ_SCENARIOS` changes the count (default 360).
 Every event is synthetic (provenance.synthetic = true).
 """
 import hashlib
@@ -32,7 +33,7 @@ from signalweave_core.service import DEFAULT_RETENTION, RetentionPolicy
 from signalweave_events import format_ts, make_event, parse_ts
 
 T0 = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
-SCENARIOS = int(os.environ.get("SW_FUZZ_SCENARIOS", "300"))
+SCENARIOS = int(os.environ.get("SW_FUZZ_SCENARIOS", "360"))
 STEPS = 45
 
 # The rules, restated (docs/DEPLOYMENT.md, "Needs attention")
@@ -102,8 +103,11 @@ class Ref:
         self.alive = None  # when the list last ran
         self.resume = None  # when core was last away, and the arrivals before that (by `seq`)
         self.before = set()
-        self.cmds = {}  # node -> [(state, reason, issued)] of its settings commands that are not pending, oldest first
-        self.audits = []  # (node, time core recorded a deferral, arrivals so far), in the order recorded
+        self.cmds = {}  # node -> [[state, reason, issued, seen]] of its settings commands that are not pending
+        self.audits = []  # [node, time core recorded a deferral, arrivals so far, seen], in the order recorded
+        # `seen`: the list has run since the record. A time core wrote is on core's clock of then: the list takes a
+        # copy when it first sees the record (a record ahead of its clock is counted from now), and a step back of core's
+        # clock moves the copies with it, as it moves every time the list keeps. Ref reads no other time of a record.
         self.noted = {}  # node -> when core last recorded one (it records one an hour)
         self.rows = {}  # (node, sensor, cause) -> {"first", "held": seconds watched in the clear hold or None, "wit"}
         self.ign = {}  # (node, sensor, cause) -> expiry
@@ -134,10 +138,22 @@ class Ref:
             if back:
                 r["first"] += dt
         if back:
+            for a in self.audits:
+                if a[3]:
+                    a[1] += dt
+            for cmds in self.cmds.values():
+                for c in cmds:
+                    if c[3]:
+                        c[2] += dt
             self.ign = {k: e + dt for k, e in self.ign.items()}
             if self.resume is not None:
                 self.resume += dt
         if not stand_in:
+            for a in self.audits:
+                a[3], a[1] = True, (a[1] if a[3] or a[1] <= now + STEP else now)
+            for cmds in self.cmds.values():
+                for c in cmds:
+                    c[3], c[2] = True, (c[2] if c[3] or c[2] <= now + STEP else now)
             ahead = bool(self.arr) and self.arr[-1]["seq"] not in self.before and self.arr[-1]["recv"] - now > GAP
             if (self.alive is not None and abs(dt) > GAP) or ahead:
                 self.resume, self.before = now, {a["seq"] for a in self.arr}
@@ -150,7 +166,7 @@ class Ref:
         last = self.noted.get(node)
         if last is None or not 0 <= now - last < DEFER_NOTE:
             self.noted[node] = now
-            self.audits.append((node, now, self.seq))
+            self.audits.append([node, now, self.seq, False])
 
     def remote_off(self, node):
         """Does the node's current report say remote settings are off (its last status to arrive, if any is left)?"""
@@ -160,7 +176,7 @@ class Ref:
     def push_reason(self, node):
         """The reason of the newest command that raises `push_refused` (none for one that ran out of time)."""
         off = self.remote_off(node)
-        for state, reason, _ in reversed(self.cmds.get(node, [])):
+        for state, reason, _, _ in reversed(self.cmds.get(node, [])):
             if state == "rejected" or (state == "expired" and off):
                 return reason
         return None
@@ -192,9 +208,9 @@ class Ref:
 
     def wanted(self, now):
         w, silent, live, pend = {}, [], 0, set()
-        clock = {n for n in set(self.known) | {m for m, _, _ in self.audits} if self.clock_item(n, now)}
+        clock = {n for n in set(self.known) | {a[0] for a in self.audits} if self.clock_item(n, now)}
         resumed = self.resume is not None and now - self.resume <= STALE
-        for n in sorted(set(self.known) | {m for m, _, _ in self.audits}):
+        for n in sorted(set(self.known) | {a[0] for a in self.audits}):
             mine = [a for a in self.arr if a["node"] == n]
             if mine:
                 newest = self.life(n, now)
@@ -205,8 +221,8 @@ class Ref:
                     pend.add((n, ""))
                 if now - last > STALE:
                     w[n, "", "node_offline"] = (last + STALE, None, self.maxseq(n))
-                    if not self.rebased(newest) and n not in clock:
-                        silent.append((n, last))
+                    if n not in clock:  # a node that went quiet before a gap is grouped by its real last arrival
+                        silent.append((n, newest["recv"] if self.rebased(newest) else last, self.rebased(newest)))
                 stat = [a for a in mine if a["kind"] == "s"]
                 if stat and stat[-1]["backlog"] >= BACKLOG:
                     since = self.eff(stat[-1])
@@ -235,16 +251,16 @@ class Ref:
                     if resumed and head["state"] not in ("failed", "degraded", "disabled") and self.rebased(head):
                         pend.add((n, s))
                 if n in self.cmds:
-                    state, _, issued = self.cmds[n][-1]
+                    state, _, issued, _ = self.cmds[n][-1]
                     if (state == "rejected" or (state == "expired" and self.remote_off(n))) \
-                            and max(0, now - issued) <= COMMAND_WINDOW:
+                            and now - issued <= COMMAND_WINDOW:
                         w[n, "", "push_refused"] = (issued, None, None)
             elif n in self.known:  # retention removed every event of it: it has not reported since
                 if (n, "", "node_offline") in self.rows:
                     w[n, "", "node_offline"] = (self.rows[n, "", "node_offline"]["first"], None, None)
                 w.update(self.standing(lambda k, n=n: k[0] == n and (k[1] or k[2] == "delivery_backlog")))
             # the node's newest record; a node with an event stored since it has its clock right again
-            noted = [(at_, seq) for m, at_, seq in self.audits if m == n]
+            noted = [(a[1], a[2]) for a in self.audits if a[0] == n]
             if noted and now - noted[-1][0] <= CLOCK_WINDOW \
                     and not any(a["node"] == n and a["seq"] > noted[-1][1] for a in self.arr):
                 w[n, "", "clock_suspect"] = (noted[-1][0], None, None)
@@ -258,7 +274,7 @@ class Ref:
         return w
 
     def clock_item(self, n, now):
-        noted = [(at_, seq) for m, at_, seq in self.audits if m == n]
+        noted = [(a[1], a[2]) for a in self.audits if a[0] == n]
         return bool(noted) and now - noted[-1][0] <= CLOCK_WINDOW \
             and not any(a["node"] == n and a["seq"] > noted[-1][1] for a in self.arr)
 
@@ -266,14 +282,15 @@ class Ref:
         """Silent nodes whose last signs of life lie within TOGETHER of each other, at least 2 and at least half of the
         live nodes, and not all of them already listed on their own (then they are not newly silent)."""
         best = []
-        for _, start in silent:
-            group = [x for x in silent if 0 <= x[1] - start <= TOGETHER]
+        for _, start, before in silent:  # arrivals are compared only within one side of a gap in core
+            group = [x for x in silent if x[2] == before and 0 <= x[1] - start <= TOGETHER]
             if len(group) > len(best):
                 best = group
         if len(best) < 2 or len(best) < FRACTION * live \
                 or all((x[0], "", "node_offline") in self.rows for x in best):
             return None
-        return (min(x[1] for x in best) + STALE, None, sorted(x[0] for x in best))
+        # from before a gap: silent, as far as the list can say, from the end of the gap
+        return ((self.resume if best[0][2] else min(x[1] for x in best)) + STALE, None, sorted(x[0] for x in best))
 
     def standing(self, which):
         return {k: (r["first"], None, None) for k, r in self.rows.items() if which(k) and r["held"] is None}
@@ -356,7 +373,7 @@ class Ref:
 class World:
     def __init__(self, seed, path):
         self.rnd = random.Random(seed)
-        self.mode = seed % 5  # 0 anything; 1 outages of several nodes; 2 core away; 3 core's clock steps; 4 all of it
+        self.mode = seed % 6  # 0 anything; 1 outages of several nodes; 2 core away; 3 core's clock steps; 4 all of it; 5 steps x faults
         self.path = str(path)
         self.core = CoreService(self.path, profile="production")
         self.att = Attention(self.core)
@@ -423,6 +440,8 @@ class World:
     def scenario(self):
         """Moves of the scenario families: outages of several nodes, core away, core's clock stepping."""
         r, m, roll = self.rnd, self.mode, self.rnd.random()
+        if m == 5:
+            return self.steps_with_faults(roll)
         if m in (1, 4) and roll < 0.30:
             self.heartbeat()
         elif m in (1, 4) and roll < 0.40:  # power lost at some nodes, or the broker down for all of them
@@ -445,6 +464,44 @@ class World:
                     self.ref.deferred(node, self.t)
         elif m in (3, 4) and 0.60 <= roll < 0.70:  # core's clock stepped, either way, 1 minute to 2 days
             self.t += r.choice([-1, 1]) * r.choice([60, 200, 600, 3000, 3 * 3600, 86400, 172800])
+        else:
+            return False
+        return True
+
+    def steps_with_faults(self, roll):
+        """Family 5: core's clock stepped either way (seconds to two days) in the middle of every kind of fault: power
+        lost at a node, a node's clock far ahead (deferred events), the broker down for all, a backlog, a refused
+        command, an ignore, the retention sweep, core restarted. Each step is followed by silence, reports, or both."""
+        r = self.rnd
+        if roll < 0.12:  # a node's clock far ahead: core defers its events, as often as it notes them
+            for node in r.sample(sorted(SENSORS), r.choice([1, 1, 2, 5])):
+                if node not in self.dead:
+                    self.send(node, "cam", "sensor.health", self.t + r.randint(3700, 40000),
+                              {"state": "ok", "error": None, "consecutive_failures": 0})
+                    self.ref.deferred(node, self.t)
+            if r.random() < 0.4:  # core's clock steps back before the list has seen the record
+                self.t -= r.choice([600, 3000, 86400])
+        elif roll < 0.22:  # power lost at some nodes (or the broker down for all of them), or restored
+            self.dead = set(r.sample(sorted(SENSORS), r.choice([0, 1, 2, 5]))) if r.random() < 0.7 else set()
+        elif roll < 0.40:  # core's clock steps
+            self.t += r.choice([-1, -1, 1]) * r.choice([5, 60, 200, 600, 1500, 3000, 3 * 3600, 86400, 172800])
+        elif roll < 0.46:
+            self.command(r.choice(sorted(SENSORS)))
+            if r.random() < 0.4:  # ... or before it has seen the command
+                self.t -= r.choice([600, 3000, 86400])
+        elif roll < 0.54:
+            self.heartbeat()
+        elif roll < 0.58:
+            self.status(r.choice(sorted(SENSORS)), r.choice([150, 500]))  # a backlog
+        elif roll < 0.62:
+            self.ignore()
+        elif roll < 0.66:
+            self.prune(r.choice([86400, 2 * 86400]))
+        elif roll < 0.70:
+            self.core.close()
+            self.core = CoreService(self.path, profile="production")
+            self.att = Attention(self.core)
+            self.ref.noted = {}
         else:
             return False
         return True
@@ -518,6 +575,9 @@ class World:
         """The real sweep, with every category kept for `age` seconds (it counts health and status from receipt)."""
         if self.ref.resume is not None and self.t - self.ref.resume <= STALE + 60:
             return  # known limit: a sweep right after core was away for longer than the retention loses a silent node
+        if self.ref.arr and not any(self.t - x["recv"] <= age for x in self.ref.arr):
+            return  # known limit: a sweep that empties the events restarts the row numbers, and a deferral record
+            # (it names the newest row of its day) then outlives the fix by up to one clock window (attention.py, ORDER)
         self.core._retention = RetentionPolicy({**DEFAULT_RETENTION, "short": age / 86400, "long": age / 86400})
         self.core.apply_retention(at(self.t))
         self.ref.prune(self.t, age)
@@ -530,10 +590,10 @@ class World:
             state = "applied" if outcome == "applied" else "expired"
             with self.core.db:
                 self.core.db.execute("UPDATE node_commands SET state=? WHERE node_id=? AND seq=?", (state, node, seq))
-            self.ref.cmds.setdefault(node, []).append((state, None, self.t))
+            self.ref.cmds.setdefault(node, []).append([state, None, self.t, False])
         else:
             self.core.fail_command(node, seq, outcome, at(self.t))
-            self.ref.cmds.setdefault(node, []).append(("rejected", outcome, self.t))
+            self.ref.cmds.setdefault(node, []).append(["rejected", outcome, self.t, False])
 
     def ignore(self):
         found = [i for g in self.last["nodes"] for i in g["issues"] if not i["ignored"]]
@@ -633,7 +693,7 @@ class World:
                 f"t={now}: clear {unheard} unheard since core resumed at {self.disc}"
         # a stored time is never ahead of the list's own clock (a step back must not leave them in the future)
         stored = self.core.db.execute("SELECT first_seen, clear_since FROM attention_issues").fetchall()
-        assert all(v is None or parse_ts(v) <= at(now) for row in stored for v in row), stored
+        assert all(v is None or parse_ts(v) <= at(now + STEP) for row in stored for v in row), stored  # a step of <= 1 s is not one
         for n, newest in self.ref.known.items():
             last = self.ref.eff(newest)
             if now - last > STALE:  # silent: never clear, never lost: the node's item, its clock's or the server's

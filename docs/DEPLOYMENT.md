@@ -290,7 +290,10 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   it is the only node core knows, its fix step names the broker and core first. When at least 2 nodes (and half of those known)
   have events deferred as stamped in the future at once, core's own clock is the likely cause: one `server_clock` item, with
   their `clock_suspect` items under it with a count.
-  Nodes whose silence began only at a gap in core (below) are not counted: that is no evidence about the server.
+  The same silence gives the same answer whether or not core was running when it began: nodes whose last reports came within
+  5 minutes of each other before a gap in core (below), and that have said nothing a full window after it, are the server item
+  too, not one "check the power" item each (several nodes quiet at once and still quiet once core is back point upstream of them
+  more than at several separate power losses). A node that reports after the gap is not part of it.
 - Absence of evidence is never evidence of recovery. An item for a silent node or sensor, and the server item,
   ends only when that node or sensor (or a member node) reports again, judged by arrival order at core and never by a
   time: core being away, a restart, a suspend or a clock step does not clear, hold or hide it (an item that was on the
@@ -304,6 +307,10 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   been listed, how long a clear hold has run, when an ignore ends) move with it, so a step does not keep a resolved
   item on the list or an ignore beyond its time; when core was away (forward by 5 minutes or more), only the clear
   holds move forward: time core was not looking does not count towards clearing.
+  The same goes for the two other times the list reads: when core last recorded a node's far-future clock, and when the
+  newest refused settings command was issued (the list keeps its own copy of each and moves it with the step), so a
+  node that loses power just after a step back is offline after 15 minutes, not "clock wrong" for the length of the step.
+  The table of every time the list keeps is in the `attention.py` docstring.
 - An admin can ignore an item for 1, 24 or 168 hours (the dashboard offers 24). It comes back when the time is up, and an
   ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and
   written to the audit log (`attention.ignored`, `attention.unignored`). An ignored item still stands, so the API's
