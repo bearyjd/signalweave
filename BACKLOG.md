@@ -362,6 +362,23 @@
   `ca.key`, `ca.srl` and `clients.json` stay world-readable inside the 0700 directory (rootless container user ids; unchanged); the
   `--reset-admin` hint does not repeat `--project` or `--secrets`; the `camera_fps` thresholds are our own; the node-conflict check sees
   only accounts and, with `--core-db`, a database file readable on the same host.
+- [x] W5 zone presets and walk test (research/MARKET-AND-UX.md section 4; camera-setup-4, camera-setup-1; -7 only as the walk
+  test's per-zone wording), 2026-12-18, on branch `feature/w5-zone-walk`. Experimental setup aid, synthetic events only, no real camera.
+  Built: closed preset list (Driveway, Porch, Yard, Street edge, Gate; `signalweave_events/zone_presets.py`, `GET /api/zones/presets`) that
+  the zone editor places as the corners being drawn, then the operator adjusts (undo, clear, click) before adding. Walk test
+  (`signalweave_core/walktest.py`, `GET/POST /api/walktests`, `POST .../stop`; admin starts, operators read, audit `walktest.started/stopped`):
+  5 minutes, per zone "Seen" (count, at most 999) or "Not seen yet" from the camera's own `vision.*` events; a zone left empty gets the
+  `no_data` needs-attention text when every zone is empty, else a fixed zone/walk sentence; events stamped over 2 min before the start (replays) are not counted (no new cause, no event type, no key; nothing is raised on the panel). No image, face, track or
+  identity stored or returned; masked zones are never reported so never listed. No accuracy claim anywhere.
+  Time: events belong to a test by arrival order and core's receipt clock, never a node's timestamp; the test length uses `attention._age`
+  (core clock back step or long downtime reads as finished). Verified by: `tests/test_walktest.py` (9; two mutations of the
+  masked-zone filter and the arrival rule each fail it), and in a browser (Playwright, 30-day simulated database, admin and viewer): 13 new checks (15 with the real start and stop) in
+  `tests/dashboard_smoke.py` (176 passed, 0 failed, 3 not run: the two masked-zone checks, since `neighbor_masked` is not in the simulated
+  report, and the real start/stop, which needs SW_WRITE_TESTS=1 and passed in a separate run); four dashboard/API mutations each fail a check.
+  Also: the two stale-frame checks of the preview editor used a fixed 800 ms wait that failed on the base branch with 30 days of data;
+  they now wait for the refresh. Left: a real camera walk (record in HARDWARE-BENCHMARKS.md before any claim); moving a corner by
+  dragging (adjusting is undo and click); PostgreSQL run (the state is one `settings` row and `rowid`).
+
 - [x] W4 maintenance and off-by-hand mode (research/MARKET-AND-UX.md section 4; health-ops-5, shutdown-marker part not built), 2026-12-18,
   on branch `feature/w4-maintenance`, synthetic data only, no hardware. An admin puts a node (whole) or one sensor in maintenance for 15 to
   1440 minutes (default 240; judgement, not measured; ADR-0019): the panel lists it as "In maintenance until <time>" with a count of what it

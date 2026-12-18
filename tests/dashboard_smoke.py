@@ -62,10 +62,10 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
 LEFTOVERS = """() => [
-  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "storage", "nodes", "adapters", "cmdmsg", "commands",
-      "retention", "retentionmsg", "datamsg", "chain", "audit", "lab", "maintnode", "maintmsg"]
+  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
+      "cmdmsg", "commands", "retention", "retentionmsg", "datamsg", "chain", "audit", "lab", "maintnode", "maintmsg"]
       .filter((id) => document.getElementById(id).textContent),
-  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, "
+  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
                                    + "#maintenancetools, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
@@ -456,6 +456,14 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.unroute("**/api/preview")
 
 
+def settle(page, condition: str) -> None:
+    """Wait up to 15 s for a condition that a slow refresh makes true; a check that follows reports if it never was."""
+    try:
+        page.wait_for_function(f"() => {condition}", timeout=15000)
+    except Exception:  # noqa: BLE001 - the check after this call fails with its own message
+        pass
+
+
 def preview_editor(page, tab, signed_out: list[bool]) -> None:
     """The zone editor drawn over the preview: overlapping refreshes, failed frames, saving, reload, sign-out.
     The preview and the settings push are answered here, so nothing is written to the server."""
@@ -527,6 +535,7 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     # a request that fails, and a frame that cannot be drawn, leave no old frame behind
     mode[0] = "abort"
     refresh()
+    settle(page, "document.getElementById('previewcard').hidden")  # a slow refresh (much data) is waited for
     page.wait_for_timeout(800)
     gone = (page.locator("#preview").get_attribute("src") is None and backdrop.count() == 0
             and page.locator("#zoneoverlayrow").is_hidden() and page.locator("#previewcard").is_hidden())
@@ -536,6 +545,7 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     expect(page.locator("#zoneoverlayrow")).to_be_visible()
     mode[0] = "garbage"
     refresh()
+    settle(page, "document.getElementById('zoneoverlayrow').hidden")
     page.wait_for_timeout(800)
     check("preview editor: no stale frame after a frame that cannot be drawn",
           backdrop.count() == 0 and page.locator("#zoneoverlayrow").is_hidden())
@@ -627,6 +637,119 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
 BADGED = "document.querySelector('section[data-tab=Activity] h2 .simbadge')"
 CHART_TOTAL = ("[...document.querySelectorAll('#arrivals rect title')]"
                ".reduce((a, t) => a + Number(t.textContent.split(': ')[1]), 0)")
+
+
+WALK_CAM = {"node_id": "edge-1", "sensor_id": "cam"}
+WALK_SEEN = {"zone": "Porch", "seen": True, "count": 2, "text": "Seen"}
+WALK_NOT = {"zone": "Driveway", "seen": False, "count": 0, "text": "Not seen yet"}
+WALK_NOTE = "A setup aid, experimental: it shows whether the camera produced events in each zone during this one walk."
+WALK_WHAT, WALK_FIX = "This sensor has gone quiet.", "Check that its device is connected."
+
+
+def walk_answer(state: str, zones: list[dict]) -> str:
+    return json.dumps({"note": WALK_NOTE, "walk_seconds": 300, "tests": [
+        {**WALK_CAM, "state": state, "started": "2026-01-01T00:00:00Z", "by": "me",
+         "seconds_left": 120 if state == "running" else 0, "zones": zones, "simulated": True,
+         "note": WALK_NOTE, "experimental": True}]})
+
+
+def zone_presets_and_walk_test(page, tab, role: str) -> None:
+    """Zone presets in the editor (the server's list) and the walk test panel (the server's answer is made up here,
+    so nothing is written; with SW_WRITE_TESTS the real start and stop run as well)."""
+    if role != "admin":
+        # a viewer: no walk box, no request for one, and the server refuses the routes
+        refused = [page.request.get(URL + p).status for p in ("/api/walktests", "/api/zones/presets")]
+        refused.append(page.request.post(URL + "/api/walktests", data={"node": "n", "sensor": "s"},
+                                         headers={"x-signalweave": "1"}).status)
+        check(f"walk test ({role}): the routes are refused", refused == [403, 403, 403], refused)
+        check(f"walk test ({role}): no walk box and no preset controls are shown",
+              page.locator("#walkbox").is_hidden() and page.locator("#zonetools").is_hidden()
+              and page.locator("#walklist").inner_text() == "")
+        return
+    answer, posts = [walk_answer("running", [WALK_NOT, WALK_SEEN])], []
+
+    def on_route(route) -> None:
+        if route.request.method == "GET":
+            route.fulfill(content_type="application/json", body=answer[0])
+        else:
+            posts.append((route.request.url[len(URL):], route.request.post_data_json, route.request.headers))
+            if route.request.url.endswith("/stop"):
+                bad = {**WALK_NOT, "what": WALK_WHAT, "fix": WALK_FIX}
+                answer[0] = walk_answer("finished", [bad, WALK_SEEN])
+                route.fulfill(content_type="application/json", body='{"stopped": true}')
+            else:
+                route.fulfill(content_type="application/json", body=answer[0])
+
+    page.route("**/api/walktests**", on_route)
+    tab("Activity")
+    with page.expect_response("**/api/walktests"):
+        tab("Overview")
+    box = page.locator("#walklist")
+    expect(box).to_contain_text("Driveway: Not seen yet")
+    text = box.inner_text()
+    check("walk test: running, each zone says seen or not seen yet, with a count",
+          "running" in text and "Porch: Seen (2)" in text and "Driveway: Not seen yet" in text
+          and page.locator("#walknote").inner_text() == WALK_NOTE, text)
+    check("walk test: labelled experimental, a setup aid and no accuracy claim",
+          "experimental" in page.inner_text("#walkbox h3").lower() and "setup aid" in page.inner_text("#walknote")
+          and "accura" not in page.inner_text("#walkbox").lower())
+    page.click("#walkstart")
+    page.wait_for_timeout(300)
+    check("walk test: the start button posts the chosen camera",
+          posts and posts[0][0] == "/api/walktests" and set(posts[0][1]) == {"node", "sensor"}
+          and posts[0][2].get("x-signalweave") == "1", posts[:1])
+    page.click("#walklist button:has-text('Stop')")
+    expect(page.locator("#walklist")).to_contain_text("finished")
+    done = box.inner_text()
+    check("walk test: finished, the zone nothing was seen in gets the needs-attention wording",
+          WALK_WHAT in done and WALK_FIX in done and "Stop walk test" not in done
+          and any(p[0] == "/api/walktests/stop" for p in posts), done)
+    answer[0] = walk_answer("running", [{**WALK_NOT, "zone": "<img src=x onerror=window.pwned=1>"}])
+    tab("Activity")
+    with page.expect_response("**/api/walktests"):
+        tab("Overview")
+    expect(page.locator("#walklist")).to_contain_text("onerror")
+    check("walk test: text from the server is shown as text",
+          page.locator("#walklist img").count() == 0 and not page.evaluate("window.pwned"))
+    page.unroute("**/api/walktests**")
+    tab("Activity")
+    tab("Overview")
+
+    # presets: the server's closed list, placed as the corners being drawn, then adjusted by hand
+    page.click("#zoneedit")
+    expect(page.locator("#zonepreset option")).to_have_count(6)
+    names = page.locator("#zonepreset option").all_inner_texts()
+    check("presets: the closed list is offered",
+          names[1:] == ["Driveway", "Porch", "Yard", "Street edge", "Gate"], names)
+    page.select_option("#zonepreset", "Street edge")
+    page.click("#zonepresetplace")
+    check("presets: placing one fills the name and draws its corners",
+          page.input_value("#zonename") == "Street edge" and page.locator("#zones-map circle").count() == 4,
+          page.locator("#zones-map circle").count())
+    page.click("#zoneundo")
+    check("presets: a corner can be undone to adjust it", page.locator("#zones-map circle").count() == 3)
+    page.click("#zoneclear")
+    check("presets: clear corners", page.locator("#zones-map circle").count() == 0)
+    page.select_option("#zonepreset", "Gate")
+    page.click("#zonepresetplace")
+    page.click("#zoneadd")
+    check("presets: a placed preset is added as a zone", "Gate" in page.inner_text("#zonelist"),
+          page.inner_text("#zonelist"))
+    page.click("#zonecancel")
+    if WRITE:
+        cam = page.locator("#zonecam").input_value().split("/")
+        started = page.request.post(URL + "/api/walktests", data={"node": cam[0], "sensor": cam[1]},
+                                    headers={"x-signalweave": "1"})
+        got = page.request.get(URL + "/api/walktests").json()["tests"]
+        mine = [t for t in got if (t["node_id"], t["sensor_id"]) == tuple(cam)]
+        check("walk test: a real start shows a running test with every zone not seen yet",
+              started.status == 200 and mine and mine[0]["state"] == "running"
+              and all(not z["seen"] for z in mine[0]["zones"]) and mine[0]["zones"], started.status)
+        stopped = page.request.post(URL + "/api/walktests/stop", data={"node": cam[0], "sensor": cam[1]},
+                                    headers={"x-signalweave": "1"}).json()
+        check("walk test: a real stop ends it", stopped == {"stopped": True})
+    else:
+        not_run("walk test: a real start and stop", "SW_WRITE_TESTS is not set (it writes an audit record)")
 
 
 def first_run(page, tab, role: str) -> None:
@@ -868,6 +991,7 @@ def main() -> None:
         page.unroute("**/api/preview")
 
         preview_editor(page, tab, signed_out)
+        zone_presets_and_walk_test(page, tab, "admin")
 
         tab("Activity")
         if arrivals:
@@ -983,6 +1107,7 @@ def main() -> None:
         if VIEWER and VIEWER_PASSWORD:
             sign_in(page, VIEWER, VIEWER_PASSWORD)
             first_run(page, tab, "viewer")
+            zone_presets_and_walk_test(page, tab, "viewer")
             signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
             page.click("#logout")
             expect(page.locator("#login")).to_be_visible()

@@ -35,8 +35,11 @@ from signalweave_core import CoreService
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands
+from signalweave_core.walktest import NOTE as WALK_NOTE
+from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import validate_settings
+from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .auth import ROLES, SESSION_S, AuthStore
@@ -398,9 +401,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 cmd["waiting_s"] = max(0, int((at - parse_ts(cmd["issued"])).total_seconds()))
         return out
 
-    @app.get("/api/zones")
-    def zones(who=Depends(operator), c: CoreService = Depends(core)):
-        """Property zones as last reported by each camera. Privacy masks are never reported."""
+    def current_zones(c: CoreService) -> list[dict]:
         # Only the newest report of each camera, and only recent ones: a zone that was removed, masked or
         # replaced must not linger. A report's zones all share one timestamp.
         newest: dict[tuple[str, str], str] = {}
@@ -418,6 +419,49 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             out.append({"node_id": node, "sensor_id": sensor, "zone": name, "described": e["timestamp"],
                         "polygon": [flat[i:i + 2] for i in range(0, len(flat) - 1, 2)]})
         return out
+
+    @app.get("/api/zones")
+    def zones(who=Depends(operator), c: CoreService = Depends(core)):
+        """Property zones as last reported by each camera. Privacy masks are never reported."""
+        return current_zones(c)
+
+    @app.get("/api/zones/presets")
+    def zone_presets(who=Depends(operator)):
+        """The closed list of ready-made zone shapes the editor offers (a starting point, adjusted by hand)."""
+        return [{"name": n, "polygon": p} for n, p in ZONE_PRESETS.items()]
+
+    def walk_reported(c: CoreService) -> dict[tuple[str, str], list[str]]:
+        out: dict[tuple[str, str], list[str]] = {}
+        for z in current_zones(c):
+            out.setdefault((z["node_id"], z["sensor_id"]), []).append(z["zone"])
+        return out
+
+    @app.get("/api/walktests")
+    def walktests(who=Depends(operator), c: CoreService = Depends(core)):
+        """Walk tests of cameras (experimental setup aid): per zone seen or not seen yet, counts only."""
+        return {"note": WALK_NOTE, "walk_seconds": WALK_SECONDS,
+                "tests": WalkTests(c).results(reference(c), walk_reported(c))}
+
+    def camera_of(body: dict) -> tuple[str, str]:
+        node, sensor = body.get("node"), body.get("sensor")
+        if not isinstance(node, str) or not isinstance(sensor, str) or len(node) > 64 or len(sensor) > 64:
+            raise HTTPException(422, "node and sensor must be ids")
+        return node, sensor
+
+    @app.post("/api/walktests")
+    def walktest_start(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = camera_of(body)
+        names = walk_reported(c).get((node, sensor))
+        if not names:
+            raise HTTPException(404, "that camera reports no zones")
+        WalkTests(c).start(node, sensor, names, reference(c), who["name"], now())
+        return {"tests": WalkTests(c).results(reference(c), walk_reported(c)), "note": WALK_NOTE,
+                "walk_seconds": WALK_SECONDS}
+
+    @app.post("/api/walktests/stop")
+    def walktest_stop(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = camera_of(body)
+        return {"stopped": WalkTests(c).stop(node, sensor, reference(c), who["name"])}
 
     @app.get("/api/rf")
     def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),

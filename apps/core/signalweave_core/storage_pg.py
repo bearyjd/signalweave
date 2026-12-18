@@ -32,7 +32,7 @@ log = logging.getLogger("signalweave.core")
 
 # one number per kind of writer; held until the end of the transaction
 LOCKS = {"schema": 0x5357_0001, "audit": 0x5357_0002, "commands": 0x5357_0003, "backfill": 0x5357_0004,
-         "attention": 0x5357_0005}
+         "attention": 0x5357_0005, "walktest": 0x5357_0006}
 WRITES = ("INSERT", "UPDATE", "DELETE")
 LOCK_TIMEOUT = "10s"  # SQLite's busy timeout is 10 s as well
 
