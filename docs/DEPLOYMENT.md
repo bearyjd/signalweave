@@ -448,6 +448,23 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and
   written to the audit log (`attention.ignored`, `attention.unignored`). An ignored item still stands, so the API's
   `status` is `ignored` (not `clear`) while only ignored items are listed; `clear` means nothing is listed at all.
+- **Maintenance** (an admin; a viewer can see it) is for taking a node or one sensor offline on purpose: moving a node,
+  swapping a camera, a power cut. It is not ignore. Ignore acknowledges one item that stands and ends when its cause
+  clears; maintenance names a node (whole, with its sensors) or a sensor and ends only by its time or by an admin.
+  Set it on the Overview (node or sensor, 1, 4, 8 or 24 hours) or `POST /api/attention/maintenance` with
+  `{"node": ..., "sensor": ... (optional), "minutes": ...}`; the bounds are 15 minutes (the silence that makes a node
+  offline) to 24 hours, default 240 minutes, and `GET /api/attention/maintenance` returns them. Setting it again replaces
+  the time; `POST /api/attention/maintenance/end` with `{"node", "sensor"}` ends it early. While it lasts the panel
+  lists it as "In maintenance until <time>" (fixed text, with a count of what it holds back), not as a problem, and the
+  node's items (a sensor's, for a sensor) are left out of the list and of its counts, and the node is not counted
+  towards a server-wide item (`ingest_silent`) or "checking". The list itself keeps tracking: nothing is cleared,
+  raised late or lost by maintenance, so when it ends what still stands is on the list at once with its true start
+  time, and a sensor that is still failing is raised as usual. Maintenance never holds back `node_conflict`,
+  `clock_suspect`, `server_clock` or `ingest_silent` (taking a node down does not explain a second install, a wrong
+  clock or a server-wide cause); privacy drops are not on this list at all. It is stored in core's database, moves with
+  a step of core's clock like an ignore's time, and is audited (`attention.maintenance_started`,
+  `attention.maintenance_ended`; the end by its own time is not a record, the start says how long). It is a judgement
+  about how long an operator needs, not a measured value (ADR-0019).
 - Core updates the list every 30 seconds while it runs, so the times above hold without anyone opening the dashboard.
 
 | Item says | Cause | What to do |

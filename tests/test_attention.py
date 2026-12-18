@@ -359,7 +359,8 @@ def test_ignore_expires(core):
     assert issues(core, at(3000))[1]["counts"]["ignored"] == 1
     status(core, "n1", at(3700))
     health(core, "n1", "cam", at(3700), "failed")
-    assert issues(core, at(3800))[1]["counts"] == {"error": 1, "warning": 0, "ignored": 0, "suppressed": 0}
+    assert issues(core, at(3800))[1]["counts"] == {"error": 1, "warning": 0, "ignored": 0, "suppressed": 0,
+                                                 "maintenance": 0}
 
 
 def test_ignore_ends_when_the_cause_clears_so_a_return_is_shown(core):
