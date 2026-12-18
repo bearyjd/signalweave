@@ -302,25 +302,35 @@ def wanted_names(cfg: Config, lan: str | None) -> list[str]:
     return names
 
 
-def used_node_ids(cfg: Config) -> set[str]:
-    """Node accounts of this install, and (if --core-db) node ids in that database, opened read-only."""
+def used_node_ids(cfg: Config) -> tuple[set[str], bool]:
+    """Node accounts of this install, and (if --core-db) node ids in that database. The second value is False when
+    the database was asked for and could not be read, so the caller says 'not checked' and never a pass.
+
+    Read-only means no file is created or changed. SQLite creates `-shm` and `-wal` beside a database in WAL mode
+    even for a read-only open, unless it is opened `immutable`. With no `-wal` file there is nothing in the log to
+    miss, so `immutable=1` reads exactly the committed data and touches nothing; with a `-wal` file the ordinary
+    read-only open creates nothing, because both files exist (and if it cannot, that is 'not checked')."""
     ids: set[str] = set()
     clients = cfg.secrets_dir / "clients.json"
     try:
         ids |= {u for u in json.loads(clients.read_text()) if u not in ("core", "homeassistant")}
     except (OSError, ValueError):
         pass
-    if cfg.core_db and cfg.core_db.exists():
-        import sqlite3
+    if not (cfg.core_db and cfg.core_db.exists()):
+        return ids, True
+    import sqlite3
+    wal = cfg.core_db.with_name(cfg.core_db.name + "-wal")
+    shm = cfg.core_db.with_name(cfg.core_db.name + "-shm")
+    flags = "mode=ro&immutable=1" if not wal.exists() and not shm.exists() else "mode=ro"
+    try:
+        db = sqlite3.connect(f"file:{cfg.core_db}?{flags}", uri=True, timeout=2)
         try:
-            db = sqlite3.connect(f"file:{cfg.core_db}?mode=ro", uri=True, timeout=2)
-            try:
-                ids |= {r[0] for r in db.execute("SELECT DISTINCT node_id FROM events")}
-            finally:
-                db.close()
-        except sqlite3.Error:
-            pass
-    return ids
+            ids |= {r[0] for r in db.execute("SELECT DISTINCT node_id FROM events")}
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return ids, False
+    return ids, True
 
 
 def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Result]:
@@ -477,7 +487,10 @@ def node_check(cfg: Config) -> Result:
         return Result("node_conflict", "fail")
     if secrets_state(cfg.secrets_dir) == "none" and not cfg.core_db:
         return Result("node_conflict", "not_checked")
-    return Result("node_conflict", "warn" if node in used_node_ids(cfg) else "pass", node)
+    ids, read = used_node_ids(cfg)
+    if node in ids:
+        return Result("node_conflict", "warn", node)
+    return Result("node_conflict", "pass" if read else "not_checked", node)
 
 
 # ---------------------------------------------------------------- output

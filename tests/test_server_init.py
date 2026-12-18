@@ -272,6 +272,37 @@ def test_node_conflict_reads_the_core_database_read_only(tmp_path):
     assert db.read_bytes() == before
 
 
+def wal_database(path, node="porch"):
+    import sqlite3
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE events (node_id TEXT)")
+    conn.execute("INSERT INTO events VALUES (?)", (node,))
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    for extra in ("-wal", "-shm"):  # a closed database leaves none of them; the preflight must not make them
+        Path(str(path) + extra).unlink(missing_ok=True)
+
+
+def test_node_conflict_creates_no_file_beside_a_wal_database(tmp_path):
+    db = tmp_path / "data" / "core.db"
+    db.parent.mkdir()
+    wal_database(db)
+    before = sorted(p.name for p in db.parent.iterdir())
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path, nodes=["porch"], core_db=db), "node_conflict").status == "warn"
+    assert one(h, cfg(tmp_path, nodes=["gate"], core_db=db), "node_conflict").status == "pass"
+    assert sorted(p.name for p in db.parent.iterdir()) == before
+
+
+def test_node_conflict_says_not_checked_when_the_core_database_cannot_be_read(tmp_path):
+    db = tmp_path / "core.db"
+    db.write_bytes(b"this is not a database" * 100)
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path, nodes=["gate"], core_db=db), "node_conflict").status == "not_checked"
+
+
 # ------------------------------------------------------------ the output and the JSON form
 
 def test_json_has_a_closed_schema(tmp_path):
