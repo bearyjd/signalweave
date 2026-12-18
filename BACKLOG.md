@@ -372,7 +372,7 @@
   identity stored or returned; masked zones are never reported so never listed. No accuracy claim anywhere.
   Time: events belong to a test by arrival order and core's receipt clock, never a node's timestamp; the test length uses `attention._age`
   (core clock back step or long downtime reads as finished). Verified by: `tests/test_walktest.py` (9; two mutations of the
-  masked-zone filter and the arrival rule each fail it), and in a browser (Playwright, 30-day simulated database, admin and viewer): 13 new checks (14 with the real start and stop) in
+  masked-zone filter and the arrival rule each fail it), and in a browser (Playwright, 30-day simulated database, admin and viewer): 13 new checks (15 with the real start and stop) in
   `tests/dashboard_smoke.py` (176 passed, 0 failed, 3 not run: the two masked-zone checks, since `neighbor_masked` is not in the simulated
   report, and the real start/stop, which needs SW_WRITE_TESTS=1 and passed in a separate run); four dashboard/API mutations each fail a check.
   Also: the two stale-frame checks of the preview editor used a fixed 800 ms wait that failed on the base branch with 30 days of data;
