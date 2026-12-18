@@ -266,12 +266,25 @@ def test_the_heuristic_agrees_with_a_slower_reference_on_random_grids():
     assert checked > 100  # the comparison saw suggestions, not only empty answers
 
 
-def test_constants_agree_between_the_adapter_and_the_core():
-    assert (suggest.COLS, suggest.ROWS, suggest.HOURS) == (COLS, ROWS, coverage.WINDOW_H)
-
-
 def grid_with(**layers):
     return {"cols": 16, "rows": 12, **{k: [0] * 192 for k in ("starts", "stops", "dwell")}, **layers}
+
+
+def test_a_patch_over_half_the_frame_is_not_suggested():
+    g = grid_with(starts=[0] * 192)
+    for y in range(10):
+        for x in range(12):  # 12 x 10 of 16 x 12 cells: 62 % of the frame, all busy
+            g["starts"][y * COLS + x] = 5
+    assert suggest_zones(g) == []
+    g = grid_with(starts=[0] * 192)
+    for y in range(6):
+        for x in range(8):  # a quarter of the frame is fine
+            g["starts"][y * COLS + x] = 5
+    assert len(suggest_zones(g)) == 1
+
+
+def test_constants_agree_between_the_adapter_and_the_core():
+    assert (suggest.COLS, suggest.ROWS, suggest.HOURS) == (COLS, ROWS, coverage.WINDOW_H)
 
 
 @pytest.mark.parametrize("bad", [None, [], {"cols": 16}, grid_with(starts=[]), grid_with(starts=[float("nan")] * 192),
