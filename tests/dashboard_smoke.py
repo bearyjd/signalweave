@@ -18,7 +18,6 @@ import json
 import os
 import struct
 import sys
-import time
 import zlib
 from pathlib import Path
 
@@ -687,9 +686,9 @@ def texts(page, selector: str) -> list[str]:
     return page.locator(selector).evaluate_all("els => els.map((e) => e.textContent)")
 
 
-def expected_404(bad_responses: list[tuple[int, str]], path: str) -> None:
+def expected_404(page, bad_responses: list[tuple[int, str]], path: str) -> None:
     """The 404s this test made up on purpose (the page may ask more than once) are not unexpected failed requests."""
-    time.sleep(0.6)
+    page.wait_for_timeout(800)  # not time.sleep: the page's responses are only delivered while Playwright waits
     bad_responses[:] = [r for r in bad_responses if r != (404, path)]
 
 
@@ -784,7 +783,7 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool], bad_responses: li
     boxes_in[0] = "missing"
     page.check("#zoneboxes")
     expect(page.locator("#zoneboxmsg")).to_contain_text("No detections available")
-    expected_404(bad_responses, "/api/preview/detections")
+    expected_404(page, bad_responses, "/api/preview/detections")
     check("boxes: no detections available draws nothing and says so",
           page.locator("#zones-map rect.detbox").count() == 0)
     page.uncheck("#zoneboxes")
@@ -853,7 +852,7 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool], bad_responses: li
     sugg_in[0] = "missing"
     page.click("#zonesuggest")
     expect(page.locator("#zonesuggestmsg")).to_contain_text("No suggestions available")
-    expected_404(bad_responses, "/api/zones/suggestions")
+    expected_404(page, bad_responses, "/api/zones/suggestions")
     check("suggestions: an error draws nothing and says so", page.locator("#zones-map polygon.suggestion").count() == 0)
     sugg_in[0] = "empty"
     page.click("#zonesuggest")
