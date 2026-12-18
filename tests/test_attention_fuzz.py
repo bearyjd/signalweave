@@ -489,7 +489,16 @@ class World:
         elif roll < 0.40:  # core's clock steps
             self.t += r.choice([-1, -1, 1]) * r.choice([5, 60, 200, 600, 1500, 3000, 3 * 3600, 86400, 172800])
         elif roll < 0.46:
-            self.command(r.choice(sorted(SENSORS)))
+            node = r.choice(sorted(SENSORS))
+            if r.random() < 0.4:  # a refusal, then a change that ran out of time while the node has remote settings off
+                self.command(node, r.choice(["invalid_setting", "unsupported", "expired", "failed", "no_key"]))
+                self.t += 1
+                self.remote[node] = False
+                self.status(node, 0)
+                self.t += 1
+                self.command(node, "ran_out")
+            else:
+                self.command(node)
             if r.random() < 0.4:  # ... or before it has seen the command
                 self.t -= r.choice([600, 3000, 86400])
         elif roll < 0.54:
@@ -585,10 +594,10 @@ class World:
         self.core.apply_retention(at(self.t))
         self.ref.prune(self.t, age)
 
-    def command(self, node):
+    def command(self, node, outcome=None):
         seq = self.core.queue_command(node, {"adapters": {"cam": {"enabled": False}}}, at(self.t), "admin")
-        outcome = self.rnd.choice(["applied", "invalid_setting", "unsupported", "expired", "failed", "no_key",
-                                   "ran_out"])
+        outcome = outcome or self.rnd.choice(
+            ["applied", "invalid_setting", "unsupported", "expired", "failed", "no_key", "ran_out"])
         if outcome in ("applied", "ran_out"):  # ran out of time: core's own expiry, no reason
             state = "applied" if outcome == "applied" else "expired"
             with self.core.db:
