@@ -645,3 +645,15 @@ def test_the_ports_check_reads_the_ports_of_a_kept_settings_file(tmp_path):
     h.busy = {("127.0.0.1", 9999)}
     r = one(h, cfg(tmp_path), "ports")
     assert r.status == "fail" and r.data["busy"] == [9999]
+
+
+@needs_openssl
+def test_reissue_after_the_lan_address_changed_moves_the_binds_and_says_so(tmp_path):
+    h = FakeHost(tmp_path)
+    assert init_cli(h, tmp_path, "--no-start")[0] == 0
+    h.lan = "10.9.9.9"
+    code, text = init_cli(h, tmp_path, "--no-start", "--reissue-certs")
+    env = si.read_env(tmp_path / "signalweave.env")
+    assert env["SW_API_BIND"] == env["SW_MQTT_BIND"] == "10.9.9.9" and "10.9.9.9" in env["SW_HOSTNAME"]
+    assert "10.9.9.9" in si.cert_names(h, tmp_path / "secrets" / "api.crt")
+    assert "reissued" in text and "secrets and certificates: kept" not in text

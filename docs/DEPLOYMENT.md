@@ -15,7 +15,7 @@ Docker and the arm64 image build are untried.
 
 ## Quick start: `scripts/signalweave_init.py`
 
-One command sets up a server (rootless podman and openssl needed; nothing else is installed or fetched):
+One command sets up a server (rootless podman and openssl needed; nothing else is installed; the first run builds the image, which downloads the python base image and its pip packages, so it needs network access then):
 ```bash
 python3 scripts/signalweave_init.py --check          # first, if you like: reads and probes, changes nothing
 python3 scripts/signalweave_init.py --node porch     # secrets, certificates, settings, stack, first admin account

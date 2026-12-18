@@ -509,8 +509,9 @@ def next_step_for(results: list[Result], check_only: bool) -> str:
 
 # ---------------------------------------------------------------- init (changes things)
 
-def write_env(cfg: Config, lan: str | None) -> str:
-    """Non-secret compose settings. An existing file is kept as it is. Returns created | kept | differs."""
+def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
+    """Non-secret compose settings. An existing file is kept as it is, unless `replace` (a certificate reissue, so the
+    binds follow the new names). Returns created | kept | differs | rewritten."""
     names = wanted_names(cfg, lan)
     bind = lan or "127.0.0.1"
     lines = {"SW_SECRETS": str(cfg.secrets_dir.absolute()), "SW_MQTT_BIND": bind, "SW_API_BIND": bind,
@@ -520,11 +521,18 @@ def write_env(cfg: Config, lan: str | None) -> str:
     text += "".join(f"{k}={v}\n" for k, v in lines.items())
     path = cfg.env_path
     if path.exists():
-        return "kept" if path.read_text() == text else "differs"
+        if path.read_text() == text:
+            return "kept"
+        if not replace:
+            return "differs"
+        path.unlink()
+        state = "rewritten"
+    else:
+        state = "created"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(text)
-    return "created"
+    return state
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -603,8 +611,10 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             (cfg.secrets_dir / n).unlink(missing_ok=True)
     init_secrets.init(cfg.secrets_dir, nodes, names)
     did = {"none": "created", "partial": "completed", "complete": "kept"}[before]
+    if reissue and before != "none":
+        did = "certificates reissued, secrets kept"
     out.write(f"  secrets and certificates: {did}\n")
-    env_state = write_env(cfg, lan)
+    env_state = write_env(cfg, lan, replace=reissue)
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
         out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
@@ -624,7 +634,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     else:
         api_port = str(cfg.api_port)
     if not image_exists(host, eng[0]):
-        out.write("  building the image (first run takes a while)...\n")
+        out.write("  building the image: this downloads the python base image and its packages from the network, "
+                  "and takes a while on a first run...\n")
         built = compose(host, eng, cfg, "build", env=env)
         if not built or built[0] != 0:
             out.write("The image build failed. Run it by hand to see why: podman-compose -f compose.secure.yml build\n")
