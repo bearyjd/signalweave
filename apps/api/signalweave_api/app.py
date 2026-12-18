@@ -34,7 +34,7 @@ from signalweave_analytics import (
 from signalweave_core import CoreService
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
 from signalweave_core.attention import reference as attention_reference
-from signalweave_core.service import TooManyCommands
+from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
@@ -316,6 +316,45 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """Each node's last report about itself; null fields mean it never reported."""
         return c.node_status(reference(c), arrived_by=now())
 
+    def previous_settings(c: CoreService, node: str, settings: dict) -> dict | None:
+        """What the node reported before this push, in the same vocabulary, so that the push can be reverted. None
+        if any part is unknown (never reported, or a camera with no zones: a push cannot make zones empty)."""
+        prev: dict = {}
+        enabled = {a["sensor_id"]: a["enabled"] for a in adapters(None, c) if a["node_id"] == node}
+        for sensor in settings.get("adapters", {}):
+            if sensor not in enabled:
+                return None
+            prev.setdefault("adapters", {})[sensor] = {"enabled": enabled[sensor]}
+        reported: dict[str, list] = {}
+        for z in current_zones(c):
+            if z["node_id"] == node:
+                reported.setdefault(z["sensor_id"], []).append({"name": z["zone"], "polygon": z["polygon"]})
+        for sensor in settings.get("zones", {}):
+            if sensor not in reported:
+                return None
+            prev.setdefault("zones", {})[sensor] = reported[sensor]
+        return None if validate_settings(prev) else prev
+
+    @app.post("/api/nodes/{node}/settings/revert")
+    def revert_settings(node: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Put back what an applied push replaced, as a NEW command (ADR-0017): own sequence number, expiry and
+        signature; the old command is never sent again. 404 unknown, 409 with a fixed reason if it cannot."""
+        seq = body.get("seq")
+        if not NODE_ID.fullmatch(node) or not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+            raise HTTPException(422, "node must be a node id and seq a command number")
+        try:
+            return {"seq": c.revert_command(node, seq, now(), who["name"]), "state": "pending", "reverts": seq}
+        except Unrevertable as exc:
+            raise HTTPException(404 if exc.code == "not_found" else 409, str(exc)) from None
+        except TooManyCommands as exc:
+            raise HTTPException(429, str(exc)) from None
+
+    @app.get("/api/pushes")
+    def pushes(who=Depends(operator), c: CoreService = Depends(core)):
+        """Each node's newest settings change and its result: applied, refused (with the node's reason), no answer
+        yet, or timed out."""
+        return c.push_results()
+
     @app.post("/api/nodes/{node}/settings")
     def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
@@ -330,7 +369,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
         try:
-            out = {"seq": c.queue_command(node, settings, now(), who["name"]), "state": "pending"}
+            out = {"seq": c.queue_command(node, settings, now(), who["name"],
+                                          previous=previous_settings(c, node, settings)), "state": "pending"}
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
         # Only said, never enforced: acting on a report that may be out of date could lock an admin out.

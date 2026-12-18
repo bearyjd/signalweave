@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS node_commands (
   seq BIGINT NOT NULL, node_id TEXT COLLATE "C" NOT NULL, settings TEXT NOT NULL, issued TEXT COLLATE "C" NOT NULL,
   expires TEXT COLLATE "C" NOT NULL, actor TEXT NOT NULL, state TEXT COLLATE "C" NOT NULL, reason TEXT,
   published_at TEXT, PRIMARY KEY (node_id, seq));
+CREATE TABLE IF NOT EXISTS node_command_meta (
+  node_id TEXT COLLATE "C" NOT NULL, seq BIGINT NOT NULL, previous TEXT, reverts BIGINT,
+  PRIMARY KEY (node_id, seq));
 CREATE TABLE IF NOT EXISTS presence_withdrawals (
   node_id TEXT COLLATE "C" NOT NULL, ref TEXT COLLATE "C" NOT NULL, ts TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (node_id, ref));
