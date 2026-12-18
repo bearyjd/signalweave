@@ -1,0 +1,209 @@
+"""First run on simulated sensors and the one-step switch to a real one (signalweave_edge.firstrun)."""
+import json
+from datetime import datetime, timezone
+
+import pytest
+from signalweave_edge import firstrun
+from signalweave_edge.config import build_adapters, load
+from signalweave_edge.firstrun import FirstRunError
+
+
+def test_first_run_profile_is_all_simulated_and_loads(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-7")
+    cfg = load(str(path), {})
+    assert cfg.node_id == "node-7" and cfg.profile == "production" and cfg.clock == "real"
+    assert [a["type"] for a in cfg.adapters] == ["sim-gps", "sim-sdr", "sim-vision", "sim-weather"]
+    adapters = build_adapters(cfg)
+    assert adapters and all(a.synthetic for a in adapters)
+    assert all(s["simulated"] for s in firstrun.sensors(path.read_text()))
+    # its events say so
+    events = [e for a in adapters for e in a.poll(datetime(2026, 3, 2, 0, 30, tzinfo=timezone.utc))]
+    assert events and all(e.provenance["synthetic"] is True for e in events)
+
+
+def test_init_refuses_to_overwrite_without_force(tmp_path):
+    path = tmp_path / "edge.toml"
+    path.write_text("# mine\n")
+    with pytest.raises(FirstRunError, match="--force"):
+        firstrun.init(path, "node-1")
+    assert path.read_text() == "# mine\n"
+    firstrun.init(path, "node-1", force=True)
+    assert (tmp_path / "edge.toml.bak").read_text() == "# mine\n"
+
+
+@pytest.mark.parametrize("bad", ["Node", "1node", "no de", "a" * 50, ""])
+def test_init_rejects_a_bad_node_id(tmp_path, bad):
+    with pytest.raises(FirstRunError):
+        firstrun.init(tmp_path / "edge.toml", bad)
+    assert not (tmp_path / "edge.toml").exists()
+
+
+def test_switch_changes_one_block_and_keeps_the_rest(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    path.write_text(path.read_text() + "\n# a note of mine\n")
+    before = path.read_text()
+    firstrun.use(path, "gps", "gpsd", {"host": "10.0.0.5"})
+    after = path.read_text()
+    assert (tmp_path / "edge.toml.bak").read_text() == before
+    kinds = {s["id"]: (s["type"], s["simulated"]) for s in firstrun.sensors(after)}
+    assert kinds == {"gps": ("gpsd", False), "sdr": ("sim-sdr", True), "cam": ("sim-vision", True),
+                     "wx": ("sim-weather", True)}
+    assert "# a note of mine" in after and "visits_per_day = 1000" in after  # untouched
+    cfg = load(str(path), {})
+    gps = next(a for a in cfg.adapters if a["id"] == "gps")
+    assert gps == {"type": "gpsd", "id": "gps", "host": "10.0.0.5", "port": 2947}  # preset + the override
+    built = {a.sensor_id: a for a in build_adapters(cfg)}
+    assert built["node-1-gps"].synthetic is False and built["node-1-sdr"].synthetic is True
+
+
+def test_switch_back_to_simulated(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    firstrun.use(path, "gps", "gpsd", {})
+    firstrun.use(path, "gps", "sim-gps", {})
+    assert all(s["simulated"] for s in firstrun.sensors(path.read_text()))
+    assert "port" not in path.read_text().split("[[adapter]]")[1]  # the real block's settings are gone
+
+
+def test_switch_presets_are_valid_toml_with_nested_values(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    firstrun.use(path, "sdr", "sdr", {})
+    zones = [{"name": "drive", "polygon": [[0, 0], [1, 0], [1, 1]]}]
+    firstrun.use(path, "cam", "camera", {"source": "/dev/video2", "zones": zones})
+    cfg = load(str(path), {})
+    sdr = next(a for a in cfg.adapters if a["id"] == "sdr")
+    assert sdr["bands"] == [{"name": "ism_915", "center_hz": 915e6, "sample_rate": 2e6}] and sdr["source"] == "soapy"
+    cam = next(a for a in cfg.adapters if a["id"] == "cam")
+    assert cam["source"] == "/dev/video2" and cam["detector"] == "motion" and cam["zones"][0]["name"] == "drive"
+
+
+@pytest.mark.parametrize("sensor, kind, why", [
+    ("nope", "gpsd", "no sensor"), ("gps", "teleporter", "unknown adapter type"),
+    ("gps", "isolated", "plugins need"), ("gps", "sim-gps\nid", "unknown adapter type")])
+def test_switch_refusals_leave_the_file_alone(tmp_path, sensor, kind, why):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    before = path.read_text()
+    with pytest.raises(FirstRunError, match=why):
+        firstrun.use(path, sensor, kind, {})
+    assert path.read_text() == before and not (tmp_path / "edge.toml.bak").exists()
+
+
+def test_a_setting_that_makes_toml_invalid_is_refused(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    before = path.read_text()
+    with pytest.raises(FirstRunError):
+        firstrun.use(path, "gps", "gpsd", {"bad key": 1})
+    assert path.read_text() == before and not list(tmp_path.glob("*.check"))
+
+
+def test_cli(tmp_path, capsys):
+    cfg = str(tmp_path / "edge.toml")
+    assert firstrun.main(["--config", cfg, "init", "--node-id", "node-9"]) == 0
+    assert firstrun.main(["--config", cfg, "use", "gps", "gpsd", "--set", "port=2948", "--set", "host=gps.lan"]) == 0
+    capsys.readouterr()
+    assert firstrun.main(["--config", cfg, "status"]) == 0
+    out = capsys.readouterr().out
+    assert "gps" in out and "real" in out and out.count("SIMULATED") == 3
+    assert firstrun.main(["--config", cfg, "use", "gps", "bogus"]) == 1
+    assert firstrun.main(["--config", str(tmp_path / "none.toml"), "status"]) == 1
+    assert firstrun.main(["--config", cfg, "use", "gps", "gpsd", "--set", "oops"]) == 1
+    assert firstrun.parse_setting("n=3") == ("n", 3) and firstrun.parse_setting("h=gps.lan") == ("h", "gps.lan")
+
+
+def test_switch_keeps_tables_after_the_adapters(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    path.write_text(path.read_text() + '\n[extra]\nmasked_zones = ["a"]\n')
+    firstrun.use(path, "gps", "gpsd", {})  # an early block
+    assert 'masked_zones = ["a"]' in path.read_text()
+    last = firstrun.sensors(path.read_text())[-1]["id"]
+    firstrun.use(path, last, "sim-weather", {})  # the block right before the table
+    text = path.read_text()
+    assert 'masked_zones = ["a"]' in text and text.count("[[adapter]]") == 4
+    import tomllib
+    assert tomllib.loads(text)["extra"]["masked_zones"] == ["a"]
+
+
+def test_first_run_camera_sensor_id_is_judged_for_completeness(tmp_path):
+    # the camera outage checks select sensor ids ending "-cam"; the node id is prefixed to the adapter id
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    firstrun.use(path, "cam", "camera", {})
+    ids = [a.sensor_id for a in build_adapters(load(str(path), {}))]
+    assert "node-1-cam" in ids and "node-1-cam".endswith("-cam")
+
+
+def test_documented_commands_take_config_after_the_subcommand(tmp_path, capsys):
+    cfg = str(tmp_path / "edge.toml")  # the form docs/DEPLOYMENT.md shows
+    assert firstrun.main(["init", "--config", cfg, "--node-id", "node-pi"]) == 0
+    assert firstrun.main(["status", "--config", cfg]) == 0
+    assert firstrun.main(["use", "gps", "gpsd", "--config", cfg]) == 0
+    assert firstrun.main(["remove", "wx", "--config", cfg]) == 0
+    capsys.readouterr()
+    assert firstrun.main(["status", "--config", cfg]) == 0
+    assert "wx" not in capsys.readouterr().out
+
+
+def test_remove_drops_one_sensor_and_keeps_the_rest(tmp_path):
+    text = firstrun.first_run_text("node-1") + '\n[extra]\nk = 1\n'
+    out = firstrun.drop(text, "wx")
+    assert [s["id"] for s in firstrun.sensors(out)] == ["gps", "sdr", "cam"]
+    assert tomllib_loads(out)["node"]["id"] == "node-1" and tomllib_loads(out)["extra"] == {"k": 1}
+    with pytest.raises(FirstRunError):
+        firstrun.drop(text, "nope")
+
+
+def tomllib_loads(text):
+    import tomllib
+    return tomllib.loads(text)
+
+
+def test_built_first_run_camera_outage_is_a_gap_in_incomplete_days_and_the_brief(tmp_path):
+    """End to end: the id the node really gives the sensor (node id prefix) is the one the gap checks select."""
+    from datetime import timedelta
+
+    from signalweave_analytics import incomplete_days
+    from signalweave_core import CoreService
+    from signalweave_events import make_event
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "node-1")
+    sid = next(a.sensor_id for a in build_adapters(load(str(path), {})) if a.sensor_id.endswith("cam"))
+    assert sid == "node-1-cam"
+    t0 = datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc)
+    core, evs = CoreService(), []
+    for i in range(6 * 72):
+        when = t0 + timedelta(minutes=10 * i)
+        if "2026-01-06T05" < when.isoformat() < "2026-01-06T09":
+            continue  # the camera is silent for four hours
+        e = make_event(sensor_id=sid, node_id="node-1", event_type="sensor.health", when=when, adapter="t",
+                       metadata={"state": "ok"}, synthetic=True)
+        evs.append(e.to_dict())
+        assert core.ingest(json.dumps(e.to_dict()), when) == "accepted"
+    now = t0 + timedelta(hours=72)
+    assert incomplete_days(evs, now=now) == {"2026-01-06", "2026-01-08"}
+    brief = core.camera_health_brief(t0.isoformat().replace("+00:00", "Z"))
+    assert brief and incomplete_days(brief, now=now) == {"2026-01-06", "2026-01-08"}
+
+
+def test_commands_find_the_file_through_sw_edge_config_and_the_error_says_how(tmp_path, capsys, monkeypatch):
+    cfg = tmp_path / "elsewhere" / "edge.toml"
+    cfg.parent.mkdir()
+    assert firstrun.main(["init", "--config", str(cfg), "--node-id", "node-pi"]) == 0
+    monkeypatch.chdir(tmp_path)  # no ./edge.toml here, as after `init --config ~/sw-edge/edge.toml`
+    monkeypatch.delenv("SW_EDGE_CONFIG", raising=False)
+    capsys.readouterr()
+    assert firstrun.main(["use", "gps", "gpsd"]) == 1  # the documented line without the flag, nothing to find
+    err = capsys.readouterr().err
+    assert "--config" in err and "SW_EDGE_CONFIG" in err and "run `init` first" in err  # says how to point at the file
+    monkeypatch.setenv("SW_EDGE_CONFIG", str(cfg))  # the documented `export SW_EDGE_CONFIG=...`
+    assert firstrun.main(["use", "gps", "gpsd"]) == 0
+    assert firstrun.main(["remove", "wx"]) == 0
+    capsys.readouterr()
+    assert firstrun.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "gps" in out and "wx" not in out

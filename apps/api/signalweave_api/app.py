@@ -22,6 +22,7 @@ from signalweave_analytics import (
     hour_of_week_baseline,
     hour_of_week_heatmap,
     incomplete_days,
+    learning_progress,
     occupancy_series,
     rain_by_day,
     rain_totals,
@@ -173,26 +174,46 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
         return hide_location(c.events(type, prefix=prefix, limit=limit, exclude=hidden), who["role"])
 
+    PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
+    SOURCES = {"all": None, "real": False, "simulated": True}
+
+    def analysis(c: CoreService, days: int, z: ZoneInfo, synthetic: bool | None) -> dict:
+        """The arrivals, gaps and rain of one window, shared by the summary and the learning-progress card."""
+        since = window(c, days * 24)
+        evs = (c.events(prefix="vision.", since=since, synthetic=synthetic)
+               + c.camera_health_brief(since, synthetic=synthetic))
+        daily = arrivals_by_day(evs, z)
+        buckets = c.rain_by_bucket(since) if synthetic is None else None  # the rollup does not tell the two apart
+        rain = None if buckets is None else rain_by_day(buckets, z)
+        skip = incomplete_days(evs, z, now=reference(c))
+        # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
+        # today), or one kind only: read the observations
+        if rain is None:
+            rain = rain_totals(c.rain_observations(since, synthetic), z)
+        return {"since": since, "evs": evs, "daily": daily, "skip": skip, "rain": rain,
+                "weather": weather_effect_by_day(daily, rain, skip=skip), "strata": wet_days(rain)}
+
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
+                source: str = Query("all", pattern="^(all|real|simulated)$"),
                 who=Depends(viewer), c: CoreService = Depends(core)):
-        z, since = zone(tz_override), window(c, days * 24)
-        evs = c.events(prefix="vision.", since=since) + c.camera_health_brief(since)
-        daily = arrivals_by_day(evs, z)
+        """`source`: all (the default), real or simulated events only. The answer says how many of each kind
+        the window holds (`provenance`), so a page that shows both can say so."""
+        z, syn = zone(tz_override), SOURCES[source]
+        a = analysis(c, days, z, syn)
+        evs, daily, skip, weather = a["evs"], a["daily"], a["skip"], a["weather"]
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
-        buckets = c.rain_by_bucket(since)
-        rain = None if buckets is None else rain_by_day(buckets, z)
         dwell = dwell_durations(evs)
-        skip = incomplete_days(evs, z, now=reference(c))
         occupancy = occupancy_series(evs, tz=z)
-        # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
-        # today): read the observations
-        if rain is None:
-            rain = rain_totals(c.rain_observations(since), z)
-        weather = weather_effect_by_day(daily, rain, skip=skip)
-        strata = wet_days(rain)
+        # provenance covers every span a figure uses: the window, and the week `vehicles_present` looks back over
+        since = min(a["since"], window(c, PRESENT_SPAN_DAYS * 24))
+        counts = c.synthetic_counts(since)
+        weather_counts = c.synthetic_counts(since, "weather.")
+        total = {k: counts[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
         return {
             "timezone": str(z),
+            "source": source,
+            "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])},
             "arrivals_by_day": daily,
             "departures_by_day": departures,
             "arrivals_by_week": weekly(daily),
@@ -201,15 +222,59 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             "zones": zone_counts(evs),
             "heatmap": hour_of_week_heatmap(evs, tz=z),
             "dwell_median_s": median(dwell) if dwell else None,
-            "vehicles_present": c.vehicles_present(reference(c)),
+            "vehicles_present": c.vehicles_present(reference(c), synthetic=syn),
             "visits": len(dwell),
             "occupancy": dict(list(occupancy.items())[-48:]),
             "busiest_hours": sorted(occupancy.items(), key=lambda kv: -kv[1])[:5],
-            "baseline_hour_of_week": hour_of_week_baseline(evs, z, skip=skip, strata=strata,
+            "baseline_hour_of_week": hour_of_week_baseline(evs, z, skip=skip, strata=a["strata"],
                                                      span=(min(daily), max(daily)) if daily else None),
-            "anomalies": detect_anomalies(daily, incomplete_days=skip, wet_days=strata),
+            "anomalies": detect_anomalies(daily, incomplete_days=skip, wet_days=a["strata"]),
             "incomplete_days": sorted(skip & set(daily)),
         }
+
+    def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
+        """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
+        as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
+        latest: dict[tuple[str, str], dict] = {}
+        for e in c.events("sensor.adapter", synthetic=synthetic):
+            latest[e["node_id"], e["sensor_id"]] = e["metadata"]
+        cams = [m for m in latest.values() if m.get("vision_events") is True]
+        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
+
+    @app.get("/api/progress")
+    def progress(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
+                 source: str = Query("all", pattern="^(all|real|simulated)$"),
+                 who=Depends(viewer), c: CoreService = Depends(core)):
+        """How much history the anomaly baseline, the hour-of-week baseline and the rain comparison have, against
+        what each needs, and when each is expected to start. Fixed-template texts only."""
+        z, syn = zone(tz_override), SOURCES[source]
+        a = analysis(c, days, z, syn)
+        daily = a["daily"]
+        base = hour_of_week_baseline(a["evs"], z, skip=a["skip"], strata=a["strata"],
+                                     span=(min(daily), max(daily)) if daily else None)
+        out = learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
+                                today=reference(c).astimezone(z).date(), tz=z,
+                                needs_detector=needs_detector(c, syn), real_only=syn is False)
+        counts = c.synthetic_counts(a["since"])
+        weather_counts = c.synthetic_counts(a["since"], "weather.")
+        total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary: rain of the other kind skews
+        return {"timezone": str(z), "source": source, "window_days": days,
+                "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])}, **out}
+
+    @app.get("/api/first-run")
+    def first_run(who=Depends(viewer), c: CoreService = Depends(core)):
+        """Whether the sensors now reporting are simulated, real or both, and the next step. The dashboard turns
+        `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced)."""
+        live = [v for v in c.sensor_status(reference(c)).values() if not v["stale"]]
+        simulated = sum(v["synthetic"] for v in live)
+        known = bool(c.sensor_status(reference(c)))  # sensors that have reported before, all silent now
+        state = (("silent" if known else "empty") if not live else "simulated" if simulated == len(live)
+                 else "real" if not simulated else "mixed")
+        step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
+                "mixed": "finish_switching", "real": "none"}[state]
+        counts = c.synthetic_counts(window(c, 24), "")
+        return {"state": state, "next_step": step, "sensors": {"simulated": simulated, "real": len(live) - simulated},
+                "events_24h": counts}
 
     @app.get("/api/sensors")
     def sensors(who=Depends(viewer), c: CoreService = Depends(core)):
@@ -326,8 +391,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return out
 
     @app.get("/api/rf")
-    def rf(hours: float = Query(24, gt=0, le=24 * 7), who=Depends(viewer), c: CoreService = Depends(core)):
-        since = window(c, hours)
+    def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),
+           who=Depends(viewer), c: CoreService = Depends(core)):
+        """`source`: all (the default), real or simulated measurements only; `provenance` always counts both."""
+        since, syn = window(c, hours), SOURCES[source]
 
         def thin(rows: list) -> list:
             """At most RF_POINTS rows spread over the whole window, always including the newest."""
@@ -335,16 +402,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return rows[::-1][::step][::-1]
 
         power: dict[str, list] = {}
-        for e in c.events("rf.band_power", since=since):
+        for e in c.events("rf.band_power", since=since, synthetic=syn):
             m = e["metadata"]
             power.setdefault(m["band"], []).append(
                 [e["timestamp"], m["power_dbm"], m["noise_floor_dbm"], m["occupancy"]])
         spectrum: dict[str, list] = {}
-        for e in c.events("rf.spectrum", since=since):
+        for e in c.events("rf.spectrum", since=since, synthetic=syn):
             m = e["metadata"]
             spectrum.setdefault(m["band"], []).append([e["timestamp"], m["bins_dbm"]])
-        return {"band_power": {k: thin(v) for k, v in power.items()},
-                "spectrum": {k: thin(v) for k, v in spectrum.items()}}
+        return {"source": source, "band_power": {k: thin(v) for k, v in power.items()},
+                "spectrum": {k: thin(v) for k, v in spectrum.items()},
+                "provenance": c.synthetic_counts(since, "rf.")}  # the radio page labels simulated data
 
     @app.get("/api/storage")
     def storage(who=Depends(operator), c: CoreService = Depends(core)):
@@ -399,8 +467,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         lines = [f"signalweave_database_bytes {s['database_bytes']}",
                  f"signalweave_database_warn_bytes {db_warn_bytes}",
                  f"signalweave_audit_records {s['audit_records']}"]
-        lines += [f'signalweave_events{{event_type="{k}"}} {v}' for k, v in s["events_by_type"].items()]
-        stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values())
+        lines += [f'signalweave_events{{event_type="{t}",source="{"simulated" if syn else "real"}"}} {n}'
+                  for t, syn, n in s["events_by_source"]]
+        stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
         return PlainTextResponse("\n".join(lines) + "\n")
 

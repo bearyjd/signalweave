@@ -59,6 +59,11 @@ CREATE TABLE IF NOT EXISTS attention_ignored (
 BUCKET_MIN = 15
 
 
+def _only(synthetic: bool | None) -> str:
+    """SQL to append to a WHERE clause: only simulated (True) or only real (False) events; nothing for None."""
+    return "" if synthetic is None else f" AND synthetic={int(synthetic)}"
+
+
 def _rain(row: str) -> str:
     """The rain flag of an event row; NULL if it has none. A body SQLite cannot read counts as none,
     so that it can never make an insert, a delete or the backfill fail."""
@@ -490,9 +495,11 @@ class CoreService:
     # -- queries -----------------------------------------------------------
     def events(self, event_type: str | None = None, since: str | None = None,
                include_synthetic: bool = True, *, until: str | None = None, prefix: str | None = None,
-               limit: int | None = None, exclude: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+               limit: int | None = None, exclude: tuple[str, ...] = (),
+               synthetic: bool | None = None) -> list[dict[str, Any]]:
         """Oldest first. With `limit`, the most recent `limit` matches. `exclude`: event type prefixes to leave
-        out, before the limit is applied."""
+        out, before the limit is applied. `synthetic`: True for simulated events only, False for real ones only,
+        None for both (`include_synthetic=False` is the same as False)."""
         q, args = "SELECT body FROM events WHERE 1=1", []
         if event_type:
             q += " AND event_type=?"
@@ -516,18 +523,20 @@ class CoreService:
             q += " AND ts<?"
             args.append(sort_key(until))
         if not include_synthetic:
-            q += " AND synthetic=0"
+            synthetic = False
+        if synthetic is not None:
+            q += f" AND synthetic={int(synthetic)}"
         if limit:
             q += " ORDER BY ts DESC, event_id DESC LIMIT ?"
             args.append(limit)
             return [json.loads(r[0]) for r in self.db.execute(q, args)][::-1]
         return [json.loads(r[0]) for r in self.db.execute(q + " ORDER BY ts, event_id", args)]
 
-    def _camera_health_rows(self, columns: str, since: str, suffix: str) -> Any:
+    def _camera_health_rows(self, columns: str, since: str, suffix: str, synthetic: bool | None = None) -> Any:
         like = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return self.db.execute(f"SELECT {columns} FROM events WHERE event_type='sensor.health' AND ts>=? "
-                               f"AND sensor_id {self.storage.like_op} ? ESCAPE '\\' ORDER BY ts, event_id",
-                               (sort_key(since), "%" + like))
+                               f"AND sensor_id {self.storage.like_op} ? ESCAPE '\\'{_only(synthetic)} "
+                               "ORDER BY ts, event_id", (sort_key(since), "%" + like))
 
     def camera_health(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
         """Health events of sensors whose id ends in `suffix`, oldest first. The summary needs only
@@ -535,21 +544,23 @@ class CoreService:
         long window is slow."""
         return [json.loads(r[0]) for r in self._camera_health_rows("body", since, suffix)]
 
-    def camera_health_brief(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
+    def camera_health_brief(self, since: str, suffix: str = "-cam",
+                            synthetic: bool | None = None) -> list[dict[str, Any]]:
         """The same events with only the fields the summary reads (node, sensor, time, state), which
         saves parsing a year of heartbeats."""
         rows = self._camera_health_rows(f"node_id, sensor_id, ts, {self.storage.jval('body', 'metadata.state')}",
-                                        since, suffix)
+                                        since, suffix, synthetic)
         return [{"event_type": "sensor.health", "node_id": node, "sensor_id": sensor, "timestamp": ts,
                  "zone": None, "metadata": {"state": state}} for node, sensor, ts, state in rows]
 
-    def rain_observations(self, since: str) -> list[dict[str, Any]]:
+    def rain_observations(self, since: str, synthetic: bool | None = None) -> list[dict[str, Any]]:
         """Only the rain flag of each weather observation, shaped like the event so `weather_effect`
         reads it unchanged. Skips parsing the rest of every observation."""
         flag = self.storage.rain_flag()
         rows = self.db.execute(
             f"SELECT {self.storage.jval('body', 'timestamp')}, {flag} FROM events "
-            f"WHERE event_type='weather.observation' AND ts>=? AND {flag} IS NOT NULL ORDER BY ts, event_id",
+            f"WHERE event_type='weather.observation' AND ts>=? AND {flag} IS NOT NULL{_only(synthetic)} "
+            "ORDER BY ts, event_id",
             (sort_key(since),))
         return [{"event_type": "weather.observation", "timestamp": t, "metadata": {"raining": bool(r)}}
                 for t, r in rows]
@@ -588,11 +599,16 @@ class CoreService:
                 "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
                 "ORDER BY ts DESC LIMIT 1", (node, sid)).fetchone()
             health = json.loads(row[0])["metadata"] if row else {}
+            # whether the latest thing this sensor said was simulated (a sensor switched from a simulated adapter
+            # to a real one keeps its id, so the newest event decides)
+            newest = self.db.execute("SELECT synthetic FROM events WHERE node_id=? AND sensor_id=? AND ts=? "
+                                     "AND stage!='audit' ORDER BY synthetic LIMIT 1", (node, sid, last)).fetchone()
             state = health.get("state", "ok")
             # one node cannot shadow another's sensor by reusing its name
             key = sid if names[sid] == 1 else f"{node}/{sid}"
             out[key] = {"node_id": node, "last_seen": last, "reported_state": state,
                         "poll_ms": health.get("poll_ms"),
+                        "synthetic": bool(newest[0]) if newest else False,
                         "stale": now - parse_ts(last) > stale_after}
         return out
 
@@ -628,7 +644,8 @@ class CoreService:
                         **conforming("node.status", meta)})
         return out
 
-    def vehicles_present(self, now: datetime, max_age: timedelta = timedelta(days=7)) -> int:
+    def vehicles_present(self, now: datetime, max_age: timedelta = timedelta(days=7),
+                         synthetic: bool | None = None) -> int:
         """Entries with no matching exit. A failed camera's vehicles are unknown until it recovers;
         after a node restart earlier entries are dropped for good (their exits will never come), as
         are entries older than `max_age`."""
@@ -636,7 +653,8 @@ class CoreService:
             f"SELECT node_id, sensor_id, event_type, {self.storage.jval('body', 'metadata.track_id')},"
             f" {self.storage.jval('body', 'metadata.state')}, {self.storage.jval('body', 'metadata.started')} "
             "FROM events "
-            "WHERE ts>=? AND event_type IN ('vision.vehicle.entered','vision.vehicle.exited','sensor.health') "
+            f"WHERE ts>=?{_only(synthetic)} AND event_type IN "
+            "('vision.vehicle.entered','vision.vehicle.exited','sensor.health') "
             # at one instant: health, then exits, then entries (a zone change is an exit plus an entry)
             "ORDER BY ts, CASE event_type WHEN 'sensor.health' THEN 0 WHEN 'vision.vehicle.exited' THEN 1 "
             "ELSE 2 END", (sort_key(format_ts(now - max_age)),))
@@ -656,10 +674,22 @@ class CoreService:
                 failed.discard(camera)
         return sum(len(tracks) for camera, tracks in inside.items() if camera not in failed)
 
+    def synthetic_counts(self, since: str, prefix: str = "vision.") -> dict[str, int]:
+        """How many stored events of a type prefix from `since` on are real and how many simulated."""
+        q, args = "SELECT synthetic, COUNT(*) FROM events WHERE ts>=?", [sort_key(since)]
+        if prefix:  # a range on the type, which its index serves
+            q += " AND event_type>=? AND event_type<?"
+            args += [prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)]
+        rows = self.db.execute(q + " GROUP BY synthetic", args).fetchall()
+        counts = {int(k): int(n) for k, n in rows}
+        return {"real": counts.get(0, 0), "simulated": counts.get(1, 0)}
+
     def storage_stats(self) -> dict:
         return {"database_bytes": self.storage.size_bytes(),
                 "events_by_type": dict(self.db.execute(
                     "SELECT event_type, COUNT(*) FROM events GROUP BY event_type ORDER BY 1")),
+                "events_by_source": [(t, bool(s), n) for t, s, n in self.db.execute(
+                    "SELECT event_type, synthetic, COUNT(*) FROM events GROUP BY event_type, synthetic ORDER BY 1, 2")],
                 "audit_records": self.db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]}
 
     def latest_ts(self) -> str | None:

@@ -327,3 +327,18 @@
   a step before the list saw a record); 3000 scenarios pass; 12 new mutants (one per time fact, plus the grouping), all caught.
   Not done: retention that empties the events restarts the row numbers and a deferral record can then stand one clock window too
   long; `node_conflict` receipts ahead of `now` are left out after a step back (a raised conflict stands, rule 2).
+- [x] W2 simulated-first first run and learning-progress card (research/MARKET-AND-UX.md section 4; onboarding-5, analytics-alerts-3), 2026-12-17.
+  Built: `python -m signalweave_edge.firstrun init|status|use` (all-simulated config; one-step switch of a sensor keeping its id);
+  `source=all|real|simulated` on `/api/summary` and `/api/progress` (before this the summary added simulated and real arrivals together
+  without saying so); `/api/first-run`, a `synthetic` flag in `/api/sensors`, `provenance` in `/api/summary` and `/api/rf`;
+  `signalweave_analytics.learning_progress`; dashboard badges, banner, source choice and progress card. Two new `sensor.adapter` metadata keys (`vision_events`, `vehicle_events`; booleans, in privacy.py and EVENT-SCHEMA.md), tested in `tests/test_analytics_and_limits.py`; no new event type.
+  Verified by tests: `tests/test_first_run.py` (profile loads, all adapters synthetic, switch keeps the other blocks and comments, refusals
+  leave the file alone), `tests/test_progress.py` (empty, one of three, ready, gaps, quiet day, spring-forward and fall-back dates, a missing hour,
+  rain), `tests/test_first_run_api.py` (empty, simulated, mixed, a switched sensor, a silent one, roles, bad parameters). In a browser
+  (Playwright 1.66 with Chromium in a scratch virtualenv, API on localhost with the 3-day simulated database plus a real sensor and a simulated
+  one reporting now; admin and viewer accounts): 122 passed, 0 failed on mixed data (`tests/dashboard_smoke.py`, `first_run`), 112 passed, 0 failed on
+  simulated-only data; the empty state looked at by hand (the old checks need data). Each broken on purpose in `app.js`: banner removable by a
+  click fails "clicking it or pressing Escape does not remove it" (2 failed); no badges fails 7 checks; Activity ignoring `source` fails "it starts
+  on real data"; no `aria-label` on the progress bars fails its check; the server summary ignoring `source` fails 2 API tests. The first browser
+  run found a real fault, fixed: `display:flex` on the source line overrode `hidden`. Not measured: a real node going through the commands,
+  other browsers, a screen reader, a Pi. `pi_quickstart.py` still writes its own config (not switched to `firstrun`).
