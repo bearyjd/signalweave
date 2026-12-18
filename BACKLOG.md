@@ -315,3 +315,15 @@
   from 1970, core away, clock ahead, refused commands and the real retention sweep; `scripts/attention_mutants.py` has 8 new mutants.
   Not done: a sweep right after core was away for longer than retention can remove a silent node unseen. The no_data rows of a sensor
   that really went quiet still show for their 10-minute clear hold after it reports (by design, as for every cause).
+  Time facts and the server item across a gap, 2026-12-18 (two confirmed bugs, tests failed first): T1 a step back of core's clock
+  left `clock_suspect` standing for the length of the step after a node lost power (and kept a refused command in its 24 h window
+  just as long), because the deferral record's and the command's own times were read and `_age` clamped a future time to zero;
+  F1 three nodes silent together read as one server item when the list ran every 30 s but as three "check the power" items when
+  core first looked two hours later. Structural fix: every time the list keeps or reads is in one table in the `attention.py`
+  docstring; the list takes its own copy of the two foreign times (`_import_stamps`) and the only mover is `_rebase`; `_age` is the
+  one age function and treats a stored time that is still ahead as unknown (infinitely old), not as now; rule 5 groups nodes silent
+  before a gap by their real last arrivals, so the same silence gives the same answer. Fuzz family 5 steps core's clock in the middle
+  of every fault (power lost, a far-ahead node clock, the broker down, a backlog, a refused command, an ignore, retention, a restart,
+  a step before the list saw a record); 3000 scenarios pass; 12 new mutants (one per time fact, plus the grouping), all caught.
+  Not done: retention that empties the events restarts the row numbers and a deferral record can then stand one clock window too
+  long; `node_conflict` receipts ahead of `now` are left out after a step back (a raised conflict stands, rule 2).
