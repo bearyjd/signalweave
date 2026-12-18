@@ -98,8 +98,8 @@ An issue id is the first 16 hex digits of SHA-256 over node, sensor and cause; i
 ## Zone presets and walk test (derived, no new event, key or cause)
 
 The walk test (`GET/POST /api/walktests`, docs/DEPLOYMENT.md) reads stored `vision.*` events of one camera and counts
-them per zone; it adds no event type, no metadata key and no needs-attention cause (a zone that stayed empty reuses the
-`no_data` text). The zone presets are a closed list of names and polygons (`ZONE_PRESETS` in
+them per zone; it adds no event type, no metadata key and no needs-attention cause (when every zone stayed empty it reuses the
+`no_data` text; when only some did, a fixed sentence about the zone and the walk). The zone presets are a closed list of names and polygons (`ZONE_PRESETS` in
 `signalweave_events/zone_presets.py`, tested in `tests/test_walktest.py`: every name passes the zone-name rule and every
 shape the settings-command validator).
 

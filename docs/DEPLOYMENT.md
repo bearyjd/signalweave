@@ -380,14 +380,16 @@ during one walk.
   you type yourself keep the zone-name rule.
 - **Walk test.** An admin picks a camera and presses "Start walk test"; for 5 minutes each zone shows "Not seen yet"
   until a vision event of that camera (any `vision.*` type, simulated or real) arrives with that zone, then "Seen"
-  with a count (at most 999). "Stop walk test" ends it early; a finished result stays 24 hours. A zone that stayed
-  empty shows the needs-attention wording for a quiet sensor (`no_data` in `signalweave_core/attention.py`; no new
-  cause, and the test raises no item on the panel). The result is the same fixed text for everyone: no image, face,
+  with a count (at most 999). "Stop walk test" ends it early; a finished result stays 24 hours. When every zone
+  stayed empty the wording is the needs-attention one for a quiet sensor (`no_data` in `signalweave_core/attention.py`);
+  when only some did, a fixed sentence says to check that the zone covers where you walked (no new cause, and the test
+  raises no item on the panel). The result is the same fixed text for everyone: no image, face,
   track or identity is stored or returned, and a zone the camera masks is never reported, so it is never listed or
   counted. API: `GET /api/walktests` (operator), `POST /api/walktests` and `/stop` with `{node, sensor}` (admin;
   audit records `walktest.started` and `walktest.stopped`). The state is one row of `settings`.
-- Time. Which events belong to a test is decided by arrival order at core and core's receipt clock, never a node's
-  timestamp (a node with a wrong clock is counted correctly). The length of a test is core's own clock via
+- Time. Which events belong to a test is decided by arrival order at core and core's receipt clock, not a node's
+  timestamp, except that an event stamped more than 2 minutes before the start is a replay (a spool flush after a
+  reconnect) and is not counted; a node clock far behind therefore shows "not seen". The length of a test is core's own clock via
   `attention._age`: if core's clock steps back, or core is away for longer than the test, it reads as finished, never
   as running for longer. Start it again.
 - Not claimed: no accuracy, range or false-alarm figure. Real cameras are untested here (synthetic events only);

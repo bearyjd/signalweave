@@ -10,7 +10,7 @@ from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
 from signalweave_core import CoreService
 from signalweave_core.attention import TEXT
-from signalweave_core.walktest import KEEP_SECONDS, WALK_SECONDS, WalkTests
+from signalweave_core.walktest import KEEP_SECONDS, WALK_SECONDS, ZONE_EMPTY, WalkTests
 from signalweave_events import make_event
 from signalweave_events.commands import _zone_ok, validate_settings
 from signalweave_events.zone_presets import ZONE_PRESETS
@@ -77,7 +77,27 @@ def test_a_finished_test_uses_the_needs_attention_wording_for_a_silent_zone_and_
     assert r["state"] == "finished" and r["seconds_left"] == 0
     a, b = r["zones"]
     assert a["seen"] and "what" not in a
-    assert not b["seen"] and (b["what"], b["fix"]) == (TEXT["no_data"][1], TEXT["no_data"][2])
+    # the camera is alive (zone A saw something): the cause is the zone or the walk, never "gone quiet"
+    assert not b["seen"] and (b["what"], b["fix"]) == ZONE_EMPTY
+    assert "gone quiet" not in json.dumps(r) and "edge service" not in json.dumps(r)
+
+
+def test_when_every_zone_stays_empty_the_camera_may_be_quiet_and_says_so_with_the_needs_attention_wording():
+    core, now = CoreService(), datetime.now(timezone.utc)
+    w = WalkTests(core)
+    w.start("n", "c", ["A", "B"], now, "admin")
+    r = w.results(now + timedelta(seconds=WALK_SECONDS + 10), {("n", "c"): ["A", "B"]})[0]
+    assert [(z["what"], z["fix"]) for z in r["zones"]] == [(TEXT["no_data"][1], TEXT["no_data"][2])] * 2
+
+
+def test_replayed_old_events_arriving_during_the_test_do_not_mark_a_zone_seen():
+    core, now = CoreService(), datetime.now(timezone.utc)
+    w = WalkTests(core)
+    w.start("n", "c", ["A", "B"], now, "admin")
+    seen(core, "n", "c", "A", now - timedelta(days=1), now + timedelta(seconds=5))  # a spool flush after a reconnect
+    seen(core, "n", "c", "B", now - timedelta(seconds=30), now + timedelta(seconds=6))  # a little delivery lag: fine
+    a, b = w.results(now + timedelta(seconds=10), {("n", "c"): ["A", "B"]})[0]["zones"]
+    assert (a["seen"], a["count"]) == (False, 0) and (b["seen"], b["count"]) == (True, 1)
 
 
 def test_masked_or_removed_zone_is_never_shown_and_unknown_zone_events_are_not_counted():
@@ -111,8 +131,10 @@ def test_clock_steps_a_node_clock_never_decides_and_core_clock_back_step_ends_it
     core, now = CoreService(), datetime.now(timezone.utc)
     w = WalkTests(core)
     w.start("n", "c", ["A"], now, "admin")
-    # the node's own timestamp is hours off in both directions: only arrival decides
-    seen(core, "n", "c", "A", now - timedelta(hours=9), now + timedelta(seconds=10))
+    # a node clock hours ahead is still this walk (core defers only the far future); one hours behind is a replay
+    seen(core, "n", "c", "A", now - timedelta(hours=9), now + timedelta(seconds=9))
+    assert w.results(now + timedelta(seconds=10), {("n", "c"): ["A"]})[0]["zones"][0]["seen"] is False
+    seen(core, "n", "c", "A", now + timedelta(minutes=30), now + timedelta(seconds=10))
     assert w.results(now + timedelta(seconds=11), {("n", "c"): ["A"]})[0]["zones"][0]["seen"] is True
     # core's clock stepped back an hour: the test is over (unknown age), never running for another hour
     r = w.results(now - timedelta(hours=1), {("n", "c"): ["A"]})

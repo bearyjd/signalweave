@@ -368,7 +368,7 @@
   the zone editor places as the corners being drawn, then the operator adjusts (undo, clear, click) before adding. Walk test
   (`signalweave_core/walktest.py`, `GET/POST /api/walktests`, `POST .../stop`; admin starts, operators read, audit `walktest.started/stopped`):
   5 minutes, per zone "Seen" (count, at most 999) or "Not seen yet" from the camera's own `vision.*` events; a zone left empty gets the
-  `no_data` needs-attention text (no new cause, no event type, no key; nothing is raised on the panel). No image, face, track or
+  `no_data` needs-attention text when every zone is empty, else a fixed zone/walk sentence; events stamped over 2 min before the start (replays) are not counted (no new cause, no event type, no key; nothing is raised on the panel). No image, face, track or
   identity stored or returned; masked zones are never reported so never listed. No accuracy claim anywhere.
   Time: events belong to a test by arrival order and core's receipt clock, never a node's timestamp; the test length uses `attention._age`
   (core clock back step or long downtime reads as finished). Verified by: `tests/test_walktest.py` (9; two mutations of the

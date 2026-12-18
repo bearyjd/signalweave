@@ -9,8 +9,11 @@ names the camera reported at that moment (masks are never reported, so a masked 
 is masked later drops out at once), who started it, when, and the arrival number (`rowid`) of the newest event.
 
 Time bases (see attention.py, "Time bases"): WHICH events belong to the test is decided by arrival order (rowid
-above the start) and by core's receipt clock (`events.received_at` not after the end), never by an event timestamp,
-because a node's clock may be wrong or step. HOW LONG it has run is `attention._age(now, started, stored=True)`:
+above the start) and by core's receipt clock (`events.received_at` not after the end). The event's own timestamp
+is used for one thing only: an event stamped more than `MAX_LAG_S` before the start is a replay (a spool flush after
+an edge reconnect) and is not counted. A node clock that runs far behind therefore shows "not seen"; core already
+defers a clock far ahead, and a clock slightly off is within the bound. HOW LONG it has run is
+`attention._age(now, started, stored=True)`:
 if core's clock stepped back so that `started` is ahead, the age is unknown and the test is over (the safe side: the
 operator starts it again); if core was away for longer than the test, it is over. A test ends at `WALK_SECONDS`, or
 when an admin stops it (the newest arrival is then its last event). A finished result stays readable for
@@ -36,8 +39,13 @@ VISION = tuple(sorted(t for t in EVENT_TYPES if t.startswith("vision.")))
 NOTE = ("A setup aid, experimental: it shows whether the camera produced events in each zone during this one walk. "
         "It does not measure how well the camera detects.")
 SEEN, NOT_SEEN = "Seen", "Not seen yet"
-# A zone that stayed empty: the wording is the needs-attention table's (attention.TEXT, cause no_data), not new text.
-NOT_SEEN_AFTER = (TEXT["no_data"][1], TEXT["no_data"][2])
+# Every zone stayed empty: the camera itself may be quiet, so the needs-attention wording (TEXT no_data) fits.
+NOT_SEEN_ALL = (TEXT["no_data"][1], TEXT["no_data"][2])
+# Some other zone saw something, so the camera is alive: the likely causes are the zone or the walk. Fixed text.
+ZONE_EMPTY = ("The camera reported nothing in this zone during the walk.",
+              "Check that the zone covers where you walked and that you walked through it, then run the test again.")
+# An event stamped earlier than the start by more than this is a replay (a spool flush after a reconnect), not the walk.
+MAX_LAG_S = 120
 
 
 class WalkTests:
@@ -108,6 +116,14 @@ class WalkTests:
             out.append(self._one(t, names, now))
         return sorted(out, key=lambda r: (r["node_id"], r["sensor_id"]))
 
+    @staticmethod
+    def _fresh(ts: Any, oldest: datetime) -> bool:
+        """The event's own timestamp is no older than `oldest`; an unreadable one is not counted."""
+        try:
+            return parse_ts(ts) >= oldest
+        except (ValueError, TypeError):
+            return False
+
     def _one(self, t: dict, names: list[str], now: datetime) -> dict[str, Any]:
         age = self._age_of(t, now)
         over = self._over(t, now)
@@ -116,23 +132,25 @@ class WalkTests:
         if names:
             start = parse_ts(t["started"])
             end = start + timedelta(seconds=WALK_SECONDS)
-            sql = ("SELECT zone, received_at, synthetic FROM events WHERE rowid>? AND node_id=? AND sensor_id=? "
+            oldest = start - timedelta(seconds=MAX_LAG_S)
+            sql = ("SELECT zone, received_at, synthetic, ts FROM events WHERE rowid>? AND node_id=? AND sensor_id=? "
                    "AND substr(event_type, 1, 7)='vision.' AND zone IS NOT NULL")
             args: list[Any] = [t["start_row"], t["node"], t["sensor"]]
             if t["end_row"] is not None:
                 sql += " AND rowid<=?"
                 args.append(t["end_row"])
-            for zone, received, synthetic in self.db.execute(sql + " ORDER BY rowid LIMIT 20000", args):
-                if zone in counts and parse_ts(received) <= end:
+            for zone, received, synthetic, ts in self.db.execute(sql + " ORDER BY rowid LIMIT 20000", args):
+                if zone in counts and parse_ts(received) <= end and self._fresh(ts, oldest):
                     counts[zone] = min(COUNT_CAP, counts[zone] + 1)
                     simulated = simulated or bool(synthetic)
         zones = []
+        nothing_at_all = over and not any(counts.values())
         for name in names:
             seen = counts[name] > 0
             row: dict[str, Any] = {"zone": name, "seen": seen, "count": counts[name],
                                    "text": SEEN if seen else NOT_SEEN}
             if over and not seen:
-                row["what"], row["fix"] = NOT_SEEN_AFTER
+                row["what"], row["fix"] = NOT_SEEN_ALL if nothing_at_all else ZONE_EMPTY
             zones.append(row)
         return {"node_id": t["node"], "sensor_id": t["sensor"], "state": "finished" if over else "running",
                 "started": t["started"], "by": t["by"], "seconds_left": 0 if over else max(0, int(WALK_SECONDS - age)),
