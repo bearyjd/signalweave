@@ -678,3 +678,40 @@ list wrong afterwards (a failure that began during the work and went on after it
 
 **Consequences.** Reversible: drop the table and the view code. Nothing is added to the event schema or the privacy
 rules; the audit has two new record kinds.
+
+### ADR-0020: A revert is a new command; what stops an old command being replayed
+Accepted (2026-12-18, W9). Builds on ADR-0010 and changes none of its controls.
+
+**Per-node results.** The result of a push for a node is what that node answered, shown in fixed words from a
+closed list (`PUSH_RESULTS` in `signalweave_events/commands.py`): applied, refused by the node (with the node's
+own closed reason: invalid_setting, unsupported, expired, failed, or core's: no_key), no answer yet (pending), timed
+out (expired before any answer). No new event key: it is the existing `node.command` answer. A node that
+did not apply shows through the existing `push_refused` item of the needs-attention list and nothing new: a
+refused command raises it, an expired one raises it only while the node reports settings pushes off. A node that
+is merely offline shows "no answer yet", then "timed out", and raises nothing.
+
+**Why an old command cannot be replayed.** Three independent things, none of which this ADR relaxes: (1) the node
+keeps the highest sequence number it applied and refuses any command whose number is not higher (a repeat of the
+newest one gets the stored answer, no second application); (2) every command expires (default 1 h, at most 24 h,
+judged on the node's wall clock), and the expiry is under the HMAC, so a captured command stops working when
+it expires and cannot be given a later expiry; (3) the MAC covers the node, so another node refuses it. Sequence
+numbers rise with every command and with the clock (`max(last + 1, now)`), so wiping core's database cannot
+make the node refuse later commands, nor make an old number valid again. A queue holds at most 5 unanswered
+commands per node, so the window in which a command can be republished is not lengthened.
+
+**Why a revert is a new command.** Replaying the command that came before would be refused by (1) and, if it
+were allowed, would open the very hole above. A revert is therefore queued like any push: a fresh sequence number,
+a fresh expiry, a fresh signature, an audit record `node.command.queued` naming the sequence number it undoes
+(`reverts`) and its own `node.command.result`. Its settings are the values the node had before the push: its last
+report, overlaid with its own applied commands that the report may not show yet. A command still waiting is
+never overlaid: it may be refused or expire, so a push queued while an earlier one on the same sensors waits has no
+`previous` and cannot be reverted (`previous`, captured when the push is queued and kept with the command: adapter on/off, or the camera's property
+zones as last reported; never a mask). Revert goes through the same validation, the same admin-only route and the
+same per-node results, so a node that was offline when the revert was sent shows "no answer yet" and then "timed out".
+**Stale reverts are refused** (409, fixed texts in `REVERT_REFUSALS`): only a push the node applied can be
+reverted, only once, only while no newer pending or applied command touches the same sensors (otherwise the revert would
+silently undo a later change), and only if the previous value was known (a sensor the node never reported, or a camera
+with no zones, has none). Revert is not automatic: no rule reverts a push because a node looks unhealthy; an admin chooses.
+
+**Cost of reversing.** Low: one table (`node_command_meta`, created if missing; no migration) and two routes
+(`POST /api/nodes/{node}/settings/revert`, `GET /api/pushes`). The wire protocol is unchanged.

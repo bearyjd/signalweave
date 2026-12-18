@@ -592,12 +592,12 @@ async function admin() {
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
   if (me.role === "viewer") {
     $("#storage").replaceChildren(el("caption", "Requires the operator role."));
-    ["#nodes", "#adapters", "#commands"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
+    ["#nodes", "#adapters", "#commands", "#pushresults"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
     return;
   }
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
-  const commands = await api("/api/commands");
+  const [commands, pushes] = await Promise.all([api("/api/commands"), api("/api/pushes")]);
   const nodeData = (id) => {  // simulated if any of the node's sensors is; "real" only when all are known and real
     const mine = adapters.filter((a) => a.node_id === id), sim = mine.filter((a) => a.synthetic).length;
     if (!mine.length) return "unknown";
@@ -634,9 +634,24 @@ async function admin() {
   };
   const change = (s) => [...Object.entries(s.adapters || {}).map(([k, v]) => `${k}: ${v.enabled ? "on" : "off"}`),
     ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`)].join("; ");
-  table($("#commands"), ["Time", "Node", "By", "Change", "State"], commands.map((c) => [when(c.issued), c.node_id, c.actor, change(c.settings),
-    el("td", pendingText(c) || (c.reason ? `${c.state} (${c.reason.replaceAll("_", " ")})` : c.state),
-      c.state === "applied" ? "good" : c.state === "pending" ? "muted" : "bad")]));
+  const resultClass = (r) => (r === "applied" ? "good" : r === "no_answer" ? "muted" : "bad");
+  const detail = (c) => pendingText(c) || (c.reason ? `${c.result_text} (${c.reason.replaceAll("_", " ")})` : c.result_text);
+  table($("#pushresults"), ["Node", "Last settings change", "Result"], pushes.map((p) => [p.node_id, when(p.issued),
+    el("td", detail(commands.find((c) => c.node_id === p.node_id && c.seq === p.seq) || { ...p, state: "" }), resultClass(p.result))]));
+  const head2 = ["Time", "Node", "By", "Change", "Result"];
+  if (me.role === "admin") head2.push("");
+  table($("#commands"), head2, commands.map((c) => {
+    const row = [when(c.issued), c.node_id, c.actor, (c.reverts ? `revert of ${c.reverts}: ` : "") + change(c.settings),
+      el("td", detail(c), resultClass(c.result))];
+    if (me.role === "admin") {
+      const td = el("td");
+      if (c.revertable) {
+        const b = el("button", "Revert", "quiet"); b.type = "button"; b.onclick = () => revertPush(c); td.append(b);
+      }
+      row.push(td);
+    }
+    return row;
+  }));
   clearTimeout(poll);
   if (commands.some((c) => c.state === "pending")) poll = setTimeout(() => { if (tab === "Admin" && me) admin().catch(() => {}); }, 3000);
   table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
@@ -658,6 +673,16 @@ async function admin() {
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
   table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
+}
+
+async function revertPush(c) {
+  if (!confirm(`Put back what ${c.node_id} had before change ${c.seq}? This sends a new command; it does not repeat the old one.`)) return;
+  try {
+    const out = await api(`/api/nodes/${encodeURIComponent(c.node_id)}/settings/revert`, { method: "POST",
+      body: JSON.stringify({ seq: c.seq }) });
+    $("#cmdmsg").textContent = `Revert sent (command ${out.seq}); waiting for the node.`;
+  } catch (e) { if (!(e instanceof SignedOut)) $("#cmdmsg").textContent = e.message; }
+  admin().catch(() => {});
 }
 
 async function setAdapter(a, enable) {
@@ -692,7 +717,7 @@ function forget() {
   forgetFirstRun();
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
-    "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
+    "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#chain", "#audit", "#lab", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
