@@ -631,7 +631,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             password = None
             out.write("  first admin account:      could not be made; run this again\n")
 
-    # the stack listens on the LAN address (or loopback if there is none), so a name that is only loopback would not connect
+    # the stack listens on the LAN address (or loopback if there is none): a loopback-only name would not connect
     reachable = [n for n in names if n != "localhost" and not n.startswith("127.")]
     scheme_host = reachable[0] if reachable else "127.0.0.1"
     out.write("\nSignalWeave is running.\n")
@@ -686,8 +686,8 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     a = parse(argv)
     host = host or Host()
     out = out or sys.stdout
-    cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=a.host, nodes=a.node, api_port=a.api_port, mqtt_port=a.mqtt_port,
-                 profile=a.profile, project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check)
+    cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=a.host, nodes=a.node,
+                 api_port=a.api_port, mqtt_port=a.mqtt_port, profile=a.profile, project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check)
     if a.check:
         results = preflight(host, cfg)
         if a.json:
