@@ -63,7 +63,8 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
-      "cmdmsg", "commands", "pushresults", "retention", "retentionmsg", "datamsg", "chain", "audit", "lab", "maintnode", "maintmsg"]
+      "cmdmsg", "commands", "pushresults",
+      "retention", "retentionmsg", "datamsg", "chain", "audit", "lab", "maintnode", "maintmsg"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
                                    + "#maintenancetools, .admin")]
