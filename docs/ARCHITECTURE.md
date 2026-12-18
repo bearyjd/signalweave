@@ -704,9 +704,16 @@ that could start collection (ADR-0010).
    once by steps of up to 7 days and, after a longer jump, only once a second reading follows within 7 days: a clock set back cannot revive or stretch a consent, a clock set forward ends it early
    (the safe side), and one wild reading cannot hold the clock in the future for good. Expiry is a latch (state
    `expired`), so no later reading un-expires it.
+   A grant or renewal is refused while the reading is unconfirmed (a step over 7 days not yet followed by a second
+   reading), so a deadline is never built on a wild time; the very first reading of a new install has nothing to be
+   compared with and is accepted. An expired consent whose sensor reports a state other than disabled after its stop
+   was applied is stopped again (audited as `consent.restarted`); only a renewal keeps it running.
 5. *Forget.* One request counts (changes nothing, not even the audit log); a second with `confirm: "forget"` and the
    counted number deletes inside one transaction and refuses with 409 if the count has moved. Filters: time range,
-   sensor id, zone, at least one. Audit-stage events and `audit.*` events are never deleted by it; the audit log records
+   sensor id, zone, at least one. A range matches an event by its own time or by the time core received it (a node
+   with a wrong clock cannot escape it). Audit-stage events, `audit.*` events and the operating records
+   (`sensor.health`, `node.status`, `sensor.adapter`, `sensor.zones`, `node.command`; no data about people, and
+   monitoring and the sensor lists read them) are never deleted by it; the audit log records
    `privacy.forgotten` with the filter and the count. The existing `/api/delete` stays.
 
 **Not built.** The login-free notice page and first-run all-off screen (privacy-consent-5, -7: owner decision). Core

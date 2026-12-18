@@ -9,6 +9,7 @@ from signalweave_events import format_ts, make_event
 
 T0 = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
 _n = [0]
+WX = {"temp_c": 1.0, "raining": False}
 
 
 def put(core, node, sensor, kind, when, meta, zone=None, received=None):
@@ -205,9 +206,9 @@ def test_dst_has_no_part_in_it_because_everything_is_utc(core):
 # -- forget ------------------------------------------------------------------------------------------
 def seed(core):
     for i in range(6):
-        put(core, "n1", "cam1", "sensor.health", d(hours=i), {"state": "ok"}, zone="yard" if i % 2 else "gate")
+        put(core, "n1", "cam1", "weather.observation", d(hours=i), WX, zone="yard" if i % 2 else "gate")
     for i in range(4):
-        put(core, "n1", "gps1", "sensor.health", d(hours=i), {"state": "ok"})
+        put(core, "n1", "gps1", "weather.observation", d(hours=i), WX)
     put(core, "n1", "cam1", "audit.privacy_drop", d(hours=1),
         {"reason": "identifier_blocked", "dropped_event_type": "wireless.identifier_observed"})
     return count(core)
@@ -217,7 +218,7 @@ def test_dry_run_changes_nothing_not_even_the_audit_log(core):
     total = seed(core)
     audit_before = core.audit_log()
     out = ps.forget_count(core, sensor="cam1")
-    assert out["count"] == 6 and out["by_type"] == {"sensor.health": 6}
+    assert out["count"] == 6 and out["by_type"] == {"weather.observation": 6}
     assert count(core) == total and core.audit_log() == audit_before
 
 
@@ -246,7 +247,7 @@ def test_forget_keeps_the_audit_stage_events_and_the_chain(core):
 def test_forget_refuses_a_stale_count_and_an_empty_filter(core):
     seed(core)
     expect = ps.forget_count(core, sensor="gps1")["count"]
-    put(core, "n1", "gps1", "sensor.health", d(hours=9), {"state": "ok"})
+    put(core, "n1", "gps1", "weather.observation", d(hours=9), WX)
     total = count(core)
     with pytest.raises(ps.ForgetChanged):
         ps.forget(core, d(2), "ann", expect=expect, sensor="gps1")
@@ -280,11 +281,10 @@ def test_guard_works_again_after_a_gap_longer_than_a_week(core):
     ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
     ps.consent_sweep(core, d(1))
     ps.consent_sweep(core, d(10))  # the core was off for 9 days: this reading is not yet trusted
-    ps.set_consent(core, "n1", "gps1", 30, d(10), "ann")
     ps.consent_sweep(core, d(11))  # a second reading in step confirms it
     ps.consent_sweep(core, d(11, hours=1))
     view = ps.consents_view(core, d(2))["consents"][0]  # clock set back 9 days
-    assert view["remaining_s"] == 28 * 86400 + 23 * 3600  # judged from day 11, not day 2
+    assert view["remaining_s"] == 18 * 86400 + 23 * 3600  # judged from day 11 (hour 1), not day 2
 
 
 def test_one_wild_forward_reading_still_does_not_hold_the_clock(core):
@@ -297,3 +297,58 @@ def test_one_wild_forward_reading_still_does_not_hold_the_clock(core):
     assert ps.consents_view(core, d(3))["consents"][0]["state"] == "expired"  # latch from the wild reading
     ps.set_consent(core, "n1", "gps1", 30, d(3), "ann")
     assert ps.consents_view(core, d(3))["consents"][0]["ends"] == format_ts(d(33))
+
+
+# -- second review round -----------------------------------------------------------------------------
+def test_forget_leaves_the_records_monitoring_and_sensor_lists_read(core):
+    describe(core, "n1", "cam1", adapter="camera")
+    for i in range(3):
+        put(core, "n1", "cam1", "sensor.health", d(hours=i), {"state": "ok"})
+    put(core, "n1", "cam1", "weather.observation", d(hours=1), WX)
+    since = format_ts(d(hours=-1))
+    assert ps.forget_count(core, since=since)["by_type"] == {"weather.observation": 1}
+    ps.forget(core, d(5), "ann", expect=1, since=since)
+    assert count(core, "event_type='sensor.health'") == 3 and ("n1", "cam1") in ps.known_sensors(core)
+    ps.set_consent(core, "n1", "cam1", 30, d(5), "ann")
+
+
+def test_forget_by_range_matches_receipt_time_too(core):
+    old = datetime(1970, 1, 2, tzinfo=timezone.utc)
+    put(core, "n1", "w1", "weather.observation", old, WX, received=d(hours=1))  # a node with a wrong clock
+    put(core, "n1", "w1", "weather.observation", d(hours=1), WX)
+    put(core, "n1", "w1", "weather.observation", old, WX, received=old)  # old in both senses
+    since = format_ts(d(hours=-1))
+    assert ps.forget_count(core, since=since, sensor="w1")["count"] == 2
+    ps.forget(core, d(5), "ann", expect=2, since=since, sensor="w1")
+    assert count(core) == 1
+
+
+def test_a_long_forward_step_cannot_set_a_consent_deadline(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    ps.consent_sweep(core, d(1))
+    with pytest.raises(ValueError):
+        ps.set_consent(core, "n1", "gps1", 30, d(400), "ann")  # one wild reading: not trusted
+    ps.consent_sweep(core, d(2))  # the clock is back
+    out = ps.set_consent(core, "n1", "gps1", 30, d(2), "ann")
+    assert out["ends"] == format_ts(d(32))
+    # a real long gap: the first reading is refused, the second (in step) is accepted
+    with pytest.raises(ValueError):
+        ps.set_consent(core, "n1", "gps1", 30, d(60), "ann")
+    out = ps.set_consent(core, "n1", "gps1", 30, d(60, hours=1), "ann")
+    assert out["ends"] == format_ts(d(90, hours=1))
+
+
+def test_a_sensor_switched_back_on_after_the_stop_is_stopped_again(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    ps.consent_sweep(core, d(31))
+    core.db.execute("UPDATE node_commands SET state='applied'")
+    ps.consent_sweep(core, d(31, minutes=1))
+    assert ps.consents_view(core, d(31, minutes=1))["consents"][0]["stopped"] is True
+    put(core, "n1", "gps1", "sensor.health", d(31, minutes=2), {"state": "disabled"})
+    assert ps.consent_sweep(core, d(31, minutes=3)) == 0  # still off: nothing to do
+    put(core, "n1", "gps1", "sensor.health", d(32), {"state": "ok"})  # an admin switched it on, consent not renewed
+    assert ps.consent_sweep(core, d(32, minutes=1)) == 1  # the stop is sent again
+    text = [i["text"] for i in ps.statement(core, d(32, minutes=1), "production")["items"] if i["id"] == "consent"][0]
+    assert "collection is stopped" not in text

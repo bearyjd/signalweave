@@ -31,7 +31,8 @@ def setup(tmp_path):
     put(core, "n1", "gps1", "sensor.adapter", now - timedelta(hours=5),
         {"adapter": "gps", "version": "1", "synthetic": True, "requires_hardware": False})
     for i in range(5):
-        put(core, "n1", "cam1", "sensor.health", now - timedelta(hours=4 - i), {"state": "ok"}, zone="yard")
+        put(core, "n1", "cam1", "weather.observation", now - timedelta(hours=4 - i),
+            {"temp_c": 1.0, "raining": False}, zone="yard")
     core.close()
     store = AuthStore(auth)
     for role in ("viewer", "operator", "admin"):
@@ -95,7 +96,7 @@ def test_forget_dry_run_then_confirm(setup):
     c = client(setup, "admin")
     before = n_events(setup)
     dry = c.post("/api/privacy/forget", json={"sensor": "cam1", "zone": "yard"}, headers=H).json()
-    assert dry == {"dry_run": True, "count": 5, "by_type": {"sensor.health": 5}}
+    assert dry == {"dry_run": True, "count": 5, "by_type": {"weather.observation": 5}}
     assert n_events(setup) == before
     assert c.post("/api/privacy/forget", json={"sensor": "cam1", "confirm": "yes", "expect": 5},
                   headers=H).status_code == 422
@@ -125,9 +126,9 @@ def test_forget_by_time_range(setup):
     body = {"since": (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "until": (now - timedelta(hours=3, minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")}
     dry = c.post("/api/privacy/forget", json=body, headers=H).json()
-    assert dry["count"] == 2  # the adapter description (5 h ago) and the first reading (4 h ago)
-    out = c.post("/api/privacy/forget", json={**body, "confirm": "forget", "expect": 2}, headers=H).json()
-    assert out["removed"] == 2
+    assert dry["count"] == 1  # the first reading (4 h ago); the adapter description is never deleted
+    out = c.post("/api/privacy/forget", json={**body, "confirm": "forget", "expect": 1}, headers=H).json()
+    assert out["removed"] == 1
 
 
 def test_consent_routes(setup):

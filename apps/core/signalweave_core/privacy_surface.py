@@ -67,16 +67,25 @@ def _put(c, key: str, value: Any) -> None:
 
 # -- consent -----------------------------------------------------------------------------------------
 def clock(c, now: datetime, *, advance: bool = False) -> datetime:
+    return _clock(c, now, advance=advance)[0]
+
+
+def _clock(c, now: datetime, *, advance: bool = False) -> tuple[datetime, bool]:
     """The time consent is judged by: the wall clock, but never earlier than the latest time seen. A clock set back
     cannot bring an expired consent to life or stretch a running one; a clock set forward expires consents early,
     which is the safe side. A step forward of up to a week moves the stored time at once. A longer step (core down
     for weeks, or one wild reading) is only noted as a candidate: the stored time follows it once a second reading
     comes within a week after it, so one wild reading cannot hold the consent clock in the future, and a real long
-    gap does not freeze the clock-set-back guard for good."""
+    gap does not freeze the clock-set-back guard for good.
+
+    Returns the time and whether it is trusted (the reading is within a week of the stored time, earlier than it, or
+    confirmed by a second reading). Only a trusted time may set a deadline (`set_consent`); an untrusted one is
+    still used to expire consents, which is the safe side. The very first reading has nothing to be compared with."""
     seen_s, cand_s = _get(c, "consent_seen"), _get(c, "consent_cand")
     seen = parse_ts(seen_s) if seen_s else None
     cand = parse_ts(cand_s) if cand_s else None
     new_cand = cand
+    trusted = True
     if seen is None:
         eff, new = now, now
     else:
@@ -90,12 +99,12 @@ def clock(c, now: datetime, *, advance: bool = False) -> datetime:
             if 0 < since_cand <= MAX_TRUSTED_STEP.total_seconds():
                 new, new_cand = now, None  # a second reading in step with the first long jump confirms it
             else:
-                new_cand = now
+                new_cand, trusted = now, False
     if advance and (seen is None or new != seen or new_cand != cand):
         with c.db:
             _put(c, "consent_seen", format_ts(new))
             _put(c, "consent_cand", format_ts(new_cand) if new_cand else None)
-    return eff
+    return eff, trusted
 
 
 def known_sensors(c) -> dict[tuple[str, str], dict]:
@@ -125,7 +134,9 @@ def set_consent(c, node: str, sensor: str, days: int, now: datetime, actor: str)
         raise ValueError(f"days must be one of {', '.join(map(str, CONSENT_DAYS))}")
     if (node, sensor) not in known_sensors(c):
         raise ValueError("unknown sensor")
-    eff = clock(c, now, advance=True)
+    eff, trusted = _clock(c, now, advance=True)
+    if not trusted:  # the stretched deadline would outlive the real one; the next reading in step confirms the clock
+        raise ValueError("the clock has moved a long way since the last reading; try again in a minute")
     deadline = format_ts(eff + timedelta(days=days))
     with c.db:
         c.storage.begin_write("audit")
@@ -172,15 +183,22 @@ def consent_sweep(c, now: datetime) -> int:
     records = _records(c)
     changed = False
     for k, r in sorted(records.items()):
-        if r["state"] != "expired" or r["stopped"]:
+        if r["state"] != "expired":
             continue
         node, sensor = k.split("/", 1)
+        if r["stopped"]:
+            if not _running_again(c, node, sensor, r.get("stopped_at")):
+                continue
+            # switched back on without a renewal: the consent has ended, so the stop is sent again
+            r.update(stopped=False, seq=None, queued_at=None, stopped_at=None)
+            changed = True
+            c.audit(now, "consent.restarted", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
         state = None
         if r["seq"] is not None:
             row = c.db.execute("SELECT state FROM node_commands WHERE node_id=? AND seq=?", (node, r["seq"])).fetchone()
             state = row[0] if row else None
         if state == "applied":
-            r["stopped"], changed = True, True
+            r["stopped"], r["stopped_at"], changed = True, format_ts(now), True
             c.audit(now, "consent.stopped", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
         elif state == "pending":
             continue
@@ -202,6 +220,15 @@ def consent_sweep(c, now: datetime) -> int:
                     fresh[k] = r
             _put(c, "consents", fresh)
     return queued
+
+
+def _running_again(c, node: str, sensor: str, stopped_at: str | None) -> bool:
+    """The sensor reported, after its stop was applied, a state other than disabled."""
+    row = c.db.execute("SELECT body, received_at FROM events WHERE node_id=? AND sensor_id=? AND "
+                       "event_type='sensor.health' ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
+    if row is None or (stopped_at and row[1][:19] <= stopped_at[:19]):
+        return False
+    return json.loads(row[0]).get("metadata", {}).get("state") not in (None, "disabled")
 
 
 def consents_view(c, now: datetime) -> dict[str, Any]:
@@ -255,13 +282,22 @@ def _where(since: str | None, until: str | None, sensor: str | None, zone: str |
     if zone is not None and not ZONE.fullmatch(zone):
         raise ValueError("bad zone name")
     # the audit trail is not data about people, and must outlive a deletion
-    clauses, args = ["stage!='audit'", "substr(event_type,1,6)!='audit.'"], []
+    # nor are the records that monitoring and the sensor lists read: they hold no data about people
+    clauses = ["stage!='audit'", "substr(event_type,1,6)!='audit.'",
+               "event_type NOT IN ('sensor.health','node.status','sensor.adapter','sensor.zones','node.command')"]
+    args: list = []
+    # a range matches the time the event says or the time core received it: a node with a wrong clock is not a way
+    # to escape a deletion of "the last day"
+    span, sargs = [], []
     if since:
-        clauses.append("ts>=?")
-        args.append(sort_key(since))
+        span.append(("ts>=?", "substr(received_at,1,19)>=?"))
+        sargs.append((sort_key(since), format_ts(parse_ts(since))[:19]))
     if until:
-        clauses.append("ts<?")
-        args.append(sort_key(until))
+        span.append(("ts<?", "substr(received_at,1,19)<?"))
+        sargs.append((sort_key(until), format_ts(parse_ts(until))[:19]))
+    if span:
+        clauses.append("((" + " AND ".join(a for a, _ in span) + ") OR (" + " AND ".join(b for _, b in span) + "))")
+        args += [a for a, _ in sargs] + [b for _, b in sargs]
     if sensor:
         clauses.append("sensor_id=?")
         args.append(sensor)
