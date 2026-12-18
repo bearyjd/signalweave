@@ -230,3 +230,36 @@ def test_home_assistant_is_off_when_nothing_is_wrong(tmp_path):
     msgs = dict(homeassistant.messages(core, now, ZoneInfo("UTC")))
     assert msgs["signalweave/v1/state/needs_attention"] == "OFF" and msgs["signalweave/v1/state/restart_loops"] == "0"
     core.close()
+
+
+# -- review fixes -----------------------------------------------------------------------------------------
+def test_drift_from_data_that_ended_long_ago_is_not_this_fortnight():
+    s = series(10, 25)
+    assert baseline_drift(s, today=LAST + timedelta(days=1))["status"] == "drift"
+    assert baseline_drift(s, today=LAST + timedelta(days=2))["status"] == "drift"
+    assert baseline_drift(s, today=LAST + timedelta(days=40))["status"] == "not_enough_data"
+
+
+@pytest.mark.parametrize("exc", [FileNotFoundError, PermissionError, OSError])
+def test_an_unreadable_edge_config_is_retried_not_a_permanent_stop(monkeypatch, tmp_path, exc):
+    from signalweave_edge import main as edge_main
+
+    def boom(*_a, **_k):
+        raise exc("not ready")
+    monkeypatch.setattr(edge_main, "load", boom)
+    monkeypatch.setenv("SW_SPOOL_PATH", ":memory:")
+    monkeypatch.setattr("sys.argv", ["x", str(tmp_path / "missing.toml")])
+    with pytest.raises(SystemExit) as e:
+        edge_main.main()
+    assert e.value.code not in (0, 78)
+
+
+def test_a_bad_edge_config_is_still_a_permanent_stop(monkeypatch, tmp_path):
+    from signalweave_edge import main as edge_main
+    bad = tmp_path / "bad.toml"
+    bad.write_text("this is = = not toml")
+    monkeypatch.setenv("SW_SPOOL_PATH", ":memory:")
+    monkeypatch.setattr("sys.argv", ["x", str(bad)])
+    with pytest.raises(SystemExit) as e:
+        edge_main.main()
+    assert e.value.code == 78

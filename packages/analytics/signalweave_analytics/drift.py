@@ -22,6 +22,7 @@ MIN_HISTORY_DAYS = 28
 MIN_RECENT_DAYS = 10  # of the 14, after leaving out gaps; each half needs at least 4
 MIN_WEEKDAY_DAYS = 3  # history days of one weekday needed to call its median a baseline
 SHARE = 0.5  # off by this share of what was expected
+MAX_STALE_DAYS = 2  # the newest day may be at most this many days before `today`
 MIN_DIFF = 20  # and by at least this many arrivals over the two weeks (a quiet street is not drifting)
 TEXT = ("The usual-hours baseline may be out of date: the last two weeks counted {actual} arrivals, where the history "
         "before them would suggest about {expected}.")
@@ -30,11 +31,15 @@ FIX = ("If the camera, its view or its detector was changed, or the site really 
 
 
 def baseline_drift(daily: dict[str, int], skip: set[str] | None = None, *, recent_days: int = RECENT_DAYS,
-                   min_history: int = MIN_HISTORY_DAYS, share: float = SHARE, min_diff: int = MIN_DIFF
-                   ) -> dict[str, Any]:
+                   min_history: int = MIN_HISTORY_DAYS, share: float = SHARE, min_diff: int = MIN_DIFF,
+                   today: date | None = None) -> dict[str, Any]:
     """{"status": "not_enough_data" | "steady" | "drift", ...}; a drift also has direction, expected,
     actual, text and fix."""
     skip = skip or set()
+    # `today` (a local date): data that stopped long ago says nothing about "the last two weeks"; a silent camera is
+    # a different problem that the node and camera items already report
+    if today is not None and daily and (today - date.fromisoformat(max(daily))).days > MAX_STALE_DAYS:
+        return {"status": "not_enough_data"}
     days = sorted(d for d in daily if d not in skip)
     if not days:
         return {"status": "not_enough_data"}

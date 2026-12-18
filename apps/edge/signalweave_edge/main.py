@@ -60,7 +60,11 @@ def main() -> None:
     guard.mark_started(datetime.now(timezone.utc))
     try:
         cfg = load(sys.argv[1] if len(sys.argv) > 1 else env.get("SW_EDGE_CONFIG"), dict(env))
-    except (ValueError, OSError) as exc:
+    except OSError as exc:  # a file that is missing or unreadable may be a mount that is not ready yet
+        logging.getLogger("signalweave.edge").error("the configuration cannot be read (%s): will retry",
+                                                    type(exc).__name__)
+        sys.exit(1)  # not EX_CONFIG: systemd must restart this (the restart guard backs it off)
+    except ValueError as exc:  # includes a TOML syntax error: the file was read and is wrong
         logging.getLogger("signalweave.edge").error("the configuration cannot be used (%s): a restart will not fix it",
                                                     type(exc).__name__)
         sys.exit(EX_CONFIG)

@@ -409,7 +409,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             a = analysis(c, 120, tz, False)
             rf = unusual_bands(c.events("rf.band_power", since=format_ts(ref - timedelta(days=21)), synthetic=False,
                                         limit=200000), ref)
-            value = {"drift": baseline_drift(a["daily"], a["skip"]), "rf": rf}
+            value = {"drift": baseline_drift(a["daily"], a["skip"], today=ref.astimezone(tz).date()), "rf": rf}
         except Exception:  # noqa: BLE001 - an extra check must never take the needs-attention list down with it
             logging.getLogger("signalweave.api").exception("the baseline checks failed")
             value = {"drift": {"status": "not_enough_data"}, "rf": {"status": "not_enough_data", "cells": 0,
