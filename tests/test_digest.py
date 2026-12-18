@@ -380,3 +380,24 @@ def test_texts_are_fixed_templates_and_no_free_text_reaches_them():
     assert "Typical stay: no completed visit to time." in d["lines"]
     assert d["counts"]["insufficient_data"] == 24 and "Hours with too little history to judge: 24." in d["lines"]
     assert "does not" not in " ".join(d["lines"])
+
+
+def test_history_skips_the_hour_that_never_happened_and_counts_the_repeated_hour_once():
+    ny = ZoneInfo("America/New_York")
+    # spring forward, 2026-03-08: Sundays at 02:00 have 4 arrivals, except that day, which has no 02:00 at all
+    cars = [ev("vision.vehicle.entered", datetime(2026, 3, d, 2, tzinfo=ny).astimezone(UTC), track=f"s{d}-{j}")
+            for d in (1, 15) for j in range(4)]
+    now = datetime(2026, 3, 15, 6, 30, tzinfo=ny).astimezone(UTC)
+    d = build_digest(cars, ny, now=now, outage_list=[], first_day=date(2026, 3, 1), min_days=1)
+    two = next(h for h in d["hours"] if h["local"] == "2026-03-15 02:00")
+    assert two["count"] == 4 and two["status"] == "normal" and two["typical"] == 4  # history: Mar 1 only, never Mar 8
+    # fall back, 2026-11-01: 3 arrivals in the first pass of 01:00 and 3 in the second. The hour's value is 3, not 6.
+    first_pass = datetime(2026, 11, 1, 1, 10, tzinfo=ny)
+    second_pass = first_pass.replace(fold=1)
+    assert second_pass.astimezone(UTC) - first_pass.astimezone(UTC) == H
+    cars = [ev("vision.vehicle.entered", p.astimezone(UTC) + j * M, track=f"f{p.fold}-{j}")
+            for p in (first_pass, second_pass) for j in range(3)]
+    now = datetime(2026, 11, 8, 6, 30, tzinfo=ny).astimezone(UTC)
+    d = build_digest(cars, ny, now=now, outage_list=[], first_day=date(2026, 11, 1), min_days=1)
+    one = next(h for h in d["hours"] if h["local"] == "2026-11-08 01:00")
+    assert one["typical"] == 3
