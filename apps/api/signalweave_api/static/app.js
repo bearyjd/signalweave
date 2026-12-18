@@ -154,16 +154,17 @@ function zoneTools(zones) {
   }
 }
 
+let zonePresets = [];  // the closed list of ready-made shapes, from the server
 $("#zoneedit").onclick = () => {
   const [node, sensor] = $("#zonecam").value.split("/");
-  api("/api/zones").then((all) => {
+  Promise.all([api("/api/zones"), zonePresets.length ? zonePresets : api("/api/zones/presets")]).then(([all, presets]) => {
+    zonePresets = presets; fillPresets();
     zoneDraft = { node, sensor, points: [], zones: all.filter((z) => z.node_id === node && z.sensor_id === sensor)
       .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
     $("#zonemsg").textContent = ""; showDraft();
   }).catch(unlessSignedOut);
 };
-// Presets: a closed list from the server, a starting shape that is placed as the corners being drawn
-let zonePresets = [];
+// Presets: a starting shape that is placed as the corners being drawn
 function fillPresets() {
   $("#zonepreset").replaceChildren(el("option", "Preset...", ""), ...zonePresets.map((p) => Object.assign(el("option", p.name), { value: p.name })));
 }

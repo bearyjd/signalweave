@@ -367,6 +367,32 @@ nodes". A command that is not answered within an hour expires.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
 
+## Zone presets and the walk test (experimental)
+
+Both are in the dashboard's "Property zones" card (operators see them, admins change things). They are setup aids,
+not a measurement of the camera: nothing here says how well it detects, only whether it produced events in each zone
+during one walk.
+
+- **Presets.** In "Edit zones", the preset list (Driveway, Porch, Yard, Street edge, Gate; a closed list in
+  `signalweave_events/zone_presets.py`, served by `GET /api/zones/presets`) places a ready shape as the corners being
+  drawn and fills the name. The shapes are design judgement for a typical front view: undo or clear corners and click
+  the real ones before adding the zone. A preset is sent like any zone (ADR-0010) and the node checks it again. Names
+  you type yourself keep the zone-name rule.
+- **Walk test.** An admin picks a camera and presses "Start walk test"; for 5 minutes each zone shows "Not seen yet"
+  until a vision event of that camera (any `vision.*` type, simulated or real) arrives with that zone, then "Seen"
+  with a count (at most 999). "Stop walk test" ends it early; a finished result stays 24 hours. A zone that stayed
+  empty shows the needs-attention wording for a quiet sensor (`no_data` in `signalweave_core/attention.py`; no new
+  cause, and the test raises no item on the panel). The result is the same fixed text for everyone: no image, face,
+  track or identity is stored or returned, and a zone the camera masks is never reported, so it is never listed or
+  counted. API: `GET /api/walktests` (operator), `POST /api/walktests` and `/stop` with `{node, sensor}` (admin;
+  audit records `walktest.started` and `walktest.stopped`). The state is one row of `settings`.
+- Time. Which events belong to a test is decided by arrival order at core and core's receipt clock, never a node's
+  timestamp (a node with a wrong clock is counted correctly). The length of a test is core's own clock via
+  `attention._age`: if core's clock steps back, or core is away for longer than the test, it reads as finished, never
+  as running for longer. Start it again.
+- Not claimed: no accuracy, range or false-alarm figure. Real cameras are untested here (synthetic events only);
+  treat it as experimental until a real walk has been recorded in research/HARDWARE-BENCHMARKS.md.
+
 ## Home Assistant
 Start core with `SW_HOMEASSISTANT=1`. In Home Assistant add the MQTT integration: broker = the server,
 port 8883, user `homeassistant`, password from `secrets/homeassistant.password`, and under advanced

@@ -95,6 +95,14 @@ a test, a row here and a row in docs/DEPLOYMENT.md, "Needs attention".
 
 An issue id is the first 16 hex digits of SHA-256 over node, sensor and cause; it is stable, and not secret.
 
+## Zone presets and walk test (derived, no new event, key or cause)
+
+The walk test (`GET/POST /api/walktests`, docs/DEPLOYMENT.md) reads stored `vision.*` events of one camera and counts
+them per zone; it adds no event type, no metadata key and no needs-attention cause (a zone that stayed empty reuses the
+`no_data` text). The zone presets are a closed list of names and polygons (`ZONE_PRESETS` in
+`signalweave_events/zone_presets.py`, tested in `tests/test_walktest.py`: every name passes the zone-name rule and every
+shape the settings-command validator).
+
 ## Compatibility rules
 1. Adding a type or optional metadata key needs no version bump; changing the envelope does.
 2. Each bump ships a `MIGRATIONS` entry (see `0.9 -> 1.0`).
