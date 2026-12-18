@@ -524,11 +524,68 @@ async function activity() {
     });
     heat.append(tr);
   });
+  drawBaseline(s, progress);
+  await drawDigest();
   const odd = s.anomalies.filter((a) => a.status !== "normal" && a.status !== "insufficient_data").reverse();
   table($("#anomalies"), ["Day", "Arrivals", "Usual", "Verdict"], odd.map((a) => [a.day, a.value, a.baseline, a.status.replaceAll("_", " ")]));
   const waiting = s.anomalies.filter((a) => a.status === "insufficient_data").length;
   $("#coverage").textContent = `${waiting} day(s) are not judged yet: see Learning progress above. ` +
     `${s.incomplete_days.length} day(s) have incomplete data (${progress.gap_days} before today).`;
+}
+
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const SHOWN = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+
+// The typical level of each hour of the week: a number in every cell (readable without colour), "?" while it is
+// still learning, "*" when days were left out for an outage. One cell is in the tab order; arrow keys move.
+function drawBaseline(s, progress) {
+  const b = s.baseline_hour_of_week, grid = $("#baseline"), max = Math.max(1, ...b.all.flat().map((v) => v ?? 0));
+  const ready = b.all.flat().filter((v) => v !== null).length;
+  const hw = progress.features.find((f) => f.id === "hour_of_week");
+  $("#baselinenote").textContent = `${ready} of 168 hours have a typical value. ${hw ? hw.text : ""}`;
+  grid.replaceChildren();
+  const head = el("tr"); head.setAttribute("role", "row"); head.append(el("th", s.timezone));
+  head.firstChild.setAttribute("role", "columnheader");
+  for (let h = 0; h < 24; h++) { const th = el("th", h % 3 ? "" : h); th.setAttribute("role", "columnheader"); th.setAttribute("aria-label", `${h}:00`); head.append(th); }
+  grid.append(head);
+  DAYS.forEach((day, i) => {
+    const tr = el("tr"); tr.setAttribute("role", "row");
+    const rh = el("th", day); rh.setAttribute("role", "rowheader"); tr.append(rh);
+    for (let h = 0; h < 24; h++) {
+      const v = b.all[i][h], n = b.cell_days.all[i][h], lost = b.outage_hours.all[i][h];
+      const left = lost ? `; ${lost} day(s) left out because a camera was down or silent` : "";
+      const td = el("td", v === null ? "?" : SHOWN(v) + (lost ? "*" : ""), v === null ? "learning" : "");
+      td.setAttribute("role", "gridcell");
+      td.tabIndex = i === 0 && h === 0 ? 0 : -1;
+      td.setAttribute("aria-label", v === null
+        ? `${day} ${h}:00: still learning, ${n} of ${b.min_days} days${left}`
+        : `${day} ${h}:00: typical ${SHOWN(v)} arrivals, from ${n} days${left}`);
+      if (v !== null) td.style.background = `color-mix(in srgb, var(--accent) ${Math.round(80 * v / max)}%, transparent)`;
+      td.dataset.row = i; td.dataset.col = h;
+      tr.append(td);
+    }
+    grid.append(tr);
+  });
+}
+$("#baseline").addEventListener("keydown", (ev) => {
+  const td = ev.target.closest("td");
+  if (!td) return;
+  let r = Number(td.dataset.row), c = Number(td.dataset.col);
+  const move = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[ev.key];
+  if (move) { r += move[0]; c += move[1]; } else if (ev.key === "Home") c = 0; else if (ev.key === "End") c = 23; else return;
+  const next = document.querySelector(`#baseline td[data-row="${Math.max(0, Math.min(6, r))}"][data-col="${Math.max(0, Math.min(23, c))}"]`);
+  ev.preventDefault();
+  td.tabIndex = -1; next.tabIndex = 0; next.focus();
+});
+
+const UNUSUAL_TEXT = { unusual_high: "busier than usual", unusual_low: "quieter than usual" };
+async function drawDigest() {
+  const d = await api(`/api/digest?source=${activitySource ?? "all"}`);
+  $("#digest").replaceChildren(...d.lines.map((t) => el("li", t)));
+  table($("#digestunusual"), ["Hour (local)", "Arrivals", "Expected", "Verdict"],
+    d.unusual.map((h) => [h.local, h.count, `${h.expected[0]} to ${h.expected[1]}`, UNUSUAL_TEXT[h.status]]));
+  $("#digestunusual").hidden = !d.unusual.length;
+  $("#digestrule").textContent = d.rule;
 }
 
 function line(points) {
@@ -691,7 +748,7 @@ async function show(name) {
 function forget() {
   forgetFirstRun();
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
-    "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
+    "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
     "#chain", "#audit", "#lab", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, .admin").forEach((n) => (n.hidden = true));

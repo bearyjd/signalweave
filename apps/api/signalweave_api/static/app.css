@@ -23,6 +23,9 @@ th, td { text-align:left; padding:.25rem .6rem .25rem 0; border-bottom:1px solid
 .chart svg { width:100%; height:180px; display:block; } .chart rect { fill:var(--accent); } .chart path { fill:none; stroke:var(--accent); stroke-width:1.5; }
 .chart text { fill:var(--muted); font-size:11px; }
 .heat td { width:3.8%; padding:0; height:20px; border:1px solid var(--bg); text-align:center; font-size:11px; }
+.baseline td { height:22px; min-width:1.4rem; } .baseline td.learning { color:var(--muted); border-style:dashed; }
+.baseline td:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.digest { margin:0 0 .6rem; padding-left:1.2rem; }
 canvas, #preview { width:100%; display:block; border-radius:6px; } canvas { height:200px; image-rendering:pixelated; }
 
 .zonemap { width: 100%; max-width: 640px; height: auto; display: block; }
