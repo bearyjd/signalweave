@@ -309,6 +309,19 @@ function renderAttention(a) {
     a.maintenance.forEach((m) => ul.append(maintenanceItem(m)));
     box.append(ul);
   }
+  // Advisories: computed by the server on each request, fixed wording, no ignore (nothing is stored for them)
+  if (a.advisories && a.advisories.length) {
+    box.append(el("h3", "Worth a look"));
+    const ul = el("ul", "", "advisories");
+    for (const i of a.advisories) {
+      const li = el("li");
+      const head = el("p");
+      head.append(el("span", "Advisory", "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
+      li.append(head, el("p", `What to do: ${i.fix}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
+      ul.append(li);
+    }
+    box.append(ul);
+  }
   const ignored = a.nodes.flatMap((g) => g.issues.filter((i) => i.ignored));
   if (ignored.length) {
     const d = el("details");
@@ -323,7 +336,7 @@ async function drawAttention(data) {
   const a = data || await api("/api/attention");
   attentionAsOf = a.generated;
   attentionStatus(false);
-  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes, a.maintenance]);
+  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes, a.maintenance, a.advisories]);
   if (key === attentionShown) return;
   attentionShown = key;
   renderAttention(a);

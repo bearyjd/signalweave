@@ -715,3 +715,31 @@ with no zones, has none). Revert is not automatic: no rule reverts a push becaus
 
 **Cost of reversing.** Low: one table (`node_command_meta`, created if missing; no migration) and two routes
 (`POST /api/nodes/{node}/settings/revert`, `GET /api/pushes`). The wire protocol is unchanged.
+
+### ADR-0021: Advisories stand beside the needs-attention list; the edge backs off its own crash loop
+Accepted (2026-12-18, W11). Builds on ADR-0018 and ADR-0019 and changes neither.
+
+**Advisories, not issues.** Two new things are worth a person's look but do not fit the list's state machine: an
+edge process that keeps crashing, and a baseline whose recent weeks differ from its history. An issue has a raise
+time, a clear hold, a witness, an ignore and a place in the time table of `attention.py`, and every one of those is a
+way to be wrong about a clock. An advisory has none of them: `GET /api/attention` computes it again on each request
+from stored data (the node's own latest `node.status`; the daily arrival counts) and it is gone when the data stops
+saying it. The closed cause list is `ADVISORY_CAUSES`, apart from `ATTENTION_CAUSES`, so the fuzz model, the
+mutants and the time table are untouched. The price: no ignore, no history ("since when"), and an advisory
+reflects only the latest report, so a node that goes silent has it hidden (its `node_offline` item speaks) and a node
+in maintenance too. The cost of reversing is low: a field of one route and a list of two causes.
+
+**The loop guard.** Restarting a crashed edge is the service manager's job (systemd `Restart=on-failure`, compose
+`restart: unless-stopped`); the edge adds a memory of its own starts (a small file beside the spool; wall-clock UTC
+stamps, ages by `seconds_since`, a stamp ahead of now is dropped so a stepped clock fails open) and, from the third
+unclean start in 30 minutes, waits 10 s, doubling to 300 s, before it uses the broker or a device. It reports the count
+and the wait in `node.status`, which is the whole of its connection to core. A SIGTERM stop is clean and counts for
+nothing. A configuration that cannot be used exits 78, which the shipped systemd unit does not restart
+(`RestartPreventExitStatus=78`). A plugin that failed a sandbox check is never started again by the isolated adapter
+until the edge itself restarts (before this change it was spawned again every `restart_after_s`); the guard never
+restarts anything.
+
+**Experimental, judgement.** The drift thresholds (14 days against at least 28 earlier, half, 20 arrivals) and the RF
+baseline (7 days per hour cell, 4 spreads, 6 dB) are choices, not tuned values, and neither has been run on real data;
+the RF baseline reads stored `rf.band_power` summaries only, in UTC hours, and claims nothing about a radio.
+
