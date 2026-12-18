@@ -372,6 +372,25 @@ nodes". A command that is not answered within an hour expires.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
 
+## Detection overlay and suggested zones (experimental)
+
+Both need the camera preview (`preview_path` on the camera and the same path as `SW_PREVIEW_PATH` for the API, one
+camera) and are in "Edit zones" of the "Property zones" card, admins only. Nothing here says how well the camera
+detects; every part is labelled "experimental, a suggestion, check it", and the limits below are not measured.
+
+- **Detections on the frame.** After ticking "Draw over the camera preview", a second option (off by default) draws the
+  boxes of the latest detections and their class name (person, vehicle, animal, package, motion) over the masked frame,
+  from numbers the API sends (`GET /api/preview/detections`); no extra picture, no face, no id. Boxes touching a privacy
+  mask are not sent. It is refreshed with the preview (about every 10 s), so it lags the real scene.
+- **Suggested zones.** "Suggest zones" asks the server for up to 3 rectangles where tracks tended to start, stop or stand
+  still (`GET /api/zones/suggestions`), drawn dashed. "Accept into the editor" adds one as a zone named "Suggested 1"
+  and so on; you can then Remove it, add others and Send as usual, nothing is sent before. "Discard" drops it. A
+  suggestion is a rough guess from coarse counts, not a recommendation: check each one against the frame. The counts
+  cover only what this camera adapter has seen since it started, at most 72 hours, in its memory (a restart empties
+  them), so a new camera suggests nothing yet. Rectangles on an existing zone are left out.
+- Needs a fresh frame: after about 60 s without one, both answer "not available". Not measured: any real camera, a
+  moving camera, a busy or very quiet scene, or how often a suggestion is useful. See ADR-0021 and docs/PRIVACY.md.
+
 ## Zone presets and the walk test (experimental)
 
 Both are in the dashboard's "Property zones" card (operators see them, admins change things). They are setup aids,

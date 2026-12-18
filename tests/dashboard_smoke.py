@@ -18,6 +18,7 @@ import json
 import os
 import struct
 import sys
+import time
 import zlib
 from pathlib import Path
 
@@ -676,7 +677,21 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     page.unroute("**/api/nodes/*/settings")
 
 
-def overlay_and_suggestions(page, tab, signed_out: list[bool]) -> None:
+def texts(page, selector: str) -> list[str]:
+    """The text of SVG elements (they have no innerText)."""
+    return page.locator(selector).evaluate_all("els => els.map((e) => e.textContent)")
+
+
+def expected_404(bad_responses: list[tuple[int, str]], path: str) -> None:
+    """A 404 this test made up on purpose is not an unexpected failed request."""
+    for _ in range(20):
+        if (404, path) in bad_responses:
+            bad_responses.remove((404, path))
+            return
+        time.sleep(0.1)
+
+
+def overlay_and_suggestions(page, tab, signed_out: list[bool], bad_responses: list[tuple[int, str]]) -> None:
     """Live overlay and suggested zones (experimental, W10). The frame, the boxes and the suggestions are made up here,
     so nothing is read from a camera and nothing is written to the server."""
     boxes_in, sugg_in, sent, calls = ["ok"], ["ok"], [], {"boxes": 0, "sugg": 0}
@@ -747,7 +762,7 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool]) -> None:
           and page.locator("#zones-map rect.detbox").count() == 0)
     page.check("#zoneboxes")
     expect(page.locator("#zones-map rect.detbox")).to_have_count(2)
-    labels = page.locator("#zones-map text.detlabel").all_inner_texts()
+    labels = texts(page, "#zones-map text.detlabel")
     check("boxes: only valid boxes with a class from the closed list are drawn",
           labels == ["person", "vehicle"], labels)
     first = page.locator("#zones-map rect.detbox").first
@@ -767,6 +782,7 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool]) -> None:
     boxes_in[0] = "missing"
     page.check("#zoneboxes")
     expect(page.locator("#zoneboxmsg")).to_contain_text("No detections available")
+    expected_404(bad_responses, "/api/preview/detections")
     check("boxes: no detections available draws nothing and says so",
           page.locator("#zones-map rect.detbox").count() == 0)
     page.uncheck("#zoneboxes")
@@ -791,10 +807,13 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool]) -> None:
         page.wait_for_timeout(300)
         check("boxes: an older answer arriving last does not replace the newer one",
               page.locator("#zones-map rect.detbox").count() == 1
-              and page.locator("#zones-map text.detlabel").all_inner_texts() == ["animal"],
+              and texts(page, "#zones-map text.detlabel") == ["animal"],
               page.locator("#zones-map rect.detbox").count())
-        for r in held[1:-1]:
-            r.abort()
+        for r in held[1:-1]:  # any extra request: answered too, so none stays open
+            try:
+                r.fulfill(content_type="application/json", body=json.dumps(one))
+            except Exception:  # noqa: BLE001 - the page may have dropped it already
+                pass
     held.clear()
     boxes_in[0] = "ok"
     page.uncheck("#zoneboxes")
@@ -811,7 +830,7 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool]) -> None:
     check("suggestions: every suggestion says it is experimental, a suggestion, to check",
           len(listed) == 2 and all("Experimental, a suggestion, check it" in t for t in listed)
           and NOTE in page.inner_text("#zonesuggestnote")
-          and all("experimental" in t for t in page.locator("#zones-map text.suggestlabel").all_inner_texts()), listed)
+          and all("experimental" in t for t in texts(page, "#zones-map text.suggestlabel")), listed)
     page.locator("#zonesuggestlist li").nth(1).locator("button:text-is('Discard')").click()
     before = page.locator("#zonelist li").count()
     check("suggestions: discarding removes it and adds no zone",
@@ -832,6 +851,7 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool]) -> None:
     sugg_in[0] = "missing"
     page.click("#zonesuggest")
     expect(page.locator("#zonesuggestmsg")).to_contain_text("No suggestions available")
+    expected_404(bad_responses, "/api/zones/suggestions")
     check("suggestions: an error draws nothing and says so", page.locator("#zones-map polygon.suggestion").count() == 0)
     sugg_in[0] = "empty"
     page.click("#zonesuggest")
@@ -842,12 +862,17 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool]) -> None:
     page.check("#zoneboxes")
     expect(page.locator("#zones-map rect.detbox")).to_have_count(2)
     page.click("#zonecancel")
+    expect(page.locator("#zonedraft")).to_be_hidden()
     page.click("#zoneedit")
+    expect(page.locator("#zonedraft")).to_be_visible()
     check("closing the editor drops the boxes, the ticked option and the suggestions",
           page.locator("#zones-map rect.detbox").count() == 0
           and page.locator("#zones-map polygon.suggestion").count() == 0
           and not page.locator("#zoneboxes").is_checked() and page.locator("#zonesuggestlist li").count() == 0
-          and page.inner_text("#zonesuggestnote") == "")
+          and page.inner_text("#zonesuggestnote") == "",
+          page.evaluate("""() => [document.querySelectorAll('#zones-map rect.detbox').length,
+            document.querySelectorAll('#zones-map polygon.suggestion').length, document.querySelector('#zoneboxes').checked,
+            document.querySelectorAll('#zonesuggestlist li').length, document.querySelector('#zonesuggestnote').textContent]"""))
     page.check("#zoneoverlay")
     page.click("#zonesuggest")
     expect(page.locator("#zones-map polygon.suggestion")).to_have_count(2)
@@ -1227,7 +1252,7 @@ def main() -> None:
         page.unroute("**/api/preview")
 
         preview_editor(page, tab, signed_out)
-        overlay_and_suggestions(page, tab, signed_out)
+        overlay_and_suggestions(page, tab, signed_out, bad_responses)
         zone_presets_and_walk_test(page, tab, "admin")
 
         tab("Activity")
