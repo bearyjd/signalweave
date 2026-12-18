@@ -1,0 +1,690 @@
+"""scripts/signalweave_init.py: the read-only preflight and the idempotent server init.
+
+Every probe is faked (no podman, camera, network or clock is touched); openssl is real, so the certificates are real.
+"""
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("signalweave_init", ROOT / "scripts/signalweave_init.py")
+si = importlib.util.module_from_spec(spec)
+sys.modules["signalweave_init"] = si  # dataclasses look the module up
+spec.loader.exec_module(si)
+
+needs_openssl = pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
+
+
+class Tty(io.StringIO):
+    def __init__(self, tty=True):
+        super().__init__()
+        self._tty = tty
+
+    def isatty(self):
+        return self._tty
+
+
+class FakeHost(si.Host):
+    """A machine with podman 'running' a stack; openssl and file reads are real."""
+
+    def __init__(self, tmp_path, **kw):
+        self.tools = {"podman", "podman-compose", "openssl", "timedatectl"}
+        self.rootless = "true"
+        self.ntp = "yes"
+        self.lan = "192.168.1.50"
+        self.busy: set[tuple[str, int]] = set()
+        self.free = 50 * si.GIB
+        self.can_write = True
+        self.year = 2026
+        self.devices: set[str] = set()
+        self.fps: float | None = 12.0
+        self.started = False
+        self.admins = 0
+        self.argv: list[list[str]] = []
+        self.stdin: list[str] = []
+        self.envs: list[dict] = []
+        self.tmp = tmp_path
+        self.__dict__.update(kw)
+
+    def which(self, name):
+        return f"/fake/{name}" if name in self.tools else None
+
+    def run(self, cmd, timeout=15, input=None, env=None, cwd=None):
+        if cmd[0] == "openssl":
+            return super().run(cmd, timeout)
+        if cmd[0] not in self.tools:
+            return None
+        self.argv.append(list(cmd))
+        if input is not None:
+            self.stdin.append(input)
+        if env:
+            self.envs.append(env)
+        c = " ".join(cmd)
+        if cmd[0] == "timedatectl":
+            return (0, self.ntp + "\n") if self.ntp else (1, "")
+        if c.startswith("podman info"):
+            return 0, self.rootless + "\n"
+        if c.startswith("podman ps"):
+            return 0, "cid-api\n" if self.started else ""
+        if c.startswith("podman image inspect"):
+            return 0, "{}"
+        if c.startswith("podman inspect"):
+            return 0, "healthy\n"
+        if "signalweave_api.users add" in c:
+            self.admins = 1
+            return 0, ""
+        if c.startswith("podman exec") and "select count" in c:
+            return 0, f"{self.admins}\n"
+        if cmd[0] == "podman-compose":
+            if "up" in cmd:
+                self.started = True
+            return 0, ""
+        return 1, ""
+
+    def free_bytes(self, path):
+        return self.free
+
+    def writable(self, path):
+        return self.can_write
+
+    def port_free(self, addr, port):
+        return (addr, port) not in self.busy
+
+    def now(self):
+        return datetime(self.year, 6, 1, tzinfo=timezone.utc)
+
+    def lan_address(self):
+        return self.lan
+
+    def is_char_device(self, path):
+        return path in self.devices
+
+    def probe_fps(self, device, seconds):
+        return self.fps
+
+    def sleep(self, s):
+        pass
+
+
+def cfg(tmp_path, **kw):
+    return si.Config(secrets_dir=tmp_path / "secrets", root=ROOT, env_file=tmp_path / "signalweave.env", **kw)
+
+
+def one(host, c, check_id):
+    return next(r for r in si.preflight(host, c) if r.id == check_id)
+
+
+# ------------------------------------------------------------ one test per check, probe faked
+
+def test_runtime_and_rootless(tmp_path):
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path), "runtime").status == "pass"
+    assert one(h, cfg(tmp_path), "rootless").status == "pass"
+    h.rootless = "false"
+    assert one(h, cfg(tmp_path), "rootless").status == "warn"
+    h.tools -= {"podman", "podman-compose"}
+    assert one(h, cfg(tmp_path), "runtime").status == "fail"
+    r = one(h, cfg(tmp_path), "rootless")
+    assert r.status == "not_checked" and r.status != "pass"
+
+
+def test_openssl(tmp_path):
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path), "openssl").status == "pass"
+    h.tools.discard("openssl")
+    assert one(h, cfg(tmp_path), "openssl").status == "fail"
+
+
+def test_ports_free_busy_and_ours(tmp_path):
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path), "ports").status == "pass"
+    h.busy = {("192.168.1.50", 8443)}
+    r = one(h, cfg(tmp_path), "ports")
+    assert r.status == "fail" and r.data["busy"] == [8443] and "--api-port" in r.fix
+    h.started = True  # our own stack holds them
+    assert one(h, cfg(tmp_path), "ports").status == "warn"
+
+
+def test_disk_and_storage_path(tmp_path):
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path), "disk").status == "pass"
+    h.free = 1 * si.GIB
+    assert one(h, cfg(tmp_path), "disk").status == "warn"
+    h.free = 100 * 1024 * 1024
+    assert one(h, cfg(tmp_path), "disk").status == "fail"
+    h.free = None
+    assert one(h, cfg(tmp_path), "disk").status == "fail"
+    assert one(h, cfg(tmp_path), "storage_path").status == "pass"
+    h.can_write = False
+    r = one(h, cfg(tmp_path), "storage_path")
+    assert r.status == "fail" and r.fix
+
+
+def test_clock_and_ntp(tmp_path):
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path), "clock").status == "pass"
+    h.year = 1970
+    assert one(h, cfg(tmp_path), "clock").status == "fail"
+    assert one(h, cfg(tmp_path), "ntp").status == "pass"
+    h.ntp = "no"
+    assert one(h, cfg(tmp_path), "ntp").status == "warn"
+    h.tools.discard("timedatectl")
+    assert one(h, cfg(tmp_path), "ntp").status == "not_checked"
+    h.tools.add("timedatectl")
+    h.ntp = "garbage"
+    assert one(h, cfg(tmp_path), "ntp").status == "not_checked"
+
+
+def test_lan_address_and_names(tmp_path):
+    h = FakeHost(tmp_path)
+    r = one(h, cfg(tmp_path, hosts=["server.lan"]), "lan_address")
+    assert r.status == "pass" and r.data["address"] == "192.168.1.50" and "server.lan" in r.detail
+    h.lan = None
+    assert one(h, cfg(tmp_path), "lan_address").status == "warn"
+    h.lan = "8.8.4.4"
+    r = one(h, cfg(tmp_path), "lan_address")
+    assert r.status == "warn" and r.data["private"] is False
+    assert one(h, cfg(tmp_path, hosts=["bad name; rm"]), "lan_address").status == "fail"
+
+
+@needs_openssl
+def test_lan_address_warns_when_an_existing_certificate_lacks_the_name(tmp_path):
+    h = FakeHost(tmp_path)
+    si.init_secrets.init(tmp_path / "secrets", [], ["192.168.1.50"])
+    assert one(h, cfg(tmp_path), "lan_address").status == "pass"
+    h.lan = "192.168.1.99"  # the server moved
+    r = one(h, cfg(tmp_path), "lan_address")
+    assert r.status == "warn" and r.data["certificate_missing_name"] and "--reissue-certs" in r.fix
+
+
+@needs_openssl
+def test_existing_install_none_partial_complete(tmp_path):
+    h = FakeHost(tmp_path)
+    c = cfg(tmp_path)
+    assert one(h, c, "existing_install").data["state"] == "none"
+    si.init_secrets.init(c.secrets_dir, [], [])
+    r = one(h, c, "existing_install")
+    assert r.status == "pass" and r.data["state"] == "complete"
+    (c.secrets_dir / "api.crt").unlink()
+    r = one(h, c, "existing_install")
+    assert r.status == "warn" and r.data["state"] == "partial" and "complete it" in r.fix
+
+
+def test_camera_preflight(tmp_path):
+    h = FakeHost(tmp_path)
+    # no camera selected: not checked, never a pass
+    assert [one(h, cfg(tmp_path), i).status for i in ("camera_device", "camera_fps")] == ["not_checked"] * 2
+    c = cfg(tmp_path, camera="/dev/video0")
+    assert one(h, c, "camera_device").status == "fail"
+    assert one(h, c, "camera_fps").status == "not_checked"
+    h.devices = {"/dev/video0"}
+    assert one(h, c, "camera_device").status == "pass"
+    r = one(h, c, "camera_fps")
+    assert r.status == "pass" and r.data["fps"] == 12.0 and "not a benchmark" in r.text
+    h.fps = 3.0
+    assert one(h, c, "camera_fps").status == "warn"
+    h.fps = 0.0
+    assert one(h, c, "camera_fps").status == "fail"
+    h.fps = None  # no OpenCV
+    assert one(h, c, "camera_fps").status == "not_checked"
+
+
+def test_camera_probe_text_never_claims_proven(tmp_path):
+    for status in ("pass", "warn", "fail"):
+        text = si.MESSAGES["camera_fps"][status][0].lower()
+        assert "not a benchmark" in text and "proven" not in text
+
+
+@needs_openssl
+def test_node_conflict(tmp_path):
+    h = FakeHost(tmp_path)
+    c = cfg(tmp_path, nodes=["porch"])
+    assert one(h, c, "node_conflict").status == "not_checked"          # no install to compare with
+    assert one(h, cfg(tmp_path), "node_conflict").status == "not_checked"  # no id
+    si.init_secrets.init(c.secrets_dir, ["porch", "yard"], [])
+    assert one(h, c, "node_conflict").status == "warn"
+    assert one(h, cfg(tmp_path, nodes=["gate"]), "node_conflict").status == "pass"
+    assert one(h, cfg(tmp_path, nodes=["Bad Id"]), "node_conflict").status == "fail"
+    assert one(h, cfg(tmp_path, nodes=["core"]), "node_conflict").status == "fail"
+
+
+def test_node_conflict_reads_the_core_database_read_only(tmp_path):
+    import sqlite3
+    db = tmp_path / "core.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE events (node_id TEXT)")
+    conn.execute("INSERT INTO events VALUES ('porch')")
+    conn.commit()
+    conn.close()
+    before = db.read_bytes()
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path, nodes=["porch"], core_db=db), "node_conflict").status == "warn"
+    assert one(h, cfg(tmp_path, nodes=["gate"], core_db=db), "node_conflict").status == "pass"
+    assert db.read_bytes() == before
+
+
+def wal_database(path, node="porch"):
+    import sqlite3
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE events (node_id TEXT)")
+    conn.execute("INSERT INTO events VALUES (?)", (node,))
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    for extra in ("-wal", "-shm"):  # a closed database leaves none of them; the preflight must not make them
+        Path(str(path) + extra).unlink(missing_ok=True)
+
+
+def test_node_conflict_creates_no_file_beside_a_wal_database(tmp_path):
+    db = tmp_path / "data" / "core.db"
+    db.parent.mkdir()
+    wal_database(db)
+    before = sorted(p.name for p in db.parent.iterdir())
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path, nodes=["porch"], core_db=db), "node_conflict").status == "warn"
+    assert one(h, cfg(tmp_path, nodes=["gate"], core_db=db), "node_conflict").status == "pass"
+    assert sorted(p.name for p in db.parent.iterdir()) == before
+
+
+def test_node_conflict_says_not_checked_when_the_core_database_cannot_be_read(tmp_path):
+    db = tmp_path / "core.db"
+    db.write_bytes(b"this is not a database" * 100)
+    h = FakeHost(tmp_path)
+    assert one(h, cfg(tmp_path, nodes=["gate"], core_db=db), "node_conflict").status == "not_checked"
+
+
+# ------------------------------------------------------------ the output and the JSON form
+
+def test_json_has_a_closed_schema(tmp_path):
+    h = FakeHost(tmp_path)
+    out = Tty(False)
+    assert si.main(["--check", "--json", "--secrets", str(tmp_path / "s"), "--camera", "/dev/video9",
+                    "--node", "porch"], host=h, out=out) == 1  # camera missing: a fail
+    doc = json.loads(out.getvalue())
+    assert set(doc) == {"schema", "ok", "counts", "checks"} and doc["schema"] == 1 and doc["ok"] is False
+    assert [c["id"] for c in doc["checks"]] == [
+        "runtime", "rootless", "openssl", "ports", "disk", "storage_path", "clock", "ntp", "lan_address",
+        "existing_install", "camera_device", "camera_fps", "node_conflict"]
+    assert set(c["id"] for c in doc["checks"]) <= set(si.CHECK_IDS)
+    for c in doc["checks"]:
+        assert set(c) == {"id", "status", "text", "fix", "data"}
+        assert c["status"] in si.STATUSES
+        assert c["text"] == si.MESSAGES[c["id"]][c["status"]][0]
+        assert c["fix"] == si.MESSAGES[c["id"]][c["status"]][1]
+        assert all(v is None or isinstance(v, (int, float, bool, str, list)) for v in c["data"].values())
+    assert doc["counts"] == {s: sum(c["status"] == s for c in doc["checks"]) for s in si.STATUSES}
+
+
+def test_every_failing_or_warning_wording_has_one_fix_step_and_no_placeholder():
+    for cid, per in si.MESSAGES.items():
+        assert set(per) <= set(si.STATUSES)
+        for status, (text, fix) in per.items():
+            assert text and "{" not in text and (fix is None or "{" not in fix)
+            if status == "fail":
+                assert fix, (cid, status)
+
+
+def test_nothing_from_the_environment_reaches_the_json(tmp_path):
+    h = FakeHost(tmp_path)
+    h.devices = {"/dev/video-sneaky-name"}
+    out = Tty(False)
+    si.main(["--check", "--json", "--secrets", str(tmp_path / "s"), "--host", "my-host.lan", "--camera",
+             "/dev/video-sneaky-name", "--node", "porch"], host=h, out=out)
+    text = out.getvalue()
+    for leak in ("sneaky", "my-host.lan", "porch", str(tmp_path)):
+        assert leak not in text
+
+
+def test_human_output_is_fixed_wording_with_one_next_step(tmp_path):
+    h = FakeHost(tmp_path, busy={("127.0.0.1", 8443)})
+    out = Tty(False)
+    assert si.main(["--check", "--secrets", str(tmp_path / "s")], host=h, out=out) == 1
+    lines = out.getvalue().splitlines()
+    assert sum(x.startswith("Next:") for x in lines) == 1 and lines[-1].startswith("Next:")
+    assert "FAIL" in out.getvalue() and "Fix:" in out.getvalue()
+    assert "NOT CHECKED" in out.getvalue()
+
+
+# ------------------------------------------------------------ the preflight changes nothing
+
+def snapshot(*roots):
+    seen = {}
+    for root in roots:
+        for p in sorted(Path(root).rglob("*")) + [Path(root)]:
+            st = p.stat()
+            seen[str(p)] = (st.st_mode, st.st_mtime_ns, st.st_size, p.read_bytes() if p.is_file() else None)
+    return seen
+
+
+@needs_openssl
+@pytest.mark.parametrize("installed", [False, True])
+def test_preflight_is_read_only(tmp_path, monkeypatch, installed):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    if installed:
+        si.init_secrets.init(work / "secrets", ["porch"], ["192.168.1.50"])
+    env_before = dict(os.environ)
+    tree_before = snapshot(work)
+    h = FakeHost(tmp_path)
+    h.devices = {"/dev/video0"}
+    c = si.Config(secrets_dir=work / "secrets", root=ROOT, env_file=work / "signalweave.env", camera="/dev/video0",
+                  nodes=["porch"])
+    si.preflight(h, c)
+    out = Tty(False)
+    si.main(["--check", "--json", "--secrets", str(work / "secrets")], host=h, out=out)
+    assert snapshot(work) == tree_before
+    assert dict(os.environ) == env_before
+    assert not (work / "signalweave.env").exists()
+    # and only probes were run: no compose, no exec, no account tool
+    assert not any(a[0] == "podman-compose" or "exec" in a for a in h.argv)
+
+
+def test_preflight_creates_no_directory(tmp_path):
+    h = FakeHost(tmp_path)
+    target = tmp_path / "a" / "b" / "secrets"
+    si.main(["--check", "--secrets", str(target)], host=h, out=Tty(False))
+    assert not (tmp_path / "a").exists()
+
+
+def test_preflight_sends_nothing_off_the_machine():
+    """Static: the only network calls are binding local ports and a UDP connect() that picks a route."""
+    src = (ROOT / "scripts/signalweave_init.py").read_text()
+    for banned in ("urllib", "http.client", "requests", "getaddrinfo", "gethostbyname", "sendto", ".send(",
+                   "socket.create_connection", "smtplib", "ftplib"):
+        assert banned not in src.replace('"sendto"', "")
+    assert "192.0.2.1" in src  # RFC 5737, never answers; connect() on UDP sends no packet
+
+
+# ------------------------------------------------------------ init: idempotent, permissions, no secret leaks
+
+def tree(root):
+    return {str(p.relative_to(root)): (stat.S_IMODE(p.stat().st_mode), p.read_bytes() if p.is_file() else None)
+            for p in sorted(Path(root).rglob("*"))}
+
+
+def secret_values(d):
+    vals = [p.read_text().strip() for p in d.glob("*.password")] + [(d / "metrics-token").read_text().strip()]
+    vals += [p.read_text().strip() for p in (d / "commands").glob("*.key")]
+    return [v for v in vals if len(v) > 16]
+
+
+def init_cli(h, tmp_path, *extra, tty=True):
+    out = Tty(tty)
+    args = ["--secrets", str(tmp_path / "secrets"), "--host", "server.lan", *extra]
+    c = si.parse(args)
+    conf = si.Config(secrets_dir=c.secrets, root=ROOT, env_file=tmp_path / "signalweave.env", hosts=c.host,
+                     nodes=c.node, api_port=c.api_port, mqtt_port=c.mqtt_port, profile=c.profile)
+    code = si.init(h, conf, out, start=not c.no_start, reset_admin=c.reset_admin, reissue=c.reissue_certs)
+    return code, out.getvalue()
+
+
+def password_in(text):
+    m = re.search(r"First admin:\s+admin / (\S+)", text)
+    return m.group(1) if m else None
+
+
+@needs_openssl
+def test_first_init_creates_everything_and_prints_the_credential_once(tmp_path):
+    h = FakeHost(tmp_path)
+    code, text = init_cli(h, tmp_path)
+    assert code == 0
+    pw = password_in(text)
+    assert pw and len(pw) >= 24
+    assert "https://server.lan:8443" in text and str(tmp_path / "secrets" / "ca.crt") in text
+    assert h.stdin == [pw + "\n"]                     # the only place it travelled: standard input
+    assert all(pw not in " ".join(a) for a in h.argv)  # never on a command line
+    assert all(pw not in " ".join(e.values()) for e in h.envs)
+    env_text = (tmp_path / "signalweave.env").read_text()
+    assert "SW_API_BIND=192.168.1.50" in env_text and "SW_HOSTNAME=server.lan,192.168.1.50" in env_text
+    assert pw not in env_text
+    for p in (tmp_path / "secrets").rglob("*"):
+        if p.is_file():
+            assert pw not in p.read_text(errors="ignore")
+    # the stack was started with the settings of the env file, for the server profile
+    up = next(a for a in h.argv if a[0] == "podman-compose" and "up" in a)
+    assert "server" in up and "-d" in up
+
+
+@needs_openssl
+def test_second_run_changes_no_file_and_shows_no_new_secret(tmp_path):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path)
+    mtimes = {p: p.stat().st_mtime_ns for p in (tmp_path / "secrets").rglob("*")}
+    before = tree(tmp_path / "secrets"), (tmp_path / "signalweave.env").read_bytes()
+    h.stdin.clear()
+    code, text = init_cli(h, tmp_path)
+    assert code == 0
+    assert (tree(tmp_path / "secrets"), (tmp_path / "signalweave.env").read_bytes()) == before
+    assert {p: p.stat().st_mtime_ns for p in (tmp_path / "secrets").rglob("*")} == mtimes   # not even rewritten
+    assert password_in(text) is None and "First admin" not in text and "exists; kept" in text
+    assert h.stdin == []                                # the account tool was not called again
+    for v in secret_values(tmp_path / "secrets"):
+        assert v not in text
+
+
+@needs_openssl
+def test_a_partial_earlier_run_is_completed_not_duplicated(tmp_path):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path)
+    d = tmp_path / "secrets"
+    keep = {n: (d / n).read_bytes() for n in ("ca.crt", "ca.key", "core.password", "metrics-token", "clients.json")}
+    (d / "api.crt").unlink()
+    (d / "api.key").unlink()
+    (tmp_path / "signalweave.env").unlink()
+    h.admins = 1  # the admin was made by the first run
+    code, text = init_cli(h, tmp_path)
+    assert code == 0 and "completed" in text
+    assert (d / "api.crt").exists() and (d / "api.key").exists() and (tmp_path / "signalweave.env").exists()
+    assert {n: (d / n).read_bytes() for n in keep} == keep
+    assert password_in(text) is None
+
+
+@needs_openssl
+def test_a_run_that_stopped_before_the_stack_finishes_with_the_admin_later(tmp_path):
+    h = FakeHost(tmp_path)
+    code, text = init_cli(h, tmp_path, "--no-start")
+    assert code == 0 and "Not started" in text and not h.started and password_in(text) is None
+    code, text = init_cli(h, tmp_path)
+    assert password_in(text) and h.started
+
+
+@needs_openssl
+def test_permissions_of_what_init_writes(tmp_path):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path, "--node", "porch")
+    d = tmp_path / "secrets"
+    mode = lambda p: stat.S_IMODE(p.stat().st_mode)  # noqa: E731
+    assert mode(d) == 0o700                       # the directory is what keeps other users out (init_secrets.py)
+    assert mode(d / "ca.key") == 0o600 and mode(d / "clients.json") == 0o600
+    assert mode(tmp_path / "signalweave.env") == 0o600
+    for p in d.rglob("*"):
+        assert not mode(p) & 0o022, p             # nothing writable by group or others
+    assert (d / "porch.password").exists()        # --node made the account for the Pi
+
+
+@needs_openssl
+def test_no_secret_in_output_arguments_or_environment(tmp_path, capsys):
+    h = FakeHost(tmp_path)
+    code, text = init_cli(h, tmp_path, "--node", "porch")
+    secrets_ = secret_values(tmp_path / "secrets") + [password_in(text)]
+    assert all(secrets_)
+    blob = text + capsys.readouterr().out + capsys.readouterr().err
+    for v in secrets_[:-1]:
+        assert v not in blob
+    for v in secrets_:
+        assert all(v not in " ".join(a) for a in h.argv)
+        assert all(v not in " ".join(e.values()) for e in h.envs)
+    assert "BEGIN" not in text and (tmp_path / "secrets" / "ca.key").read_text().split("\n")[1] not in text
+
+
+@needs_openssl
+def test_the_credential_is_not_written_where_it_cannot_be_kept_private(tmp_path):
+    h = FakeHost(tmp_path)
+    code, text = init_cli(h, tmp_path, tty=False)    # redirected to a file or a log
+    assert code == 1 and password_in(text) is None and "not a terminal" in text
+    assert "no admin account" in text and "open the dashboard, sign in" not in text and "is running.\n" not in text
+    assert h.admins == 0 and h.stdin == []           # and no account was made that nobody could learn the password of
+
+
+@needs_openssl
+def test_reset_admin_makes_a_new_password_only_when_asked(tmp_path):
+    h = FakeHost(tmp_path)
+    _, first = init_cli(h, tmp_path)
+    _, again = init_cli(h, tmp_path)
+    assert password_in(again) is None
+    _, reset = init_cli(h, tmp_path, "--reset-admin")
+    assert password_in(reset) and password_in(reset) != password_in(first)
+    assert "password reset" in reset and len(h.stdin) == 2
+
+
+@needs_openssl
+def test_an_unknown_admin_state_never_creates_or_replaces_an_account(tmp_path):
+    class Unsure(FakeHost):
+        def run(self, cmd, **kw):
+            if cmd[0] == "podman" and "exec" in cmd and "select count" in " ".join(cmd):
+                return 1, "boom"
+            return super().run(cmd, **kw)
+    h = Unsure(tmp_path)
+    code, text = init_cli(h, tmp_path)
+    assert code == 1 and h.stdin == [] and "none was made" in text and "no admin account" in text
+
+
+@needs_openssl
+def test_certificates_are_replaced_only_with_the_flag(tmp_path):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path)
+    d = tmp_path / "secrets"
+    crt, ca, pw = (d / "api.crt").read_bytes(), (d / "ca.crt").read_bytes(), (d / "core.password").read_bytes()
+    h.lan = "192.168.1.99"
+    init_cli(h, tmp_path)
+    assert (d / "api.crt").read_bytes() == crt                 # kept even though the address moved
+    code, text = init_cli(h, tmp_path, "--reissue-certs")
+    assert (d / "api.crt").read_bytes() != crt
+    assert (d / "ca.crt").read_bytes() == ca and (d / "core.password").read_bytes() == pw
+    sans = si.cert_names(h, d / "api.crt")
+    assert {"server.lan", "192.168.1.99", "localhost"} <= sans
+
+
+@needs_openssl
+def test_certificates_carry_the_lan_address_and_names(tmp_path):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path)
+    for crt in ("broker.crt", "api.crt"):
+        assert {"192.168.1.50", "server.lan"} <= si.cert_names(h, tmp_path / "secrets" / crt)
+
+
+@needs_openssl
+def test_a_failed_preflight_stops_before_anything_is_written(tmp_path):
+    h = FakeHost(tmp_path, busy={("127.0.0.1", 8883)})
+    code, text = init_cli(h, tmp_path)
+    assert code == 1 and "FAIL" in text
+    assert not (tmp_path / "secrets").exists() and not (tmp_path / "signalweave.env").exists()
+    assert not any(a[0] == "podman-compose" for a in h.argv)
+
+
+@needs_openssl
+def test_existing_env_file_is_kept_even_if_it_differs(tmp_path):
+    h = FakeHost(tmp_path)
+    (tmp_path / "signalweave.env").write_text("SW_API_PORT=9999\n")
+    code, text = init_cli(h, tmp_path)
+    assert (tmp_path / "signalweave.env").read_text() == "SW_API_PORT=9999\n" and "differs" in text
+    assert "https://" in text and ":9999" in text and ":8443" not in text
+
+
+def test_init_secrets_write_leaves_identical_files_alone(tmp_path):
+    p = tmp_path / "f"
+    si.init_secrets.write(p, "x", 0o600)
+    m = p.stat().st_mtime_ns
+    os.utime(p, ns=(m - 10**9, m - 10**9))
+    older = p.stat().st_mtime_ns
+    si.init_secrets.write(p, "x", 0o600)
+    assert p.stat().st_mtime_ns == older
+    si.init_secrets.write(p, "y", 0o600)
+    assert p.read_text() == "y"
+
+
+@needs_openssl
+def test_the_printed_url_is_one_the_stack_listens_on(tmp_path):
+    """The stack binds the LAN address, so a loopback-only name must not be the URL."""
+    h = FakeHost(tmp_path)
+    c = si.Config(secrets_dir=tmp_path / "secrets", root=ROOT, env_file=tmp_path / "signalweave.env",
+                  hosts=["localhost"])
+    out = Tty(True)
+    assert si.init(h, c, out, start=True, reset_admin=False, reissue=False) == 0
+    assert "https://192.168.1.50:8443" in out.getvalue()
+
+
+@needs_openssl
+def test_a_rerun_with_other_flags_prints_the_address_of_the_kept_settings(tmp_path):
+    h = FakeHost(tmp_path)
+    assert init_cli(h, tmp_path, "--api-port", "9443")[0] == 0
+    code, text = init_cli(h, tmp_path)  # same machine, flags forgotten
+    assert code == 0 and "https://server.lan:9443" in text and ":8443" not in text
+
+
+@needs_openssl
+def test_a_rerun_after_the_lan_address_changed_prints_an_address_the_stack_has(tmp_path):
+    h = FakeHost(tmp_path)
+    c = lambda: si.Config(secrets_dir=tmp_path / "secrets", root=ROOT, env_file=tmp_path / "signalweave.env")  # noqa
+    assert si.init(h, c(), Tty(True), start=True, reset_admin=False, reissue=False) == 0
+    h.lan = "10.0.0.9"
+    out = Tty(True)
+    si.init(h, c(), out, start=True, reset_admin=False, reissue=False)
+    assert "https://192.168.1.50:8443" in out.getvalue() and "10.0.0.9:8443" not in out.getvalue()
+
+
+def test_a_public_lan_address_is_not_bound_without_the_flag(tmp_path):
+    h = FakeHost(tmp_path, lan="8.8.4.4")
+    code, text = init_cli(h, tmp_path)
+    assert code == 1 and "--allow-public-bind" in text and not (tmp_path / "signalweave.env").exists()
+    assert not (tmp_path / "secrets").exists()
+    out = Tty(True)
+    c = si.Config(secrets_dir=tmp_path / "secrets", root=ROOT, env_file=tmp_path / "signalweave.env",
+                  allow_public_bind=True)
+    assert si.init(h, c, out, start=False, reset_admin=False, reissue=False) == 0
+    assert "SW_API_BIND=8.8.4.4" in (tmp_path / "signalweave.env").read_text()
+
+
+def test_port_free_ignores_time_wait():
+    import socket
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 28905))
+    srv.listen(1)
+    cl = socket.create_connection(("127.0.0.1", 28905))
+    conn, _ = srv.accept()
+    conn.close()  # the side that closes first keeps the TIME_WAIT entry
+    cl.close()
+    srv.close()
+    assert si.Host().port_free("127.0.0.1", 28905)
+
+
+def test_the_ports_check_reads_the_ports_of_a_kept_settings_file(tmp_path):
+    h = FakeHost(tmp_path)
+    (tmp_path / "signalweave.env").write_text("SW_API_PORT=9999\nSW_MQTT_PORT=9998\n")
+    h.busy = {("127.0.0.1", 9999)}
+    r = one(h, cfg(tmp_path), "ports")
+    assert r.status == "fail" and r.data["busy"] == [9999]
+
+
+@needs_openssl
+def test_reissue_after_the_lan_address_changed_moves_the_binds_and_says_so(tmp_path):
+    h = FakeHost(tmp_path)
+    assert init_cli(h, tmp_path, "--no-start")[0] == 0
+    h.lan = "10.9.9.9"
+    code, text = init_cli(h, tmp_path, "--no-start", "--reissue-certs")
+    env = si.read_env(tmp_path / "signalweave.env")
+    assert env["SW_API_BIND"] == env["SW_MQTT_BIND"] == "10.9.9.9" and "10.9.9.9" in env["SW_HOSTNAME"]
+    assert "10.9.9.9" in si.cert_names(h, tmp_path / "secrets" / "api.crt")
+    assert "reissued" in text and "secrets and certificates: kept" not in text

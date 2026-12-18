@@ -9,3 +9,4 @@ secrets/
 *.db-*
 *.egg-info/
 *.db.bak
+signalweave.env

@@ -23,6 +23,7 @@
 - The dashboard writes data with `textContent` only; no external assets.
 
 ## Commands
+- Server setup: `python scripts/signalweave_init.py` (`--check` is a read-only preflight, `--json` for machines; docs/DEPLOYMENT.md).
 - Setup: `uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"`
 - Tests: `.venv/bin/python -m pytest tests` (about 50 s). Real detector test: set `SW_TEST_MODEL`, `SW_TEST_IMAGE`.
 - Whole suite on PostgreSQL (experimental): `SW_TEST_DB=postgresql://user:pw@host:port/postgres .venv/bin/python -m pytest tests` (account may

@@ -342,3 +342,23 @@
   on real data"; no `aria-label` on the progress bars fails its check; the server summary ignoring `source` fails 2 API tests. The first browser
   run found a real fault, fixed: `display:flex` on the source line overrode `hidden`. Not measured: a real node going through the commands,
   other browsers, a screen reader, a Pi. `pi_quickstart.py` still writes its own config (not switched to `firstrun`).
+- [x] W3 server `init` command and read-only preflight (research/MARKET-AND-UX.md section 4; onboarding-1, health-ops-9, rf-and-fleet-8 preflight part,
+  camera-setup-9), 2026-12-18. Built: `scripts/signalweave_init.py` (`--check`, `--json`, `--node`, `--host`, `--no-start`, `--reset-admin`,
+  `--reissue-certs`; docs/DEPLOYMENT.md "Quick start"); it reuses `scripts/init_secrets.py` and `compose.secure.yml` (no second secrets
+  scheme). Two small changes to `init_secrets.py`: a file with unchanged content and mode is not rewritten (so a second run changes nothing,
+  not even a time stamp), and `ca.srl` is made 0600. No ADR: secrets stay where they were.
+  Verified by tests: `tests/test_server_init.py` (every check with a faked probe, including not-checked cases; JSON schema and closed ids;
+  no environment text in the JSON; preflight leaves the tree and `os.environ` unchanged and creates no directory; second run byte- and
+  time-identical with no new secret; a partial run completed; permissions; the password only on standard input, never in argv, env, files, the
+  settings file or the output of a second run; no account made when standard output is not a terminal; `--reset-admin` and
+  `--reissue-certs` only on request; an unknown admin state never creates or replaces an account).
+  Verified by running (rootless podman, amd64, ports 28901/28902, project `sw-w3-init`, torn down after): first run built the image,
+  started the stack and printed the credential on a pseudo-terminal; login over TLS with it returned 200 as admin and a wrong password 401;
+  the password was in no container log and no file; a second run printed no secret and left every file's hash and time unchanged;
+  `--reset-admin` made a password that logs in while the old one gives 401. `tests/compose_secure_smoke.sh` PASS and `tests/compose_smoke.sh`
+  PASS after the `init_secrets.py` change (run one at a time).
+  Not verified: Docker, arm64, a host without a LAN address, a real camera (the frame-rate probe is only run with a fake; OpenCV is not
+  installed here), NTP wording on non-systemd hosts, a Pi joining with the printed files. Limits: the files inside `secrets/` other than
+  `ca.key`, `ca.srl` and `clients.json` stay world-readable inside the 0700 directory (rootless container user ids; unchanged); the
+  `--reset-admin` hint does not repeat `--project` or `--secrets`; the `camera_fps` thresholds are our own; the node-conflict check sees
+  only accounts and, with `--core-db`, a database file readable on the same host.
