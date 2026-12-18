@@ -11,7 +11,8 @@ degraded) form one episode while the ok stretches between them are shorter than 
 the bad time inside the episode adds up to `raise_after_s`, so a sensor that is bad 240 s in every 300 s is raised, one
 short blip is not. A node that has been seen stays offline until it reports again, and a sensor that is
 on the list stays there until it reports ok again: silence beyond `sensor_window_days` (which only decides which
-sensors are looked at when none is listed yet and whose last report was not bad; a sensor removed for good is ignored by an admin), or pruned
+sensors are looked at when none is listed yet and whose last report was not bad; a sensor removed for good is
+ignored by an admin), or pruned
 `node.status` or events, does not make it healthy. Raised issues are rows of
 `attention_issues`, which is what makes an issue id stable across polls and restarts. While a node is offline one
 `node_offline` item stands for everything else on that node; once it reports again the item is hidden at once and does
