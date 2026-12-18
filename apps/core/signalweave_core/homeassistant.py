@@ -51,7 +51,9 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
         "data_source": data_source(core, now),
     }
     report = Attention(core).report(attention_reference(core, now))
-    quiet = Attention(core).silent_nodes() | {m["node"] for m in report["maintenance"] if m["node"]}
+    # only a whole node in maintenance quiets its advisories, not one sensor of it
+    quiet = (Attention(core).silent_nodes()
+             | {m["node"] for m in report["maintenance"] if m["node"] and m["sensor"] is None})
     values |= {"attention_errors": report["counts"]["error"], "attention_warnings": report["counts"]["warning"],
                "in_maintenance": report["counts"]["maintenance"],
                "restart_loops": len(restart_loops(core.node_status(attention_reference(core, now)), quiet))}

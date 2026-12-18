@@ -7,6 +7,9 @@ the spread (median absolute deviation, never below `MIN_SPREAD_DB`) taken the sa
 "unusual" when its median is more than `K` spreads and at least `MIN_DELTA_DB` away from the baseline. The text is a
 fixed sentence with the band label and a whole number of decibels.
 
+Each reading is compared with the cell of its own UTC hour. Readings flagged `overflow` or `rate_suspect` are left out,
+and `uncalibrated` ones are only compared with other uncalibrated ones (a different scale).
+
 Hours are UTC hours, said so in the text: local hours would move the cells twice a year in places with daylight saving.
 Nothing here is measured against a radio: the numbers it works on are whatever the sensor reported (a simulated one
 included: filter by provenance before calling). Judgement defaults, not tuned values; no accuracy or detection claim is
@@ -26,6 +29,7 @@ MIN_READINGS = 3  # readings in the newest hour
 K = 4.0  # spreads
 MIN_SPREAD_DB = 1.5
 MIN_DELTA_DB = 6.0
+UNTRUSTED_FLAGS = frozenset({"overflow", "rate_suspect"})  # readings with these never count, either side
 TEXT = "Band {band} is about {delta} dB {direction} than usual for this hour (UTC)."
 FIX = ("Nothing needs doing by itself. If the change is expected, ignore it; otherwise check what changed near the "
        "antenna. This is an experimental comparison against the node's own past readings, not a detector.")
@@ -41,7 +45,6 @@ def unusual_bands(events: Iterable[dict[str, Any]], now: datetime, *, min_days: 
     cells: dict[tuple, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))  # (node, band, hour) -> day
     newest: dict[tuple, list[float]] = defaultdict(list)
     since = now - timedelta(hours=1)
-    hour = (now - timedelta(minutes=30)).hour  # the UTC hour the newest readings belong to (their midpoint)
     before = since.replace(minute=0, second=0, microsecond=0)  # history ends before the hour the window starts in
     for e in events:
         if e["event_type"] != "rf.band_power":
@@ -53,9 +56,13 @@ def unusual_bands(events: Iterable[dict[str, Any]], now: datetime, *, min_days: 
         t = parse_ts(e["timestamp"])
         if t > now:  # a reading stamped ahead of core's clock is not evidence about this hour
             continue
-        key = (e["node_id"], band)
+        flags = set((e.get("quality") or {}).get("flags") or ())
+        if flags & UNTRUSTED_FLAGS:  # lost samples or doubtful rates: not evidence about the level
+            continue
+        # a calibrated and an uncalibrated level are different scales: never compared with each other
+        key = (e["node_id"], band, "uncalibrated" in flags)
         if t > since:
-            newest[key + (hour,)].append(float(power))
+            newest[key + (t.hour,)].append(float(power))  # each reading against the cell of its own UTC hour
         elif t < before:
             cells[key + (t.hour,)][t.date().isoformat()].append(float(power))
     items, ready = [], 0
@@ -69,7 +76,12 @@ def unusual_bands(events: Iterable[dict[str, Any]], now: datetime, *, min_days: 
         delta = median(now_values) - usual
         if abs(delta) >= max(MIN_DELTA_DB, K * spread):
             direction = "louder" if delta > 0 else "quieter"
-            items.append({"node": key[0], "band": key[1], "direction": direction, "delta_db": round(abs(delta)),
-                          "text": TEXT.format(band=key[1], delta=round(abs(delta)), direction=direction), "fix": FIX})
+            item = {"node": key[0], "band": key[1], "direction": direction, "delta_db": round(abs(delta)),
+                    "text": TEXT.format(band=key[1], delta=round(abs(delta)), direction=direction), "fix": FIX}
+            same = [i for i in items if (i["node"], i["band"]) == key[:2]]
+            if not same:
+                items.append(item)
+            elif same[0]["delta_db"] < item["delta_db"]:  # one card per band: the larger change
+                items[items.index(same[0])] = item
     return {"status": "unusual" if items else "usual" if ready else "not_enough_data", "cells": ready,
             "experimental": True, "items": items}

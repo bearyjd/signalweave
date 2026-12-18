@@ -109,9 +109,8 @@ def test_metrics_carry_the_new_states_and_keep_the_token(tmp_path):
 
 def rf_data(core, loud=True):
     for d in range(1, 11):
-        for m in (5, 20, 40):
-            put(core, "n1", "rf", "rf.band_power",  # the UTC hour of the newest readings' midpoint, on earlier days
-                (NOW - timedelta(minutes=30, days=d)).replace(minute=m, second=0, microsecond=0),
+        for back in (3, 10, 18, 25):  # the UTC hours the newest readings fall in, whichever side of the hour they are
+            put(core, "n1", "rf", "rf.band_power", NOW - timedelta(minutes=back, days=d),
                 {"band": "band-a", "power_dbm": -70.0, "noise_floor_dbm": -100.0, "occupancy": 0.1})
     for i in range(4):
         put(core, "n1", "rf", "rf.band_power", NOW - timedelta(minutes=5 * (i + 1)),
@@ -131,3 +130,15 @@ def test_the_rf_baseline_route_is_experimental_and_for_operators(tmp_path, loud)
         assert 'signalweave_rf_unusual_bands{node="n1"} 1' in body
     else:
         assert r["status"] in ("usual", "not_enough_data") and r["items"] == []
+
+
+def test_maintenance_on_one_sensor_keeps_the_nodes_restart_loop_advisory(tmp_path):
+    from signalweave_core.attention import Attention
+    from signalweave_core.attention import reference as attention_reference
+
+    def seed(core):
+        looping(core)
+        put(core, "n1", "cam", "sensor.health", NOW - timedelta(minutes=2), {"state": "ok"})
+        Attention(core).maintain("n1", "cam", 60, attention_reference(core, NOW), "admin", NOW)
+    c = client(build(tmp_path, seed))
+    assert [a["cause"] for a in c.get("/api/attention").json()["advisories"]] == ["restart_loop"]

@@ -80,7 +80,7 @@ def rf(when, power, band="band-a", node="n1"):
             "metadata": {"band": band, "power_dbm": power, "noise_floor_dbm": -100.0, "occupancy": 0.1}}
 
 
-def history(days_n=10, power=-70.0, *, hour=13):
+def history(days_n=10, power=-70.0, *, hour=14):
     out = []
     for d in range(1, days_n + 1):
         for m in (10, 30, 50):
@@ -263,3 +263,44 @@ def test_a_bad_edge_config_is_still_a_permanent_stop(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as e:
         edge_main.main()
     assert e.value.code == 78
+
+
+def test_maintenance_on_one_sensor_does_not_hide_the_nodes_restart_loop(tmp_path):
+    from signalweave_core.attention import Attention
+    from signalweave_core.attention import reference as attention_reference
+    now = datetime.now(timezone.utc)
+    core = CoreService(str(tmp_path / "c.db"), profile="production")
+    say(core, "n1", "n1-supervisor", "node.status", now - timedelta(minutes=1),
+        {"remote_settings": False, "commands_refused": 0, "restarts_recent": 3, "restart_backoff_s": 40.0})
+    say(core, "n1", "cam", "sensor.health", now - timedelta(minutes=2), {"state": "ok"})
+    att = Attention(core)
+    att.maintain("n1", "cam", 60, attention_reference(core, now), "admin", now)
+    msgs = dict(homeassistant.messages(core, now, ZoneInfo("UTC")))
+    assert msgs["signalweave/v1/state/restart_loops"] == "1"
+    core.close()
+
+
+def test_the_rf_window_across_an_hour_boundary_uses_each_readings_own_hour():
+    now = datetime(2026, 12, 18, 10, 20, tzinfo=timezone.utc)
+    ev = []
+    for d in range(1, 15):
+        for m in (5, 25, 45):
+            ev.append(rf(now.replace(hour=9, minute=m) - timedelta(days=d), -60.0))
+            ev.append(rf(now.replace(hour=10, minute=m) - timedelta(days=d), -40.0))
+    ev += [rf(now.replace(minute=m), -40.0) for m in (2, 8, 14)]  # exactly the usual level for hour 10
+    assert unusual_bands(ev, now)["status"] == "usual"
+
+
+def test_flagged_readings_are_not_baseline_evidence():
+    def flagged(e, *flags):
+        e["quality"] = {"score": 0.5, "flags": list(flags)}
+        return e
+    now = datetime(2026, 12, 18, 14, 20, tzinfo=timezone.utc)
+    old = [flagged(e, "uncalibrated") for e in history(9, -60.0)]
+    new = [flagged(e, "overflow") for e in recent(-40.0)]
+    assert unusual_bands(old + new, now)["status"] != "unusual"
+    # a rate_suspect newest hour against a clean history is no evidence either
+    new2 = [flagged(e, "rate_suspect") for e in recent(-40.0)]
+    assert unusual_bands(history(10, -60.0) + new2, now)["status"] == "not_enough_data"
+    # an uncalibrated history is not compared with calibrated readings
+    assert unusual_bands(old + recent(-40.0), now)["status"] == "not_enough_data"
