@@ -116,6 +116,9 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, outage_list: li
             gaps.append({"node_id": sid[0], "sensor_id": sid[1], "incomplete_hours": bad,
                          "minutes": round(sum((b - a).total_seconds() for a, b in mine.clipped(start, end)) / 60)})
     arrivals = sum(h["count"] for h in report)
+    reported = {int((parse_ts(e["timestamp"]) - start) // HOUR) for e in events
+                if e["event_type"] == "sensor.health" and e["sensor_id"].endswith("-cam")
+                and e["metadata"].get("state") in ("ok", "recovered") and start <= parse_ts(e["timestamp"]) < end}
     unusual = [h for h in report if h["status"].startswith("unusual")]
     high = sum(h["status"] == "unusual_high" for h in unusual)
     lines = [f"Arrivals: {arrivals} in the {hours} hours from {format_ts(start)} to {format_ts(end)}."]
@@ -125,14 +128,16 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, outage_list: li
                  f"Unusual hours: {len(unusual)} ({high} busier, {len(unusual) - high} quieter than usual).")
     lines.append(f"Hours not judged because a camera was down or silent: {counts['incomplete']}. "
                  "They are left out of the typical values." if counts["incomplete"]
-                 else "Every hour had camera data.")
+                 else f"Camera heartbeats seen in {len(reported)} of {hours} hours." if reported
+                 else "No camera reports seen, so missing data could not be checked.")
     if counts["insufficient_data"]:
         lines.append(f"Hours with too little history to judge: {counts['insufficient_data']}.")
     if gaps:
         lines.append("Sensors with gaps: " + ", ".join(f"{g['node_id']}/{g['sensor_id']} ({g['minutes']} min)"
                                                        for g in gaps) + ".")
     return {"window": {"start": format_ts(start), "end": format_ts(end), "hours": hours, "timezone": str(tz)},
-            "arrivals": arrivals, "visits": len(dwell), "dwell_median_s": median(dwell) if dwell else None,
+            "arrivals": arrivals, "camera_report_hours": len(reported),
+            "visits": len(dwell), "dwell_median_s": median(dwell) if dwell else None,
             "hours": report, "counts": {k: counts[k] for k in
                                         ("normal", "unusual_high", "unusual_low", "incomplete", "insufficient_data")},
             "unusual": unusual, "gaps": gaps, "rule": RULE, "lines": lines}

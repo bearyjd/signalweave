@@ -401,3 +401,22 @@ def test_history_skips_the_hour_that_never_happened_and_counts_the_repeated_hour
     d = build_digest(cars, ny, now=now, outage_list=[], first_day=date(2026, 11, 1), min_days=1)
     one = next(h for h in d["hours"] if h["local"] == "2026-11-08 01:00")
     assert one["typical"] == 3
+
+
+def test_digest_does_not_claim_camera_data_it_never_saw():
+    now = datetime(2026, 1, 14, 12, 5, tzinfo=UTC)
+    d = build_digest([], UTC, now=now, outage_list=[], first_day=None)
+    text = " ".join(d["lines"])
+    assert "Every hour had camera data" not in text and "No camera reports seen" in text
+    assert d["camera_report_hours"] == 0
+    cars = history(UTC, 14, 3)  # arrivals but no heartbeat at all
+    d = build_digest(cars, UTC, now=now, outage_list=[], first_day=date(2025, 12, 30))
+    assert "Every hour had camera data" not in " ".join(d["lines"]) and d["camera_report_hours"] == 0
+    # heartbeats in every hour of the window: the claim is a count of measured hours
+    hb = beats(now - 30 * H, now)
+    d = build_digest(hb, UTC, now=now, outage_list=outages(hb, now=now), first_day=None)
+    assert d["camera_report_hours"] == 24 and "Camera heartbeats seen in 24 of 24 hours." in d["lines"]
+    # heartbeats in half the window only (no outage found as the silence is before the first beat)
+    hb = beats(now - 12 * H, now)
+    d = build_digest(hb, UTC, now=now, outage_list=outages(hb, now=now), first_day=None)
+    assert d["camera_report_hours"] == 12 and "Camera heartbeats seen in 12 of 24 hours." in d["lines"]
