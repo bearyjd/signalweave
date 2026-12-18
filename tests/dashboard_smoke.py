@@ -774,6 +774,9 @@ def analytics_cards(page, tab, role: str) -> None:
         page.wait_for_function(
             "(w) => [...document.querySelectorAll('#baseline td')].map((t) => t.textContent).join('|') === w",
             arg="|".join(want))
+        page.wait_for_function(
+            "(w) => [...document.querySelectorAll('#digest li')].map((t) => t.textContent).join('|') === w",
+            arg="|".join(d["lines"]))
         cells = page.locator("#baseline td")
         tag = f"{role} analytics ({source})"
         check(f"{tag}: the grid has 7 rows of 24 cells, each with a text and an aria-label",

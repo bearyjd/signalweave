@@ -408,3 +408,15 @@
   Not done / not verified: a second real server or Pi set up from one profile; retention is not read back from a stack, so a saved profile has
   it only if you gave it; zones and presets are not in the profile (by design); IPv6 names are refused (as in `--host`); a sensor `real` means the
   preset of `use`, so a real camera or radio still needs `--set` by hand; no dashboard part, so no browser smoke run.
+- [x] W6 hour-of-week grid, 24-hour digest, outage-aware anomalies (research/MARKET-AND-UX.md section 4; analytics-alerts-2, -1, -5), 2026-12-18,
+  branch feature/w6-analytics. Experimental, not checked on real data. Built: `signalweave_analytics.spans` (`Spans`, the one outage rule),
+  `outages()` (the stretches `incomplete_days` now derives its days from; behaviour unchanged, checked against a copy of the old code on 60
+  random histories), `hour_of_week_baseline(outages=...)` (an outage hour leaves out one cell on one day, not the day; `cell_days`,
+  `outage_hours`), `digest.py` (`hour_report`, `build_digest`), `GET /api/digest`, Activity cards "Last 24 hours" and "Typical arrivals by hour
+  of week". No new event type or metadata key. Not done, by decision: delivery of the digest (email, push, webhook, MQTT: owner decision,
+  4.3), storing it. `/api/progress` still projects `complete_on` from whole-day gaps while its `cells_ready` uses the hour-level baseline.
+  Verified: tests/test_digest.py (property tests: 40 random worlds for the hourly report and 25 for the baseline in 6 zones including
+  +05:30, -03:30 and southern DST, near spring-forward and fall-back days, against a reference that walks real UTC hours; clock steps back
+  and forward; a long downtime; 23- and 25-hour days; the missing and the repeated hour), tests/test_digest_api.py (roles, bad arguments,
+  an outage on real data through the API). Mutation checks: 17 mutants of the new code, 15 caught by the tests, 2 equivalent (merging of touching
+  stretches, clipping an outage end to now: neither changes any answer). Browser results: see the smoke note below.
