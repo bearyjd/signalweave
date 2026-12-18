@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS attention_issues (
 CREATE TABLE IF NOT EXISTS attention_ignored (
   issue_id TEXT COLLATE "C" PRIMARY KEY, actor TEXT NOT NULL, at TEXT COLLATE "C" NOT NULL,
   expires TEXT COLLATE "C" NOT NULL);
+CREATE TABLE IF NOT EXISTS attention_maintenance (
+  node_id TEXT COLLATE "C" NOT NULL, sensor_id TEXT COLLATE "C" NOT NULL, actor TEXT NOT NULL,
+  at TEXT COLLATE "C" NOT NULL, expires TEXT COLLATE "C" NOT NULL, PRIMARY KEY (node_id, sensor_id));
 CREATE TABLE IF NOT EXISTS rollup_weather (
   bucket TEXT COLLATE "C" PRIMARY KEY, observations BIGINT NOT NULL, raining BIGINT NOT NULL);
 

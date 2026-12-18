@@ -32,7 +32,7 @@ from signalweave_analytics import (
     zone_counts,
 )
 from signalweave_core import CoreService
-from signalweave_core.attention import IGNORE_HOURS, Attention
+from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands
 from signalweave_events import format_ts, parse_ts
@@ -358,6 +358,35 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return {"removed": Attention(c).unignore(str(body.get("id", ""))[:64], now(), who["name"])}
         except KeyError:
             raise HTTPException(404, "no such issue") from None
+
+    @app.get("/api/attention/maintenance")
+    def attention_maintenance(who=Depends(viewer), c: CoreService = Depends(core)):
+        """What is in maintenance now, and the bounds (minutes) an admin may set."""
+        low, high, default = MAINTENANCE_MINUTES
+        return {"min_minutes": low, "max_minutes": high, "default_minutes": default,
+                "items": Attention(c).maintenance(reference(c))}
+
+    @app.post("/api/attention/maintenance")
+    def attention_maintenance_set(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        low, high, default = MAINTENANCE_MINUTES
+        minutes = body.get("minutes", default)
+        if type(minutes) is not int or not low <= minutes <= high:
+            raise HTTPException(422, f"minutes must be a whole number from {low} to {high}")
+        node, sensor = body.get("node"), body.get("sensor") or ""
+        if not isinstance(node, str) or not isinstance(sensor, str) or len(node) > 64 or len(sensor) > 64:
+            raise HTTPException(422, "node must be a node id (and sensor, if given, a sensor id)")
+        try:
+            until = Attention(c).maintain(node, sensor, minutes, reference(c), who["name"], now())
+        except KeyError:
+            raise HTTPException(404, "no such node or sensor") from None
+        return {"until": format_ts(until)}
+
+    @app.post("/api/attention/maintenance/end")
+    def attention_maintenance_end(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = body.get("node"), body.get("sensor") or ""
+        if not isinstance(node, str) or not isinstance(sensor, str) or len(node) > 64 or len(sensor) > 64:
+            raise HTTPException(422, "node must be a node id (and sensor, if given, a sensor id)")
+        return {"removed": Attention(c).end_maintenance(node, sensor, now(), who["name"])}
 
     @app.get("/api/commands")
     def commands(who=Depends(operator), c: CoreService = Depends(core)):

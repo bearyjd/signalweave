@@ -187,6 +187,52 @@ function attentionItem(i) {
   }
   return li;
 }
+// Maintenance: a node or sensor taken offline on purpose. Not "ignore": it is listed here with the end time the server
+// states, whatever it raises is left out of the list above, and it ends by itself.
+async function endMaintenance(m, button) {
+  button.disabled = true;
+  try { await api("/api/attention/maintenance/end", { method: "POST", body: JSON.stringify({ node: m.node, sensor: m.sensor }) }); attentionShown = null; await drawAttention(); }
+  catch (e) { rethrowSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
+}
+function maintenanceItem(m) {
+  const li = el("li");
+  li.append(el("p", `${m.node}${m.sensor ? " / " + m.sensor : ""}: ${m.text}${m.held ? ` (${m.held} item${m.held === 1 ? "" : "s"} held back)` : ""}`));
+  if (me.role === "admin") {
+    const b = el("button", "End maintenance", "quiet");
+    b.type = "button";
+    b.setAttribute("aria-label", `End maintenance: ${m.node} ${m.sensor || ""}`.replace(/ +/g, " "));
+    b.onclick = () => endMaintenance(m, b);
+    li.append(b);
+  }
+  return li;
+}
+// The admin's control: the targets are the nodes and sensors core has heard from (the list of the Overview).
+function drawMaintenanceTools(sensors) {
+  const sel = $("#maintnode");
+  const targets = [...new Set(Object.values(sensors).map((v) => v.node_id))].sort().flatMap((n) =>
+    [[n, ""], ...Object.entries(sensors).filter(([, v]) => v.node_id === n).map(([k]) => [n, k.startsWith(n + "/") ? k.slice(n.length + 1) : k]).sort()]);
+  const key = JSON.stringify(targets);
+  if (sel.dataset.key === key) return;
+  sel.dataset.key = key;
+  const keep = sel.value;
+  sel.replaceChildren(...targets.map(([n, s]) => {
+    const o = el("option", s ? `${n} / ${s} (sensor only)` : `${n} (whole node)`);
+    o.value = JSON.stringify([n, s]);
+    return o;
+  }));
+  if (keep) sel.value = keep;
+}
+async function startMaintenance() {
+  const msg = $("#maintmsg");
+  msg.textContent = "";
+  if (!$("#maintnode").value) return;
+  const [node, sensor] = JSON.parse($("#maintnode").value);
+  try {
+    await api("/api/attention/maintenance", { method: "POST", body: JSON.stringify({ node, sensor, minutes: Number($("#maintminutes").value) }) });
+    attentionShown = null; await drawAttention();
+  } catch (e) { rethrowSignedOut(e); msg.textContent = `Could not change that: ${e.message}`; }
+}
+$("#maintstart").onclick = startMaintenance;
 function renderAttention(a) {
   const box = $("#attention");
   box.replaceChildren();
@@ -209,6 +255,12 @@ function renderAttention(a) {
     else if (g.suppressed) box.append(el("p", `${g.suppressed} more item${g.suppressed === 1 ? "" : "s"} on this node ${g.suppressed === 1 ? "is" : "are"} hidden while it is offline.`, "muted"));
   }
   if (live.length && checking) box.append(checking);
+  if (a.maintenance && a.maintenance.length) {
+    box.append(el("h3", "In maintenance"));
+    const ul = el("ul");
+    a.maintenance.forEach((m) => ul.append(maintenanceItem(m)));
+    box.append(ul);
+  }
   const ignored = a.nodes.flatMap((g) => g.issues.filter((i) => i.ignored));
   if (ignored.length) {
     const d = el("details");
@@ -223,7 +275,7 @@ async function drawAttention(data) {
   const a = data || await api("/api/attention");
   attentionAsOf = a.generated;
   attentionStatus(false);
-  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes]);
+  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes, a.maintenance]);
   if (key === attentionShown) return;
   attentionShown = key;
   renderAttention(a);
@@ -327,6 +379,7 @@ async function overview() {
     api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; })]);
   if (attention) await drawAttention(attention);
   else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
+  if (me.role === "admin") drawMaintenanceTools(sensors);
   const list = Object.entries(sensors);
   // real and simulated data are never added together here: with both, the figures are the real data's, and say so
   const summary = firstSummary.provenance.mixed ? await api("/api/summary?days=1&source=real") : firstSummary;
@@ -590,11 +643,12 @@ function forget() {
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
-    "#chain", "#audit", "#lab", "#attention", "#attentionstatus"].forEach((s) => $(s).replaceChildren());
+    "#chain", "#audit", "#lab", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   attentionShown = null;
   attentionAsOf = null;
+  delete $("#maintnode").dataset.key;
   URL.revokeObjectURL($("#preview").src);
   $("#preview").removeAttribute("src");
   $("#zonename").value = "";

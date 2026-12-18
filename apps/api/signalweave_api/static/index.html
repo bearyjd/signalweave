@@ -26,7 +26,15 @@
     <p id="overview-source" class="sourceline" hidden></p>
     <div class="card" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>
       <p id="attentionstatus" class="muted" aria-live="polite"></p>
-      <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div></div>
+      <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div>
+      <div class="admin" hidden>
+        <p><label>Taking offline on purpose: <select id="maintnode"></select></label>
+          <label>for <select id="maintminutes"><option value="60">1 hour</option><option value="240" selected>4 hours</option>
+            <option value="480">8 hours</option><option value="1440">24 hours</option></select></label>
+          <button id="maintstart" type="button">Put in maintenance</button></p>
+        <p id="maintmsg" class="error" role="alert"></p>
+        <p class="muted">While in maintenance a node or sensor is listed above, not as a problem. It is checked normally again when the time ends. Server-wide items, clock problems and a second install of the same node are never held back.</p>
+      </div></div>
     <div id="stats" class="stats"></div>
     <div class="card" id="presencecard" hidden><h2>Household presence</h2><table id="presence"></table></div>
     <div class="card" id="zonecard" hidden><h2>Property zones</h2><div id="zones-map"></div>
