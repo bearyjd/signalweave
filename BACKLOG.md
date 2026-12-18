@@ -362,3 +362,16 @@
   `ca.key`, `ca.srl` and `clients.json` stay world-readable inside the 0700 directory (rootless container user ids; unchanged); the
   `--reset-admin` hint does not repeat `--project` or `--secrets`; the `camera_fps` thresholds are our own; the node-conflict check sees
   only accounts and, with `--core-db`, a database file readable on the same host.
+- [x] W4 maintenance and off-by-hand mode (research/MARKET-AND-UX.md section 4; health-ops-5, shutdown-marker part not built), 2026-12-18,
+  on branch `feature/w4-maintenance`, synthetic data only, no hardware. An admin puts a node (whole) or one sensor in maintenance for 15 to
+  1440 minutes (default 240; judgement, not measured; ADR-0019): the panel lists it as "In maintenance until <time>" with a count of what it
+  holds back, the items leave the list, and the node is not counted toward `ingest_silent` or "checking". It is a view over the stored issues,
+  so ending it (time or admin) shows what still stands at once with its true start. Never held back: `node_conflict`, `clock_suspect`,
+  `server_clock`, `ingest_silent`. Not "ignore" (docs/DEPLOYMENT.md). Table `attention_maintenance` (SQLite and PostgreSQL schema; PostgreSQL
+  not run), API `GET/POST /api/attention/maintenance`, `POST .../end` (admin to set, viewer reads), audit `attention.maintenance_started/ended`,
+  dashboard control and rows. The end time is in the `attention.py` time table and `_rebase`.
+  Verified by: `tests/test_attention_maintenance.py` (10), the API test in `tests/test_attention_api.py`, the fuzz model (maintenance
+  started, ended and expired in every family; `tests/test_attention_fuzz.py`, 360 scenarios), 8 new mutants in `scripts/attention_mutants.py`
+  (each caught, run with SW_FUZZ_SCENARIOS=240 to 360), and 12 smoke checks in `tests/dashboard_smoke.py` (seven of them fail when the
+  dashboard is broken on purpose). Left: a clean-shutdown marker (`shutdown` key, an event-schema change); the full mutant list was not rerun
+  after this change (only the new ones); PostgreSQL run of the new table.

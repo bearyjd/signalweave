@@ -657,3 +657,24 @@ backlog limit and the wording are not: they can change without a migration.
 copy needs the same evaluation to run elsewhere. Cost on a synthetic year (about 950,000 events) is about 12 ms; see
 BACKLOG.md.
 
+### ADR-0019: Maintenance is a view over the needs-attention list, not a state of it
+Status: accepted (W4 of research/MARKET-AND-UX.md).
+
+**Context.** An operator who unplugs a node on purpose gets an alert storm, and a way to silence it must not leave the
+list wrong afterwards (a failure that began during the work and went on after it).
+
+**Decision.**
+1. A maintenance row (`attention_maintenance`: node, sensor or "", actor, set time, end time) is applied only when the
+   list is built (`report`) and when the "server item" and "checking" inputs are collected (`conditions`). The stored
+   issues, their hold and their clearing are never changed by it, so what still stands at the end is shown at once with
+   its real `first_seen`, and a sensor that is still failing is raised as usual. This is why it is distinct from ignore,
+   which is a mark on one stored issue and is dropped when that issue clears.
+2. The end time is a stored time fact in the one table of `attention.py`: moved by `_rebase` on a step back of core's
+   clock, left alone by a forward gap (its time is up), read only through `_maintained`; a stored end further ahead than
+   the longest maintenance is not on.
+3. Bounds: 15 minutes (`stale_after_s`), 24 hours (an operator can see through a day; setting again is audited), default
+   4 hours. Judgement, not measured.
+4. `node_conflict`, `clock_suspect`, `server_clock` and `ingest_silent` are never held back.
+
+**Consequences.** Reversible: drop the table and the view code. Nothing is added to the event schema or the privacy
+rules; the audit has two new record kinds.

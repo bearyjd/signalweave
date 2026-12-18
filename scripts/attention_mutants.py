@@ -179,6 +179,30 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
         ("        issued = parse_ts(stamp) if stamp else now  # the list's copy",
          "        issued = parse_ts(self.db.execute('SELECT issued FROM node_commands WHERE node_id=? AND seq=?', "
          "(node, row[1])).fetchone()[0])  # the list's copy")],
+    # -- W4 maintenance (a view over the stored issues; a time fact like an ignore's expiry)
+    "TIME_maintenance_not_moved_by_a_step_back": [
+        ("(format_ts(parse_ts(made) + step), format_ts(parse_ts(expires) + step),\n"
+         "                                     node, sensor))",
+         "(format_ts(parse_ts(made) + step), expires,\n                                     node, sensor))")],
+    "W4_maintenance_never_ends": [
+        ("if now < until <= top:", "if until <= top:")],
+    "W4_maintenance_hides_what_it_must_not": [
+        ('NOT_MAINTAINABLE = frozenset({"node_conflict", "clock_suspect", "server_clock", "ingest_silent"})',
+         "NOT_MAINTAINABLE = frozenset()")],
+    "W4_a_node_in_maintenance_joins_the_server_item": [
+        ('if redact(node)[:64] not in clocks and (node, "") not in maint:', "if redact(node)[:64] not in clocks:")],
+    "W4_checking_waits_for_a_node_in_maintenance": [
+        ('if resumed and self._rebased(newest, gap) and (node, "") not in maint:',
+         "if resumed and self._rebased(newest, gap):")],
+    "W4_a_sensors_maintenance_holds_the_whole_node": [
+        ("else (node, sensor) if sensor and (node, sensor) in maint \\\n                    else None",
+         "else (node, sensor) if any(n == node for n, _ in maint) \\\n                    else None")],
+    "W4_what_stood_under_a_silent_node_stays_counted": [
+        ('                g["suppressed"] = 0\n', "                pass\n")],
+    "W4_maintenance_ends_the_issue": [
+        ("                    held[scope] = held.get(scope, 0) + 1",
+         "                    held[scope] = held.get(scope, 0) + 1\n"
+         "                    self.db.execute(\"DELETE FROM attention_issues WHERE issue_id=?\", (i[\"id\"],))")],
 }
 
 

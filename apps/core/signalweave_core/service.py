@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS attention_issues (
   severity TEXT NOT NULL, first_seen TEXT NOT NULL, clear_since TEXT);
 CREATE TABLE IF NOT EXISTS attention_ignored (
   issue_id TEXT PRIMARY KEY, actor TEXT NOT NULL, at TEXT NOT NULL, expires TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS attention_maintenance (
+  node_id TEXT NOT NULL, sensor_id TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL, expires TEXT NOT NULL,
+  PRIMARY KEY (node_id, sensor_id));
 """
 
 # Rain per 15 minutes of UTC (ADR-0015). Triggers keep it, so that no delete can leave a total behind:
