@@ -36,6 +36,9 @@
         <p class="muted">While in maintenance a node or sensor is listed above, not as a problem. It is checked normally again when the time ends. Server-wide items, clock problems and a second install of the same node are never held back.</p>
       </div></div>
     <div id="stats" class="stats"></div>
+    <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
+      <ul id="privacy" aria-labelledby="privacytitle"></ul>
+      <p class="muted">Computed from this server's own settings. Retention is applied by a sweep, so data can outlive its limit by a short while.</p></div>
     <div class="card" id="presencecard" hidden><h2>Household presence</h2><table id="presence"></table></div>
     <div class="card" id="zonecard" hidden><h2>Property zones</h2><div id="zones-map"></div>
       <p class="muted">As reported by the camera. Privacy masks are never shown here.</p>
@@ -63,9 +66,6 @@
         <option value="all">Real and simulated together</option></select></label>
       <span id="sourcenote"></span>
     </div>
-    <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
-      <ul id="privacy" aria-labelledby="privacytitle"></ul>
-      <p class="muted">Computed from this server's own settings. Retention is applied by a sweep, so data can outlive its limit by a short while.</p></div>
     <div class="card" id="progresscard" hidden><h2>Learning progress</h2><ul id="progress" class="progress"></ul>
       <p class="muted">What the unusual-days and hour-of-week views have collected so far, against what they need.</p></div>
     <div class="card"><h2>Vehicle arrivals per day</h2><div id="arrivals" class="chart"></div></div>
@@ -104,8 +104,8 @@
       <p id="consentmsg" class="muted"></p>
       <h3>Forget</h3>
       <form id="forgetform" class="row">
-        <label>From (UTC) <input type="date" name="since"></label>
-        <label>Until (UTC, exclusive) <input type="date" name="until"></label>
+        <label>From (UTC) <input type="date" name="forget_since"></label>
+        <label>Until (UTC, exclusive) <input type="date" name="forget_until"></label>
         <label>Sensor <input name="sensor" maxlength="128" pattern="[A-Za-z0-9_.\-]{1,128}"></label>
         <label>Zone <input name="zone" maxlength="32" pattern="[A-Za-z][A-Za-z0-9 _\-]{0,31}"></label>
         <button type="button" id="forgetcount">Count</button>

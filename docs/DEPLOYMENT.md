@@ -617,3 +617,17 @@ then `sudo apparmor_parser -r /etc/apparmor.d/mosquitto`. With this on one Ubunt
 ## Not done
 Disk encryption, log rotation, chrony setup, image signing, automatic certificate rotation,
 resource limits (set them after measuring real workloads).
+
+## Privacy controls (experimental)
+
+The Overview shows "What this install stores" to every signed-in role: retention days per category, whether identifiers
+are stored, and when each consent ends. Admins get "Privacy controls" on the Admin tab (ADR-0020):
+
+- *Retention level* `minimal`, `standard` or `extended` sets the days table; it applies at the next sweep and never brings
+  back what was already deleted.
+- *Consent deadlines* of 30, 90 or 365 days per sensor. After the deadline core queues a settings command that turns the
+  sensor off (it needs the node to have settings pushes on). Renewing sets a new deadline and does not turn the sensor back
+  on; use the adapter switch for that.
+- *Forget* deletes events for a time range, a sensor or a zone. Press Count first (nothing is changed or logged), then
+  Forget; the deletion is refused if the count changed in between and is recorded in the audit log as `privacy.forgotten`.
+  Backups made earlier still hold the data.

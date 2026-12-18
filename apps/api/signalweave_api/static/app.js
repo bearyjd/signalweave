@@ -677,8 +677,8 @@ let forgetPlan = null;  // what the last count said: the exact request that Forg
 function forgetBody() {
   const f = $("#forgetform"), v = (n) => f[n].value.trim();
   const body = {};
-  if (v("since")) body.since = `${v("since")}T00:00:00Z`;
-  if (v("until")) body.until = `${v("until")}T00:00:00Z`;
+  if (v("forget_since")) body.since = `${v("forget_since")}T00:00:00Z`;
+  if (v("forget_until")) body.until = `${v("forget_until")}T00:00:00Z`;
   if (v("sensor")) body.sensor = v("sensor");
   if (v("zone")) body.zone = v("zone");
   return body;

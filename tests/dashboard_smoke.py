@@ -63,11 +63,11 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "storage", "nodes", "adapters", "cmdmsg", "commands",
-      "retention", "retentionmsg", "datamsg", "privacy", "levelmsg", "consents", "consentmsg", "forgetmsg",
+      "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "lab", "maintnode", "maintmsg"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, "
-                                   + "#maintenancetools, #privacycard, .admin")]
+                                   + "#maintenancetools, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
@@ -1121,7 +1121,7 @@ def main() -> None:
         # (the two 500s of the attention panel are made up by attention_panel to see its failure messages)
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
-                    (500, "/api/attention/maintenance")}
+                    (500, "/api/attention/maintenance"), (409, "/api/privacy/forget")}
         unexpected = sorted(set(bad_responses) - expected)
         check("no unexpected failed requests", not unexpected, unexpected or "")
         check("no script errors", not page_errors, page_errors or "")

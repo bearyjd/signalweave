@@ -678,3 +678,39 @@ list wrong afterwards (a failure that began during the work and went on after it
 
 **Consequences.** Reversible: drop the table and the view code. Nothing is added to the event schema or the privacy
 rules; the audit has two new record kinds.
+
+### ADR-0020: The privacy surface: levels, expiring consent and forget, all kept in core
+Status: accepted (W7 of research/MARKET-AND-UX.md; privacy-consent-2, -3, -4, -6). Experimental.
+
+**Context.** An owner should be able to read what the install keeps, shorten it, put an end date on collection about
+people or places, and delete by range, sensor or zone, without a new store of personal data and without a remote command
+that could start collection (ADR-0010).
+
+**Decision.**
+1. *Statement.* `GET /api/privacy` (any role) builds fixed sentences from the real retention days, the profile and the
+   consent records. No free text reaches a sentence: numbers, node and sensor ids (label-shaped, checked against what the
+   node reported) and times only.
+2. *Levels.* A closed list (`minimal`, `standard`, `extended`) of concrete day tables in `privacy_surface.LEVELS`; standard
+   is the default table. Setting one calls `set_retention` (so it is audited as `retention.changed`, plus `retention.level`)
+   and takes effect at the next sweep. Nothing is restored: a sweep deletes, a later longer level only keeps what remains.
+   A hand-edited table reads as `custom`.
+3. *Consent.* A deadline of 30, 90 or 365 days per (node, sensor), in the `settings` table under `consents`. Only a stop
+   exists as a command: when the deadline passes, `consent_sweep` (in core's loop) marks it expired for good and queues the
+   existing settings command that turns that adapter off, retried every 10 minutes until the node reports it applied.
+   Renewal is an explicit admin action and never turns anything on; the admin's ordinary adapter switch does that, so the
+   new direction stays a deliberate act. Core cannot make a node stop that has pushes off or is offline; it says "stop
+   sent, waiting" and the needs-attention list still shows the node.
+4. *Consent clock.* Judged by the wall clock but never earlier than the latest time seen (`consent_seen`), which only
+   moves by steps of up to 7 days: a clock set back cannot revive or stretch a consent, a clock set forward ends it early
+   (the safe side), and one wild reading cannot hold the clock in the future for good. Expiry is a latch (state
+   `expired`), so no later reading un-expires it.
+5. *Forget.* One request counts (changes nothing, not even the audit log); a second with `confirm: "forget"` and the
+   counted number deletes inside one transaction and refuses with 409 if the count has moved. Filters: time range,
+   sensor id, zone, at least one. Audit-stage events and `audit.*` events are never deleted by it; the audit log records
+   `privacy.forgotten` with the filter and the count. The existing `/api/delete` stays.
+
+**Not built.** The login-free notice page and first-run all-off screen (privacy-consent-5, -7: owner decision). Core
+does not know which sensors "need" consent; the dashboard suggests a deadline for gps, wifi, ble, presence and camera
+sensors and lets an admin set one on any known sensor.
+
+**Consequences.** Reversible: the new records live in `settings` and the audit log; no schema or envelope change.
