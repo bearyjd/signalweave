@@ -431,7 +431,7 @@ class CoreService:
         if row[2] is None:
             return "no_previous"
         mine = _touched(json.loads(row[0]))
-        for later_seq, settings, state, reverts in self.db.execute(
+        for _later, settings, _state, reverts in self.db.execute(
                 "SELECT c.seq, c.settings, c.state, m.reverts FROM node_commands c LEFT JOIN node_command_meta m "
                 "ON m.node_id=c.node_id AND m.seq=c.seq WHERE c.node_id=? AND c.seq>? "
                 "AND c.state IN ('pending', 'applied') ORDER BY c.seq", (node, seq)).fetchall():

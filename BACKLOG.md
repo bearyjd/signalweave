@@ -408,3 +408,18 @@
   Not done / not verified: a second real server or Pi set up from one profile; retention is not read back from a stack, so a saved profile has
   it only if you gave it; zones and presets are not in the profile (by design); IPv6 names are refused (as in `--host`); a sensor `real` means the
   preset of `use`, so a real camera or radio still needs `--set` by hand; no dashboard part, so no browser smoke run.
+
+- [x] W9 per-node push results and revert (research/MARKET-AND-UX.md health-ops-6; ADR-0020), 2026-12-18, on branch
+  `feature/w9-push-results`, synthetic data only, no hardware. Admin shows each node's newest settings change as Applied, Refused by the
+  node (with its closed reason), No answer yet or Timed out (`GET /api/pushes`, `result`/`result_text` in `/api/commands`; no new event
+  key: the words are `PUSH_RESULTS`). An admin can revert an applied push (`POST /api/nodes/{node}/settings/revert`): a NEW command with
+  its own sequence number, expiry and signature carrying the value the node reported before (kept in `node_command_meta`, no migration), audited
+  (`reverts`); refused with a fixed reason when not applied, already reverted, superseded by a newer change to the same sensors, or the
+  earlier value was unknown. A node that did not apply shows through the existing `push_refused` item only; an offline node shows No answer
+  yet then Timed out and raises nothing. Verified by: `tests/test_push_results.py` (19: offline node, partial application, refusal,
+  stale/double/superseded revert, roles, audit chain, a node round trip where the replayed old command is refused, retention; three
+  mutations of the revert checks each fail it), and in a browser (Playwright, 30-day simulated database, admin and viewer): 4 new checks in
+  `tests/dashboard_smoke.py` (an applied push is seeded straight into the database with SW_CORE_DB and SW_CORE_PYTHON, since no node is
+  connected), 186 passed, 0 failed, 2 not run; breaking the Revert button, a result word or the "not applied" check each fails a check.
+  Not done: reverting more than one change at once; automatic revert when a node looks unhealthy (an admin chooses); a revert of zones
+  for a camera that had none; PostgreSQL run (the new table is in both schemas but only SQLite ran); the two-host scripts.

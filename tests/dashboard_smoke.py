@@ -63,7 +63,7 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
-      "cmdmsg", "commands", "retention", "retentionmsg", "datamsg", "chain", "audit", "lab", "maintnode", "maintmsg"]
+      "cmdmsg", "commands", "pushresults", "retention", "retentionmsg", "datamsg", "chain", "audit", "lab", "maintnode", "maintmsg"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
                                    + "#maintenancetools, .admin")]
@@ -355,6 +355,47 @@ def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     check("failed logout: the made-up 500 was seen", (500, "/api/logout") in bad_responses)
     if (500, "/api/logout") in bad_responses:
         bad_responses.remove((500, "/api/logout"))
+
+
+def revert_push_check(page, tab):
+    """A push the node applied (seeded straight into core's database, SW_CORE_DB: no node is connected here) can be
+    reverted from the dashboard, as a new command."""
+    db, py = os.environ.get("SW_CORE_DB"), os.environ.get("SW_CORE_PYTHON")
+    if not (db and py):
+        not_run("write: an applied push is reverted from the dashboard", "SW_CORE_DB and SW_CORE_PYTHON are not set")
+        return
+    adapters = page.request.get(URL + "/api/adapters").json()
+    node, sensor = adapters[0]["node_id"], adapters[0]["sensor_id"]
+    seed = """
+import json, sys
+from datetime import datetime, timezone
+from signalweave_core import CoreService
+from signalweave_events import make_event
+db, node, sensor = sys.argv[1:]
+core, when = CoreService(db), datetime.now(timezone.utc)
+seq = core.queue_command(node, {"adapters": {sensor: {"enabled": False}}}, when, "seed",
+                         previous={"adapters": {sensor: {"enabled": True}}})
+reply = make_event(sensor_id=node + "-supervisor", node_id=node, event_type="node.command", when=when,
+                   adapter="synthetic", synthetic=True, event_id="smoke-%d" % seq, retention_category="long",
+                   metadata={"seq": seq, "result": "applied"})
+assert core.ingest(json.dumps(reply.to_dict()), when) == "accepted"
+print(seq)
+"""
+    import subprocess
+
+    seq = int(subprocess.run([py, "-c", seed, db, node, sensor], check=True, capture_output=True, text=True).stdout)
+    tab("Overview")
+    tab("Admin")
+    row = page.locator("#commands tr", has_text="seed")
+    check("write: an applied push shows Applied and a Revert button",
+          "Applied" in row.inner_text() and row.locator("button:has-text('Revert')").count() == 1, row.inner_text())
+    page.once("dialog", lambda d: d.accept())
+    row.locator("button:has-text('Revert')").click()
+    expect(page.locator("#cmdmsg")).to_contain_text("Revert sent")
+    expect(page.locator("#commands")).to_contain_text(f"revert of {seq}")
+    check("write: after the revert the old row has no Revert button and the per-node result is pending",
+          page.locator("#commands tr", has_text="seed").locator("button:has-text('Revert')").count() == 0
+          and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
 
 
 def role_handover(page, tab, signed_out: list[bool]) -> None:
@@ -1082,7 +1123,7 @@ def main() -> None:
             tab("Admin")
             page.click("#adapters button:has-text('Disable')")
             expect(page.locator("#cmdmsg")).to_contain_text("Sent")
-            expect(page.locator("#commands")).to_contain_text("pending")
+            expect(page.locator("#commands")).to_contain_text("No answer yet")
             tab("Overview")
             page.click("#zoneedit")
             for x, y in ((80, 80), (240, 80), (160, 200)):
@@ -1091,10 +1132,21 @@ def main() -> None:
             page.click("#zoneadd")
             page.click("#zonesend")
             expect(page.locator("#zonemsg")).to_contain_text("Sent")
-            sent = page.request.get(URL + "/api/commands").json()
+            sent = [c for c in page.request.get(URL + "/api/commands").json() if c["actor"] != "seed"]
+            tab("Admin")
+            expect(page.locator("#pushresults")).to_contain_text("No answer yet")
+            check("write: the per-node result of an unanswered push says no answer yet",
+                  "No answer yet" in page.inner_text("#pushresults") and "Revert" not in page.inner_text("#commands"),
+                  page.inner_text("#pushresults"))
             kinds = sorted(k for c in sent for k in c["settings"])
             check("write: switching an adapter and sending zones queue two commands",
                   kinds == ["adapters", "zones"] and all(c["state"] == "pending" for c in sent), kinds)
+            node = sent[0]["node_id"]
+            r = page.request.post(f"{URL}/api/nodes/{node}/settings/revert", data=json.dumps({"seq": sent[0]["seq"]}),
+                                  headers={"x-signalweave": "1", "content-type": "application/json"})
+            check("write: a push the node has not applied cannot be reverted (409, fixed text)",
+                  r.status == 409 and "Only a change the node applied" in r.json().get("detail", ""), r.status)
+            revert_push_check(page, tab)
 
         signed_out[0] = True
         page.click("#logout")

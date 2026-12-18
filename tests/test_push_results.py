@@ -8,7 +8,6 @@ from signalweave_core.attention import Attention
 from signalweave_core.service import Unrevertable
 from signalweave_events import format_ts, make_event
 from signalweave_events.commands import PUSH_RESULTS, REVERT_REFUSALS
-
 from test_remote_settings import Rig, at, wire
 
 T0 = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
@@ -175,8 +174,8 @@ def test_a_stale_revert_is_refused_once_a_newer_change_touches_the_same_sensor(c
     with pytest.raises(Unrevertable) as exc:
         core.revert_command("n1", first, t(20), "admin")
     assert exc.value.code == "superseded"
-    other = push(core, settings={"adapters": {"s2": {"enabled": False}}}, previous={"adapters": {"s2": {"enabled": True}}},
-                 when=30)
+    s2 = {"adapters": {"s2": {"enabled": True}}}
+    other = push(core, settings={"adapters": {"s2": {"enabled": False}}}, previous=s2, when=30)
     answer(core, "n1", other, "applied", when=t(31))  # a different sensor does not make the second one stale
     assert core.revert_command("n1", second, t(40), "admin") > other
 

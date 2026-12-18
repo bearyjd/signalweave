@@ -352,6 +352,11 @@ An admin can switch adapters on and off and redraw camera zones from the dashboa
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
 nodes". A command that is not answered within an hour expires.
+- **Result per node, and revert (ADR-0020):** Admin shows each node's newest change as Applied, Refused by the
+  node (with its reason), No answer yet, or Timed out. An admin can press Revert on a change the node applied: that
+  sends a new command with the value the node reported before (never a repeat of the old command), and shows its own
+  result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
+  sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
 - **Upgrading an existing deployment:** run `scripts/init_secrets.py secrets` again on the server (it only adds
   the new keys and ACL lines), then restart the broker and recreate core and the API. Core now mounts
   `secrets/commands`, so it will not start until that directory exists.
