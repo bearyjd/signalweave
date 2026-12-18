@@ -178,6 +178,9 @@ UNREACHABLE_ERRORS = frozenset({"ConnectionError", "TimeoutError", "ConnectionRe
 ONLY_NODE_FIX = ("Only one node reports, so the cause may be on the server: check that the broker and core are running "
                  "(podman ps; podman logs on each). If they are, check that the node is powered and on the network, "
                  "then that its edge service is running.")
+# likewise a lone node's clock item: core's clock may be the one that is behind, and one node cannot tell the two apart
+ONLY_NODE_CLOCK_FIX = (TEXT["clock_suspect"][2] + " Only one node reports, so if its clock is right, core's may be "
+                       "behind: on the server, check the date and time (enable time synchronisation) and restart core.")
 # severity order of the list
 _ORDER = {"error": 0, "warning": 1}
 IGNORE_HOURS = (1, 24, 168)
@@ -863,6 +866,8 @@ class Attention:
             _, text, fix = TEXT[cause]
             if cause == "node_offline" and nodes_seen == 1:
                 fix = ONLY_NODE_FIX
+            if cause == "clock_suspect" and nodes_seen == 1:
+                fix = ONLY_NODE_CLOCK_FIX
             if cause == "push_refused":
                 fix = PUSH_FIX.get(self._push_reason(node), fix)
             group(node)["issues"].append({

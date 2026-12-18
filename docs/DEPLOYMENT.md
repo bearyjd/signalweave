@@ -289,7 +289,8 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   its broker connection is down, so a broker that is down while only one node was talking is a single node item; when
   it is the only node core knows, its fix step names the broker and core first. When at least 2 nodes (and half of those known)
   have events deferred as stamped in the future at once, core's own clock is the likely cause: one `server_clock` item, with
-  their `clock_suspect` items under it with a count.
+  their `clock_suspect` items under it with a count. With only one node known the two causes cannot be told apart, so its
+  `clock_suspect` fix step also says to check the date and time on the server.
   The same silence gives the same answer whether or not core was running when it began: nodes whose last reports came within
   5 minutes of each other before a gap in core (below), and that have said nothing a full window after it, are the server item
   too, not one "check the power" item each (several nodes quiet at once and still quiet once core is back point upstream of them

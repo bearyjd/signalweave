@@ -659,8 +659,12 @@ class World:
             # the only node there is may be silent because of the server: its step says so; with others it does not
             lone = key[2] == "node_offline" and seen == 1
             assert lone == (SERVER_FIX in i["fix"]) or key[2] == "ingest_silent", key
+            # likewise a lone node's clock item: its clock may be right and core's behind, so the step names the server
+            lone_clock = key[2] == "clock_suspect" and seen == 1
+            assert lone_clock == (FIX["server_clock"] in i["fix"]) or key[2] == "server_clock", key
             assert not any(FIX[c] in i["fix"] for c in FIX if c != key[2] and FIX[c] not in FIX[key[2]]
-                           and FIX[key[2]] not in FIX[c] and not (lone and c == "ingest_silent")), key
+                           and FIX[key[2]] not in FIX[c] and not (lone and c == "ingest_silent")
+                           and not (lone_clock and c == "server_clock")), key
             assert (i["sensor"] is None) == (key[1] == "")
             assert (i["node"] is None) == (key[0] == "")
         assert {g["node"] or "": g["suppressed"] for g in out["nodes"] if g["suppressed"]} == suppressed

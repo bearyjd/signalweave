@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from signalweave_core import CoreService
-from signalweave_core.attention import ONLY_NODE_FIX, PUSH_FIX, TEXT, Attention, reference
+from signalweave_core.attention import ONLY_NODE_CLOCK_FIX, ONLY_NODE_FIX, PUSH_FIX, TEXT, Attention, reference
 from signalweave_events import make_event
 
 T0 = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
@@ -114,8 +114,9 @@ def test_a_node_whose_clock_is_far_ahead_stays_a_clock_problem_not_offline(core,
     clock_node(core, until=t)
     found, out = shown(core, at(t))
     assert ("clock_suspect", None) in found and ("node_offline", None) not in found
-    assert found[("clock_suspect", None)]["fix"] == TEXT["clock_suspect"][2]
-    assert "clock" in found[("clock_suspect", None)]["fix"]
+    # the only node there is: its clock may be right and core's behind, so the step names the server too
+    assert found[("clock_suspect", None)]["fix"] == ONLY_NODE_CLOCK_FIX
+    assert TEXT["clock_suspect"][2] in ONLY_NODE_CLOCK_FIX and "check the date and time" in ONLY_NODE_CLOCK_FIX
     assert out["counts"]["suppressed"] == suppressed and len(out["nodes"]) == 1
     assert [i["cause"] for i in out["nodes"][0]["issues"]] == ["clock_suspect"]
 
@@ -380,3 +381,11 @@ def test_an_unobserved_record_ahead_of_core_clock_is_not_taken_for_a_fresh_one_f
     clock_node(core, until=1470)
     found, _ = run(core, 1500 - 3000, 1500 - 3000 + 1000)
     assert ("node_offline", None) in found and ("clock_suspect", None) not in found
+
+
+def test_a_clock_problem_with_two_nodes_known_keeps_the_plain_step(core):
+    clock_node(core)
+    status(core, "n2", at(0), at(0))
+    health(core, "n2", "cam", at(0), at(0), "ok")
+    found, _ = shown(core, at(60))
+    assert found[("clock_suspect", None)]["fix"] == TEXT["clock_suspect"][2]
