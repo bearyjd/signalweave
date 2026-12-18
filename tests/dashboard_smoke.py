@@ -677,18 +677,20 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     page.unroute("**/api/nodes/*/settings")
 
 
+SHOWN_EXTRAS = """() => [document.querySelectorAll('#zones-map rect.detbox').length,
+  document.querySelectorAll('#zones-map polygon.suggestion').length, document.querySelector('#zoneboxes').checked,
+  document.querySelectorAll('#zonesuggestlist li').length, document.querySelector('#zonesuggestnote').textContent]"""
+
+
 def texts(page, selector: str) -> list[str]:
     """The text of SVG elements (they have no innerText)."""
     return page.locator(selector).evaluate_all("els => els.map((e) => e.textContent)")
 
 
 def expected_404(bad_responses: list[tuple[int, str]], path: str) -> None:
-    """A 404 this test made up on purpose is not an unexpected failed request."""
-    for _ in range(20):
-        if (404, path) in bad_responses:
-            bad_responses.remove((404, path))
-            return
-        time.sleep(0.1)
+    """The 404s this test made up on purpose (the page may ask more than once) are not unexpected failed requests."""
+    time.sleep(0.6)
+    bad_responses[:] = [r for r in bad_responses if r != (404, path)]
 
 
 def overlay_and_suggestions(page, tab, signed_out: list[bool], bad_responses: list[tuple[int, str]]) -> None:
@@ -870,9 +872,7 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool], bad_responses: li
           and page.locator("#zones-map polygon.suggestion").count() == 0
           and not page.locator("#zoneboxes").is_checked() and page.locator("#zonesuggestlist li").count() == 0
           and page.inner_text("#zonesuggestnote") == "",
-          page.evaluate("""() => [document.querySelectorAll('#zones-map rect.detbox').length,
-            document.querySelectorAll('#zones-map polygon.suggestion').length, document.querySelector('#zoneboxes').checked,
-            document.querySelectorAll('#zonesuggestlist li').length, document.querySelector('#zonesuggestnote').textContent]"""))
+          page.evaluate(SHOWN_EXTRAS))
     page.check("#zoneoverlay")
     page.click("#zonesuggest")
     expect(page.locator("#zones-map polygon.suggestion")).to_have_count(2)
