@@ -687,7 +687,8 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     host = host or Host()
     out = out or sys.stdout
     cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=a.host, nodes=a.node,
-                 api_port=a.api_port, mqtt_port=a.mqtt_port, profile=a.profile, project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check)
+                 api_port=a.api_port, mqtt_port=a.mqtt_port, profile=a.profile, project=a.project,
+                 camera=a.camera, core_db=a.core_db, check_only=a.check)
     if a.check:
         results = preflight(host, cfg)
         if a.json:
