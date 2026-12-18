@@ -207,3 +207,17 @@ def test_the_response_carries_nothing_but_fixed_text_counts_and_zone_names(setup
     text = json.dumps(a.get("/api/walktests").json())
     for banned in ("image", "face", "track", "plate", "mac", "bssid"):
         assert banned not in text.lower(), banned
+
+
+def test_every_write_lock_name_is_registered_for_postgresql():
+    """PgStorage.begin_write looks the name up in LOCKS: a name missing there is a KeyError (500) on PostgreSQL only.
+    Read as text: psycopg is an optional extra."""
+    import re
+    from pathlib import Path
+
+    import signalweave_core
+    root = Path(signalweave_core.__file__).parent
+    used = {m for p in root.glob("*.py") for m in re.findall(r"begin_write\(\"(\w+)\"\)", p.read_text())}
+    locks = re.search(r"LOCKS = \{(.*?)\}", (root / "storage_pg.py").read_text(), re.S).group(1)
+    registered = set(re.findall(r"\"(\w+)\":", locks))
+    assert used and used <= registered, sorted(used - registered)
