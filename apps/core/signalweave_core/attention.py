@@ -145,7 +145,10 @@ ONLY_NODE_FIX = ("Only one node reports, so the cause may be on the server: chec
 # severity order of the list
 _ORDER = {"error": 0, "warning": 1}
 IGNORE_HOURS = (1, 24, 168)
+_STEP_TOLERANCE_S = 1.0  # a stored time this far ahead of the list is not "now" any more (see `_age`)
 STATE_KEY = "attention_alive"  # row of `settings`: when the list last ran, and the last gap (see "Core's own gaps")
+STAMPS_KEY = "attention_stamps"  # row of `settings`: core's records and commands that the list reads a time from, as of
+# when it first saw them ("audit:<id>", "cmd:<node>:<seq>" -> time): the list's own copy, which `_rebase` moves
 WITNESS_KEY = "attention_witness"  # row of `settings`: issue id -> what had arrived when it was raised (rule 2)
 SILENCE = frozenset({"node_offline", "no_data", "ingest_silent"})  # derived from silence: only a report ends them
 NEEDS_REPORT = SILENCE | {"node_conflict"}  # (rule 2) the causes `_plan` never moves towards clearing by absence
@@ -209,8 +212,18 @@ def reference(core: Any, wall: datetime) -> datetime:
     return wall
 
 
-def _age(now: datetime, then: datetime) -> float:
-    """Seconds from `then` to `now` on the receipt clock; zero when `then` is ahead (core's clock stepped back)."""
+def _age(now: datetime, then: datetime, stored: bool = False) -> float:
+    """The ONE function that turns a time into an age (seconds from `then` to `now`, both on the receipt clock).
+
+    A `then` that is ahead of `now` is a time from before a step back of core's clock that nothing moved. What that
+    means depends on what kind of time it is, so it is never decided by a silent clamp at a call site:
+    * `stored=False`: a receipt (`events.received_at`). The step is at most `core_gap_s` here (a larger one is a gap:
+      `_seen` moves every earlier arrival to the end of it), so the age is zero: the node's silence counts from now,
+      a delay of at most that step, never a silence that is invented.
+    * `stored=True`: a time the list owns (first_seen, clear_since, ignores, resume, `stamps`): `_rebase` moves them
+      with every step, so one that is still ahead is unknown, not fresh: it is infinitely old and is evidence of nothing."""
+    if stored and then > now + timedelta(seconds=_STEP_TOLERANCE_S):
+        return float("inf")
     return seconds_since(now, min(then, now))
 
 
@@ -314,14 +327,18 @@ class Attention:
         when it was written) has its clock right again and is not listed."""
         out: dict[str, datetime] = {}
         seen: set = set()
-        for at, detail in self.core.db.execute(
-                "SELECT at, detail FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
-            when, d = parse_ts(at), json.loads(detail)
+        stamps = self._stamps()
+        for rid, detail in self.core.db.execute(
+                "SELECT id, detail FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
+            d = json.loads(detail)
             node = d.get("node")
             if node in seen:
                 continue  # only the newest record of a node says anything
             seen.add(node)
-            if _age(now, when) <= self.th.clock_window_s and not self._stored_since(node, d.get("after_row")):
+            stamp = stamps.get(f"audit:{rid}")  # the list's copy of the record's time (`_observe`), never the record's
+            when = parse_ts(stamp) if stamp else now
+            if _age(now, when, stored=True) <= self.th.clock_window_s \
+                    and not self._stored_since(node, d.get("after_row")):
                 out[node] = when
         return out
 
@@ -357,19 +374,19 @@ class Attention:
         last_row = min(last_row, top)  # rows that were removed free their numbers
         step = (now - alive).total_seconds() if alive is not None else 0.0
         if step < -self.th.step_s or step > self.th.core_gap_s:
-            self._rebase(timedelta(seconds=step))
-            if resume is not None and step < 0:
-                resume += timedelta(seconds=step)
+            resume = self._rebase(timedelta(seconds=step), resume)
+        self._import_stamps(now)
         gap = alive is not None and abs(step) > self.th.core_gap_s
         ahead = top > last_row and newest is not None and (parse_ts(newest) - now).total_seconds() > self.th.core_gap_s
         if gap or ahead:
             resume, last_row = now, top
         self._store(now, resume, last_row)
 
-    def _rebase(self, step: timedelta) -> None:
-        """Rule 4: core's clock moved by `step` between two evaluations. Backwards: every stored time moves with it,
-        so no stored time is ahead of now and what was elapsed stays elapsed. Forwards (a gap): only the clear holds
-        move, so the time core was not looking does not count towards a clear."""
+    def _rebase(self, step: timedelta, resume: datetime | None) -> datetime | None:
+        """Rule 4, and the ONLY place a time the list keeps is moved: core's clock moved by `step` between two
+        evaluations. Backwards: every stored time moves with it, so no stored time is ahead of now and what was elapsed
+        stays elapsed. Forwards (a gap): only the clear holds move, so the time core was not looking does not count
+        towards a clear. Returns the moved `resume`. See "Every time the list keeps" in the module docs."""
         back = step < timedelta(0)
         with self.db:
             self.core.storage.begin_write("attention")
@@ -383,6 +400,39 @@ class Attention:
                         "SELECT issue_id, at, expires FROM attention_ignored").fetchall():
                     self.db.execute("UPDATE attention_ignored SET at=?, expires=? WHERE issue_id=?",
                                     (format_ts(parse_ts(made) + step), format_ts(parse_ts(expires) + step), iid))
+                moved = {k: format_ts(parse_ts(v) + step) for k, v in self._stamps().items()}
+                self.db.execute(self.core.storage.upsert_setting_sql, (STAMPS_KEY, json.dumps(moved, sort_keys=True)))
+        return resume + step if back and resume is not None else resume
+
+    # -- core's records the list reads a time from -----------------------------------------------------------
+    def _stamps(self) -> dict[str, str]:
+        row = self.db.execute("SELECT value FROM settings WHERE key=?", (STAMPS_KEY,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def _import_stamps(self, now: datetime) -> None:
+        """Take a copy of the time of every record the list reads one from (the deferral records of a clock far ahead,
+        and the newest settled command of each node), so that `_rebase` can move it with core's clock like the list's
+        own times. A record's own time is never read again after this. One that is ahead of `now` when first seen
+        was written before a step back that the list did not see: it is counted from now (it ends one window from
+        now), never as fresh for as long as the step is long. Copies of records that are gone are dropped."""
+        old, new = self._stamps(), {}
+        limit = now + timedelta(seconds=_STEP_TOLERANCE_S)
+
+        def keep(key: str, then: str) -> None:
+            when = old.get(key)
+            new[key] = when if when else format_ts(parse_ts(then) if parse_ts(then) <= limit else now)
+
+        for rid, at in self.db.execute(
+                "SELECT id, at FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
+            keep(f"audit:{rid}", at)
+        for node, seq, issued in self.db.execute(
+                "SELECT node_id, seq, issued FROM node_commands c WHERE state!='pending' AND seq=("
+                "SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id AND state!='pending')"):
+            keep(f"cmd:{node}:{seq}", issued)
+        if new != old:
+            with self.db:
+                self.core.storage.begin_write("attention")
+                self.db.execute(self.core.storage.upsert_setting_sql, (STAMPS_KEY, json.dumps(new, sort_keys=True)))
 
     # -- witnesses (rule 2) ---------------------------------------------------------------------------------
     def _witnesses(self) -> dict[str, dict]:
@@ -433,7 +483,7 @@ class Attention:
         clocks = self._clock_nodes(now)
         nodes = self._nodes()
         head_of: dict[str, Arrival] = {}  # node -> its last status
-        silent: list[tuple[str, datetime]] = []  # silent nodes that went quiet on core's own evidence (rule 5)
+        silent: list[tuple[str, datetime, bool]] = []  # silent nodes: (node, last arrival, it came before a gap) (rule 5)
         live = 0  # nodes heard from within `recent_s`
         pending: set[tuple[str, str]] = set()  # (node, sensor or ""): not heard since a gap, window not over
         for node in nodes:
@@ -456,8 +506,10 @@ class Attention:
             if last is not None and _age(now, last) > th.stale_after_s:
                 out.append(Condition(node, "", "node_offline", last + timedelta(seconds=th.stale_after_s),
                                      witness=self._life_mark(node)))
-                if not self._rebased(newest, gap) and redact(node)[:64] not in clocks:
-                    silent.append((node, last))
+                if redact(node)[:64] not in clocks:
+                    # a node that went quiet before a gap in core is grouped by when it really last arrived (rule 5)
+                    rebased = self._rebased(newest, gap)
+                    silent.append((node, newest.at if rebased else last, rebased))
             if head and core.node_conflict(node, now):
                 out.append(Condition(node, "", "node_conflict", head.at, witness=self._mark(head)))
             if redact(node)[:64] in clocks:
@@ -486,7 +538,7 @@ class Attention:
             for sensor, cause in self.db.execute("SELECT sensor_id, cause FROM attention_issues WHERE node_id=? AND "
                                                  "(sensor_id!='' OR cause='delivery_backlog')", (node,)).fetchall():
                 out += [c for c in self._carried(node, sensor) if c.cause == cause]
-        ingest = self._together(silent, live)
+        ingest = self._together(silent, live, gap)
         if ingest:
             out.append(ingest)
         # several nodes deferred at once: core's own clock is behind (one node's clock is wrong by itself, not several)
@@ -497,21 +549,23 @@ class Attention:
         self.unheard = pending
         return out
 
-    def _together(self, silent: list[tuple[str, datetime]], live: int) -> Condition | None:
+    def _together(self, silent: list[tuple[str, datetime, bool]], live: int, gap: tuple) -> Condition | None:
         """Rule 5: the largest group of silent nodes whose last signs of life are within `together_s` of each other,
         when it has at least 2 nodes and at least `together_fraction` of the live nodes, and at least one of them is
         newly silent (has no `node_offline` item yet): a group that is already on the list as separate items, as the
         nodes left after the server item has ended, is not raised again."""
         th = self.th
         listed = {n for (n,) in self.db.execute("SELECT node_id FROM attention_issues WHERE cause='node_offline'")}
-        best: list[tuple[str, datetime]] = []
-        for _, start in silent:
-            group = [x for x in silent if timedelta(0) <= x[1] - start <= timedelta(seconds=th.together_s)]
+        best: list[tuple[str, datetime, bool]] = []
+        for _, start, before in silent:  # arrivals are compared only within one side of the gap: one clock reading
+            group = [x for x in silent if x[2] == before
+                     and timedelta(0) <= x[1] - start <= timedelta(seconds=th.together_s)]
             if len(group) > len(best):
                 best = group
         if len(best) < 2 or len(best) < th.together_fraction * live or all(x[0] in listed for x in best):
             return None
-        since = min(x[1] for x in best) + timedelta(seconds=th.stale_after_s)
+        # a group from before a gap was silent, as far as the list can say, from the end of the gap (as `_seen`)
+        since = (gap[0] if best[0][2] else min(x[1] for x in best)) + timedelta(seconds=th.stale_after_s)
         members = sorted(x[0] for x in best)
         return Condition("", "", "ingest_silent", since,
                          witness={"nodes": members, "marks": {n: self._life_mark(n) for n in members}})
@@ -628,12 +682,13 @@ class Attention:
 
     def _push_conditions(self, node: str, meta: dict, now: datetime) -> list[Condition]:
         # the newest command is the highest `seq` (it rises with every command), not the latest `issued`
-        row = self.db.execute("SELECT state, issued FROM node_commands WHERE node_id=? AND state!='pending' "
+        row = self.db.execute("SELECT state, seq FROM node_commands WHERE node_id=? AND state!='pending' "
                               "ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
         if not row:
             return []
-        state, issued = row[0], parse_ts(row[1])
-        if _age(now, issued) > self.th.command_window_s:
+        state, stamp = row[0], self._stamps().get(f"cmd:{node}:{row[1]}")
+        issued = parse_ts(stamp) if stamp else now  # the list's copy of `issued` (`_observe`), never the column
+        if _age(now, issued, stored=True) > self.th.command_window_s:
             return []
         if state == "rejected" or (state == "expired" and meta.get("remote_settings") is False):
             return [Condition(node, "", "push_refused", issued)]

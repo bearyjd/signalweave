@@ -239,12 +239,48 @@ def test_a_server_side_item_survives_a_gap_in_core(core):
         assert (None, None, "ingest_silent") in found and out["status"] == "attention", t
 
 
-def test_nodes_that_were_silent_before_a_gap_do_not_make_a_server_item(core):
+def test_nodes_silent_together_before_a_gap_and_still_silent_after_it_are_the_server_item(core):
+    """F1: the same silence is the same answer whether or not core was looking when it began (rule 5): nodes that went
+    quiet within a minute of each other, and have said nothing since core resumed, are not each told to check power."""
     for n in ("n1", "n2"):
         heartbeat(core, n, 0)
     run(core, 0, 300)
-    found, out = run(core, 5000, 5000 + 960)[1]
-    assert {k[2] for k in found} == {"node_offline"} and len(found) == 2  # nodes, not the server, after a gap
+    outs, (found, out) = run(core, 5000, 5000 + 960)
+    assert [k for k in found if k[2] == "node_offline"] == [] and (None, None, "ingest_silent") in found
+    assert out["counts"]["suppressed"] == 4 and "powered" not in found[(None, None, "ingest_silent")]["fix"]
+    assert all(o[1]["status"] == "checking" for o in outs[:29])  # until the silence is observed, nothing is claimed
+
+
+def test_nodes_that_were_silent_at_different_times_before_a_gap_are_node_items(core):
+    heartbeat(core, "n1", 0)
+    heartbeat(core, "n2", 2000)
+    run(core, 0, 300)
+    found, _ = run(core, 5000, 5000 + 960)[1]
+    assert {k[2] for k in found} == {"node_offline"} and len(found) == 2
+
+
+def test_nodes_silent_before_a_gap_that_report_after_it_are_no_item(core):
+    for n in ("n1", "n2"):
+        heartbeat(core, n, 0)
+    run(core, 0, 300)
+    for t in range(5000, 6000, 60):
+        for n in ("n1", "n2"):
+            heartbeat(core, n, t)
+        found, out = look(core, t)
+    assert not found and out["status"] == "clear"
+
+
+def test_a_node_silent_since_before_a_gap_is_not_grouped_with_one_that_went_quiet_after_it(core):
+    """Two arrivals are compared by their time only when both came on the same side of a gap in core."""
+    for n in ("n1", "n2", "n3"):
+        heartbeat(core, n, 0)
+    run(core, 0, 300)
+    for t in range(5000, 5300, 60):  # n3 reports after the gap, then goes quiet; n1 and n2 never do
+        heartbeat(core, "n3", t)
+        look(core, t)
+    found, out = run(core, 5300, 5300 + 1000)[1]
+    assert (None, None, "ingest_silent") in found and ("n3", None, "node_offline") in found
+    assert not [k for k in found if k[0] in ("n1", "n2")] and out["counts"]["suppressed"] == 5  # n1, n2 and their cameras; n3's camera
 
 
 def test_a_name_conflict_is_not_ended_by_core_being_away(core):
@@ -260,3 +296,27 @@ def test_a_name_conflict_is_not_ended_by_core_being_away(core):
             {"remote_settings": True, "commands_refused": 0, "instance": 1, "boot": 2, "seq": i})
     run(core, 400_400, 400_400 + 700)
     assert ("n1", None, "node_conflict") not in look(core, 400_400 + 701)[0]
+
+
+# -- F1: the same silence is the same answer, whether or not core was looking while it began -------------------------
+def test_nodes_silenced_together_are_one_server_item_even_when_core_first_looks_hours_later(core):
+    """Run 1 (the list evaluated every 30 s) and run 2 (core away; the list first runs two hours later) are the same
+    silence: three nodes stopped within a minute of each other. Both must name the server, not each node's power."""
+    three_nodes_then_silence(core)
+    first = look(core, 3000)[0]
+    assert (None, None, "ingest_silent") in first
+    # the same, on a core that was not evaluating: a fresh core whose list first runs 2 h after the silence began
+    c2 = CoreService(profile="production")
+    try:
+        for t in range(0, 1001, 60):
+            for n in ("n1", "n2", "n3"):
+                heartbeat(c2, n, t)
+        look(c2, 100)
+        _, out = look(c2, 3000 + 7200)  # first look after the outage
+        assert out["status"] in ("checking", "attention")
+        outs = [look(c2, t)[0] for t in range(3000 + 7200 + 30, 3000 + 7200 + 1000, 30)]
+        found = outs[-1]
+        assert (None, None, "ingest_silent") in found and not [k for k in found if k[2] == "node_offline"], found.keys()
+        assert "powered" not in found[(None, None, "ingest_silent")]["fix"]
+    finally:
+        c2.close()

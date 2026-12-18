@@ -182,7 +182,9 @@ def test_a_node_that_stays_silent_after_a_core_gap_is_reported_once_the_usual_ti
     shown(core, at(4180))  # the gap: silence is measured from here
     assert run(core, 4180, 4180 + 890)[1]["status"] == "checking"
     found, out = run(core, 4180 + 890, 4180 + 901)
-    assert {("node_offline", None)} <= set(found) and out["counts"]["error"] == 2
+    # both went quiet within a minute of each other, before the gap: the server item (rule 5), not two items on power
+    assert ("ingest_silent", None) in found and not [k for k in found if k[0] == "node_offline"]
+    assert out["counts"]["error"] == 1
 
 
 def test_a_silent_node_is_reported_when_the_list_is_evaluated_as_often_as_core_does(core):
@@ -335,3 +337,46 @@ def test_the_fix_for_an_expired_change_with_pushes_off_is_not_an_older_refusals(
     put(core, "n1", "n1-supervisor", "node.status", at(30), at(30), {"remote_settings": False, "commands_refused": 0})
     fix = shown(core, at(40))[0][("push_refused", None)]["fix"]
     assert "remote settings" in fix and "supports" not in fix
+
+
+# -- a step back of core's own clock moves every time the list reads, not only the ones it stored itself -----------------
+@pytest.mark.parametrize("quiet", [0, 600, 1200, 1800, 2400, 3000])
+def test_a_clock_item_does_not_outlive_a_step_back_of_core_clock_when_the_node_loses_power(core, quiet):
+    """The deferral records are core's receipt clock too. n1 is deferred until t=1470, core's clock steps back 3000 s,
+    and n1 sends nothing more (power lost): within the clock window of the step it is offline, not a clock problem."""
+    clock_node(core, until=1470)
+    run(core, 1470, 1500)
+    back = 3000
+    found, _ = run(core, 1500 - back, 1500 - back + quiet)  # the list runs on the stepped clock every 30 s
+    if quiet < 900:
+        assert ("clock_suspect", None) in found
+    else:
+        assert ("node_offline", None) in found and ("clock_suspect", None) not in found, quiet
+        assert found[("node_offline", None)]["fix"] == ONLY_NODE_FIX
+
+
+def test_a_step_back_of_core_clock_keeps_the_time_a_refused_command_has_left(core):
+    """`issued` of the newest refused command is a time of the old clock too: it must not stand for 24 h plus the step."""
+    status(core, "n1", at(0), at(0))
+    seq = core.queue_command("n1", {"adapters": {"cam": {"enabled": False}}}, at(0), "admin")
+    core.fail_command("n1", seq, "invalid_setting", at(6))
+
+    def alive(start, end):  # n1 reports every 5 minutes, the list runs every 30 s
+        for t in range(start, end, 30):
+            if t % 300 == 0:
+                status(core, "n1", at(t), at(t))
+            shown(core, at(t))
+        return shown(core, at(end))[0]
+
+    assert ("push_refused", None) in alive(0, 86400 - 600)
+    back = 50000
+    assert ("push_refused", None) in alive(86400 - 600 - back, 86400 - 300 - back)  # 5 of the 10 minutes left
+    assert ("push_refused", None) not in alive(86400 - 300 - back, 86400 + 600 - back)  # 24 h are over
+
+
+def test_an_unobserved_record_ahead_of_core_clock_is_not_taken_for_a_fresh_one_forever(core):
+    """The list did not run before the step, so the record cannot be moved with it: it counts from when it is first seen,
+    and ends a clock window later (it is not clamped to 'just now' for as long as the step is long)."""
+    clock_node(core, until=1470)
+    found, _ = run(core, 1500 - 3000, 1500 - 3000 + 1000)
+    assert ("node_offline", None) in found and ("clock_suspect", None) not in found
