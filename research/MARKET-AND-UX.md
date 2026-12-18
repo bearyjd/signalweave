@@ -9,6 +9,9 @@ design judgement it says so. Nothing here changes the hard rules in AGENTS.md (p
 claims, synthetic-first, no external network by default). This is a plan, not a measurement: no feature is upgraded
 to `proven` by anything in this file.
 
+Status (2026-12-17): W1, the Needs-attention panel, is built on `feature/w1-needs-attention` (ADR-0018, BACKLOG.md);
+the other workstreams are not started.
+
 ## 1. Market landscape
 
 ### 1.1 NVR and camera software (self-hosted)

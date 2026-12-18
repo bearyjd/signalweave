@@ -19,6 +19,9 @@ from signalweave_sdk import seconds_since
 from .storage import open_storage
 
 MAX_PAYLOAD = 64 * 1024
+# a node whose clock is far ahead is noted this often (other deferrals once an hour): the needs-attention list takes a
+# note older than a few of these to mean the node has stopped sending, which is a power problem, not a clock one
+FUTURE_NOTE = timedelta(minutes=5)
 KNOWN_FIELDS = frozenset({"<root>", "event_id", "schema_version", "sensor_id", "node_id", "event_type",
                           "timestamp", "timestamp_uncertainty_ms", "zone", "confidence", "quality", "stage",
                           "retention_category", "privacy_class", "provenance", "metadata"})
@@ -32,6 +35,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
 CREATE INDEX IF NOT EXISTS ix_events_status ON events(node_id, sensor_id) WHERE event_type='node.status';
+CREATE INDEX IF NOT EXISTS ix_events_health ON events(node_id, sensor_id) WHERE event_type='sensor.health';
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL,
   detail TEXT NOT NULL, hash TEXT NOT NULL);
@@ -42,6 +46,11 @@ CREATE TABLE IF NOT EXISTS node_commands (
   PRIMARY KEY (node_id, seq));
 CREATE TABLE IF NOT EXISTS presence_withdrawals (
   node_id TEXT NOT NULL, ref TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (node_id, ref));
+CREATE TABLE IF NOT EXISTS attention_issues (
+  issue_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, sensor_id TEXT NOT NULL, cause TEXT NOT NULL,
+  severity TEXT NOT NULL, first_seen TEXT NOT NULL, clear_since TEXT);
+CREATE TABLE IF NOT EXISTS attention_ignored (
+  issue_id TEXT PRIMARY KEY, actor TEXT NOT NULL, at TEXT NOT NULL, expires TEXT NOT NULL);
 """
 
 # Rain per 15 minutes of UTC (ADR-0015). Triggers keep it, so that no delete can leave a total behind:
@@ -402,12 +411,16 @@ class CoreService:
             f"AND ts<=? AND {self.storage.jtext('body', 'metadata.enrollment_ref')}=?",
             (node, d["event_id"], ts, ref)).rowcount
 
-    def _defer(self, now: datetime, node: str, reason: str, **detail: str) -> str:
+    def _defer(self, now: datetime, node: str, reason: str, **detail: Any) -> str:
         if len(self._deferred_noted) > 1000:
             self._deferred_noted.clear()
         last = self._deferred_noted.get((node, reason))
-        if last is None or not timedelta(0) <= now - last < timedelta(hours=1):  # not once per retry
+        every = FUTURE_NOTE if reason == "future_timestamp" else timedelta(hours=1)
+        if last is None or not timedelta(0) <= now - last < every:  # not once per retry
             self._deferred_noted[node, reason] = now
+            if reason == "future_timestamp":
+                # the newest stored event: a later one from this node means its clock is right again (needs attention)
+                detail["after_row"] = self.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
             self.audit(now, f"defer.{reason}", {"node": redact(node)[:64], **detail})
         self.counters["deferred"] += 1
         return "deferred"
@@ -692,9 +705,13 @@ class CoreService:
     def apply_retention(self, now: datetime) -> int:
         removed = 0
         for cat, days in self.retention.days.items():
-            cutoff = sort_key(format_ts(now - timedelta(days=days)))
+            when = now - timedelta(days=days)
+            # health and status reports age from when core received them: a node that boots with no clock stamps
+            # 1970, and the needs-attention list must not lose such a node to the sweep
             removed += self.db.execute(
-                "DELETE FROM events WHERE retention=? AND ts<?", (cat, cutoff)).rowcount
+                "DELETE FROM events WHERE retention=? AND ((ts<? AND event_type NOT IN ('sensor.health', "
+                "'node.status')) OR (event_type IN ('sensor.health', 'node.status') AND substr(received_at, 1, 19)<?))",
+                (cat, sort_key(format_ts(when)), format_ts(when)[:19])).rowcount
         # a late copy of a withdrawn device's events would be swept by its own retention, so the notice can go too
         self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
             now - timedelta(days=self.retention.days["short"] + 1))),))

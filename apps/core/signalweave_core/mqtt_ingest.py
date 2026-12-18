@@ -24,6 +24,8 @@ from signalweave_events import parse_ts
 from signalweave_events.commands import COMMAND_VERSION, MIN_KEY_LENGTH, sign
 
 from . import homeassistant
+from .attention import Attention
+from .attention import reference as attention_reference
 from .service import MAX_PAYLOAD, CoreService
 
 SESSION_EXPIRY_S = 7 * 24 * 3600
@@ -32,6 +34,7 @@ SWEEP_RETRY_S = 60
 SWEEP_MAX_FAILURES = 5  # in a row: then core exits, so that deletion cannot stop unnoticed
 READY_FILE = Path("/tmp/sw-core-ready")
 COMMAND_EVERY_S = 10
+ATTENTION_EVERY_S = 30
 NODE_NAME = re.compile(r"[a-z][a-z0-9-]{0,40}")
 log = logging.getLogger("signalweave.core")
 
@@ -145,13 +148,20 @@ def main() -> None:
               clean_start=False, properties=props)
     stop: list[int] = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
-    next_sweep = next_publish = next_commands = 0.0
+    next_sweep = next_publish = next_commands = next_attention = 0.0
     home_assistant = env.get("SW_HOMEASSISTANT") == "1"
     sweep_failures = 0
     while not stop:
         if time.monotonic() >= next_sweep:
             sweep_failures = sweep(core, datetime.now(timezone.utc), warn_bytes, sweep_failures)
             next_sweep = time.monotonic() + (SWEEP_RETRY_S if sweep_failures else SWEEP_EVERY_S)
+        if time.monotonic() >= next_attention:  # so that debounce runs whether or not anyone has the dashboard open
+            try:
+                Attention(core).evaluate(attention_reference(core, datetime.now(timezone.utc)))
+            except Exception:  # noqa: BLE001 - a side list must not stop ingest
+                log.exception("could not update the needs-attention list")
+                core.db.rollback()
+            next_attention = time.monotonic() + ATTENTION_EVERY_S
         if c.is_connected() and time.monotonic() >= next_commands:
             try:
                 publish_commands(core, keys_dir, lambda t, p: c.publish(t, p, qos=1), datetime.now(timezone.utc))

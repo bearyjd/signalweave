@@ -134,6 +134,14 @@ def main() -> None:
         for name in sorted({n for _, s, _ in runs for n in s}):
             print(f"  {name:20} {median(s.get(name, 0) for _, s, _ in runs):.3f} s")
         print(f"  {'everything else':20} {median(t - sum(s.values()) for t, s, _ in runs):.3f} s")
+        if client.get("/api/attention").status_code == 200:  # the needs-attention list (W1), when this version has it
+            attn = []
+            for _ in range(a.runs):
+                began = time.perf_counter()
+                client.get("/api/attention").raise_for_status()
+                attn.append(time.perf_counter() - began)
+            print(f"/api/attention: median of {a.runs} = {median(attn):.3f} s "
+                  f"(min {min(attn):.3f}, max {max(attn):.3f})")
         print("weather:", response.json()["weather"], "load:", " ".join(f"{x:.0f}" for x in os.getloadavg()))
 
 

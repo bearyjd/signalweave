@@ -18,6 +18,7 @@ let session = 0, shown = 0;  // bumped at each sign-out and each tab shown, so o
 // api() has already shown the sign-in form when it throws this; callers with no message of their own ignore it.
 class SignedOut extends Error { constructor() { super("signed out"); } }
 const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
+const rethrowSignedOut = (e) => { if (e instanceof SignedOut) throw e; };  // for a failure the caller shows itself
 
 async function api(path, options = {}) {
   const mine = session;
@@ -150,6 +151,84 @@ $("#zonesend").onclick = async () => {
   } catch (e) { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = e.message; }
 };
 
+// "Needs attention": fixed wording from the server, written with textContent only. Redrawn only when it changed, so
+// that a keyboard user's focus is not lost to the periodic refresh.
+let attentionShown = null, attentionAsOf = null;
+// The time line says how old the list is, and says so loudly when a refresh failed, so an old "nothing flagged" is never
+// mistaken for a current one.
+function attentionStatus(failed) {
+  const p = $("#attentionstatus");
+  if (failed) {
+    p.className = "error";
+    p.textContent = attentionAsOf ? `Could not refresh this list. It may be out of date: it was last loaded at ${when(attentionAsOf)}.`
+      : "The list could not be loaded.";
+  } else {
+    p.className = "muted";
+    p.textContent = `As of ${when(attentionAsOf)}`;
+  }
+}
+async function ignoreIssue(path, id, button) {
+  button.disabled = true;
+  try { await api(path, { method: "POST", body: JSON.stringify({ id, hours: 24 }) }); attentionShown = null; await drawAttention(); }
+  catch (e) { rethrowSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
+}
+function attentionItem(i) {
+  const li = el("li");
+  const head = el("p");
+  head.append(el("span", i.severity === "error" ? "Problem" : "Warning", `sev ${i.severity}`),
+    el("span", i.sensor ? `${i.sensor}: ${i.text}` : i.text));
+  li.append(head, el("p", `What to do: ${i.fix}`), el("p", `Since ${when(i.first_seen)} (${i.cause})`, "muted"));
+  if (me.role === "admin") {
+    const b = el("button", i.ignored ? "Stop ignoring" : "Ignore for 24 hours", "quiet");
+    b.type = "button";
+    b.setAttribute("aria-label", `${i.ignored ? "Stop ignoring" : "Ignore for 24 hours"}: ${i.node || "server"} ${i.sensor || ""} ${i.cause}`.replace(/ +/g, " "));
+    b.onclick = () => ignoreIssue(i.ignored ? "/api/attention/unignore" : "/api/attention/ignore", i.id, b);
+    li.append(b);
+  }
+  return li;
+}
+function renderAttention(a) {
+  const box = $("#attention");
+  box.replaceChildren();
+  const live = a.nodes.map((g) => ({ ...g, issues: g.issues.filter((i) => !i.ignored) })).filter((g) => g.issues.length);
+  const ignoredCount = a.nodes.reduce((n, g) => n + g.issues.filter((i) => i.ignored).length, 0);
+  // After core was away the list is not "clear" about nodes it has not heard from since: one fixed line, from the server
+  const checking = a.checking ? el("p", a.checking.text, "muted checking") : null;
+  if (!live.length) {
+    if (checking) box.append(checking);
+    else if (a.nodes_seen === 0) box.append(el("p", "No node has reported yet, so nothing can be checked.", "muted"));
+    else if (ignoredCount) box.append(el("p", `Nothing new needs attention. ${ignoredCount} ignored item${ignoredCount === 1 ? "" : "s"} below.`, "muted"));
+    else box.append(el("p", "Nothing is currently flagged.", "ok"));
+  }
+  for (const g of live) {
+    box.append(el("h3", g.node === null ? "Server (core and broker)" : g.node));
+    const ul = el("ul");
+    g.issues.forEach((i) => ul.append(attentionItem(i)));
+    box.append(ul);
+    if (g.suppressed && g.node === null) box.append(el("p", `${g.suppressed} item${g.suppressed === 1 ? "" : "s"} from nodes that went silent at the same time ${g.suppressed === 1 ? "is" : "are"} hidden under this one.`, "muted"));
+    else if (g.suppressed) box.append(el("p", `${g.suppressed} more item${g.suppressed === 1 ? "" : "s"} on this node ${g.suppressed === 1 ? "is" : "are"} hidden while it is offline.`, "muted"));
+  }
+  if (live.length && checking) box.append(checking);
+  const ignored = a.nodes.flatMap((g) => g.issues.filter((i) => i.ignored));
+  if (ignored.length) {
+    const d = el("details");
+    d.append(el("summary", `Ignored (${ignored.length})`));
+    const ul = el("ul");
+    ignored.forEach((i) => ul.append(attentionItem(i)));
+    d.append(ul);
+    box.append(d);
+  }
+}
+async function drawAttention(data) {
+  const a = data || await api("/api/attention");
+  attentionAsOf = a.generated;
+  attentionStatus(false);
+  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes]);
+  if (key === attentionShown) return;
+  attentionShown = key;
+  renderAttention(a);
+}
+
 // ---- First run and simulated data --------------------------------------------------------------------------------
 // Simulated data is never shown unlabelled: a SIMULATED badge beside it, and, while any sensor reporting now is
 // simulated, a banner that cannot be dismissed. The server sends codes; the texts are fixed here.
@@ -242,9 +321,12 @@ async function drawProgress() {
 // ---- end of first run and simulated data -------------------------------------------------------------------------
 
 async function overview() {
-  const [sensors, vision, health, audits, firstSummary] = await Promise.all([
+  const [sensors, vision, health, audits, firstSummary, attention] = await Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300"),
-    api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1")]);
+    api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1"),
+    api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; })]);
+  if (attention) await drawAttention(attention);
+  else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
   const list = Object.entries(sensors);
   // real and simulated data are never added together here: with both, the figures are the real data's, and say so
   const summary = firstSummary.provenance.mixed ? await api("/api/summary?days=1&source=real") : firstSummary;
@@ -499,7 +581,7 @@ async function show(name) {
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-current", b.textContent === name ? "page" : "false"));
   await TABS[name]();
   if (mine !== shown) return;  // a later click or sign-in owns the refresh timer
-  if (name !== "Admin") timer = setInterval(() => TABS[tab]().catch(() => {}), 10000);
+  if (name !== "Admin") timer = setInterval(() => TABS[tab]().catch((e) => { if (!(e instanceof SignedOut) && tab === "Overview") attentionStatus(true); }), 10000);
 }
 
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
@@ -508,9 +590,11 @@ function forget() {
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#retention", "#retentionmsg", "#datamsg",
-    "#chain", "#audit", "#lab"].forEach((s) => $(s).replaceChildren());
+    "#chain", "#audit", "#lab", "#attention", "#attentionstatus"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
+  attentionShown = null;
+  attentionAsOf = null;
   URL.revokeObjectURL($("#preview").src);
   $("#preview").removeAttribute("src");
   $("#zonename").value = "";

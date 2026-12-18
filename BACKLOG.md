@@ -260,6 +260,73 @@
     page to break: the server never reports a masked zone). One trial each; the 10 s refresh timer can add a third held preview, which the
     check allows. Not measured: a real camera frame, more than one camera (the overlay is offered for one), other browsers.
     PostgreSQL and the one-year summary on PostgreSQL remain unmeasured.
+- [x] W1 Needs-attention panel (research/MARKET-AND-UX.md section 4; health-ops-1, -2, onboarding-6, rf-and-fleet-3), on branch
+  `feature/w1-needs-attention`, 2026-12-17, synthetic data only, no hardware. Closed cause list (11 codes, `ATTENTION_CAUSES`, ADR-0018,
+  docs/EVENT-SCHEMA.md), fixed text per cause, stable ids, debounce (raise after it lasts, clear after 10 min), node suppression with a
+  count, `GET /api/attention` (viewer), admin ignore/unignore (audited, stored, ends when the cause clears), a panel at the top of
+  Overview, operator table in docs/DEPLOYMENT.md. Verified by: `tests/test_attention.py` (30 tests: every cause, debounce, flapping,
+  suppression, ignore and its expiry, restart, no event text in output, docs list every cause) and `tests/test_attention_api.py` (session,
+  viewer reads, viewer/operator refused, anti-forgery header, audit chain, new app on the same database); `tests/dashboard_smoke.py` in a
+  browser (Chromium via Playwright, API on localhost with simulated data, admin and viewer): 91 passed, 0 failed, including the new
+  checks (real answer shown; made-up answers: all clear, grouped by node, markup stays text, one fix step per item, suppressed count,
+  no ignore button for a viewer, ignore and stop ignoring by keyboard with the anti-forgery header, sign-out leaves nothing). Broken on
+  purpose: ignore button for every role fails 3 checks; `innerHTML` for the text fails 3. Cost on a synthetic year (951,920 events,
+  `scripts/bench_summary.py --days 365`): `/api/attention` median 0.012 s of 5, with one failed sensor 0.005 s; the one-year summary
+  0.865 s median of 5 (load 2 to 3). Not done: notifications (the list is pull only), a per-node health card and first-run checklist
+  (onboarding-6's second half), `clock_suspect` from a node's own clock offset (only core's deferral is used), no check on real hardware
+  or on PostgreSQL (tables added to its schema, not run), and times and the backlog limit are choices, not tuned.
+  Review fixes, 2026-12-17 (each with a test that failed first): a node that reports again no longer shows `node_offline` nor
+  counts its sensors as suppressed during the clear hold; flap rule (bad time inside an episode, ok gaps under 5 min do not end it)
+  so a sensor bad 240 s in every 300 s is one raised issue, a lone blip is not; one time base (`attention.reference`) for raising,
+  expiring and ignoring, audit stays on the wall clock; a seen node stays offline when silent past 7 days or when its
+  `node.status` or all events were pruned (`nodes_seen` agrees); the panel redraws when `nodes_seen` or status changes. Not done:
+  an admin "forget node" action (ignore for up to 168 h is the only acknowledgement). `tests/dashboard_smoke.py`: 102 passed,
+  0 failed (its attention checks now wait for the answer; a stale expectation of "All clear" after ignoring the only item
+  was corrected); `pytest tests` 754 passed, 11 skipped; ruff clean.
+  Absence is never recovery, 2026-12-17 (four confirmed bugs, tests failed first: tests/test_attention_resume.py): T1 a gap in
+  core (restart, suspend, clock step) while a node was already offline put its `node_offline` into the clear hold, hid it, and
+  showed the wrong cause then a false all-clear; T2 a core clock step back kept a resolved issue on the list for the step plus the
+  hold, and an ignore expired late by the step; F1 after downtime a node dead for days read "Nothing is currently flagged" for
+  15 minutes; F2 nodes silenced together by a broker or ingest fault were each told to check their power. Fix is structural, not
+  four patches: rules 1 to 5 in the `attention.py` docstring. A silence item (`node_offline`, `no_data`, `ingest_silent`) and
+  `node_conflict` remember a witness (the arrival and its event id, in `settings`) and `_plan` never moves one towards
+  clearing until something arrived after it; a step of core's clock moves the stored times (back: all of them; a forward
+  gap: the clear holds only); new `checking` state (`status`, `checking{nodes, until, text}`) after core resumes, until every
+  node has reported or a full window was observed; new cause `ingest_silent`, one item for at least 2 nodes (and half the live
+  nodes) silent within 5 minutes, the nodes hidden under it with a count. Fuzz: reference rewritten from the principle, five
+  nodes, scenario families (outages, core away 7 min to 2 days, clock steps both ways 1 min to 2 days), World invariants that do
+  not use the reference; `scripts/attention_mutants.py` has 20 new mutants (each fails by a wrong answer, not a crash).
+  Not done: core's own broker connection state is not recorded, so a broker that is down while one node talked is a node item
+  (its fix step names the broker and core when it is the only node known; a bare `OSError` is `adapter_error`; several nodes
+  deferred at once give `server_clock`, core's clock behind);
+  `clock_suspect` and `push_refused` still end by aging (their evidence is core's own audit and commands).
+  Time-base fixes, 2026-12-17 (tests failed first): order is arrival at core (`rowid`), durations are on core's receipt clock, and
+  no event timestamp is read in `attention.py` (a node clock stepping back hid a failing sensor, kept a recovered one failed, or showed a
+  live node offline); a far-ahead node clock stays `clock_suspect` (its stored `node_offline` is merged into it, tested at t=60, 1200,
+  3000); a node never stored but deferred is listed; retention keeps the sensor and backlog items of a node whose events were all
+  pruned; ignore expiry compared as times, not text. `tests/test_attention_fuzz.py`: 300 seeded scenarios against an independent
+  reference, 3000 tried once; `scripts/attention_mutants.py` shows it fails for each of 10 broken variants. Limit: a health report
+  older than 7 days from an unlisted sensor is not a sign of life for its node (statuses are).
+  Review fixes, 2026-12-17 (tests failed first, fuzz extended): retention counts `sensor.health` and `node.status` from receipt
+  (a node stamping 1970 vanished from the list); a gap in core (restart after downtime, clock step of 5 min or more either way,
+  receipts ahead of `now`) restarts silence at the gap (`settings` row `attention_alive`), so it invents no `node_offline` or
+  `no_data`; a production core's list is always on the wall clock (a core clock that was ahead and corrected no longer hides dead
+  nodes), only a lab core follows receipts; the `push_refused` fix follows the stored reason (`PUSH_FIX`). The fuzz now has stamps
+  from 1970, core away, clock ahead, refused commands and the real retention sweep; `scripts/attention_mutants.py` has 8 new mutants.
+  Not done: a sweep right after core was away for longer than retention can remove a silent node unseen. The no_data rows of a sensor
+  that really went quiet still show for their 10-minute clear hold after it reports (by design, as for every cause).
+  Time facts and the server item across a gap, 2026-12-18 (two confirmed bugs, tests failed first): T1 a step back of core's clock
+  left `clock_suspect` standing for the length of the step after a node lost power (and kept a refused command in its 24 h window
+  just as long), because the deferral record's and the command's own times were read and `_age` clamped a future time to zero;
+  F1 three nodes silent together read as one server item when the list ran every 30 s but as three "check the power" items when
+  core first looked two hours later. Structural fix: every time the list keeps or reads is in one table in the `attention.py`
+  docstring; the list takes its own copy of the two foreign times (`_import_stamps`) and the only mover is `_rebase`; `_age` is the
+  one age function and treats a stored time that is still ahead as unknown (infinitely old), not as now; rule 5 groups nodes silent
+  before a gap by their real last arrivals, so the same silence gives the same answer. Fuzz family 5 steps core's clock in the middle
+  of every fault (power lost, a far-ahead node clock, the broker down, a backlog, a refused command, an ignore, retention, a restart,
+  a step before the list saw a record); 3000 scenarios pass; 12 new mutants (one per time fact, plus the grouping), all caught.
+  Not done: retention that empties the events restarts the row numbers and a deferral record can then stand one clock window too
+  long; `node_conflict` receipts ahead of `now` are left out after a step back (a raised conflict stands, rule 2).
 - [x] W2 simulated-first first run and learning-progress card (research/MARKET-AND-UX.md section 4; onboarding-5, analytics-alerts-3), 2026-12-17.
   Built: `python -m signalweave_edge.firstrun init|status|use` (all-simulated config; one-step switch of a sensor keeping its id);
   `source=all|real|simulated` on `/api/summary` and `/api/progress` (before this the summary added simulated and real arrivals together

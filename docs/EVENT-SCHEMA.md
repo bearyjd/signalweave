@@ -67,6 +67,34 @@ and a row here, and upgrade core before the edges that send it.
 | `rate_corrected` | Samples arrived repeated (each several times in a row, or blocks padded by holding the last value); the repeats were removed before measuring. Score 0.8 or lower. |
 | `rate_suspect` | Samples repeat in a way that cannot safely be undone (no clean pattern, or a clipped input); nothing was removed and the RF figures may be wrong. Score 0.5 or lower. Repeats no more than chance gives (very quiet input) are not flagged. |
 
+## Needs attention causes (derived, not an event key)
+
+`GET /api/attention` names each problem with a `cause`. No event carries it: core derives it from `sensor.health`,
+`node.status`, `node.command` results and its own audit records, so there is no envelope change and no schema version
+bump. The list is closed (`ATTENTION_CAUSES` in `signalweave_events/privacy.py`, tested in `tests/test_attention.py`);
+the text for each cause is fixed (`TEXT` in `signalweave_core/attention.py`: one sentence and one fix step), and nothing
+a node or adapter wrote (an error message, a name) is copied into the output. To add a cause, add it in both places with
+a test, a row here and a row in docs/DEPLOYMENT.md, "Needs attention".
+
+| Cause | Severity | Derived from |
+|---|---|---|
+| `node_offline` | error | no `node.status` or `sensor.health` from the node for 15 minutes |
+| `ingest_silent` | error | at least 2 nodes (and at least half of the nodes heard from in the last day) went silent within 5 minutes of each other: the cause is probably the broker or core, not each node. It has no node (`node` is null); the nodes stand under it with a count |
+| `node_conflict` | error | the node's recent reports alternate between install numbers (ADR-0016) |
+| `failed` | error | the sensor's latest `sensor.health` state is `failed`, with no error class |
+| `adapter_error` | error | `failed` or `degraded` with an error class that is none of the next three |
+| `device_missing` | error | the error class is `FileNotFoundError` or `NotADirectoryError` (and two like names) |
+| `device_unreachable` | error | the error class is `ConnectionError`, `TimeoutError` or a connection subclass; a bare `OSError` is `adapter_error`, as it is also a full disk or an I/O error (a camera that cannot be opened, a stream or daemon that does not answer) |
+| `permission_denied` | error | the error class is `PermissionError` |
+| `degraded` | warning | the latest state is `degraded`, with no error class |
+| `no_data` | warning | the latest health report is `ok` or `recovered` and over 15 minutes old |
+| `clock_suspect` | warning | core deferred an event from this node for a timestamp far ahead in the last 15 minutes, and has stored none from it since |
+| `server_clock` | warning | core deferred events for a timestamp far ahead from at least 2 nodes (and at least half of the nodes it knows) at once: core's own clock is probably the one that is behind. It has no node; the nodes' `clock_suspect` items stand under it with a count |
+| `delivery_backlog` | warning | `node.status.spool_backlog` is 100 or more |
+| `push_refused` | warning | the node's latest settings command was rejected, or expired while it has pushes off (last 24 h) |
+
+An issue id is the first 16 hex digits of SHA-256 over node, sensor and cause; it is stable, and not secret.
+
 ## Compatibility rules
 1. Adding a type or optional metadata key needs no version bump; changing the envelope does.
 2. Each bump ships a `MIGRATIONS` entry (see `0.9 -> 1.0`).

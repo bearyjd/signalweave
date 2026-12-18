@@ -296,6 +296,112 @@ first run are not read as a quiet street.
 - Upgrade core before edges: an older core rejects `node.status` and records each one in its audit log; other
   data is not affected.
 
+## Needs attention
+
+The top of the dashboard's Overview says "Nothing is currently flagged", or lists what is wrong, grouped by node, each with one sentence and
+one step to take. It needs no log reading; the same list is `GET /api/attention` (any signed-in user). Rules:
+
+- A problem is listed only after it has lasted a while (a failed or erroring sensor 1 minute, a degraded one or a
+  backlog 5 minutes; a node is offline only after 15 minutes of silence), and is removed only after it has been gone for
+  10 minutes. These times are choices, not measurements.
+- Flap rule: bad reports (failed or degraded) separated by ok stretches shorter than 5 minutes are one episode, and the
+  item is listed once the bad time inside the episode adds up to the raise time. A sensor that is bad 240 s in every
+  300 s is therefore listed (once, with one id); a single short blip is not. A raised item stays one item through the
+  flapping and is removed only after 10 minutes of ok.
+- A node that has been seen stays "offline" until it reports again, however long it is silent: 7 days of silence, or
+  retention removing its old status reports or all its events, does not turn it healthy, and it still counts in
+  `nodes_seen`. "Nothing is currently flagged" is shown only when no node is silent and no item is raised. The one way to stop seeing such
+  a node is an admin ignore (up to 168 hours; it is shown under "Ignored", never as "Nothing is currently flagged"); there is no
+  "forget this node" action yet.
+- Likewise a sensor that is on the list (failed, erroring or quiet) stays there, whatever the age of its last health
+  report, until it reports ok again; an edge sends health only when a state changes. Only an admin ignore (up to
+  168 hours) stops showing a sensor that was removed for good. "Nothing is currently flagged" is not a promise: a
+  problem is shown only after the raise time above, and a sensor whose health says ok while its data has stopped is
+  not detected.
+- When a node reports again its "offline" item is hidden at once and its sensors' own items are listed (and no longer
+  counted as hidden).
+- Time. Order is the order in which events reached core, never a node's timestamp: the latest report of a sensor is the
+  last one to arrive, so a node whose clock steps back (or is far behind) neither hides a failing sensor nor makes a
+  recovered one look failed, and a live node with a wrong clock is not shown as offline. Durations (raise, hold, silence,
+  ignore expiry) run on core's own clock, the time each event was received: the wall clock, or, on a lab core
+  holding simulated data received with a clock more than an hour ahead of it, the receipt time of the newest event. A node's timestamp
+  is never compared with another node's or with core's clock. Audit records keep the wall clock. A node silent for
+  15 minutes is measured from its last arrival; a sensor health report older than 7 days from a sensor that is not
+  on the list does not count as that node's last sign of life (its status reports do).
+- A node with a wrong clock. Core does not store events stamped more than an hour ahead of its own clock (it defers
+  them), so such a node looks silent. While core has deferred events of a node in the last 15 minutes (it notes one every
+  5 minutes) and has stored none of its events since, the node is listed as "clock seems wrong" and not as "stopped reporting" (its fix is the clock, not power); the silence is still tracked,
+  the offline item is hidden behind the clock item, and the clock item hides the node's sensors with a count, as an
+  offline node does. When the node stops sending altogether (power lost), the clock item ends after 15 minutes and "stopped reporting"
+  shows; when core stores an event of the node again, the clock item ends at once. A node that core has only ever deferred is listed too.
+- Core being away. Silence is measured on core's receipt clock, which cannot tell a quiet node from core not looking.
+  When core restarts after downtime, is suspended, or its clock is set forward or back by 5 minutes or more (or it
+  stores reports that are ahead of its clock), every node and sensor counts as last heard at that moment, and a sensor
+  or backlog report from before the gap counts as starting then (the gap is not time spent failing): nothing is
+  reported offline or quiet because of the gap, and a node that really is silent is reported 15 minutes after it. The
+  list says "checking" meanwhile, never "Nothing is currently flagged". The
+  list uses the wall clock on a production core; a clock that was ahead and is put right does not hide a dead node. A
+  sweep of retention right after core was away for longer than the retention period can remove a silent node's reports
+  before it is noticed; that is not detected.
+- Retention. Health and status reports are kept for the retention period from when core received them, whatever
+  their own timestamp says (a node that boots with no clock stamps 1970 and must not vanish). Pruning old events never ends an item that was raised: a node whose events were all removed stays offline
+  and keeps the sensor and backlog items raised for it; a sensor with no stored health left keeps its item.
+- While a node is offline, one "node offline" item stands for it and its sensors' items are hidden, with a count.
+- Several nodes silent together. When at least 2 nodes, and at least half of the nodes heard from in the last day, stop
+  reporting within 5 minutes of each other, the list shows ONE item for the server ("Several nodes stopped reporting at
+  about the same time", cause `ingest_silent`, grouped under no node) whose one step is to check that the broker and core run
+  (`podman ps`, `podman logs`, restart what is not); the nodes are not each told to check their power: their items are
+  hidden under it with a count. When one of them reports, the item goes into its 10 minute hold, which keeps the
+  others hidden; the nodes that are still silent then show their own "stopped reporting". Core does not record that
+  its broker connection is down, so a broker that is down while only one node was talking is a single node item; when
+  it is the only node core knows, its fix step names the broker and core first. When at least 2 nodes (and half of those known)
+  have events deferred as stamped in the future at once, core's own clock is the likely cause: one `server_clock` item, with
+  their `clock_suspect` items under it with a count. With only one node known the two causes cannot be told apart, so its
+  `clock_suspect` fix step also says to check the date and time on the server.
+  The same silence gives the same answer whether or not core was running when it began: nodes whose last reports came within
+  5 minutes of each other before a gap in core (below), and that have said nothing a full window after it, are the server item
+  too, not one "check the power" item each (several nodes quiet at once and still quiet once core is back point upstream of them
+  more than at several separate power losses). A node that reports after the gap is not part of it.
+- Absence of evidence is never evidence of recovery. An item for a silent node or sensor, and the server item,
+  ends only when that node or sensor (or a member node) reports again, judged by arrival order at core and never by a
+  time: core being away, a restart, a suspend or a clock step does not clear, hold or hide it (an item that was on the
+  list before the gap is still there, with its own fix step, after it).
+- After core was away (restart after downtime, a suspend, its clock set forward or back by 5 minutes or more) the list
+  is not "Nothing is currently flagged" about nodes it has not heard from since: it says "checking", in one line, with
+  the time it can say more (15 minutes after core resumed, or earlier when every node has reported). Items already
+  on the list stay and are listed as before. A node that is dead for days, and a site power cut that took the server and
+  the node together, therefore never read as all clear.
+- Core's own clock. When it is stepped back by more than a second, the times the list stored (since when an item has
+  been listed, how long a clear hold has run, when an ignore ends) move with it, so a step does not keep a resolved
+  item on the list or an ignore beyond its time; when core was away (forward by 5 minutes or more), only the clear
+  holds move forward: time core was not looking does not count towards clearing.
+  The same goes for the two other times the list reads: when core last recorded a node's far-future clock, and when the
+  newest refused settings command was issued (the list keeps its own copy of each and moves it with the step), so a
+  node that loses power just after a step back is offline after 15 minutes, not "clock wrong" for the length of the step.
+  The table of every time the list keeps is in the `attention.py` docstring.
+- An admin can ignore an item for 1, 24 or 168 hours (the dashboard offers 24). It comes back when the time is up, and an
+  ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and
+  written to the audit log (`attention.ignored`, `attention.unignored`). An ignored item still stands, so the API's
+  `status` is `ignored` (not `clear`) while only ignored items are listed; `clear` means nothing is listed at all.
+- Core updates the list every 30 seconds while it runs, so the times above hold without anyone opening the dashboard.
+
+| Item says | Cause | What to do |
+|---|---|---|
+| The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl status signalweave-edge`, or `podman ps`); with only one node known, check the broker and core on the server first. |
+| Several nodes stopped reporting at about the same time | `ingest_silent` | On the server, check that the broker and core run (`podman ps`, `podman logs` on each) and restart what does not; see "When a node does not report". |
+| Two installs seem to be using this node name | `node_conflict` | Give each install its own node id in its `edge.toml`; see ADR-0016. |
+| The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl -u signalweave-edge`). |
+| The sensor's adapter reported an error | `adapter_error` | The same. |
+| The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), or that the file the sensor reads exists, then restart the edge service. |
+| The sensor cannot reach its device or source | `device_unreachable` | Check the device's cable and power, or that its network address (a camera stream, gpsd) can be reached from the node. A restart does not help until that is so. |
+| Not allowed to open its device | `permission_denied` | Add the edge service's user to the device's group (video, plugdev, dialout), then restart it. |
+| The sensor is failing some readings | `degraded` | Wait a few minutes; if it stays, check the device and cabling. |
+| The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |
+| The node's clock seems wrong | `clock_suspect` | Turn on time synchronisation on the node (`timedatectl set-ntp true`) and restart the edge service. |
+| Several nodes' events are held back as stamped in the future | `server_clock` | Core's own clock is probably behind (not each node's): on the server check the date and time, turn on time synchronisation, and restart core. |
+| The node holds events it cannot deliver | `delivery_backlog` | Check the network between node and server and that the broker runs. |
+| The node did not accept the last settings change | `push_refused` | By the reason the node or core gave: the change is not one the node supports (send a supported one); the node's clock is wrong (set it); the node failed to apply it (read its log); core has no key for the node; or, when it ran out of time with remote settings off, check that the node was started with `SW_COMMAND_KEY`. Then send the change again. |
+
 ## Limits
 `SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;
 nothing is lost. `SW_DB_WARN_MB` (default 2048) makes the dashboard and the core log warn when the

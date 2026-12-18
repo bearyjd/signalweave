@@ -42,6 +42,15 @@ DROP_REASONS = frozenset({"identifier_blocked", "unregistered_event_type", "unre
 # The closed list of `quality.flags` (docs/EVENT-SCHEMA.md): a flag must not become a free-text field.
 QUALITY_FLAGS = frozenset({"no_fix", "uncalibrated", "overflow", "rate_corrected", "rate_suspect"})
 
+# The closed list of "needs attention" causes (docs/EVENT-SCHEMA.md, section "Needs attention"). They are derived by
+# core from events it stores and are never carried by an event; the API shows fixed text per cause, never a
+# message that a node or an adapter wrote. Adding one needs its text in signalweave_core/attention.py.
+ATTENTION_CAUSES = frozenset({
+    "no_data", "adapter_error", "device_missing", "device_unreachable", "permission_denied", "degraded", "failed",
+    "clock_suspect", "delivery_backlog", "node_offline", "node_conflict", "push_refused", "ingest_silent",
+    "server_clock"})
+ATTENTION_SEVERITIES = frozenset({"error", "warning"})
+
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
 _VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
 _ANIMAL = {**_TRACKED, "category": ANIMALS}
