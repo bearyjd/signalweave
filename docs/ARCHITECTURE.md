@@ -715,3 +715,34 @@ with no zones, has none). Revert is not automatic: no rule reverts a push becaus
 
 **Cost of reversing.** Low: one table (`node_command_meta`, created if missing; no migration) and two routes
 (`POST /api/nodes/{node}/settings/revert`, `GET /api/pushes`). The wire protocol is unchanged.
+
+### ADR-0021: The zone editor's detection overlay and suggested zones read a sidecar of the preview frame, not the event store
+Accepted (2026-12-18, W10, experimental). Builds on the preview frame (docs/PRIVACY.md) and changes no control of ADR-0010.
+
+**Why not the stored events.** Stored `vision.*` events carry a zone, a random per-visit track id, a direction and a dwell
+time. They hold no position, box or path, so neither "boxes for the latest detections" nor "where tracks start and stop"
+can be read from them. Adding positions to events would put movement paths into the store (retention 90 days, export,
+Home Assistant): not done. Instead the camera adapter, when `preview_path` is set, writes one more small file beside the
+frame, `<preview_path>.tracks.json`, replaced atomically with each frame, mode 0640, removed when the camera closes or is
+switched off (the same opt-in and lifetime as the frame). It holds only numbers and a class from a closed list:
+(1) the boxes of the latest frame's detections (`person|vehicle|animal|package|motion`, four numbers in 0..1; a box that
+touches a privacy mask is left out; at most 50); (2) three 16x12 grids of counts for tracks that were confirmed:
+where they started, where they stopped, and seconds spent standing still. No id, category, colour, time of day, path or
+image. Counts are kept in hourly buckets in the adapter's memory for at most 72 hours and are lost on restart; cells under a
+mask count nothing. Ages use the clock passed to the adapter (`seconds_since`): a step back starts a new bucket, a long
+gap drops the old ones.
+
+**What the server does.** Both routes (`GET /api/preview/detections`, `GET /api/zones/suggestions`, operators) sit
+behind the same guard as `/api/preview`: no fresh frame, no answer. The file is untrusted input: size limit, strict
+shape, unknown classes and out-of-range numbers dropped, extra fields never passed on. The suggestion is a heuristic
+(`signalweave_core/suggest.py`): score cells, keep the hot ones, join neighbours, take a bounding rectangle, skip big ones
+and ones on an existing zone; at most 3, fixed reason text, no accuracy claim. Nothing is stored in core: no table,
+no cache, no audit record. The dashboard draws boxes and dashed outlines with `textContent` and SVG attributes
+only; an operator accepts a suggestion into the editor (still sent as an ordinary zone push) or discards it.
+
+**Limits (not measured).** The cell size, thresholds and 72 hours are guesses checked only against synthetic tracks. A real
+camera, a moving camera, one person standing in a doorway all day, a car parked for days: untried. It works for one camera
+(`/api/preview` is one frame). Counts do not survive a restart, so a fresh adapter suggests nothing for a while. The
+sidecar sits on disk next to the frame; it is as sensitive as the frame's counts of where people stand.
+
+**Cost of reversing.** Low: delete the sidecar write in `camera.py` and the two routes; nothing is in a database.
