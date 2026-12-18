@@ -703,8 +703,9 @@ commands per node, so the window in which a command can be republished is not le
 were allowed, would open the very hole above. A revert is therefore queued like any push: a fresh sequence number,
 a fresh expiry, a fresh signature, an audit record `node.command.queued` naming the sequence number it undoes
 (`reverts`) and its own `node.command.result`. Its settings are the values the node had before the push: its last
-report, overlaid with its own pending and applied commands that the report may not show yet
-(`previous`, captured when the push is queued and kept with the command: adapter on/off, or the camera's property
+report, overlaid with its own applied commands that the report may not show yet. A command still waiting is
+never overlaid: it may be refused or expire, so a push queued while an earlier one on the same sensors waits has no
+`previous` and cannot be reverted (`previous`, captured when the push is queued and kept with the command: adapter on/off, or the camera's property
 zones as last reported; never a mask). Revert goes through the same validation, the same admin-only route and the
 same per-node results, so a node that was offline when the revert was sent shows "no answer yet" and then "timed out".
 **Stale reverts are refused** (409, fixed texts in `REVERT_REFUSALS`): only a push the node applied can be

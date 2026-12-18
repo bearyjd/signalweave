@@ -316,11 +316,50 @@ def test_previous_follows_earlier_pending_and_applied_pushes_not_only_the_last_r
         finally:
             core.close()
 
-    a = post(False)   # A is still waiting: B must see s1 as off, though the node still reports it on
-    b = post(True)
-    assert previous(a) is True and previous(b) is False
+    def stored(seq):
+        core = CoreService(db)
+        try:
+            row = core.db.execute("SELECT previous FROM node_command_meta WHERE node_id='n' AND seq=?",
+                                  (seq,)).fetchone()
+            return row and row[0]
+        finally:
+            core.close()
+
+    a = post(False)   # nothing pending before it: the node's report (on) is what it had
+    assert previous(a) is True
+    b = post(True)    # A is still waiting and may be refused or expire: what the node has is unknown, so no revert
+    assert stored(b) is None
     core = CoreService(db)
     answer(core, "n", a, "applied", when=now)  # applied but not yet reported again
+    answer(core, "n", b, "applied", when=now)
     core.close()
-    d = post(False)
-    assert previous(d) is True  # B (on) is still pending: it is what the node will have
+    d = post(False)  # nothing pending now: the applied commands say s1 is on
+    assert previous(d) is True
+
+
+def test_a_refused_earlier_push_cannot_make_a_revert_restore_a_value_the_node_never_had(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from signalweave_api.app import create_app
+    from signalweave_api.auth import AuthStore
+
+    db, auth, pw = str(tmp_path / "c.db"), str(tmp_path / "a.db"), "a long enough password"
+    AuthStore(auth).set_user("admin", pw, "admin")
+    core, now = CoreService(db), datetime.now(timezone.utc)
+    for e in Rig().tick():
+        e["timestamp"] = format_ts(now)
+        core.ingest(json.dumps(e), now)
+    core.close()
+    c, h = TestClient(create_app(db, auth, secure_cookie=False), base_url="http://localhost"), {"x-signalweave": "1"}
+    c.post("/api/login", json={"username": "admin", "password": pw}, headers=h)
+
+    def post(on):
+        return c.post("/api/nodes/n/settings", json={"adapters": {"s1": {"enabled": on}}}, headers=h).json()["seq"]
+
+    a, b = post(False), post(True)
+    core = CoreService(db)
+    answer(core, "n", a, "rejected", reason="unsupported", when=now)
+    answer(core, "n", b, "applied", when=now)
+    core.close()
+    r = c.post("/api/nodes/n/settings/revert", json={"seq": b}, headers=h)
+    assert r.status_code == 409 and r.json()["detail"] == REVERT_REFUSALS["no_previous"]

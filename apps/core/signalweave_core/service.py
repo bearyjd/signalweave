@@ -417,15 +417,23 @@ class CoreService:
                         "result_text": PUSH_RESULTS[result], "reason": r[4]})
         return out
 
-    def commanded_settings(self, node: str) -> dict[str, dict]:
-        """What the node's own pending and applied commands say, oldest first, newer over older, per sensor. The
+    def commanded_settings(self, node: str, states: tuple[str, ...] = ("pending", "applied")) -> dict[str, dict]:
+        """What the node's own commands in `states` say, oldest first, newer over older, per sensor. The
         node's last report can be older than these (reports come hourly), so a push must start from this view."""
         out: dict[str, dict] = {"adapters": {}, "zones": {}}
-        for (raw,) in self.db.execute("SELECT settings FROM node_commands WHERE node_id=? "
-                                      "AND state IN ('pending', 'applied') ORDER BY seq", (node,)).fetchall():
+        marks = ", ".join("?" * len(states))
+        for (raw,) in self.db.execute(f"SELECT settings FROM node_commands WHERE node_id=? "
+                                      f"AND state IN ({marks}) ORDER BY seq", (node, *states)).fetchall():
             for kind in out:
                 out[kind].update(json.loads(raw).get(kind, {}))
         return out
+
+    def pending_touches(self, node: str, settings: dict) -> bool:
+        """True if a command still waiting for an answer changes any sensor that `settings` changes. Whether
+        it will apply is not known, so what the node has for those sensors is not either."""
+        mine = _touched(settings)
+        return any(mine & _touched(json.loads(raw)) for (raw,) in self.db.execute(
+            "SELECT settings FROM node_commands WHERE node_id=? AND state='pending'", (node,)).fetchall())
 
     def revert_blocker(self, node: str, seq: int) -> str | None:
         """Why command `seq` of `node` cannot be reverted now (a key of `REVERT_REFUSALS`), or None. Reverting
