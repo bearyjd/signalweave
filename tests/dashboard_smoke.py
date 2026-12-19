@@ -327,7 +327,8 @@ def privacy_panel(page, tab, role: str) -> None:
           len(texts) == 4 and "consent ends 2026-02-01 00:00:00Z" in texts[0]
           and "consent ended 2026-01-01 00:00:00Z; stopped" in texts[1] and "no deadline" in texts[3], texts)
     check("admin privacy: a stop the node never accepted says what to do, not just waiting",
-          "did not accept the stop" in texts[2] and "allow remote settings" in texts[2] and "waiting" not in texts[2], texts)
+          "did not accept the stop" in texts[2] and "allow remote settings" in texts[2]
+          and "waiting" not in texts[2], texts)
     page.select_option("#levelpick", "minimal")
     page.click("#levelform button")
     expect(page.locator("#levelmsg")).to_contain_text("next sweep")
