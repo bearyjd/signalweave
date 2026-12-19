@@ -15,7 +15,9 @@ from signalweave_sim import Scenario, run_scenario
 PW = "correct horse battery"
 H = {"x-signalweave": "1"}
 NOW = datetime.now(timezone.utc)
-START = NOW.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=3)
+# the scenario's own sensors must be silent now (stale after 15 minutes). It ends at midnight, so within half an hour
+# after midnight UTC it is started one day earlier (this failed between 00:00 and 00:15 UTC).
+START = (NOW - timedelta(minutes=30)).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=3)
 
 
 def say(core, sensor, node, *, synthetic, minutes_ago=1, kind="gps.fix", meta=None, adapter="a"):
