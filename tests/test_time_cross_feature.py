@@ -363,3 +363,21 @@ def run_scenario(seed, tmp_path):
 @pytest.mark.parametrize("seed", range(SCENARIOS))
 def test_cross_feature_clock_fuzz(seed, tmp_path):
     run_scenario(seed, tmp_path)
+
+
+def test_lab_consent_expiry_is_judged_by_the_instant_not_by_the_text_of_the_clock(tmp_path):
+    """`purge_expired` compared ISO strings in SQL: a `now` written in a zone west of UTC sorted before the stored
+    UTC deadline, so an expired participant (and their observations) was kept; one east of UTC could purge early."""
+    from signalweave_lab.consent import ConsentStore
+    s = ConsentStore(str(tmp_path / "lab.db"))
+    s.enroll("p1", ["address-randomisation"], consent_version="v1", days=1, now=T0)
+    ends = T0 + timedelta(days=1)
+    west, east = timezone(timedelta(hours=-10)), timezone(timedelta(hours=10))
+    assert s.purge_expired((ends - timedelta(hours=1)).astimezone(east)) == 0  # an hour before: kept
+    assert s.permitted("p1", "address-randomisation", (ends + timedelta(hours=1)).astimezone(west)) is False
+    assert s.purge_expired((ends + timedelta(hours=1)).astimezone(west)) == 1  # an hour after: gone
+    s.enroll("p2", ["address-randomisation"], consent_version="v1", days=1, now=T0)
+    s.record("p2", "address-randomisation", "k", "v", T0 + timedelta(seconds=1))
+    s.record("p2", "address-randomisation", "k", "w", T0 + timedelta(seconds=1, milliseconds=500))
+    s.record("p2", "address-randomisation", "k", "x", T0 + timedelta(seconds=2))
+    assert [v for _, _, v in s.export("p2")] == ["v", "w", "x"]  # in the order they happened, fraction or not
