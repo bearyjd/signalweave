@@ -6,9 +6,10 @@ a fixture or the test. A fixed date (datetime(2026, ...)) is fine; this guard on
 import ast
 from pathlib import Path
 
-# tests/test_api.py and tests/test_route_roles.py keep a date-granular START (midnight): it drifts only if a run crosses
-# midnight UTC.
-ALLOWED = {("test_api.py", "START"), ("test_api.py", "DAY0"), ("test_route_roles.py", "START")}
+# tests/test_api.py, tests/test_route_roles.py and tests/test_api_fuzz.py keep a date-granular START (midnight): it
+# drifts only if a run crosses midnight UTC.
+ALLOWED = {("test_api.py", "START"), ("test_api.py", "DAY0"), ("test_route_roles.py", "START"),
+           ("test_api_fuzz.py", "START")}
 CLOCKS = {"now", "utcnow", "today", "time", "monotonic"}
 
 
