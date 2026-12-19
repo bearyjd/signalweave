@@ -600,7 +600,7 @@ def test_an_audit_row_failing_midway_leaves_no_half_written_record(core):
         core.db.execute("CREATE FUNCTION no_audit_fn() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'locked'; END $$ "
                         "LANGUAGE plpgsql")
         refuse, allow, error = ("CREATE TRIGGER no_audit BEFORE INSERT ON audit EXECUTE FUNCTION no_audit_fn()",
-                                "DROP TRIGGER no_audit ON audit", psycopg.Error)
+                                "DROP TRIGGER no_audit ON audit; DROP FUNCTION no_audit_fn()", psycopg.Error)
     core.db.execute(refuse)
     core.db.commit()
     with pytest.raises(error):
