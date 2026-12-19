@@ -1,0 +1,483 @@
+"""Mutation test the modules added in W4 to W11: break each one on purpose, one small change at a time, and run the
+tests that are supposed to cover it. A mutant that no test notices ("survived") is either a real gap in the tests or
+behaviour that cannot be observed (an "equivalent" mutant, listed in EQUIVALENT below with the reason).
+
+    python scripts/mutants_new_modules.py                  # all targets, in parallel; exit 1 if a mutant survives
+    python scripts/mutants_new_modules.py restart_guard    # some targets
+    python scripts/mutants_new_modules.py --list           # the targets
+    python scripts/mutants_new_modules.py -v ...           # print every surviving mutant (default: counts and the list)
+    python scripts/mutants_new_modules.py -j 8 ...         # worker processes (default: CPUs, at most 16)
+
+A change is one of (the way scripts/attention_mutants.py does it, but found in the syntax tree, not listed by hand):
+  cmp     flip a comparison (< <=, == !=, in not in, is is not)      arith   + - and * /
+  bool    and <-> or                                                 not     drop a `not`
+  const   off by one (int) or doubled (float)                        if      negate an `if` test
+  guard   remove a check that only raises, returns or continues      drop    remove a call used as a statement
+  ret     return None instead of a value                  early   return at the top of a function with no value
+  minmax  min <-> max (widen or narrow a clamp)           swap    exchange two neighbouring calls or `with` blocks
+Each mutant is applied to a COPY of the tree (one copy per worker, under a temporary directory; the checkout is never
+written), the target's own test files are run with `-x`, and the copy is put back. A mutant that makes the test run
+time out counts as killed. Only tests run: no network, nothing outside the temporary directory is read or written.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from queue import Queue
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class Target:
+    file: str
+    tests: tuple[str, ...]
+    scope: tuple[str, ...] | None = None  # names of functions or methods to mutate (None: the whole file)
+
+
+TARGETS: dict[str, Target] = {
+    "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
+                           ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py")),
+    "digest": Target("packages/analytics/signalweave_analytics/digest.py",
+                     ("tests/test_digest.py", "tests/test_digest_api.py", "tests/test_gaps_digest.py")),
+    "baseline": Target("packages/analytics/signalweave_analytics/baseline.py",
+                       ("tests/test_analytics_and_limits.py", "tests/test_review_correctness.py",
+                        "tests/test_gaps_baseline.py")),
+    "drift": Target("packages/analytics/signalweave_analytics/drift.py",
+                    ("tests/test_ops_extras.py", "tests/test_ops_extras_api.py", "tests/test_gaps_drift.py")),
+    "rf_baseline": Target("packages/analytics/signalweave_analytics/rf_baseline.py",
+                          ("tests/test_ops_extras.py", "tests/test_ops_extras_api.py",
+                           "tests/test_gaps_rf_baseline.py")),
+    "suggest": Target("apps/core/signalweave_core/suggest.py",
+                      ("tests/test_overlay_zones.py", "tests/test_gaps_suggest.py")),
+    "walktest": Target("apps/core/signalweave_core/walktest.py",
+                       ("tests/test_walktest.py", "tests/test_gaps_walktest.py")),
+    "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
+                              ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
+                               "tests/test_gaps_privacy_surface.py")),
+    "push_results": Target("apps/core/signalweave_core/service.py",
+                           ("tests/test_push_results.py", "tests/test_remote_settings.py",
+                            "tests/test_gaps_push_results.py"),
+                           ("push_results", "_result", "commanded_settings", "pending_touches", "revert_blocker",
+                            "revert_command", "_touched")),
+    "maintenance": Target("apps/core/signalweave_core/attention.py",
+                          ("tests/test_attention_maintenance.py", "tests/test_attention_api.py",
+                           "tests/test_gaps_maintenance.py"),
+                          ("maintenance_text", "_maintained", "_end_expired_maintenance",
+                           "end_maintenance", "maintenance", "maintain", "_leave_out_maintained")),
+    "setup_profile": Target("apps/edge/signalweave_edge/setup_profile.py",
+                            ("tests/test_setup_profile.py", "tests/test_first_run.py", "tests/test_first_run_api.py",
+                             "tests/test_gaps_setup_profile.py")),
+    "init_profile": Target("scripts/signalweave_init.py", ("tests/test_server_init.py", "tests/test_setup_profile.py",
+                                                         "tests/test_gaps_init_profile.py"),
+                           ("parse", "choices", "main", "write_env", "read_env", "wanted_names", "used_node_ids",
+                            "nearest_existing",
+                            "disk_checks", "set_retention", "next_step_for", "secrets_state")),
+}
+
+# Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
+# printed next to every survivor.
+EQUIVALENT: dict[str, str] = {
+    "restart_guard:backoff_s:const:10#1":
+        "the exponent is capped at 10 and the cap (300 s) is reached at 5: 11 gives the same",
+    "restart_guard:RestartGuard._write:bool:os.path.dirname(self.path) or '.'#1":
+        "mkstemp(dir='') writes to the working directory, as dir='.' does",
+    "restart_guard:RestartGuard._write:swap:with os.fdopen(fd, 'w') as f:     json.dump({'starts': self._records[-#1":
+        "the open descriptor still writes the file that os.replace has already moved into place",
+    "digest:hour_floor:const:0#1": "`or timedelta(0)` only runs for a zero offset; one day more is whole hours",
+    "digest:hour_floor:const:1970#1": "another epoch year moves it by whole days, which are whole hours",
+    "digest:hour_floor:const:1#2": "another epoch month moves it by whole days, which are whole hours",
+    "digest:hour_floor:const:1#3": "another epoch day moves it by whole days, which are whole hours",
+    "digest:judge:cmp:score > 0#1": "a score of exactly 0 is never unusual with a threshold above 0",
+    "digest:hour_report:cmp:start <= t < end#2": "an arrival at `end` lands in bucket `hours`, which is never read",
+    "baseline:detect_anomalies:cmp:score > 0#1": "a score of exactly 0 is never an anomaly with a threshold above 0",
+    "drift:baseline_drift:cmp:actual > exp#1":
+        "the sign filter and the all() below it test the same condition twice: a loosened copy is covered by the other",
+    "drift:baseline_drift:const:1#5": "only the number of distinct signs is used, and 2 and -1 are still two",
+    "drift:baseline_drift:arith:actual - exp#1":
+        "the sign filter is covered by the all() below it (the same condition twice)",
+    "drift:baseline_drift:const:2#2": "the sign filter is covered by the all() below it (the same condition twice)",
+    "drift:baseline_drift:minmax:max(min_diff / 2, share * exp)#1":
+        "the sign filter is covered by the all() below it (the same condition twice)",
+    "drift:baseline_drift:cmp:abs(actual - exp) >= max(min_diff / 2, share * exp)#1":
+        "the sign filter is covered by the all() below it (the same condition twice)",
+    "drift:baseline_drift:const:2#3": "the all() is covered by the same condition in the sign filter above it",
+    "drift:baseline_drift:arith:share * e#1": "the all() is covered by the same condition in the sign filter above it",
+    "drift:baseline_drift:minmax:max(min_diff / 2, share * e)#1":
+        "the all() is covered by the same condition in the sign filter above it",
+    "drift:baseline_drift:cmp:abs(a - e) >= max(min_diff / 2, share * e)#1":
+        "the all() is covered by the same condition in the sign filter above it",
+    "rf_baseline:unusual_bands:cmp:'uncalibrated' in flags#1":
+        "a consistent swap of the two scales relabels them and compares the same readings",
+    "rf_baseline:unusual_bands:const:0#5": "a change between 0 and 1 dB is never unusual (the least is 6 dB)",
+    "rf_baseline:unusual_bands:cmp:delta > 0#1": "a change of exactly 0 is never unusual",
+    "suggest:suggest:cmp:0 <= y + dy < ROWS#2":
+        "the cell below the last row is not a hot cell, so the bound is never what stops it",
+    "suggest:suggest:swap:seen.add(j)#1": "both lists are updated before the next cell is read",
+    "suggest:suggest:cmp:edge >= stay#1": "with edge equal to stay (both above 0) the kind is already 'both'",
+    "suggest:suggest:const:4#1": "the x coordinates are multiples of 1/16, which have at most four decimals",
+    "setup_profile:load:const:1#1": "reading one byte more than the limit or two: both are over it",
+    "setup_profile:dumps:drop:parse(text)#1":
+        "a self-check: validate() has already refused everything the reader would",
+    "setup_profile:merge:swap:out.retention.update(over.retention)#1":
+        "two independent updates; the order does not matter",
+    "maintenance:Attention._leave_out_maintained:guard:if not node:     continue#1":
+        "a group with no node is never in maintenance, so it is kept either way",
+    "init_profile:used_node_ids:const:2#1": "a longer or shorter wait for a lock that nothing holds",
+    "init_profile:used_node_ids:drop:db.close()#1": "the connection is closed when it is collected, one line later",
+    "privacy_surface:level_preview:const:0#2":
+        "`now_would` has every category the new level has, so the default is never used",
+    "privacy_surface:consent_sweep:const:1#1":
+        "sensor and node ids are labels with no slash: a second split changes nothing",
+    "privacy_surface:consent_sweep:const:1#2":
+        "sensor and node ids are labels with no slash: a second split changes nothing",
+    "privacy_surface:consents_view:const:1#1":
+        "sensor and node ids are labels with no slash: a second split changes nothing",
+    "privacy_surface:consent_sweep:const:0#5": "an absent count of 0 or 1 is below the limit of 8 either way",
+    "privacy_surface:consent_sweep:const:0#7": "the delay is 600 s for a count of 0 or 1 alike (max(0, n - 1))",
+    "privacy_surface:consents_view:const:0#1": "an absent count of 0 or 1 is below the limit of 8 either way",
+    "privacy_surface:_running_again:const:19#2":
+        "the stored stop time is compared to the second; a longer prefix orders the same",
+    "privacy_surface:set_consent:swap:_put(c, 'consents', records)#1":
+        "two writes of one transaction: the order is not visible",
+    "privacy_surface:set_consent:swap:_cancel_stop(c, node, old, now)#1":
+        "two writes of one transaction: the order is not visible",
+    "privacy_surface:clear_consent:swap:_put(c, 'consents', records)#1":
+        "two writes of one transaction: the order is not visible",
+    "privacy_surface:clear_consent:swap:_cancel_stop(c, node, old, now)#1":
+        "two writes of one transaction: the order is not visible",
+    "privacy_surface:_where:swap:span.append(('ts>=?', 'substr(received_at,1,19)>=?'))#1":
+        "two independent lists: the order of the two appends is not visible",
+    "privacy_surface:_where:swap:span.append(('ts<?', 'substr(received_at,1,19)<?'))#1":
+        "two independent lists: the order of the two appends is not visible",
+    "privacy_surface:_where:swap:clauses.append('sensor_id=?')#1":
+        "two independent lists: the order of the two appends is not visible",
+    "privacy_surface:_where:swap:clauses.append('zone=?')#1":
+        "two independent lists: the order of the two appends is not visible",
+    "privacy_surface:forget:const:64#3": "a zone name is at most 32 characters (ZONE), so the cut never applies",
+    "privacy_surface:forget:swap:c.db.execute(f'DELETE FROM events WHERE {where}', args)#1":
+        "the delete and the audit row are one transaction and the count was taken before",
+    "privacy_surface:_clock:const:0#3": "the branch above takes every step up to a week, so a positive step here is "
+                                        "above a week anyway",
+    "restart_guard:RestartGuard._ok:ret:return False#1": "None (the mutant's value) is as falsy as False",
+}
+
+# Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported
+# as "open" and do not fail the run.
+OPEN: dict[str, str] = {
+    "maintenance:Attention._leave_out_maintained:cmp:i['cause'] in ('node_offline', 'clock_suspect')#1":
+        "needs a node in maintenance whose group holds a clock_suspect item and uncounted items under its silence; "
+        "the rules that make offline hide clock_suspect seem to keep that from happening, none was built",
+    "maintenance:Attention._leave_out_maintained:const:0#2":
+        "the default is used only when the silence item itself was not held, and a group with items under a silence "
+        "always has that item",
+}
+
+CMP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
+       ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}
+ARITH = {ast.Add: ast.Sub, ast.Sub: ast.Add, ast.Mult: ast.Div}
+LOGGERS = {"debug", "info", "warning", "error", "exception", "critical", "warn"}
+
+
+def _is_log(call: ast.Call) -> bool:
+    f = call.func
+    return isinstance(f, ast.Attribute) and f.attr in LOGGERS
+
+
+def _is_registration(stmt: ast.stmt) -> bool:
+    """`parser.add_argument(...)`: only the order of the lines of --help depends on the order of these."""
+    v = getattr(stmt, "value", None)
+    return isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == "add_argument"
+
+
+class Mutator(ast.NodeTransformer):
+    """Walks the tree in a fixed order; counts the places a change can be made, and makes the `target`-th one."""
+
+    def __init__(self, scope: tuple[str, ...] | None, target: int | None):
+        self.scope, self.target = scope, target
+        self.sites: list[tuple[str, str, str]] = []  # (function, kind, source)
+        self.stack: list[str] = []
+        self.done = False
+
+    def _on(self) -> bool:
+        return self.scope is None or any(n in self.scope for n in self.stack)
+
+    def hit(self, kind: str, node: ast.AST) -> bool:
+        if not self._on():
+            return False
+        try:
+            src = ast.unparse(node).replace("\n", " ")[:70]
+        except Exception:  # pragma: no cover
+            src = "?"
+        self.sites.append((".".join(self.stack) or "<module>", kind, src))
+        if self.target == len(self.sites) - 1:
+            self.done = True
+            return True
+        return False
+
+    # -- scopes
+    def _func(self, node):
+        self.stack.append(node.name)
+        has_value = any(isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) and
+                        (not isinstance(n, ast.Return) or n.value is not None) for n in ast.walk(node))
+        plain = not has_value and not isinstance(node, ast.AsyncFunctionDef) and node.name != "__init__"
+        if plain and self.hit("early", node):
+            doc = 1 if node.body and isinstance(node.body[0], ast.Expr) and isinstance(
+                getattr(node.body[0], "value", None), ast.Constant) else 0
+            node.body.insert(doc, ast.Return(value=None))
+            ast.fix_missing_locations(node)
+        self.generic_visit(node)
+        self.stack.pop()
+        return node
+
+    visit_FunctionDef = visit_AsyncFunctionDef = _func
+
+    def visit_ClassDef(self, node):
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+        return node
+
+    # -- operators
+    def visit_Compare(self, node):
+        self.generic_visit(node)
+        for i, op in enumerate(node.ops):
+            if type(op) in CMP and self.hit("cmp", node):
+                node.ops[i] = CMP[type(op)]()
+        return node
+
+    def visit_BinOp(self, node):
+        self.generic_visit(node)
+        if type(node.op) in ARITH and self.hit("arith", node):
+            node.op = ARITH[type(node.op)]()
+        return node
+
+    def visit_BoolOp(self, node):
+        self.generic_visit(node)
+        if self.hit("bool", node):
+            node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
+        return node
+
+    def visit_UnaryOp(self, node):
+        self.generic_visit(node)
+        if isinstance(node.op, ast.Not) and self.hit("not", node):
+            return node.operand
+        return node
+
+    def visit_Constant(self, node):
+        v = node.value
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return node
+        if self.hit("const", node):
+            return ast.copy_location(ast.Constant(v + 1 if isinstance(v, int) else (v * 2 if v else 1.0)), node)
+        return node
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        if isinstance(node.func, ast.Name) and node.func.id in ("min", "max") and self.hit("minmax", node):
+            node.func.id = "max" if node.func.id == "min" else "min"
+        return node
+
+    def visit_If(self, node):
+        self.generic_visit(node)
+        only_exits = not node.orelse and all(isinstance(s, (ast.Raise, ast.Return, ast.Continue, ast.Break))
+                                             for s in node.body)
+        if only_exits and self.hit("guard", node):
+            return ast.copy_location(ast.Pass(), node)
+        if self.hit("if", node.test):
+            node.test = ast.UnaryOp(op=ast.Not(), operand=node.test)
+        return node
+
+    def visit_IfExp(self, node):
+        self.generic_visit(node)
+        if self.hit("if", node.test):
+            node.test = ast.UnaryOp(op=ast.Not(), operand=node.test)
+        return node
+
+    def visit_Return(self, node):
+        self.generic_visit(node)
+        if node.value is not None and not (isinstance(node.value, ast.Constant) and node.value.value is None) \
+                and self.hit("ret", node):
+            node.value = None
+        return node
+
+    def visit_Expr(self, node):
+        self.generic_visit(node)
+        v = node.value
+        if isinstance(v, ast.Call) and not _is_log(v) and self.hit("drop", node):
+            return ast.copy_location(ast.Pass(), node)
+        return node
+
+    def generic_visit(self, node):
+        super().generic_visit(node)
+        for field in ("body", "orelse", "finalbody"):
+            body = getattr(node, field, None)
+            if not isinstance(body, list):
+                continue
+            for i in range(len(body) - 1):
+                a, b = body[i], body[i + 1]
+                swappable = all(not _is_registration(x) for x in (a, b)) and all(
+                    isinstance(s, ast.With) or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                                                            and not _is_log(s.value)) for s in (a, b))
+                if swappable and self.hit("swap", a):
+                    body[i], body[i + 1] = b, a
+        return node
+
+
+def mutants_of(target: Target) -> tuple[list[tuple[str, str, str]], str]:
+    src = (ROOT / target.file).read_text()
+    m = Mutator(target.scope, None)
+    m.visit(ast.parse(src))
+    return m.sites, src
+
+
+def mutate(target: Target, src: str, k: int) -> str:
+    m = Mutator(target.scope, k)
+    tree = m.visit(ast.parse(src))
+    assert m.done, (target.file, k)
+    return ast.unparse(ast.fix_missing_locations(tree)) + "\n"
+
+
+def keys_of(name: str, sites: list[tuple[str, str, str]]) -> list[str]:
+    seen: dict[str, int] = {}
+    out = []
+    for fn, kind, src in sites:
+        base = f"{name}:{fn}:{kind}:{src}"
+        seen[base] = seen.get(base, 0) + 1
+        out.append(f"{base}#{seen[base]}")
+    return out
+
+
+def copy_tree(dest: Path) -> None:
+    files = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard"], cwd=ROOT, capture_output=True,
+                           check=True).stdout.split(b"\0")
+    for f in filter(None, files):
+        p = Path(f.decode())
+        if (ROOT / p).is_file() and p.parts[0] in {"apps", "packages", "adapters", "simulations", "scripts", "tests",
+                                                    "docs", "research"} | {"pyproject.toml", "AGENTS.md"}:
+            (dest / p).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / p, dest / p)
+    for extra in ("pyproject.toml",):
+        shutil.copy2(ROOT / extra, dest / extra)
+
+
+def pytest(cwd: Path, tests: tuple[str, ...], timeout: float) -> tuple[bool, str]:
+    """(passed, last line)."""
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)  # the tree's own pythonpath (pyproject) must win, not the checkout's
+    try:
+        out = subprocess.run([sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *tests],
+                             cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "timeout"
+    lines = out.stdout.strip().splitlines() or ["(no output)"]
+    return out.returncode == 0, lines[-1]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("targets", nargs="*")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--show", metavar="KEY",
+                    help="print the change a surviving mutant makes (a key as listed), then exit")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--original-tests", action="store_true",
+                    help="run only the tests that existed before tests/test_gaps_*.py (the 'before' figure)")
+    ap.add_argument("-j", type=int, default=min(os.cpu_count() or 4, 16))
+    ap.add_argument("--timeout", type=float, default=120.0, help="seconds for one test run")
+    a = ap.parse_args(argv)
+    names = a.targets or list(TARGETS)
+    for n in names:
+        if n not in TARGETS:
+            ap.error(f"unknown target {n!r}; one of {', '.join(TARGETS)}")
+    if a.show:
+        import difflib
+        n = a.show.split(":", 1)[0]
+        t = TARGETS[n]
+        sites, src = mutants_of(t)
+        k = keys_of(n, sites).index(a.show)
+        plain = ast.unparse(ast.parse(src)) + "\n"
+        sys.stdout.writelines(difflib.unified_diff(plain.splitlines(True), mutate(t, src, k).splitlines(True),
+                                                   "original", "mutant", n=0))
+        return 0
+    if a.list:
+        for n in TARGETS:
+            print(f"{n:16s} {len(mutants_of(TARGETS[n])[0]):4d} mutants  {TARGETS[n].file}")
+        return 0
+    if a.original_tests:
+        for n in names:
+            t = TARGETS[n]
+            TARGETS[n] = Target(t.file, tuple(x for x in t.tests if "test_gaps_" not in x), t.scope)
+    jobs: list[tuple[str, int, str, str]] = []  # (target, k, key, mutated source)
+    for n in names:
+        t = TARGETS[n]
+        sites, src = mutants_of(t)
+        for k, key in enumerate(keys_of(n, sites)):
+            jobs.append((n, k, key, ""))
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="sw-mutants-") as tmp:
+        pool: Queue[Path] = Queue()
+        for i in range(max(1, min(a.j, len(jobs)))):
+            d = Path(tmp) / f"w{i}"
+            d.mkdir()
+            copy_tree(d)
+            pool.put(d)
+        for n in names:  # the clean tree must pass, or every mutant would look killed
+            d = pool.get()
+            ok, last = pytest(d, TARGETS[n].tests, a.timeout * 3)
+            pool.put(d)
+            print(f"{n:16s} clean tree {'passes' if ok else 'FAILS'}: {last}")
+            if not ok:
+                return 2
+
+        def one(job: tuple[str, int, str, str]) -> tuple[str, str, bool, str]:
+            n, k, key, _ = job
+            t = TARGETS[n]
+            d = pool.get()
+            try:
+                path = d / t.file
+                orig = path.read_text()
+                path.write_text(mutate(t, orig, k))
+                try:
+                    ok, last = pytest(d, t.tests, a.timeout)
+                finally:
+                    path.write_text(orig)
+                return n, key, ok, last
+            finally:
+                pool.put(d)
+
+        with ThreadPoolExecutor(max_workers=pool.qsize()) as ex:
+            results = list(ex.map(one, jobs))
+    survived = 0
+    print()
+    print(f"{'target':16s} {'mutants':>7s} {'killed':>6s} {'equiv':>5s} {'alive':>8s} {'kill rate':>9s}"
+          "   (kill rate = killed / (mutants - equivalent); alive = open + new survivors)")
+    for n in names:
+        mine = [r for r in results if r[0] == n]
+        live = [r for r in mine if r[2]]
+        eq = [r for r in live if r[1] in EQUIVALENT]
+        op = [r for r in live if r[1] in OPEN]
+        sv = [r for r in live if r[1] not in EQUIVALENT and r[1] not in OPEN]
+        killed = len(mine) - len(live)
+        rate = 100.0 * killed / max(1, len(mine) - len(eq))
+        print(f"{n:16s} {len(mine):7d} {killed:6d} {len(eq):5d} {len(op) + len(sv):8d} {rate:8.1f}%")
+        survived += len(sv)
+        for r in sv:
+            print(f"    SURVIVED {r[1]}")
+        for r in op:
+            print(f"    open     {r[1]}: {OPEN[r[1]]}")
+    print(f"\n{survived} surviving mutant(s) not explained, in {time.monotonic() - t0:.0f} s")
+    return 1 if survived else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
