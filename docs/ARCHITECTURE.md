@@ -696,7 +696,8 @@ that could start collection (ADR-0010).
    A hand-edited table reads as `custom`.
 3. *Consent.* A deadline of 30, 90 or 365 days per (node, sensor), in the `settings` table under `consents`. Only a stop
    exists as a command: when the deadline passes, `consent_sweep` (in core's loop) marks it expired for good and queues the
-   existing settings command that turns that adapter off, retried every 10 minutes until the node reports it applied.
+   existing settings command that turns that adapter off, retried after 10 minutes, then 20, 40 and so on up to 6 hours, until the node reports it applied; after 8 failed
+   commands core stops asking and the dashboard says the node did not accept the stop (core still stores nothing).
    Renewal is an explicit admin action and never turns anything on; the admin's ordinary adapter switch does that, so the
    new direction stays a deliberate act. Core cannot make a node stop that has pushes off or is offline; it says "stop
    sent, waiting" and the needs-attention list still shows the node. Renewing or clearing a deadline closes a stop that

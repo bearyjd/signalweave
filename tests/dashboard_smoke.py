@@ -259,7 +259,9 @@ CONSENTS = {"days": [30, 90, 365], "consents": [
     {"node_id": "edge-1", "sensor_id": "gps", "state": "active", "ends": "2026-02-01T00:00:00Z",
      "remaining_s": 5, "stopped": False},
     {"node_id": "edge-1", "sensor_id": "wifi", "state": "expired", "ends": "2026-01-01T00:00:00Z",
-     "remaining_s": 0, "stopped": True}],
+     "remaining_s": 0, "stopped": True},
+    {"node_id": "edge-3", "sensor_id": "ble", "state": "expired", "ends": "2026-01-02T00:00:00Z",
+     "remaining_s": 0, "stopped": False, "stop_failed": True}],
     "without_deadline": [{"node_id": "edge-2", "sensor_id": "cam"}]}
 
 
@@ -322,16 +324,18 @@ def privacy_panel(page, tab, role: str) -> None:
           and page.locator("#levelpick option").count() == 3)
     texts = page.locator("#consents tr:has(td)").all_inner_texts()
     check("admin privacy: each consent says when it ends, or that it ended and the sensor is stopped",
-          len(texts) == 3 and "consent ends 2026-02-01 00:00:00Z" in texts[0]
-          and "consent ended 2026-01-01 00:00:00Z; stopped" in texts[1] and "no deadline" in texts[2], texts)
+          len(texts) == 4 and "consent ends 2026-02-01 00:00:00Z" in texts[0]
+          and "consent ended 2026-01-01 00:00:00Z; stopped" in texts[1] and "no deadline" in texts[3], texts)
+    check("admin privacy: a stop the node never accepted says what to do, not just waiting",
+          "did not accept the stop" in texts[2] and "allow remote settings" in texts[2] and "waiting" not in texts[2], texts)
     page.select_option("#levelpick", "minimal")
     page.click("#levelform button")
     expect(page.locator("#levelmsg")).to_contain_text("next sweep")
     check("admin privacy: a level change sends the level and says when it applies",
           posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal"}) and posts[-1][3]["x-signalweave"] == "1",
           posts[-1][:3])
-    page.locator("#consents tr:has(td)").nth(2).locator("select").select_option("90")
-    page.locator("#consents tr:has(td)").nth(2).locator("button", has_text="Set deadline").click()
+    page.locator("#consents tr:has(td)").nth(3).locator("select").select_option("90")
+    page.locator("#consents tr:has(td)").nth(3).locator("button", has_text="Set deadline").click()
     expect(page.locator("#consentmsg")).to_contain_text("now ends")
     check("admin privacy: setting a deadline sends the node, the sensor and the chosen days",
           posts[-1][:3] == ("/api/privacy/consent", "POST", {"node_id": "edge-2", "sensor_id": "cam", "days": 90}),

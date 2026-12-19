@@ -788,7 +788,7 @@ async function drawPrivacyControls() {
   }
   const rows = [
     ...c.consents.map((r) => [r.node_id, r.sensor_id,
-      el("td", r.state === "active" ? `consent ends ${when(r.ends)}` : r.stopped ? `consent ended ${when(r.ends)}; stopped` : `consent ended ${when(r.ends)}; stop sent, waiting`,
+      el("td", r.state === "active" ? `consent ends ${when(r.ends)}` : r.stopped ? `consent ended ${when(r.ends)}; stopped` : r.stop_failed ? `consent ended ${when(r.ends)}; the node did not accept the stop. Core stores nothing new from it. Turn the sensor off on the node or allow remote settings there` : `consent ended ${when(r.ends)}; stop sent, waiting`,
         r.state === "active" ? "good" : "bad"), consentButtons(c.days, r, r.state === "active" ? "Renew" : "Renew (does not switch on)")]),
     ...c.without_deadline.map((r) => [r.node_id, r.sensor_id, el("td", "no deadline", "muted"), consentButtons(c.days, r, "Set deadline")])];
   table($("#consents"), ["Node", "Sensor", "Consent", ""], rows);

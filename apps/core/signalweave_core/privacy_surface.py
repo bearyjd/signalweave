@@ -25,7 +25,9 @@ LEVELS: dict[str, dict[str, int]] = {
     "extended": {"ephemeral": 1, "short": 14, "standard": 180, "long": 730, "audit": 365},
 }
 CONSENT_DAYS = (30, 90, 365)
-RETRY_S = 600.0  # a stop command that did not get through is queued again after this long
+RETRY_S = 600.0  # a stop command that did not get through is queued again after this long, doubling each time
+RETRY_MAX_S = 21600.0  # ... but never waiting longer than this between tries
+MAX_STOP_ATTEMPTS = 8  # after this many failed stop commands core waits for a person: see "stop_failed"
 # a clock that jumps by more than this is not trusted to move the consent clock (see `clock`)
 MAX_TRUSTED_STEP = timedelta(days=7)
 # adapters whose collection is about people or places: the dashboard suggests a deadline for these
@@ -200,7 +202,7 @@ def consent_sweep(c, now: datetime) -> int:
         expired = [k for k, r in sorted(records.items()) if r["state"] == "active"
                    and eff >= parse_ts(r["deadline"])]
         for k in expired:
-            records[k].update(state="expired", stopped=False, seq=None)
+            records[k].update(state="expired", stopped=False, seq=None, attempts=0)
         if expired:
             _put(c, "consents", records)
     for k in expired:
@@ -216,7 +218,7 @@ def consent_sweep(c, now: datetime) -> int:
             if not _running_again(c, node, sensor, r.get("stopped_at")):
                 continue
             # switched back on without a renewal: the consent has ended, so the stop is sent again
-            r.update(stopped=False, seq=None, queued_at=None, stopped_at=None)
+            r.update(stopped=False, seq=None, queued_at=None, stopped_at=None, attempts=0)
             changed = True
             c.audit(now, "consent.restarted", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
         state = None
@@ -228,12 +230,16 @@ def consent_sweep(c, now: datetime) -> int:
             c.audit(now, "consent.stopped", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
         elif state == "pending":
             continue
-        elif r.get("queued_at") and seconds_since(now, parse_ts(r["queued_at"])) < RETRY_S:
+        elif r.get("attempts", 0) >= MAX_STOP_ATTEMPTS:
+            continue  # the node refuses or never answers: no more commands, the view says what to fix
+        elif r.get("queued_at") and seconds_since(now, parse_ts(r["queued_at"])) < min(
+                RETRY_S * 2 ** max(0, r.get("attempts", 0) - 1), RETRY_MAX_S):
             continue
         else:  # never queued, or the last command failed, was refused or ran out: try again, not in a tight loop
             try:
                 r["seq"] = c.queue_command(node, {"adapters": {sensor: {"enabled": False}}}, now, "consent-expiry")
                 r["queued_at"] = format_ts(now)
+                r["attempts"] = r.get("attempts", 0) + 1
                 changed, queued = True, queued + 1
             except (TooManyCommands, ValueError):
                 continue
@@ -246,6 +252,13 @@ def consent_sweep(c, now: datetime) -> int:
                     fresh[k] = r
             _put(c, "consents", fresh)
     return queued
+
+
+def _stop_pending(c, node: str, r: dict) -> bool:
+    if r.get("seq") is None:
+        return False
+    row = c.db.execute("SELECT state FROM node_commands WHERE node_id=? AND seq=?", (node, r["seq"])).fetchone()
+    return bool(row) and row[0] in ("pending", "applied")
 
 
 def _running_again(c, node: str, sensor: str, stopped_at: str | None) -> bool:
@@ -265,7 +278,9 @@ def consents_view(c, now: datetime) -> dict[str, Any]:
         node, sensor = k.split("/", 1)
         out.append({"node_id": node, "sensor_id": sensor, "state": r["state"], "ends": r["deadline"],
                     "remaining_s": max(0.0, (parse_ts(r["deadline"]) - eff).total_seconds()),
-                    "stopped": r["stopped"]})
+                    "stopped": r["stopped"],
+                    "stop_failed": r["state"] == "expired" and not r["stopped"]
+                    and r.get("attempts", 0) >= MAX_STOP_ATTEMPTS and not _stop_pending(c, node, r)})
     # sensors that would suggest a deadline but have none
     have = {(o["node_id"], o["sensor_id"]) for o in out}
     suggest = [{"node_id": n, "sensor_id": s} for (n, s), m in sorted(known.items())
@@ -293,6 +308,11 @@ def statement(c, now: datetime, profile: str) -> dict[str, Any]:
             items.append({"id": "consent", "text": f"Consent for {what} ends {r['ends']}."})
         elif r["stopped"]:
             items.append({"id": "consent", "text": f"Consent for {what} ended {r['ends']}; collection is stopped."})
+        elif r["stop_failed"]:
+            items.append({"id": "consent",
+                          "text": f"Consent for {what} ended {r['ends']}; the node did not accept the stop. Core "
+                                  "stores nothing new from it. Turn the sensor off on the node, or allow remote "
+                                  "settings there."})
         else:
             items.append({"id": "consent",
                           "text": f"Consent for {what} ended {r['ends']}; the stop was sent, waiting for the node. "

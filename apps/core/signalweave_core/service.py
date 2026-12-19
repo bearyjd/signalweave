@@ -335,6 +335,8 @@ class CoreService:
         are never refused. No consent record, or a renewed one, means nothing is refused."""
         if d["event_type"] in OPERATING_TYPES or d["event_type"].startswith("audit."):
             return False
+        if d["event_type"] == "presence.enrolled_device" and d["metadata"].get("withdrawn") is True:
+            return False  # a withdrawal is an erasure request: honoured even after the consent has ended
         rows = dict(self.db.execute("SELECT key, value FROM settings WHERE key IN ('consents', 'consent_seen', "
                                     "'consent_cand')").fetchall())
         if "consents" not in rows:

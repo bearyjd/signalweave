@@ -437,3 +437,41 @@ def test_renewal_lets_the_sensor_store_again_and_a_set_back_clock_does_not(core)
     assert _event(core, d(10), d(10)) == "rejected"  # the wall clock set back: the latest time seen still rules
     ps.set_consent(core, "n1", "gps1", 30, d(31, minutes=5), "ann")
     assert _event(core, d(31, minutes=6), d(31, minutes=6)) == "accepted"
+
+
+def _presence(core, when, received, **meta):
+    _n[0] += 1
+    e = make_event(sensor_id="pres1", node_id="n1", event_type="presence.enrolled_device", when=when,
+                   adapter="synthetic", synthetic=True, event_id=f"ps-{_n[0]:08d}",
+                   metadata={"enrollment_ref": "phone", "present": True, **meta})
+    return core.ingest(json.dumps(e.to_dict()), received)
+
+
+def test_a_withdrawal_is_honoured_after_the_presence_consent_has_ended(core):
+    describe(core, "n1", "pres1", "presence")
+    ps.set_consent(core, "n1", "pres1", 30, T0, "ann")
+    assert _presence(core, d(1), d(1)) == "accepted"
+    ps.consent_sweep(core, d(31))
+    assert _presence(core, d(31), d(31)) == "rejected"  # ordinary presence data stays refused
+    assert _presence(core, d(31, minutes=1), d(31, minutes=1), present=False, withdrawn=True) == "accepted"
+    assert count(core, "event_type='presence.enrolled_device' AND body NOT LIKE '%\"withdrawn\": true%'") == 0
+    assert core.db.execute("SELECT COUNT(*) FROM presence_withdrawals").fetchone()[0] == 1
+    assert _presence(core, d(2), d(31, minutes=2)) == "rejected"  # a late copy from before the withdrawal
+
+
+def test_a_node_that_never_accepts_the_stop_is_not_asked_forever(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    queued, now = 0, d(31)
+    for _ in range(3 * 24 * 6):  # three days, a sweep every 10 minutes
+        core.db.execute("UPDATE node_commands SET state='rejected'")
+        queued += ps.consent_sweep(core, now)
+        now += timedelta(minutes=10)
+    assert queued == ps.MAX_STOP_ATTEMPTS
+    assert core.db.execute("SELECT COUNT(*) FROM node_commands").fetchone()[0] == ps.MAX_STOP_ATTEMPTS
+    view = ps.consents_view(core, now)["consents"][0]
+    assert view["stop_failed"] is True and view["stopped"] is False
+    assert any("did not accept the stop" in i["text"] for i in ps.statement(core, now, "production")["items"])
+    # the waits grow, so the cap is reached over hours and not minutes
+    ps.set_consent(core, "n1", "gps1", 30, now, "ann")
+    assert ps.consents_view(core, now)["consents"][0].get("stop_failed") is False
