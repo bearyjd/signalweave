@@ -38,6 +38,9 @@ from signalweave_core import CoreService, advisories, opsmetrics
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
+from signalweave_core.suggest import HOURS as SUGGEST_HOURS
+from signalweave_core.suggest import NOTE as SUGGEST_NOTE
+from signalweave_core.suggest import suggest, valid_grid
 from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
@@ -51,6 +54,11 @@ COOKIE = "sw_session"
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secrets.py allows
 MAX_BODY = 16 * 1024
 PREVIEW_MAX_AGE_S = 60
+SIDECAR = ".tracks.json"  # the camera adapter's boxes and counts, beside the preview frame (W10, experimental)
+SIDECAR_MAX_BYTES = 64_000
+OVERLAY_KINDS = ("person", "vehicle", "animal", "package", "motion")  # the closed class list
+OVERLAY_MAX_BOXES = 50
+OVERLAY_NOTE = "Experimental. Boxes of the latest detections on the preview frame; a detector's guess, not a check."
 RF_POINTS = 720
 STATIC = Path(__file__).parent / "static"
 HEADERS = {
@@ -585,13 +593,53 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def storage(who=Depends(operator), c: CoreService = Depends(core)):
         return {**c.storage_stats(), "warn_bytes": db_warn_bytes}
 
-    @app.get("/api/preview")
-    def preview(who=Depends(operator)):
-        """Latest camera frame. The camera adapter writes it with privacy masks already applied."""
+    def fresh_preview() -> Path:
         path = Path(preview_path) if preview_path else None
         if not path or not path.is_file() or time.time() - path.stat().st_mtime > PREVIEW_MAX_AGE_S:
             raise HTTPException(404, "no preview available")
-        return FileResponse(preview_path, media_type="image/jpeg")
+        return path
+
+    def sidecar(path: Path) -> dict:
+        """The camera adapter's sidecar, or 404. It is a file: only its expected shape is believed."""
+        side = Path(f"{path}{SIDECAR}")
+        try:
+            if time.time() - side.stat().st_mtime > PREVIEW_MAX_AGE_S or side.stat().st_size > SIDECAR_MAX_BYTES:
+                raise HTTPException(404, "no detections available")
+            data = json.loads(side.read_text())
+        except (OSError, ValueError):
+            raise HTTPException(404, "no detections available") from None
+        if not isinstance(data, dict):
+            raise HTTPException(404, "no detections available")
+        return data
+
+    @app.get("/api/preview")
+    def preview(who=Depends(operator)):
+        """Latest camera frame. The camera adapter writes it with privacy masks already applied."""
+        return FileResponse(fresh_preview(), media_type="image/jpeg")
+
+    @app.get("/api/preview/detections")
+    def preview_detections(who=Depends(operator)):
+        """Experimental overlay: boxes of the latest detections as numbers (0..1) and a class from a closed list.
+        Behind the same guard as the frame: no fresh frame, no boxes. Never an image, an id or a track."""
+        data = sidecar(fresh_preview())
+        boxes = []
+        for b in data.get("boxes", [])[:OVERLAY_MAX_BOXES] if isinstance(data.get("boxes"), list) else []:
+            box = b.get("box") if isinstance(b, dict) else None
+            if (isinstance(b, dict) and b.get("kind") in OVERLAY_KINDS and isinstance(box, list) and len(box) == 4
+                    and all(type(v) in (int, float) and 0 <= v <= 1 for v in box)
+                    and box[0] < box[2] and box[1] < box[3]):
+                boxes.append({"kind": b["kind"], "box": [float(v) for v in box]})
+        return {"note": OVERLAY_NOTE, "boxes": boxes}
+
+    @app.get("/api/zones/suggestions")
+    def zone_suggestions(who=Depends(operator), c: CoreService = Depends(core)):
+        """Experimental: rectangles where activity tends to start, stop or pause, from coarse counts the camera
+        adapter keeps in memory (never stored here). Fixed text, no accuracy claim."""
+        data = sidecar(fresh_preview())
+        if not valid_grid(data):
+            raise HTTPException(404, "no detections available")
+        existing = [z["polygon"] for z in current_zones(c)]
+        return {"note": SUGGEST_NOTE, "window_hours": SUGGEST_HOURS, "suggestions": suggest(data, existing)}
 
     # -- administration ----------------------------------------------------
     @app.get("/api/audit")

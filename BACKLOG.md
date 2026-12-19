@@ -424,7 +424,7 @@
   Not done: reverting more than one change at once; automatic revert when a node looks unhealthy (an admin chooses); a revert of zones
   for a camera that had none; PostgreSQL run (the new table is in both schemas but only SQLite ran); the two-host scripts.
 
-- [x] W11 operations extras (research/MARKET-AND-UX.md analytics-alerts-7, -8, rf-and-fleet-5, health-ops-3; ADR-0021), 2026-12-18, on branch
+- [x] W11 operations extras (research/MARKET-AND-UX.md analytics-alerts-7, -8, rf-and-fleet-5, health-ops-3; ADR-0022), 2026-12-18, on branch
   `feature/w11-ops-extras`, synthetic or generated data only, no hardware, EXPERIMENTAL where marked. Built: (1) `/metrics` has fixed-name
   needs-attention, maintenance, learning-progress, advisory and (experimental) RF-unusual lines, labelled by node and cause only, closed lists;
   (2) the Home Assistant bundle adds four numbers and a `Needs attention` problem sensor (MQTT discovery on the local broker, no cloud);
@@ -445,3 +445,24 @@
   per-hour drift or automatic baseline reset; "what can I see" diagnostic and 24 h sensor strip (health-ops-8) not built; bounded restarts of a
   failed adapter inside the edge (health-ops-3 asks for restart of an adapter) was not added: the loop guard covers the process, a refused
   plugin stays refused, an ordinary plugin already restarts after `restart_after_s`; real-hardware behaviour of any restart needs a measurement.
+- [x] W10 live detection overlay and suggested zones (research/MARKET-AND-UX.md section 4; camera-setup-5, camera-setup-3; ADR-0021), 2026-12-18,
+  on branch `feature/w10-overlay-zones`. EXPERIMENTAL; simulated tracks only, no real camera, labelled "experimental, a suggestion, check it".
+  Deviation from the plan, on purpose: stored `vision.*` events hold no position (zone, random track id, direction, dwell only), so the
+  suggestions are NOT computed from "the stored tracks of the last N days". The camera adapter instead keeps coarse counts in memory (hourly
+  buckets, 16x12 grid of confirmed-track starts, stops and standing-still seconds, at most 72 h, lost on restart) and, with `preview_path` set,
+  writes them with the latest boxes to a sidecar `<preview_path>.tracks.json` (replaced atomically, 0640, removed when the camera closes or
+  stops). Nothing new in the event store, no event type or key, no cache in core. Built: `coverage.py` (grid, masks, clock), sidecar in
+  `camera.py`, `signalweave_core/suggest.py` (heuristic, fixed text, at most 3 rectangles), `GET /api/preview/detections` and
+  `GET /api/zones/suggestions` (operators, behind the preview's freshness guard, sidecar treated as untrusted input), zone editor options
+  (boxes off by default; "Suggest zones", Accept into the editor or Discard; text set with `textContent`). Masks: boxes touching a mask are left
+  out and cells under a mask count nothing. Docs: DEPLOYMENT.md, PRIVACY.md (data inventory), EVENT-SCHEMA.md, ADR-0021.
+  Time: one clock (the `now` the adapter is given); a back step starts a new bucket, a long gap drops old ones, window bounded by age.
+  Verified by: `tests/test_overlay_zones.py` (24: grid from simulated tracks walked through the real tracker, planted gate and door found,
+  a reference implementation (union-find) agrees with the heuristic on 300 random grids, masks, sidecar contents and removal, clock step
+  and 5-day gap, route guards, junk sidecars, closed class list); 11 mutations of the adapter, routes and heuristic each fail it (one
+  needed a new test); and in a browser (Playwright, 30-day simulated database, admin and viewer): 21 new checks in `tests/dashboard_smoke.py`
+  with a made-up frame, boxes and suggestions, 197 passed, 0 failed, 3 not run; 7 dashboard mutations each fail a check (see the round's report).
+  Not measured / not done: any real camera or frame; whether the cell size, thresholds (25 % hot, 10 % share, half-frame limit, 72 h) suit a
+  real scene (guesses, checked only on synthetic tracks); more than one camera (`/api/preview` is one frame, so both are offered for one);
+  survival of counts across a restart (they are lost); static-object ignore areas (camera-setup-3's second half) and the plan's 5-minute grid
+  cadence; the overlay lags by the preview period (about 2 s on the edge, 10 s in the page).

@@ -119,6 +119,12 @@ them per zone; it adds no event type, no metadata key and no needs-attention cau
 `signalweave_events/zone_presets.py`, tested in `tests/test_walktest.py`: every name passes the zone-name rule and every
 shape the settings-command validator).
 
+## Detection overlay and suggested zones (no new event, key or cause)
+
+The zone editor's overlay and the suggested zones (docs/DEPLOYMENT.md, ADR-0021) add no event type, no metadata key and
+no needs-attention cause: stored events still hold no position. The camera adapter writes a sidecar file beside the
+preview frame instead; it is not an event and is never sent to core.
+
 ## Compatibility rules
 1. Adding a type or optional metadata key needs no version bump; changing the envelope does.
 2. Each bump ships a `MIGRATIONS` entry (see `0.9 -> 1.0`).
