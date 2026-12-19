@@ -740,6 +740,11 @@ sensors and lets an admin set one on any known sensor.
 
 **Consequences.** Reversible: the new records live in `settings` and the audit log; no schema or envelope change.
 
+**Amendment (review fixes).** The consent view derives `expired` from the clock, so an API-only core (no sweep) never shows
+an ended consent as active; the stop is then reported as not yet sent. The forget dry run and result list `not_removed`
+(`privacy_surface.NOT_REMOVED`): the camera preview frame and boxes, database backups, operating records and the audit log.
+
+
 ### ADR-0020: A revert is a new command; what stops an old command being replayed
 Accepted (2026-12-18, W9). Builds on ADR-0010 and changes none of its controls.
 

@@ -788,7 +788,7 @@ async function drawPrivacyControls() {
   }
   const rows = [
     ...c.consents.map((r) => [r.node_id, r.sensor_id,
-      el("td", r.state === "active" ? `consent ends ${when(r.ends)}` : r.stopped ? `consent ended ${when(r.ends)}; stopped` : r.stop_failed ? `consent ended ${when(r.ends)}; the node did not accept the stop. Core stores nothing new from it. Turn the sensor off on the node or allow remote settings there` : `consent ended ${when(r.ends)}; stop sent, waiting`,
+      el("td", r.state === "active" ? `consent ends ${when(r.ends)}` : r.stopped ? `consent ended ${when(r.ends)}; stopped` : r.stop_failed ? `consent ended ${when(r.ends)}; the node did not accept the stop. Core stores nothing new from it. Turn the sensor off on the node or allow remote settings there` : r.stop_sent ? `consent ended ${when(r.ends)}; stop sent, waiting` : `consent ended ${when(r.ends)}; stop not sent yet. Core stores nothing new from it`,
         r.state === "active" ? "good" : "bad"), consentButtons(c.days, r, r.state === "active" ? "Renew" : "Renew (does not switch on)")]),
     ...c.without_deadline.map((r) => [r.node_id, r.sensor_id, el("td", "no deadline", "muted"), consentButtons(c.days, r, "Set deadline")])];
   table($("#consents"), ["Node", "Sensor", "Consent", ""], rows);
@@ -938,7 +938,7 @@ $("#forgetcount").onclick = async () => {
   try {
     const out = await api("/api/privacy/forget", { method: "POST", body: JSON.stringify(body) });
     const kinds = Object.entries(out.by_type).map(([k, n]) => `${k}: ${n}`).join(", ");
-    $("#forgetmsg").textContent = `${out.count} events match${kinds ? ` (${kinds})` : ""}. Nothing has been deleted.`;
+    $("#forgetmsg").textContent = `${out.count} events match${kinds ? ` (${kinds})` : ""}. Nothing has been deleted. Not removed: ${(out.not_removed || []).join(" ")}`;
     if (out.count > 0) { forgetPlan = { body, count: out.count }; $("#forgetgo").disabled = false; }
   } catch (e) { if (!(e instanceof SignedOut)) $("#forgetmsg").textContent = e.message; }
 };
@@ -949,7 +949,7 @@ $("#forgetgo").onclick = async () => {
   try {
     const out = await api("/api/privacy/forget", { method: "POST",
       body: JSON.stringify({ ...plan.body, confirm: "forget", expect: plan.count }) });
-    $("#forgetmsg").textContent = `Deleted ${out.removed} events.`;
+    $("#forgetmsg").textContent = `Deleted ${out.removed} events. Not removed: ${(out.not_removed || []).join(" ")}`;
   } catch (e) { if (!(e instanceof SignedOut)) $("#forgetmsg").textContent = e.message; }
 };
 function range() {

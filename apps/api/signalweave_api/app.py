@@ -682,11 +682,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         try:
             counted = privacy_surface.forget_count(c, **crit)
             if body.get("confirm") is None:
-                return {"dry_run": True, **counted}
+                return {"dry_run": True, **counted, "not_removed": privacy_surface.NOT_REMOVED}
             expect = body.get("expect")
             if body["confirm"] != "forget" or isinstance(expect, bool) or not isinstance(expect, int):
                 raise HTTPException(422, "set confirm to 'forget' and expect to the counted number")
-            return {"dry_run": False, "removed": privacy_surface.forget(c, now(), who["name"], expect=expect, **crit)}
+            removed = privacy_surface.forget(c, now(), who["name"], expect=expect, **crit)
+            return {"dry_run": False, "removed": removed, "not_removed": privacy_surface.NOT_REMOVED}
         except privacy_surface.ForgetChanged as exc:
             raise HTTPException(409, str(exc)) from None
         except ValueError as exc:

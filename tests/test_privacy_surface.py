@@ -475,3 +475,13 @@ def test_a_node_that_never_accepts_the_stop_is_not_asked_forever(core):
     # the waits grow, so the cap is reached over hours and not minutes
     ps.set_consent(core, "n1", "gps1", 30, now, "ann")
     assert ps.consents_view(core, now)["consents"][0].get("stop_failed") is False
+
+
+def test_expired_consent_reads_as_ended_without_the_sweep(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    late = T0 + timedelta(days=40)  # no consent_sweep has run
+    v = ps.consents_view(core, late)["consents"][0]
+    assert v["state"] == "expired" and v["remaining_s"] == 0.0 and not v["stop_failed"]
+    text = " ".join(i["text"] for i in ps.statement(core, late, "production")["items"])
+    assert "ends 2026" not in text and "ended 2026-04-01" in text and "stores nothing new" in text

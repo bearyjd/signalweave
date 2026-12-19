@@ -30,6 +30,7 @@ WRITE = os.environ.get("SW_WRITE_TESTS") == "1"
 EXPECT_ARRIVALS = os.environ.get("SW_EXPECT_ARRIVALS", "1") != "0"
 VIEWER, VIEWER_PASSWORD = os.environ.get("SW_VIEWER_USER"), os.environ.get("SW_VIEWER_PASSWORD")
 MASKED = os.environ.get("SW_MASKED_ZONE")  # a zone the camera masks: it must never be reported, listed, drawn or sent
+NOT_REMOVED = ["The latest camera preview frame and its detection boxes are not deleted.", "Backups keep the data."]
 PIXEL = base64.b64decode(  # a 1x1 PNG
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 
@@ -284,12 +285,12 @@ def privacy_panel(page, tab, role: str) -> None:
             if "confirm" not in body:
                 route.fulfill(content_type="application/json", body=json.dumps(
                     {"dry_run": True, "count": 0 if body.get("sensor") == "none" else 5,
-                     "by_type": {"sensor.health": 5}}))
+                     "by_type": {"sensor.health": 5}, "not_removed": NOT_REMOVED}))
             elif outcome[0] == "changed":
                 route.fulfill(status=409, content_type="application/json",
                               body='{"detail": "the data changed since the count: now 6"}')
             else:
-                route.fulfill(content_type="application/json", body='{"dry_run": false, "removed": 5}')
+                route.fulfill(content_type="application/json", body=json.dumps({"dry_run": False, "removed": 5, "not_removed": NOT_REMOVED}))
         else:
             route.fulfill(content_type="application/json",
                           body='{"ends": "2026-05-01T00:00:00Z", "level": "minimal", "applies": "next sweep"}')
@@ -348,6 +349,7 @@ def privacy_panel(page, tab, role: str) -> None:
     page.fill("#forgetform input[name=sensor]", "cam1")
     page.click("#forgetcount")
     expect(page.locator("#forgetmsg")).to_contain_text("5 events match")
+    check("admin forget: the count says what a deletion leaves behind", "preview" in page.locator("#forgetmsg").inner_text())
     check("admin forget: the count request carries no confirmation and enables Forget",
           posts[-1][1:3] == ("POST", {"sensor": "cam1"}) and page.locator("#forgetgo").is_enabled(), posts[-1][2])
     n = len(posts)
@@ -361,7 +363,10 @@ def privacy_panel(page, tab, role: str) -> None:
     expect(page.locator("#forgetmsg")).to_contain_text("5 events match")
     page.once("dialog", lambda d: d.accept())
     page.click("#forgetgo")
-    expect(page.locator("#forgetmsg")).to_have_text("Deleted 5 events.")
+    expect(page.locator("#forgetmsg")).to_contain_text("Deleted 5 events.")
+    check("admin forget: the result says what it did not remove",
+          "Not removed:" in page.locator("#forgetmsg").inner_text() and "Backups" in page.locator("#forgetmsg").inner_text(),
+          page.locator("#forgetmsg").inner_text())
     check("admin forget: the confirmed request repeats the filter and the counted number",
           posts[-1][2] == {"sensor": "cam1", "zone": "yard", "confirm": "forget", "expect": 5}, posts[-1][2])
     check("admin forget: Forget is off again after a deletion", page.locator("#forgetgo").is_disabled())

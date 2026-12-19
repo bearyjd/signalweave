@@ -276,9 +276,13 @@ def consents_view(c, now: datetime) -> dict[str, Any]:
     out = []
     for k, r in sorted(_records(c).items()):
         node, sensor = k.split("/", 1)
-        out.append({"node_id": node, "sensor_id": sensor, "state": r["state"], "ends": r["deadline"],
+        # the state follows the clock: the sweep (which latches "expired") runs only with the broker ingest, but
+        # core refuses the sensor's events as soon as the deadline passes
+        state = "expired" if r["state"] == "active" and parse_ts(r["deadline"]) <= eff else r["state"]
+        out.append({"node_id": node, "sensor_id": sensor, "state": state, "ends": r["deadline"],
                     "remaining_s": max(0.0, (parse_ts(r["deadline"]) - eff).total_seconds()),
                     "stopped": r["stopped"],
+                    "stop_sent": r["state"] == "expired",
                     "stop_failed": r["state"] == "expired" and not r["stopped"]
                     and r.get("attempts", 0) >= MAX_STOP_ATTEMPTS and not _stop_pending(c, node, r)})
     # sensors that would suggest a deadline but have none
@@ -313,11 +317,23 @@ def statement(c, now: datetime, profile: str) -> dict[str, Any]:
                           "text": f"Consent for {what} ended {r['ends']}; the node did not accept the stop. Core "
                                   "stores nothing new from it. Turn the sensor off on the node, or allow remote "
                                   "settings there."})
+        elif not r["stop_sent"]:
+            items.append({"id": "consent",
+                          "text": f"Consent for {what} ended {r['ends']}; the stop has not been sent yet. Core "
+                                  "stores nothing new from it."})
         else:
             items.append({"id": "consent",
                           "text": f"Consent for {what} ended {r['ends']}; the stop was sent, waiting for the node. "
                                   "Core stores nothing new from it."})
     return {"level": retention_level(c), "profile": profile, "items": items, "consents": view["consents"]}
+
+
+# What a deletion does not reach. Shown with the count and the result, so nobody reads "deleted" as "gone everywhere".
+NOT_REMOVED = [
+    "The latest camera preview frame and its detection boxes (files next to the database) are not deleted.",
+    "Backups of the database file keep the data until they are deleted or expire.",
+    "Operating records (sensor health, status, zones, node commands) and the audit log are kept.",
+]
 
 
 # -- forget ------------------------------------------------------------------------------------------
