@@ -37,6 +37,9 @@
   that it never shows; else not run). Needs one camera with zones, or the editor checks fail. Restart the API between batches of about 10 runs (login limit).
 - The CI workflow runs on GitHub (bearyjd/signalweave); the same steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
+- Mutation check of the W4-W11 modules: `.venv/bin/python scripts/mutants_new_modules.py [target ...]` (about 10 min for all on a busy
+  machine; `--list`, `--show KEY`, `--original-tests`). Exit 1 if a mutant survives that the script does not explain; a new module goes in
+  `TARGETS`, a survivor that is behaviour gets a test (`tests/test_gaps_*.py`), one that is not goes in `EQUIVALENT` with the reason.
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
 - SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
   `PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py`.

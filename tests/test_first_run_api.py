@@ -1,5 +1,6 @@
 """Simulated and real data told apart by the API: source filter, provenance counts, first-run state, progress."""
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -14,10 +15,21 @@ from signalweave_sim import Scenario, run_scenario
 
 PW = "correct horse battery"
 H = {"x-signalweave": "1"}
-NOW = datetime.now(timezone.utc)
+NOW = datetime(2000, 1, 1, tzinfo=timezone.utc)  # placeholder: _fresh_clock sets the real time before each test
 # the scenario's own sensors must be silent now (stale after 15 minutes). It ends at midnight, so within half an hour
 # after midnight UTC it is started one day earlier (this failed between 00:00 and 00:15 UTC).
-START = (NOW - timedelta(minutes=30)).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=3)
+START = NOW  # placeholder, see _fresh_clock
+
+
+@pytest.fixture(autouse=True)
+def _fresh_clock(monkeypatch):
+    """Seeds are relative to NOW and the API judges staleness by the real clock (15 minutes). A NOW taken when the
+    file was imported drifted past that on a slow full run (PostgreSQL: 40 minutes) and sensors read as silent."""
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(sys.modules[__name__], "NOW", now)
+    monkeypatch.setattr(sys.modules[__name__], "START",
+                        (now - timedelta(minutes=30)).replace(hour=0, minute=0, second=0, microsecond=0)
+                        - timedelta(days=3))
 
 
 def say(core, sensor, node, *, synthetic, minutes_ago=1, kind="gps.fix", meta=None, adapter="a"):

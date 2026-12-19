@@ -537,7 +537,8 @@ class CoreService:
         out = []
         for r in self.db.execute("SELECT seq, node_id, settings, expires, published_at FROM node_commands "
                                  "WHERE state='pending' ORDER BY seq").fetchall():
-            if r[4] is None or now - parse_ts(r[4]) >= timedelta(seconds=every_s):
+            # seconds_since: infinite when core's clock stepped back past the publish, so it is sent again at once
+            if seconds_since(now, None if r[4] is None else parse_ts(r[4])) >= every_s:
                 out.append({"seq": r[0], "node_id": r[1], "settings": json.loads(r[2]), "expires": r[3]})
         return out
 
@@ -771,6 +772,12 @@ class CoreService:
         names = Counter(sid for _, sid, _ in rows)
         out = {}
         for node, sid, last in rows:
+            # stale is about when core last HEARD the sensor (receipt clock), not the node's own timestamp, which a
+            # node with a wrong clock gets wrong either way
+            (heard,) = self.db.execute(
+                "SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' AND event_type "
+                "NOT IN ('sensor.adapter', 'sensor.zones', 'node.status', 'node.command') "
+                "ORDER BY rowid DESC LIMIT 1", (node, sid)).fetchone()
             row = self.db.execute(
                 "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
                 "ORDER BY ts DESC LIMIT 1", (node, sid)).fetchone()
@@ -785,7 +792,7 @@ class CoreService:
             out[key] = {"node_id": node, "last_seen": last, "reported_state": state,
                         "poll_ms": health.get("poll_ms"),
                         "synthetic": bool(newest[0]) if newest else False,
-                        "stale": now - parse_ts(last) > stale_after}
+                        "stale": now - parse_ts(heard) > stale_after}
         return out
 
     def _current_report(self, node: str) -> dict[str, Any] | None:
@@ -804,6 +811,13 @@ class CoreService:
             return events[0]
         return events[max(same_run, key=lambda i: order[i]["seq"])]
 
+    def _heard(self, node: str, event: dict[str, Any]) -> datetime:
+        """When core received this report (receipt clock). The report's own timestamp is the node's claim and is only
+        shown; the receipt is what "has it reported lately" is judged by."""
+        row = self.db.execute("SELECT received_at FROM events WHERE node_id=? AND event_id=?",
+                              (node, event["event_id"])).fetchone()
+        return parse_ts(row[0] if row else event["timestamp"])
+
     def node_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15), *,
                     arrived_by: datetime | None = None) -> list[dict[str, Any]]:
         """Every node seen in the stored events, with what its supervisor last reported about itself.
@@ -815,7 +829,7 @@ class CoreService:
             event = self._current_report(node)
             meta = event.get("metadata", {}) if event else {}
             out.append({"node_id": node, "reported": event["timestamp"] if event else None,
-                        "stale": now - parse_ts(event["timestamp"]) > stale_after if event else None,
+                        "stale": now - self._heard(node, event) > stale_after if event else None,
                         "conflict": self.node_conflict(node, arrived_by or now),
                         **conforming("node.status", meta)})
         return out

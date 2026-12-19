@@ -15,6 +15,12 @@ MAX_FAILURES_PER_IP = 20  # bounds guessing across names, and the audit rows it 
 MIN_PASSWORD = 12
 
 
+def _name_key(ip: str, name: str) -> str:
+    """The throttle's key for one name from one address. The name is hashed: people type passwords into that box,
+    and the table must not keep what was typed (the audit log leaves a failed name out for the same reason)."""
+    return f"{ip}\0{hashlib.sha256(name.encode(errors='replace')).hexdigest()}"
+
+
 def _hash(password: str, salt: bytes) -> bytes:
     return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
 
@@ -56,12 +62,12 @@ class AuthStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM failures WHERE at<?", (time.time() - LOCKOUT_S,))
-            by_name = db.execute("SELECT COUNT(*) FROM failures WHERE key=?", (f"{ip}\0{name}",)).fetchone()[0]
+            by_name = db.execute("SELECT COUNT(*) FROM failures WHERE key=?", (_name_key(ip, name),)).fetchone()[0]
             by_ip = db.execute("SELECT COUNT(*) FROM failures WHERE key=?", (ip,)).fetchone()[0]
             allowed = by_name < MAX_FAILURES and by_ip < MAX_FAILURES_PER_IP
             if allowed:
                 now = time.time()
-                db.executemany("INSERT INTO failures VALUES (?,?)", [(f"{ip}\0{name}", now), (ip, now)])
+                db.executemany("INSERT INTO failures VALUES (?,?)", [(_name_key(ip, name), now), (ip, now)])
             db.execute("COMMIT")
             return allowed
         finally:
@@ -76,7 +82,7 @@ class AuthStore:
             return None
         token = secrets.token_urlsafe(32)
         with self._db() as db:
-            db.execute("DELETE FROM failures WHERE key=?", (f"{ip}\0{name}",))
+            db.execute("DELETE FROM failures WHERE key=?", (_name_key(ip, name),))
             db.execute("DELETE FROM failures WHERE rowid=(SELECT rowid FROM failures WHERE key=? LIMIT 1)", (ip,))
             db.execute("DELETE FROM sessions WHERE expires<?", (time.time(),))
             db.execute("INSERT INTO sessions VALUES (?,?,?)",

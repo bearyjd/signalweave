@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from signalweave_events import format_ts, parse_ts
+
 PURPOSES = ("address-randomisation", "identifier-stability", "collision-spoofing")
 
 
@@ -27,25 +29,25 @@ class ConsentStore:
             raise ValueError("a consent text version and a duration of 1..365 days are required")
         now = now or datetime.now(timezone.utc)
         self.db.execute("INSERT INTO participants VALUES (?,?,?,?,?)",
-                        (ref, consent_version, ",".join(purposes), now.isoformat(),
-                         (now + timedelta(days=days)).isoformat()))
+                        (ref, consent_version, ",".join(purposes), format_ts(now),
+                         format_ts(now + timedelta(days=days))))
         self.db.commit()
 
     def permitted(self, ref: str, purpose: str, now: datetime | None = None) -> bool:
         row = self.db.execute("SELECT purposes, expires_at FROM participants WHERE ref=?", (ref,)).fetchone()
         now = now or datetime.now(timezone.utc)
-        return bool(row) and purpose in row[0].split(",") and now < datetime.fromisoformat(row[1])
+        return bool(row) and purpose in row[0].split(",") and now < parse_ts(row[1])
 
     def record(self, ref: str, purpose: str, kind: str, value: str, now: datetime | None = None) -> None:
         now = now or datetime.now(timezone.utc)
         if not self.permitted(ref, purpose, now):
             raise PermissionError("no current consent for this purpose")
-        self.db.execute("INSERT INTO observations VALUES (?,?,?,?)", (ref, now.isoformat(), kind, value))
+        self.db.execute("INSERT INTO observations VALUES (?,?,?,?)", (ref, format_ts(now), kind, value))
         self.db.commit()
 
     def export(self, ref: str) -> list[tuple[str, str, str]]:
-        return self.db.execute("SELECT at, kind, value FROM observations WHERE ref=? ORDER BY at",
-                               (ref,)).fetchall()
+        rows = self.db.execute("SELECT at, kind, value FROM observations WHERE ref=?", (ref,)).fetchall()
+        return sorted(rows, key=lambda r: parse_ts(r[0]))  # by instant: the text of a time does not sort as one
 
     def withdraw(self, ref: str) -> None:
         self.db.execute("DELETE FROM participants WHERE ref=?", (ref,))
@@ -53,6 +55,11 @@ class ConsentStore:
 
     def purge_expired(self, now: datetime | None = None) -> int:
         now = now or datetime.now(timezone.utc)
-        n = self.db.execute("DELETE FROM participants WHERE expires_at<=?", (now.isoformat(),)).rowcount
+        # by instant, in Python: the stored text may be in any form (older rows have an offset, not Z) and `now`
+        # in any zone, and text of times does not sort as times
+        gone = [(r,) for r, ends in self.db.execute("SELECT ref, expires_at FROM participants").fetchall()
+                if parse_ts(ends) <= now]
+        self.db.executemany("DELETE FROM participants WHERE ref=?", gone)
+        n = len(gone)
         self.db.commit()
         return n

@@ -1,5 +1,6 @@
 """The advisories in /api/attention, the new /metrics lines and /api/rf/baseline (real-looking events made here)."""
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -14,8 +15,14 @@ from signalweave_events import make_event
 
 PW = "correct horse battery"
 H = {"x-signalweave": "1"}
-NOW = datetime.now(timezone.utc)
+NOW = datetime(2000, 1, 1, tzinfo=timezone.utc)  # placeholder: _fresh_clock sets the real time before each test
 _n = [0]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_clock(monkeypatch):
+    """The API judges staleness by the real clock; a NOW taken at import is minutes old on a slow full run."""
+    monkeypatch.setattr(sys.modules[__name__], "NOW", datetime.now(timezone.utc))
 
 
 def put(core, node, sensor, kind, when, meta, synthetic=False):

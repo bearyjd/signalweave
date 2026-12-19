@@ -152,14 +152,15 @@ def test_heartbeats_mark_gaps_as_incomplete_but_quiet_days_as_complete():
 
 
 def test_quiet_sensor_keeps_reporting_a_heartbeat():
-    core, t = CoreService(), MemoryTransport()
-    t.subscribers.append(lambda topic, p: core.ingest(p, T0))
+    core, t, clock = CoreService(), MemoryTransport(), [T0]
+    t.subscribers.append(lambda topic, p: core.ingest(p, clock[0]))  # received when it was sent: stale is by receipt
     cfg = load(None, {"SW_NODE_ID": "n"})
     cfg.adapters = [{"type": "sim-vision", "id": "cam", "visits_per_day": 0}]
     n = EdgeNode("n", build_adapters(cfg), PrivacyFilter(PrivacyPolicy(), "n"), Spool(), t)
     n.start()
     for i in range(61):
-        n.tick(T0 + timedelta(minutes=i))
+        clock[0] = T0 + timedelta(minutes=i)
+        n.tick(clock[0])
     beats = [e for e in core.events("sensor.health") if e["metadata"]["state"] == "ok"]
     assert len(beats) == 13 and beats[0]["provenance"]["synthetic"] is True
     assert core.sensor_status(T0 + timedelta(minutes=61))["n-cam"]["stale"] is False
