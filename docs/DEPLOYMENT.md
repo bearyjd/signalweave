@@ -373,6 +373,11 @@ An admin can switch adapters on and off and redraw camera zones from the dashboa
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
 nodes". A command that is not answered within an hour expires.
+- **Result per node, and revert (ADR-0020):** Admin shows each node's newest change as Applied, Refused by the
+  node (with its reason), No answer yet, or Timed out. An admin can press Revert on a change the node applied: that
+  sends a new command with the value the node reported before (never a repeat of the old command), and shows its own
+  result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
+  sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
 - **Upgrading an existing deployment:** run `scripts/init_secrets.py secrets` again on the server (it only adds
   the new keys and ACL lines), then restart the broker and recreate core and the API. Core now mounts
   `secrets/commands`, so it will not start until that directory exists.
@@ -387,6 +392,25 @@ nodes". A command that is not answered within an hour expires.
   restart. Delete that file on the node to go back to what `edge.toml` says.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
+
+## Detection overlay and suggested zones (experimental)
+
+Both need the camera preview (`preview_path` on the camera and the same path as `SW_PREVIEW_PATH` for the API, one
+camera) and are in "Edit zones" of the "Property zones" card, admins only. Nothing here says how well the camera
+detects; every part is labelled "experimental, a suggestion, check it", and the limits below are not measured.
+
+- **Detections on the frame.** After ticking "Draw over the camera preview", a second option (off by default) draws the
+  boxes of the latest detections and their class name (person, vehicle, animal, package, motion) over the masked frame,
+  from numbers the API sends (`GET /api/preview/detections`); no extra picture, no face, no id. Boxes touching a privacy
+  mask are not sent. It is refreshed with the preview (about every 10 s), so it lags the real scene.
+- **Suggested zones.** "Suggest zones" asks the server for up to 3 rectangles where tracks tended to start, stop or stand
+  still (`GET /api/zones/suggestions`), drawn dashed. "Accept into the editor" adds one as a zone named "Suggested 1"
+  and so on; you can then Remove it, add others and Send as usual, nothing is sent before. "Discard" drops it. A
+  suggestion is a rough guess from coarse counts, not a recommendation: check each one against the frame. The counts
+  cover only what this camera adapter has seen since it started, at most 72 hours, in its memory (a restart empties
+  them), so a new camera suggests nothing yet. Rectangles on an existing zone are left out.
+- Needs a fresh frame: after about 60 s without one, both answer "not available". Not measured: any real camera, a
+  moving camera, a busy or very quiet scene, or how often a suggestion is useful. See ADR-0021 and docs/PRIVACY.md.
 
 ## Zone presets and the walk test (experimental)
 

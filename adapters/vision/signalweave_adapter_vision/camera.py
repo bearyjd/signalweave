@@ -12,9 +12,15 @@ config: source (device index, path or URL), detector ("yolox" | "motion"), model
 zones / masks ([{name, polygon}]), preview_path, preview_period_s, min_hits, max_age_s,
 hit_period_s (the seconds one `min_hits` frame stands for, default 1; files count
 frames, default 0), max_fps (live sources only).
+
+With `preview_path` set, a sidecar `<preview_path>.tracks.json` is written beside each preview frame
+(EXPERIMENTAL, W10): the boxes of the latest detections (class, normalised corners; boxes touching a privacy
+mask are left out) for the zone editor's overlay, and the coarse start/stop/dwell counts that the
+suggested-zones heuristic reads (coverage.py). Numbers only, replaced atomically, removed when the camera closes.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -24,6 +30,7 @@ from datetime import datetime, timezone
 
 from signalweave_sdk import Capabilities, SensorAdapter, not_after, seconds_since
 
+from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
 from .tracker import Tracker, Transition
 from .zones import apply_masks, parse_zones
@@ -33,6 +40,8 @@ MAX_FPS = 8.0  # see docs/HARDWARE.md for what it costs on a Pi 5
 MAX_QUEUED = 1000  # events waiting for a poll; beyond that the oldest are dropped
 STUCK_S = 30.0  # one detection, or loading the model, taking longer is taken to be stuck
 STOP_WAIT_S = 2.0  # how long `stop` waits for a detection or a model load to end
+SIDECAR = ".tracks.json"  # beside the preview frame: latest boxes and coarse counts (EXPERIMENTAL, W10)
+MAX_BOXES = 50
 log = logging.getLogger("signalweave.camera")
 _IMPORTS = threading.Lock()
 
@@ -179,6 +188,8 @@ class CameraAdapter(SensorAdapter):
         self._frame_period = 1 / max_fps
         self._lock = threading.Lock()  # tracker and event queue
         self._events: deque = deque(maxlen=MAX_QUEUED)
+        self._coverage = Coverage(self.masks)
+        self._boxes: list = []  # the latest frame's detections for the sidecar, masked ones left out
         self._dropped = 0
         self._preview_lock = threading.Lock()  # no preview may be written once the camera has closed
         self._preview_error: str | None = None
@@ -249,6 +260,8 @@ class CameraAdapter(SensorAdapter):
         self._fault = None
         with self._lock:
             self._events.clear()  # switched off: nothing is left over for a later start
+            self._coverage.clear()
+            self._boxes = []
         super().stop()
 
     def _close(self, wait: float = 0.0) -> None:
@@ -269,7 +282,7 @@ class CameraAdapter(SensorAdapter):
         with self._preview_lock:  # after any write under way, so that its error cannot outlive this camera
             self._preview_error = None
             if path := self.config.get("preview_path"):  # do not leave a picture of the property behind
-                for leftover in (path, f"{path}.tmp"):
+                for leftover in (path, f"{path}.tmp", f"{path}{SIDECAR}", f"{path}{SIDECAR}.tmp"):
                     try:
                         os.remove(leftover)
                     except FileNotFoundError:
@@ -369,7 +382,16 @@ class CameraAdapter(SensorAdapter):
         with self._lock:
             if cancel and cancel.is_set():  # closed while detecting: the result belongs to nothing
                 return
-            for t in self.tracker.update(detections, when):
+            before = {id(t): t.confirmed for t in self.tracker.tracks}
+            old = list(self.tracker.tracks)
+            transitions = self.tracker.update(detections, when)
+            alive = {id(t) for t in self.tracker.tracks}
+            self._coverage.observe(
+                self.tracker.tracks, [t for t in old if id(t) not in alive], when,
+                [t for t in self.tracker.tracks if t.confirmed and not before.get(id(t), False)])
+            self._boxes = [(d.kind, d.box) for d in detections
+                           if not box_masked(self.masks, d.box)][:MAX_BOXES]
+            for t in transitions:
                 if e := self._event(t):
                     if len(self._events) == self._events.maxlen:
                         self._dropped += 1
@@ -414,15 +436,21 @@ class CameraAdapter(SensorAdapter):
         ok, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if not ok:
             return
+        with self._lock:
+            side = {"version": 1, "boxes": [{"kind": k, "box": [round(min(1.0, max(0.0, v)), 3) for v in b]}
+                                            for k, b in self._boxes],
+                    **self._coverage.snapshot(now)}
         with self._preview_lock:
             if cancel and cancel.is_set():
                 return
             try:  # atomic replace: only the latest masked frame ever exists on disk
-                tmp = f"{path}.tmp"
-                with open(tmp, "wb") as f:
-                    f.write(jpg.tobytes())
-                os.chmod(tmp, 0o640)
-                os.replace(tmp, path)
+                for target, data in ((f"{path}{SIDECAR}", json.dumps(side, separators=(",", ":")).encode()),
+                                     (path, jpg.tobytes())):
+                    tmp = f"{target}.tmp"
+                    with open(tmp, "wb") as f:
+                        f.write(data)
+                    os.chmod(tmp, 0o640)
+                    os.replace(tmp, target)
             except OSError as exc:
                 if cancel is None:
                     raise

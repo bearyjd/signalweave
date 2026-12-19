@@ -426,3 +426,40 @@
   server's, no incomplete hour is called unusual, one tab stop, arrow keys, edge. Each broken on purpose in a copy of `app.js`: learning cell
   shown as 0, no aria-label, every cell a tab stop (4 failed), digest ignoring the source, a digest line dropped: all five fail the run (3 by
   waiting for the page to match the API until time out). Not measured: a screen reader, other browsers, real data, a Pi.
+
+- [x] W9 per-node push results and revert (research/MARKET-AND-UX.md health-ops-6; ADR-0020), 2026-12-18, on branch
+  `feature/w9-push-results`, synthetic data only, no hardware. Admin shows each node's newest settings change as Applied, Refused by the
+  node (with its closed reason), No answer yet or Timed out (`GET /api/pushes`, `result`/`result_text` in `/api/commands`; no new event
+  key: the words are `PUSH_RESULTS`). An admin can revert an applied push (`POST /api/nodes/{node}/settings/revert`): a NEW command with
+  its own sequence number, expiry and signature carrying the value the node reported before (kept in `node_command_meta`, no migration), audited
+  (`reverts`); refused with a fixed reason when not applied, already reverted, superseded by a newer change to the same sensors, or the
+  earlier value was unknown. A node that did not apply shows through the existing `push_refused` item only; an offline node shows No answer
+  yet then Timed out and raises nothing. Verified by: `tests/test_push_results.py` (19: offline node, partial application, refusal,
+  stale/double/superseded revert, roles, audit chain, a node round trip where the replayed old command is refused, retention; three
+  mutations of the revert checks each fail it), and in a browser (Playwright, 30-day simulated database, admin and viewer): 4 new checks in
+  `tests/dashboard_smoke.py` (an applied push is seeded straight into the database with SW_CORE_DB and SW_CORE_PYTHON, since no node is
+  connected), 186 passed, 0 failed, 2 not run; breaking the Revert button, a result word or the "not applied" check each fails a check.
+  Not done: reverting more than one change at once; automatic revert when a node looks unhealthy (an admin chooses); a revert of zones
+  for a camera that had none; PostgreSQL run (the new table is in both schemas but only SQLite ran); the two-host scripts.
+
+- [x] W10 live detection overlay and suggested zones (research/MARKET-AND-UX.md section 4; camera-setup-5, camera-setup-3; ADR-0021), 2026-12-18,
+  on branch `feature/w10-overlay-zones`. EXPERIMENTAL; simulated tracks only, no real camera, labelled "experimental, a suggestion, check it".
+  Deviation from the plan, on purpose: stored `vision.*` events hold no position (zone, random track id, direction, dwell only), so the
+  suggestions are NOT computed from "the stored tracks of the last N days". The camera adapter instead keeps coarse counts in memory (hourly
+  buckets, 16x12 grid of confirmed-track starts, stops and standing-still seconds, at most 72 h, lost on restart) and, with `preview_path` set,
+  writes them with the latest boxes to a sidecar `<preview_path>.tracks.json` (replaced atomically, 0640, removed when the camera closes or
+  stops). Nothing new in the event store, no event type or key, no cache in core. Built: `coverage.py` (grid, masks, clock), sidecar in
+  `camera.py`, `signalweave_core/suggest.py` (heuristic, fixed text, at most 3 rectangles), `GET /api/preview/detections` and
+  `GET /api/zones/suggestions` (operators, behind the preview's freshness guard, sidecar treated as untrusted input), zone editor options
+  (boxes off by default; "Suggest zones", Accept into the editor or Discard; text set with `textContent`). Masks: boxes touching a mask are left
+  out and cells under a mask count nothing. Docs: DEPLOYMENT.md, PRIVACY.md (data inventory), EVENT-SCHEMA.md, ADR-0021.
+  Time: one clock (the `now` the adapter is given); a back step starts a new bucket, a long gap drops old ones, window bounded by age.
+  Verified by: `tests/test_overlay_zones.py` (24: grid from simulated tracks walked through the real tracker, planted gate and door found,
+  a reference implementation (union-find) agrees with the heuristic on 300 random grids, masks, sidecar contents and removal, clock step
+  and 5-day gap, route guards, junk sidecars, closed class list); 11 mutations of the adapter, routes and heuristic each fail it (one
+  needed a new test); and in a browser (Playwright, 30-day simulated database, admin and viewer): 21 new checks in `tests/dashboard_smoke.py`
+  with a made-up frame, boxes and suggestions, 197 passed, 0 failed, 3 not run; 7 dashboard mutations each fail a check (see the round's report).
+  Not measured / not done: any real camera or frame; whether the cell size, thresholds (25 % hot, 10 % share, half-frame limit, 72 h) suit a
+  real scene (guesses, checked only on synthetic tracks); more than one camera (`/api/preview` is one frame, so both are offered for one);
+  survival of counts across a restart (they are lost); static-object ignore areas (camera-setup-3's second half) and the plan's 5-minute grid
+  cadence; the overlay lags by the preview period (about 2 s on the edge, 10 s in the page).

@@ -58,3 +58,8 @@ td .simbadge, .stats .simbadge { margin-left:0; }
 .progress { list-style:none; padding:0; margin:0 0 .6rem; }
 .progress li { margin-bottom:.7rem; } .progress progress { display:block; width:100%; max-width:420px; height:.7rem; }
 :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+.zonemap .detbox { fill: none; stroke: #d1242f; stroke-width: 2; }
+.zonemap .detlabel { font-size: 12px; fill: #d1242f; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+.zonemap .suggestion { fill: #bf8700; fill-opacity: 0.12; stroke: #bf8700; stroke-width: 2; stroke-dasharray: 8 5; }
+.zonemap .suggestlabel { font-size: 12px; fill: #7a5900; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+#zonesuggestlist { padding-left: 1.2rem; margin: .3rem 0; }
