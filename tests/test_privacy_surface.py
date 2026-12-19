@@ -592,7 +592,8 @@ def test_an_audit_row_failing_midway_leaves_no_half_written_record(core):
     before = state(core)
     import sqlite3
     if type(core.db).__module__.startswith("sqlite3"):
-        refuse, allow, error = ("CREATE TRIGGER no_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'locked'); END",
+        refuse, allow, error = ("CREATE TRIGGER no_audit BEFORE INSERT ON audit "
+                                "BEGIN SELECT RAISE(ABORT, 'locked'); END",
                                 "DROP TRIGGER no_audit", sqlite3.DatabaseError)
     else:  # PostgreSQL: a trigger function that raises
         import psycopg
