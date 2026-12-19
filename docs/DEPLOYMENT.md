@@ -466,6 +466,10 @@ of the list (no ignore, no history), is left out while the node is silent or in 
   with the same back-off. A file that cannot be read or written means no back-off, with one log line.
 - A plugin that failed a sandbox check (a required layer missing, as on stock Raspberry Pi OS without Landlock) is not
   started again by the edge until the edge itself is restarted: its sensor stays failed and the list says so.
+- The advisory needs a `node.status`, and the edge sends the first one on its first tick after it has started. A crash
+  before its first status (an unreadable configuration, an adapter that cannot be built, broker setup) is counted in the
+  restart file and slows the loop, but is never reported to the core: the dashboard shows no advisory, only `node_offline`
+  after about 15 minutes. Read the edge log (`journalctl -u` or `podman logs`) for those.
 - Not claimed: no measurement of how it behaves with a real failing device on a Pi.
 
 ## Baseline drift (experimental)

@@ -96,3 +96,13 @@ def test_the_status_report_carries_the_count_and_the_wait(tmp_path):
 def test_core_and_the_edge_agree_on_when_a_loop_starts():
     from signalweave_core.advisories import RESTART_LOOP_AT
     assert RESTART_LOOP_AT == FREE and format_ts(T0).endswith("Z")
+
+
+def test_deployment_doc_states_the_first_status_limit():
+    """The advisory needs a node.status, sent on the first tick: the doc must say which crashes it misses."""
+    from pathlib import Path
+
+    text = Path(__file__).resolve().parents[1].joinpath("docs/DEPLOYMENT.md").read_text()
+    section = text.split("## When the edge keeps crashing", 1)[1].split("\n## ", 1)[0]
+    assert "before its first status" in section
+    assert "node_offline" in section
