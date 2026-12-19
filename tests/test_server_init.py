@@ -694,3 +694,23 @@ def test_reissue_after_the_lan_address_changed_moves_the_binds_and_says_so(tmp_p
     assert env["SW_API_BIND"] == env["SW_MQTT_BIND"] == "10.9.9.9" and "10.9.9.9" in env["SW_HOSTNAME"]
     assert "10.9.9.9" in si.cert_names(h, tmp_path / "secrets" / "api.crt")
     assert "reissued" in text and "secrets and certificates: kept" not in text
+
+
+@needs_openssl
+def test_lan_address_warns_when_an_existing_certificate_has_expired_or_is_about_to(tmp_path):
+    """Init keeps a certificate that works; one past its end date does not work, and the check read only the names."""
+    h = FakeHost(tmp_path)
+    si.init_secrets.init(tmp_path / "secrets", [], ["192.168.1.50"])
+    assert one(h, cfg(tmp_path), "lan_address").status == "pass"
+    h.year = 2031  # the certificates are valid 825 days from the day this runs (the CA 1825): ended by 2031
+    r = one(h, cfg(tmp_path), "lan_address")
+    assert r.status == "warn" and r.data["certificate_expired"] and "--reissue-certs" in r.fix
+    assert "certificate_missing_name" not in r.data
+
+    class Ends(FakeHost):  # the end date of every certificate is 4 days after the (fake) now of 1 June 2026
+        def run(self, cmd, **kw):
+            if cmd[0] == "openssl" and "-enddate" in cmd:
+                return 0, "notAfter=Jun  5 12:00:00 2026 GMT\n"
+            return super().run(cmd, **kw)
+    r = one(Ends(tmp_path), cfg(tmp_path), "lan_address")
+    assert r.status == "warn" and r.data["certificate_expiring"] and "certificate_expired" not in r.data

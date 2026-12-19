@@ -565,3 +565,13 @@
   logout, demotion at once, security headers on error replies, no stack trace/path in error bodies. Found and fixed: a lone surrogate in a JSON
   string (`"\ud800"`, legal JSON) made `/api/login` (unauthenticated), `/api/attention/unignore` and `/api/attention/maintenance/end` answer 500
   (UnicodeEncodeError); now a 422. Tests failed first (3 failed, then passed). No role in the table disagrees with docs/DEPLOYMENT.md.
+
+- [x] Time audit across features (hv-time), 2026-12-19. Seeded cross-feature fuzz `tests/test_time_cross_feature.py` (core clock steps
+  back and forward, jumps onto clock changes of New York, London, Sydney, Kolkata, St John's and UTC, applied together to attention and
+  maintenance, consent clock and sweep, retention levels and sweep, walk tests, push commands and results, the edge restart guard, the
+  digest, the 7x24 baseline and learning progress; invariants are written in the test, not taken from the code). Found and fixed, each
+  with a test that failed first: a waiting command was not republished after core's clock stepped back (`due_commands`); `stale` of
+  `node_status` and `sensor_status` was judged by the node's own timestamp (a node with a slow clock was always stale), now by receipt;
+  lab consent purge compared ISO text (a `now` in another zone purged early or kept an expired participant); init did not look at the
+  end date of kept certificates. Not changed, not confirmed as defects: see the round's report (session lifetime and login lockout on the
+  wall clock, a pending command's expiry is not rebased, retention after a clock set far forward).
