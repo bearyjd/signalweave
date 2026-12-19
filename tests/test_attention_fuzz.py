@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from signalweave_core import CoreService
-from signalweave_core.attention import IGNORE_HOURS, Attention, reference
+from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, reference
 from signalweave_core.service import DEFAULT_RETENTION, RetentionPolicy
 from signalweave_events import format_ts, make_event, parse_ts
 
@@ -47,6 +47,7 @@ RAISE = {"degraded": 300, "delivery_backlog": 300, "adapter_error": 60, "device_
          "device_unreachable": 60, "failed": 60}
 ERRORS = {"node_offline", "node_conflict", "failed", "adapter_error", "device_missing", "permission_denied",
           "device_unreachable", "ingest_silent"}
+NOT_HELD = {"node_conflict", "clock_suspect", "server_clock", "ingest_silent"}  # maintenance never holds these back
 SERVER_FIX = "broker and core are running"  # also in the fix of a node's silence when it is the only node there is
 # the one fix step, by cause: a phrase that step must contain and that no other cause's step contains
 FIX = {"node_offline": "powered and on the network", "failed": "Restart the edge service",
@@ -113,6 +114,7 @@ class Ref:
         self.noted = {}  # node -> when core last recorded one (it records one an hour)
         self.rows = {}  # (node, sensor, cause) -> {"first", "held": seconds watched in the clear hold or None, "wit"}
         self.ign = {}  # (node, sensor, cause) -> expiry
+        self.maint = {}  # (node, sensor or "") -> expiry of a maintenance (a stored time: a step back moves it)
         self.unheard = set()  # (node, sensor or ""): not heard from since core resumed, within the window
         self.pending = set()  # the nodes the list could not speak for after its last run
 
@@ -148,6 +150,7 @@ class Ref:
                     if c[3]:
                         c[2] += dt
             self.ign = {k: e + dt for k, e in self.ign.items()}
+            self.maint = {k: e + dt for k, e in self.maint.items()}
             if self.resume is not None:
                 self.resume += dt
         if not stand_in:
@@ -224,11 +227,12 @@ class Ref:
                 last = self.eff(newest)
                 if now - last <= RECENT:
                     live += 1
-                if resumed and self.rebased(newest):
+                if resumed and self.rebased(newest) and not self.maintained(n, "", now):
                     pend.add((n, ""))
                 if now - last > STALE:
                     w[n, "", "node_offline"] = (last + STALE, None, self.maxseq(n))
-                    if n not in clock:  # a node that went quiet before a gap is grouped by its real last arrival
+                    if n not in clock and not self.maintained(n, "", now):  # a node in maintenance is no evidence
+                        # a node that went quiet before a gap is grouped by its real last arrival
                         silent.append((n, newest["recv"] if self.rebased(newest) else last, self.rebased(newest)))
                 stat = [a for a in mine if a["kind"] == "s"]
                 if stat and stat[-1]["backlog"] >= BACKLOG:
@@ -256,7 +260,8 @@ class Ref:
                         w[n, s, bad_cause(head["state"], head["error"])] = (since, bad, None)
                     elif head["state"] != "disabled" and now - self.eff(head) > STALE:
                         w[n, s, "no_data"] = (self.eff(head) + STALE, None, head["seq"])
-                    if resumed and head["state"] not in ("failed", "degraded", "disabled") and self.rebased(head):
+                    if resumed and head["state"] not in ("failed", "degraded", "disabled") and self.rebased(head) \
+                            and not self.maintained(n, "", now) and not self.maintained(n, s, now):
                         pend.add((n, s))
                 if n in self.cmds:
                     state, _, issued, _ = self.cmds[n][-1]
@@ -280,6 +285,9 @@ class Ref:
             w["", "", "server_clock"] = (min(w[n, "", "clock_suspect"][0] for n in clock), None, None)
         self.unheard = pend
         return w
+
+    def maintained(self, n, sensor, now):
+        return self.maint.get((n, sensor), float("-inf")) > now
 
     def clock_item(self, n, now):
         noted = [(a[1], a[2]) for a in self.audits if a[0] == n]
@@ -512,7 +520,7 @@ class World:
         elif roll < 0.58:
             self.status(r.choice(sorted(SENSORS)), r.choice([150, 500]))  # a backlog
         elif roll < 0.62:
-            self.ignore()
+            self.ignore() if self.rnd.random() < 0.6 else self.maintain()
         elif roll < 0.66:
             self.prune(r.choice([86400, 2 * 86400]))
         elif roll < 0.70:
@@ -560,9 +568,9 @@ class World:
         elif roll < 0.64:
             self.prune(r.choice([86400, 2 * 86400, 3 * 86400]))
         elif roll < 0.72:
-            self.ignore()
+            self.ignore() if r.random() < 0.6 else self.maintain()
         elif roll < 0.76:
-            self.unignore()
+            self.unignore() if r.random() < 0.6 else self.end_maintenance()
         elif roll < 0.80:
             self.t += r.choice([400, 1000, 5000, 100000])  # core was away, or its clock was set forward
         elif roll < 0.83:
@@ -621,6 +629,44 @@ class World:
             self.att.ignore(i["id"], hours, at(self.t), "admin")
             self.ref.ign[i["node"] or "", i["sensor"] or "", i["cause"]] = self.t + hours * 3600
 
+    def maintain(self):
+        node, sensor = self.rnd.choice(sorted(SENSORS)), self.rnd.choice(["", ""] + ["cam", "gps", "sdr"])
+        minutes = self.rnd.choice([MAINTENANCE_MINUTES[0], 30, MAINTENANCE_MINUTES[2], MAINTENANCE_MINUTES[1]])
+        try:
+            self.att.maintain(node, sensor, minutes, at(self.t), "admin")
+        except KeyError:  # nothing of it stored (yet, or any more): refused, as the API does
+            return
+        self.ref.maint[node, sensor] = self.t + minutes * 60
+
+    def end_maintenance(self):
+        if self.ref.maint:
+            node, sensor = self.rnd.choice(sorted(self.ref.maint))
+            self.att.end_maintenance(node, sensor, at(self.t), "admin")
+            del self.ref.maint[node, sensor]
+
+    def maint_view(self, items, suppressed, now):
+        """What maintenance does to the list (docs/DEPLOYMENT.md): its targets' items leave the list and are counted,
+        whatever is not in NOT_HELD; a node's maintenance also takes the count of what stood under its
+        silence, unless a silence or clock item of the node stays. Written from the rule, not the module."""
+        on = {k: e for k, e in self.ref.maint.items() if e > now}
+        held, kept, sup = dict.fromkeys(on, 0), {}, dict(suppressed)
+        for key, v in items.items():
+            n, sensor, cause = key
+            scope = (n, "") if (n, "") in on else (n, sensor) if sensor and (n, sensor) in on else None
+            if scope and cause not in NOT_HELD:
+                held[scope] += 1
+            else:
+                kept[key] = v
+        for n, sensor in on:
+            if sensor == "" and sup.get(n) and not any(k[0] == n and k[2] in ("node_offline", "clock_suspect")
+                                                       for k in kept):
+                held[n, ""] += sup.pop(n)
+        return kept, sup, held, on
+
+    def maintained_now(self, n, now, sensor=None):
+        """Is the node (whole), or its sensor, in maintenance at `now` according to the reference?"""
+        return self.ref.maintained(n, "", now) or (sensor is not None and self.ref.maintained(n, sensor, now))
+
     def unignore(self):
         found = [i for g in self.last["nodes"] for i in g["issues"] if i["ignored"]]
         if found:
@@ -636,6 +682,12 @@ class World:
         out = self.att.report(at(now))
         self.last = out
         items, suppressed, seen = self.ref.shown(now)
+        items, suppressed, held, on = self.maint_view(items, suppressed, now)
+        assert [(m["node"], m["sensor"] or "", m["until"], m["by"], m["held"]) for m in out["maintenance"]] == \
+            [(n, sn, format_ts(at(e)), "admin", held[n, sn]) for (n, sn), e in sorted(on.items())]
+        assert all(m["text"].startswith("In maintenance until ") and "\n" not in m["text"] and m["text"].endswith("Z.")
+                   for m in out["maintenance"])
+        self.held = sum(held.values())
         got = {}
         for g in out["nodes"]:
             for i in g["issues"]:
@@ -682,7 +734,8 @@ class World:
             assert out["checking"] is None
         assert out["counts"] == {"error": sum(i["severity"] == "error" for i in active),
                                  "warning": sum(i["severity"] == "warning" for i in active),
-                                 "ignored": len(got) - len(active), "suppressed": sum(suppressed.values())}
+                                 "ignored": len(got) - len(active), "suppressed": sum(suppressed.values()),
+                                 "maintenance": len(on)}
         assert out["nodes_seen"] == seen
         order = [(min((0 if i["severity"] == "error" else 1 for i in g["issues"] if not i["ignored"]), default=2),
                   g["node"] or "") for g in out["nodes"]]
@@ -703,14 +756,15 @@ class World:
         server = any(cause in ("ingest_silent", "server_clock") for (_, _, cause) in got)
         for n, count in self.arrivals.items():
             if count == self.heard.get(n):  # nothing arrived from it since the last check
-                if n in self.covered:
+                if n in self.covered and not self.maintained_now(n, now):
                     assert n in own or server, f"t={now}: {n} was silent, sent nothing, and is no longer listed"
             elif n in self.disc_known:
                 self.disc_seen.add(n)
         self.heard = dict(self.arrivals)
         self.covered = {n for n in own if n in {k[0] for k in got if k[2] == "node_offline"}}
         if out["status"] == "clear":  # never "all well" about a node not heard from since core resumed
-            unheard = self.disc_known - self.disc_seen - {k[0] for k in self.ref.rows}
+            unheard = self.disc_known - self.disc_seen - {k[0] for k in self.ref.rows} \
+                - {n for n in SENSORS if self.maintained_now(n, now)}
             assert self.disc is None or not unheard or now - self.disc > STALE, \
                 f"t={now}: clear {unheard} unheard since core resumed at {self.disc}"
         # a stored time is never ahead of the list's own clock (a step back must not leave them in the future)
@@ -722,7 +776,8 @@ class World:
             if now - last > STALE:  # silent: never clear, never lost: the node's item, its clock's or the server's
                 mine = [i for (node, _, cause), i in got.items()
                         if node == n and cause in ("node_offline", "clock_suspect")]
-                assert mine or server or self.reported_since_raise(n), f"t={now}: silent {n} has no item"
+                assert mine or server or self.reported_since_raise(n) or self.maintained_now(n, now), \
+                    f"t={now}: silent {n} has no item"
                 assert not mine or out["status"] != "clear"  # even when every item of it is ignored
             for s in SENSORS[n]:  # a sensor failing without a break for longer than any debounce is covered
                 reps = [a for a in self.ref.arr if a["node"] == n and a["sensor"] == s and a["kind"] == "h"]
@@ -736,7 +791,8 @@ class World:
                     if a["state"] not in ("failed", "degraded"):
                         break
                     tail.append(a)
-                if tail and now - min(self.ref.eff(a) for a in tail) > 300 and now - last <= STALE:
+                if tail and now - min(self.ref.eff(a) for a in tail) > 300 and now - last <= STALE \
+                        and not self.maintained_now(n, now, s):
                     own_items = [i for (node, sen, _), i in got.items() if node == n and sen == s]
                     since = min(self.ref.eff(a) for a in tail)
                     assert own_items or any(c in ("node_offline", "clock_suspect") for (node, _, c) in got
@@ -746,7 +802,7 @@ class World:
         rows = self.core.db.execute("SELECT issue_id, node_id, cause, clear_since FROM attention_issues").fetchall()
         hidden_offline = [r for r in rows if r[2] == "node_offline" and (r[3] is not None or any(
             x[1] == r[1] and x[2] == "clock_suspect" and x[3] is None for x in rows))]
-        assert len(rows) == len(got) + out["counts"]["suppressed"] + len(hidden_offline)
+        assert len(rows) == len(got) + out["counts"]["suppressed"] + len(hidden_offline) + self.held
         for g in out["nodes"]:
             if g["suppressed"]:
                 assert any(i["cause"] in ("node_offline", "clock_suspect", "ingest_silent", "server_clock")

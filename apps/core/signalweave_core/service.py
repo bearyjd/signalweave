@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any, Iterable
 
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
-from signalweave_events.commands import validate_settings
+from signalweave_events.commands import PUSH_RESULTS, REVERT_REFUSALS, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
 from signalweave_sdk import seconds_since
 
@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS node_commands (
   seq INTEGER NOT NULL, node_id TEXT NOT NULL, settings TEXT NOT NULL, issued TEXT NOT NULL,
   expires TEXT NOT NULL, actor TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, published_at TEXT,
   PRIMARY KEY (node_id, seq));
+CREATE TABLE IF NOT EXISTS node_command_meta (
+  node_id TEXT NOT NULL, seq INTEGER NOT NULL, previous TEXT, reverts INTEGER, PRIMARY KEY (node_id, seq));
 CREATE TABLE IF NOT EXISTS presence_withdrawals (
   node_id TEXT NOT NULL, ref TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (node_id, ref));
 CREATE TABLE IF NOT EXISTS attention_issues (
@@ -51,6 +53,9 @@ CREATE TABLE IF NOT EXISTS attention_issues (
   severity TEXT NOT NULL, first_seen TEXT NOT NULL, clear_since TEXT);
 CREATE TABLE IF NOT EXISTS attention_ignored (
   issue_id TEXT PRIMARY KEY, actor TEXT NOT NULL, at TEXT NOT NULL, expires TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS attention_maintenance (
+  node_id TEXT NOT NULL, sensor_id TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL, expires TEXT NOT NULL,
+  PRIMARY KEY (node_id, sensor_id));
 """
 
 # Rain per 15 minutes of UTC (ADR-0015). Triggers keep it, so that no delete can leave a total behind:
@@ -110,8 +115,21 @@ MAX_INSTANCE = 2**31 - 1
 log = logging.getLogger("signalweave.core")
 
 
+def _touched(settings: dict) -> set[tuple[str, str]]:
+    """The (kind, sensor) pairs a settings command changes."""
+    return {(kind, sensor) for kind in ("adapters", "zones") for sensor in settings.get(kind, {})}
+
+
 class TooManyCommands(ValueError):
     """Too many settings commands are waiting for answers."""
+
+
+class Unrevertable(Exception):
+    """A push cannot be reverted; `code` is one of `REVERT_REFUSALS`."""
+
+    def __init__(self, code: str):
+        super().__init__(REVERT_REFUSALS[code])
+        self.code = code
 
 
 def capped_retention(event_type: str, wanted: str) -> str:
@@ -328,10 +346,13 @@ class CoreService:
     def node_known(self, node: str) -> bool:
         return self.db.execute("SELECT 1 FROM events WHERE node_id=? LIMIT 1", (node,)).fetchone() is not None
 
-    def queue_command(self, node: str, settings: dict, now: datetime, actor: str, ttl_s: int = 3600) -> int:
+    def queue_command(self, node: str, settings: dict, now: datetime, actor: str, ttl_s: int = 3600, *,
+                      previous: dict | None = None, reverts: int | None = None, guard: Any = None) -> int:
         """Record a settings command for a node; core signs and publishes it. Returns its sequence number,
         which rises with every command, and with the clock so that wiping this database cannot make
-        a node refuse every later command as a replay."""
+        a node refuse every later command as a replay. `previous` is what the settings were before, kept so that
+        the push can be reverted (as a new command: ADR-0017); `reverts` the sequence number this command undoes;
+        `guard`, if given, runs under the write lock and may raise to stop the command (a revert's checks)."""
         reason = validate_settings(settings)
         if reason:
             raise ValueError(reason)
@@ -339,6 +360,8 @@ class CoreService:
             raise ValueError("ttl_s must be between 1 minute and 24 hours")
         with self.db:
             self.storage.begin_write("commands")
+            if guard is not None:
+                guard()
             pending = self.db.execute("SELECT COUNT(*), SUM(CASE WHEN node_id=? THEN 1 ELSE 0 END) "
                                       "FROM node_commands WHERE state='pending' "
                                       "AND expires>?", (node, sort_key(format_ts(now)))).fetchone()
@@ -350,19 +373,110 @@ class CoreService:
             self.db.execute("INSERT INTO node_commands VALUES (?,?,?,?,?,?,'pending',NULL,NULL)",
                             (seq, node, json.dumps(settings, sort_keys=True), sort_key(format_ts(now)),
                              sort_key(format_ts(now + timedelta(seconds=ttl_s))), actor))
+            if previous is not None or reverts is not None:
+                self.db.execute("INSERT INTO node_command_meta VALUES (?,?,?,?)",
+                                (node, seq, None if previous is None else json.dumps(previous, sort_keys=True),
+                                 reverts))
         # sensor ids and zone names are label-shaped (validated), so they can be kept: the table is pruned sooner
         self.audit(now, "node.command.queued", {
             "by": actor, "node": redact(node)[:64], "seq": seq,
+            **({"reverts": reverts} if reverts is not None else {}),
             "adapters": {s: c["enabled"] for s, c in settings.get("adapters", {}).items()},
             "zones": {s: [z["name"] for z in zs] for s, zs in settings.get("zones", {}).items()}})
         return seq
 
     def commands(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Recent commands, newest first, each with its per-node result (`PUSH_RESULTS`), the sequence number it
+        reverts (if it is a revert) and whether an admin could revert it now."""
         rows = self.db.execute(
-            "SELECT seq, node_id, settings, issued, expires, actor, state, reason FROM node_commands "
-            "ORDER BY issued DESC, seq DESC LIMIT ?", (limit,))
-        return [{"seq": r[0], "node_id": r[1], "settings": json.loads(r[2]), "issued": r[3], "expires": r[4],
-                 "actor": r[5], "state": r[6], "reason": r[7]} for r in rows]
+            "SELECT c.seq, c.node_id, c.settings, c.issued, c.expires, c.actor, c.state, c.reason, m.reverts, "
+            "m.previous IS NOT NULL FROM node_commands c LEFT JOIN node_command_meta m "
+            "ON m.node_id=c.node_id AND m.seq=c.seq ORDER BY c.issued DESC, c.seq DESC LIMIT ?", (limit,))
+        out = []
+        for r in rows.fetchall():
+            result = self._result(r[6])
+            out.append({"seq": r[0], "node_id": r[1], "settings": json.loads(r[2]), "issued": r[3], "expires": r[4],
+                        "actor": r[5], "state": r[6], "reason": r[7], "result": result,
+                        "result_text": PUSH_RESULTS[result], "reverts": r[8],
+                        "revertable": bool(r[9]) and self.revert_blocker(r[1], r[0]) is None})
+        return out
+
+    @staticmethod
+    def _result(state: str) -> str:
+        return {"applied": "applied", "rejected": "refused", "pending": "no_answer", "expired": "timed_out"}[state]
+
+    def push_results(self) -> list[dict[str, Any]]:
+        """Each node's newest settings command and how that node answered it: applied, refused (with the node's
+        closed reason), no answer yet, or timed out. The newest is the highest `seq`, not the latest `issued`."""
+        out = []
+        for r in self.db.execute("SELECT c.node_id, c.seq, c.issued, c.state, c.reason FROM node_commands c "
+                                 "WHERE c.seq=(SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id) "
+                                 "ORDER BY c.node_id").fetchall():
+            result = self._result(r[3])
+            out.append({"node_id": r[0], "seq": r[1], "issued": r[2], "result": result,
+                        "result_text": PUSH_RESULTS[result], "reason": r[4]})
+        return out
+
+    def commanded_settings(self, node: str, states: tuple[str, ...] = ("pending", "applied")) -> dict[str, dict]:
+        """What the node's own commands in `states` say, oldest first, newer over older, per sensor. The
+        node's last report can be older than these (reports come hourly), so a push must start from this view."""
+        out: dict[str, dict] = {"adapters": {}, "zones": {}}
+        marks = ", ".join("?" * len(states))
+        for (raw,) in self.db.execute(f"SELECT settings FROM node_commands WHERE node_id=? "
+                                      f"AND state IN ({marks}) ORDER BY seq", (node, *states)).fetchall():
+            for kind in out:
+                out[kind].update(json.loads(raw).get(kind, {}))
+        return out
+
+    def pending_touches(self, node: str, settings: dict) -> bool:
+        """True if a command still waiting for an answer changes any sensor that `settings` changes. Whether
+        it will apply is not known, so what the node has for those sensors is not either."""
+        mine = _touched(settings)
+        return any(mine & _touched(json.loads(raw)) for (raw,) in self.db.execute(
+            "SELECT settings FROM node_commands WHERE node_id=? AND state='pending'", (node,)).fetchall())
+
+    def revert_blocker(self, node: str, seq: int) -> str | None:
+        """Why command `seq` of `node` cannot be reverted now (a key of `REVERT_REFUSALS`), or None. Reverting
+        undoes only a push the node applied, only once, and only while nothing newer touches the same sensors:
+        a revert that ran over a later change would undo a change the admin never asked to undo."""
+        row = self.db.execute("SELECT c.settings, c.state, m.previous FROM node_commands c LEFT JOIN "
+                              "node_command_meta m ON m.node_id=c.node_id AND m.seq=c.seq "
+                              "WHERE c.node_id=? AND c.seq=?", (node, seq)).fetchone()
+        if row is None:
+            return "not_found"
+        if row[1] != "applied":
+            return "not_applied"
+        if row[2] is None:
+            return "no_previous"
+        mine = _touched(json.loads(row[0]))
+        for _later, settings, _state, reverts in self.db.execute(
+                "SELECT c.seq, c.settings, c.state, m.reverts FROM node_commands c LEFT JOIN node_command_meta m "
+                "ON m.node_id=c.node_id AND m.seq=c.seq WHERE c.node_id=? AND c.seq>? "
+                "AND c.state IN ('pending', 'applied') ORDER BY c.seq", (node, seq)).fetchall():
+            if reverts == seq:
+                return "already_reverted"
+            if mine & _touched(json.loads(settings)):
+                return "superseded"
+        return None
+
+    def revert_command(self, node: str, seq: int, now: datetime, actor: str, ttl_s: int = 3600) -> int:
+        """Queue a NEW command that puts back what push `seq` replaced (ADR-0017). Nothing old is sent again: the
+        revert has its own, higher sequence number, expiry and signature, so the node's replay guard treats it
+        like any other change. Raises `Unrevertable`."""
+        def guard() -> None:
+            code = self.revert_blocker(node, seq)
+            if code:
+                raise Unrevertable(code)
+
+        row = self.db.execute("SELECT c.settings, m.previous FROM node_commands c LEFT JOIN node_command_meta m "
+                              "ON m.node_id=c.node_id AND m.seq=c.seq WHERE c.node_id=? AND c.seq=?",
+                              (node, seq)).fetchone()
+        if row is None:
+            raise Unrevertable("not_found")
+        if row[1] is None:
+            raise Unrevertable("no_previous")
+        return self.queue_command(node, json.loads(row[1]), now, actor, ttl_s,
+                                  previous=json.loads(row[0]), reverts=seq, guard=guard)
 
     def due_commands(self, now: datetime, every_s: float = 30.0) -> list[dict[str, Any]]:
         """Pending commands to (re)publish now. Commands past their expiry are closed here."""
@@ -717,6 +831,8 @@ class CoreService:
             now - timedelta(days=self.retention.days["short"] + 1))),))
         self.db.execute("DELETE FROM node_commands WHERE state!='pending' AND issued<?", (sort_key(format_ts(
             now - timedelta(days=self.retention.days["standard"]))),))
+        self.db.execute("DELETE FROM node_command_meta WHERE NOT EXISTS (SELECT 1 FROM node_commands c "
+                        "WHERE c.node_id=node_command_meta.node_id AND c.seq=node_command_meta.seq)")
         self.db.commit()
         if removed:
             self.audit(now, "retention.sweep", {"removed": removed})

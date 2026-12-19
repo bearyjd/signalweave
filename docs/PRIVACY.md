@@ -13,6 +13,7 @@ before the capability is enabled.
 | GPS fix, clock offset | Location and time quality | sensitive | 90d | Viewers do not see coordinates. |
 | Enrolled device presence (label, home/away) | Household presence | sensitive | 7d, erased on withdrawal | Only enrolled devices; consent recorded. |
 | Enrollment file (label, keyed hash, consent note) | Matching | sensitive | until withdrawn | The hash key sits in the same file: anyone who can read it can test guesses. |
+| Detection sidecar (optional, beside the preview frame): boxes of the latest detections with a class, and coarse start/stop/stand-still counts on a 16x12 grid (experimental) | Zone editor overlay and suggested zones | sensitive | overwritten with each frame, removed when the camera closes; counts only in the adapter's memory, 72 h | Operators only, through the guarded preview route; boxes touching a mask are left out; no id, image or path (ADR-0021). |
 | Sensor description and property-zone outlines (adapter name, version, zone polygons) | Dashboard map and adapter list | operational | 7d, operators only | Privacy masks are never reported. |
 | Settings commands (which adapters were switched, zone names, who sent them, result) | Accountability and delivery | operational | 90d; also in the audit log | Admin only to send; operators can read them. Carry no sensor data. |
 | Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |

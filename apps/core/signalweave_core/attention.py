@@ -19,6 +19,17 @@ ignored by an admin), or pruned
 not suppress or count anything. Ignoring an issue (admin) is stored too, and ends when its time is up or its cause
 clears.
 
+MAINTENANCE is not ignore. An admin marks a node, or one sensor of it, as "in maintenance" for 15 minutes to 24 hours
+(default 4 hours; `MAINTENANCE_MINUTES`) because it is being taken offline on purpose. Ignore is about one raised issue
+that stands and is acknowledged; maintenance is about a target, whatever it raises, and it ends by itself at a time that
+is stored. While it lasts the panel lists the target as "In maintenance until <time>" (fixed text) and leaves out what
+the target raises (counted in `held`), for the causes in `MAINTAINABLE` (not `node_conflict`, `clock_suspect`,
+`server_clock`, `ingest_silent`: a second install, a wrong clock and a server-wide cause are not made by taking a node
+down). The state machine is not told: issues are raised, held and cleared exactly as without it, so when the time ends
+(or the admin ends it) what still stands is shown at once, with its true `first_seen`, and nothing was cleared by it.
+A node in maintenance is left out of the grouping of rule 5 (its silence is not evidence about the server) and out of
+the "checking" count (rule 3); both are read when the list runs. Privacy drops are not on this list at all.
+
 Time bases (the one rule for this module; every comparison below follows it):
 
 * ORDER is the order of arrival at core (`rowid`), never an event timestamp. A node's clock may step either way, so a
@@ -44,6 +55,8 @@ exactly one of two places, and only `_rebase` moves a stored time; only `_age` t
   time fact                               base                   rebased / read where
   first_seen, clear_since (issues)        list `now`, stored     `_rebase`: back step: both; forward gap: clear_since
   attention_ignored.at, .expires          list `now`, stored     `_rebase` (back step); expiry read in `_plan`
+  attention_maintenance.at, .expires      list `now`, stored     `_rebase` (back step); expiry read by `_maintained`
+                                                                (a forward gap leaves it: its time is up)
   `resume` (end of the last gap)          list `now`, stored     `_rebase` (back step), returned to `_observe`
   `alive` (when the list last ran)        list `now`, stored     set to `now` each run: the step is measured against it
   `stamps`: audit.at of a deferral        core receipt clock     copied by `_import_stamps`, moved by `_rebase`; the
@@ -184,6 +197,21 @@ ONLY_NODE_CLOCK_FIX = (TEXT["clock_suspect"][2] + " Only one node reports, so if
 # severity order of the list
 _ORDER = {"error": 0, "warning": 1}
 IGNORE_HOURS = (1, 24, 168)
+# maintenance: (shortest, longest, default) in minutes. The shortest is the silence that makes a node offline
+# (`stale_after_s`, 15 minutes): a shorter one would end before the list could have said anything; the longest is a day,
+# a stretch an operator can see through (a power cut, a move, a swap), a tenth of ignore's week and far inside the
+# sensor window of 7 days; longer needs setting again, which is audited.
+MAINTENANCE_MINUTES = (15, 1440, 240)
+MAINTENANCE_TEXT = "In maintenance until "  # + the time, to the minute, UTC
+
+
+def maintenance_text(until: datetime) -> str:
+    return MAINTENANCE_TEXT + format_ts(until)[:16] + "Z."
+
+
+# what taking a node down does not explain: never left off the list by maintenance
+NOT_MAINTAINABLE = frozenset({"node_conflict", "clock_suspect", "server_clock", "ingest_silent"})
+MAINTAINABLE = ATTENTION_CAUSES - NOT_MAINTAINABLE
 _STEP_TOLERANCE_S = 1.0  # a stored time this far ahead of the list is not "now" any more (see `_age`)
 STATE_KEY = "attention_alive"  # row of `settings`: when the list last ran, and the last gap (see "Core's own gaps")
 STAMPS_KEY = "attention_stamps"  # row of `settings`: core's records and commands that the list reads a time from, as of
@@ -450,6 +478,11 @@ class Attention:
                         "SELECT issue_id, at, expires FROM attention_ignored").fetchall():
                     self.db.execute("UPDATE attention_ignored SET at=?, expires=? WHERE issue_id=?",
                                     (format_ts(parse_ts(made) + step), format_ts(parse_ts(expires) + step), iid))
+                for node, sensor, made, expires in self.db.execute(
+                        "SELECT node_id, sensor_id, at, expires FROM attention_maintenance").fetchall():
+                    self.db.execute("UPDATE attention_maintenance SET at=?, expires=? WHERE node_id=? AND sensor_id=?",
+                                    (format_ts(parse_ts(made) + step), format_ts(parse_ts(expires) + step),
+                                     node, sensor))
                 moved = {k: format_ts(parse_ts(v) + step) for k, v in self._stamps().items()}
                 self.db.execute(self.core.storage.upsert_setting_sql, (STAMPS_KEY, json.dumps(moved, sort_keys=True)))
         return resume + step if back and resume is not None else resume
@@ -533,6 +566,7 @@ class Attention:
         for node, names in listed.items():
             sensors[node] = sorted(set(sensors.get(node, [])) | names)
         clocks = self._clock_nodes(now)
+        maint = self._maintained(now)
         nodes = self._nodes()
         head_of: dict[str, Arrival] = {}  # node -> its last status
         silent: list[tuple[str, datetime, bool]] = []  # (node, last arrival, before a gap) of silent nodes (rule 5)
@@ -551,14 +585,14 @@ class Attention:
             if newest:
                 if _age(now, last) <= th.recent_s:
                     live += 1
-                if resumed and self._rebased(newest, gap):
+                if resumed and self._rebased(newest, gap) and (node, "") not in maint:
                     pending.add((node, ""))
             if head:
                 head_of[node] = head
             if last is not None and _age(now, last) > th.stale_after_s:
                 out.append(Condition(node, "", "node_offline", last + timedelta(seconds=th.stale_after_s),
                                      witness=self._life_mark(node)))
-                if redact(node)[:64] not in clocks:
+                if redact(node)[:64] not in clocks and (node, "") not in maint:
                     # a node that went quiet before a gap in core is grouped by when it really last arrived (rule 5)
                     rebased = self._rebased(newest, gap)
                     silent.append((node, newest.at if rebased else last, rebased))
@@ -576,7 +610,7 @@ class Attention:
                 if run:
                     out += self._sensor_conditions(node, sensor, run, now, gap)
                     if resumed and run[0].meta["state"] not in ("failed", "degraded", "disabled") \
-                            and self._rebased(run[0], gap):
+                            and self._rebased(run[0], gap) and (node, "") not in maint and (node, sensor) not in maint:
                         pending.add((node, sensor))
                 else:  # its health events were pruned: it has not reported ok since, so the item stands
                     out += self._carried(node, sensor)
@@ -792,6 +826,7 @@ class Attention:
         Core's loop and an API request can both get here. The stored rows are read again once the write lock is
         held, so the one that loses the race finds the issue already raised and does not insert it twice."""
         self._observe(now)
+        self._end_expired_maintenance(now)
         wanted = {issue_id(c.node, c.sensor, c.cause): c for c in self.conditions(now, arrived_by)}
         if not any(self._plan(now, wanted)) and not self._witness_changes(wanted):
             return
@@ -874,6 +909,8 @@ class Attention:
                 "id": iid, "node": node or None, "sensor": sensor or None, "cause": cause, "severity": severity,
                 "first_seen": first, "text": text, "fix": fix, "ignored": iid in ignored,
                 "ignored_until": ignored[iid][1] if iid in ignored else None})
+        maint = self._maintained(now)
+        held_by = self._leave_out_maintained(by_node, maint)
         groups = []
         for g in by_node.values():
             g["issues"].sort(key=lambda i: (_ORDER[i["severity"]], i["sensor"] or "", i["cause"]))
@@ -887,12 +924,44 @@ class Attention:
         status = "attention" if active else "checking" if checking else "ignored" if shown else "clear"
         return {"status": status, "generated": format_ts(now),
                 "checking": checking,
+                "maintenance": [{"node": n, "sensor": sn or None, "until": format_ts(until), "by": by,
+                                 "held": held_by.get((n, sn), 0), "text": maintenance_text(until)}
+                                for (n, sn), (by, until) in sorted(maint.items())],
                 "counts": {"error": sum(i["severity"] == "error" for i in active),
                            "warning": sum(i["severity"] == "warning" for i in active),
                            "ignored": len(shown) - len(active),
-                           "suppressed": sum(g["suppressed"] for g in groups)},
+                           "suppressed": sum(g["suppressed"] for g in groups),
+                           "maintenance": len(maint)},
                 "nodes_seen": nodes_seen,
                 "nodes": groups}
+
+    def _leave_out_maintained(self, by_node: dict[str, dict[str, Any]], maint: dict) -> dict[tuple[str, str], int]:
+        """Take what is in maintenance out of the groups (they are only a view: stored issues are untouched). Returns
+        how many each maintenance holds. A node's maintenance holds its sensors' items too, and the count of what stood
+        under its silence; a sensor's holds that sensor's items. Causes in NOT_MAINTAINABLE always stay."""
+        held: dict[tuple[str, str], int] = {}
+        for key, g in list(by_node.items()):
+            node = g["node"] or ""
+            if not node:
+                continue
+            keep = []
+            for i in g["issues"]:
+                sensor = i["sensor"] or ""
+                scope = (node, "") if (node, "") in maint else (node, sensor) if sensor and (node, sensor) in maint \
+                    else None
+                if scope is None or i["cause"] in NOT_MAINTAINABLE:
+                    keep.append(i)
+                else:
+                    held[scope] = held.get(scope, 0) + 1
+            g["issues"] = keep
+            # what stood under the node's silence has no item over it any more
+            if (node, "") in maint and g["suppressed"] and not any(
+                    i["cause"] in ("node_offline", "clock_suspect") for i in keep):
+                held[node, ""] = held.get((node, ""), 0) + g["suppressed"]
+                g["suppressed"] = 0
+            if not g["issues"] and not g["suppressed"]:
+                del by_node[key]
+        return held
 
     def _checking(self) -> dict[str, Any] | None:
         """Rule 3: after a gap in core, until every known node has reported or a full silence window has been
@@ -906,6 +975,73 @@ class Attention:
         return {"nodes": n, "until": format_ts(until),
                 "text": f"Core was away or its clock changed, so it cannot yet say all is well: {n} node"
                         f"{'' if n == 1 else 's'} not heard from since. It can say more by {format_ts(until)[11:19]}Z."}
+
+    # -- maintenance (admin) ----------------------------------------------------------------------------
+    def _maintained(self, now: datetime) -> dict[tuple[str, str], tuple[str, datetime]]:
+        """(node, sensor or "") -> (who, until) of the maintenance that is on at `now`. A time that is not later than
+        `now`, or is further ahead than the longest maintenance (a stored time nothing moved), is not on."""
+        top = now + timedelta(minutes=MAINTENANCE_MINUTES[1], seconds=_STEP_TOLERANCE_S)
+        out = {}
+        for node, sensor, actor, expires in self.db.execute(
+                "SELECT node_id, sensor_id, actor, expires FROM attention_maintenance"):
+            until = parse_ts(expires)
+            if now < until <= top:
+                out[node, sensor] = (actor, until)
+        return out
+
+    def _end_expired_maintenance(self, now: datetime) -> None:
+        """Forget maintenance that is over (the stored issues were never touched by it, so nothing else is needed)."""
+        on = self._maintained(now)
+        stale = [(n, s) for n, s in self.db.execute("SELECT node_id, sensor_id FROM attention_maintenance")
+                 if (n, s) not in on]
+        if stale:
+            with self.db:
+                self.core.storage.begin_write("attention")
+                for n, s in stale:
+                    self.db.execute("DELETE FROM attention_maintenance WHERE node_id=? AND sensor_id=?", (n, s))
+
+    def maintain(self, node: str, sensor: str, minutes: int, now: datetime, actor: str,
+                 wall: datetime | None = None) -> datetime:
+        """Put a node (`sensor` "") or one of its sensors in maintenance for `minutes` (setting it again replaces the
+        time). KeyError: no such node or sensor in what core has stored; ValueError: minutes outside the bounds.
+        `now` is the list's time base; the audit record is stamped `wall` (default `now`)."""
+        low, high, _ = MAINTENANCE_MINUTES
+        if type(minutes) is not int or not low <= minutes <= high:
+            raise ValueError(f"minutes must be a whole number from {low} to {high}")
+        known = self.db.execute("SELECT 1 FROM events WHERE node_id=? LIMIT 1", (node,)).fetchone() \
+            or self.db.execute("SELECT 1 FROM attention_issues WHERE node_id=? LIMIT 1", (node,)).fetchone()
+        if not node or not known:
+            raise KeyError(node)
+        if sensor and not (self.db.execute("SELECT 1 FROM events WHERE node_id=? AND event_type='sensor.health' "
+                                           "AND sensor_id=? LIMIT 1", (node, sensor)).fetchone()
+                           or self.db.execute("SELECT 1 FROM attention_issues WHERE node_id=? AND sensor_id=? LIMIT 1",
+                                              (node, sensor)).fetchone()):
+            raise KeyError(sensor)
+        until = now + timedelta(minutes=minutes)
+        with self.db:
+            self.core.storage.begin_write("attention")
+            self.db.execute("DELETE FROM attention_maintenance WHERE node_id=? AND sensor_id=?", (node, sensor))
+            self.db.execute("INSERT INTO attention_maintenance VALUES (?,?,?,?,?)",
+                            (node, sensor, actor, format_ts(now), format_ts(until)))
+        self.core.audit(wall or now, "attention.maintenance_started",
+                        {"by": actor, "node": redact(node)[:64], "sensor": sensor or None, "minutes": minutes})
+        return until
+
+    def end_maintenance(self, node: str, sensor: str, now: datetime, actor: str) -> bool:
+        """End it early. False if it was not on. `now` stamps the audit record: the wall clock."""
+        with self.db:
+            self.core.storage.begin_write("attention")
+            removed = self.db.execute("DELETE FROM attention_maintenance WHERE node_id=? AND sensor_id=?",
+                                      (node, sensor)).rowcount
+        if removed:
+            self.core.audit(now, "attention.maintenance_ended",
+                            {"by": actor, "node": redact(node)[:64], "sensor": sensor or None})
+        return bool(removed)
+
+    def maintenance(self, now: datetime) -> list[dict[str, Any]]:
+        return [{"node": n, "sensor": s or None, "by": by, "until": format_ts(until),
+                 "text": maintenance_text(until)}
+                for (n, s), (by, until) in sorted(self._maintained(now).items())]
 
     # -- ignore (admin) ---------------------------------------------------------------------------------
     def _raised(self, iid: str) -> tuple | None:

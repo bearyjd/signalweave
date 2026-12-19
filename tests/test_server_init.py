@@ -49,6 +49,7 @@ class FakeHost(si.Host):
         self.fps: float | None = 12.0
         self.started = False
         self.admins = 0
+        self.retention_calls = 0
         self.argv: list[list[str]] = []
         self.stdin: list[str] = []
         self.envs: list[dict] = []
@@ -84,6 +85,9 @@ class FakeHost(si.Host):
             return 0, ""
         if c.startswith("podman exec") and "select count" in c:
             return 0, f"{self.admins}\n"
+        if c.startswith("podman exec") and "set_retention" in c:
+            self.retention_calls += 1
+            return 0, ("changed\n" if self.retention_calls == 1 else "unchanged\n")
         if cmd[0] == "podman-compose":
             if "up" in cmd:
                 self.started = True
@@ -423,8 +427,10 @@ def init_cli(h, tmp_path, *extra, tty=True):
     out = Tty(tty)
     args = ["--secrets", str(tmp_path / "secrets"), "--host", "server.lan", *extra]
     c = si.parse(args)
-    conf = si.Config(secrets_dir=c.secrets, root=ROOT, env_file=tmp_path / "signalweave.env", hosts=c.host,
-                     nodes=c.node, api_port=c.api_port, mqtt_port=c.mqtt_port, profile=c.profile)
+    ch = si.choices(c)
+    conf = si.Config(secrets_dir=c.secrets, root=ROOT, env_file=tmp_path / "signalweave.env", hosts=ch.hosts,
+                     nodes=ch.nodes, api_port=ch.api_port or 8443, mqtt_port=ch.mqtt_port or 8883,
+                     profile=ch.stack or "server", retention=ch.retention)
     code = si.init(h, conf, out, start=not c.no_start, reset_admin=c.reset_admin, reissue=c.reissue_certs)
     return code, out.getvalue()
 

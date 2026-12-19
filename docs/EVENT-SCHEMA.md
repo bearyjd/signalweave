@@ -45,7 +45,7 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `vision.person.detected` | track_id, direction, dwell_s |
 | `sensor.health` | state (ok, degraded, failed, recovered, disabled: switched off from the dashboard, repeated as a heartbeat), error (exception class name), consecutive_failures, started (first heartbeat after a restart; a sensor still on its first measurement sends none until it has one), poll_ms (time the last poll took) |
 | `sensor.adapter` | adapter, version, synthetic, requires_hardware, timestamp_precision_ms, vision_events, vehicle_events (whether the sensor can emit `vision.*` and `vision.vehicle.*` events; the learning-progress card uses them); sent at start and hourly |
-| `node.command` | seq, result (applied, rejected), reason (invalid_setting, unsupported, expired, failed). The node's answer to a settings command; core closes the command with it |
+| `node.command` | seq, result (applied, rejected), reason (invalid_setting, unsupported, expired, failed). The node's answer to a settings command; core closes the command with it. A person is shown it as a push result from a closed list: applied (`applied`), refused by the node (`rejected`, with its reason), no answer yet (still pending), timed out (`expired`: core gave up waiting); no new key, the words are `PUSH_RESULTS` in `signalweave_events/commands.py`. A revert is an ordinary settings command (ADR-0020), so it is answered with the same event |
 | `node.status` | remote_settings, commands_refused (both required), refused_bad_signature, refused_bad_format, refused_wrong_node, refused_replay, spool_backlog, spool_evicted, privacy_dropped, started, instance, session_takeovers, boot, seq. The edge supervisor's own state (`sensor_id` `<node>-supervisor`), sent at start and every 5 minutes; counts run since the process started; masked-zone drops excluded from privacy_dropped. instance is a random number made once per install (ADR-0016), 0 if none; it is not a device identifier. session_takeovers counts broker disconnects because another client took this node's session. boot is a random number made at each process start and seq counts that process's reports. Core reads only the supervisor's reports: it takes the run (boot) of the latest to arrive, and of that run the highest seq among the last 12 arrivals, since a deferred report is retried and arrives late. A report without them counts by arrival alone. Not a sensor's sign of life; operators only |
 | `sensor.zones` | polygon (flat x,y list in 0..1 image coordinates); envelope `zone` is the zone name. One per zone, hourly. Privacy masks are never sent |
 | `audit.privacy_drop` | reason, dropped_event_type, dropped_event_id |
@@ -94,6 +94,20 @@ a test, a row here and a row in docs/DEPLOYMENT.md, "Needs attention".
 | `push_refused` | warning | the node's latest settings command was rejected, or expired while it has pushes off (last 24 h) |
 
 An issue id is the first 16 hex digits of SHA-256 over node, sensor and cause; it is stable, and not secret.
+
+## Zone presets and walk test (derived, no new event, key or cause)
+
+The walk test (`GET/POST /api/walktests`, docs/DEPLOYMENT.md) reads stored `vision.*` events of one camera and counts
+them per zone; it adds no event type, no metadata key and no needs-attention cause (when every zone stayed empty it reuses the
+`no_data` text; when only some did, a fixed sentence about the zone and the walk). The zone presets are a closed list of names and polygons (`ZONE_PRESETS` in
+`signalweave_events/zone_presets.py`, tested in `tests/test_walktest.py`: every name passes the zone-name rule and every
+shape the settings-command validator).
+
+## Detection overlay and suggested zones (no new event, key or cause)
+
+The zone editor's overlay and the suggested zones (docs/DEPLOYMENT.md, ADR-0021) add no event type, no metadata key and
+no needs-attention cause: stored events still hold no position. The camera adapter writes a sidecar file beside the
+preview frame instead; it is not an event and is never sent to core.
 
 ## Compatibility rules
 1. Adding a type or optional metadata key needs no version bump; changing the envelope does.

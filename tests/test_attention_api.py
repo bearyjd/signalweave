@@ -72,7 +72,8 @@ def test_a_viewer_reads_the_list_grouped_by_node(setup):
     assert set(perm) == {"id", "node", "sensor", "cause", "severity", "first_seen", "text", "fix", "ignored",
                          "ignored_until"}
     assert [i["cause"] for i in b["issues"]] == ["node_offline"] and b["suppressed"] == 3
-    assert out["counts"] == {"error": 2, "warning": 0, "ignored": 0, "suppressed": 3}
+    assert out["counts"] == {"error": 2, "warning": 0, "ignored": 0, "suppressed": 3,
+                             "maintenance": 0}
     assert "PermissionError" not in json.dumps(out)
 
 
@@ -166,3 +167,37 @@ def test_the_api_says_checking_after_core_was_away_and_never_clear(tmp_path):
     out = client((db, auth), "viewer").get("/api/attention").json()
     assert out["status"] == "checking" and out["nodes"] == []
     assert out["checking"]["nodes"] == 1 and "cannot yet say" in out["checking"]["text"]
+
+
+def test_maintenance_routes_roles_bounds_audit_and_the_list(setup):
+    base = "/api/attention/maintenance"
+    assert client(setup).get(base).status_code == 401
+    for role in ("viewer", "operator"):
+        c = client(setup, role)
+        assert c.get(base).status_code == 200  # a viewer can see
+        assert c.post(base, json={"node": "edge-a"}, headers=H).status_code == 403
+        assert c.post(base + "/end", json={"node": "edge-a"}, headers=H).status_code == 403
+    a = client(setup, "admin")
+    assert a.post(base, json={"node": "edge-a"}).status_code == 403  # no anti-forgery header
+    for bad in ({}, {"node": 5}, {"node": "x" * 65}, {"node": "edge-a", "sensor": 3}):
+        assert a.post(base, json=bad, headers=H).status_code in (404, 422), bad
+    for minutes in (14, 1441, "60", True, 1.5):
+        assert a.post(base, json={"node": "edge-a", "minutes": minutes}, headers=H).status_code == 422
+    assert a.post(base, json={"node": "nope"}, headers=H).status_code == 404
+    assert a.post(base, json={"node": "edge-a", "sensor": "nope"}, headers=H).status_code == 404
+    got = a.get(base).json()
+    assert (got["min_minutes"], got["max_minutes"], got["default_minutes"], got["items"]) == (15, 1440, 240, [])
+    until = a.post(base, json={"node": "edge-a", "sensor": "cam", "minutes": 60}, headers=H).json()["until"]
+    seen = client(setup, "viewer").get("/api/attention").json()
+    assert [i for g in seen["nodes"] for i in g["issues"] if i["node"] == "edge-a"] == []  # held back
+    assert seen["maintenance"] == [{"node": "edge-a", "sensor": "cam", "until": until, "by": "admin", "held": 1,
+                                    "text": "In maintenance until " + until[:16] + "Z."}]
+    assert client(setup, "viewer").get(base).json()["items"][0]["until"] == until
+    # ending it brings the failure back, with its own time
+    assert a.post(base + "/end", json={"node": "edge-a", "sensor": "cam"}, headers=H).json() == {"removed": True}
+    assert a.post(base + "/end", json={"node": "edge-a", "sensor": "cam"}, headers=H).json() == {"removed": False}
+    out = client(setup, "viewer").get("/api/attention").json()
+    assert out["maintenance"] == [] and [i["cause"] for i in out["nodes"][0]["issues"]] == ["permission_denied"]
+    log = a.get("/api/audit").json()
+    kinds = [r[1] for r in log["records"] if r[1].startswith("attention.maintenance")]
+    assert sorted(kinds) == ["attention.maintenance_ended", "attention.maintenance_started"] and log["chain_intact"]

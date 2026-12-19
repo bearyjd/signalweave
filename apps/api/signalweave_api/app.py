@@ -32,11 +32,17 @@ from signalweave_analytics import (
     zone_counts,
 )
 from signalweave_core import CoreService
-from signalweave_core.attention import IGNORE_HOURS, Attention
+from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
 from signalweave_core.attention import reference as attention_reference
-from signalweave_core.service import TooManyCommands
+from signalweave_core.service import TooManyCommands, Unrevertable
+from signalweave_core.suggest import HOURS as SUGGEST_HOURS
+from signalweave_core.suggest import NOTE as SUGGEST_NOTE
+from signalweave_core.suggest import suggest, valid_grid
+from signalweave_core.walktest import NOTE as WALK_NOTE
+from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import validate_settings
+from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .auth import ROLES, SESSION_S, AuthStore
@@ -45,6 +51,11 @@ COOKIE = "sw_session"
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secrets.py allows
 MAX_BODY = 16 * 1024
 PREVIEW_MAX_AGE_S = 60
+SIDECAR = ".tracks.json"  # the camera adapter's boxes and counts, beside the preview frame (W10, experimental)
+SIDECAR_MAX_BYTES = 64_000
+OVERLAY_KINDS = ("person", "vehicle", "animal", "package", "motion")  # the closed class list
+OVERLAY_MAX_BOXES = 50
+OVERLAY_NOTE = "Experimental. Boxes of the latest detections on the preview frame; a detector's guess, not a check."
 RF_POINTS = 720
 STATIC = Path(__file__).parent / "static"
 HEADERS = {
@@ -313,6 +324,52 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """Each node's last report about itself; null fields mean it never reported."""
         return c.node_status(reference(c), arrived_by=now())
 
+    def previous_settings(c: CoreService, node: str, settings: dict) -> dict | None:
+        """What the node had before this push (its last report, overlaid with its own applied commands that the
+        report may not show yet), in the same vocabulary, so that the push can be reverted. None if any part is
+        unknown: never reported, a camera with no zones (a push cannot make zones empty), or an earlier command
+        on the same sensors still waiting (it may yet be refused or expire, so what the node has is not known)."""
+        if c.pending_touches(node, settings):
+            return None
+        prev: dict = {}
+        sent = c.commanded_settings(node, ("applied",))
+        enabled = {a["sensor_id"]: a["enabled"] for a in adapters(None, c) if a["node_id"] == node}
+        enabled.update({s: v["enabled"] for s, v in sent["adapters"].items() if s in enabled})
+        for sensor in settings.get("adapters", {}):
+            if sensor not in enabled:
+                return None
+            prev.setdefault("adapters", {})[sensor] = {"enabled": enabled[sensor]}
+        reported: dict[str, list] = {}
+        for z in current_zones(c):
+            if z["node_id"] == node:
+                reported.setdefault(z["sensor_id"], []).append({"name": z["zone"], "polygon": z["polygon"]})
+        reported.update({s: zs for s, zs in sent["zones"].items() if s in reported})
+        for sensor in settings.get("zones", {}):
+            if sensor not in reported:
+                return None
+            prev.setdefault("zones", {})[sensor] = reported[sensor]
+        return None if validate_settings(prev) else prev
+
+    @app.post("/api/nodes/{node}/settings/revert")
+    def revert_settings(node: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Put back what an applied push replaced, as a NEW command (ADR-0017): own sequence number, expiry and
+        signature; the old command is never sent again. 404 unknown, 409 with a fixed reason if it cannot."""
+        seq = body.get("seq")
+        if not NODE_ID.fullmatch(node) or not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+            raise HTTPException(422, "node must be a node id and seq a command number")
+        try:
+            return {"seq": c.revert_command(node, seq, now(), who["name"]), "state": "pending", "reverts": seq}
+        except Unrevertable as exc:
+            raise HTTPException(404 if exc.code == "not_found" else 409, str(exc)) from None
+        except TooManyCommands as exc:
+            raise HTTPException(429, str(exc)) from None
+
+    @app.get("/api/pushes")
+    def pushes(who=Depends(operator), c: CoreService = Depends(core)):
+        """Each node's newest settings change and its result: applied, refused (with the node's reason), no answer
+        yet, or timed out."""
+        return c.push_results()
+
     @app.post("/api/nodes/{node}/settings")
     def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
@@ -327,7 +384,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
         try:
-            out = {"seq": c.queue_command(node, settings, now(), who["name"]), "state": "pending"}
+            out = {"seq": c.queue_command(node, settings, now(), who["name"],
+                                          previous=previous_settings(c, node, settings)), "state": "pending"}
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
         # Only said, never enforced: acting on a report that may be out of date could lock an admin out.
@@ -359,6 +417,35 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except KeyError:
             raise HTTPException(404, "no such issue") from None
 
+    @app.get("/api/attention/maintenance")
+    def attention_maintenance(who=Depends(viewer), c: CoreService = Depends(core)):
+        """What is in maintenance now, and the bounds (minutes) an admin may set."""
+        low, high, default = MAINTENANCE_MINUTES
+        return {"min_minutes": low, "max_minutes": high, "default_minutes": default,
+                "items": Attention(c).maintenance(reference(c))}
+
+    @app.post("/api/attention/maintenance")
+    def attention_maintenance_set(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        low, high, default = MAINTENANCE_MINUTES
+        minutes = body.get("minutes", default)
+        if type(minutes) is not int or not low <= minutes <= high:
+            raise HTTPException(422, f"minutes must be a whole number from {low} to {high}")
+        node, sensor = body.get("node"), body.get("sensor") or ""
+        if not isinstance(node, str) or not isinstance(sensor, str) or len(node) > 64 or len(sensor) > 64:
+            raise HTTPException(422, "node must be a node id (and sensor, if given, a sensor id)")
+        try:
+            until = Attention(c).maintain(node, sensor, minutes, reference(c), who["name"], now())
+        except KeyError:
+            raise HTTPException(404, "no such node or sensor") from None
+        return {"until": format_ts(until)}
+
+    @app.post("/api/attention/maintenance/end")
+    def attention_maintenance_end(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = body.get("node"), body.get("sensor") or ""
+        if not isinstance(node, str) or not isinstance(sensor, str) or len(node) > 64 or len(sensor) > 64:
+            raise HTTPException(422, "node must be a node id (and sensor, if given, a sensor id)")
+        return {"removed": Attention(c).end_maintenance(node, sensor, now(), who["name"])}
+
     @app.get("/api/commands")
     def commands(who=Depends(operator), c: CoreService = Depends(core)):
         """Recent settings commands and whether the node has applied them."""
@@ -369,9 +456,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 cmd["waiting_s"] = max(0, int((at - parse_ts(cmd["issued"])).total_seconds()))
         return out
 
-    @app.get("/api/zones")
-    def zones(who=Depends(operator), c: CoreService = Depends(core)):
-        """Property zones as last reported by each camera. Privacy masks are never reported."""
+    def current_zones(c: CoreService) -> list[dict]:
         # Only the newest report of each camera, and only recent ones: a zone that was removed, masked or
         # replaced must not linger. A report's zones all share one timestamp.
         newest: dict[tuple[str, str], str] = {}
@@ -389,6 +474,49 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             out.append({"node_id": node, "sensor_id": sensor, "zone": name, "described": e["timestamp"],
                         "polygon": [flat[i:i + 2] for i in range(0, len(flat) - 1, 2)]})
         return out
+
+    @app.get("/api/zones")
+    def zones(who=Depends(operator), c: CoreService = Depends(core)):
+        """Property zones as last reported by each camera. Privacy masks are never reported."""
+        return current_zones(c)
+
+    @app.get("/api/zones/presets")
+    def zone_presets(who=Depends(operator)):
+        """The closed list of ready-made zone shapes the editor offers (a starting point, adjusted by hand)."""
+        return [{"name": n, "polygon": p} for n, p in ZONE_PRESETS.items()]
+
+    def walk_reported(c: CoreService) -> dict[tuple[str, str], list[str]]:
+        out: dict[tuple[str, str], list[str]] = {}
+        for z in current_zones(c):
+            out.setdefault((z["node_id"], z["sensor_id"]), []).append(z["zone"])
+        return out
+
+    @app.get("/api/walktests")
+    def walktests(who=Depends(operator), c: CoreService = Depends(core)):
+        """Walk tests of cameras (experimental setup aid): per zone seen or not seen yet, counts only."""
+        return {"note": WALK_NOTE, "walk_seconds": WALK_SECONDS,
+                "tests": WalkTests(c).results(reference(c), walk_reported(c))}
+
+    def camera_of(body: dict) -> tuple[str, str]:
+        node, sensor = body.get("node"), body.get("sensor")
+        if not isinstance(node, str) or not isinstance(sensor, str) or len(node) > 64 or len(sensor) > 64:
+            raise HTTPException(422, "node and sensor must be ids")
+        return node, sensor
+
+    @app.post("/api/walktests")
+    def walktest_start(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = camera_of(body)
+        names = walk_reported(c).get((node, sensor))
+        if not names:
+            raise HTTPException(404, "that camera reports no zones")
+        WalkTests(c).start(node, sensor, names, reference(c), who["name"], now())
+        return {"tests": WalkTests(c).results(reference(c), walk_reported(c)), "note": WALK_NOTE,
+                "walk_seconds": WALK_SECONDS}
+
+    @app.post("/api/walktests/stop")
+    def walktest_stop(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = camera_of(body)
+        return {"stopped": WalkTests(c).stop(node, sensor, reference(c), who["name"])}
 
     @app.get("/api/rf")
     def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),
@@ -418,13 +546,53 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def storage(who=Depends(operator), c: CoreService = Depends(core)):
         return {**c.storage_stats(), "warn_bytes": db_warn_bytes}
 
-    @app.get("/api/preview")
-    def preview(who=Depends(operator)):
-        """Latest camera frame. The camera adapter writes it with privacy masks already applied."""
+    def fresh_preview() -> Path:
         path = Path(preview_path) if preview_path else None
         if not path or not path.is_file() or time.time() - path.stat().st_mtime > PREVIEW_MAX_AGE_S:
             raise HTTPException(404, "no preview available")
-        return FileResponse(preview_path, media_type="image/jpeg")
+        return path
+
+    def sidecar(path: Path) -> dict:
+        """The camera adapter's sidecar, or 404. It is a file: only its expected shape is believed."""
+        side = Path(f"{path}{SIDECAR}")
+        try:
+            if time.time() - side.stat().st_mtime > PREVIEW_MAX_AGE_S or side.stat().st_size > SIDECAR_MAX_BYTES:
+                raise HTTPException(404, "no detections available")
+            data = json.loads(side.read_text())
+        except (OSError, ValueError):
+            raise HTTPException(404, "no detections available") from None
+        if not isinstance(data, dict):
+            raise HTTPException(404, "no detections available")
+        return data
+
+    @app.get("/api/preview")
+    def preview(who=Depends(operator)):
+        """Latest camera frame. The camera adapter writes it with privacy masks already applied."""
+        return FileResponse(fresh_preview(), media_type="image/jpeg")
+
+    @app.get("/api/preview/detections")
+    def preview_detections(who=Depends(operator)):
+        """Experimental overlay: boxes of the latest detections as numbers (0..1) and a class from a closed list.
+        Behind the same guard as the frame: no fresh frame, no boxes. Never an image, an id or a track."""
+        data = sidecar(fresh_preview())
+        boxes = []
+        for b in data.get("boxes", [])[:OVERLAY_MAX_BOXES] if isinstance(data.get("boxes"), list) else []:
+            box = b.get("box") if isinstance(b, dict) else None
+            if (isinstance(b, dict) and b.get("kind") in OVERLAY_KINDS and isinstance(box, list) and len(box) == 4
+                    and all(type(v) in (int, float) and 0 <= v <= 1 for v in box)
+                    and box[0] < box[2] and box[1] < box[3]):
+                boxes.append({"kind": b["kind"], "box": [float(v) for v in box]})
+        return {"note": OVERLAY_NOTE, "boxes": boxes}
+
+    @app.get("/api/zones/suggestions")
+    def zone_suggestions(who=Depends(operator), c: CoreService = Depends(core)):
+        """Experimental: rectangles where activity tends to start, stop or pause, from coarse counts the camera
+        adapter keeps in memory (never stored here). Fixed text, no accuracy claim."""
+        data = sidecar(fresh_preview())
+        if not valid_grid(data):
+            raise HTTPException(404, "no detections available")
+        existing = [z["polygon"] for z in current_zones(c)]
+        return {"note": SUGGEST_NOTE, "window_hours": SUGGEST_HOURS, "suggestions": suggest(data, existing)}
 
     # -- administration ----------------------------------------------------
     @app.get("/api/audit")

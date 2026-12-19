@@ -47,6 +47,50 @@ name to the certificates (repeatable; the LAN address is always included); `--no
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
   Not run: Docker, arm64, a machine without a LAN address, a Pi.
 
+### Saved setup profile (experimental)
+
+A setup profile is one plain TOML file with the choices of a setup, so that a reinstall or a second server or node repeats them
+without asking again. Write it with `--save-profile FILE`, read it with `--profile FILE` (the old words `--profile server|full`
+still mean the compose profile, now also `--stack`; to read a file called `server` write `./server`). What you type wins over the
+file; lists (`hosts`, `nodes`) are joined.
+```bash
+python3 scripts/signalweave_init.py --save-profile setup.toml --host sw.lan --node porch --api-port 9443   # keep the choices
+python3 scripts/signalweave_init.py --check --profile setup.toml    # the preflight runs against the profile's ports and names
+python3 scripts/signalweave_init.py --profile setup.toml            # on the new server
+python3 -m signalweave_edge.firstrun save-profile setup.toml        # on a node: its id and which sensors are real
+python3 -m signalweave_edge.firstrun init --profile setup.toml      # on the next node (--node-id wins over the file)
+```
+```toml
+version = 1
+[server]                  # ports 1..65535; stack "server" or "full"; hosts are LAN names or IPs; nodes get accounts
+api_port = 8443
+mqtt_port = 8883
+stack = "server"
+hosts = ["sw.lan"]
+nodes = ["porch"]
+[retention]               # days per category (ephemeral, short, standard, long, audit); 1..3650, audit at least 30
+standard = 90
+[edge]
+node_id = "porch"
+[sensors]                 # gps, sdr, cam, wx: "simulated", "real" or "none" ("real" = the preset of `use`; no real weather)
+gps = "real"
+sdr = "simulated"
+```
+- **No secret, ever.** The keys are a closed list; an unknown section or key, a wrong type or a value outside its range is refused with a
+  fixed sentence that repeats nothing from the file, and a file with a higher `version` says it was made by a newer version. There is
+  no key for a password, key, token, certificate or address of a device, and none can be added in the file. Reading a profile never
+  changes a secret, certificate or account (`tests/test_setup_profile.py` greps a profile after a full init and compares the
+  secrets directory before and after an import). Zones, their names and presets are not stored: they live in the edge config.
+- **Retention** is applied to a running stack (the same setting the dashboard's admin changes, recorded in the audit log as `init`);
+  setting the same days again changes nothing. With `--no-start` it is not applied, and says so. `--retention CATEGORY=DAYS` does the same from
+  the command line. It is only kept in a profile if you gave it (init cannot read it back from the stack).
+- `--save-profile` writes atomically, leaves an identical file alone, and refuses to replace a file that is not a setup profile. It
+  cannot be combined with `--check` (which changes nothing).
+- The edge side keeps the node id and, for the first-run sensors (`gps`, `sdr`, `cam`, `wx`), whether each is simulated, real or absent;
+  real sensors are only tried when the node starts. A sensor of another kind is left out of the profile, not guessed.
+- Verified by tests with faked probes (round trip, no secret, idempotency, bad and newer files, preflight against the profile).
+  Not run: a second real server or Pi from one profile.
+
 ### Preflight (`--check`)
 Read-only: it reads files and asks tools questions (`podman info`, `timedatectl`, `openssl x509`), binds and releases local ports, and asks
 the kernel which local address routes outward without sending a packet. It makes no network call and creates no file or directory.
@@ -308,6 +352,11 @@ An admin can switch adapters on and off and redraw camera zones from the dashboa
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
 nodes". A command that is not answered within an hour expires.
+- **Result per node, and revert (ADR-0020):** Admin shows each node's newest change as Applied, Refused by the
+  node (with its reason), No answer yet, or Timed out. An admin can press Revert on a change the node applied: that
+  sends a new command with the value the node reported before (never a repeat of the old command), and shows its own
+  result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
+  sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
 - **Upgrading an existing deployment:** run `scripts/init_secrets.py secrets` again on the server (it only adds
   the new keys and ACL lines), then restart the broker and recreate core and the API. Core now mounts
   `secrets/commands`, so it will not start until that directory exists.
@@ -322,6 +371,53 @@ nodes". A command that is not answered within an hour expires.
   restart. Delete that file on the node to go back to what `edge.toml` says.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
+
+## Detection overlay and suggested zones (experimental)
+
+Both need the camera preview (`preview_path` on the camera and the same path as `SW_PREVIEW_PATH` for the API, one
+camera) and are in "Edit zones" of the "Property zones" card, admins only. Nothing here says how well the camera
+detects; every part is labelled "experimental, a suggestion, check it", and the limits below are not measured.
+
+- **Detections on the frame.** After ticking "Draw over the camera preview", a second option (off by default) draws the
+  boxes of the latest detections and their class name (person, vehicle, animal, package, motion) over the masked frame,
+  from numbers the API sends (`GET /api/preview/detections`); no extra picture, no face, no id. Boxes touching a privacy
+  mask are not sent. It is refreshed with the preview (about every 10 s), so it lags the real scene.
+- **Suggested zones.** "Suggest zones" asks the server for up to 3 rectangles where tracks tended to start, stop or stand
+  still (`GET /api/zones/suggestions`), drawn dashed. "Accept into the editor" adds one as a zone named "Suggested 1"
+  and so on; you can then Remove it, add others and Send as usual, nothing is sent before. "Discard" drops it. A
+  suggestion is a rough guess from coarse counts, not a recommendation: check each one against the frame. The counts
+  cover only what this camera adapter has seen since it started, at most 72 hours, in its memory (a restart empties
+  them), so a new camera suggests nothing yet. Rectangles on an existing zone are left out.
+- Needs a fresh frame: after about 60 s without one, both answer "not available". Not measured: any real camera, a
+  moving camera, a busy or very quiet scene, or how often a suggestion is useful. See ADR-0021 and docs/PRIVACY.md.
+
+## Zone presets and the walk test (experimental)
+
+Both are in the dashboard's "Property zones" card (operators see them, admins change things). They are setup aids,
+not a measurement of the camera: nothing here says how well it detects, only whether it produced events in each zone
+during one walk.
+
+- **Presets.** In "Edit zones", the preset list (Driveway, Porch, Yard, Street edge, Gate; a closed list in
+  `signalweave_events/zone_presets.py`, served by `GET /api/zones/presets`) places a ready shape as the corners being
+  drawn and fills the name. The shapes are design judgement for a typical front view: undo or clear corners and click
+  the real ones before adding the zone. A preset is sent like any zone (ADR-0010) and the node checks it again. Names
+  you type yourself keep the zone-name rule.
+- **Walk test.** An admin picks a camera and presses "Start walk test"; for 5 minutes each zone shows "Not seen yet"
+  until a vision event of that camera (any `vision.*` type, simulated or real) arrives with that zone, then "Seen"
+  with a count (at most 999). "Stop walk test" ends it early; a finished result stays 24 hours. When every zone
+  stayed empty the wording is the needs-attention one for a quiet sensor (`no_data` in `signalweave_core/attention.py`);
+  when only some did, a fixed sentence says to check that the zone covers where you walked (no new cause, and the test
+  raises no item on the panel). The result is the same fixed text for everyone: no image, face,
+  track or identity is stored or returned, and a zone the camera masks is never reported, so it is never listed or
+  counted. API: `GET /api/walktests` (operator), `POST /api/walktests` and `/stop` with `{node, sensor}` (admin;
+  audit records `walktest.started` and `walktest.stopped`). The state is one row of `settings`.
+- Time. Which events belong to a test is decided by arrival order at core and core's receipt clock, not a node's
+  timestamp, except that an event stamped more than 2 minutes before the start is a replay (a spool flush after a
+  reconnect) and is not counted; a node clock far behind therefore shows "not seen". The length of a test is core's own clock via
+  `attention._age`: if core's clock steps back, or core is away for longer than the test, it reads as finished, never
+  as running for longer. Start it again.
+- Not claimed: no accuracy, range or false-alarm figure. Real cameras are untested here (synthetic events only);
+  treat it as experimental until a real walk has been recorded in research/HARDWARE-BENCHMARKS.md.
 
 ## Home Assistant
 Start core with `SW_HOMEASSISTANT=1`. In Home Assistant add the MQTT integration: broker = the server,
@@ -448,6 +544,23 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   ignore ends when the cause clears, so a problem that returns is shown. Ignoring is stored in core's database and
   written to the audit log (`attention.ignored`, `attention.unignored`). An ignored item still stands, so the API's
   `status` is `ignored` (not `clear`) while only ignored items are listed; `clear` means nothing is listed at all.
+- **Maintenance** (an admin; a viewer can see it) is for taking a node or one sensor offline on purpose: moving a node,
+  swapping a camera, a power cut. It is not ignore. Ignore acknowledges one item that stands and ends when its cause
+  clears; maintenance names a node (whole, with its sensors) or a sensor and ends only by its time or by an admin.
+  Set it on the Overview (node or sensor, 1, 4, 8 or 24 hours) or `POST /api/attention/maintenance` with
+  `{"node": ..., "sensor": ... (optional), "minutes": ...}`; the bounds are 15 minutes (the silence that makes a node
+  offline) to 24 hours, default 240 minutes, and `GET /api/attention/maintenance` returns them. Setting it again replaces
+  the time; `POST /api/attention/maintenance/end` with `{"node", "sensor"}` ends it early. While it lasts the panel
+  lists it as "In maintenance until <time>" (fixed text, with a count of what it holds back), not as a problem, and the
+  node's items (a sensor's, for a sensor) are left out of the list and of its counts, and the node is not counted
+  towards a server-wide item (`ingest_silent`) or "checking". The list itself keeps tracking: nothing is cleared,
+  raised late or lost by maintenance, so when it ends what still stands is on the list at once with its true start
+  time, and a sensor that is still failing is raised as usual. Maintenance never holds back `node_conflict`,
+  `clock_suspect`, `server_clock` or `ingest_silent` (taking a node down does not explain a second install, a wrong
+  clock or a server-wide cause); privacy drops are not on this list at all. It is stored in core's database, moves with
+  a step of core's clock like an ignore's time, and is audited (`attention.maintenance_started`,
+  `attention.maintenance_ended`; the end by its own time is not a record, the start says how long). It is a judgement
+  about how long an operator needs, not a measured value (ADR-0019).
 - Core updates the list every 30 seconds while it runs, so the times above hold without anyone opening the dashboard.
 
 | Item says | Cause | What to do |
