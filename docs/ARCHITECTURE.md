@@ -679,6 +679,84 @@ list wrong afterwards (a failure that began during the work and went on after it
 **Consequences.** Reversible: drop the table and the view code. Nothing is added to the event schema or the privacy
 rules; the audit has two new record kinds.
 
+### ADR-0022: The privacy surface: levels, expiring consent and forget, all kept in core
+Status: accepted (W7 of research/MARKET-AND-UX.md; privacy-consent-2, -3, -4, -6). Experimental.
+
+**Context.** An owner should be able to read what the install keeps, shorten it, put an end date on collection about
+people or places, and delete by range, sensor or zone, without a new store of personal data and without a remote command
+that could start collection (ADR-0010).
+
+**Decision.**
+1. *Statement.* `GET /api/privacy` (any role) builds fixed sentences from the real retention days, the profile and the
+   consent records. No free text reaches a sentence: numbers, node and sensor ids (label-shaped, checked against what the
+   node reported) and times only.
+2. *Levels.* A closed list (`minimal`, `standard`, `extended`) of concrete day tables in `privacy_surface.LEVELS`; standard
+   is the default table. Setting one calls `set_retention` (so it is audited as `retention.changed`, plus `retention.level`)
+   and takes effect at the next sweep. Nothing is restored: a sweep deletes, a later longer level only keeps what remains.
+   A hand-edited table reads as `custom`.
+3. *Consent.* A deadline of 30, 90 or 365 days per (node, sensor), in the `settings` table under `consents`. Only a stop
+   exists as a command: when the deadline passes, `consent_sweep` (in core's loop) marks it expired for good and queues the
+   existing settings command that turns that adapter off, retried after 10 minutes, then 20, 40 and so on up to 6 hours, until the node reports it applied; after 8 failed
+   commands core stops asking and the dashboard says the node did not accept the stop (core still stores nothing).
+   Renewal is an explicit admin action and never turns anything on; the admin's ordinary adapter switch does that, so the
+   new direction stays a deliberate act. Core cannot make a node stop that has pushes off or is offline; it says "stop
+   sent, waiting" and the needs-attention list still shows the node. Renewing or clearing a deadline closes a stop that
+   is still pending (as `expired`), so it is never published again; a copy the node already holds may still be applied
+   and leaves the sensor off until an admin switches it on.
+   *Core-side gate.* The stop is only a request to the node, so core also enforces the deadline itself: ingest refuses
+   (`rejected`, so the sender drops it; audit `reject.consent_ended`, one note an hour per sensor) every event from a
+   (node, sensor) whose consent is expired, or whose deadline is not after the later of the receipt time and the
+   latest time the consent clock has seen. The event's own stamp is not trusted, so a spooled backlog or a forged old
+   stamp arriving after the deadline is refused too, and data collected before the deadline but delivered after it
+   is lost: that is the safe side. Operating records (`OPERATING_TYPES`: health, node status, adapter and zone lists,
+   command results) are still stored, so the stop can be confirmed and monitoring sees the node. It works without the
+   node's cooperation and without the sweep having run; it is the only thing core can do about a node that never obeys.
+   It is not a hardware claim: the node keeps its sensor running until the stop is applied.
+4. *Consent clock.* Judged by the wall clock but never earlier than the latest time seen (`consent_seen`), which moves at
+   once by steps of up to 7 days and, after a longer jump, only once a second reading follows within 7 days: a clock set back cannot revive or stretch a consent, a clock set forward ends it early
+   (the safe side), and one wild reading cannot hold the clock in the future for good. Expiry is a latch (state
+   `expired`), so no later reading un-expires it.
+   A grant or renewal is refused while the reading is unconfirmed (a step over 7 days not yet followed by a second
+   reading), so a deadline is never built on a wild time. The very first reading of a new install has nothing to be
+   compared with, so it is treated the same way: only a candidate until a second reading follows within 7 days (the
+   Admin tab loading is one, so an admin sees at most one "try again in a minute"). A deadline is counted from the
+   wall-clock reading of the grant itself, never from a higher stored reading, so a forward step that the clock then
+   undid cannot lengthen it; a stored reading ahead of the wall clock can only shorten it. What remains: a clock that is
+   wrong and stays wrong the same way across two readings (or a glitch of up to 7 days at the very moment of the grant)
+   still moves the deadline by that error, as core has no second source of time; the guarantee is "never longer than
+   the clock says, and never built on an unconfirmed reading", not "true time". An expired consent whose sensor reports a state other than disabled after its stop
+   was applied is stopped again (audited as `consent.restarted`); only a renewal keeps it running.
+5. *Forget.* One request counts (changes nothing, not even the audit log); a second with `confirm: "forget"` and the
+   counted number deletes inside one transaction and refuses with 409 if the count has moved. Filters: time range,
+   sensor id, zone, at least one. A range matches an event by its own time or by the time core received it (a node
+   with a wrong clock cannot escape it). Audit-stage events, `audit.*` events and the operating records
+   (`sensor.health`, `node.status`, `sensor.adapter`, `sensor.zones`, `node.command`; no data about people, and
+   monitoring and the sensor lists read them) are never deleted by it; the audit log records
+   `privacy.forgotten` with the filter and the count. The existing `/api/delete` stays.
+
+**Not built.** The login-free notice page and first-run all-off screen (privacy-consent-5, -7: owner decision). Core
+does not know which sensors "need" consent; the dashboard suggests a deadline for gps, wifi, ble, presence and camera
+sensors and lets an admin set one on any known sensor.
+
+**Consequences.** Reversible: the new records live in `settings` and the audit log; no schema or envelope change.
+
+**Amendment (one commit, confirmed level changes).** Every privacy-surface mutation (consent grant, renewal, clear,
+expiry, restart and stop notes, retention level, forget) writes its audit record inside the same transaction as the change
+(`CoreService._audit_row`, called between `begin_write` and the one commit); a failed insert rolls the change back, so a
+change cannot exist without its record, and a crash between the two cannot happen. A renewal or clear also closes a
+waiting stop command inside that transaction. Lowering the retention level (any category keeps data for fewer days)
+shows, first, what the next sweep would delete (`level_preview`, counted by the sweep's own rule `_sweep_where`, beyond
+what the current level would delete anyway) and needs `confirm: "level"` plus `expect` equal to that count, answering 409 if
+it moved; raising it needs neither. Honest limits: the count is of a sweep run now, the real sweep runs later and removes
+more as data ages; a sweep itself still commits its deletion before its own `retention.sweep` record (it is policy, not a
+person's action); a command queued by the expiry sweep is committed before the record of the consent state that points
+to it (a crash there leaves a queued stop that the next sweep retries).
+
+**Amendment (review fixes).** The consent view derives `expired` from the clock, so an API-only core (no sweep) never shows
+an ended consent as active; the stop is then reported as not yet sent. The forget dry run and result list `not_removed`
+(`privacy_surface.NOT_REMOVED`): the camera preview frame and boxes, database backups, operating records and the audit log.
+
+
 ### ADR-0020: A revert is a new command; what stops an old command being replayed
 Accepted (2026-12-18, W9). Builds on ADR-0010 and changes none of its controls.
 

@@ -24,6 +24,7 @@ before the capability is enabled.
 - Allowlist of event types, metadata keys and value shapes (no free text); forbidden keys; identifier-shaped values blocked, at edge and core.
 - Camera masks applied to pixels before detection and preview; events in masked zones are dropped at the
   edge and only counted, so no record says when masked activity happened.
+- The privacy card says so when a preview file is configured: it then does not claim that faces are not stored.
 - The edge erases an event's content once core confirms it; the preview file is removed when the camera closes.
 - Track ids are random per visit: a returning vehicle is not recognised.
 - Presence discards unknown addresses immediately. Withdrawal applies on the next poll, and core then
