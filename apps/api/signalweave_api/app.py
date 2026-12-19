@@ -14,6 +14,7 @@ from statistics import median
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from signalweave_analytics import (
@@ -93,6 +94,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     async def unencodable_text(request: Request, exc: UnicodeEncodeError):
         # a lone surrogate (JSON "\\ud800") is legal JSON but cannot be hashed, stored or audited
         return JSONResponse({"detail": "text contains a character that cannot be stored"}, status_code=422)
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        # FastAPI's own answer echoes the rejected input, which cannot be written as JSON when it holds NaN or
+        # Infinity (a body of just `NaN` made it a 500), and repeats up to 16 KiB of the client's text. Say where
+        # and what, never the value.
+        return JSONResponse({"detail": [{"loc": list(e.get("loc", ())), "msg": str(e.get("msg", "invalid")),
+                                         "type": str(e.get("type", "invalid"))} for e in exc.errors()[:20]]},
+                            status_code=422, headers=HEADERS)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -409,7 +418,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """Put back what an applied push replaced, as a NEW command (ADR-0017): own sequence number, expiry and
         signature; the old command is never sent again. 404 unknown, 409 with a fixed reason if it cannot."""
         seq = body.get("seq")
-        if not NODE_ID.fullmatch(node) or not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+        if not NODE_ID.fullmatch(node) or not isinstance(seq, int) or isinstance(seq, bool) or not 1 <= seq < 2**63:
             raise HTTPException(422, "node must be a node id and seq a command number")
         try:
             return {"seq": c.revert_command(node, seq, now(), who["name"]), "state": "pending", "reverts": seq}
