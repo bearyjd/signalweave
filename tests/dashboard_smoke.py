@@ -80,6 +80,26 @@ LEFTOVERS = """() => [
   ...[...document.querySelectorAll("#data input, #zonename")].filter((i) => i.value).map((i) => "typed " + i.name)]"""
 
 
+LOADING: set = set()  # requests started and not yet finished or failed (filled by watch_loading)
+
+
+def watch_loading(page) -> None:
+    page.on("request", lambda r: LOADING.add(r))
+    page.on("requestfinished", lambda r: LOADING.discard(r))
+    page.on("requestfailed", lambda r: LOADING.discard(r))
+
+
+def wait_until_not_loading(page, path: str, timeout_ms: int = 15000) -> None:
+    """Wait until no request for `path` is still loading, instead of sleeping for a guessed time. Requests of an
+    ended session are answered late when the server is busy; the 401 they get is expected, so the flag that allows it
+    must stay up until they have been answered."""
+    waited = 0
+    while any(path in r.url for r in list(LOADING)) and waited < timeout_ms:
+        page.wait_for_timeout(50)
+        waited += 50
+    check(f"{path} requests of the ended session have been answered", waited < timeout_ms, f"{waited} ms")
+
+
 def sign_in(page, user: str, password: str) -> None:
     page.fill("input[name=username]", user)
     page.fill("input[name=password]", password)
@@ -638,8 +658,9 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     # flag stays up until this sign-in has completed
     sign_in(page, USER, PASSWORD)
     # first-run refreshes of the viewer's ended session are answered a little after this sign-in (the server answers
-    # one at a time and a sign-in takes a moment to hash): wait for them, so they are not taken for faults
-    page.wait_for_timeout(2000)
+    # one at a time and a sign-in takes a moment to hash): wait until they have been answered, so they are not taken
+    # for faults
+    wait_until_not_loading(page, "/api/first-run")
     signed_out[0] = False
     tab("Admin")
     page.fill("input[name=since]", "2026-01-01")
@@ -1440,6 +1461,7 @@ def main() -> None:
                 bad_responses.append((r.status, r.url[len(URL):]))
 
         page.on("response", on_response)
+        watch_loading(page)
         page.on("request", lambda r: r.url.startswith((URL, "blob:", "data:")) or external.append(r.url))
 
         def tab(name: str) -> None:
