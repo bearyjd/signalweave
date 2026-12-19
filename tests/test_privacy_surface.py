@@ -24,7 +24,7 @@ def describe(core, node, sensor, adapter="gps", when=T0):
                                                      "requires_hardware": False})
 
 
-def count(core, where="1"):
+def count(core, where="1=1"):
     return core.db.execute(f"SELECT COUNT(*) FROM events WHERE {where}").fetchone()[0]
 
 
@@ -590,13 +590,22 @@ def test_an_audit_row_failing_midway_leaves_no_half_written_record(core):
     """The real insert fails (not a stand-in): the table refuses the row, and the deletion is undone."""
     seed(core)
     before = state(core)
-    core.db.execute("CREATE TRIGGER no_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'locked'); END")
-    core.db.commit()
     import sqlite3
-    with pytest.raises(sqlite3.DatabaseError):
+    if type(core.db).__module__.startswith("sqlite3"):
+        refuse, allow, error = ("CREATE TRIGGER no_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'locked'); END",
+                                "DROP TRIGGER no_audit", sqlite3.DatabaseError)
+    else:  # PostgreSQL: a trigger function that raises
+        import psycopg
+        core.db.execute("CREATE FUNCTION no_audit_fn() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'locked'; END $$ "
+                        "LANGUAGE plpgsql")
+        refuse, allow, error = ("CREATE TRIGGER no_audit BEFORE INSERT ON audit EXECUTE FUNCTION no_audit_fn()",
+                                "DROP TRIGGER no_audit ON audit", psycopg.Error)
+    core.db.execute(refuse)
+    core.db.commit()
+    with pytest.raises(error):
         ps.forget(core, d(2), "ann", expect=6, sensor="cam1")
     assert state(core) == before
-    core.db.execute("DROP TRIGGER no_audit")
+    core.db.execute(allow)
     core.db.commit()
     assert ps.forget(core, d(2), "ann", expect=6, sensor="cam1") == 6 and core.verify_audit()
 
