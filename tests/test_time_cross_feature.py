@@ -19,10 +19,10 @@ def at(s):
     return T0 + timedelta(seconds=s)
 
 
-def put(core, node, sensor, kind, ts, received, meta):
+def put(core, node, sensor, kind, ts, received, meta, zone=None):
     _n[0] += 1
     e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=ts, adapter="synthetic", synthetic=True,
-                   event_id=f"xf-{_n[0]:08d}", metadata=meta, retention_category="long")
+                   event_id=f"xf-{_n[0]:08d}", metadata=meta, retention_category="long", zone=zone)
     return core.ingest(json.dumps(e.to_dict()), received)
 
 
@@ -60,3 +60,306 @@ def test_staleness_goes_by_receipt_not_by_the_nodes_clock(core):
     assert stale == {"a": False, "b": True}
     sensors = {v["node_id"]: v["stale"] for v in core.sensor_status(now).values()}
     assert sensors == {"a": False, "b": True}
+
+
+# ====================================================================================================================
+# The cross-feature fuzz. One seeded scenario drives ONE core (a file, reopened now and then) and the pure analytics
+# with the same clock, which steps back and forward, jumps over clock changes of the configured zone, and stops in
+# the gap of a spring-forward hour. Every step runs all of these features and checks invariants written here, without
+# calling the code under test to compute them:
+#   * nothing raises (a refusal the feature documents, ValueError and KeyError, is an answer, not a failure);
+#   * no number that is a duration or a time left is negative, NaN or infinite;
+#   * no time a feature reports about the PAST (everything but a deadline, an expiry or a node's own stamp) is after
+#     the latest clock reading there has ever been (a record made before a step back may be ahead of `now`, but a
+#     time nobody read from any clock is invented), and no digest window ends after `now`;
+#   * the digest window is exactly `hours` UTC hours, whatever the zone does inside it;
+#   * the weekly baseline is 7 x 24 and every date a learning-progress card names is not before today;
+#   * the same question asked again at the same `now` gives the same answer, and so after a restart of core.
+# `SW_TIME_FUZZ_SCENARIOS` changes the count (default 40).
+# ====================================================================================================================
+import math  # noqa: E402
+import os  # noqa: E402
+import random  # noqa: E402
+import re  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+from signalweave_analytics import (  # noqa: E402
+    arrivals_by_day,
+    build_digest,
+    hour_of_week_baseline,
+    incomplete_days,
+    weather_effect_by_day,
+)
+from signalweave_analytics.progress import learning_progress  # noqa: E402
+from signalweave_core import privacy_surface as ps  # noqa: E402
+from signalweave_core.attention import Attention  # noqa: E402
+from signalweave_core.service import TooManyCommands  # noqa: E402
+from signalweave_core.walktest import WalkTests  # noqa: E402
+from signalweave_edge.restart_guard import RestartGuard  # noqa: E402
+from signalweave_events import format_ts, parse_ts  # noqa: E402
+
+SCENARIOS = int(os.environ.get("SW_TIME_FUZZ_SCENARIOS", "24"))
+STEPS = 28
+ZONES = ["America/New_York", "Europe/London", "Australia/Sydney", "Asia/Kolkata", "America/St_Johns", "UTC"]
+# Clock changes, written out here (UTC instants), so the jumps do not depend on zoneinfo: the spring-forward and
+# fall-back of New York, London and Sydney in 2026 and the start of the next year's
+CHANGES = [datetime(2026, 3, 8, 7, tzinfo=timezone.utc), datetime(2026, 3, 29, 1, tzinfo=timezone.utc),
+           datetime(2026, 4, 4, 16, tzinfo=timezone.utc), datetime(2026, 10, 3, 16, tzinfo=timezone.utc),
+           datetime(2026, 10, 25, 1, tzinfo=timezone.utc), datetime(2026, 11, 1, 6, tzinfo=timezone.utc)]
+NODE_CLAIM = {"reported", "last_seen", "timestamp"}  # shown as the node stamped them
+FUTURE_OK = NODE_CLAIM | {"ends", "until", "deadline", "expires", "applies", "complete_on", "first_result", "date"}
+TS = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$")
+DURATION = re.compile(r"(^|_)(s|seconds|seconds_left|minutes|waiting_s|remaining_s|age_s|since_s)$")
+NODES = {"n1": ["cam", "gps"], "n2": ["cam"]}
+
+
+def walk(x, now, path="", out=None):
+    """Every (path, value) of a nested answer."""
+    out = [] if out is None else out
+    if isinstance(x, dict):
+        for k, v in x.items():
+            walk(v, now, f"{path}.{k}", out)
+    elif isinstance(x, (list, tuple)):
+        for i, v in enumerate(x):
+            walk(v, now, f"{path}[{i}]", out)
+    else:
+        out.append((path, x))
+    return out
+
+
+def sane(answer, high, where):
+    for path, v in walk(answer, high):
+        key = path.rsplit(".", 1)[-1].split("[")[0]
+        if isinstance(v, float) and not math.isfinite(v):
+            raise AssertionError(f"{where}{path} is {v}")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and DURATION.search(key) and v < 0:
+            raise AssertionError(f"{where}{path} is negative: {v}")
+        if isinstance(v, str) and TS.match(v) and key not in FUTURE_OK:
+            assert parse_ts(v) <= high + timedelta(seconds=1), f"{where}{path} = {v} is after every reading ({format_ts(high)})"
+
+
+def vehicle_events(rng, last, tz_name):
+    """Synthetic arrivals over the 50 days before `last`, most hours, with outage-free heartbeats; plain dicts as the
+    analytics read them."""
+    out, t = [], last - timedelta(days=50)
+    n = 0
+    while t < last:
+        if rng.random() < 0.6:
+            n += 1
+            out.append({"event_type": "vision.vehicle.entered", "timestamp": format_ts(t), "node_id": "n1",
+                        "sensor_id": "n1-cam", "zone": "z", "event_id": f"v{n}",
+                        "metadata": {"track_id": f"t{n}"}})
+        t += timedelta(minutes=rng.choice((20, 45, 90, 200)))
+    return out
+
+
+def jump(rng, now):
+    kind = rng.choice(("tick", "tick", "tick", "gap", "back", "change", "gapchange", "far"))
+    if kind == "tick":
+        return now + timedelta(seconds=rng.randint(1, 900))
+    if kind == "gap":
+        return now + timedelta(minutes=rng.randint(16, 3 * 24 * 60))
+    if kind == "back":
+        return now - timedelta(seconds=rng.choice((2, 30, 700, 3600, 5 * 3600, 2 * 86400)))
+    if kind == "far":
+        return now + timedelta(days=rng.choice((8, 40)))
+    c = rng.choice(CHANGES)  # land within two hours before a clock change, or just after it
+    if kind == "gapchange":
+        return c - timedelta(minutes=rng.randint(0, 59)) + timedelta(minutes=rng.choice((0, 30, 59, 61)))
+    return c + timedelta(minutes=rng.randint(-100, 100))
+
+
+def run_scenario(seed, tmp_path):
+    rng = random.Random(seed)
+    tz_name = ZONES[seed % len(ZONES)]
+    tz = ZoneInfo(tz_name)
+    db = str(tmp_path / f"core{seed}.db")
+    core = CoreService(db, profile="production")
+    guard_file = str(tmp_path / f"restarts{seed}")
+    now = datetime(2026, 3, 1, 12, tzinfo=timezone.utc) + timedelta(hours=rng.randint(0, 24 * 40))
+    evs_all = vehicle_events(rng, datetime(2026, 12, 1, tzinfo=timezone.utc), tz_name)
+    seen_clock, told, high = None, [], now
+    published: dict[tuple[str, int], datetime] = {}  # my own record of when each command was last published
+    heard: dict[str, datetime] = {}  # my own record of when each node's status last arrived
+    granted: dict[str, str] = {}  # node/sensor -> the deadline I was given
+    shown_expired: set[tuple[str, str]] = set()  # (key, deadline) a view called expired
+    walk_started: datetime | None = None
+    walk_stopped = False
+    nseq = 0
+    try:
+        for node, sensors in NODES.items():  # a first look at the world
+            put(core, node, f"{node}-supervisor", "node.status", now, now, {"remote_settings": True,
+                                                                              "commands_refused": 0})
+            for s in sensors:
+                put(core, node, s, "sensor.health", now, now, {"state": "ok", "error": None,
+                                                                "consecutive_failures": 0})
+        ps.clock(core, now - timedelta(minutes=1), advance=True)
+        heard.update(dict.fromkeys(NODES, now))
+        for step in range(STEPS):
+            now = jump(rng, now)
+            high = max(high, now)
+            where = f"seed {seed} step {step} now {format_ts(now)}: "
+            # -- what the nodes say (stamped by their own clocks, which are off)
+            for node, sensors in NODES.items():
+                if rng.random() < 0.7:
+                    skew = timedelta(seconds=rng.choice((0, 0, -3600, -86400, 120, 600)))
+                    put(core, node, f"{node}-supervisor", "node.status", now + skew, now,
+                        {"remote_settings": True, "commands_refused": rng.choice((0, 0, 2))})
+                    heard[node] = now
+                    for s in sensors:
+                        put(core, node, s, "sensor.health", now + skew, now,
+                            {"state": rng.choice(("ok", "ok", "degraded", "failed")),
+                             "error": None, "consecutive_failures": 0})
+                if rng.random() < 0.3:
+                    put(core, node, f"{node}-gps", "sensor.adapter", now, now,
+                        {"adapter": "gps", "version": "1", "synthetic": True, "requires_hardware": False})
+            answers: dict[str, object] = {}
+            try:
+                # -- attention, maintenance
+                att = Attention(core)
+                att.evaluate(now)
+                if rng.random() < 0.3:
+                    try:
+                        att.maintain(rng.choice(list(NODES)), "", rng.choice((15, 240, 1440)), now, "ann")
+                    except (KeyError, ValueError):
+                        pass
+                answers["attention"] = att.report(now)
+                answers["maintenance"] = att.maintenance(now)
+                # -- consent clock and sweep
+                if rng.random() < 0.4:
+                    node = rng.choice(list(NODES))
+                    try:
+                        got = ps.set_consent(core, node, f"{node}-gps", rng.choice(ps.CONSENT_DAYS), now, "ann")
+                        granted[f"{node}/{node}-gps"] = got["ends"]
+                    except ValueError:
+                        pass
+                swept = rng.random() < 0.5
+                if swept:
+                    ps.consent_sweep(core, now)
+                answers["consents"] = ps.consents_view(core, now)
+                for c in answers["consents"]["consents"]:
+                    key, ends = f"{c['node_id']}/{c['sensor_id']}", c["ends"]
+                    assert ends == granted[key] or ends == granted.get(key), where + "a deadline nobody granted"
+                    if parse_ts(ends) <= now:
+                        assert c["state"] != "active", where + f"{key} is active past its deadline {ends}"
+                    if c["state"] == "active":
+                        assert (key, ends) not in shown_expired, where + f"{key} came back to life ({ends})"
+                    elif swept:  # a view the sweep has just latched (an unlatched one follows the clock, both ways)
+                        shown_expired.add((key, ends))
+                # -- retention
+                if rng.random() < 0.25:
+                    level = rng.choice(list(ps.LEVELS))
+                    try:
+                        prev = ps.level_preview(core, level, now)
+                        ps.set_retention_level(core, level, now, "ann", confirm=True, expect=prev["count"])
+                    except ValueError:
+                        pass
+                if rng.random() < 0.3:
+                    day_ago = format_ts(now - timedelta(days=1))[:19]
+                    recent = "SELECT COUNT(*) FROM events WHERE substr(received_at, 1, 19)>=?"  # kept by every level
+                    before = core.db.execute(recent, (day_ago,)).fetchone()[0]
+                    removed = core.apply_retention(now)
+                    assert removed >= 0, where
+                    if removed:
+                        heard.clear()  # an older report may be what is left: my record no longer says which
+                    assert core.db.execute(recent, (day_ago,)).fetchone()[0] == before, \
+                        where + "the sweep removed what arrived in the last day"
+                # -- walk test
+                walks = WalkTests(core)
+                if rng.random() < 0.3:
+                    walks.start("n1", "cam", ["door", "gate"], now, "ann", now)
+                    walk_started, walk_stopped = now, False
+                if rng.random() < 0.15 and walks.stop("n1", "cam", now, "ann"):
+                    walk_stopped = True
+                if rng.random() < 0.5:
+                    put(core, "n1", "cam", "vision.vehicle.entered", now - timedelta(seconds=rng.choice((0, 5, 400))),
+                        now, {"track_id": f"w{step}"}, zone=rng.choice(("door", "gate")))
+                answers["walks"] = walks.results(now, {("n1", "cam"): ["door", "gate"]})
+                for w in answers["walks"]:
+                    assert 0 <= w["seconds_left"] <= 300, where
+                    if w["state"] == "running":  # my own clock reading of the start decides whether that can be
+                        assert walk_started is not None and not walk_stopped, where + "a walk nobody started"
+                        assert -1 <= (now - walk_started).total_seconds() < 300, where + "a walk past its time"
+                # -- push commands and their results
+                if rng.random() < 0.4:
+                    try:
+                        nseq = core.queue_command(rng.choice(list(NODES)), SET, now, "ann",
+                                                  ttl_s=rng.choice((60, 3600, 86400)))
+                    except (ValueError, TooManyCommands):
+                        pass
+                waiting = [(c["node_id"], c["seq"]) for c in core.commands(500)
+                           if c["state"] == "pending" and parse_ts(c["expires"]) > now]
+                due = core.due_commands(now)
+                want = {k for k in waiting if published.get(k) is None or published[k] > now + timedelta(seconds=1)
+                        or (now - published[k]).total_seconds() >= 30}
+                assert {(c["node_id"], c["seq"]) for c in due} == want, where + "commands due"
+                for cmd in due:
+                    if rng.random() < 0.7:
+                        core.mark_published(cmd["node_id"], cmd["seq"], now)
+                        published[cmd["node_id"], cmd["seq"]] = now
+                answers["push"] = core.push_results()
+                answers["commands"] = core.commands(20)
+                for n in core.node_status(now):
+                    if n["node_id"] in heard and n["stale"] is not None:
+                        assert n["stale"] == ((now - heard[n["node_id"]]).total_seconds() > 900), where + "stale"
+                # -- the supervisor's restart guard (the edge's clock is this same one)
+                g = RestartGuard(guard_file)
+                wait = g.begin(now)
+                assert 0.0 <= wait <= 300.0 and math.isfinite(wait), where
+                g.mark_started(now + timedelta(seconds=wait))
+                assert g.recent(now + timedelta(seconds=wait)) >= 0
+                if rng.random() < 0.5:
+                    g.clean_stop()
+                # -- digest, weekly baseline, learning progress (pure; the events are the ones up to now)
+                evs = [e for e in evs_all if parse_ts(e["timestamp"]) <= now]
+                if evs:
+                    first = parse_ts(evs[0]["timestamp"]).astimezone(tz).date()
+                    dg = build_digest(evs, tz, now=now, outage_list=[], first_day=first)
+                    answers["digest"] = dg
+                    start, end = parse_ts(dg["window"]["start"]), parse_ts(dg["window"]["end"])
+                    assert end <= now and now - end < timedelta(hours=1), where + "digest window end"
+                    assert end - start == timedelta(hours=24), where + "the window is 24 UTC hours"
+                    hours = [parse_ts(h["start"]) for h in dg["hours"]]
+                    assert all(b - a == timedelta(hours=1) for a, b in zip(hours, hours[1:])), where
+                    today = now.astimezone(tz).date()
+                    daily = arrivals_by_day(evs, tz)
+                    skip = incomplete_days(evs, tz, now=now)
+                    base = hour_of_week_baseline(evs, tz, skip={today.isoformat()},
+                                                 span=(min(daily), max(daily)) if daily else None)
+                    assert len(base["all"]) == 7 and all(len(r) == 24 for r in base["all"]), where
+                    card = learning_progress(daily=daily, skip=skip, baseline=base, today=today, tz=tz,
+                                             weather=weather_effect_by_day(daily, {}, skip=skip))
+                    answers["progress"] = card
+                    for path, v in walk(card, now):
+                        if isinstance(v, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", v) and path.rsplit(".", 1)[-1] in (
+                                "complete_on", "first_result"):
+                            assert v >= today.isoformat(), f"{where}{path} = {v} is before today {today}"
+            except (AssertionError, KeyboardInterrupt):
+                raise
+            except Exception as err:  # the invariant: nothing raises
+                raise AssertionError(where + f"raised {type(err).__name__}: {err}") from err
+            for name, a in answers.items():
+                sane(a, high, where + name)
+            # -- the same answer asked again, and after a restart of core (the reads that do not depend on a
+            #    background run: the stored clocks and commands and the walk tests)
+            def reads(c):
+                return {"consents": ps.consents_view(c, now), "walks": WalkTests(c).results(
+                    now, {("n1", "cam"): ["door", "gate"]}), "push": c.push_results(),
+                    "maintenance": Attention(c).maintenance(now)}
+            first_read = reads(core)
+            assert json.dumps(first_read, sort_keys=True) == json.dumps(reads(core), sort_keys=True), where
+            if rng.random() < 0.2:
+                core.close()
+                core = CoreService(db, profile="production")
+                assert json.dumps(first_read, sort_keys=True) == json.dumps(reads(core), sort_keys=True), \
+                    where + "differs after a restart"
+            seen_clock = now
+            told.append(nseq)
+    finally:
+        core.close()
+    return seen_clock
+
+
+@pytest.mark.parametrize("seed", range(SCENARIOS))
+def test_cross_feature_clock_fuzz(seed, tmp_path):
+    run_scenario(seed, tmp_path)
