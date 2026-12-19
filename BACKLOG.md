@@ -52,7 +52,13 @@
 - [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500
   with the previous code, 1 of 1415 in the earlier soak).
 - [ ] Monitor (QDTECH MPI7002): the Pi detects it at the right mode; the user reported that it needs its own power feed (not measured).
-- [ ] gpsd adapter against a real receiver; chrony offset/jitter as clock-quality input.
+- [ ] gpsd adapter against a real receiver; chrony offset/jitter as clock-quality input. Partly done 2026-12-19 (a connection check, not a
+  measurement; nothing recorded in HARDWARE-BENCHMARKS.md): a u-blox 7 (USB 1546:01a7, `/dev/ttyACM0`, `/dev/gps0`) on the Pi 5 "pico" with gpsd 3.25
+  running; `gpspipe -r` showed NMEA flowing (`RMC` status V, `GSA` mode 1: no fix) and `gpspipe -w` TPV mode 1 with 1 to 2 satellites seen and none used;
+  the repo's `GpsdGps` adapter (current main, run on the workstation through an SSH tunnel to the Pi's gpsd port) connected and emitted `gps.fix` with
+  `fix: none`, quality flag `no_fix`, score 0.2, `satellites: 0`, `provenance.synthetic = false`, 12 events in 25 s at `period_s` 2. Not done: any
+  event with a fix (the receiver had no sky view; the owner expected none), PPS, `clock_offset_ms`, chrony offset and jitter (B7), the adapter running
+  on the Pi itself under the edge supervisor.
 - [ ] Camera: detector accuracy and false positives on the actual scene; zone and mask setup.
 - [x] Camera: a real person walking past the live camera was counted once, as the owner confirmed (2026-12-15, one
   trial, experimental).
