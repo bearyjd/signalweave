@@ -292,6 +292,16 @@ def privacy_panel(page, tab, role: str) -> None:
             else:
                 route.fulfill(content_type="application/json", body=json.dumps({"dry_run": False, "removed": 5,
                                                                               "not_removed": NOT_REMOVED}))
+        elif req.url.endswith("/level"):
+            lowers = body.get("level") == "minimal"  # made up: only the lowest level keeps data for less time
+            if body.get("dry_run"):
+                route.fulfill(content_type="application/json", body=json.dumps(
+                    {"dry_run": True, "level": body["level"], "lowers": lowers, "count": 7 if lowers else 0,
+                     "by_category": {"standard": 7} if lowers else {}}))
+            else:
+                route.fulfill(content_type="application/json", body=json.dumps(
+                    {"level": body["level"], "applies": "next sweep", "lowers": lowers,
+                     "to_delete": body.get("expect", 0)}))
         else:
             route.fulfill(content_type="application/json",
                           body='{"ends": "2026-05-01T00:00:00Z", "level": "minimal", "applies": "next sweep"}')
@@ -332,11 +342,26 @@ def privacy_panel(page, tab, role: str) -> None:
           "did not accept the stop" in texts[2] and "allow remote settings" in texts[2]
           and "waiting" not in texts[2], texts)
     page.select_option("#levelpick", "minimal")
+    n = len(posts)
+    page.once("dialog", lambda d: d.dismiss())
     page.click("#levelform button")
-    expect(page.locator("#levelmsg")).to_contain_text("next sweep")
-    check("admin privacy: a level change sends the level and says when it applies",
-          posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal"}) and posts[-1][3]["x-signalweave"] == "1",
-          posts[-1][:3])
+    expect(page.locator("#levelmsg")).to_contain_text("Nothing has changed yet")
+    page.wait_for_timeout(300)
+    check("admin privacy: lowering the level first asks what it would delete, and cancelling changes nothing",
+          len(posts) == n + 1 and posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal", "dry_run": True})
+          and "7 stored events would be deleted" in page.locator("#levelmsg").inner_text(), posts[n:])
+    page.once("dialog", lambda d: d.accept())
+    page.click("#levelform button")
+    expect(page.locator("#levelmsg")).to_contain_text("older data is deleted")
+    check("admin privacy: a confirmed lower level repeats the counted number and says older data is deleted",
+          posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal", "confirm": "level", "expect": 7})
+          and posts[-1][3]["x-signalweave"] == "1", posts[-1][:3])
+    page.select_option("#levelpick", "extended")
+    n = len(posts)
+    page.click("#levelform button")  # no dialog handler: a confirmation here would be dismissed and send nothing
+    expect(page.locator("#levelmsg")).to_contain_text("nothing is deleted by it")
+    check("admin privacy: raising the level needs no confirmation",
+          len(posts) == n + 2 and posts[-1][2] == {"level": "extended"}, posts[n:])
     page.locator("#consents tr:has(td)").nth(3).locator("select").select_option("90")
     page.locator("#consents tr:has(td)").nth(3).locator("button", has_text="Set deadline").click()
     expect(page.locator("#consentmsg")).to_contain_text("now ends")

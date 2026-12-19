@@ -446,6 +446,26 @@
   guaranteed: a wall clock wrong in the same way across two readings (or a glitch of up to 7 days exactly at the grant) moves a
   deadline by that error, because core has no second source of time; data collected before a deadline but delivered after it
   is dropped. The sweep loop only runs with the MQTT ingest (the gate does not need it).
+  Fourth review round (2026-12-19), each with a test that failed first: (1) every privacy-surface mutation (consent grant,
+  renewal, clear, expiry, the restart and stop notes, retention level, forget) now writes its audit record in the same
+  transaction as the change (`CoreService._audit_row`, one commit), and a renewal or clear closes a waiting stop in that
+  commit too; a test per mutation makes the audit insert fail (a stand-in, and for forget a real trigger that refuses the
+  row) and shows the change did not happen; a source-level check fails if a mutation goes back to `change; commit;
+  c.audit(...)` (three such swaps were tried by hand and each failed a test). (2) Lowering the retention level shows what
+  the next sweep would delete (`level_preview`, counted by the sweep's own rule, now one shared function) and needs
+  `confirm: "level"` and the counted number, like forget (409 if it moved); raising it needs neither; the saved message says
+  older data is deleted. Limits: the count is for a sweep run now (later sweeps remove more as data ages); the sweep itself
+  still commits its deletion before its own `retention.sweep` record; the consent sweep queues a stop command in its own
+  commit before the record that points to it (a crash there is retried by the next sweep). (3) The reported
+  `#datamsg` timeout at "Deleted" in a SW_WRITE_TESTS run was not reproduced: with SW_CORE_DB and SW_CORE_PYTHON set against a
+  30-day simulated database the step passed (7268 events deleted, 0.06 s in core on a copy); no defect was found in the forget
+  or delete flows, and the cause of that one failure is unknown (a signed-out page clears `#datamsg`, which would look
+  like it, but this was not shown). Checked after this round: ruff clean; full pytest 1621 passed, 11 skipped; `node --check` ok;
+  `tests/dashboard_smoke.py` against a 30-day simulated database, read-only 243 passed / 0 failed (3 not run) and with
+  SW_WRITE_TESTS=1, SW_CORE_DB and SW_CORE_PYTHON 253 passed / 0 failed (2 not run); 3 new smoke checks for the level change,
+  and two breaks on purpose each failed them (no confirmation dialog; the saved message without the deletion wording).
+  One earlier write run failed in another workstream's advisory panel while two smokes and the test suite ran at once, and
+  passed when run alone.
   Verified by: `tests/test_privacy_surface.py` (20: levels, statement, grant/expire/renew/clear, retry spacing, clock set back, small step back, a
   ten-year forward step then restore, months of downtime, UTC across a DST date, dry run changes nothing, range/sensor/zone deletion, audit chain, stale
   count, rollups) and `tests/test_privacy_surface_api.py` (9: roles, anti-forgery header, dry run then confirm, 409, validation, consent routes);

@@ -720,8 +720,20 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.put("/api/privacy/level")
     def privacy_level(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`dry_run`: what the level would delete at the next sweep; changes nothing. Lowering the level needs
+        `confirm: "level"` and `expect` (the dry-run count), like forget. Raising it does not."""
+        level = str(body.get("level"))
         try:
-            return privacy_surface.set_retention_level(c, str(body.get("level")), now(), who["name"])
+            if body.get("dry_run") is True:
+                return {"dry_run": True, **privacy_surface.level_preview(c, level, now())}
+            expect = body.get("expect")
+            return privacy_surface.set_retention_level(
+                c, level, now(), who["name"], confirm=body.get("confirm") == "level",
+                expect=expect if isinstance(expect, int) and not isinstance(expect, bool) else None)
+        except privacy_surface.LevelNeedsConfirm as exc:
+            raise HTTPException(409, f"{exc}; it would delete {exc.preview['count']} events now") from None
+        except privacy_surface.ForgetChanged as exc:
+            raise HTTPException(409, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 

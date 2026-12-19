@@ -740,6 +740,18 @@ sensors and lets an admin set one on any known sensor.
 
 **Consequences.** Reversible: the new records live in `settings` and the audit log; no schema or envelope change.
 
+**Amendment (one commit, confirmed level changes).** Every privacy-surface mutation (consent grant, renewal, clear,
+expiry, restart and stop notes, retention level, forget) writes its audit record inside the same transaction as the change
+(`CoreService._audit_row`, called between `begin_write` and the one commit); a failed insert rolls the change back, so a
+change cannot exist without its record, and a crash between the two cannot happen. A renewal or clear also closes a
+waiting stop command inside that transaction. Lowering the retention level (any category keeps data for fewer days)
+shows, first, what the next sweep would delete (`level_preview`, counted by the sweep's own rule `_sweep_where`, beyond
+what the current level would delete anyway) and needs `confirm: "level"` plus `expect` equal to that count, answering 409 if
+it moved; raising it needs neither. Honest limits: the count is of a sweep run now, the real sweep runs later and removes
+more as data ages; a sweep itself still commits its deletion before its own `retention.sweep` record (it is policy, not a
+person's action); a command queued by the expiry sweep is committed before the record of the consent state that points
+to it (a crash there leaves a queued stop that the next sweep retries).
+
 **Amendment (review fixes).** The consent view derives `expired` from the clock, so an API-only core (no sweep) never shows
 an ended consent as active; the stop is then reported as not yet sent. The forget dry run and result list `not_removed`
 (`privacy_surface.NOT_REMOVED`): the camera preview frame and boxes, database backups, operating records and the audit log.

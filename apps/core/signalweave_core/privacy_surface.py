@@ -40,6 +40,14 @@ class ForgetChanged(ValueError):
     """The data matching a deletion is not what the dry run counted."""
 
 
+class LevelNeedsConfirm(ValueError):
+    """A level that keeps data for less time than now deletes data at the next sweep: it needs the confirmation."""
+
+    def __init__(self, preview: dict[str, Any]):
+        super().__init__("this level deletes older data at the next sweep: confirm it")
+        self.preview = preview
+
+
 def retention_level(c) -> str:
     days = c.retention.days
     for name, wanted in LEVELS.items():
@@ -48,13 +56,38 @@ def retention_level(c) -> str:
     return "custom"
 
 
-def set_retention_level(c, level: str, now: datetime, actor: str) -> dict[str, Any]:
-    """Applies at the next sweep. Data the old setting already deleted is not brought back."""
+def level_preview(c, level: str, now: datetime) -> dict[str, Any]:
+    """What choosing `level` would delete at a sweep run now, counted by the sweep's own rule. Changes nothing.
+    `lowers`: some category keeps data for fewer days than today (that is what needs a confirmation: a sweep
+    after it removes data that is still there)."""
     if level not in LEVELS:
         raise ValueError("unknown retention level")
-    c.set_retention(dict(LEVELS[level]), now, actor)
-    c.audit(now, "retention.level", {"by": redact(actor)[:64], "level": level})
-    return {"level": level, "days": c.retention.days, "applies": "next sweep"}
+    new = LEVELS[level]
+    lowers = any(new[k] < v for k, v in c.retention.days.items() if k in new)
+    # only the categories that now keep data for less time can remove more than the current setting would
+    now_would = c.retention_preview(c.retention.days, now)
+    would = c.retention_preview(new, now)
+    extra = {k: max(0, would[k] - now_would.get(k, 0)) for k in would}
+    by = {k: n for k, n in sorted(extra.items()) if n}
+    return {"level": level, "lowers": lowers, "count": sum(by.values()), "by_category": by}
+
+
+def set_retention_level(c, level: str, now: datetime, actor: str, *, confirm: bool = False,
+                        expect: int | None = None) -> dict[str, Any]:
+    """Applies at the next sweep. Data the old setting already deleted is not brought back. Lowering the level
+    (data that is still there will be deleted) needs `confirm` and `expect` equal to the dry-run count; raising it
+    does not. The setting and its audit records are one commit."""
+    prev = level_preview(c, level, now)
+    if prev["lowers"]:
+        if not confirm:
+            raise LevelNeedsConfirm(prev)
+        if expect != prev["count"]:
+            raise ForgetChanged(f"the data changed since the count: now {prev['count']}")
+    c.set_retention(dict(LEVELS[level]), now, actor,
+                    also_audit=("retention.level", {"by": redact(actor)[:64], "level": level,
+                                                    "lowers": prev["lowers"], "to_delete": prev["count"]}))
+    return {"level": level, "days": c.retention.days, "applies": "next sweep", "lowers": prev["lowers"],
+            "to_delete": prev["count"]}
 
 
 # -- settings helpers --------------------------------------------------------------------------------
@@ -161,20 +194,22 @@ def set_consent(c, node: str, sensor: str, days: int, now: datetime, actor: str)
         records[_key(node, sensor)] = {"deadline": deadline, "state": "active", "stopped": False, "seq": None,
                                           "queued_at": None}
         _put(c, "consents", records)
-    _cancel_stop(c, node, old, now)
-    c.audit(now, "consent.renewed" if renewed else "consent.granted",
-            {"by": redact(actor)[:64], "node": redact(node)[:64], "sensor": redact(sensor)[:64], "days": days,
-             "ends": deadline})
+        _cancel_stop(c, node, old, now)
+        # the record goes in before the one commit: a failed insert undoes the grant, the renewal and the cancel
+        c._audit_row(now, "consent.renewed" if renewed else "consent.granted",
+                     {"by": redact(actor)[:64], "node": redact(node)[:64], "sensor": redact(sensor)[:64],
+                      "days": days, "ends": deadline})
     return {"ends": deadline, "state": "active"}
 
 
 def _cancel_stop(c, node: str, record: dict, now: datetime) -> None:
-    """A renewal or a cleared deadline ends the reason for a waiting stop: it is closed (as expired), so it
-    is not published again. A copy the node already holds may still be applied; that leaves the sensor off, which an
-    admin switches on with the ordinary adapter switch (the same as after any stop)."""
+    """Call inside the caller's write transaction. A renewal or a cleared deadline ends the reason for a waiting
+    stop: it is closed (as expired), so it is not published again. A copy the node already holds may still be
+    applied; that leaves the sensor off, which an admin switches on with the ordinary adapter switch (the same as
+    after any stop)."""
     seq = record.get("seq")
     if seq is not None:
-        c._close_command(node, seq, "expired", None, now)
+        c._close_command(node, seq, "expired", None, now, in_txn=True)
 
 
 def clear_consent(c, node: str, sensor: str, now: datetime, actor: str) -> None:
@@ -186,9 +221,9 @@ def clear_consent(c, node: str, sensor: str, now: datetime, actor: str) -> None:
         if old is None:
             raise ValueError("no consent deadline for that sensor")
         _put(c, "consents", records)
-    _cancel_stop(c, node, old, now)
-    c.audit(now, "consent.cleared", {"by": redact(actor)[:64], "node": redact(node)[:64],
-                                      "sensor": redact(sensor)[:64]})
+        _cancel_stop(c, node, old, now)
+        c._audit_row(now, "consent.cleared", {"by": redact(actor)[:64], "node": redact(node)[:64],
+                                              "sensor": redact(sensor)[:64]})
 
 
 def consent_sweep(c, now: datetime) -> int:
@@ -205,11 +240,12 @@ def consent_sweep(c, now: datetime) -> int:
             records[k].update(state="expired", stopped=False, seq=None, attempts=0)
         if expired:
             _put(c, "consents", records)
-    for k in expired:
-        node, sensor = k.split("/", 1)
-        c.audit(now, "consent.expired", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
+        for k in expired:  # the state change and its record are one commit
+            node, sensor = k.split("/", 1)
+            c._audit_row(now, "consent.expired", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
     records = _records(c)
     changed = False
+    notes: list[tuple[str, dict]] = []  # audit records for the state changes below: written with them, one commit
     for k, r in sorted(records.items()):
         if r["state"] != "expired":
             continue
@@ -220,14 +256,14 @@ def consent_sweep(c, now: datetime) -> int:
             # switched back on without a renewal: the consent has ended, so the stop is sent again
             r.update(stopped=False, seq=None, queued_at=None, stopped_at=None, attempts=0)
             changed = True
-            c.audit(now, "consent.restarted", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
+            notes.append(("consent.restarted", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]}))
         state = None
         if r["seq"] is not None:
             row = c.db.execute("SELECT state FROM node_commands WHERE node_id=? AND seq=?", (node, r["seq"])).fetchone()
             state = row[0] if row else None
         if state == "applied":
             r["stopped"], r["stopped_at"], changed = True, format_ts(now), True
-            c.audit(now, "consent.stopped", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]})
+            notes.append(("consent.stopped", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]}))
         elif state == "pending":
             continue
         elif r.get("attempts", 0) >= MAX_STOP_ATTEMPTS:
@@ -251,6 +287,8 @@ def consent_sweep(c, now: datetime) -> int:
                 if k in fresh and fresh[k]["state"] == "expired":  # not renewed while this ran
                     fresh[k] = r
             _put(c, "consents", fresh)
+            for kind, detail in notes:
+                c._audit_row(now, kind, detail)
     return queued
 
 
@@ -397,8 +435,10 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
                 clauses.append("ts<?")
                 targs.append(sort_key(until))
             c.db.execute("DELETE FROM presence_withdrawals WHERE " + " AND ".join(clauses), targs)
-    c.audit(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
-                                       "sensor": redact(sensor)[:64] if sensor else None,
-                                       "zone": redact(zone)[:64] if zone else None, "removed": n})
+        # the record goes in before the one commit: a failed insert undoes the deletion, so nothing is deleted
+        # without its record, and the caller is not left with an error for a deletion that happened
+        c._audit_row(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
+                                                "sensor": redact(sensor)[:64] if sensor else None,
+                                                "zone": redact(zone)[:64] if zone else None, "removed": n})
     c._truncate_wal()
     return n

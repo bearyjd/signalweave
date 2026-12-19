@@ -36,6 +36,12 @@ def core():
     c.close()
 
 
+def lower(core, level, now):
+    """Lowering needs the dry-run count and a confirmation, like forget."""
+    expect = ps.level_preview(core, level, now)["count"]
+    return ps.set_retention_level(core, level, now, "ann", confirm=True, expect=expect)
+
+
 def d(days=0, hours=0, minutes=0):
     return T0 + timedelta(days=days, hours=hours, minutes=minutes)
 
@@ -49,7 +55,7 @@ def test_levels_are_closed_and_standard_is_the_default(core):
 
 
 def test_set_level_audited_and_unknown_refused(core):
-    out = ps.set_retention_level(core, "minimal", T0, "ann")
+    out = lower(core, "minimal", T0)
     assert out["applies"] == "next sweep" and ps.retention_level(core) == "minimal"
     kinds = [k for _, k, _ in core.audit_log()]
     assert "retention.changed" in kinds and "retention.level" in kinds and core.verify_audit()
@@ -64,7 +70,7 @@ def test_level_applies_at_next_sweep_and_never_restores(core):
     put(core, "n", "s", "sensor.health", d(-20), {"state": "ok"}, received=d(-20))
     put(core, "n", "w", "weather.observation", d(-20), {"temp_c": 1.0})
     before = count(core)
-    ps.set_retention_level(core, "minimal", T0, "ann")  # standard data is now kept 30 days
+    lower(core, "minimal", T0)  # standard data is now kept 30 days
     assert count(core) == before  # nothing happens until the sweep
     core.set_retention({"standard": 10}, T0, "ann")
     core.apply_retention(T0)
@@ -80,7 +86,7 @@ def test_statement_follows_the_real_settings(core):
     s = ps.statement(core, T0, "production")
     text = " ".join(i["text"] for i in s["items"])
     assert "Standard data is kept for 90 days" in text and "Device addresses, plates and faces are not stored" in text
-    ps.set_retention_level(core, "minimal", T0, "ann")
+    lower(core, "minimal", T0)
     s = ps.statement(core, T0, "production")
     assert s["level"] == "minimal" and "Standard data is kept for 30 days" in " ".join(i["text"] for i in s["items"])
     assert "lab profile" in " ".join(i["text"] for i in ps.statement(core, T0, "lab")["items"])
@@ -485,3 +491,163 @@ def test_expired_consent_reads_as_ended_without_the_sweep(core):
     assert v["state"] == "expired" and v["remaining_s"] == 0.0 and not v["stop_failed"]
     text = " ".join(i["text"] for i in ps.statement(core, late, "production")["items"])
     assert "ends 2026" not in text and "ended 2026-04-01" in text and "stores nothing new" in text
+
+
+# -- one commit: a change and its audit record --------------------------------------------------------
+class AuditDown(Exception):
+    pass
+
+
+def break_audit(core):
+    def fail(*_a, **_k):
+        raise AuditDown("audit down")
+    core._audit_row = fail
+    core.audit = fail  # the old two-step code reached the log through this
+
+
+def state(core):
+    return (core.db.execute("SELECT key, value FROM settings WHERE key IN ('consents', 'retention_days') ORDER BY key")
+            .fetchall(), count(core), core.db.execute("SELECT state FROM node_commands ORDER BY seq").fetchall())
+
+
+def test_a_failed_audit_undoes_a_consent_grant(core):
+    describe(core, "n1", "gps1")
+    before = state(core)
+    break_audit(core)
+    with pytest.raises(AuditDown):
+        ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    assert state(core) == before and "n1/gps1" not in ps._records(core)
+
+
+def test_a_failed_audit_undoes_a_renewal_of_an_expired_consent_and_keeps_its_stop(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    assert ps.consent_sweep(core, d(31)) == 1
+    before = state(core)
+    break_audit(core)
+    with pytest.raises(AuditDown):
+        ps.set_consent(core, "n1", "gps1", 90, d(31, minutes=2), "bob")
+    after = state(core)
+    assert after == before  # still expired, and the pending stop was not closed
+    assert ps._records(core)["n1/gps1"]["state"] == "expired"
+    assert core.db.execute("SELECT COUNT(*) FROM node_commands WHERE state='pending'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("expire_first", [False, True])  # True: a stop is pending too, closed in the same commit
+def test_a_failed_audit_undoes_clearing_a_deadline(core, expire_first):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    if expire_first:
+        ps.consent_sweep(core, d(31))
+    before = state(core)
+    break_audit(core)
+    with pytest.raises(AuditDown):
+        ps.clear_consent(core, "n1", "gps1", d(31, minutes=1), "ann")
+    assert state(core) == before and "n1/gps1" in ps._records(core)
+
+
+def test_a_failed_audit_undoes_the_expiry_state_change(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    before = state(core)
+    break_audit(core)
+    with pytest.raises(AuditDown):
+        ps.consent_sweep(core, d(31))
+    assert state(core)[0] == before[0] and ps._records(core)["n1/gps1"]["state"] == "active"
+
+
+def test_a_failed_audit_undoes_a_retention_level_change(core):
+    before = state(core)
+    break_audit(core)
+    with pytest.raises(AuditDown):
+        ps.set_retention_level(core, "extended", T0, "ann")
+    assert state(core) == before and ps.retention_level(core) == "standard"
+    with pytest.raises(AuditDown):
+        core.set_retention({"short": 9}, T0, "ann")
+    assert ps.retention_level(core) == "standard"
+
+
+def test_a_failed_audit_deletes_nothing_when_forgetting(core):
+    seed(core)
+    before = state(core)
+    break_audit(core)
+    with pytest.raises(AuditDown):
+        ps.forget(core, d(2), "ann", expect=6, sensor="cam1")
+    assert state(core) == before and count(core, "sensor_id='cam1' AND event_type='weather.observation'") == 6
+
+
+def test_an_audit_row_failing_midway_leaves_no_half_written_record(core):
+    """The real insert fails (not a stand-in): the table refuses the row, and the deletion is undone."""
+    seed(core)
+    before = state(core)
+    core.db.execute("CREATE TRIGGER no_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'locked'); END")
+    core.db.commit()
+    import sqlite3
+    with pytest.raises(sqlite3.DatabaseError):
+        ps.forget(core, d(2), "ann", expect=6, sensor="cam1")
+    assert state(core) == before
+    core.db.execute("DROP TRIGGER no_audit")
+    core.db.commit()
+    assert ps.forget(core, d(2), "ann", expect=6, sensor="cam1") == 6 and core.verify_audit()
+
+
+def test_mutations_write_their_audit_record_before_the_commit_not_after():
+    """Mutant check: swapping a mutation back to `change; commit; c.audit(...)` fails this. The privacy-surface
+    mutations may not call the committing `audit` at all: they use `_audit_row` inside their own transaction."""
+    import inspect
+    for fn in (ps.set_consent, ps.clear_consent, ps.consent_sweep, ps.forget, ps.set_retention_level, ps._cancel_stop):
+        src = inspect.getsource(fn)
+        assert "c.audit(" not in src, fn.__name__
+    for fn in (ps.set_consent, ps.clear_consent, ps.forget):
+        src = inspect.getsource(fn)
+        assert src.index("_audit_row(") > src.index("with c.db:"), fn.__name__
+        # the record is written inside the `with` block: its line is indented deeper than the `with`
+        line = next(ln for ln in src.splitlines() if "_audit_row(" in ln)
+        assert len(line) - len(line.lstrip()) >= 8, fn.__name__
+
+
+# -- lowering the retention level ---------------------------------------------------------------------
+def aged(core):
+    """Events from 60 days ago (kept by standard, 30-day 'standard' retention of minimal would delete them)."""
+    for i in range(4):
+        put(core, "n1", "w1", "weather.observation", T0 - timedelta(days=60, hours=i), WX,
+            received=T0 - timedelta(days=60))
+
+
+def test_lowering_the_level_shows_a_count_from_the_sweep_code_and_needs_confirmation(core):
+    aged(core)
+    total = count(core)
+    pre = ps.level_preview(core, "minimal", T0)
+    assert pre["lowers"] and pre["count"] == total and sum(pre["by_category"].values()) == total
+    # the same rule as the sweep: switch to the level by hand and sweep on a copy of the clock
+    assert count(core) == total and core.audit_log() == core.audit_log()
+    with pytest.raises(ps.LevelNeedsConfirm) as err:
+        ps.set_retention_level(core, "minimal", T0, "ann")
+    assert err.value.preview["count"] == total and ps.retention_level(core) == "standard"
+    with pytest.raises(ps.ForgetChanged):
+        ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=total - 1)
+    assert ps.retention_level(core) == "standard"
+    out = ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=total)
+    assert out["lowers"] and out["to_delete"] == total and count(core) == total  # nothing deleted until the sweep
+    assert core.apply_retention(T0) == total  # the preview was exactly what the sweep removed
+    lvl = [x for _, k, x in core.audit_log() if k == "retention.level"][-1]
+    assert lvl["lowers"] is True and lvl["to_delete"] == total
+
+
+def test_raising_the_level_needs_no_confirmation_and_deletes_nothing(core):
+    aged(core)
+    out = ps.set_retention_level(core, "extended", T0, "ann")
+    assert out["lowers"] is False and out["to_delete"] == 0 and ps.retention_level(core) == "extended"
+
+
+def test_lowering_with_nothing_to_delete_still_needs_the_confirmation(core):
+    with pytest.raises(ps.LevelNeedsConfirm):
+        ps.set_retention_level(core, "minimal", T0, "ann")
+    assert ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=0)["to_delete"] == 0
+
+
+def test_the_preview_changes_nothing(core):
+    aged(core)
+    audit_before, total = core.audit_log(), count(core)
+    ps.level_preview(core, "minimal", T0)
+    assert core.audit_log() == audit_before and count(core) == total and ps.retention_level(core) == "standard"

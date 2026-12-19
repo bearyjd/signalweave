@@ -1000,9 +1000,21 @@ $("#levelform").onsubmit = async (ev) => {
   ev.preventDefault();
   const level = $("#levelpick").value;
   if (!level) return;
+  const put = (extra) => api("/api/privacy/level", { method: "PUT", body: JSON.stringify({ level, ...extra }) });
   try {
-    await api("/api/privacy/level", { method: "PUT", body: JSON.stringify({ level }) });
-    $("#levelmsg").textContent = `Level ${level} saved. It applies at the next sweep; data already deleted does not come back.`;
+    // what the next sweep would delete, counted by the sweep's own rule, before anything is changed
+    const plan = await put({ dry_run: true });
+    let extra = {};
+    if (plan.lowers) {
+      const kinds = Object.entries(plan.by_category).map(([k, n]) => `${n} ${k}`).join(", ");
+      $("#levelmsg").textContent = `Level ${level} keeps data for less time: ${plan.count} stored events would be deleted${kinds ? ` (${kinds})` : ""}. Nothing has changed yet.`;
+      if (!confirm(`Level ${level} deletes older data at the next sweep (${plan.count} events now). This cannot be undone and is recorded in the audit log. Apply it?`)) return;
+      extra = { confirm: "level", expect: plan.count };
+    }
+    const out = await put(extra);
+    $("#levelmsg").textContent = out.lowers
+      ? `Level ${level} saved. At the next sweep older data is deleted (${out.to_delete} events counted now); it does not come back.`
+      : `Level ${level} saved. It applies at the next sweep; nothing is deleted by it, and data already deleted does not come back.`;
   } catch (e) { if (!(e instanceof SignedOut)) $("#levelmsg").textContent = e.message; }
   admin().catch(() => {});
 };

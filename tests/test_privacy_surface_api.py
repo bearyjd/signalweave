@@ -86,11 +86,38 @@ def test_header_is_required_for_writes(setup):
 
 def test_level_change_is_audited_and_visible(setup):
     c = client(setup, "admin")
-    assert c.put("/api/privacy/level", json={"level": "minimal"}, headers=H).json()["applies"] == "next sweep"
+    assert c.put("/api/privacy/level", json={"level": "extended"}, headers=H).json()["applies"] == "next sweep"
     assert c.put("/api/privacy/level", json={"level": "bogus"}, headers=H).status_code == 422
-    assert c.get("/api/privacy").json()["level"] == "minimal"
+    assert c.get("/api/privacy").json()["level"] == "extended"
     audit = c.get("/api/audit").json()
     assert audit["chain_intact"] and any(r[1] == "retention.level" and r[2]["by"] == "admin" for r in audit["records"])
+
+
+def test_lowering_the_level_is_counted_first_and_needs_the_confirmation(setup):
+    c = client(setup, "admin")
+    url = "/api/privacy/level"
+    dry = c.put(url, json={"level": "minimal", "dry_run": True}, headers=H).json()
+    assert dry["dry_run"] and dry["lowers"] is True and isinstance(dry["count"], int)
+    assert c.get("/api/privacy").json()["level"] == "standard"  # the dry run changed nothing
+    refused = c.put(url, json={"level": "minimal"}, headers=H)
+    assert refused.status_code == 409 and "confirm" in refused.json()["detail"]
+    assert c.get("/api/privacy").json()["level"] == "standard"
+    stale = c.put(url, json={"level": "minimal", "confirm": "level", "expect": dry["count"] + 1}, headers=H)
+    assert stale.status_code == 409 and c.get("/api/privacy").json()["level"] == "standard"
+    wrong = c.put(url, json={"level": "minimal", "confirm": "yes", "expect": dry["count"]}, headers=H)
+    assert wrong.status_code == 409
+    ok = c.put(url, json={"level": "minimal", "confirm": "level", "expect": dry["count"]}, headers=H).json()
+    assert ok["lowers"] is True and ok["to_delete"] == dry["count"]
+    assert c.get("/api/privacy").json()["level"] == "minimal"
+    up = c.put(url, json={"level": "standard", "dry_run": True}, headers=H).json()
+    assert up["lowers"] is False and up["count"] == 0
+    assert c.put(url, json={"level": "standard"}, headers=H).status_code == 200  # raising: no confirmation
+
+
+def test_the_level_dry_run_is_admin_only(setup):
+    for role in ("viewer", "operator"):
+        c = client(setup, role)
+        assert c.put("/api/privacy/level", json={"level": "minimal", "dry_run": True}, headers=H).status_code == 403
 
 
 def test_forget_dry_run_then_confirm(setup):
