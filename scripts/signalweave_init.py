@@ -115,7 +115,8 @@ MESSAGES: dict[str, dict[str, tuple[str, str | None]]] = {
     },
     "lan_address": {
         "pass": ("The certificates will carry the LAN address and the names you gave.", None),
-        "warn": ("The LAN address is missing, not a private one, or an existing certificate does not carry it.",
+        "warn": ("The LAN address is missing, not a private one, or an existing certificate does not carry it or "
+                 "has expired (or ends within 30 days).",
                  "Pass the address or name edges will use with --host; to replace old certificates add "
                  "--reissue-certs. Init binds a public address only with --allow-public-bind."),
         "fail": ("A name given with --host is not a valid host name or address.",
@@ -313,6 +314,21 @@ def cert_names(host: Host, crt: Path) -> set[str] | None:
     return set(re.findall(r"(?:IP Address|DNS):([^,\s]+)", got[1]))
 
 
+_MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+EXPIRY_WARN_DAYS = 30  # a kept certificate that ends within this many days is reported
+
+
+def cert_ends(host: Host, crt: Path) -> datetime | None:
+    """The end date of a certificate (UTC), or None when it cannot be read. `openssl x509 -enddate` prints
+    `notAfter=Mar  2 12:00:00 2029 GMT`; parsed by hand so that the locale does not matter."""
+    got = host.run(["openssl", "x509", "-in", str(crt), "-noout", "-enddate"])
+    m = re.search(r"notAfter=(\w{3})\s+(\d+) (\d\d):(\d\d):(\d\d) (\d{4})", got[1]) if got and got[0] == 0 else None
+    if not m or m.group(1) not in _MONTHS:
+        return None
+    mon, day, hh, mm, ss, year = m.group(1), *map(int, m.groups()[1:])
+    return datetime(year, _MONTHS[mon], day, hh, mm, ss, tzinfo=timezone.utc)
+
+
 def wanted_names(cfg: Config, lan: str | None) -> list[str]:
     names = [h for h in cfg.hosts]
     if lan and lan not in names:
@@ -470,6 +486,18 @@ def lan_check(host: Host, cfg: Config, lan: str | None) -> Result:
         if have is not None and not set(names) <= have:
             status = "warn"
             data["certificate_missing_name"] = True
+    now = host.now()
+    for crt in ("ca.crt", "broker.crt", "api.crt"):  # a kept certificate is not replaced either when it has run out
+        ends = cert_ends(host, cfg.secrets_dir / crt) if (cfg.secrets_dir / crt).exists() else None
+        if ends is None:
+            continue
+        left = (ends - now).total_seconds()
+        if left <= 0:
+            status = "warn"
+            data["certificate_expired"] = True
+        elif left <= EXPIRY_WARN_DAYS * 86400:
+            status = "warn"
+            data["certificate_expiring"] = True
     return Result("lan_address", status, ", ".join(names), data)
 
 
