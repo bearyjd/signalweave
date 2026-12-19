@@ -92,6 +92,16 @@ def test_statement_follows_the_real_settings(core):
     assert "lab profile" in " ".join(i["text"] for i in ps.statement(core, T0, "lab")["items"])
 
 
+def test_statement_admits_the_camera_preview_when_one_is_configured(core):
+    off = " ".join(i["text"] for i in ps.statement(core, T0, "production")["items"])
+    assert "preview" not in off.lower()
+    on = ps.statement(core, T0, "production", preview=True)["items"]
+    text = " ".join(i["text"] for i in on)
+    assert "Device addresses, plates and faces are not stored" not in text
+    assert "latest camera preview frame" in text and "People outside the masks" in text
+    assert any(i["id"] == "preview" for i in on)
+
+
 # -- consent -----------------------------------------------------------------------------------------
 def test_consent_grant_needs_a_known_sensor_and_closed_days(core):
     describe(core, "n1", "gps1")

@@ -716,7 +716,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/privacy")
     def privacy(who=Depends(viewer), c: CoreService = Depends(core)):
         """What this install stores and for how long, computed from its settings, as fixed sentences."""
-        return {**privacy_surface.statement(c, now(), profile), "levels": list(privacy_surface.LEVELS)}
+        stated = privacy_surface.statement(c, now(), profile, preview=bool(preview_path))
+        return {**stated, "levels": list(privacy_surface.LEVELS)}
 
     @app.put("/api/privacy/level")
     def privacy_level(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):

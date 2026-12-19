@@ -335,13 +335,22 @@ def days_text(n: int) -> str:
     return f"{n} day" + ("" if n == 1 else "s")
 
 
-def statement(c, now: datetime, profile: str) -> dict[str, Any]:
+def statement(c, now: datetime, profile: str, preview: bool = False) -> dict[str, Any]:
+    """`preview`: a camera preview file is configured. It is a stored image that can show people outside the masks,
+    so the statement may not say that faces are not stored."""
     days = c.retention.days
     items = [{"id": f"keep-{cat}", "text": f"{CATEGORY_TEXT[cat]} is kept for {days_text(days[cat])}."}
              for cat in DEFAULT_RETENTION]
-    items.append({"id": "identifiers",
-                  "text": "Device addresses, plates and faces are not stored." if profile == "production"
-                  else "This is the lab profile: synthetic identifier events are accepted."})
+    if profile != "production":
+        items.append({"id": "identifiers",
+                      "text": "This is the lab profile: synthetic identifier events are accepted."})
+    elif preview:
+        items.append({"id": "identifiers", "text": "Device addresses and plates are not stored in events."})
+        items.append({"id": "preview",
+                      "text": "The latest camera preview frame is stored next to the database and is overwritten with "
+                              "each frame. People outside the masks can be visible in it; Forget does not delete it."})
+    else:
+        items.append({"id": "identifiers", "text": "Device addresses, plates and faces are not stored."})
     items.append({"id": "deletion", "text": "An admin can delete data for a time range, a sensor or a zone."})
     view = consents_view(c, now)
     for r in view["consents"]:

@@ -64,6 +64,17 @@ def test_statement_needs_a_session_and_any_role_reads_it(setup):
     assert any("90 days" in i["text"] for i in out["items"])
 
 
+def test_statement_names_the_preview_only_when_one_is_configured(setup, tmp_path):
+    db, auth = setup
+    off = " ".join(i["text"] for i in client(setup, "viewer").get("/api/privacy").json()["items"])
+    assert "preview" not in off and "faces are not stored" in off
+    c = TestClient(create_app(db, auth, secure_cookie=False, preview_path=str(tmp_path / "p.jpg")),
+                   base_url="http://localhost")
+    assert c.post("/api/login", json={"username": "viewer", "password": PW}, headers=H).status_code == 200
+    on = " ".join(i["text"] for i in c.get("/api/privacy").json()["items"])
+    assert "faces are not stored" not in on and "preview frame" in on
+
+
 @pytest.mark.parametrize("role", ["viewer", "operator"])
 def test_changes_are_admin_only(setup, role):
     c = client(setup, role)
