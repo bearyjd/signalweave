@@ -12,7 +12,7 @@ from typing import Any
 
 from signalweave_events.privacy import ADVISORY_CAUSES, ATTENTION_CAUSES
 
-STATES = ("attention", "checking", "ignored", "clear")
+STATES = ("attention", "advisory", "checking", "ignored", "clear")
 FEATURES = ("anomaly_baseline", "hour_of_week", "rain_comparison")
 
 
@@ -26,7 +26,10 @@ def _count(rows: dict[tuple[str, str], int], name: str, allowed: frozenset[str])
 
 def lines(report: dict[str, Any], progress: dict[str, Any] | None, advisories: list[dict[str, Any]],
           rf_unusual: dict[str, int] | None = None) -> list[str]:
-    out = [f'signalweave_attention_status{{state="{s}"}} {int(report["status"] == s)}' for s in STATES]
+    # "clear" and "ignored" never stand beside an advisory (the dashboard shows it too); "checking" stays checking
+    # and a problem stays a problem, so nothing here is turned into a more comforting state
+    status = "advisory" if advisories and report["status"] in ("clear", "ignored") else report["status"]
+    out = [f'signalweave_attention_status{{state="{s}"}} {int(status == s)}' for s in STATES]
     active: dict[tuple[str, str], int] = {}
     for g in report["nodes"]:
         for i in g["issues"]:

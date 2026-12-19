@@ -432,8 +432,10 @@ first run are not read as a quiet street.
 
 ### More states for Home Assistant
 Besides the four above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
-needing attention`), warnings, nodes and sensors in maintenance, nodes restarting in a loop, and a `Needs attention`
-binary sensor (device class `problem`, on while any problem or warning stands). Ignored items and what maintenance holds
+needing attention`), warnings, nodes and sensors in maintenance, nodes restarting in a loop, `Advisories (worth a
+look)` (the count on the dashboard's "Worth a look" list: restart loops and the baseline-drift advisory), and a
+`Needs attention` binary sensor (device class `problem`, on while any problem, warning or advisory stands, so it
+never says "all clear" while the dashboard shows an advisory; use the number sensors to tell them apart). Ignored items and what maintenance holds
 back are not counted. No text, node or sensor name reaches Home Assistant. Discovery is on the local broker only (MQTT
 discovery, retained), as before; nothing is sent to a cloud. Checked against the discovery format and the broker in
 `tests/test_ops_extras.py`, not against a running Home Assistant.
@@ -441,7 +443,8 @@ discovery, retained), as before; nothing is sent to a cloud. Checked against the
 ## Metrics (Prometheus)
 `GET /metrics` (bearer token, `SW_METRICS_TOKEN_FILE`) now also has, with fixed names and labels from closed lists
 (`node` is a node id, `cause` a cause from the lists in docs/EVENT-SCHEMA.md):
-`signalweave_attention_status{state}` (one of attention, checking, ignored, clear; 1 for the current one),
+`signalweave_attention_status{state}` (one of attention, advisory, checking, ignored, clear; 1 for the current one; `advisory` is what would be `clear` or
+`ignored` while an advisory stands, so `clear` is never 1 beside `signalweave_advisories`),
 `signalweave_attention_items{node,cause}` (what a person sees, ignored items left out; the server's own items are
 `node="server"`), `signalweave_attention_ignored`, `_suppressed`, `_held`, `signalweave_maintenance_active`,
 `signalweave_maintenance_targets{node}`, `signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
@@ -509,7 +512,7 @@ claim; it stays experimental until a real run is recorded in research/HARDWARE-B
 
 ## Needs attention
 
-The top of the dashboard's Overview says "Nothing is currently flagged", or lists what is wrong, grouped by node, each with one sentence and
+The top of the dashboard's Overview says "Nothing is currently flagged" (or, with an advisory standing, "No problem is flagged, but there are advisories below"), or lists what is wrong, grouped by node, each with one sentence and
 one step to take. It needs no log reading; the same list is `GET /api/attention` (any signed-in user). Rules:
 
 - A problem is listed only after it has lasted a while (a failed or erroring sensor 1 minute, a degraded one or a

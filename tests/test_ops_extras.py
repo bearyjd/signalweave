@@ -304,3 +304,62 @@ def test_flagged_readings_are_not_baseline_evidence():
     assert unusual_bands(history(10, -60.0) + new2, now)["status"] == "not_enough_data"
     # an uncalibrated history is not compared with calibrated readings
     assert unusual_bands(old + recent(-40.0), now)["status"] == "not_enough_data"
+
+
+# -- the "needs attention" signals agree with the dashboard while an advisory stands ------------------------
+def test_prometheus_is_not_clear_while_an_advisory_stands():
+    adv = [{"node": "n1", "cause": "restart_loop"}]
+    for status in ("clear", "ignored"):
+        out = opsmetrics.lines(report(status=status, nodes=[]), None, adv)
+        assert 'signalweave_attention_status{state="advisory"} 1' in out
+        assert 'signalweave_attention_status{state="clear"} 0' in out
+        assert 'signalweave_attention_status{state="ignored"} 0' in out
+    out = opsmetrics.lines(report(status="clear", nodes=[]), None, [])  # nothing standing: clear stays clear
+    assert 'signalweave_attention_status{state="clear"} 1' in out
+    assert 'signalweave_attention_status{state="advisory"} 0' in out
+    out = opsmetrics.lines(report(status="attention"), None, adv)  # a problem outranks an advisory
+    assert 'signalweave_attention_status{state="attention"} 1' in out
+    assert 'signalweave_attention_status{state="advisory"} 0' in out
+    out = opsmetrics.lines(report(status="checking", nodes=[]), None, adv)  # checking is never turned into clear
+    assert 'signalweave_attention_status{state="checking"} 1' in out
+    assert 'signalweave_attention_status{state="advisory"} 0' in out
+
+
+def test_home_assistant_is_on_during_a_restart_loop_and_has_an_advisory_count(tmp_path):
+    now = datetime.now(timezone.utc)
+    core = CoreService(str(tmp_path / "c.db"), profile="production")
+    say(core, "n1", "n1-supervisor", "node.status", now - timedelta(minutes=1),
+        {"remote_settings": False, "commands_refused": 0, "restarts_recent": 3, "restart_backoff_s": 40.0})
+    msgs = dict(homeassistant.messages(core, now, ZoneInfo("UTC")))
+    assert msgs["signalweave/v1/state/attention_errors"] == "0"
+    assert msgs["signalweave/v1/state/attention_warnings"] == "0"
+    assert msgs["signalweave/v1/state/advisories"] == "1"
+    assert msgs["signalweave/v1/state/needs_attention"] == "ON"  # as the dashboard's "Worth a look"
+    cfg = json.loads(msgs["homeassistant/sensor/signalweave_advisories/config"])
+    assert cfg["state_topic"] == "signalweave/v1/state/advisories"
+    core.close()
+
+
+def test_home_assistant_counts_the_drift_advisory(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    core = CoreService(str(tmp_path / "c.db"), profile="production")
+    say(core, "n1", "cam", "sensor.health", now - timedelta(minutes=2), {"state": "ok"})
+    drift = {"status": "drift", "direction": "higher", "text": "t", "fix": "f"}
+    monkeypatch.setattr(homeassistant, "drift_for", lambda core, now, tz: drift)
+    msgs = dict(homeassistant.messages(core, now, ZoneInfo("UTC")))
+    assert msgs["signalweave/v1/state/advisories"] == "1" and msgs["signalweave/v1/state/needs_attention"] == "ON"
+    monkeypatch.setattr(homeassistant, "drift_for", lambda core, now, tz: {"status": "steady"})
+    msgs = dict(homeassistant.messages(core, now, ZoneInfo("UTC")))
+    assert msgs["signalweave/v1/state/advisories"] == "0" and msgs["signalweave/v1/state/needs_attention"] == "OFF"
+    core.close()
+
+
+def test_home_assistant_drift_failure_leaves_the_rest_working(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    core = CoreService(str(tmp_path / "c.db"), profile="production")
+    def boom(*a):
+        raise RuntimeError("x")
+    monkeypatch.setattr(homeassistant, "baseline_drift", boom)
+    msgs = dict(homeassistant.messages(core, now, ZoneInfo("UTC")))
+    assert msgs["signalweave/v1/state/advisories"] == "0" and "signalweave/v1/state/arrivals_today" in msgs
+    core.close()

@@ -362,10 +362,12 @@ function renderAttention(a) {
   const ignoredCount = a.nodes.reduce((n, g) => n + g.issues.filter((i) => i.ignored).length, 0);
   // After core was away the list is not "clear" about nodes it has not heard from since: one fixed line, from the server
   const checking = a.checking ? el("p", a.checking.text, "muted checking") : null;
+  const advisoryCount = (a.advisories || []).length;  // never say "nothing flagged" (green) above an advisory
   if (!live.length) {
     if (checking) box.append(checking);
     else if (a.nodes_seen === 0) box.append(el("p", "No node has reported yet, so nothing can be checked.", "muted"));
     else if (ignoredCount) box.append(el("p", `Nothing new needs attention. ${ignoredCount} ignored item${ignoredCount === 1 ? "" : "s"} below.`, "muted"));
+    else if (advisoryCount) box.append(el("p", "No problem is flagged, but there are advisories below.", "muted"));
     else box.append(el("p", "Nothing is currently flagged.", "ok"));
   }
   for (const g of live) {

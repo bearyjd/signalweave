@@ -362,8 +362,10 @@ def advisory_panel(page, tab, role: str) -> None:
     check(f"{role} advisories: markup in a node name or text stays text",
           "<b>edge-3</b>" in texts[0] and "<img" in texts[0] and box.locator("img, b").count() == 0
           and page.evaluate("() => window.pwned === undefined"), texts[:1])
-    check(f"{role} advisories: nothing flagged is still said, and there is no ignore button",
-          "Nothing is currently flagged." in box.inner_text() and box.locator("button").count() == 0,
+    check(f"{role} advisories: no problem is flagged, not 'nothing is flagged', and no ignore button",
+          "No problem is flagged, but there are advisories below." in box.inner_text()
+          and FLAGGED_NONE not in box.inner_text() and box.locator("p.ok").count() == 0
+          and box.locator("button").count() == 0,
           box.inner_text()[:80])
     answer[0] = made_up([])
     refresh()

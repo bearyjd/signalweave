@@ -729,6 +729,14 @@ mutants and the time table are untouched. The price: no ignore, no history ("sin
 reflects only the latest report, so a node that goes silent has it hidden (its `node_offline` item speaks) and a node
 in maintenance too. The cost of reversing is low: a field of one route and a list of two causes.
 
+**One answer to "is anything standing?".** The dashboard, Home Assistant and Prometheus must not disagree. Rule: an
+advisory is not a problem, but no summary signal may say "clear" while one stands. The dashboard says "No problem is
+flagged, but there are advisories below" (not the green "Nothing is currently flagged"); `needs_attention` in Home
+Assistant is on for any problem, warning or advisory, with an `advisories` number to tell them apart; Prometheus
+`signalweave_attention_status` has a state `advisory` that replaces `clear` and `ignored` (never `checking` or
+`attention`) while one stands. Home Assistant computes the drift advisory itself with the same function and the same
+5-minute keep as the dashboard (a failing check counts as none).
+
 **The loop guard.** Restarting a crashed edge is the service manager's job (systemd `Restart=on-failure`, compose
 `restart: unless-stopped`); the edge adds a memory of its own starts (a small file beside the spool; wall-clock UTC
 stamps, ages by `seconds_since`, a stamp ahead of now is dropped so a stepped clock fails open) and, from the third

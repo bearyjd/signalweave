@@ -445,6 +445,15 @@
   per-hour drift or automatic baseline reset; "what can I see" diagnostic and 24 h sensor strip (health-ops-8) not built; bounded restarts of a
   failed adapter inside the edge (health-ops-3 asks for restart of an adapter) was not added: the loop guard covers the process, a refused
   plugin stays refused, an ordinary plugin already restarts after `restart_after_s`; real-hardware behaviour of any restart needs a measurement.
+  Review round 2 (2026-12-19), merged integration/auto (W11's ADR renumbered 0022; W10 keeps 0021). Two findings fixed, each with a test that
+  failed first: (F1) the Overview no longer says the green "Nothing is currently flagged." above a "Worth a look" advisory, it says "No problem is
+  flagged, but there are advisories below." (two smoke checks, admin and viewer; with the fix removed both fail, 203 passed 2 failed); (F2) the
+  three "is anything standing" signals now agree: Home Assistant `Needs attention` is on for a problem, warning or advisory and has an
+  `Advisories (worth a look)` number (HA now computes the drift advisory itself, same function, 5 min keep), Prometheus
+  `signalweave_attention_status` has a state `advisory` that replaces `clear`/`ignored` while one stands (never `checking`/`attention`). Design
+  choice, in ADR-0022: an advisory is not a problem but no summary may say clear beside one. A restart loop on a node now turns the HA problem
+  sensor on, which it did not before. Checked: 1473 passed, 11 skipped in the full suite; smoke 205 passed, 0 failed, 3 not run (masked-zone) on a
+  fresh 30-day simulated database; HA still checked against the discovery format only, not a running Home Assistant.
 - [x] W10 live detection overlay and suggested zones (research/MARKET-AND-UX.md section 4; camera-setup-5, camera-setup-3; ADR-0021), 2026-12-18,
   on branch `feature/w10-overlay-zones`. EXPERIMENTAL; simulated tracks only, no real camera, labelled "experimental, a suggestion, check it".
   Deviation from the plan, on purpose: stored `vision.*` events hold no position (zone, random track id, direction, dwell only), so the
