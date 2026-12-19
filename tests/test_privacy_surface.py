@@ -661,3 +661,30 @@ def test_the_preview_changes_nothing(core):
     audit_before, total = core.audit_log(), count(core)
     ps.level_preview(core, "minimal", T0)
     assert core.audit_log() == audit_before and count(core) == total and ps.retention_level(core) == "standard"
+
+
+def test_forget_keeps_the_withdrawal_notice_so_a_late_copy_is_still_refused(core):
+    describe(core, "n1", "pres1", "presence")
+    ps.set_consent(core, "n1", "pres1", 30, T0, "ann")
+    ps.consent_sweep(core, d(31))
+    assert _presence(core, d(31, minutes=1), d(31, minutes=1), present=False, withdrawn=True) == "accepted"
+    since, until = format_ts(d(30)), format_ts(d(33))
+    n = ps.forget_count(core, since=since, until=until)["count"]
+    ps.forget(core, d(32), "ann", expect=n, since=since, until=until)
+    assert core.db.execute("SELECT COUNT(*) FROM presence_withdrawals").fetchone()[0] == 1
+    assert _presence(core, d(2), d(32)) == "rejected"
+
+
+def test_an_expired_consent_can_be_renewed_after_the_adapter_record_is_swept(core):
+    describe(core, "n1", "gps0")
+    ps.set_consent(core, "n1", "gps0", 30, T0, "ann")
+    ps.consent_sweep(core, d(31))
+    core.apply_retention(d(45))
+    for step in (0, 1):  # a long jump is confirmed by a second reading in step
+        ps.clock(core, d(45, minutes=step), advance=True)
+    assert ("n1", "gps0") not in ps.known_sensors(core)
+    assert ps.consents_view(core, d(45))["consents"][0]["state"] == "expired"
+    ps.set_consent(core, "n1", "gps0", 30, d(45, minutes=2), "ann")
+    assert ps.consents_view(core, d(45, minutes=2))["consents"][0]["state"] == "active"
+    with pytest.raises(ValueError):
+        ps.set_consent(core, "n9", "nope", 30, d(45, minutes=2), "ann")

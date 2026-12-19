@@ -178,7 +178,9 @@ def set_consent(c, node: str, sensor: str, days: int, now: datetime, actor: str)
     does that with the ordinary adapter switch."""
     if days not in CONSENT_DAYS:
         raise ValueError(f"days must be one of {', '.join(map(str, CONSENT_DAYS))}")
-    if (node, sensor) not in known_sensors(c):
+    # a sensor the consent stopped no longer describes itself, and its adapter record is swept after a week:
+    # one that already has a consent record can still be renewed
+    if (node, sensor) not in known_sensors(c) and _key(node, sensor) not in _records(c):
         raise ValueError("unknown sensor")
     eff, trusted = _clock(c, now, advance=True)
     if not trusted:  # the stretched deadline would outlive the real one; the next reading in step confirms the clock
@@ -435,15 +437,8 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
         if n != expect:
             raise ForgetChanged(f"the data changed since the count: now {n}")
         c.db.execute(f"DELETE FROM events WHERE {where}", args)
-        if not sensor and not zone:  # enrolment withdrawal notices are only ever tied to time
-            clauses, targs = [], []
-            if since:
-                clauses.append("ts>=?")
-                targs.append(sort_key(since))
-            if until:
-                clauses.append("ts<?")
-                targs.append(sort_key(until))
-            c.db.execute("DELETE FROM presence_withdrawals WHERE " + " AND ".join(clauses), targs)
+        # presence_withdrawals rows are kept: they hold only a node and an enrolment label, and they are what refuses
+        # a late copy of a withdrawn person's events; retention sweeps them with the events they guard against
         # the record goes in before the one commit: a failed insert undoes the deletion, so nothing is deleted
         # without its record, and the caller is not left with an error for a deletion that happened
         c._audit_row(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
