@@ -26,6 +26,7 @@ from signalweave_analytics import (
     hour_of_week_heatmap,
     incomplete_days,
     learning_progress,
+    not_measured_digest,
     occupancy_series,
     outages,
     rain_by_day,
@@ -219,6 +220,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return hour_of_week_baseline(a["evs"], z, skip=a["today"], strata=a["strata"], outages=a["spans"],
                                      span=(min(daily), max(daily)) if daily else None)
 
+    def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
+        """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
+        as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
+        latest: dict[tuple[str, str], dict] = {}
+        for e in c.events("sensor.adapter", synthetic=synthetic):
+            latest[e["node_id"], e["sensor_id"]] = e["metadata"]
+        cams = [m for m in latest.values() if m.get("vision_events") is True]
+        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
+
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                 source: str = Query("all", pattern="^(all|real|simulated)$"),
@@ -231,6 +241,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
         dwell = dwell_durations(evs)
         occupancy = occupancy_series(evs, tz=z)
+        nd = needs_detector(c, syn)
+        base = baseline(a, z)
+        if nd:  # no vehicle events can exist: a typical 0 would be a claim, so no cell has a value
+            base = {**base, "all": [[None] * 24 for _ in range(7)]}
+        base["measured"] = not nd
         # provenance covers every span a figure uses: the window, and the week `vehicles_present` looks back over
         since = min(a["since"], window(c, PRESENT_SPAN_DAYS * 24))
         counts = c.synthetic_counts(since)
@@ -252,9 +267,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             "visits": len(dwell),
             "occupancy": dict(list(occupancy.items())[-48:]),
             "busiest_hours": sorted(occupancy.items(), key=lambda kv: -kv[1])[:5],
-            "baseline_hour_of_week": baseline(a, z),
+            "baseline_hour_of_week": base,
+            "needs_detector": nd,
             "outage_rule": OUTAGE_RULE,
-            "anomalies": detect_anomalies(daily, incomplete_days=skip, wet_days=a["strata"]),
+            "anomalies": [] if nd else detect_anomalies(daily, incomplete_days=skip, wet_days=a["strata"]),
             "incomplete_days": sorted(skip & set(daily)),
         }
 
@@ -269,19 +285,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         a = analysis(c, DIGEST_HISTORY_DAYS, z, syn)
         daily = a["daily"]
         first = date.fromisoformat(min(daily)) if daily else None
-        out = build_digest(a["evs"], z, now=reference(c), outage_list=a["outages"], first_day=first, hours=hours)
+        nd = needs_detector(c, syn)
+        out = (not_measured_digest(z, now=reference(c), hours=hours) if nd else
+               build_digest(a["evs"], z, now=reference(c), outage_list=a["outages"], first_day=first, hours=hours))
         counts = c.synthetic_counts(a["since"])
         return {"source": source, "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
-                "experimental": True, **out}
-
-    def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
-        """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
-        as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
-        latest: dict[tuple[str, str], dict] = {}
-        for e in c.events("sensor.adapter", synthetic=synthetic):
-            latest[e["node_id"], e["sensor_id"]] = e["metadata"]
-        cams = [m for m in latest.values() if m.get("vision_events") is True]
-        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
+                "experimental": True, "needs_detector": nd, **out}
 
     @app.get("/api/progress")
     def progress(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),

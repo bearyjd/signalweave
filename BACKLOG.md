@@ -463,3 +463,11 @@
   real scene (guesses, checked only on synthetic tracks); more than one camera (`/api/preview` is one frame, so both are offered for one);
   survival of counts across a restart (they are lost); static-object ignore areas (camera-setup-3's second half) and the plan's 5-minute grid
   cadence; the overlay lags by the preview period (about 2 s on the edge, 10 s in the page).
+
+- [x] W6 follow-up: digest and 7x24 grid no longer claim zeros from a motion-only camera, 2026-12-19. Review finding F1 (the digest and
+  the baseline ignored `needs_detector`). Now `/api/digest` and `/api/summary` carry `needs_detector` (same rule as `/api/progress`,
+  per source); the digest is `not_measured_digest` (arrivals and dwell null, hours `not_measured`, one fixed sentence), the grid has
+  `measured: false` with null cells shown as `n/a`, unusual days are empty. Tests written first (3 failed, then passed):
+  tests/test_first_run_api.py (motion-only, vehicle-capable unchanged, follows the source). Browser: a real motion-only camera database
+  on its own API (168 cells `n/a`, aria-labels, no "Arrivals: 0"), and the smoke has a check for it that runs only on such data. Not
+  verified: a real camera that is switched from motion to a detector midway (history from before the switch stays 0 in the daily data).

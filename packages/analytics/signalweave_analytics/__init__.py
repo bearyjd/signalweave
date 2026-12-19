@@ -1,5 +1,5 @@
 from .baseline import detect_anomalies
-from .digest import build_digest, hour_report
+from .digest import build_digest, hour_report, not_measured_digest
 from .metrics import (
     arrivals_by_day,
     dwell_durations,
@@ -23,6 +23,7 @@ from .spans import RULE as OUTAGE_RULE
 from .spans import Spans
 
 __all__ = [
+    "not_measured_digest",
     "arrivals_by_day", "build_digest", "detect_anomalies", "dwell_durations", "hour_of_week_baseline",
     "hour_of_week_heatmap", "hour_report", "incomplete_days", "learning_progress", "local_time",
     "occupancy_series", "OUTAGE_RULE", "outages", "rain_by_day", "rain_totals", "sensor_health", "Spans",

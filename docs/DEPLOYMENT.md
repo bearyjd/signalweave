@@ -228,6 +228,11 @@ one tab stop; arrow keys, Home and End move between cells. "Last 24 hours" is `G
 arrivals, typical stay, the unusual hours with an expected range, the hours not judged, and the sensors with gaps, in fixed
 sentences. It is computed on each request and stored nowhere; **nothing is sent** (no email, push, webhook or MQTT): delivery
 needs an owner decision (research/MARKET-AND-UX.md 4.3).
+A motion-only camera (its own `sensor.adapter` description says `vehicle_events` false) counts no arrivals, so a zero from it is
+not data. For a source whose cameras are all like that, `/api/digest` returns `needs_detector: true`, `arrivals` and
+`dwell_median_s` null, every hour `not_measured` and one sentence that says "not measured" with the command to switch
+the detector; `/api/summary` returns `needs_detector: true`, `baseline_hour_of_week.measured: false` with no value in any cell
+(the grid shows `n/a`, "not measured" in the `aria-label`) and no unusual days. A node that does not say what it emits is not judged.
 The outage rule (the `rule` field, one place in `signalweave_analytics/spans.py`): an hour is *incomplete* when a camera
 reported failure, or sent no report for more than 30 minutes, during any part of it (a report that ends the stretch at the
 hour's first instant does not count). An incomplete hour is never called unusual, and it is left out of the typical value of

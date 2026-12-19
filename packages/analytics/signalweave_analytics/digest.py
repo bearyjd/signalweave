@@ -141,3 +141,22 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, outage_list: li
             "hours": report, "counts": {k: counts[k] for k in
                                         ("normal", "unusual_high", "unusual_low", "incomplete", "insufficient_data")},
             "unusual": unusual, "gaps": gaps, "rule": RULE, "lines": lines}
+
+
+NOT_MEASURED = ("not measured: the camera reports motion only, so no arrivals are counted. "
+                "Switch it with: firstrun use <camera id> camera --set detector=yolox --set model=<model file> "
+                "(docs/DEPLOYMENT.md, First run).")
+
+
+def not_measured_digest(tz: tzinfo, *, now: datetime, hours: int = 24) -> dict[str, Any]:
+    """The digest of a source whose cameras cannot emit vehicle events: the same shape as `build_digest`, with no
+    count, no verdict and no dwell. A zero here would be a claim the sensor cannot make."""
+    end = hour_floor(now, tz)
+    start = end - hours * HOUR
+    rows = [{"start": format_ts(h), "local": h.astimezone(tz).strftime("%Y-%m-%d %H:00"), "count": None,
+             "status": "not_measured", "expected": None} for h in (start + k * HOUR for k in range(hours))]
+    return {"window": {"start": format_ts(start), "end": format_ts(end), "hours": hours, "timezone": str(tz)},
+            "arrivals": None, "camera_report_hours": 0, "visits": 0, "dwell_median_s": None, "hours": rows,
+            "counts": {k: 0 for k in ("normal", "unusual_high", "unusual_low", "incomplete", "insufficient_data")},
+            "unusual": [], "gaps": [], "rule": RULE,
+            "lines": [f"Arrivals, typical stay and unusual hours: {NOT_MEASURED}"]}

@@ -67,12 +67,13 @@ def test_digest_with_a_camera_outage(tmp_path):
     down_from, down_to = end - 10 * HOUR + timedelta(minutes=5), end - 8 * HOUR - timedelta(minutes=5)
 
     def populate(core):
-        t = end - timedelta(days=21)  # beats on the quarter hours: the silence runs from end-10h to end-8h
+        # 28 days: three earlier same-weekday days whatever the weekday
+        t = end - timedelta(days=28)  # beats on the quarter hours: the silence runs from end-10h to end-8h
         while t < now - timedelta(minutes=1):
             if not down_from < t < down_to:
                 put(core, "sensor.health", t, {"state": "ok", "poll_ms": 1.0})
             t += timedelta(minutes=15)
-        day = end - timedelta(days=21)
+        day = end - timedelta(days=28)
         n = 0
         while day < end:
             quiet = (end - 3 * HOUR <= day < end - 2 * HOUR) or (end - 10 * HOUR <= day < end - 8 * HOUR)

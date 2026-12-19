@@ -616,7 +616,9 @@ function drawBaseline(s, progress) {
   const b = s.baseline_hour_of_week, grid = $("#baseline"), max = Math.max(1, ...b.all.flat().map((v) => v ?? 0));
   const ready = b.all.flat().filter((v) => v !== null).length;
   const hw = progress.features.find((f) => f.id === "hour_of_week");
-  $("#baselinenote").textContent = `${ready} of 168 hours have a typical value. ${hw ? hw.text : ""}`;
+  const unmeasured = b.measured === false;  // a motion-only camera: no cell may say 0
+  $("#baselinenote").textContent = unmeasured ? `Not measured: ${hw ? hw.text : "the camera cannot count vehicles."}`
+    : `${ready} of 168 hours have a typical value. ${hw ? hw.text : ""}`;
   grid.replaceChildren();
   const head = el("tr"); head.setAttribute("role", "row"); head.append(el("th", s.timezone));
   head.firstChild.setAttribute("role", "columnheader");
@@ -628,10 +630,11 @@ function drawBaseline(s, progress) {
     for (let h = 0; h < 24; h++) {
       const v = b.all[i][h], n = b.cell_days.all[i][h], lost = b.outage_hours.all[i][h];
       const left = lost ? `; ${lost} day(s) left out because a camera was down or silent` : "";
-      const td = el("td", v === null ? "?" : SHOWN(v) + (lost ? "*" : ""), v === null ? "learning" : "");
+      const td = el("td", unmeasured ? "n/a" : v === null ? "?" : SHOWN(v) + (lost ? "*" : ""), v === null ? "learning" : "");
       td.setAttribute("role", "gridcell");
       td.tabIndex = i === 0 && h === 0 ? 0 : -1;
-      td.setAttribute("aria-label", v === null
+      td.setAttribute("aria-label", unmeasured ? `${day} ${h}:00: not measured, the camera reports motion only`
+        : v === null
         ? `${day} ${h}:00: still learning, ${n} of ${b.min_days} days${left}`
         : `${day} ${h}:00: typical ${SHOWN(v)} arrivals, from ${n} days${left}`);
       if (v !== null) td.style.background = `color-mix(in srgb, var(--accent) ${Math.round(80 * v / max)}%, transparent)`;

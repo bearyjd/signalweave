@@ -1028,7 +1028,8 @@ def analytics_cards(page, tab, role: str) -> None:
             source = "all"
         s, d = get(f"/api/summary?days=90&source={source}"), get(f"/api/digest?source={source}")
         b = s["baseline_hour_of_week"]
-        want = [("?" if v is None else (str(int(v)) if v == int(v) else f"{v:.1f}")
+        measured = b.get("measured") is not False
+        want = [("n/a" if not measured else "?" if v is None else (str(int(v)) if v == int(v) else f"{v:.1f}")
                  + ("*" if b["outage_hours"]["all"][r][h] else ""))
                 for r, row in enumerate(b["all"]) for h, v in enumerate(row)]
         page.wait_for_function(
@@ -1043,6 +1044,13 @@ def analytics_cards(page, tab, role: str) -> None:
         check(f"{tag}: the grid has 7 rows of 24 cells, each with a text and an aria-label",
               page.locator("#baseline tr").count() == 8 and cells.count() == 168 and all(want)
               and all(a.strip() for a in labels))
+        if not measured:  # a motion-only camera: nothing is a zero, nothing is learning
+            check(f"{tag}: not measured says so in every cell and in the digest, and shows no zero count",
+                  all(t == "n/a" for t in want) and all("not measured" in a for a in labels)
+                  and d["needs_detector"] and d["arrivals"] is None
+                  and not any(ln.startswith("Arrivals: 0") or ln == "Unusual hours: none." for ln in d["lines"])
+                  and all("not measured" in ln for ln in d["lines"]), d["lines"])
+            continue
         learning = [i for i, v in enumerate(want) if v == "?"]
         check(f"{tag}: a learning cell says '?' and 'still learning'; a ready cell says its typical value",
               all("still learning" in labels[i] for i in learning)
