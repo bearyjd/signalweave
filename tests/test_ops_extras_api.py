@@ -108,12 +108,15 @@ def test_metrics_carry_the_new_states_and_keep_the_token(tmp_path):
 
 
 def rf_data(core, loud=True):
+    """The newest readings share one instant, and each earlier day has one at the same time of day (UTC), so that they
+    fall in the same hour cell wherever in the hour the test runs (it failed in an hour's first 20 minutes)."""
+    t0 = NOW - timedelta(seconds=2)
     for d in range(1, 11):
-        for back in (3, 10, 18, 25):  # the UTC hours the newest readings fall in, whichever side of the hour they are
-            put(core, "n1", "rf", "rf.band_power", NOW - timedelta(minutes=back, days=d),
+        for _ in range(4):
+            put(core, "n1", "rf", "rf.band_power", t0 - timedelta(days=d),
                 {"band": "band-a", "power_dbm": -70.0, "noise_floor_dbm": -100.0, "occupancy": 0.1})
-    for i in range(4):
-        put(core, "n1", "rf", "rf.band_power", NOW - timedelta(minutes=5 * (i + 1)),
+    for _ in range(4):
+        put(core, "n1", "rf", "rf.band_power", t0,
             {"band": "band-a", "power_dbm": -50.0 if loud else -70.0, "noise_floor_dbm": -100.0, "occupancy": 0.1})
 
 
