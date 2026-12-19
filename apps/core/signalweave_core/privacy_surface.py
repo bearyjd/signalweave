@@ -1,4 +1,4 @@
-"""The privacy surface (ADR-0020): what this install stores and for how long, retention levels, consent that
+"""The privacy surface (ADR-0022): what this install stores and for how long, retention levels, consent that
 expires, and forgetting data by range, sensor or zone.
 
 Nothing here stores new personal data. Consent records hold a node id, a sensor id (both label-shaped, validated

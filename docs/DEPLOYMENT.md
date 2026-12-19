@@ -352,6 +352,11 @@ An admin can switch adapters on and off and redraw camera zones from the dashboa
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
 nodes". A command that is not answered within an hour expires.
+- **Result per node, and revert (ADR-0020):** Admin shows each node's newest change as Applied, Refused by the
+  node (with its reason), No answer yet, or Timed out. An admin can press Revert on a change the node applied: that
+  sends a new command with the value the node reported before (never a repeat of the old command), and shows its own
+  result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
+  sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
 - **Upgrading an existing deployment:** run `scripts/init_secrets.py secrets` again on the server (it only adds
   the new keys and ACL lines), then restart the broker and recreate core and the API. Core now mounts
   `secrets/commands`, so it will not start until that directory exists.
@@ -366,6 +371,53 @@ nodes". A command that is not answered within an hour expires.
   restart. Delete that file on the node to go back to what `edge.toml` says.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
+
+## Detection overlay and suggested zones (experimental)
+
+Both need the camera preview (`preview_path` on the camera and the same path as `SW_PREVIEW_PATH` for the API, one
+camera) and are in "Edit zones" of the "Property zones" card, admins only. Nothing here says how well the camera
+detects; every part is labelled "experimental, a suggestion, check it", and the limits below are not measured.
+
+- **Detections on the frame.** After ticking "Draw over the camera preview", a second option (off by default) draws the
+  boxes of the latest detections and their class name (person, vehicle, animal, package, motion) over the masked frame,
+  from numbers the API sends (`GET /api/preview/detections`); no extra picture, no face, no id. Boxes touching a privacy
+  mask are not sent. It is refreshed with the preview (about every 10 s), so it lags the real scene.
+- **Suggested zones.** "Suggest zones" asks the server for up to 3 rectangles where tracks tended to start, stop or stand
+  still (`GET /api/zones/suggestions`), drawn dashed. "Accept into the editor" adds one as a zone named "Suggested 1"
+  and so on; you can then Remove it, add others and Send as usual, nothing is sent before. "Discard" drops it. A
+  suggestion is a rough guess from coarse counts, not a recommendation: check each one against the frame. The counts
+  cover only what this camera adapter has seen since it started, at most 72 hours, in its memory (a restart empties
+  them), so a new camera suggests nothing yet. Rectangles on an existing zone are left out.
+- Needs a fresh frame: after about 60 s without one, both answer "not available". Not measured: any real camera, a
+  moving camera, a busy or very quiet scene, or how often a suggestion is useful. See ADR-0021 and docs/PRIVACY.md.
+
+## Zone presets and the walk test (experimental)
+
+Both are in the dashboard's "Property zones" card (operators see them, admins change things). They are setup aids,
+not a measurement of the camera: nothing here says how well it detects, only whether it produced events in each zone
+during one walk.
+
+- **Presets.** In "Edit zones", the preset list (Driveway, Porch, Yard, Street edge, Gate; a closed list in
+  `signalweave_events/zone_presets.py`, served by `GET /api/zones/presets`) places a ready shape as the corners being
+  drawn and fills the name. The shapes are design judgement for a typical front view: undo or clear corners and click
+  the real ones before adding the zone. A preset is sent like any zone (ADR-0010) and the node checks it again. Names
+  you type yourself keep the zone-name rule.
+- **Walk test.** An admin picks a camera and presses "Start walk test"; for 5 minutes each zone shows "Not seen yet"
+  until a vision event of that camera (any `vision.*` type, simulated or real) arrives with that zone, then "Seen"
+  with a count (at most 999). "Stop walk test" ends it early; a finished result stays 24 hours. When every zone
+  stayed empty the wording is the needs-attention one for a quiet sensor (`no_data` in `signalweave_core/attention.py`);
+  when only some did, a fixed sentence says to check that the zone covers where you walked (no new cause, and the test
+  raises no item on the panel). The result is the same fixed text for everyone: no image, face,
+  track or identity is stored or returned, and a zone the camera masks is never reported, so it is never listed or
+  counted. API: `GET /api/walktests` (operator), `POST /api/walktests` and `/stop` with `{node, sensor}` (admin;
+  audit records `walktest.started` and `walktest.stopped`). The state is one row of `settings`.
+- Time. Which events belong to a test is decided by arrival order at core and core's receipt clock, not a node's
+  timestamp, except that an event stamped more than 2 minutes before the start is a replay (a spool flush after a
+  reconnect) and is not counted; a node clock far behind therefore shows "not seen". The length of a test is core's own clock via
+  `attention._age`: if core's clock steps back, or core is away for longer than the test, it reads as finished, never
+  as running for longer. Start it again.
+- Not claimed: no accuracy, range or false-alarm figure. Real cameras are untested here (synthetic events only);
+  treat it as experimental until a real walk has been recorded in research/HARDWARE-BENCHMARKS.md.
 
 ## Home Assistant
 Start core with `SW_HOMEASSISTANT=1`. In Home Assistant add the MQTT integration: broker = the server,
@@ -621,7 +673,7 @@ resource limits (set them after measuring real workloads).
 ## Privacy controls (experimental)
 
 The Overview shows "What this install stores" to every signed-in role: retention days per category, whether identifiers
-are stored, and when each consent ends. Admins get "Privacy controls" on the Admin tab (ADR-0020):
+are stored, and when each consent ends. Admins get "Privacy controls" on the Admin tab (ADR-0022):
 
 - *Retention level* `minimal`, `standard` or `extended` sets the days table; it applies at the next sweep and never brings
   back what was already deleted.

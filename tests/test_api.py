@@ -41,7 +41,8 @@ def client(app, role=None):
 
 
 @pytest.mark.parametrize("path", ["/api/events", "/api/summary", "/api/sensors", "/api/rf", "/api/storage",
-                                  "/api/audit", "/api/retention", "/api/preview", "/api/me",
+                                  "/api/audit", "/api/retention", "/api/preview", "/api/preview/detections",
+                                  "/api/zones/suggestions", "/api/me",
                                   "/api/export?since=2026-01-01T00:00:00Z&until=2026-02-01T00:00:00Z"])
 def test_data_routes_require_a_session(app, path):
     assert client(app).get(path).status_code == 401

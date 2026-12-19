@@ -62,11 +62,12 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
 LEFTOVERS = """() => [
-  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "storage", "nodes", "adapters", "cmdmsg", "commands",
+  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
+      "cmdmsg", "commands", "pushresults",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "lab", "maintnode", "maintmsg"]
       .filter((id) => document.getElementById(id).textContent),
-  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #previewcard, "
+  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
                                    + "#maintenancetools, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
@@ -483,6 +484,47 @@ def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
         bad_responses.remove((500, "/api/logout"))
 
 
+def revert_push_check(page, tab):
+    """A push the node applied (seeded straight into core's database, SW_CORE_DB: no node is connected here) can be
+    reverted from the dashboard, as a new command."""
+    db, py = os.environ.get("SW_CORE_DB"), os.environ.get("SW_CORE_PYTHON")
+    if not (db and py):
+        not_run("write: an applied push is reverted from the dashboard", "SW_CORE_DB and SW_CORE_PYTHON are not set")
+        return
+    adapters = page.request.get(URL + "/api/adapters").json()
+    node, sensor = adapters[0]["node_id"], adapters[0]["sensor_id"]
+    seed = """
+import json, sys
+from datetime import datetime, timezone
+from signalweave_core import CoreService
+from signalweave_events import make_event
+db, node, sensor = sys.argv[1:]
+core, when = CoreService(db), datetime.now(timezone.utc)
+seq = core.queue_command(node, {"adapters": {sensor: {"enabled": False}}}, when, "seed",
+                         previous={"adapters": {sensor: {"enabled": True}}})
+reply = make_event(sensor_id=node + "-supervisor", node_id=node, event_type="node.command", when=when,
+                   adapter="synthetic", synthetic=True, event_id="smoke-%d" % seq, retention_category="long",
+                   metadata={"seq": seq, "result": "applied"})
+assert core.ingest(json.dumps(reply.to_dict()), when) == "accepted"
+print(seq)
+"""
+    import subprocess
+
+    seq = int(subprocess.run([py, "-c", seed, db, node, sensor], check=True, capture_output=True, text=True).stdout)
+    tab("Overview")
+    tab("Admin")
+    row = page.locator("#commands tr", has_text="seed")
+    check("write: an applied push shows Applied and a Revert button",
+          "Applied" in row.inner_text() and row.locator("button:has-text('Revert')").count() == 1, row.inner_text())
+    page.once("dialog", lambda d: d.accept())
+    row.locator("button:has-text('Revert')").click()
+    expect(page.locator("#cmdmsg")).to_contain_text("Revert sent")
+    expect(page.locator("#commands")).to_contain_text(f"revert of {seq}")
+    check("write: after the revert the old row has no Revert button and the per-node result is pending",
+          page.locator("#commands tr", has_text="seed").locator("button:has-text('Revert')").count() == 0
+          and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
+
+
 def role_handover(page, tab, signed_out: list[bool]) -> None:
     """An admin signs out with a refresh still loading, then a viewer signs in without reloading the page."""
     requests: list[str] = []
@@ -583,6 +625,14 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.unroute("**/api/preview")
 
 
+def settle(page, condition: str) -> None:
+    """Wait up to 15 s for a condition that a slow refresh makes true; a check that follows reports if it never was."""
+    try:
+        page.wait_for_function(f"() => {condition}", timeout=15000)
+    except Exception:  # noqa: BLE001 - the check after this call fails with its own message
+        pass
+
+
 def preview_editor(page, tab, signed_out: list[bool]) -> None:
     """The zone editor drawn over the preview: overlapping refreshes, failed frames, saving, reload, sign-out.
     The preview and the settings push are answered here, so nothing is written to the server."""
@@ -654,6 +704,7 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     # a request that fails, and a frame that cannot be drawn, leave no old frame behind
     mode[0] = "abort"
     refresh()
+    settle(page, "document.getElementById('previewcard').hidden")  # a slow refresh (much data) is waited for
     page.wait_for_timeout(800)
     gone = (page.locator("#preview").get_attribute("src") is None and backdrop.count() == 0
             and page.locator("#zoneoverlayrow").is_hidden() and page.locator("#previewcard").is_hidden())
@@ -663,6 +714,7 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     expect(page.locator("#zoneoverlayrow")).to_be_visible()
     mode[0] = "garbage"
     refresh()
+    settle(page, "document.getElementById('zoneoverlayrow').hidden")
     page.wait_for_timeout(800)
     check("preview editor: no stale frame after a frame that cannot be drawn",
           backdrop.count() == 0 and page.locator("#zoneoverlayrow").is_hidden())
@@ -751,9 +803,340 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     page.unroute("**/api/nodes/*/settings")
 
 
+SHOWN_EXTRAS = """() => [document.querySelectorAll('#zones-map rect.detbox').length,
+  document.querySelectorAll('#zones-map polygon.suggestion').length, document.querySelector('#zoneboxes').checked,
+  document.querySelectorAll('#zonesuggestlist li').length, document.querySelector('#zonesuggestnote').textContent]"""
+
+
+def texts(page, selector: str) -> list[str]:
+    """The text of SVG elements (they have no innerText)."""
+    return page.locator(selector).evaluate_all("els => els.map((e) => e.textContent)")
+
+
+def expected_404(page, bad_responses: list[tuple[int, str]], path: str) -> None:
+    """The 404s this test made up on purpose (the page may ask more than once) are not unexpected failed requests."""
+    page.wait_for_timeout(800)  # not time.sleep: the page's responses are only delivered while Playwright waits
+    bad_responses[:] = [r for r in bad_responses if r != (404, path)]
+
+
+def overlay_and_suggestions(page, tab, signed_out: list[bool], bad_responses: list[tuple[int, str]]) -> None:
+    """Live overlay and suggested zones (experimental, W10). The frame, the boxes and the suggestions are made up here,
+    so nothing is read from a camera and nothing is written to the server."""
+    boxes_in, sugg_in, sent, calls = ["ok"], ["ok"], [], {"boxes": 0, "sugg": 0}
+    held: list = []
+    NOTE = "Experimental, a suggestion, check it. A rough guess from where activity started, stopped or paused."
+    GOOD = {"kind": "person", "box": [0.25, 0.25, 0.75, 0.5]}
+    answers = {"ok": {"note": "Experimental. Boxes of the latest detections.", "boxes": [
+        GOOD, {"kind": "vehicle", "box": [0.1, 0.6, 0.3, 0.9]},
+        {"kind": "face", "box": [0.1, 0.1, 0.2, 0.2]}, {"kind": "<b>x</b>", "box": [0.1, 0.1, 0.2, 0.2]},
+        {"kind": "person", "box": [0.1, 0.1, 1.5, 0.2]}, {"kind": "person", "box": [0.1, 0.1, 0.2]},
+        {"kind": "animal", "box": ["0.1", 0.1, 0.2, 0.2]}]}}
+
+    def on_boxes(route) -> None:
+        calls["boxes"] += 1
+        if boxes_in[0] == "hold":
+            held.append(route)
+        elif boxes_in[0] == "missing":
+            route.fulfill(status=404, body="no detections available")
+        else:
+            route.fulfill(content_type="application/json", body=json.dumps(answers["ok"]))
+
+    sug = [{"polygon": [[0.5, 0.1], [0.75, 0.1], [0.75, 0.4], [0.5, 0.4]], "reason": "Tracks often start or end here.",
+            "share": 0.6},
+           {"polygon": [[0.1, 0.5], [0.3, 0.5], [0.3, 0.9], [0.1, 0.9]], "reason": "Things often stay still here.",
+            "share": 0.3},
+           {"polygon": [[0.1, 0.5], [2.0, 0.5], [0.3, 0.9]], "reason": "out of range", "share": 0.1}]
+
+    def on_sugg(route) -> None:
+        calls["sugg"] += 1
+        if sugg_in[0] == "missing":
+            route.fulfill(status=404, body="no detections available")
+        elif sugg_in[0] == "empty":
+            route.fulfill(content_type="application/json",
+                          body=json.dumps({"note": NOTE, "window_hours": 72, "suggestions": []}))
+        else:
+            route.fulfill(content_type="application/json",
+                          body=json.dumps({"note": NOTE, "window_hours": 72, "suggestions": sug}))
+
+    def on_push(route) -> None:
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(content_type="application/json", body=json.dumps({"seq": 9, "state": "pending"}))
+
+    page.route("**/api/preview", lambda route: route.fulfill(content_type="image/png", body=png(64, 32)))
+    page.route("**/api/preview/detections", on_boxes)
+    page.route("**/api/zones/suggestions", on_sugg)
+    page.route("**/api/nodes/*/settings", on_push)
+
+    def done() -> None:
+        for pat in ("**/api/preview", "**/api/preview/detections", "**/api/zones/suggestions",
+                    "**/api/nodes/*/settings"):
+            page.unroute(pat)
+
+    tab("Admin")
+    tab("Overview")
+    expect(page.locator("#preview")).to_be_visible()
+    page.click("#zoneedit")
+    if page.locator("#zonecam option").count() != 1:
+        not_run("overlay and suggestions: all checks", "more than one camera: the preview is offered for one only")
+        page.click("#zonecancel")
+        done()
+        return
+    check("boxes: the option is not offered until the preview is drawn behind the map",
+          page.locator("#zoneboxrow").is_hidden() and calls["boxes"] == 0)
+    page.check("#zoneoverlay")
+    expect(page.locator("#zoneboxrow")).to_be_visible()
+    check("boxes: off by default, and nothing is asked for while it is off",
+          not page.locator("#zoneboxes").is_checked() and calls["boxes"] == 0
+          and page.locator("#zones-map rect.detbox").count() == 0)
+    page.check("#zoneboxes")
+    expect(page.locator("#zones-map rect.detbox")).to_have_count(2)
+    labels = texts(page, "#zones-map text.detlabel")
+    check("boxes: only valid boxes with a class from the closed list are drawn",
+          labels == ["person", "vehicle"], labels)
+    first = page.locator("#zones-map rect.detbox").first
+    got = [float(first.get_attribute(a)) for a in ("x", "y", "width", "height")]
+    check("boxes: the box is placed by its normalised numbers on the frame's map (640x320)",
+          got == [160.0, 80.0, 320.0, 80.0], got)
+    check("boxes: the answer's note is shown, as text", "Experimental" in page.inner_text("#zoneboxmsg")
+          and page.locator("#zoneboxmsg b").count() == 0 and page.locator("#zones-map b").count() == 0)
+    page.uncheck("#zoneboxes")
+    asked = calls["boxes"]
+    check("boxes: unticking removes them", page.locator("#zones-map rect.detbox").count() == 0)
+    page.click("#tabs button:text-is('Admin')")
+    tab("Overview")
+    page.wait_for_timeout(500)
+    check("boxes: nothing is asked for again while the option is off", calls["boxes"] == asked, (calls["boxes"], asked))
+
+    boxes_in[0] = "missing"
+    page.check("#zoneboxes")
+    expect(page.locator("#zoneboxmsg")).to_contain_text("No detections available")
+    expected_404(page, bad_responses, "/api/preview/detections")
+    check("boxes: no detections available draws nothing and says so",
+          page.locator("#zones-map rect.detbox").count() == 0)
+    page.uncheck("#zoneboxes")
+
+    # two requests in flight, the newer answered first: the older answer must not replace it
+    boxes_in[0] = "hold"
+    held.clear()
+    page.check("#zoneboxes")
+    page.uncheck("#zoneboxes")
+    page.check("#zoneboxes")
+    for _ in range(50):
+        if len(held) >= 2:
+            break
+        page.wait_for_timeout(100)
+    check("boxes: two requests are in flight", len(held) >= 2, len(held))
+    if len(held) >= 2:
+        one = {"note": "n", "boxes": [{"kind": "animal", "box": [0.1, 0.1, 0.2, 0.2]}]}
+        three = {"note": "n", "boxes": [{"kind": "person", "box": [0.1, 0.1, 0.2, 0.2]}] * 3}
+        held[-1].fulfill(content_type="application/json", body=json.dumps(one))
+        page.wait_for_timeout(200)
+        held[0].fulfill(content_type="application/json", body=json.dumps(three))
+        page.wait_for_timeout(300)
+        check("boxes: an older answer arriving last does not replace the newer one",
+              page.locator("#zones-map rect.detbox").count() == 1
+              and texts(page, "#zones-map text.detlabel") == ["animal"],
+              page.locator("#zones-map rect.detbox").count())
+        for r in held[1:-1]:  # any extra request: answered too, so none stays open
+            try:
+                r.fulfill(content_type="application/json", body=json.dumps(one))
+            except Exception:  # noqa: BLE001 - the page may have dropped it already
+                pass
+    held.clear()
+    boxes_in[0] = "ok"
+    page.uncheck("#zoneboxes")
+
+    # suggestions
+    check("suggestions: nothing is asked for until the button is pressed", calls["sugg"] == 0
+          and page.locator("#zones-map polygon.suggestion").count() == 0)
+    check("suggestions: the button says experimental", "experimental" in page.inner_text("#zonesuggest"))
+    page.click("#zonesuggest")
+    expect(page.locator("#zones-map polygon.suggestion")).to_have_count(2)
+    dashes = page.locator("#zones-map polygon.suggestion").first.evaluate("e => getComputedStyle(e).strokeDasharray")
+    check("suggestions: drawn dashed, the out-of-range one left out", dashes != "none" and calls["sugg"] == 1, dashes)
+    listed = page.locator("#zonesuggestlist li").all_inner_texts()
+    check("suggestions: every suggestion says it is experimental, a suggestion, to check",
+          len(listed) == 2 and all("Experimental, a suggestion, check it" in t for t in listed)
+          and NOTE in page.inner_text("#zonesuggestnote")
+          and all("experimental" in t for t in texts(page, "#zones-map text.suggestlabel")), listed)
+    page.locator("#zonesuggestlist li").nth(1).locator("button:text-is('Discard')").click()
+    before = page.locator("#zonelist li").count()
+    check("suggestions: discarding removes it and adds no zone",
+          page.locator("#zones-map polygon.suggestion").count() == 1
+          and "Suggested" not in page.inner_text("#zonelist"))
+    page.locator("#zonesuggestlist li").first.locator("button:text-is('Accept into the editor')").click()
+    check("suggestions: accepting adds a named zone to the editor and removes the suggestion",
+          page.locator("#zonelist li").count() == before + 1 and "Suggested 1" in page.inner_text("#zonelist")
+          and page.locator("#zones-map polygon.suggestion").count() == 0
+          and page.locator("#zonesuggestlist li").count() == 0)
+    page.click("#zonesend")
+    page.wait_for_timeout(300)
+    new = [z for zs in (sent[-1]["zones"].values() if sent else []) for z in zs if z["name"] == "Suggested 1"]
+    check("suggestions: nothing is sent until Send, then the zone goes with its four corners as numbers",
+          len(sent) == 1 and len(new) == 1 and new[0]["polygon"] == sug[0]["polygon"], sent)
+
+    page.click("#zoneedit")
+    sugg_in[0] = "missing"
+    page.click("#zonesuggest")
+    expect(page.locator("#zonesuggestmsg")).to_contain_text("No suggestions available")
+    expected_404(page, bad_responses, "/api/zones/suggestions")
+    check("suggestions: an error draws nothing and says so", page.locator("#zones-map polygon.suggestion").count() == 0)
+    sugg_in[0] = "empty"
+    page.click("#zonesuggest")
+    expect(page.locator("#zonesuggestmsg")).to_contain_text("Nothing to suggest yet")
+    sugg_in[0] = "ok"
+    page.click("#zonesuggest")
+    expect(page.locator("#zones-map polygon.suggestion")).to_have_count(2)
+    page.check("#zoneboxes")
+    expect(page.locator("#zones-map rect.detbox")).to_have_count(2)
+    page.click("#zonecancel")
+    expect(page.locator("#zonedraft")).to_be_hidden()
+    page.click("#zoneedit")
+    expect(page.locator("#zonedraft")).to_be_visible()
+    check("closing the editor drops the boxes, the ticked option and the suggestions",
+          page.locator("#zones-map rect.detbox").count() == 0
+          and page.locator("#zones-map polygon.suggestion").count() == 0
+          and not page.locator("#zoneboxes").is_checked() and page.locator("#zonesuggestlist li").count() == 0
+          and page.inner_text("#zonesuggestnote") == "",
+          page.evaluate(SHOWN_EXTRAS))
+    page.check("#zoneoverlay")
+    page.click("#zonesuggest")
+    expect(page.locator("#zones-map polygon.suggestion")).to_have_count(2)
+    page.check("#zoneboxes")
+    expect(page.locator("#zones-map rect.detbox")).to_have_count(2)
+    signed_out[0] = True  # editor left open on purpose: signing out must clear it
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+    left = page.evaluate(LEFTOVERS)
+    check("sign-out leaves no boxes or suggestions behind", not left and page.locator("#zones-map rect").count() == 0
+          and page.locator("#zones-map polygon").count() == 0
+          and page.locator("#zonesuggestlist li").count() == 0, left)
+    sign_in(page, USER, PASSWORD)
+    signed_out[0] = False
+    expect(page.locator("#preview")).to_be_visible()
+    page.click("#zoneedit")
+    check("the next sign-in starts with the option off and no suggestions", not page.locator("#zoneboxes").is_checked()
+          and page.locator("#zones-map polygon.suggestion").count() == 0)
+    page.click("#zonecancel")
+    done()
+
+
 BADGED = "document.querySelector('section[data-tab=Activity] h2 .simbadge')"
 CHART_TOTAL = ("[...document.querySelectorAll('#arrivals rect title')]"
                ".reduce((a, t) => a + Number(t.textContent.split(': ')[1]), 0)")
+
+
+WALK_CAM = {"node_id": "edge-1", "sensor_id": "cam"}
+WALK_SEEN = {"zone": "Porch", "seen": True, "count": 2, "text": "Seen"}
+WALK_NOT = {"zone": "Driveway", "seen": False, "count": 0, "text": "Not seen yet"}
+WALK_NOTE = "A setup aid, experimental: it shows whether the camera produced events in each zone during this one walk."
+WALK_WHAT, WALK_FIX = "This sensor has gone quiet.", "Check that its device is connected."
+
+
+def walk_answer(state: str, zones: list[dict]) -> str:
+    return json.dumps({"note": WALK_NOTE, "walk_seconds": 300, "tests": [
+        {**WALK_CAM, "state": state, "started": "2026-01-01T00:00:00Z", "by": "me",
+         "seconds_left": 120 if state == "running" else 0, "zones": zones, "simulated": True,
+         "note": WALK_NOTE, "experimental": True}]})
+
+
+def zone_presets_and_walk_test(page, tab, role: str) -> None:
+    """Zone presets in the editor (the server's list) and the walk test panel (the server's answer is made up here,
+    so nothing is written; with SW_WRITE_TESTS the real start and stop run as well)."""
+    if role != "admin":
+        # a viewer: no walk box, no request for one, and the server refuses the routes
+        refused = [page.request.get(URL + p).status for p in ("/api/walktests", "/api/zones/presets")]
+        refused.append(page.request.post(URL + "/api/walktests", data={"node": "n", "sensor": "s"},
+                                         headers={"x-signalweave": "1"}).status)
+        check(f"walk test ({role}): the routes are refused", refused == [403, 403, 403], refused)
+        check(f"walk test ({role}): no walk box and no preset controls are shown",
+              page.locator("#walkbox").is_hidden() and page.locator("#zonetools").is_hidden()
+              and page.locator("#walklist").inner_text() == "")
+        return
+    answer, posts = [walk_answer("running", [WALK_NOT, WALK_SEEN])], []
+
+    def on_route(route) -> None:
+        if route.request.method == "GET":
+            route.fulfill(content_type="application/json", body=answer[0])
+        else:
+            posts.append((route.request.url[len(URL):], route.request.post_data_json, route.request.headers))
+            if route.request.url.endswith("/stop"):
+                bad = {**WALK_NOT, "what": WALK_WHAT, "fix": WALK_FIX}
+                answer[0] = walk_answer("finished", [bad, WALK_SEEN])
+                route.fulfill(content_type="application/json", body='{"stopped": true}')
+            else:
+                route.fulfill(content_type="application/json", body=answer[0])
+
+    page.route("**/api/walktests**", on_route)
+    tab("Activity")
+    with page.expect_response("**/api/walktests"):
+        tab("Overview")
+    box = page.locator("#walklist")
+    expect(box).to_contain_text("Driveway: Not seen yet")
+    text = box.inner_text()
+    check("walk test: running, each zone says seen or not seen yet, with a count",
+          "running" in text and "Porch: Seen (2)" in text and "Driveway: Not seen yet" in text
+          and page.locator("#walknote").inner_text() == WALK_NOTE, text)
+    check("walk test: labelled experimental, a setup aid and no accuracy claim",
+          "experimental" in page.inner_text("#walkbox h3").lower() and "setup aid" in page.inner_text("#walknote")
+          and "accura" not in page.inner_text("#walkbox").lower())
+    page.click("#walkstart")
+    page.wait_for_timeout(300)
+    check("walk test: the start button posts the chosen camera",
+          posts and posts[0][0] == "/api/walktests" and set(posts[0][1]) == {"node", "sensor"}
+          and posts[0][2].get("x-signalweave") == "1", posts[:1])
+    page.click("#walklist button:has-text('Stop')")
+    expect(page.locator("#walklist")).to_contain_text("finished")
+    done = box.inner_text()
+    check("walk test: finished, the zone nothing was seen in gets the needs-attention wording",
+          WALK_WHAT in done and WALK_FIX in done and "Stop walk test" not in done
+          and any(p[0] == "/api/walktests/stop" for p in posts), done)
+    answer[0] = walk_answer("running", [{**WALK_NOT, "zone": "<img src=x onerror=window.pwned=1>"}])
+    tab("Activity")
+    with page.expect_response("**/api/walktests"):
+        tab("Overview")
+    expect(page.locator("#walklist")).to_contain_text("onerror")
+    check("walk test: text from the server is shown as text",
+          page.locator("#walklist img").count() == 0 and not page.evaluate("window.pwned"))
+    page.unroute("**/api/walktests**")
+    tab("Activity")
+    tab("Overview")
+
+    # presets: the server's closed list, placed as the corners being drawn, then adjusted by hand
+    page.click("#zoneedit")
+    expect(page.locator("#zonepreset option")).to_have_count(6)
+    names = page.locator("#zonepreset option").all_inner_texts()
+    check("presets: the closed list is offered",
+          names[1:] == ["Driveway", "Porch", "Yard", "Street edge", "Gate"], names)
+    page.select_option("#zonepreset", "Street edge")
+    page.click("#zonepresetplace")
+    check("presets: placing one fills the name and draws its corners",
+          page.input_value("#zonename") == "Street edge" and page.locator("#zones-map circle").count() == 4,
+          page.locator("#zones-map circle").count())
+    page.click("#zoneundo")
+    check("presets: a corner can be undone to adjust it", page.locator("#zones-map circle").count() == 3)
+    page.click("#zoneclear")
+    check("presets: clear corners", page.locator("#zones-map circle").count() == 0)
+    page.select_option("#zonepreset", "Gate")
+    page.click("#zonepresetplace")
+    page.click("#zoneadd")
+    check("presets: a placed preset is added as a zone", "Gate" in page.inner_text("#zonelist"),
+          page.inner_text("#zonelist"))
+    page.click("#zonecancel")
+    if WRITE:
+        cam = page.locator("#zonecam").input_value().split("/")
+        started = page.request.post(URL + "/api/walktests", data={"node": cam[0], "sensor": cam[1]},
+                                    headers={"x-signalweave": "1"})
+        got = page.request.get(URL + "/api/walktests").json()["tests"]
+        mine = [t for t in got if (t["node_id"], t["sensor_id"]) == tuple(cam)]
+        check("walk test: a real start shows a running test with every zone not seen yet",
+              started.status == 200 and mine and mine[0]["state"] == "running"
+              and all(not z["seen"] for z in mine[0]["zones"]) and mine[0]["zones"], started.status)
+        stopped = page.request.post(URL + "/api/walktests/stop", data={"node": cam[0], "sensor": cam[1]},
+                                    headers={"x-signalweave": "1"}).json()
+        check("walk test: a real stop ends it", stopped == {"stopped": True})
+    else:
+        not_run("walk test: a real start and stop", "SW_WRITE_TESTS is not set (it writes an audit record)")
 
 
 def first_run(page, tab, role: str) -> None:
@@ -996,6 +1379,8 @@ def main() -> None:
         page.unroute("**/api/preview")
 
         preview_editor(page, tab, signed_out)
+        overlay_and_suggestions(page, tab, signed_out, bad_responses)
+        zone_presets_and_walk_test(page, tab, "admin")
 
         tab("Activity")
         if arrivals:
@@ -1086,7 +1471,7 @@ def main() -> None:
             tab("Admin")
             page.click("#adapters button:has-text('Disable')")
             expect(page.locator("#cmdmsg")).to_contain_text("Sent")
-            expect(page.locator("#commands")).to_contain_text("pending")
+            expect(page.locator("#commands")).to_contain_text("No answer yet")
             tab("Overview")
             page.click("#zoneedit")
             for x, y in ((80, 80), (240, 80), (160, 200)):
@@ -1095,10 +1480,21 @@ def main() -> None:
             page.click("#zoneadd")
             page.click("#zonesend")
             expect(page.locator("#zonemsg")).to_contain_text("Sent")
-            sent = page.request.get(URL + "/api/commands").json()
+            sent = [c for c in page.request.get(URL + "/api/commands").json() if c["actor"] != "seed"]
+            tab("Admin")
+            expect(page.locator("#pushresults")).to_contain_text("No answer yet")
+            check("write: the per-node result of an unanswered push says no answer yet",
+                  "No answer yet" in page.inner_text("#pushresults") and "Revert" not in page.inner_text("#commands"),
+                  page.inner_text("#pushresults"))
             kinds = sorted(k for c in sent for k in c["settings"])
             check("write: switching an adapter and sending zones queue two commands",
                   kinds == ["adapters", "zones"] and all(c["state"] == "pending" for c in sent), kinds)
+            node = sent[0]["node_id"]
+            r = page.request.post(f"{URL}/api/nodes/{node}/settings/revert", data=json.dumps({"seq": sent[0]["seq"]}),
+                                  headers={"x-signalweave": "1", "content-type": "application/json"})
+            check("write: a push the node has not applied cannot be reverted (409, fixed text)",
+                  r.status == 409 and "Only a change the node applied" in r.json().get("detail", ""), r.status)
+            revert_push_check(page, tab)
 
         signed_out[0] = True
         page.click("#logout")
@@ -1111,6 +1507,7 @@ def main() -> None:
         if VIEWER and VIEWER_PASSWORD:
             sign_in(page, VIEWER, VIEWER_PASSWORD)
             first_run(page, tab, "viewer")
+            zone_presets_and_walk_test(page, tab, "viewer")
             signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
             page.click("#logout")
             expect(page.locator("#login")).to_be_visible()

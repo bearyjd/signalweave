@@ -362,6 +362,23 @@
   `ca.key`, `ca.srl` and `clients.json` stay world-readable inside the 0700 directory (rootless container user ids; unchanged); the
   `--reset-admin` hint does not repeat `--project` or `--secrets`; the `camera_fps` thresholds are our own; the node-conflict check sees
   only accounts and, with `--core-db`, a database file readable on the same host.
+- [x] W5 zone presets and walk test (research/MARKET-AND-UX.md section 4; camera-setup-4, camera-setup-1; -7 only as the walk
+  test's per-zone wording), 2026-12-18, on branch `feature/w5-zone-walk`. Experimental setup aid, synthetic events only, no real camera.
+  Built: closed preset list (Driveway, Porch, Yard, Street edge, Gate; `signalweave_events/zone_presets.py`, `GET /api/zones/presets`) that
+  the zone editor places as the corners being drawn, then the operator adjusts (undo, clear, click) before adding. Walk test
+  (`signalweave_core/walktest.py`, `GET/POST /api/walktests`, `POST .../stop`; admin starts, operators read, audit `walktest.started/stopped`):
+  5 minutes, per zone "Seen" (count, at most 999) or "Not seen yet" from the camera's own `vision.*` events; a zone left empty gets the
+  `no_data` needs-attention text when every zone is empty, else a fixed zone/walk sentence; events stamped over 2 min before the start (replays) are not counted (no new cause, no event type, no key; nothing is raised on the panel). No image, face, track or
+  identity stored or returned; masked zones are never reported so never listed. No accuracy claim anywhere.
+  Time: events belong to a test by arrival order and core's receipt clock, never a node's timestamp; the test length uses `attention._age`
+  (core clock back step or long downtime reads as finished). Verified by: `tests/test_walktest.py` (9; two mutations of the
+  masked-zone filter and the arrival rule each fail it), and in a browser (Playwright, 30-day simulated database, admin and viewer): 13 new checks (15 with the real start and stop) in
+  `tests/dashboard_smoke.py` (176 passed, 0 failed, 3 not run: the two masked-zone checks, since `neighbor_masked` is not in the simulated
+  report, and the real start/stop, which needs SW_WRITE_TESTS=1 and passed in a separate run); four dashboard/API mutations each fail a check.
+  Also: the two stale-frame checks of the preview editor used a fixed 800 ms wait that failed on the base branch with 30 days of data;
+  they now wait for the refresh. Left: a real camera walk (record in HARDWARE-BENCHMARKS.md before any claim); moving a corner by
+  dragging (adjusting is undo and click); PostgreSQL run (the state is one `settings` row and `rowid`).
+
 - [x] W4 maintenance and off-by-hand mode (research/MARKET-AND-UX.md section 4; health-ops-5, shutdown-marker part not built), 2026-12-18,
   on branch `feature/w4-maintenance`, synthetic data only, no hardware. An admin puts a node (whole) or one sensor in maintenance for 15 to
   1440 minutes (default 240; judgement, not measured; ADR-0019): the panel lists it as "In maintenance until <time>" with a count of what it
@@ -393,7 +410,7 @@
   preset of `use`, so a real camera or radio still needs `--set` by hand; no dashboard part, so no browser smoke run.
 
 - [x] W7 privacy surface (research/MARKET-AND-UX.md section 4; privacy-consent-3, -4, -2, -6), 2026-12-18, on branch
-  `feature/w7-privacy-surface`, synthetic data only, no hardware. Experimental (ADR-0020). Built: `apps/core/signalweave_core/privacy_surface.py`;
+  `feature/w7-privacy-surface`, synthetic data only, no hardware. Experimental (ADR-0022). Built: `apps/core/signalweave_core/privacy_surface.py`;
   `GET /api/privacy` (any role: fixed sentences from the real retention days, profile and consent records), `PUT /api/privacy/level`
   (`minimal|standard|extended`, admin, audited as `retention.changed` and `retention.level`, applies at the next sweep, never restores deleted data),
   consent deadlines of 30/90/365 days per known sensor (`POST /api/privacy/consent`, `.../consent/clear`, `GET .../consents` operator; renewal is
@@ -411,3 +428,40 @@
   the "24 h counts timeline" and "pause all" of privacy-consent-3; PostgreSQL run of the new code (it uses only the `settings` table and
   existing statements); `tests/dashboard_smoke.py` still has one failure that is also on the base branch in this environment ("preview editor: saving
   pushes the new zone with the old ones").
+
+- [x] W9 per-node push results and revert (research/MARKET-AND-UX.md health-ops-6; ADR-0020), 2026-12-18, on branch
+  `feature/w9-push-results`, synthetic data only, no hardware. Admin shows each node's newest settings change as Applied, Refused by the
+  node (with its closed reason), No answer yet or Timed out (`GET /api/pushes`, `result`/`result_text` in `/api/commands`; no new event
+  key: the words are `PUSH_RESULTS`). An admin can revert an applied push (`POST /api/nodes/{node}/settings/revert`): a NEW command with
+  its own sequence number, expiry and signature carrying the value the node reported before (kept in `node_command_meta`, no migration), audited
+  (`reverts`); refused with a fixed reason when not applied, already reverted, superseded by a newer change to the same sensors, or the
+  earlier value was unknown. A node that did not apply shows through the existing `push_refused` item only; an offline node shows No answer
+  yet then Timed out and raises nothing. Verified by: `tests/test_push_results.py` (19: offline node, partial application, refusal,
+  stale/double/superseded revert, roles, audit chain, a node round trip where the replayed old command is refused, retention; three
+  mutations of the revert checks each fail it), and in a browser (Playwright, 30-day simulated database, admin and viewer): 4 new checks in
+  `tests/dashboard_smoke.py` (an applied push is seeded straight into the database with SW_CORE_DB and SW_CORE_PYTHON, since no node is
+  connected), 186 passed, 0 failed, 2 not run; breaking the Revert button, a result word or the "not applied" check each fails a check.
+  Not done: reverting more than one change at once; automatic revert when a node looks unhealthy (an admin chooses); a revert of zones
+  for a camera that had none; PostgreSQL run (the new table is in both schemas but only SQLite ran); the two-host scripts.
+
+- [x] W10 live detection overlay and suggested zones (research/MARKET-AND-UX.md section 4; camera-setup-5, camera-setup-3; ADR-0021), 2026-12-18,
+  on branch `feature/w10-overlay-zones`. EXPERIMENTAL; simulated tracks only, no real camera, labelled "experimental, a suggestion, check it".
+  Deviation from the plan, on purpose: stored `vision.*` events hold no position (zone, random track id, direction, dwell only), so the
+  suggestions are NOT computed from "the stored tracks of the last N days". The camera adapter instead keeps coarse counts in memory (hourly
+  buckets, 16x12 grid of confirmed-track starts, stops and standing-still seconds, at most 72 h, lost on restart) and, with `preview_path` set,
+  writes them with the latest boxes to a sidecar `<preview_path>.tracks.json` (replaced atomically, 0640, removed when the camera closes or
+  stops). Nothing new in the event store, no event type or key, no cache in core. Built: `coverage.py` (grid, masks, clock), sidecar in
+  `camera.py`, `signalweave_core/suggest.py` (heuristic, fixed text, at most 3 rectangles), `GET /api/preview/detections` and
+  `GET /api/zones/suggestions` (operators, behind the preview's freshness guard, sidecar treated as untrusted input), zone editor options
+  (boxes off by default; "Suggest zones", Accept into the editor or Discard; text set with `textContent`). Masks: boxes touching a mask are left
+  out and cells under a mask count nothing. Docs: DEPLOYMENT.md, PRIVACY.md (data inventory), EVENT-SCHEMA.md, ADR-0021.
+  Time: one clock (the `now` the adapter is given); a back step starts a new bucket, a long gap drops old ones, window bounded by age.
+  Verified by: `tests/test_overlay_zones.py` (24: grid from simulated tracks walked through the real tracker, planted gate and door found,
+  a reference implementation (union-find) agrees with the heuristic on 300 random grids, masks, sidecar contents and removal, clock step
+  and 5-day gap, route guards, junk sidecars, closed class list); 11 mutations of the adapter, routes and heuristic each fail it (one
+  needed a new test); and in a browser (Playwright, 30-day simulated database, admin and viewer): 21 new checks in `tests/dashboard_smoke.py`
+  with a made-up frame, boxes and suggestions, 197 passed, 0 failed, 3 not run; 7 dashboard mutations each fail a check (see the round's report).
+  Not measured / not done: any real camera or frame; whether the cell size, thresholds (25 % hot, 10 % share, half-frame limit, 72 h) suit a
+  real scene (guesses, checked only on synthetic tracks); more than one camera (`/api/preview` is one frame, so both are offered for one);
+  survival of counts across a restart (they are lost); static-object ignore areas (camera-setup-3's second half) and the plan's 5-minute grid
+  cadence; the overlay lags by the preview period (about 2 s on the edge, 10 s in the page).

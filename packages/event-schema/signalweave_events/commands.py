@@ -19,6 +19,15 @@ COMMAND_VERSION = 1
 MAX_COMMAND_BYTES = 16384
 MIN_KEY_LENGTH = 32
 MAX_ADAPTERS, MAX_ZONE_SETS, MAX_ZONES, MAX_POINTS = 16, 8, 16, 32
+# What a node's answer to a push is called to a person: a closed list, fixed text (docs/EVENT-SCHEMA.md).
+PUSH_RESULTS = {"applied": "Applied", "refused": "Refused by the node", "no_answer": "No answer yet",
+                "timed_out": "Timed out: no answer before it expired"}
+# Why a push cannot be reverted (the API answers 404 for not_found and 409 for the rest).
+REVERT_REFUSALS = {"not_found": "No such settings change.",
+                   "not_applied": "Only a change the node applied can be reverted.",
+                   "no_previous": "The value before this change was not known, so it cannot be put back.",
+                   "already_reverted": "This change was already reverted.",
+                   "superseded": "A newer change touches the same sensors; revert that one first."}
 SETTING_KEYS = ("adapters", "zones")
 _DOC_KEYS = {"v", "id", "node", "seq", "expires", "set"}
 

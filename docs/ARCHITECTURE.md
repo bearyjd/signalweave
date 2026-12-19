@@ -679,7 +679,7 @@ list wrong afterwards (a failure that began during the work and went on after it
 **Consequences.** Reversible: drop the table and the view code. Nothing is added to the event schema or the privacy
 rules; the audit has two new record kinds.
 
-### ADR-0020: The privacy surface: levels, expiring consent and forget, all kept in core
+### ADR-0022: The privacy surface: levels, expiring consent and forget, all kept in core
 Status: accepted (W7 of research/MARKET-AND-UX.md; privacy-consent-2, -3, -4, -6). Experimental.
 
 **Context.** An owner should be able to read what the install keeps, shorten it, put an end date on collection about
@@ -721,3 +721,71 @@ does not know which sensors "need" consent; the dashboard suggests a deadline fo
 sensors and lets an admin set one on any known sensor.
 
 **Consequences.** Reversible: the new records live in `settings` and the audit log; no schema or envelope change.
+
+### ADR-0020: A revert is a new command; what stops an old command being replayed
+Accepted (2026-12-18, W9). Builds on ADR-0010 and changes none of its controls.
+
+**Per-node results.** The result of a push for a node is what that node answered, shown in fixed words from a
+closed list (`PUSH_RESULTS` in `signalweave_events/commands.py`): applied, refused by the node (with the node's
+own closed reason: invalid_setting, unsupported, expired, failed, or core's: no_key), no answer yet (pending), timed
+out (expired before any answer). No new event key: it is the existing `node.command` answer. A node that
+did not apply shows through the existing `push_refused` item of the needs-attention list and nothing new: a
+refused command raises it, an expired one raises it only while the node reports settings pushes off. A node that
+is merely offline shows "no answer yet", then "timed out", and raises nothing.
+
+**Why an old command cannot be replayed.** Three independent things, none of which this ADR relaxes: (1) the node
+keeps the highest sequence number it applied and refuses any command whose number is not higher (a repeat of the
+newest one gets the stored answer, no second application); (2) every command expires (default 1 h, at most 24 h,
+judged on the node's wall clock), and the expiry is under the HMAC, so a captured command stops working when
+it expires and cannot be given a later expiry; (3) the MAC covers the node, so another node refuses it. Sequence
+numbers rise with every command and with the clock (`max(last + 1, now)`), so wiping core's database cannot
+make the node refuse later commands, nor make an old number valid again. A queue holds at most 5 unanswered
+commands per node, so the window in which a command can be republished is not lengthened.
+
+**Why a revert is a new command.** Replaying the command that came before would be refused by (1) and, if it
+were allowed, would open the very hole above. A revert is therefore queued like any push: a fresh sequence number,
+a fresh expiry, a fresh signature, an audit record `node.command.queued` naming the sequence number it undoes
+(`reverts`) and its own `node.command.result`. Its settings are the values the node had before the push: its last
+report, overlaid with its own applied commands that the report may not show yet. A command still waiting is
+never overlaid: it may be refused or expire, so a push queued while an earlier one on the same sensors waits has no
+`previous` and cannot be reverted (`previous`, captured when the push is queued and kept with the command: adapter on/off, or the camera's property
+zones as last reported; never a mask). Revert goes through the same validation, the same admin-only route and the
+same per-node results, so a node that was offline when the revert was sent shows "no answer yet" and then "timed out".
+**Stale reverts are refused** (409, fixed texts in `REVERT_REFUSALS`): only a push the node applied can be
+reverted, only once, only while no newer pending or applied command touches the same sensors (otherwise the revert would
+silently undo a later change), and only if the previous value was known (a sensor the node never reported, or a camera
+with no zones, has none). Revert is not automatic: no rule reverts a push because a node looks unhealthy; an admin chooses.
+
+**Cost of reversing.** Low: one table (`node_command_meta`, created if missing; no migration) and two routes
+(`POST /api/nodes/{node}/settings/revert`, `GET /api/pushes`). The wire protocol is unchanged.
+
+### ADR-0021: The zone editor's detection overlay and suggested zones read a sidecar of the preview frame, not the event store
+Accepted (2026-12-18, W10, experimental). Builds on the preview frame (docs/PRIVACY.md) and changes no control of ADR-0010.
+
+**Why not the stored events.** Stored `vision.*` events carry a zone, a random per-visit track id, a direction and a dwell
+time. They hold no position, box or path, so neither "boxes for the latest detections" nor "where tracks start and stop"
+can be read from them. Adding positions to events would put movement paths into the store (retention 90 days, export,
+Home Assistant): not done. Instead the camera adapter, when `preview_path` is set, writes one more small file beside the
+frame, `<preview_path>.tracks.json`, replaced atomically with each frame, mode 0640, removed when the camera closes or is
+switched off (the same opt-in and lifetime as the frame). It holds only numbers and a class from a closed list:
+(1) the boxes of the latest frame's detections (`person|vehicle|animal|package|motion`, four numbers in 0..1; a box that
+touches a privacy mask is left out; at most 50); (2) three 16x12 grids of counts for tracks that were confirmed:
+where they started, where they stopped, and seconds spent standing still. No id, category, colour, time of day, path or
+image. Counts are kept in hourly buckets in the adapter's memory for at most 72 hours and are lost on restart; cells under a
+mask count nothing. Ages use the clock passed to the adapter (`seconds_since`): a step back starts a new bucket, a long
+gap drops the old ones.
+
+**What the server does.** Both routes (`GET /api/preview/detections`, `GET /api/zones/suggestions`, operators) sit
+behind the same guard as `/api/preview`: no fresh frame, no answer. The file is untrusted input: size limit, strict
+shape, unknown classes and out-of-range numbers dropped, extra fields never passed on. The suggestion is a heuristic
+(`signalweave_core/suggest.py`): score cells, keep the hot ones, join neighbours, take a bounding rectangle, skip big ones
+and ones on an existing zone; at most 3, fixed reason text, no accuracy claim. Nothing is stored in core: no table,
+no cache, no audit record. The dashboard draws boxes and dashed outlines with `textContent` and SVG attributes
+only; an operator accepts a suggestion into the editor (still sent as an ordinary zone push) or discards it.
+
+**Limits (not measured).** The cell size, thresholds and 72 hours are guesses checked only against synthetic tracks. A real
+camera, a moving camera, one person standing in a doorway all day, a car parked for days: untried. It works for one camera
+(`/api/preview` is one frame). Counts do not survive a restart, so a fresh adapter suggests nothing for a while. The
+sidecar sits on disk next to the frame; it is as sensitive as the frame's counts of where people stand.
+
+**Cost of reversing.** Low: delete the sidecar write in `camera.py` and the two routes; nothing is in a database.
