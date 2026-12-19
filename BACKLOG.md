@@ -575,3 +575,15 @@
   lab consent purge compared ISO text (a `now` in another zone purged early or kept an expired participant); init did not look at the
   end date of kept certificates. Not changed, not confirmed as defects: see the round's report (session lifetime and login lockout on the
   wall clock, a pending command's expiry is not rebased, retention after a clock set far forward).
+- [x] Mutation check of the W4-W11 modules (2026-12-19): `scripts/mutants_new_modules.py` changes each of 12 modules one place at a time
+  (1411 mutants: a flipped comparison, an off-by-one, a dropped call such as an audit, a skipped guard, swapped neighbours, an early return,
+  a widened clamp; found in the syntax tree, run on a copy per worker, 10 to 12 min on a busy 20-core machine, `--original-tests` gives the
+  "before" figure). Kill rate before and after the new `tests/test_gaps_*.py` (equivalent mutants left out): restart guard 78% to 100%,
+  daily digest 77 to 100, baseline 50 to 100, drift 78 to 100, RF baseline 58 to 100, suggested zones 81 to 100, walk test 71 to 100,
+  privacy surface 79 to 100, push results/revert 84 to 100, maintenance 81 to 98, setup profile 88 to 100, init profile code 76 to 100;
+  all 1360 non-equivalent mutants 77.5% to 99.9%. 51 survivors are explained in the script (equivalent: the same condition tested twice in
+  `baseline_drift`, a default that is never used, two writes of one transaction), 2 are `open` (a node in maintenance whose group also holds a
+  `clock_suspect` item: no state reaching it was built). No product defect was found: the weak tests were boundaries (exactly at a limit, one
+  second either side), constants, the audit text, cut names (64 characters), the lock taken before a write, and the order of the audit and the
+  change. Not run: the dashboard, the browser smoke, anything on PostgreSQL (the mutants run on SQLite).
+
