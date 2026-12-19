@@ -1048,10 +1048,14 @@ $("#export").onclick = () => { const r = range(); if (r) location.href = `/api/e
 $("#delete").onclick = async () => {
   const r = range();
   if (!r || !confirm(`Permanently delete all events from ${r.since} up to ${r.until}?`)) return;
+  // a delete waits for readers of the database (up to its 10 s busy timeout), so it says it is working
+  $("#delete").disabled = true;
+  $("#datamsg").textContent = "Deleting…";
   try {
     const out = await api("/api/delete", { method: "POST", body: JSON.stringify({ ...r, confirm: "delete" }) });
     $("#datamsg").textContent = `Deleted ${out.removed} events.`;
   } catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = e.message; }
+  finally { $("#delete").disabled = false; }
 };
 
 api("/api/me").then(signedIn).catch(showLogin);

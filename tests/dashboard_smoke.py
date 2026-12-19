@@ -1612,7 +1612,8 @@ def main() -> None:
                 check("write: cancelling the delete keeps the data", page.inner_text("#datamsg") == "")
                 page.once("dialog", lambda d: d.accept())
                 page.click("#delete")
-                expect(page.locator("#datamsg")).to_contain_text("Deleted")
+                # a delete waits for readers of the database, up to its 10 s busy timeout: wait longer than that
+                expect(page.locator("#datamsg")).to_contain_text("Deleted", timeout=20000)
                 gone = page.request.get(f"{URL}/api/export?since={day}T00:00:00Z&until={until}T00:00:00Z").text()
                 check("write: confirmed delete removes that day", gone.strip() == "", page.inner_text("#datamsg"))
             else:

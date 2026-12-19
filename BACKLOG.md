@@ -456,11 +456,14 @@
   `confirm: "level"` and the counted number, like forget (409 if it moved); raising it needs neither; the saved message says
   older data is deleted. Limits: the count is for a sweep run now (later sweeps remove more as data ages); the sweep itself
   still commits its deletion before its own `retention.sweep` record; the consent sweep queues a stop command in its own
-  commit before the record that points to it (a crash there is retried by the next sweep). (3) The reported
-  `#datamsg` timeout at "Deleted" in a SW_WRITE_TESTS run was not reproduced: with SW_CORE_DB and SW_CORE_PYTHON set against a
-  30-day simulated database the step passed (7268 events deleted, 0.06 s in core on a copy); no defect was found in the forget
-  or delete flows, and the cause of that one failure is unknown (a signed-out page clears `#datamsg`, which would look
-  like it, but this was not shown). Checked after this round: ruff clean; full pytest 1621 passed, 11 skipped; `node --check` ok;
+  commit before the record that points to it (a crash there is retried by the next sweep). (3) The `#datamsg` timeout at "Deleted" in a SW_WRITE_TESTS run (2026-12-19, found again on the merged tree, three failures of four runs while
+  the machine was busy): cause found. `delete_events` ends with `wal_checkpoint(TRUNCATE)` (to scrub the old rows from the log), which waits for
+  open readers up to the connection's 10 s busy timeout, and the dashboard's polling keeps readers open; the delete itself was done (the day was
+  empty) but its answer came after the smoke's 5 s wait, and the page showed nothing meanwhile. Measured: 0.06 s with no reader, 10 s with a
+  reader holding a snapshot (the delete still went through). Fixed: the delete button says "Deleting…" and is disabled while the request runs, and
+  the smoke waits 20 s. Not changed: the delete can take up to 10 s under load, by design of the checkpoint. Write-mode smoke after the fix, under
+  the load of a full pytest run on a fresh 30-day database: 253 passed, 0 failed (2 not run).
+  Checked after this round: ruff clean; full pytest 1621 passed, 11 skipped; `node --check` ok;
   `tests/dashboard_smoke.py` against a 30-day simulated database, read-only 243 passed / 0 failed (3 not run) and with
   SW_WRITE_TESTS=1, SW_CORE_DB and SW_CORE_PYTHON 253 passed / 0 failed (2 not run); 3 new smoke checks for the level change,
   and two breaks on purpose each failed them (no confirmation dialog; the saved message without the deletion wording).
