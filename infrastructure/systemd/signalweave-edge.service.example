@@ -6,7 +6,14 @@ After=network-online.target chrony.service
 [Service]
 User=signalweave
 ExecStart=/opt/signalweave/.venv/bin/python -m signalweave_edge.main
+# Restart after a crash. The edge slows its own crash loop (docs/DEPLOYMENT.md, "When the edge keeps crashing"): from the
+# third crash in 30 minutes it waits before it starts, so keep RestartSec short and do not add a StartLimit that would
+# give up before that wait can help.
 Restart=on-failure
+RestartSec=5
+# Exit status 78: the configuration cannot be used. A restart would not fix it: stay stopped (the node shows as offline).
+RestartPreventExitStatus=78
+# A plugin that failed a sandbox check is never restarted by the edge itself; this unit does not change that.
 NoNewPrivileges=yes
 ProtectSystem=strict
 StateDirectory=signalweave

@@ -121,6 +121,10 @@ def group_cpu_seconds(pgrp: int) -> float:
     return ticks / os.sysconf("SC_CLK_TCK")
 
 
+class SandboxRefused(ValueError):
+    """A required sandbox layer is missing: the plugin is refused and never started again until the edge restarts."""
+
+
 class CpuBudget:
     """Average CPU use of one adapter over a sliding window, across however many processes it has had."""
 
@@ -255,6 +259,7 @@ class IsolatedAdapter(SensorAdapter):
         self._seq = 0
         self._events: list[Event] = []
         self._fault: str | None = None
+        self._latch = False  # the fault is a failed sandbox check: it is never retried (see poll)
         self._caps: Capabilities | None = None
         self._declared: frozenset[str] = frozenset()
         self.health.resource.update({"rejected": 0, "restarts": 0})
@@ -317,6 +322,8 @@ class IsolatedAdapter(SensorAdapter):
         if self._fault:
             fault, self._fault, self._events = self._fault, None, []
             self._kill()
+            if self._latch:  # a plugin that failed a sandbox check is not started again until the edge is
+                self._refusal = fault
             raise RuntimeError(fault)
         mono = time.monotonic()
         if self._state == "idle":
@@ -567,6 +574,7 @@ class IsolatedAdapter(SensorAdapter):
                         msg = {"ok": False, "error": "unreadable"}
                 self._take(msg)
             except ValueError as exc:  # our own messages, never the plugin's text
+                self._latch = self._latch or isinstance(exc, SandboxRefused)
                 self._fault = self._fault or f"the plugin was refused: {exc}"
             except (KeyError, TypeError, AttributeError) as exc:
                 self._fault = self._fault or f"the plugin sent a malformed reply ({type(exc).__name__})"
@@ -580,13 +588,14 @@ class IsolatedAdapter(SensorAdapter):
         if not msg.get("ok"):
             self.sandbox_report = msg.get("sandbox") or self.sandbox_report
             self._fault = self._fault or f"the plugin failed: {str(msg.get('error', 'unknown'))[:40]}"
+            self._latch = self._latch or msg.get("error") == "sandbox"  # the child could not apply a required layer
             return
         if self._state == "starting" and "capabilities" in msg:
             report = {**msg["sandbox"], "container": self.backend == "container",  # ours to say, not the plugin's
                       "container_limits": self.backend == "container" and self._limits_enforced}
             missing = [k for k in self.require if report.get(k) is not True]
             if missing:
-                raise ValueError(f"sandbox layers missing: {','.join(missing)}")
+                raise SandboxRefused(f"sandbox layers missing: {','.join(missing)}")
             if msg["sdk"] != SDK_API_VERSION:
                 raise ValueError("unsupported SDK version")
             name, version = str(msg["name"]), str(msg["version"])

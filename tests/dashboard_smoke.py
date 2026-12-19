@@ -328,6 +328,51 @@ def maintenance_panel(page, tab, role: str) -> None:
     page.unroute("**/api/attention**")
 
 
+ADVISORIES = [
+    {"id": "d" * 16, "node": "<b>edge-3</b>", "sensor": None, "cause": "restart_loop", "severity": "warning",
+     "text": "This node has been started again after a crash 3 times in the last 30 minutes and now waits 40 seconds "
+             "before it starts <img src=x onerror=window.pwned=1>.", "fix": "Read the edge service's log once."},
+    {"id": "e" * 16, "node": None, "sensor": None, "cause": "baseline_drift", "severity": "warning",
+     "experimental": True, "direction": "higher", "text": "The usual-hours baseline may be out of date: 12 against 3.",
+     "fix": "Check that the camera still sees the same scene."}]
+
+
+def advisory_panel(page, tab, role: str) -> None:
+    """Advisories beside the needs-attention list: fixed wording from the server, text only, no ignore button."""
+    answer = [json.dumps({**json.loads(made_up([])), "advisories": ADVISORIES})]
+
+    def on_route(route) -> None:
+        route.fulfill(content_type="application/json", body=answer[0])
+
+    def refresh() -> None:
+        tab("Activity")
+        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
+            tab("Overview")
+        page.wait_for_timeout(150)
+
+    page.route("**/api/attention**", on_route)
+    refresh()
+    box = page.locator("#attention")
+    expect(box.locator("h3", has_text="Worth a look")).to_have_count(1)
+    rows = box.locator("ul.advisories > li")
+    texts = rows.all_inner_texts()
+    check(f"{role} advisories: each advisory is a row with its fixed text and one fix step",
+          len(texts) == 2 and "Advisory" in texts[0] and texts[0].count("What to do:") == 1
+          and "(restart_loop)" in texts[0] and "(baseline_drift, experimental)" in texts[1], texts)
+    check(f"{role} advisories: markup in a node name or text stays text",
+          "<b>edge-3</b>" in texts[0] and "<img" in texts[0] and box.locator("img, b").count() == 0
+          and page.evaluate("() => window.pwned === undefined"), texts[:1])
+    check(f"{role} advisories: no problem is flagged, not 'nothing is flagged', and no ignore button",
+          "No problem is flagged, but there are advisories below." in box.inner_text()
+          and FLAGGED_NONE not in box.inner_text() and box.locator("p.ok").count() == 0
+          and box.locator("button").count() == 0,
+          box.inner_text()[:80])
+    answer[0] = made_up([])
+    refresh()
+    check(f"{role} advisories: gone with the data", box.locator("h3", has_text="Worth a look").count() == 0)
+    page.unroute("**/api/attention**")
+
+
 def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     """Sign out while the server answers 500, then while it cannot be reached: the page is cleared all the same."""
     requests: list[str] = []
@@ -487,6 +532,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     check("handover: the admin's late answers start no further request", previews[0] == 2, previews[0])
     attention_panel(page, tab, "viewer")
     maintenance_panel(page, tab, "viewer")
+    advisory_panel(page, tab, "viewer")
 
     signed_out[0] = True
     page.click("#logout")
@@ -1267,6 +1313,7 @@ def main() -> None:
               and (FLAGGED_NONE in panel or panel.count("What to do:") >= 1), panel[:80])
         attention_panel(page, tab, "admin")
         maintenance_panel(page, tab, "admin")
+        advisory_panel(page, tab, "admin")
 
         stats = page.locator("#stats .card")
         check("overview: four summary cards", stats.count() == 4,

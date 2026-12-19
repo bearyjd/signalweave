@@ -531,3 +531,35 @@ def test_a_plugin_may_not_speak_for_the_supervisor_even_if_it_declares_the_type(
     with pytest.raises(ValueError, match="may not send"):
         a._checked([doc])
     assert a.health.resource["rejected"] == 1
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": False, "sandbox": {}, "error": "sandbox"},
+    {"ok": True, "capabilities": {}, "sandbox": {k: True for k in sandbox.LAYERS} | {"signals_scoped": False},
+     "sdk": 1, "name": "x", "version": "1"}])
+def test_a_plugin_that_failed_a_sandbox_check_is_never_started_again(adapter, reply, monkeypatch):
+    a = adapter(restart_after_s=0.0)  # the restart delay is not what holds it back
+    spawned = []
+    monkeypatch.setattr(a, "_spawn", lambda: spawned.append(1))
+    a._state = "starting"
+    a._inbox.put(json.dumps(reply).encode())
+    with pytest.raises(RuntimeError, match="sandbox|refused"):
+        a.poll(NOW)
+    a._state = "idle"  # as after the kill
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match="sandbox|refused"):
+            a.poll(NOW)
+    assert spawned == [] and a._refusal
+
+
+def test_an_ordinary_plugin_fault_is_still_restarted_after_the_delay(adapter, monkeypatch):
+    a = adapter(restart_after_s=0.0)
+    spawned = []
+    monkeypatch.setattr(a, "_spawn", lambda: spawned.append(1))
+    a._state = "starting"
+    a._inbox.put(json.dumps({"ok": False, "error": "ValueError"}).encode())
+    with pytest.raises(RuntimeError):
+        a.poll(NOW)
+    a._state = "idle"
+    a.poll(NOW)
+    assert spawned == [1] and not a._refusal

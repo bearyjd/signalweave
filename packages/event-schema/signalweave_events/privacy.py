@@ -49,6 +49,9 @@ ATTENTION_CAUSES = frozenset({
     "no_data", "adapter_error", "device_missing", "device_unreachable", "permission_denied", "degraded", "failed",
     "clock_suspect", "delivery_backlog", "node_offline", "node_conflict", "push_refused", "ingest_silent",
     "server_clock"})
+# Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
+# their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
+ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
@@ -87,7 +90,8 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "node.status": {"remote_settings": BOOL, "commands_refused": NUM, "refused_bad_signature": NUM,
                     "refused_bad_format": NUM, "refused_wrong_node": NUM, "refused_replay": NUM,
                     "spool_backlog": NUM, "spool_evicted": NUM, "privacy_dropped": NUM, "started": BOOL,
-                    "instance": NUM, "session_takeovers": NUM, "boot": NUM, "seq": NUM},
+                    "instance": NUM, "session_takeovers": NUM, "boot": NUM, "seq": NUM,
+                    "restarts_recent": NUM, "restart_backoff_s": NUM},
     "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,
                            "dropped_event_id": EVENT_ID},
 }

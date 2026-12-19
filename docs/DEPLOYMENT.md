@@ -456,6 +456,63 @@ The states count real events only: simulated visits and simulated sensors never 
 entity says what the last two days hold (`real`, `simulated only`, `mixed` or `none`), so zeros on a simulated-only
 first run are not read as a quiet street.
 
+### More states for Home Assistant
+Besides the four above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
+needing attention`), warnings, nodes and sensors in maintenance, nodes restarting in a loop, `Advisories (worth a
+look)` (the count on the dashboard's "Worth a look" list: restart loops and the baseline-drift advisory), and a
+`Needs attention` binary sensor (device class `problem`, on while any problem, warning or advisory stands, so it
+never says "all clear" while the dashboard shows an advisory; use the number sensors to tell them apart). Ignored items and what maintenance holds
+back are not counted. No text, node or sensor name reaches Home Assistant. Discovery is on the local broker only (MQTT
+discovery, retained), as before; nothing is sent to a cloud. Checked against the discovery format and the broker in
+`tests/test_ops_extras.py`, not against a running Home Assistant.
+
+## Metrics (Prometheus)
+`GET /metrics` (bearer token, `SW_METRICS_TOKEN_FILE`) now also has, with fixed names and labels from closed lists
+(`node` is a node id, `cause` a cause from the lists in docs/EVENT-SCHEMA.md):
+`signalweave_attention_status{state}` (one of attention, advisory, checking, ignored, clear; 1 for the current one; `advisory` is what would be `clear` or
+`ignored` while an advisory stands, so `clear` is never 1 beside `signalweave_advisories`),
+`signalweave_attention_items{node,cause}` (what a person sees, ignored items left out; the server's own items are
+`node="server"`), `signalweave_attention_ignored`, `_suppressed`, `_held`, `signalweave_maintenance_active`,
+`signalweave_maintenance_targets{node}`, `signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
+(real data, 0 or 1), `signalweave_advisories{node,cause}`, and, only when a baseline exists,
+`signalweave_rf_unusual_bands{node}` (experimental). There is no digest metric: a digest needs notification delivery,
+which is still an owner decision. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
+
+## When the edge keeps crashing (the loop guard)
+The service manager restarts a crashed edge; the edge slows its own crash loop. It keeps a small file next to the spool
+(`SW_RESTART_GUARD_FILE`, default `<spool>.restarts`) with its recent starts. A stop by SIGTERM (`systemctl restart`,
+`podman stop`) is clean and counts for nothing; a crash, a kill or a power cut does. From the third unclean start in 30
+minutes the edge waits 10 seconds before it opens the broker or any device, then 20, 40, up to 300 seconds, and says so
+once in its log. The next `node.status` carries `restarts_recent` and `restart_backoff_s`, and the dashboard shows an
+advisory, "started again after a crash N times in the last 30 minutes", with one step: read the log once. It is not an item
+of the list (no ignore, no history), is left out while the node is silent or in maintenance, and goes when the node has run
+30 minutes without a crash.
+- A configuration the edge cannot use exits with status 78. The example unit has `RestartPreventExitStatus=78`, so
+  systemd leaves it stopped (the node then shows as offline); a compose restart policy ignores that and restarts anyway,
+  with the same back-off. A file that cannot be read or written means no back-off, with one log line.
+- A plugin that failed a sandbox check (a required layer missing, as on stock Raspberry Pi OS without Landlock) is not
+  started again by the edge until the edge itself is restarted: its sensor stays failed and the list says so.
+- The advisory needs a `node.status`, and the edge sends the first one on its first tick after it has started. A crash
+  before its first status (an unreadable configuration, an adapter that cannot be built, broker setup) is counted in the
+  restart file and slows the loop, but is never reported to the core: the dashboard shows no advisory, only `node_offline`
+  after about 15 minutes. Read the edge log (`journalctl -u` or `podman logs`) for those.
+- Not claimed: no measurement of how it behaves with a real failing device on a Pi.
+
+## Baseline drift (experimental)
+When the last 14 usable days of real arrivals are off from the weekday medians of the history before them by at least
+half, in both of their two weeks, in the same direction, and by at least 20 arrivals, the Overview shows an advisory
+"The usual-hours baseline may be out of date". It needs 28 earlier usable days; days with a camera outage and today are
+left out of both sides. It says the baseline may no longer describe the site (a camera moved, a different detector, a new
+use of the street), not why, and it does not reset anything: the baseline follows by itself as new weeks are counted.
+Computed at most every 5 minutes. The thresholds are judgement, not tuned on real data.
+
+## Unusual RF bands (experimental)
+`GET /api/rf/baseline` (operator) compares the last hour of a node's `rf.band_power` readings with that node's own median
+for the same UTC hour over earlier days (at least 7 days, at least 3 readings) and returns a card such as "Band x is
+about 15 dB louder than usual for this hour (UTC)". Receive-only and summary-only: it reads the stored band summaries,
+never samples or payloads, and names no transmitter. Real readings only, last 21 days. No accuracy, range or detection
+claim; it stays experimental until a real run is recorded in research/HARDWARE-BENCHMARKS.md.
+
 ## When a node does not report
 - The edge log (`journalctl -u signalweave-edge`, or `podman logs`) says why it cannot use the broker, once, and
   again when the reason changes: the name does not resolve, the connection is refused or times out, the broker's
@@ -485,7 +542,7 @@ first run are not read as a quiet street.
 
 ## Needs attention
 
-The top of the dashboard's Overview says "Nothing is currently flagged", or lists what is wrong, grouped by node, each with one sentence and
+The top of the dashboard's Overview says "Nothing is currently flagged" (or, with an advisory standing, "No problem is flagged, but there are advisories below"), or lists what is wrong, grouped by node, each with one sentence and
 one step to take. It needs no log reading; the same list is `GET /api/attention` (any signed-in user). Rules:
 
 - A problem is listed only after it has lasted a while (a failed or erroring sensor 1 minute, a degraded one or a

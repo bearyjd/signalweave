@@ -362,10 +362,12 @@ function renderAttention(a) {
   const ignoredCount = a.nodes.reduce((n, g) => n + g.issues.filter((i) => i.ignored).length, 0);
   // After core was away the list is not "clear" about nodes it has not heard from since: one fixed line, from the server
   const checking = a.checking ? el("p", a.checking.text, "muted checking") : null;
+  const advisoryCount = (a.advisories || []).length;  // never say "nothing flagged" (green) above an advisory
   if (!live.length) {
     if (checking) box.append(checking);
     else if (a.nodes_seen === 0) box.append(el("p", "No node has reported yet, so nothing can be checked.", "muted"));
     else if (ignoredCount) box.append(el("p", `Nothing new needs attention. ${ignoredCount} ignored item${ignoredCount === 1 ? "" : "s"} below.`, "muted"));
+    else if (advisoryCount) box.append(el("p", "No problem is flagged, but there are advisories below.", "muted"));
     else box.append(el("p", "Nothing is currently flagged.", "ok"));
   }
   for (const g of live) {
@@ -383,6 +385,19 @@ function renderAttention(a) {
     a.maintenance.forEach((m) => ul.append(maintenanceItem(m)));
     box.append(ul);
   }
+  // Advisories: computed by the server on each request, fixed wording, no ignore (nothing is stored for them)
+  if (a.advisories && a.advisories.length) {
+    box.append(el("h3", "Worth a look"));
+    const ul = el("ul", "", "advisories");
+    for (const i of a.advisories) {
+      const li = el("li");
+      const head = el("p");
+      head.append(el("span", "Advisory", "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
+      li.append(head, el("p", `What to do: ${i.fix}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
+      ul.append(li);
+    }
+    box.append(ul);
+  }
   const ignored = a.nodes.flatMap((g) => g.issues.filter((i) => i.ignored));
   if (ignored.length) {
     const d = el("details");
@@ -397,7 +412,7 @@ async function drawAttention(data) {
   const a = data || await api("/api/attention");
   attentionAsOf = a.generated;
   attentionStatus(false);
-  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes, a.maintenance]);
+  const key = me.role + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes, a.maintenance, a.advisories]);
   if (key === attentionShown) return;
   attentionShown = key;
   renderAttention(a);
