@@ -1,0 +1,113 @@
+"""Tests that kill the mutants of the push-result and revert code in service.py that the first tests let live
+(scripts/mutants_new_modules.py). All events are synthetic."""
+from datetime import timedelta
+
+import pytest
+from signalweave_core import CoreService
+from signalweave_core.service import Unrevertable, sort_key
+from signalweave_events import format_ts
+from test_push_results import OFF, ON, answer, push, t
+
+ZONE = [{"name": "Door", "polygon": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]}]
+ZONES = {"zones": {"cam": ZONE}}
+
+
+@pytest.fixture
+def core():
+    c = CoreService(profile="production")
+    yield c
+    c.close()
+
+
+def test_the_result_row_says_when_it_was_issued_and_which_command_it_is(core):
+    a = push(core, "n1", when=0)
+    b = push(core, "n2", when=30)
+    answer(core, "n2", b, "rejected", "unsupported")
+    rows = {r["node_id"]: r for r in core.push_results()}
+    assert rows["n1"] == {"node_id": "n1", "seq": a, "issued": sort_key(format_ts(t(0))), "result": "no_answer",
+                          "result_text": "No answer yet", "reason": None}
+    assert rows["n2"]["issued"] == sort_key(format_ts(t(30))) and rows["n2"]["reason"] == "unsupported"
+    assert [r["node_id"] for r in core.push_results()] == ["n1", "n2"]  # by node
+
+
+def test_commanded_settings_stack_newest_over_oldest_by_sensor_and_kind(core):
+    first = push(core, settings={"adapters": {"cam": {"enabled": False}, "gps": {"enabled": False}}}, when=0)
+    second = push(core, settings={"adapters": {"cam": {"enabled": True}}, **ZONES}, when=1)
+    third = push(core, settings={"adapters": {"gps": {"enabled": True}}}, when=2)
+    other = push(core, "n2", settings={"adapters": {"cam": {"enabled": False}}}, when=3)
+    assert core.commanded_settings("n1") == {"adapters": {"cam": {"enabled": True}, "gps": {"enabled": True}},
+                                             "zones": {"cam": ZONE}}
+    assert core.commanded_settings("n3") == {"adapters": {}, "zones": {}}
+    core.db.execute("UPDATE node_commands SET state='applied' WHERE seq=?", (first,))
+    core.db.execute("UPDATE node_commands SET state='rejected' WHERE seq=?", (second,))
+    core.db.execute("UPDATE node_commands SET state='expired' WHERE seq=?", (third,))
+    assert core.commanded_settings("n1") == {"adapters": {"cam": {"enabled": False}, "gps": {"enabled": False}},
+                                             "zones": {}}  # a refused or expired command says nothing about the node
+    assert core.commanded_settings("n1", ("rejected",)) == {"adapters": {"cam": {"enabled": True}},
+                                                            "zones": {"cam": ZONE}}
+    assert core.commanded_settings("n2")["adapters"] == {"cam": {"enabled": False}} and other
+
+
+def test_a_waiting_command_blocks_only_pushes_that_touch_the_same_sensor_and_kind(core):
+    seq = push(core, settings=OFF, when=0)
+    assert core.pending_touches("n1", ON) is True
+    assert core.pending_touches("n1", {"adapters": {"gps": {"enabled": True}}}) is False
+    assert core.pending_touches("n1", ZONES) is False  # the same sensor, but zones are another kind
+    assert core.pending_touches("n2", ON) is False
+    assert core.pending_touches("n1", {}) is False
+    core.db.execute("UPDATE node_commands SET state='applied' WHERE seq=?", (seq,))
+    assert core.pending_touches("n1", ON) is False  # answered: nothing waits
+
+
+def test_revert_blocker_names_each_reason_and_clears_for_a_plain_applied_push(core):
+    assert core.revert_blocker("n1", 12345) == "not_found"
+    seq = push(core, when=0)
+    assert core.revert_blocker("n1", seq) == "not_applied"
+    answer(core, "n1", seq, "applied")
+    assert core.revert_blocker("n1", seq) is None
+    bare = core.queue_command("n1", {"adapters": {"gps": {"enabled": False}}}, t(10), "admin")  # no `previous`
+    answer(core, "n1", bare, "applied")
+    assert core.revert_blocker("n1", bare) == "no_previous"
+    later = push(core, settings={"adapters": {"cam": {"enabled": True}}}, when=20)
+    assert core.revert_blocker("n1", seq) == "superseded"  # a newer push touches the same sensor, still waiting
+    answer(core, "n1", later, "applied")
+    assert core.revert_blocker("n1", seq) == "superseded"
+    unrelated = push(core, settings={"adapters": {"gps": {"enabled": True}}, **ZONES}, when=30, previous=None)
+    answer(core, "n1", unrelated, "applied")
+    assert core.revert_blocker("n1", later) is None  # a later change of other sensors does not block
+    assert core.revert_blocker("n2", seq) == "not_found"  # another node's number is not this node's
+
+
+def test_a_revert_is_a_new_command_that_puts_back_what_was_there(core):
+    seq = push(core, settings=OFF, previous=ON, when=0)
+    answer(core, "n1", seq, "applied")
+    new = core.revert_command("n1", seq, t(60), "bob")
+    assert new > seq
+    cmd = next(c for c in core.commands() if c["seq"] == new)
+    assert cmd["settings"] == ON and cmd["reverts"] == seq and cmd["actor"] == "bob" and cmd["state"] == "pending"
+    assert cmd["expires"] == sort_key(format_ts(t(60) + timedelta(hours=1)))  # the default lifetime is an hour
+    assert core.revert_blocker("n1", seq) == "already_reverted"
+    with pytest.raises(Unrevertable) as err:
+        core.revert_command("n1", seq, t(61), "bob")
+    assert err.value.code == "already_reverted"
+    # and the revert itself can be reverted: it was a push with `previous` = what it replaced
+    answer(core, "n1", new, "applied")
+    again = core.revert_command("n1", new, t(120), "bob", ttl_s=7200)
+    cmd = next(c for c in core.commands() if c["seq"] == again)
+    assert cmd["settings"] == OFF and cmd["expires"] == sort_key(format_ts(t(120) + timedelta(hours=2)))
+
+
+def test_a_revert_that_cannot_run_says_why_before_anything_is_queued(core):
+    with pytest.raises(Unrevertable) as err:
+        core.revert_command("n1", 99, t(0), "bob")
+    assert err.value.code == "not_found"
+    bare = core.queue_command("n1", OFF, t(0), "admin")
+    answer(core, "n1", bare, "applied")
+    with pytest.raises(Unrevertable) as err:
+        core.revert_command("n1", bare, t(10), "bob")
+    assert err.value.code == "no_previous"
+    waiting = push(core, settings={"adapters": {"gps": {"enabled": False}}}, when=20)
+    with pytest.raises(Unrevertable) as err:
+        core.revert_command("n1", waiting, t(30), "bob")
+    assert err.value.code == "not_applied"
+    assert [c["seq"] for c in core.commands()] == [waiting, bare]  # nothing new
