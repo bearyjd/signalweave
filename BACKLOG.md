@@ -553,3 +553,9 @@
   tests/test_first_run_api.py (motion-only, vehicle-capable unchanged, follows the source). Browser: a real motion-only camera database
   on its own API (168 cells `n/a`, aria-labels, no "Arrivals: 0"), and the smoke has a check for it that runs only on such data. Not
   verified: a real camera that is switched from motion to a detector midway (history from before the switch stays 0 in the daily data).
+- [x] Route and role matrix: `tests/test_route_roles.py` lists every route with its minimum role (anonymous, viewer, operator, admin) and fails
+  when a route is missing from the table or a table entry has no route; each route is called as each role (401/403 where the table says so,
+  never 500), every state-changing route without the `X-SignalWeave` header, login rate limit, `/metrics` token, session flags and server-side
+  logout, demotion at once, security headers on error replies, no stack trace/path in error bodies. Found and fixed: a lone surrogate in a JSON
+  string (`"\ud800"`, legal JSON) made `/api/login` (unauthenticated), `/api/attention/unignore` and `/api/attention/maintenance/end` answer 500
+  (UnicodeEncodeError); now a 422. Tests failed first (3 failed, then passed). No role in the table disagrees with docs/DEPLOYMENT.md.

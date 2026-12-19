@@ -14,7 +14,7 @@ from statistics import median
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from signalweave_analytics import (
     OUTAGE_RULE,
@@ -88,6 +88,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     # Interactive docs are off: they load assets from a CDN.
     app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def unencodable_text(request: Request, exc: UnicodeEncodeError):
+        # a lone surrogate (JSON "\\ud800") is legal JSON but cannot be hashed, stored or audited
+        return JSONResponse({"detail": "text contains a character that cannot be stored"}, status_code=422)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
