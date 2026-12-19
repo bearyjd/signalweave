@@ -137,6 +137,11 @@ def capped_retention(event_type: str, wanted: str) -> str:
     return min((wanted, cap), key=DEFAULT_RETENTION.__getitem__)
 
 
+# records about the install itself, not about what a sensor collects: they are kept (and read by monitoring) after a
+# consent ends, and a deletion by sensor or range leaves them (ADR-0022)
+OPERATING_TYPES = ("sensor.health", "node.status", "sensor.adapter", "sensor.zones", "node.command")
+
+
 def _event_ref(event_id: Any) -> str | None:
     """How a rejected event is named in the audit log: never with text the sender chose."""
     if not isinstance(event_id, str):
@@ -226,15 +231,21 @@ class CoreService:
         row = self.db.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()
         return RetentionPolicy({**DEFAULT_RETENTION, **json.loads(row[0])} if row else dict(DEFAULT_RETENTION))
 
-    def set_retention(self, days: dict[str, int], now: datetime, actor: str) -> RetentionPolicy:
+    def set_retention(self, days: dict[str, int], now: datetime, actor: str, *,
+                      also_audit: tuple[str, dict] | None = None) -> RetentionPolicy:
+        """`also_audit`: a second record written in the same transaction as the setting (one commit)."""
         for k, v in days.items():
             if k not in DEFAULT_RETENTION or not isinstance(v, int) or not 1 <= v <= 3650:
                 raise ValueError(f"invalid retention setting {k!r}")
             if k == "audit" and v < MIN_AUDIT_DAYS:  # a hijacked session must not be able to erase its tracks
                 raise ValueError(f"audit records must be kept at least {MIN_AUDIT_DAYS} days")
         merged = {**self.retention.days, **days}
-        self.db.execute(self.storage.upsert_setting_sql, ("retention_days", json.dumps(merged)))
-        self.audit(now, "retention.changed", {"by": actor, "days": merged})
+        with self.db:  # the setting and its audit records are one commit: no change without a record
+            self.storage.begin_write("audit")
+            self.db.execute(self.storage.upsert_setting_sql, ("retention_days", json.dumps(merged)))
+            self._audit_row(now, "retention.changed", {"by": actor, "days": merged})
+            if also_audit:
+                self._audit_row(now, *also_audit)
         return RetentionPolicy(merged)
 
     # -- ingest ------------------------------------------------------------
@@ -300,6 +311,8 @@ class CoreService:
                                   (d["node_id"], d["metadata"]["enrollment_ref"])).fetchone()
             if row and sort_key(d["timestamp"]) <= row[0]:  # sent late, from before consent ended
                 return self._reject(now, "withdrawn", {"event_type": kind}, d["event_id"])
+        if self._consent_ended(d, now):
+            return self._consent_refused(now, d["node_id"], d["sensor_id"], kind)
         d["retention_category"] = capped_retention(d["event_type"], d["retention_category"])
         removed = 0
         with self.db:  # one transaction: a withdrawal notice is never stored without the erasure
@@ -320,6 +333,44 @@ class CoreService:
         outcome = "accepted" if cur.rowcount else "duplicate"
         self.counters[outcome] += 1
         return outcome
+
+    def _consent_ended(self, d: dict, now: datetime) -> bool:
+        """True when the sensor's consent deadline has passed (ADR-0022). Judged at the later of the receipt time and
+        the latest time the consent clock has seen, so a clock set back does not reopen it; the event's own stamp is
+        not trusted, so a late copy of older data from a node that kept running is refused too. Operating records
+        are never refused. No consent record, or a renewed one, means nothing is refused."""
+        if d["event_type"] in OPERATING_TYPES or d["event_type"].startswith("audit."):
+            return False
+        if d["event_type"] == "presence.enrolled_device" and d["metadata"].get("withdrawn") is True:
+            return False  # a withdrawal is an erasure request: honoured even after the consent has ended
+        rows = dict(self.db.execute("SELECT key, value FROM settings WHERE key IN ('consents', 'consent_seen', "
+                                    "'consent_cand')").fetchall())
+        if "consents" not in rows:
+            return False
+        rec = json.loads(rows["consents"]).get(f"{d['node_id']}/{d['sensor_id']}")
+        if rec is None:
+            return False
+        if rec["state"] == "expired":
+            return True
+        latest = now
+        for key in ("consent_seen", "consent_cand"):  # an unconfirmed reading ahead also counts: the safe side
+            if rows.get(key) and json.loads(rows[key]):
+                latest = max(latest, parse_ts(json.loads(rows[key])))
+        return latest >= parse_ts(rec["deadline"])
+
+    def _consent_refused(self, now: datetime, node: str, sensor: str, kind: str) -> str:
+        """Refused, not deferred: the sender must drop it, not keep offering it. One audit note per hour for each
+        sensor, so a node that ignores its stop cannot fill the log."""
+        key = (node, f"consent_ended/{sensor}")
+        last = self._deferred_noted.get(key)
+        if len(self._deferred_noted) > 1000:
+            self._deferred_noted.clear()
+        if last is None or not timedelta(0) <= now - last < timedelta(hours=1):
+            self._deferred_noted[key] = now
+            self.audit(now, "reject.consent_ended", {"node": redact(node)[:64], "sensor": redact(sensor)[:64],
+                                                      "event_type": kind})
+        self.counters["rejected"] += 1
+        return "rejected"
 
     # -- two installs with one node id (ADR-0016) ---------------------------
     def node_conflict(self, node: str, now: datetime) -> bool:
@@ -504,14 +555,21 @@ class CoreService:
         self._close_command(d["node_id"], int(meta["seq"]), meta["result"], meta.get("reason"), now, late_ok=True)
 
     def _close_command(self, node: str, seq: int, state: str, reason: str | None, now: datetime, *,
-                       late_ok: bool = False) -> None:
-        with self.db:
+                       late_ok: bool = False, in_txn: bool = False) -> None:
+        """`in_txn`: the caller has a write transaction open (begun with `begin_write`) and commits it."""
+        def close() -> None:
             changed = self.db.execute(
                 "UPDATE node_commands SET state=?, reason=? WHERE node_id=? AND seq=? AND state IN ('pending', ?)",
                 (state, reason, node, seq, "expired" if late_ok else "pending")).rowcount
-        if changed:
-            self.audit(now, "node.command.result", {"node": redact(node)[:64], "seq": seq, "result": state,
-                                                    "reason": reason})
+            if changed:
+                self._audit_row(now, "node.command.result", {"node": redact(node)[:64], "seq": seq,
+                                                            "result": state, "reason": reason})
+        if in_txn:
+            close()
+            return
+        with self.db:
+            self.storage.begin_write("audit")
+            close()
 
     def _erase_presence(self, d: dict) -> int:
         """Consent withdrawn: delete that person's presence history up to the notice, and remember
@@ -554,14 +612,18 @@ class CoreService:
 
     # -- audit -------------------------------------------------------------
     def audit(self, now: datetime, kind: str, detail: dict) -> None:
-        at, body = format_ts(now), json.dumps(detail, sort_keys=True)
         with self.db:  # one writer at a time, so two processes cannot chain from the same predecessor
             self.storage.begin_write("audit")
-            row = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
-            prev = row[0] if row else self._audit_anchor()
-            digest = hashlib.sha256("\0".join([prev, at, kind, body]).encode()).hexdigest()
-            self.db.execute("INSERT INTO audit(at, kind, detail, hash) VALUES (?,?,?,?)",
-                            (at, kind, body, digest))
+            self._audit_row(now, kind, detail)
+
+    def _audit_row(self, now: datetime, kind: str, detail: dict) -> None:
+        """Insert one audit record into the transaction the caller has open (and has begun with `begin_write`).
+        A change that must not exist without its record writes it with this, before the one commit."""
+        at, body = format_ts(now), json.dumps(detail, sort_keys=True)
+        row = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+        prev = row[0] if row else self._audit_anchor()
+        digest = hashlib.sha256("\0".join([prev, at, kind, body]).encode()).hexdigest()
+        self.db.execute("INSERT INTO audit(at, kind, detail, hash) VALUES (?,?,?,?)", (at, kind, body, digest))
 
     def _audit_anchor(self) -> str:
         """Hash of the newest pruned record: where the remaining chain starts."""
@@ -816,16 +878,29 @@ class CoreService:
     def _truncate_wal(self) -> None:
         self.storage.scrub_journal()
 
+    @staticmethod
+    def _sweep_where(cat: str, days: int, now: datetime) -> tuple[str, tuple]:
+        """The rows the sweep removes for one category: the one definition, used by the sweep and by its preview.
+        Health and status reports age from when core received them: a node that boots with no clock stamps 1970,
+        and the needs-attention list must not lose such a node to the sweep."""
+        when = now - timedelta(days=days)
+        return ("retention=? AND ((ts<? AND event_type NOT IN ('sensor.health', 'node.status')) OR "
+                "(event_type IN ('sensor.health', 'node.status') AND substr(received_at, 1, 19)<?))",
+                (cat, sort_key(format_ts(when)), format_ts(when)[:19]))
+
+    def retention_preview(self, days: dict[str, int], now: datetime) -> dict[str, int]:
+        """How many events a sweep run now with these retention days would remove, per category. Changes nothing."""
+        out = {}
+        for cat, n in days.items():
+            where, args = self._sweep_where(cat, n, now)
+            out[cat] = self.db.execute(f"SELECT COUNT(*) FROM events WHERE {where}", args).fetchone()[0]
+        return out
+
     def apply_retention(self, now: datetime) -> int:
         removed = 0
         for cat, days in self.retention.days.items():
-            when = now - timedelta(days=days)
-            # health and status reports age from when core received them: a node that boots with no clock stamps
-            # 1970, and the needs-attention list must not lose such a node to the sweep
-            removed += self.db.execute(
-                "DELETE FROM events WHERE retention=? AND ((ts<? AND event_type NOT IN ('sensor.health', "
-                "'node.status')) OR (event_type IN ('sensor.health', 'node.status') AND substr(received_at, 1, 19)<?))",
-                (cat, sort_key(format_ts(when)), format_ts(when)[:19])).rowcount
+            where, args = self._sweep_where(cat, days, now)
+            removed += self.db.execute(f"DELETE FROM events WHERE {where}", args).rowcount
         # a late copy of a withdrawn device's events would be swept by its own retention, so the notice can go too
         self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
             now - timedelta(days=self.retention.days["short"] + 1))),))

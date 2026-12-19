@@ -36,6 +36,9 @@
         <p class="muted">While in maintenance a node or sensor is listed above, not as a problem. It is checked normally again when the time ends. Server-wide items, clock problems and a second install of the same node are never held back.</p>
       </div></div>
     <div id="stats" class="stats"></div>
+    <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
+      <ul id="privacy" aria-labelledby="privacytitle"></ul>
+      <p class="muted">Computed from this server's own settings. Retention is applied by a sweep, so data can outlive its limit by a short while.</p></div>
     <div class="card" id="presencecard" hidden><h2>Household presence</h2><table id="presence"></table></div>
     <div class="card" id="zonecard" hidden><h2>Property zones</h2><div id="zones-map"></div>
       <p class="muted">As reported by the camera. Privacy masks are never shown here.</p>
@@ -112,6 +115,23 @@
       <h3>Result of the last settings change, per node</h3><div class="scroll"><table id="pushresults"></table></div>
       <h3>Settings sent to nodes</h3><div class="scroll tall"><table id="commands"></table></div></div>
     <div class="card"><h2>Retention (days)</h2><form id="retention" class="row"></form><p id="retentionmsg" class="muted"></p></div>
+    <div class="card admin" id="privacycontrols"><h2>Privacy controls</h2>
+      <h3>Retention level</h3>
+      <form id="levelform" class="row"><label>Level <select id="levelpick" name="level"></select></label><button>Apply</button></form>
+      <p id="levelmsg" class="muted"></p>
+      <h3>Consent deadlines</h3><div class="scroll"><table id="consents"></table></div>
+      <p class="muted">When a deadline passes, the node is told to stop that sensor. Renewing sets a new deadline; it does not switch the sensor back on.</p>
+      <p id="consentmsg" class="muted"></p>
+      <h3>Forget</h3>
+      <form id="forgetform" class="row">
+        <label>From (UTC) <input type="date" name="forget_since"></label>
+        <label>Until (UTC, exclusive) <input type="date" name="forget_until"></label>
+        <label>Sensor <input name="sensor" maxlength="128" pattern="[A-Za-z0-9_.\-]{1,128}"></label>
+        <label>Zone <input name="zone" maxlength="32" pattern="[A-Za-z][A-Za-z0-9 _\-]{0,31}"></label>
+        <button type="button" id="forgetcount">Count</button>
+        <button type="button" id="forgetgo" class="danger" disabled>Forget</button>
+      </form>
+      <p id="forgetmsg" class="muted" aria-live="polite"></p></div>
     <div class="card admin"><h2>Export or delete</h2>
       <form id="data" class="row">
         <label>From (UTC) <input type="date" name="since" required></label>

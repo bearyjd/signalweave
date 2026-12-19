@@ -39,7 +39,7 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
-from signalweave_core import CoreService, advisories, opsmetrics
+from signalweave_core import CoreService, advisories, opsmetrics, privacy_surface
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
@@ -711,6 +711,86 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         removed = c.delete_events(now(), who["name"], since=ts(str(body.get("since"))),
                                   until=ts(str(body.get("until"))), prefix=str(body.get("prefix", ""))[:64])
         return {"removed": removed}
+
+    # -- privacy surface (ADR-0022) ----------------------------------------
+    @app.get("/api/privacy")
+    def privacy(who=Depends(viewer), c: CoreService = Depends(core)):
+        """What this install stores and for how long, computed from its settings, as fixed sentences."""
+        stated = privacy_surface.statement(c, now(), profile, preview=bool(preview_path))
+        return {**stated, "levels": list(privacy_surface.LEVELS)}
+
+    @app.put("/api/privacy/level")
+    def privacy_level(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`dry_run`: what the level would delete at the next sweep; changes nothing. Lowering the level needs
+        `confirm: "level"` and `expect` (the dry-run count), like forget. Raising it does not."""
+        level = str(body.get("level"))
+        try:
+            if body.get("dry_run") is True:
+                return {"dry_run": True, **privacy_surface.level_preview(c, level, now())}
+            expect = body.get("expect")
+            return privacy_surface.set_retention_level(
+                c, level, now(), who["name"], confirm=body.get("confirm") == "level",
+                expect=expect if isinstance(expect, int) and not isinstance(expect, bool) else None)
+        except privacy_surface.LevelNeedsConfirm as exc:
+            raise HTTPException(409, f"{exc}; it would delete {exc.preview['count']} events now") from None
+        except privacy_surface.ForgetChanged as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/privacy/consents")
+    def privacy_consents(who=Depends(operator), c: CoreService = Depends(core)):
+        privacy_surface.clock(c, now(), advance=True)  # a reading for the consent clock (a new install needs two)
+        return privacy_surface.consents_view(c, now())
+
+    @app.post("/api/privacy/consent")
+    def privacy_consent(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Give a sensor a consent deadline, or renew one. Renewing does not switch a stopped sensor back on."""
+        node, sensor, days = body.get("node_id"), body.get("sensor_id"), body.get("days")
+        if not isinstance(node, str) or not isinstance(sensor, str) or isinstance(days, bool) \
+                or not isinstance(days, int):
+            raise HTTPException(422, "node_id, sensor_id and days are required")
+        try:
+            return privacy_surface.set_consent(c, node, sensor, days, now(), who["name"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post("/api/privacy/consent/clear")
+    def privacy_consent_clear(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = body.get("node_id"), body.get("sensor_id")
+        if not isinstance(node, str) or not isinstance(sensor, str):
+            raise HTTPException(422, "node_id and sensor_id are required")
+        try:
+            privacy_surface.clear_consent(c, node, sensor, now(), who["name"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"cleared": True}
+
+    @app.post("/api/privacy/forget")
+    def privacy_forget(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Delete data for a time range and/or a sensor and/or a zone. Without `confirm` it only counts; with
+        confirm "forget" it needs `expect`, the count it returned, and refuses if the data changed since."""
+        def opt(name: str, fn=lambda v: v):
+            v = body.get(name)
+            if v in (None, ""):
+                return None
+            if not isinstance(v, str):
+                raise HTTPException(422, f"{name} must be text")
+            return fn(v)
+        crit = {"since": opt("since", ts), "until": opt("until", ts), "sensor": opt("sensor"), "zone": opt("zone")}
+        try:
+            counted = privacy_surface.forget_count(c, **crit)
+            if body.get("confirm") is None:
+                return {"dry_run": True, **counted, "not_removed": privacy_surface.NOT_REMOVED}
+            expect = body.get("expect")
+            if body["confirm"] != "forget" or isinstance(expect, bool) or not isinstance(expect, int):
+                raise HTTPException(422, "set confirm to 'forget' and expect to the counted number")
+            removed = privacy_surface.forget(c, now(), who["name"], expect=expect, **crit)
+            return {"dry_run": False, "removed": removed, "not_removed": privacy_surface.NOT_REMOVED}
+        except privacy_surface.ForgetChanged as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @app.get("/metrics")
     def metrics(request: Request, c: CoreService = Depends(core)):
