@@ -196,7 +196,7 @@ def test_a_sensor_that_is_not_ready_on_the_first_tick_is_described_on_a_later_on
 def test_descriptions_do_not_keep_a_dead_sensor_looking_alive():
     now = datetime.now(timezone.utc)
     core = CoreService()
-    # stale is judged by when core heard the sensor (receipt), not by the node's own stamp (tests/test_time_cross_feature)
+    # stale: by when core heard the sensor (receipt), not the node's own stamp (test_time_cross_feature.py)
     health = doc("sensor.health", {"state": "ok", "poll_ms": 3.5}, now - timedelta(hours=2))
     assert core.ingest(json.dumps(health), now - timedelta(hours=2)) == "accepted"
     adapter = doc("sensor.adapter", {"adapter": "x", "version": "1.0", "synthetic": True, "requires_hardware": False,

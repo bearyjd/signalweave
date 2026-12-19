@@ -48,12 +48,13 @@ def test_staleness_goes_by_receipt_not_by_the_nodes_clock(core):
     """`node_status` and `sensor_status` judged `stale` from the node's own timestamp: a node whose clock is an hour
     slow (but reports every minute) was always stale, and one whose clock is ahead was fresh while silent."""
     now = at(7200)
+    status = {"remote_settings": True, "commands_refused": 0}
     # node a: clock one hour slow, reporting right now. node b: clock 10 minutes fast, last heard 2 hours ago
-    put(core, "a", "a-supervisor", "node.status", now - timedelta(hours=1), now, {"remote_settings": True, "commands_refused": 0})
+    put(core, "a", "a-supervisor", "node.status", now - timedelta(hours=1), now, status)
     put(core, "a", "cam", "sensor.health", now - timedelta(hours=1), now,
         {"state": "ok", "error": None, "consecutive_failures": 0})
     old = now - timedelta(hours=2)
-    put(core, "b", "b-supervisor", "node.status", old + timedelta(minutes=10), old, {"remote_settings": True, "commands_refused": 0})
+    put(core, "b", "b-supervisor", "node.status", old + timedelta(minutes=10), old, status)
     put(core, "b", "cam2", "sensor.health", old + timedelta(minutes=10), old,
         {"state": "ok", "error": None, "consecutive_failures": 0})
     stale = {n["node_id"]: n["stale"] for n in core.node_status(now)}
@@ -135,7 +136,7 @@ def sane(answer, high, where):
         if isinstance(v, (int, float)) and not isinstance(v, bool) and DURATION.search(key) and v < 0:
             raise AssertionError(f"{where}{path} is negative: {v}")
         if isinstance(v, str) and TS.match(v) and key not in FUTURE_OK:
-            assert parse_ts(v) <= high + timedelta(seconds=1), f"{where}{path} = {v} is after every reading ({format_ts(high)})"
+            assert parse_ts(v) <= high + timedelta(seconds=1), f"{where}{path} = {v} is after every reading"
 
 
 def vehicle_events(rng, last, tz_name):
@@ -320,7 +321,7 @@ def run_scenario(seed, tmp_path):
                     assert end <= now and now - end < timedelta(hours=1), where + "digest window end"
                     assert end - start == timedelta(hours=24), where + "the window is 24 UTC hours"
                     hours = [parse_ts(h["start"]) for h in dg["hours"]]
-                    assert all(b - a == timedelta(hours=1) for a, b in zip(hours, hours[1:])), where
+                    assert all(b - a == timedelta(hours=1) for a, b in zip(hours, hours[1:], strict=False)), where
                     today = now.astimezone(tz).date()
                     daily = arrivals_by_day(evs, tz)
                     skip = incomplete_days(evs, tz, now=now)
@@ -342,7 +343,7 @@ def run_scenario(seed, tmp_path):
                 sane(a, high, where + name)
             # -- the same answer asked again, and after a restart of core (the reads that do not depend on a
             #    background run: the stored clocks and commands and the walk tests)
-            def reads(c):
+            def reads(c, now=now):
                 return {"consents": ps.consents_view(c, now), "walks": WalkTests(c).results(
                     now, {("n1", "cam"): ["door", "gate"]}), "push": c.push_results(),
                     "maintenance": Attention(c).maintenance(now)}
