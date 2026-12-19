@@ -637,6 +637,9 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     # the viewer's sign-out just before: a first-run refresh still queued on the server answers 401 after it, so the
     # flag stays up until this sign-in has completed
     sign_in(page, USER, PASSWORD)
+    # first-run refreshes of the viewer's ended session are answered a little after this sign-in (the server answers
+    # one at a time and a sign-in takes a moment to hash): wait for them, so they are not taken for faults
+    page.wait_for_timeout(2000)
     signed_out[0] = False
     tab("Admin")
     page.fill("input[name=since]", "2026-01-01")
@@ -830,10 +833,10 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
     drawn = [z for cam in zones.values() for z in cam]
     numbers = [v for z in drawn for pt in z["polygon"] for v in pt]
     names = sorted(z["name"] for z in drawn)
-    # with a masked zone configured (SW_MASKED_ZONE) the old zones are exactly the visible ones; on plain
-    # simulated data the camera also has its unmasked zones, so: the old one kept, the new one added, no repeats
-    names_ok = (names == ["driveway", "porch"] if MASKED else
-                "driveway" in names and "porch" in names and len(names) == len(set(names)))
+    # the old one kept, the new one added, no repeats, and a masked zone (SW_MASKED_ZONE) is never among them. (The
+    # simulated camera also has an unmasked walkway zone, so the list is not exactly driveway and porch.)
+    names_ok = ("driveway" in names and "porch" in names and len(names) == len(set(names))
+                and not (MASKED and MASKED in names))
     check("preview editor: saving pushes the new zone with the old ones, all corners numbers inside the image",
           names_ok and numbers and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in numbers),
           json.dumps(sent)[:200])
@@ -1673,7 +1676,8 @@ def main() -> None:
         # (the two 500s of the attention panel are made up by attention_panel to see its failure messages)
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
-                    (500, "/api/attention/maintenance"), (409, "/api/privacy/forget")}
+                    (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),
+                    (404, "/api/preview/detections")}  # made up by the boxes check; a slow machine sees a late repeat
         unexpected = sorted(set(bad_responses) - expected)
         check("no unexpected failed requests", not unexpected, unexpected or "")
         check("no script errors", not page_errors, page_errors or "")
