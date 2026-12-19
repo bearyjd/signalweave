@@ -419,6 +419,15 @@
   counted number and answers 409 if it moved; time range, sensor and zone; `audit.*` events survive; audit `privacy.forgotten`). Dashboard: a
   statement card on the Overview for every role, "Privacy controls" for admins. Consent clock: wall clock never earlier than the latest time seen,
   which moves only by steps of up to 7 days; expiry is latched.
+  Third review round (2026-12-19), each with a test that failed first: (1) the first reading of a new install is now only a
+  candidate like a long jump (a second reading in step is needed before a deadline can be set), and a deadline counts from
+  the wall-clock reading of the grant, never from a higher stored reading; (2) renewing or clearing a deadline closes a stop
+  that is still pending, so it is not published again (a copy the node already holds can still be applied; verified only in
+  core, not on a node); (3) core now refuses, at ingest, events from a sensor whose consent has ended (`reject.consent_ended`,
+  health/status/adapter/zone/command records excepted), so enforcement no longer depends on the node. Still not
+  guaranteed: a wall clock wrong in the same way across two readings (or a glitch of up to 7 days exactly at the grant) moves a
+  deadline by that error, because core has no second source of time; data collected before a deadline but delivered after it
+  is dropped. The sweep loop only runs with the MQTT ingest (the gate does not need it).
   Verified by: `tests/test_privacy_surface.py` (20: levels, statement, grant/expire/renew/clear, retry spacing, clock set back, small step back, a
   ten-year forward step then restore, months of downtime, UTC across a DST date, dry run changes nothing, range/sensor/zone deletion, audit chain, stale
   count, rollups) and `tests/test_privacy_surface_api.py` (9: roles, anti-forgery header, dry run then confirm, 409, validation, consent routes);

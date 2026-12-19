@@ -641,6 +641,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/privacy/consents")
     def privacy_consents(who=Depends(operator), c: CoreService = Depends(core)):
+        privacy_surface.clock(c, now(), advance=True)  # a reading for the consent clock (a new install needs two)
         return privacy_surface.consents_view(c, now())
 
     @app.post("/api/privacy/consent")

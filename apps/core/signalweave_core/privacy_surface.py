@@ -15,7 +15,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import NAME, ZONE, redact
 from signalweave_sdk import seconds_since
 
-from .service import DEFAULT_RETENTION, TooManyCommands, sort_key
+from .service import DEFAULT_RETENTION, OPERATING_TYPES, TooManyCommands, sort_key
 
 # A closed list of levels, each a concrete set of retention days. None is longer than the standard one by more than
 # the sweep already allows per category, and none keeps very short-lived data past a day.
@@ -76,18 +76,29 @@ def _clock(c, now: datetime, *, advance: bool = False) -> tuple[datetime, bool]:
     which is the safe side. A step forward of up to a week moves the stored time at once. A longer step (core down
     for weeks, or one wild reading) is only noted as a candidate: the stored time follows it once a second reading
     comes within a week after it, so one wild reading cannot hold the consent clock in the future, and a real long
-    gap does not freeze the clock-set-back guard for good.
+    gap does not freeze the clock-set-back guard for good. A deadline is always counted from the wall-clock reading
+    of the grant (never from a higher stored reading), so a forward step that the clock then undid cannot lengthen it.
 
     Returns the time and whether it is trusted (the reading is within a week of the stored time, earlier than it, or
     confirmed by a second reading). Only a trusted time may set a deadline (`set_consent`); an untrusted one is
-    still used to expire consents, which is the safe side. The very first reading has nothing to be compared with."""
+    still used to expire consents, which is the safe side. The very first reading has nothing to be compared with, so
+    it is a candidate like a long jump: the install needs a second reading in step before it may set a deadline."""
     seen_s, cand_s = _get(c, "consent_seen"), _get(c, "consent_cand")
     seen = parse_ts(seen_s) if seen_s else None
     cand = parse_ts(cand_s) if cand_s else None
     new_cand = cand
     trusted = True
     if seen is None:
-        eff, new = now, now
+        # nothing to compare the reading with: it is only a candidate. The next reading within a week after it
+        # confirms it. Until then it may expire consents but not set a deadline, and the latest of the two readings
+        # is the time used, which is the safe side.
+        new = None
+        eff = now if cand is None else max(now, cand)
+        since_cand = (now - cand).total_seconds() if cand else 0.0
+        if 0 < since_cand <= MAX_TRUSTED_STEP.total_seconds():
+            new, new_cand = now, None
+        else:
+            new_cand, trusted = now, False
     else:
         eff = max(now, seen)
         step = (now - seen).total_seconds()  # signed: seconds_since reads a backward step as infinite
@@ -100,9 +111,9 @@ def _clock(c, now: datetime, *, advance: bool = False) -> tuple[datetime, bool]:
                 new, new_cand = now, None  # a second reading in step with the first long jump confirms it
             else:
                 new_cand, trusted = now, False
-    if advance and (seen is None or new != seen or new_cand != cand):
+    if advance and (new != seen or new_cand != cand):
         with c.db:
-            _put(c, "consent_seen", format_ts(new))
+            _put(c, "consent_seen", format_ts(new) if new else None)
             _put(c, "consent_cand", format_ts(new_cand) if new_cand else None)
     return eff, trusted
 
@@ -137,18 +148,31 @@ def set_consent(c, node: str, sensor: str, days: int, now: datetime, actor: str)
     eff, trusted = _clock(c, now, advance=True)
     if not trusted:  # the stretched deadline would outlive the real one; the next reading in step confirms the clock
         raise ValueError("the clock has moved a long way since the last reading; try again in a minute")
-    deadline = format_ts(eff + timedelta(days=days))
+    deadline = format_ts(now + timedelta(days=days))  # from the reading itself: a higher stored time only shortens it
+    if now + timedelta(days=days) <= eff:
+        raise ValueError("the clock is far behind the latest time seen; set it right first")
     with c.db:
         c.storage.begin_write("audit")
         records = _records(c)
         renewed = _key(node, sensor) in records
+        old = records.get(_key(node, sensor)) or {}
         records[_key(node, sensor)] = {"deadline": deadline, "state": "active", "stopped": False, "seq": None,
                                           "queued_at": None}
         _put(c, "consents", records)
+    _cancel_stop(c, node, old, now)
     c.audit(now, "consent.renewed" if renewed else "consent.granted",
             {"by": redact(actor)[:64], "node": redact(node)[:64], "sensor": redact(sensor)[:64], "days": days,
              "ends": deadline})
     return {"ends": deadline, "state": "active"}
+
+
+def _cancel_stop(c, node: str, record: dict, now: datetime) -> None:
+    """A renewal or a cleared deadline ends the reason for a waiting stop: it is closed (as expired), so it
+    is not published again. A copy the node already holds may still be applied; that leaves the sensor off, which an
+    admin switches on with the ordinary adapter switch (the same as after any stop)."""
+    seq = record.get("seq")
+    if seq is not None:
+        c._close_command(node, seq, "expired", None, now)
 
 
 def clear_consent(c, node: str, sensor: str, now: datetime, actor: str) -> None:
@@ -156,9 +180,11 @@ def clear_consent(c, node: str, sensor: str, now: datetime, actor: str) -> None:
     with c.db:
         c.storage.begin_write("audit")
         records = _records(c)
-        if records.pop(_key(node, sensor), None) is None:
+        old = records.pop(_key(node, sensor), None)
+        if old is None:
             raise ValueError("no consent deadline for that sensor")
         _put(c, "consents", records)
+    _cancel_stop(c, node, old, now)
     c.audit(now, "consent.cleared", {"by": redact(actor)[:64], "node": redact(node)[:64],
                                       "sensor": redact(sensor)[:64]})
 
@@ -269,7 +295,8 @@ def statement(c, now: datetime, profile: str) -> dict[str, Any]:
             items.append({"id": "consent", "text": f"Consent for {what} ended {r['ends']}; collection is stopped."})
         else:
             items.append({"id": "consent",
-                          "text": f"Consent for {what} ended {r['ends']}; the stop was sent, waiting for the node."})
+                          "text": f"Consent for {what} ended {r['ends']}; the stop was sent, waiting for the node. "
+                                  "Core stores nothing new from it."})
     return {"level": retention_level(c), "profile": profile, "items": items, "consents": view["consents"]}
 
 
@@ -283,8 +310,8 @@ def _where(since: str | None, until: str | None, sensor: str | None, zone: str |
         raise ValueError("bad zone name")
     # the audit trail is not data about people, and must outlive a deletion
     # nor are the records that monitoring and the sensor lists read: they hold no data about people
-    clauses = ["stage!='audit'", "substr(event_type,1,6)!='audit.'",
-               "event_type NOT IN ('sensor.health','node.status','sensor.adapter','sensor.zones','node.command')"]
+    ops = ",".join(f"'{t}'" for t in OPERATING_TYPES)
+    clauses = ["stage!='audit'", "substr(event_type,1,6)!='audit.'", f"event_type NOT IN ({ops})"]
     args: list = []
     # a range matches the time the event says or the time core received it: a node with a wrong clock is not a way
     # to escape a deletion of "the last day"

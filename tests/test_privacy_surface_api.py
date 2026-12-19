@@ -133,6 +133,9 @@ def test_forget_by_time_range(setup):
 
 def test_consent_routes(setup):
     c = client(setup, "admin")
+    body = {"node_id": "n1", "sensor_id": "gps1", "days": 30}
+    assert c.post("/api/privacy/consent", json=body, headers=H).status_code == 422  # a new install: one reading only
+    c.get("/api/privacy/consents")  # the Admin tab loading is a second reading
     assert c.post("/api/privacy/consent", json={"node_id": "n1", "sensor_id": "gps1", "days": 30},
                   headers=H).status_code == 200
     for body in ({"node_id": "n1", "sensor_id": "gps1", "days": 45}, {"node_id": "n1", "sensor_id": "x", "days": 30},

@@ -31,6 +31,7 @@ def count(core, where="1"):
 @pytest.fixture
 def core():
     c = CoreService(":memory:", profile="production")
+    ps.clock(c, T0 - timedelta(minutes=1), advance=True)  # a first reading; the next one in step confirms it
     yield c
     c.close()
 
@@ -352,3 +353,87 @@ def test_a_sensor_switched_back_on_after_the_stop_is_stopped_again(core):
     assert ps.consent_sweep(core, d(32, minutes=1)) == 1  # the stop is sent again
     text = [i["text"] for i in ps.statement(core, d(32, minutes=1), "production")["items"] if i["id"] == "consent"][0]
     assert "collection is stopped" not in text
+
+
+# -- third review round ------------------------------------------------------------------------------
+def test_a_first_reading_alone_cannot_set_a_deadline():
+    c = CoreService(":memory:", profile="production")
+    describe(c, "n1", "gps1")
+    with pytest.raises(ValueError):  # a brand-new install: nothing to compare the reading with
+        ps.set_consent(c, "n1", "gps1", 30, T0, "ann")
+    out = ps.set_consent(c, "n1", "gps1", 30, T0 + timedelta(minutes=1), "ann")  # a second reading in step
+    assert out["ends"] == format_ts(T0 + timedelta(minutes=1, days=30))
+    c.close()
+
+
+def test_a_wild_first_reading_does_not_build_a_decade_long_consent():
+    c = CoreService(":memory:", profile="production")
+    describe(c, "n1", "gps1")
+    ps.clock(c, T0 + timedelta(days=3650), advance=True)  # the very first reading is ten years ahead
+    with pytest.raises(ValueError):
+        ps.set_consent(c, "n1", "gps1", 30, T0, "ann")  # the clock is back: still nothing confirmed
+    out = ps.set_consent(c, "n1", "gps1", 30, T0 + timedelta(minutes=1), "ann")
+    assert out["ends"] == format_ts(T0 + timedelta(minutes=1, days=30))
+    c.close()
+
+
+def test_a_forward_step_inside_the_window_does_not_lengthen_a_later_deadline(core):
+    describe(core, "n1", "gps1")
+    ps.consent_sweep(core, d(6))  # a reading six days ahead is within the window and is kept
+    out = ps.set_consent(core, "n1", "gps1", 30, d(1), "ann")  # the clock is back at day 1
+    assert out["ends"] == format_ts(d(31))  # from the wall clock, not from the highest reading
+    assert ps.consent_sweep(core, d(31, minutes=1)) == 1
+
+
+def test_renewal_cancels_a_stop_that_is_still_pending(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    assert ps.consent_sweep(core, d(31)) == 1
+    assert [c["seq"] for c in core.due_commands(d(31, minutes=1))] != []
+    ps.set_consent(core, "n1", "gps1", 90, d(31, minutes=2), "bob")
+    assert core.due_commands(d(31, minutes=3)) == []  # never published again
+    assert core.db.execute("SELECT COUNT(*) FROM node_commands WHERE state='pending'").fetchone()[0] == 0
+    assert ps.consent_sweep(core, d(31, minutes=30)) == 0 and core.verify_audit()
+    assert any(k == "node.command.result" for _, k, _ in core.audit_log())
+
+
+def test_clearing_a_deadline_cancels_a_pending_stop_too(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    ps.consent_sweep(core, d(31))
+    ps.clear_consent(core, "n1", "gps1", d(31, minutes=1), "ann")
+    assert core.db.execute("SELECT COUNT(*) FROM node_commands WHERE state='pending'").fetchone()[0] == 0
+
+
+def _event(core, when, received, sensor="gps1", kind="weather.observation"):
+    _n[0] += 1
+    e = make_event(sensor_id=sensor, node_id="n1", event_type=kind, when=when, adapter="synthetic", synthetic=True,
+                   event_id=f"ps-{_n[0]:08d}", metadata=WX if kind == "weather.observation" else {"state": "ok"})
+    return core.ingest(json.dumps(e.to_dict()), received)
+
+
+def test_core_stops_storing_after_the_deadline_whether_or_not_the_node_obeys(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    assert _event(core, d(29), d(29)) == "accepted"
+    # before the sweep has run, and with no stop applied: the deadline alone ends it
+    assert _event(core, d(30, minutes=1), d(30, minutes=1)) == "rejected"
+    ps.consent_sweep(core, d(30, minutes=2))
+    stored = count(core, "event_type='weather.observation'")
+    assert _event(core, d(31), d(31)) == "rejected"  # the node never applied the stop
+    assert _event(core, d(10), d(31)) == "rejected"  # a backlog (or a forged old stamp) arriving late
+    assert count(core, "event_type='weather.observation'") == stored
+    assert _event(core, d(31), d(31), sensor="env1") == "accepted"  # another sensor is untouched
+    # monitoring records still arrive, so the stop can be confirmed and the panel can show the node
+    assert _event(core, d(31), d(31), kind="sensor.health") == "accepted"
+    kinds = [k for _, k, _ in core.audit_log()]
+    assert kinds.count("reject.consent_ended") == 2 and core.verify_audit()  # one note an hour
+
+
+def test_renewal_lets_the_sensor_store_again_and_a_set_back_clock_does_not(core):
+    describe(core, "n1", "gps1")
+    ps.set_consent(core, "n1", "gps1", 30, T0, "ann")
+    ps.consent_sweep(core, d(31))
+    assert _event(core, d(10), d(10)) == "rejected"  # the wall clock set back: the latest time seen still rules
+    ps.set_consent(core, "n1", "gps1", 30, d(31, minutes=5), "ann")
+    assert _event(core, d(31, minutes=6), d(31, minutes=6)) == "accepted"
