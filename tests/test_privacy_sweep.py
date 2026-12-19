@@ -7,6 +7,7 @@ retention and withdrawal really remove from the database file. Synthetic data on
 import json
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -231,9 +232,10 @@ def _all_keys(obj):
 def test_every_stored_event_of_the_simulator_meets_the_production_policy(sim):
     """The registry is what the simulator writes: no key is on no list, and nothing is stored that production
     would refuse (the lab profile stores synthetic events unchecked, so this is what keeps it honest)."""
-    db = sqlite3.connect(sim[0])
+    with closing(CoreService(sim[0], backfill=False)) as core:
+        bodies = core.db.execute("SELECT body FROM events").fetchall()
     seen = set()
-    for (body,) in db.execute("SELECT body FROM events"):
+    for (body,) in bodies:
         e = json.loads(body)
         assert P.violation(e) is None, (e["event_type"], P.violation(e))
         assert not set(_all_keys(e)) & P.FORBIDDEN_KEYS
@@ -361,6 +363,7 @@ def _band(core, node, sensor, band, when, zone=None):
                {"band": band, "power_dbm": -50, "noise_floor_dbm": -90, "occupancy": 0.1}, zone=zone, synthetic=False)
 
 
+@pytest.mark.sqlite_only("checks deleted data in the SQLite file and its WAL or journal")
 def test_forget_leaves_no_trace_of_the_forgotten_rows_in_the_database_file_or_its_wal(filecore):
     core, path = filecore
     for i in range(30):
@@ -375,6 +378,7 @@ def test_forget_leaves_no_trace_of_the_forgotten_rows_in_the_database_file_or_it
     assert b"band-kept" in data
 
 
+@pytest.mark.sqlite_only("checks deleted data in the SQLite file and its WAL or journal")
 def test_forget_by_zone_range_and_delete_events_leave_no_trace_in_the_file(filecore):
     core, path = filecore
     for i in range(10):
@@ -389,6 +393,7 @@ def test_forget_by_zone_range_and_delete_events_leave_no_trace_in_the_file(filec
         assert stem not in data, stem
 
 
+@pytest.mark.sqlite_only("checks deleted data in the SQLite file and its WAL or journal")
 def test_the_retention_sweep_leaves_no_trace_of_what_it_removed(filecore):
     core, path = filecore
     for i in range(10):
@@ -401,7 +406,6 @@ def test_the_retention_sweep_leaves_no_trace_of_what_it_removed(filecore):
 
 
 def test_forget_and_delete_keep_the_derived_rain_totals_equal_to_the_events(filecore):
-    from signalweave_core.service import ROLLUP_FROM_EVENTS
     core, _ = filecore
     for i in range(8):
         put(core, "n1", "wx", "weather.observation", T0 + timedelta(minutes=20 * i),
@@ -410,12 +414,13 @@ def test_forget_and_delete_keep_the_derived_rain_totals_equal_to_the_events(file
     def rolled():
         return core.db.execute("SELECT bucket, observations, raining FROM rollup_weather ORDER BY 1").fetchall()
 
-    assert rolled() == core.db.execute(ROLLUP_FROM_EVENTS).fetchall() and rolled()
+    assert rolled() == core.db.execute(core._rollup_from_events).fetchall() and rolled()
     n = ps.forget_count(core, sensor="wx")["count"]
     ps.forget(core, T0, "ann", expect=n, sensor="wx")
-    assert rolled() == [] == core.db.execute(ROLLUP_FROM_EVENTS).fetchall()
+    assert rolled() == [] == core.db.execute(core._rollup_from_events).fetchall()
 
 
+@pytest.mark.sqlite_only("checks deleted data in the SQLite file and its WAL or journal")
 def test_withdrawal_removes_the_enrolled_device_events_from_the_file(filecore):
     core, path = filecore
     for i in range(5):

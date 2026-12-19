@@ -20,6 +20,8 @@ from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
 from signalweave_sim import Scenario, run_scenario
 
+pytestmark = pytest.mark.sqlite_only("each fuzz case copies the seeded SQLite file and snapshots tables via sqlite3")
+
 ROLES = ("viewer", "operator", "admin")
 PW = "correct horse battery"
 H = {"x-signalweave": "1"}
