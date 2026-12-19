@@ -46,6 +46,8 @@ event, by retention or by request, and remove the row with its last one, so it l
 was computed from. It is not exported: the events are.
 
 ## Limits
+- Forgetting deletes events, not the camera's preview frame or its sidecar file (boxes, and coarse start/stop/stand-still
+  counts of up to 72 hours); the Forget result says so. The login throttle keeps a hash of a typed user name, never the name.
 - A value pattern cannot catch every identifier (for example a MAC written without separators). The allowlist is the main control; short labels (zone, band and enrollment names) are the residual risk, so do not name them after people.
 - To check an enrolled device is still there, the presence adapter sends it an empty UDP datagram. Nothing is sent to other devices.
 - Withdrawal notices reach core only while the presence adapter runs and can reach it.

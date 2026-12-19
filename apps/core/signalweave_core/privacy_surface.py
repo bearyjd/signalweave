@@ -379,7 +379,8 @@ def statement(c, now: datetime, profile: str, preview: bool = False) -> dict[str
 
 # What a deletion does not reach. Shown with the count and the result, so nobody reads "deleted" as "gone everywhere".
 NOT_REMOVED = [
-    "The latest camera preview frame and its detection boxes (files next to the database) are not deleted.",
+    "The latest camera preview frame, its detection boxes and the coarse start, stop and stand-still counts "
+    "of up to 72 hours (files next to the database, written by the camera) are not deleted.",
     "Backups of the database file keep the data until they are deleted or expire.",
     "Operating records (sensor health, status, zones, node commands) and the audit log are kept.",
 ]
