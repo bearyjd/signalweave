@@ -466,6 +466,51 @@ def maintenance_panel(page, tab, role: str) -> None:
     page.unroute("**/api/attention**")
 
 
+ADVISORIES = [
+    {"id": "d" * 16, "node": "<b>edge-3</b>", "sensor": None, "cause": "restart_loop", "severity": "warning",
+     "text": "This node has been started again after a crash 3 times in the last 30 minutes and now waits 40 seconds "
+             "before it starts <img src=x onerror=window.pwned=1>.", "fix": "Read the edge service's log once."},
+    {"id": "e" * 16, "node": None, "sensor": None, "cause": "baseline_drift", "severity": "warning",
+     "experimental": True, "direction": "higher", "text": "The usual-hours baseline may be out of date: 12 against 3.",
+     "fix": "Check that the camera still sees the same scene."}]
+
+
+def advisory_panel(page, tab, role: str) -> None:
+    """Advisories beside the needs-attention list: fixed wording from the server, text only, no ignore button."""
+    answer = [json.dumps({**json.loads(made_up([])), "advisories": ADVISORIES})]
+
+    def on_route(route) -> None:
+        route.fulfill(content_type="application/json", body=answer[0])
+
+    def refresh() -> None:
+        tab("Activity")
+        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
+            tab("Overview")
+        page.wait_for_timeout(150)
+
+    page.route("**/api/attention**", on_route)
+    refresh()
+    box = page.locator("#attention")
+    expect(box.locator("h3", has_text="Worth a look")).to_have_count(1)
+    rows = box.locator("ul.advisories > li")
+    texts = rows.all_inner_texts()
+    check(f"{role} advisories: each advisory is a row with its fixed text and one fix step",
+          len(texts) == 2 and "Advisory" in texts[0] and texts[0].count("What to do:") == 1
+          and "(restart_loop)" in texts[0] and "(baseline_drift, experimental)" in texts[1], texts)
+    check(f"{role} advisories: markup in a node name or text stays text",
+          "<b>edge-3</b>" in texts[0] and "<img" in texts[0] and box.locator("img, b").count() == 0
+          and page.evaluate("() => window.pwned === undefined"), texts[:1])
+    check(f"{role} advisories: no problem is flagged, not 'nothing is flagged', and no ignore button",
+          "No problem is flagged, but there are advisories below." in box.inner_text()
+          and FLAGGED_NONE not in box.inner_text() and box.locator("p.ok").count() == 0
+          and box.locator("button").count() == 0,
+          box.inner_text()[:80])
+    answer[0] = made_up([])
+    refresh()
+    check(f"{role} advisories: gone with the data", box.locator("h3", has_text="Worth a look").count() == 0)
+    page.unroute("**/api/attention**")
+
+
 def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     """Sign out while the server answers 500, then while it cannot be reached: the page is cleared all the same."""
     requests: list[str] = []
@@ -626,6 +671,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     attention_panel(page, tab, "viewer")
     maintenance_panel(page, tab, "viewer")
     privacy_panel(page, tab, "viewer")
+    advisory_panel(page, tab, "viewer")
 
     signed_out[0] = True
     page.click("#logout")
@@ -1151,6 +1197,73 @@ def zone_presets_and_walk_test(page, tab, role: str) -> None:
         not_run("walk test: a real start and stop", "SW_WRITE_TESTS is not set (it writes an audit record)")
 
 
+def analytics_cards(page, tab, role: str) -> None:
+    """The 24-hour digest card and the 7x24 baseline grid say what the API says, for each data source the page offers;
+    the grid is readable without colour (a number or ? in every cell) and walks with the arrow keys."""
+
+    def get(path: str):
+        return page.request.get(URL + path).json()
+
+    tab("Activity")
+    offered = ["real", "simulated", "all"] if page.locator("#sourcebar").is_visible() else [None]
+    for source in offered:
+        if source:
+            page.select_option("#sourcepick", source)
+        else:
+            source = "all"
+        s, d = get(f"/api/summary?days=90&source={source}"), get(f"/api/digest?source={source}")
+        b = s["baseline_hour_of_week"]
+        measured = b.get("measured") is not False
+        want = [("n/a" if not measured else "?" if v is None else (str(int(v)) if v == int(v) else f"{v:.1f}")
+                 + ("*" if b["outage_hours"]["all"][r][h] else ""))
+                for r, row in enumerate(b["all"]) for h, v in enumerate(row)]
+        page.wait_for_function(
+            "(w) => [...document.querySelectorAll('#baseline td')].map((t) => t.textContent).join('|') === w",
+            arg="|".join(want))
+        page.wait_for_function(
+            "(w) => [...document.querySelectorAll('#digest li')].map((t) => t.textContent).join('|') === w",
+            arg="|".join(d["lines"]))
+        cells = page.locator("#baseline td")
+        tag = f"{role} analytics ({source})"
+        labels = cells.evaluate_all("(c) => c.map((x) => x.getAttribute('aria-label') || '')")
+        check(f"{tag}: the grid has 7 rows of 24 cells, each with a text and an aria-label",
+              page.locator("#baseline tr").count() == 8 and cells.count() == 168 and all(want)
+              and all(a.strip() for a in labels))
+        if not measured:  # a motion-only camera: nothing is a zero, nothing is learning
+            check(f"{tag}: not measured says so in every cell and in the digest, and shows no zero count",
+                  all(t == "n/a" for t in want) and all("not measured" in a for a in labels)
+                  and d["needs_detector"] and d["arrivals"] is None
+                  and not any(ln.startswith("Arrivals: 0") or ln == "Unusual hours: none." for ln in d["lines"])
+                  and all("not measured" in ln for ln in d["lines"]), d["lines"])
+            continue
+        learning = [i for i, v in enumerate(want) if v == "?"]
+        check(f"{tag}: a learning cell says '?' and 'still learning'; a ready cell says its typical value",
+              all("still learning" in labels[i] for i in learning)
+              and all("typical" in labels[i] for i in range(168) if i not in learning),
+              f"{len(learning)} cells learning")
+        check(f"{tag}: the digest card lists the server's sentences",
+              page.locator("#digest li").all_inner_texts() == d["lines"], page.inner_text("#digest"))
+        listed = page.locator("#digestunusual tr:has(td)").count()
+        check(f"{tag}: the digest names the outage rule and the unusual hours the server found",
+              page.inner_text("#digestrule") == d["rule"]
+              and (page.locator("#digestunusual").is_hidden() if not d["unusual"] else listed == len(d["unusual"])),
+              len(d["unusual"]))
+        check(f"{tag}: the digest never calls an hour with missing camera data unusual",
+              all(h["status"] != "incomplete" for h in d["unusual"]) and d["counts"]["incomplete"]
+              == sum(h["status"] == "incomplete" for h in d["hours"]))
+    first = page.locator("#baseline td").first
+    check(f"{role} analytics: one cell is in the tab order", page.locator("#baseline td[tabindex='0']").count() == 1)
+    first.focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowDown")
+    at = page.evaluate("() => [document.activeElement.dataset.row, document.activeElement.dataset.col]")
+    check(f"{role} analytics: arrow keys move between cells", at == ["1", "1"], at)
+    page.keyboard.press("End")
+    page.keyboard.press("ArrowRight")  # at the edge: stays
+    check(f"{role} analytics: the grid stops at its edge",
+          page.evaluate("() => document.activeElement.dataset.col") == "23")
+
+
 def first_run(page, tab, role: str) -> None:
     """Simulated data is labelled wherever it is shown, the banner cannot be dismissed, and the Activity charts never
     add real and simulated data together unless asked. Compares the page with what the API says, on any data the server
@@ -1340,6 +1453,7 @@ def main() -> None:
         attention_panel(page, tab, "admin")
         maintenance_panel(page, tab, "admin")
         privacy_panel(page, tab, "admin")
+        advisory_panel(page, tab, "admin")
 
         stats = page.locator("#stats .card")
         check("overview: four summary cards", stats.count() == 4,
@@ -1414,6 +1528,7 @@ def main() -> None:
             not_run("activity: visits by zone")
 
         first_run(page, tab, "admin")
+        analytics_cards(page, tab, "admin")
 
         tab("Radio")
         paths = page.locator("#rf svg path").count()
@@ -1519,6 +1634,7 @@ def main() -> None:
         if VIEWER and VIEWER_PASSWORD:
             sign_in(page, VIEWER, VIEWER_PASSWORD)
             first_run(page, tab, "viewer")
+            analytics_cards(page, tab, "viewer")
             zone_presets_and_walk_test(page, tab, "viewer")
             signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
             page.click("#logout")

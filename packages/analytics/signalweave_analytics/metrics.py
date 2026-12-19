@@ -8,6 +8,8 @@ from typing import Any, Iterable
 
 from signalweave_events import parse_ts
 
+from .spans import Spans, local_hour_span
+
 Ev = dict[str, Any]
 
 
@@ -37,17 +39,14 @@ def arrivals_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc,
     return {(d := (first + timedelta(i)).isoformat()): c[d] for i in range((last - first).days + 1)}
 
 
-def incomplete_days(events: Iterable[Ev], tz: tzinfo = timezone.utc, *, now: datetime | None = None,
-                    sensor_suffix: str = "-cam", max_gap: timedelta = timedelta(minutes=30)) -> set[str]:
-    """Days whose counts cannot be trusted: a camera reported failure, its heartbeats stopped for
-    longer than `max_gap`, or the day is not over."""
-    out: set[str] = set()
-
-    def mark(a: datetime, b: datetime) -> None:
-        first, last = a.astimezone(tz).date(), b.astimezone(tz).date()
-        out.update((first + timedelta(i)).isoformat() for i in range((last - first).days + 1))
-
-    now = now or datetime.now(timezone.utc)
+def outages(events: Iterable[Ev], *, now: datetime, sensor_suffix: str = "-cam",
+            max_gap: timedelta = timedelta(minutes=30)) -> list[tuple[str | None, str, datetime, datetime]]:
+    """Where a camera could not be counting: (node, sensor, start, end) for each stretch in which it reported
+    failure, or its heartbeats stopped for longer than `max_gap` (the end is the next report, or `now` if there
+    is none). A failure report alone is a stretch of zero length. Times are the events' own, never the local clock
+    of this machine except `now`; a report that goes back in time (a clock step) is ordered by its time, so it
+    cannot make a negative stretch."""
+    out: list[tuple[str | None, str, datetime, datetime]] = []
     down: dict[tuple, datetime] = {}
     seen: dict[tuple, datetime] = {}
     beats: set[tuple] = set()
@@ -57,22 +56,34 @@ def incomplete_days(events: Iterable[Ev], tz: tzinfo = timezone.utc, *, now: dat
         sid = (e.get("node_id"), e["sensor_id"])
         t, state = parse_ts(e["timestamp"]), e["metadata"]["state"]
         if sid in beats and t - seen[sid] > max_gap:
-            mark(seen[sid], t)
+            out.append((*sid, seen[sid], t))
         seen[sid] = t
         if state == "ok":
             beats.add(sid)
         if state in ("ok", "recovered"):
             if sid in down:
-                mark(down.pop(sid), t)
+                out.append((*sid, down.pop(sid), t))
         else:
             down.setdefault(sid, t)
-            mark(t, t)
-    for start in down.values():  # still failing
-        mark(start, now)
+            out.append((*sid, t, t))
+    for sid, start in down.items():  # still failing
+        out.append((*sid, start, now))
     for sid in beats:  # went quiet and has not come back
         if now - seen[sid] > max_gap:
-            mark(seen[sid], now)
-    mark(now, now)
+            out.append((*sid, seen[sid], now))
+    return out
+
+
+def incomplete_days(events: Iterable[Ev], tz: tzinfo = timezone.utc, *, now: datetime | None = None,
+                    sensor_suffix: str = "-cam", max_gap: timedelta = timedelta(minutes=30)) -> set[str]:
+    """Days whose counts cannot be trusted: a camera reported failure, its heartbeats stopped for
+    longer than `max_gap`, or the day is not over."""
+    now = now or datetime.now(timezone.utc)
+    spans = [(a, b) for _, _, a, b in outages(events, now=now, sensor_suffix=sensor_suffix, max_gap=max_gap)]
+    out: set[str] = set()
+    for a, b in spans + [(now, now)]:
+        first, last = a.astimezone(tz).date(), b.astimezone(tz).date()
+        out.update((first + timedelta(i)).isoformat() for i in range((last - first).days + 1))
     return out
 
 
@@ -230,15 +241,18 @@ def _missing_hours(first: date, last: date, tz: tzinfo) -> dict[str, set[int]]:
     return out
 
 
-def _cell(per: Counter, days: list[str], hour: int, gaps: dict[str, set[int]], min_days: int) -> float | None:
-    real = [d for d in days if hour not in gaps.get(d, ())]
-    return median(per[d, hour] for d in real) if len(real) >= min_days else None
+def _cell(per: Counter, days: list[str], hour: int, gaps: dict[str, set[int]], min_days: int,
+          lost: dict[str, set[int]] | None = None) -> tuple[float | None, int]:
+    """(typical value or None, days behind it). `lost`: hours left out because data was missing."""
+    real = [d for d in days if hour not in gaps.get(d, ()) and hour not in (lost or {}).get(d, ())]
+    return (median(per[d, hour] for d in real) if len(real) >= min_days else None), len(real)
 
 
 def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
                           event_type: str = "vision.vehicle.entered",
                           skip: set[str] | None = None, strata: dict[str, bool] | None = None,
-                          min_days: int = 3, span: tuple[str, str] | None = None) -> dict[str, Any]:
+                          min_days: int = 3, span: tuple[str, str] | None = None,
+                          outages: Spans | None = None) -> dict[str, Any]:
     """Usual arrivals in each hour of the week: the median over past local days with that weekday, in 7x24 grids
     (row 0 = Monday). Days with no arrivals count as 0 once they lie inside the covered range; `skip` days
     (outages, today) are left out, as in detect_anomalies. With `strata` ({day: wet}) there are also grids for
@@ -247,7 +261,10 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
     A cell with fewer than `min_days` days behind it is None, never a guess.
     Daylight saving: when a local hour happens twice (fall back) only its first pass is counted, so the cell holds one
     hour of arrivals, not two; when an hour does not exist (spring forward) that day is left out of that cell's median
-    instead of counting as a quiet 0."""
+    instead of counting as a quiet 0.
+    With `outages` (see spans.py) an hour in which a camera was down or silent is left out of that cell's median on
+    that day only; the other hours of the day still count. `cell_days` says how many days are behind each cell and
+    `outage_hours` how many were left out for that reason, so a page can say a cell is still learning or incomplete."""
     skip = skip or set()
     per: Counter[tuple[str, int]] = Counter()
     seen: set[date] = set()
@@ -269,15 +286,29 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
     if span is not None:
         seen = {date.fromisoformat(span[0]), date.fromisoformat(span[1])}
     if not seen:
-        return {**out, **{k: [[None] * 24 for _ in range(7)] for k in groups}, "days": {k: [0] * 7 for k in groups}}
+        blank = {k: [[0] * 24 for _ in range(7)] for k in groups}
+        return {**out, **{k: [[None] * 24 for _ in range(7)] for k in groups}, "days": {k: [0] * 7 for k in groups},
+                "cell_days": blank, "outage_hours": blank}
     first, last = min(seen), max(seen)
     all_days = [(first + timedelta(i)).isoformat() for i in range((last - first).days + 1)]
     gaps = _missing_hours(first, last, tz)
+    lost: dict[str, set[int]] = {}
+    if outages is not None and outages.spans:
+        for d in all_days:
+            for h in range(24):
+                hour_span = local_hour_span(date.fromisoformat(d), h, tz)
+                if hour_span is not None and outages.hits(*hour_span):
+                    lost.setdefault(d, set()).add(h)
     for name, keep in groups.items():
         by_weekday: list[list[str]] = [[] for _ in range(7)]
         for d in all_days:
             if d not in skip and keep(d):
                 by_weekday[date.fromisoformat(d).weekday()].append(d)
-        out[name] = [[_cell(per, days, h, gaps, min_days) for h in range(24)] for days in by_weekday]
+        cells = [[_cell(per, days, h, gaps, min_days, lost) for h in range(24)] for days in by_weekday]
+        out[name] = [[v for v, _ in row] for row in cells]
+        out.setdefault("cell_days", {})[name] = [[n for _, n in row] for row in cells]
+        out.setdefault("outage_hours", {})[name] = [
+            [sum(h in lost.get(d, ()) and h not in gaps.get(d, ()) for d in days) for h in range(24)]
+            for days in by_weekday]
         out.setdefault("days", {})[name] = [len(days) for days in by_weekday]
     return out

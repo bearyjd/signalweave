@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import os
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,22 +17,29 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Respo
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from signalweave_analytics import (
+    OUTAGE_RULE,
+    Spans,
     arrivals_by_day,
+    baseline_drift,
+    build_digest,
     detect_anomalies,
     dwell_durations,
     hour_of_week_baseline,
     hour_of_week_heatmap,
     incomplete_days,
     learning_progress,
+    not_measured_digest,
     occupancy_series,
+    outages,
     rain_by_day,
     rain_totals,
+    unusual_bands,
     weather_effect_by_day,
     weekly,
     wet_days,
     zone_counts,
 )
-from signalweave_core import CoreService, privacy_surface
+from signalweave_core import CoreService, advisories, opsmetrics, privacy_surface
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
@@ -185,6 +193,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
         return hide_location(c.events(type, prefix=prefix, limit=limit, exclude=hidden), who["role"])
 
+    DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
     SOURCES = {"all": None, "real": False, "simulated": True}
 
@@ -201,8 +210,27 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         # today), or one kind only: read the observations
         if rain is None:
             rain = rain_totals(c.rain_observations(since, synthetic), z)
-        return {"since": since, "evs": evs, "daily": daily, "skip": skip, "rain": rain,
+        now_ = reference(c)
+        found = outages(evs, now=now_)
+        # the hour-of-week baseline leaves out the hours a camera was down, not whole days: only today is skipped
+        return {"since": since, "evs": evs, "daily": daily, "skip": skip, "rain": rain, "outages": found,
+                "spans": Spans((a, min(b, now_)) for _, _, a, b in found),
+                "today": {now_.astimezone(z).date().isoformat()},
                 "weather": weather_effect_by_day(daily, rain, skip=skip), "strata": wet_days(rain)}
+
+    def baseline(a: dict, z: ZoneInfo) -> dict:
+        daily = a["daily"]
+        return hour_of_week_baseline(a["evs"], z, skip=a["today"], strata=a["strata"], outages=a["spans"],
+                                     span=(min(daily), max(daily)) if daily else None)
+
+    def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
+        """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
+        as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
+        latest: dict[tuple[str, str], dict] = {}
+        for e in c.events("sensor.adapter", synthetic=synthetic):
+            latest[e["node_id"], e["sensor_id"]] = e["metadata"]
+        cams = [m for m in latest.values() if m.get("vision_events") is True]
+        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
 
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
@@ -216,6 +244,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
         dwell = dwell_durations(evs)
         occupancy = occupancy_series(evs, tz=z)
+        nd = needs_detector(c, syn)
+        base = baseline(a, z)
+        if nd:  # no vehicle events can exist: a typical 0 would be a claim, so no cell has a value
+            base = {**base, "all": [[None] * 24 for _ in range(7)]}
+        base["measured"] = not nd
         # provenance covers every span a figure uses: the window, and the week `vehicles_present` looks back over
         since = min(a["since"], window(c, PRESENT_SPAN_DAYS * 24))
         counts = c.synthetic_counts(since)
@@ -237,20 +270,41 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             "visits": len(dwell),
             "occupancy": dict(list(occupancy.items())[-48:]),
             "busiest_hours": sorted(occupancy.items(), key=lambda kv: -kv[1])[:5],
-            "baseline_hour_of_week": hour_of_week_baseline(evs, z, skip=skip, strata=a["strata"],
-                                                     span=(min(daily), max(daily)) if daily else None),
-            "anomalies": detect_anomalies(daily, incomplete_days=skip, wet_days=a["strata"]),
+            "baseline_hour_of_week": base,
+            "needs_detector": nd,
+            "outage_rule": OUTAGE_RULE,
+            "anomalies": [] if nd else detect_anomalies(daily, incomplete_days=skip, wet_days=a["strata"]),
             "incomplete_days": sorted(skip & set(daily)),
         }
 
-    def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
-        """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
-        as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
-        latest: dict[tuple[str, str], dict] = {}
-        for e in c.events("sensor.adapter", synthetic=synthetic):
-            latest[e["node_id"], e["sensor_id"]] = e["metadata"]
-        cams = [m for m in latest.values() if m.get("vision_events") is True]
-        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
+    @app.get("/api/digest")
+    def digest(tz_override: str | None = Query(None, alias="tz"), hours: int = Query(24, ge=1, le=72),
+               source: str = Query("all", pattern="^(all|real|simulated)$"),
+               who=Depends(viewer), c: CoreService = Depends(core)):
+        """The last `hours` complete local hours (default a day): arrivals, typical stay, unusual hours with the
+        expected range, hours not judged because a camera was down, sensors with gaps. Computed on each request,
+        from fixed templates; nothing is sent anywhere. Experimental: not checked on real data."""
+        z, syn = zone(tz_override), SOURCES[source]
+        a = analysis(c, DIGEST_HISTORY_DAYS, z, syn)
+        daily = a["daily"]
+        first = date.fromisoformat(min(daily)) if daily else None
+        nd = needs_detector(c, syn)
+        out = (not_measured_digest(z, now=reference(c), hours=hours) if nd else
+               build_digest(a["evs"], z, now=reference(c), outage_list=a["outages"], first_day=first, hours=hours))
+        counts = c.synthetic_counts(a["since"])
+        return {"source": source, "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
+                "experimental": True, "needs_detector": nd, **out}
+
+    def progress_of(c: CoreService, a: dict, z: ZoneInfo, syn: bool | None) -> dict:
+        daily = a["daily"]
+        base = baseline(a, z)
+        return learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
+                                 today=reference(c).astimezone(z).date(), tz=z,
+                                 needs_detector=needs_detector(c, syn), real_only=syn is False)
+
+    def progress_for(c: CoreService) -> dict:
+        """What the metrics read: real data only, the card's default window."""
+        return progress_of(c, analysis(c, 35, tz, False), tz, False)
 
     @app.get("/api/progress")
     def progress(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
@@ -260,12 +314,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         what each needs, and when each is expected to start. Fixed-template texts only."""
         z, syn = zone(tz_override), SOURCES[source]
         a = analysis(c, days, z, syn)
-        daily = a["daily"]
-        base = hour_of_week_baseline(a["evs"], z, skip=a["skip"], strata=a["strata"],
-                                     span=(min(daily), max(daily)) if daily else None)
-        out = learning_progress(daily=daily, skip=a["skip"], baseline=base, weather=a["weather"],
-                                today=reference(c).astimezone(z).date(), tz=z,
-                                needs_detector=needs_detector(c, syn), real_only=syn is False)
+        out = progress_of(c, a, z, syn)
         counts = c.synthetic_counts(a["since"])
         weather_counts = c.synthetic_counts(a["since"], "weather.")
         total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary: rain of the other kind skews
@@ -394,10 +443,47 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             out["pushes"] = "off"
         return out
 
+    SLOW_S = 300.0  # drift and the RF baseline read weeks of data: kept this long (monotonic), not per request
+    slow: dict = {"at": None, "value": None}
+
+    def slow_checks(c: CoreService) -> dict:
+        """The baseline drift (real arrivals, last 120 days) and the learned RF baseline (real readings, 21 days)."""
+        held = slow["at"]
+        if held is not None and 0 <= time.monotonic() - held < SLOW_S:
+            return slow["value"]
+        ref = reference(c)
+        try:
+            a = analysis(c, 120, tz, False)
+            rf = unusual_bands(c.events("rf.band_power", since=format_ts(ref - timedelta(days=21)), synthetic=False,
+                                        limit=200000), ref)
+            value = {"drift": baseline_drift(a["daily"], a["skip"], today=ref.astimezone(tz).date()), "rf": rf}
+        except Exception:  # noqa: BLE001 - an extra check must never take the needs-attention list down with it
+            logging.getLogger("signalweave.api").exception("the baseline checks failed")
+            value = {"drift": {"status": "not_enough_data"}, "rf": {"status": "not_enough_data", "cells": 0,
+                                                                   "experimental": True, "items": []}}
+        slow.update(at=time.monotonic(), value=value)
+        return value
+
+    def attention_report(c: CoreService) -> dict:
+        """The list, and the advisories beside it (computed again each time; see signalweave_core.advisories)."""
+        att = Attention(c)
+        ref = reference(c)
+        out = att.report(ref)
+        quiet = att.silent_nodes() | {m["node"] for m in out["maintenance"] if m["node"] and m["sensor"] is None}
+        out["advisories"] = (advisories.restart_loops(c.node_status(ref), quiet)
+                             + advisories.drift_item(slow_checks(c)["drift"]))
+        return out
+
     @app.get("/api/attention")
     def attention(who=Depends(viewer), c: CoreService = Depends(core)):
         """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention)."""
-        return Attention(c).report(reference(c))
+        return attention_report(c)
+
+    @app.get("/api/rf/baseline")
+    def rf_baseline(who=Depends(operator), c: CoreService = Depends(core)):
+        """EXPERIMENTAL. Bands that are louder or quieter than usual for this hour, from stored `rf.band_power`
+        readings only (real ones, last 21 days; kept up to 5 minutes). Fixed-template texts; no claim about hardware."""
+        return slow_checks(c)["rf"]
 
     @app.post("/api/attention/ignore")
     def attention_ignore(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
@@ -706,6 +792,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                   for t, syn, n in s["events_by_source"]]
         stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
+        report = attention_report(c)
+        rf = slow_checks(c)["rf"]
+        per_node: dict[str, int] = {}
+        for i in rf["items"]:
+            per_node[i["node"]] = per_node.get(i["node"], 0) + 1
+        lines += opsmetrics.lines(report, progress_for(c), report["advisories"], per_node if rf["cells"] else None)
         return PlainTextResponse("\n".join(lines) + "\n")
 
     # -- dashboard ---------------------------------------------------------

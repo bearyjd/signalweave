@@ -408,6 +408,24 @@
   Not done / not verified: a second real server or Pi set up from one profile; retention is not read back from a stack, so a saved profile has
   it only if you gave it; zones and presets are not in the profile (by design); IPv6 names are refused (as in `--host`); a sensor `real` means the
   preset of `use`, so a real camera or radio still needs `--set` by hand; no dashboard part, so no browser smoke run.
+- [x] W6 hour-of-week grid, 24-hour digest, outage-aware anomalies (research/MARKET-AND-UX.md section 4; analytics-alerts-2, -1, -5), 2026-12-18,
+  branch feature/w6-analytics. Experimental, not checked on real data. Built: `signalweave_analytics.spans` (`Spans`, the one outage rule),
+  `outages()` (the stretches `incomplete_days` now derives its days from; behaviour unchanged, checked against a copy of the old code on 60
+  random histories), `hour_of_week_baseline(outages=...)` (an outage hour leaves out one cell on one day, not the day; `cell_days`,
+  `outage_hours`), `digest.py` (`hour_report`, `build_digest`), `GET /api/digest`, Activity cards "Last 24 hours" and "Typical arrivals by hour
+  of week". No new event type or metadata key. Not done, by decision: delivery of the digest (email, push, webhook, MQTT: owner decision,
+  4.3), storing it. `/api/progress` still projects `complete_on` from whole-day gaps while its `cells_ready` uses the hour-level baseline.
+  Verified: tests/test_digest.py (property tests: 40 random worlds for the hourly report and 25 for the baseline in 6 zones including
+  +05:30, -03:30 and southern DST, near spring-forward and fall-back days, against a reference that walks real UTC hours; clock steps back
+  and forward; a long downtime; 23- and 25-hour days; the missing and the repeated hour), tests/test_digest_api.py (roles, bad arguments,
+  an outage on real data through the API). Mutation checks: 17 mutants of the new code, 15 caught by the tests, 2 equivalent (merging of touching
+  stretches, clipping an outage end to now: neither changes any answer). Browser (Playwright, Chromium; API on 28990 with the 30-day simulated database, a real camera with 16 days of history,
+  an outage and a quiet hour, admin and viewer accounts): 222 passed, 0 failed, 3 not run (masked zone not set; real walk start needs
+  SW_WRITE_TESTS). New checks per account and per source (real, simulated, all): the 7x24 grid with a text and an aria-label in every cell
+  (120 cells still learning on the real source), learning cells say so, the digest lines equal the server's, the unusual table equals the
+  server's, no incomplete hour is called unusual, one tab stop, arrow keys, edge. Each broken on purpose in a copy of `app.js`: learning cell
+  shown as 0, no aria-label, every cell a tab stop (4 failed), digest ignoring the source, a digest line dropped: all five fail the run (3 by
+  waiting for the page to match the API until time out). Not measured: a screen reader, other browsers, real data, a Pi.
 
 - [x] W7 privacy surface (research/MARKET-AND-UX.md section 4; privacy-consent-3, -4, -2, -6), 2026-12-18, on branch
   `feature/w7-privacy-surface`, synthetic data only, no hardware. Experimental (ADR-0022). Built: `apps/core/signalweave_core/privacy_surface.py`;
@@ -453,6 +471,36 @@
   Not done: reverting more than one change at once; automatic revert when a node looks unhealthy (an admin chooses); a revert of zones
   for a camera that had none; PostgreSQL run (the new table is in both schemas but only SQLite ran); the two-host scripts.
 
+- [x] W11 operations extras (research/MARKET-AND-UX.md analytics-alerts-7, -8, rf-and-fleet-5, health-ops-3; ADR-0022), 2026-12-18, on branch
+  `feature/w11-ops-extras`, synthetic or generated data only, no hardware, EXPERIMENTAL where marked. Built: (1) `/metrics` has fixed-name
+  needs-attention, maintenance, learning-progress, advisory and (experimental) RF-unusual lines, labelled by node and cause only, closed lists;
+  (2) the Home Assistant bundle adds four numbers and a `Needs attention` problem sensor (MQTT discovery on the local broker, no cloud);
+  (3) baseline drift (experimental): `ADVISORY_CAUSES` (new, apart from the attention causes) with `baseline_drift`, a fixed-text advisory beside the
+  list in `GET /api/attention` and the dashboard ("Worth a look"); (4) a learned RF baseline (experimental, `GET /api/rf/baseline`, from stored
+  `rf.band_power` summaries only, UTC hours, no hardware claim); (5) an edge loop guard (`restart_guard.py`: back-off from the third unclean start
+  in 30 minutes, reported as `restarts_recent`/`restart_backoff_s` in `node.status` and as the `restart_loop` advisory), exit status 78 for an
+  unusable configuration with `RestartPreventExitStatus=78` in the example unit, and a fix found on the way: an isolated plugin that failed a
+  sandbox check was spawned again every `restart_after_s`; it is now refused until the edge restarts.
+  Verified by: `tests/test_ops_extras.py`, `tests/test_ops_extras_api.py`, `tests/test_restart_guard.py` and two tests in
+  `tests/test_isolated_plugins.py` (one fails when the latch is removed); in a browser (Playwright, 30-day simulated database, admin and
+  viewer): 8 new checks in `tests/dashboard_smoke.py` (advisories are made up by the test: a real restart loop is not seeded), 184 passed,
+  0 failed, 3 not run (the masked-zone checks; with SW_MASKED_ZONE set against this database one existing editor check fails because that
+  database's camera also has an unmasked zone, as the check's own comment says); breaking the advisory text (innerHTML) fails 2 checks and
+  hiding the section fails the run.
+  Not done / skipped: a digest metric and any digest (needs the notification delivery owner decision); the drift and RF thresholds were not
+  tuned on real data and the RF baseline never saw a real radio; HA checked against the discovery format, not a running Home Assistant; no
+  per-hour drift or automatic baseline reset; "what can I see" diagnostic and 24 h sensor strip (health-ops-8) not built; bounded restarts of a
+  failed adapter inside the edge (health-ops-3 asks for restart of an adapter) was not added: the loop guard covers the process, a refused
+  plugin stays refused, an ordinary plugin already restarts after `restart_after_s`; real-hardware behaviour of any restart needs a measurement.
+  Review round 2 (2026-12-19), merged integration/auto (W11's ADR renumbered 0022; W10 keeps 0021). Two findings fixed, each with a test that
+  failed first: (F1) the Overview no longer says the green "Nothing is currently flagged." above a "Worth a look" advisory, it says "No problem is
+  flagged, but there are advisories below." (two smoke checks, admin and viewer; with the fix removed both fail, 203 passed 2 failed); (F2) the
+  three "is anything standing" signals now agree: Home Assistant `Needs attention` is on for a problem, warning or advisory and has an
+  `Advisories (worth a look)` number (HA now computes the drift advisory itself, same function, 5 min keep), Prometheus
+  `signalweave_attention_status` has a state `advisory` that replaces `clear`/`ignored` while one stands (never `checking`/`attention`). Design
+  choice, in ADR-0022: an advisory is not a problem but no summary may say clear beside one. A restart loop on a node now turns the HA problem
+  sensor on, which it did not before. Checked: 1473 passed, 11 skipped in the full suite; smoke 205 passed, 0 failed, 3 not run (masked-zone) on a
+  fresh 30-day simulated database; HA still checked against the discovery format only, not a running Home Assistant.
 - [x] W10 live detection overlay and suggested zones (research/MARKET-AND-UX.md section 4; camera-setup-5, camera-setup-3; ADR-0021), 2026-12-18,
   on branch `feature/w10-overlay-zones`. EXPERIMENTAL; simulated tracks only, no real camera, labelled "experimental, a suggestion, check it".
   Deviation from the plan, on purpose: stored `vision.*` events hold no position (zone, random track id, direction, dwell only), so the
@@ -474,3 +522,11 @@
   real scene (guesses, checked only on synthetic tracks); more than one camera (`/api/preview` is one frame, so both are offered for one);
   survival of counts across a restart (they are lost); static-object ignore areas (camera-setup-3's second half) and the plan's 5-minute grid
   cadence; the overlay lags by the preview period (about 2 s on the edge, 10 s in the page).
+
+- [x] W6 follow-up: digest and 7x24 grid no longer claim zeros from a motion-only camera, 2026-12-19. Review finding F1 (the digest and
+  the baseline ignored `needs_detector`). Now `/api/digest` and `/api/summary` carry `needs_detector` (same rule as `/api/progress`,
+  per source); the digest is `not_measured_digest` (arrivals and dwell null, hours `not_measured`, one fixed sentence), the grid has
+  `measured: false` with null cells shown as `n/a`, unusual days are empty. Tests written first (3 failed, then passed):
+  tests/test_first_run_api.py (motion-only, vehicle-capable unchanged, follows the source). Browser: a real motion-only camera database
+  on its own API (168 cells `n/a`, aria-labels, no "Arrivals: 0"), and the smoke has a check for it that runs only on such data. Not
+  verified: a real camera that is switched from motion to a detector midway (history from before the switch stays 0 in the daily data).
