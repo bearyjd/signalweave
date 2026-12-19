@@ -408,6 +408,24 @@
   Not done / not verified: a second real server or Pi set up from one profile; retention is not read back from a stack, so a saved profile has
   it only if you gave it; zones and presets are not in the profile (by design); IPv6 names are refused (as in `--host`); a sensor `real` means the
   preset of `use`, so a real camera or radio still needs `--set` by hand; no dashboard part, so no browser smoke run.
+- [x] W6 hour-of-week grid, 24-hour digest, outage-aware anomalies (research/MARKET-AND-UX.md section 4; analytics-alerts-2, -1, -5), 2026-12-18,
+  branch feature/w6-analytics. Experimental, not checked on real data. Built: `signalweave_analytics.spans` (`Spans`, the one outage rule),
+  `outages()` (the stretches `incomplete_days` now derives its days from; behaviour unchanged, checked against a copy of the old code on 60
+  random histories), `hour_of_week_baseline(outages=...)` (an outage hour leaves out one cell on one day, not the day; `cell_days`,
+  `outage_hours`), `digest.py` (`hour_report`, `build_digest`), `GET /api/digest`, Activity cards "Last 24 hours" and "Typical arrivals by hour
+  of week". No new event type or metadata key. Not done, by decision: delivery of the digest (email, push, webhook, MQTT: owner decision,
+  4.3), storing it. `/api/progress` still projects `complete_on` from whole-day gaps while its `cells_ready` uses the hour-level baseline.
+  Verified: tests/test_digest.py (property tests: 40 random worlds for the hourly report and 25 for the baseline in 6 zones including
+  +05:30, -03:30 and southern DST, near spring-forward and fall-back days, against a reference that walks real UTC hours; clock steps back
+  and forward; a long downtime; 23- and 25-hour days; the missing and the repeated hour), tests/test_digest_api.py (roles, bad arguments,
+  an outage on real data through the API). Mutation checks: 17 mutants of the new code, 15 caught by the tests, 2 equivalent (merging of touching
+  stretches, clipping an outage end to now: neither changes any answer). Browser (Playwright, Chromium; API on 28990 with the 30-day simulated database, a real camera with 16 days of history,
+  an outage and a quiet hour, admin and viewer accounts): 222 passed, 0 failed, 3 not run (masked zone not set; real walk start needs
+  SW_WRITE_TESTS). New checks per account and per source (real, simulated, all): the 7x24 grid with a text and an aria-label in every cell
+  (120 cells still learning on the real source), learning cells say so, the digest lines equal the server's, the unusual table equals the
+  server's, no incomplete hour is called unusual, one tab stop, arrow keys, edge. Each broken on purpose in a copy of `app.js`: learning cell
+  shown as 0, no aria-label, every cell a tab stop (4 failed), digest ignoring the source, a digest line dropped: all five fail the run (3 by
+  waiting for the page to match the API until time out). Not measured: a screen reader, other browsers, real data, a Pi.
 
 - [x] W9 per-node push results and revert (research/MARKET-AND-UX.md health-ops-6; ADR-0020), 2026-12-18, on branch
   `feature/w9-push-results`, synthetic data only, no hardware. Admin shows each node's newest settings change as Applied, Refused by the
@@ -445,3 +463,11 @@
   real scene (guesses, checked only on synthetic tracks); more than one camera (`/api/preview` is one frame, so both are offered for one);
   survival of counts across a restart (they are lost); static-object ignore areas (camera-setup-3's second half) and the plan's 5-minute grid
   cadence; the overlay lags by the preview period (about 2 s on the edge, 10 s in the page).
+
+- [x] W6 follow-up: digest and 7x24 grid no longer claim zeros from a motion-only camera, 2026-12-19. Review finding F1 (the digest and
+  the baseline ignored `needs_detector`). Now `/api/digest` and `/api/summary` carry `needs_detector` (same rule as `/api/progress`,
+  per source); the digest is `not_measured_digest` (arrivals and dwell null, hours `not_measured`, one fixed sentence), the grid has
+  `measured: false` with null cells shown as `n/a`, unusual days are empty. Tests written first (3 failed, then passed):
+  tests/test_first_run_api.py (motion-only, vehicle-capable unchanged, follows the source). Browser: a real motion-only camera database
+  on its own API (168 cells `n/a`, aria-labels, no "Arrivals: 0"), and the smoke has a check for it that runs only on such data. Not
+  verified: a real camera that is switched from motion to a detector midway (history from before the switch stays 0 in the daily data).

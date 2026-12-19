@@ -219,6 +219,32 @@ says how many real and simulated vehicle events it covers (`provenance`: its win
 event decides, so a sensor switched to real counts as real at once), and `/api/rf` the counts for the radio page. `/api/rf` also takes `source=all|real|simulated`; the Radio page starts on
 real measurements when both kinds exist and offers the same three choices.
 
+### Typical hours, the 24-hour digest and outages (experimental)
+Activity has a "Typical arrivals by hour of week" grid (7 rows by 24 cells, from `baseline_hour_of_week` in `/api/summary`,
+for the chosen source): every cell shows its median arrivals as a number, `?` while fewer than 3 earlier same-weekday days are
+behind it ("still learning, 1 of 3 days" in its `aria-label`), `*` when days were left out of it for an outage. The grid is
+one tab stop; arrow keys, Home and End move between cells. "Last 24 hours" is `GET /api/digest?hours=24&source=&tz=`
+(any signed-in role): the last 24 complete local hours (24 real hours, so 23 or 25 local labels on a clock-change day),
+arrivals, typical stay, the unusual hours with an expected range, the hours not judged, and the sensors with gaps, in fixed
+sentences. It is computed on each request and stored nowhere; **nothing is sent** (no email, push, webhook or MQTT): delivery
+needs an owner decision (research/MARKET-AND-UX.md 4.3).
+A motion-only camera (its own `sensor.adapter` description says `vehicle_events` false) counts no arrivals, so a zero from it is
+not data. For a source whose cameras are all like that, `/api/digest` returns `needs_detector: true`, `arrivals` and
+`dwell_median_s` null, every hour `not_measured` and one sentence that says "not measured" with the command to switch
+the detector; `/api/summary` returns `needs_detector: true`, `baseline_hour_of_week.measured: false` with no value in any cell
+(the grid shows `n/a`, "not measured" in the `aria-label`) and no unusual days. A node that does not say what it emits is not judged.
+The outage rule (the `rule` field, one place in `signalweave_analytics/spans.py`): an hour is *incomplete* when a camera
+reported failure, or sent no report for more than 30 minutes, during any part of it (a report that ends the stretch at the
+hour's first instant does not count). An incomplete hour is never called unusual, and it is left out of the typical value of
+its cell on that day only, so the other hours of the day still count (before, the whole day was left out). The daily
+"Unusual days" check still sets such days aside as before. An unusual hour is judged like a day: median and MAD of the same
+hour of the week on earlier days (floor 1), threshold 3.5. Hourly counts are small, so with a typical value of 5 or less no
+quiet hour is ever called unusual (the expected range then starts at 0); this is deliberate, not tuned on real data. The
+hour that does not exist on a spring-forward day is skipped in the history; on a fall-back day only the first pass of the
+repeated hour enters it. A node whose clock steps forward looks like a gap and its hours are marked incomplete; a step back
+changes nothing (reports are ordered by their own time). A half-hour offset change inside an hour (Lord Howe) is not handled.
+Only cameras (sensors whose id ends in `-cam`) are checked; a down node shows through its cameras. Not checked on real data.
+
 ### Learning progress
 Activity has a "Learning progress" card, from `/api/progress` (any signed-in role): for the unusual-days baseline
 ("1 of 3 same weekdays collected (Monday); first result expected on 2026-03-23 if no more data is missed"), the

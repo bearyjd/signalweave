@@ -326,3 +326,52 @@ def test_rain_comparison_in_the_real_view_says_there_is_no_real_weather_source(t
     assert "needs 3 wet" not in rain["text"] and "depends on the weather" not in rain["text"]
     sim = c.get("/api/progress?source=simulated").json()["features"][2]
     assert sim["status"] != "no_source"
+
+
+def test_digest_and_baseline_do_not_claim_zero_arrivals_from_a_motion_only_camera(tmp_path):
+    """A camera that emits no vehicle events measures nothing: 'not measured', never 'Arrivals: 0' or typical 0."""
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    _camera_says(core, True, False)
+    _quiet_camera_days(core)
+    core.close()
+    c = client(app)
+    d = c.get("/api/digest?tz=UTC").json()
+    assert d["needs_detector"] is True and d["arrivals"] is None and d["dwell_median_s"] is None
+    assert d["unusual"] == [] and d["counts"]["normal"] == 0
+    assert all(h["status"] == "not_measured" and h["count"] is None for h in d["hours"])
+    text = " ".join(d["lines"])
+    assert "not measured" in text and "Arrivals: 0" not in text and "Unusual hours: none" not in text
+    assert "detector=yolox" in text
+    s = c.get("/api/summary?days=35&tz=UTC").json()
+    b = s["baseline_hour_of_week"]
+    assert s["needs_detector"] is True and b["measured"] is False
+    assert all(v is None for row in b["all"] for v in row)
+    assert s["anomalies"] == []
+
+
+def test_digest_and_baseline_unchanged_for_a_camera_that_sees_vehicles(tmp_path):
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    _camera_says(core, True, True)
+    _quiet_camera_days(core)
+    core.close()
+    c = client(app)
+    d = c.get("/api/digest?tz=UTC").json()
+    assert d["needs_detector"] is False and d["arrivals"] == 0 and d["lines"][0].startswith("Arrivals: 0 in")
+    s = c.get("/api/summary?days=35&tz=UTC").json()
+    assert s["needs_detector"] is False and s["baseline_hour_of_week"]["measured"] is True
+
+
+def test_not_measured_follows_the_source(tmp_path):
+    app = build(tmp_path)
+    core = CoreService(str(tmp_path / "core.db"))
+    _camera_says(core, True, False)
+    say(core, "s-cam", "s", synthetic=True, kind="sensor.adapter", adapter="edge-supervisor", meta={
+        "adapter": "sim-vision", "version": "1.0", "synthetic": True, "requires_hardware": False,
+        "timestamp_precision_ms": 1.0, "vision_events": True, "vehicle_events": True})
+    core.close()
+    c = client(app)
+    assert c.get("/api/digest?source=real").json()["needs_detector"] is True
+    assert c.get("/api/digest?source=simulated").json()["needs_detector"] is False
+    assert c.get("/api/digest?source=all").json()["needs_detector"] is False

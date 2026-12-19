@@ -76,11 +76,19 @@
     </div>
     <div class="card" id="progresscard" hidden><h2>Learning progress</h2><ul id="progress" class="progress"></ul>
       <p class="muted">What the unusual-days and hour-of-week views have collected so far, against what they need.</p></div>
+    <div class="card" id="digestcard"><h2>Last 24 hours</h2><ul id="digest" class="digest"></ul>
+      <table id="digestunusual"></table>
+      <p id="digestrule" class="muted"></p>
+      <p class="muted">A summary computed when this page loads, from fixed sentences. Nothing is sent anywhere. Experimental: not checked against real data.</p></div>
     <div class="card"><h2>Vehicle arrivals per day</h2><div id="arrivals" class="chart"></div></div>
     <div class="card"><h2>Per week</h2><table id="weeks"></table></div>
     <div class="card"><h2>Rain and arrivals</h2><table id="weather"></table><p id="weathernote" class="muted"></p></div>
     <div class="card"><h2>Visits by zone</h2><table id="zones"></table></div>
     <div class="card"><h2>Arrivals by hour of week</h2><div class="scroll"><table id="heatmap" class="heat"></table></div></div>
+    <div class="card"><h2>Typical arrivals by hour of week</h2>
+      <p id="baselinenote" class="muted"></p>
+      <div class="scroll"><table id="baseline" class="heat baseline" role="grid" aria-label="Typical arrivals in each hour of the week"></table></div>
+      <p class="muted">Each cell is the median over earlier days with the same weekday. ? means the cell is still learning: fewer days than it needs. * means days were left out of it because a camera was down or silent in that hour. Experimental.</p></div>
     <div class="card"><h2>Unusual days</h2><table id="anomalies"></table><p id="coverage" class="muted"></p></div>
   </section>
 

@@ -1012,6 +1012,73 @@ def zone_presets_and_walk_test(page, tab, role: str) -> None:
         not_run("walk test: a real start and stop", "SW_WRITE_TESTS is not set (it writes an audit record)")
 
 
+def analytics_cards(page, tab, role: str) -> None:
+    """The 24-hour digest card and the 7x24 baseline grid say what the API says, for each data source the page offers;
+    the grid is readable without colour (a number or ? in every cell) and walks with the arrow keys."""
+
+    def get(path: str):
+        return page.request.get(URL + path).json()
+
+    tab("Activity")
+    offered = ["real", "simulated", "all"] if page.locator("#sourcebar").is_visible() else [None]
+    for source in offered:
+        if source:
+            page.select_option("#sourcepick", source)
+        else:
+            source = "all"
+        s, d = get(f"/api/summary?days=90&source={source}"), get(f"/api/digest?source={source}")
+        b = s["baseline_hour_of_week"]
+        measured = b.get("measured") is not False
+        want = [("n/a" if not measured else "?" if v is None else (str(int(v)) if v == int(v) else f"{v:.1f}")
+                 + ("*" if b["outage_hours"]["all"][r][h] else ""))
+                for r, row in enumerate(b["all"]) for h, v in enumerate(row)]
+        page.wait_for_function(
+            "(w) => [...document.querySelectorAll('#baseline td')].map((t) => t.textContent).join('|') === w",
+            arg="|".join(want))
+        page.wait_for_function(
+            "(w) => [...document.querySelectorAll('#digest li')].map((t) => t.textContent).join('|') === w",
+            arg="|".join(d["lines"]))
+        cells = page.locator("#baseline td")
+        tag = f"{role} analytics ({source})"
+        labels = cells.evaluate_all("(c) => c.map((x) => x.getAttribute('aria-label') || '')")
+        check(f"{tag}: the grid has 7 rows of 24 cells, each with a text and an aria-label",
+              page.locator("#baseline tr").count() == 8 and cells.count() == 168 and all(want)
+              and all(a.strip() for a in labels))
+        if not measured:  # a motion-only camera: nothing is a zero, nothing is learning
+            check(f"{tag}: not measured says so in every cell and in the digest, and shows no zero count",
+                  all(t == "n/a" for t in want) and all("not measured" in a for a in labels)
+                  and d["needs_detector"] and d["arrivals"] is None
+                  and not any(ln.startswith("Arrivals: 0") or ln == "Unusual hours: none." for ln in d["lines"])
+                  and all("not measured" in ln for ln in d["lines"]), d["lines"])
+            continue
+        learning = [i for i, v in enumerate(want) if v == "?"]
+        check(f"{tag}: a learning cell says '?' and 'still learning'; a ready cell says its typical value",
+              all("still learning" in labels[i] for i in learning)
+              and all("typical" in labels[i] for i in range(168) if i not in learning),
+              f"{len(learning)} cells learning")
+        check(f"{tag}: the digest card lists the server's sentences",
+              page.locator("#digest li").all_inner_texts() == d["lines"], page.inner_text("#digest"))
+        listed = page.locator("#digestunusual tr:has(td)").count()
+        check(f"{tag}: the digest names the outage rule and the unusual hours the server found",
+              page.inner_text("#digestrule") == d["rule"]
+              and (page.locator("#digestunusual").is_hidden() if not d["unusual"] else listed == len(d["unusual"])),
+              len(d["unusual"]))
+        check(f"{tag}: the digest never calls an hour with missing camera data unusual",
+              all(h["status"] != "incomplete" for h in d["unusual"]) and d["counts"]["incomplete"]
+              == sum(h["status"] == "incomplete" for h in d["hours"]))
+    first = page.locator("#baseline td").first
+    check(f"{role} analytics: one cell is in the tab order", page.locator("#baseline td[tabindex='0']").count() == 1)
+    first.focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowDown")
+    at = page.evaluate("() => [document.activeElement.dataset.row, document.activeElement.dataset.col]")
+    check(f"{role} analytics: arrow keys move between cells", at == ["1", "1"], at)
+    page.keyboard.press("End")
+    page.keyboard.press("ArrowRight")  # at the edge: stays
+    check(f"{role} analytics: the grid stops at its edge",
+          page.evaluate("() => document.activeElement.dataset.col") == "23")
+
+
 def first_run(page, tab, role: str) -> None:
     """Simulated data is labelled wherever it is shown, the banner cannot be dismissed, and the Activity charts never
     add real and simulated data together unless asked. Compares the page with what the API says, on any data the server
@@ -1274,6 +1341,7 @@ def main() -> None:
             not_run("activity: visits by zone")
 
         first_run(page, tab, "admin")
+        analytics_cards(page, tab, "admin")
 
         tab("Radio")
         paths = page.locator("#rf svg path").count()
@@ -1379,6 +1447,7 @@ def main() -> None:
         if VIEWER and VIEWER_PASSWORD:
             sign_in(page, VIEWER, VIEWER_PASSWORD)
             first_run(page, tab, "viewer")
+            analytics_cards(page, tab, "viewer")
             zone_presets_and_walk_test(page, tab, "viewer")
             signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
             page.click("#logout")
