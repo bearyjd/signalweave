@@ -656,10 +656,28 @@
   background warm-up of the slow checks (first request about 550 ms, a one-off per 5 minutes), the attention mutants (not re-run), the
   90-day figure of the whole `/api/attention` route (only the core part was timed).
 
-- [ ] Performance, not yet done (2026-12-20; the profile of the performance round, 90-day database, 655k events): H5 `/api/storage`
-  579 ms (1.7 s cold), run on every Admin load; H6 the maintenance that holds the write lock: retention sweep 1 s with nothing
-  near expiry and 7.8 s when everything expires (no index on retention, 5 full scans, core ingest blocks meanwhile), forget
-  2 to 3 s, delete 1.6 s, privacy level preview 1.5 s. Also `/api/summary?days=90` 1.3 s and `/api/progress` 0.7 s (only
+- [x] H5 and H6 storage statistics and maintenance (2026-12-20). SQLite on one workstation, identical 30-day
+  simulator snapshot (222,530 events), 76e03fd versus this change. Core method wall times in ms, median of five
+  for reads and the empty sweep, one destructive pass each in the order shown. No hardware or HTTP latency claim.
+
+  | Operation | Before | After |
+  |---|---:|---:|
+  | Storage counts | 49.93 | 10.37 |
+  | Default retention preview at latest timestamp | 218.41 | 0.41 |
+  | Sweep with no expiry | 116.00 | 0.06 |
+  | Forget count for the last day | 145.98 | 3.43 |
+  | Count and forget 5,982 events | 347.30 | 76.37 |
+  | Delete 19 vision events in the preceding day | 2.64 | 0.93 |
+  | Expire all remaining 216,529 events | 1868.07 | 428.91 |
+
+  The new indexes took SQLite from 253,284,352 to 269,307,904 bytes. Core builds them at startup. Allow
+  extra time and disk space for the first start. Partial sweeps still update indexes and weather buckets per row.
+  SQLite checks for survivors under the write lock before clearing both tables together. PostgreSQL keeps
+  filtered deletes. Secure deletion, synchronous journal cleanup and audit timing are unchanged. See
+  `tests/test_perf_maintenance.py` for pre-change results, competing writers, failure rollback and unknown categories.
+- [ ] Repeat H5/H6 at 90 days, including cold HTTP calls and large partial deletions. The earlier 655k-event
+  baseline measured storage at 579 ms (1.7 s cold), empty/full sweeps at 1/7.8 s, forget at 2 to 3 s,
+  delete at 1.6 s and level preview at 1.5 s. Also `/api/summary?days=90` 1.3 s and `/api/progress` 0.7 s (only
   about 10 to 20% faster after H3, under the noise bar for summary). Ingest on a disk that fsyncs each event is about 430 to
   550 events/s (CPU-bound about 4 to 5k/s). Measured against 30 and 90 days of simulated data on one machine, not on a Pi.
 - [x] A reload of the Admin view put the default 30 days back on a consent deadline that was being chosen (2026-12-20; seen as an

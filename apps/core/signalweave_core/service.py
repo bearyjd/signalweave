@@ -82,10 +82,15 @@ def _bucket(row: str) -> str:
             f" * {BUCKET_MIN}) || ':00.000000Z')")
 
 
-# which sensors there are, and each one's newest events (`sensor_status`). Built by core at its start, not by the API
+# Maintenance queries and each sensor’s newest events (`sensor_status`). Built by core at its start, not by the API
 # (which opens with backfill=False): on a large existing database the build holds the write lock for about 2 s per
 # 650,000 events, and without them the queries are correct, only slow. PostgreSQL has them in PG_SCHEMA.
 SENSOR_INDEXES = """
+CREATE INDEX IF NOT EXISTS ix_events_expiry ON events(retention, ts)
+  WHERE event_type NOT IN ('sensor.health', 'node.status');
+CREATE INDEX IF NOT EXISTS ix_events_report_expiry ON events(retention, substr(received_at, 1, 19))
+  WHERE event_type IN ('sensor.health', 'node.status');
+CREATE INDEX IF NOT EXISTS ix_events_received ON events(substr(received_at, 1, 19));
 CREATE INDEX IF NOT EXISTS ix_events_sensor ON events(node_id, sensor_id);
 CREATE INDEX IF NOT EXISTS ix_events_sensor_ts ON events(node_id, sensor_id, ts);
 """
@@ -99,6 +104,8 @@ BEGIN
   INSERT INTO rollup_weather VALUES ({_bucket("NEW.")}, 1, {_rain("NEW.")} NOT IN (0, ''))
   ON CONFLICT(bucket) DO UPDATE SET observations = observations + 1, raining = raining + excluded.raining;
 END;
+"""
+ROLLUP_REMOVE = f"""
 CREATE TRIGGER IF NOT EXISTS rollup_weather_remove AFTER DELETE ON events
 WHEN OLD.event_type = 'weather.observation' AND {_rain("OLD.")} IS NOT NULL
 BEGIN
@@ -190,7 +197,8 @@ class CoreService:
                  backfill: bool = True):
         """backfill: fill a rollup that an older database lacks, holding the write lock while it does.
         Core does; the API passes False, so that it can never stall core's ingest."""
-        self.storage = open_storage(db_path, SCHEMA + ROLLUP_SCHEMA, check_same_thread=check_same_thread)
+        schema = SCHEMA + ROLLUP_SCHEMA + ROLLUP_REMOVE
+        self.storage = open_storage(db_path, schema, check_same_thread=check_same_thread)
         self.db = self.storage.connection
         self._rollup_from_events = (ROLLUP_FROM_EVENTS if self.storage.name == "sqlite"
                                     else self.storage.rollup_from_events)
@@ -918,11 +926,17 @@ class CoreService:
         return {"real": counts.get(0, 0), "simulated": counts.get(1, 0)}
 
     def storage_stats(self) -> dict:
+        # Count both sources in one pass over the covering index, in the same snapshot.
+        totals, sources = {}, []
+        for kind, total, simulated in self.db.execute(
+                "SELECT event_type, COUNT(*), SUM(synthetic) FROM events GROUP BY event_type ORDER BY 1"):
+            totals[kind] = total
+            if total > simulated:
+                sources.append((kind, False, total - simulated))
+            if simulated:
+                sources.append((kind, True, simulated))
         return {"database_bytes": self.storage.size_bytes(),
-                "events_by_type": dict(self.db.execute(
-                    "SELECT event_type, COUNT(*) FROM events GROUP BY event_type ORDER BY 1")),
-                "events_by_source": [(t, bool(s), n) for t, s, n in self.db.execute(
-                    "SELECT event_type, synthetic, COUNT(*) FROM events GROUP BY event_type, synthetic ORDER BY 1, 2")],
+                "events_by_type": totals, "events_by_source": sources,
                 "audit_records": self.db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]}
 
     def latest_ts(self) -> str | None:
@@ -941,9 +955,10 @@ class CoreService:
         Health and status reports age from when core received them: a node that boots with no clock stamps 1970,
         and the needs-attention list must not lose such a node to the sweep."""
         when = now - timedelta(days=days)
-        return ("retention=? AND ((ts<? AND event_type NOT IN ('sensor.health', 'node.status')) OR "
-                "(event_type IN ('sensor.health', 'node.status') AND substr(received_at, 1, 19)<?))",
-                (cat, sort_key(format_ts(when)), format_ts(when)[:19]))
+        # Repeat retention in each branch so SQLite can seek both partial indexes.
+        return ("((retention=? AND ts<? AND event_type NOT IN ('sensor.health', 'node.status')) OR "
+                "(retention=? AND substr(received_at, 1, 19)<? AND event_type IN ('sensor.health', 'node.status')))",
+                (cat, sort_key(format_ts(when)), cat, format_ts(when)[:19]))
 
     def retention_preview(self, days: dict[str, int], now: datetime) -> dict[str, int]:
         """How many events a sweep run now with these retention days would remove, per category. Changes nothing."""
@@ -954,18 +969,34 @@ class CoreService:
         return out
 
     def apply_retention(self, now: datetime) -> int:
-        removed = 0
-        for cat, days in self.retention.days.items():
-            where, args = self._sweep_where(cat, days, now)
-            removed += self.db.execute(f"DELETE FROM events WHERE {where}", args).rowcount
-        # a late copy of a withdrawn device's events would be swept by its own retention, so the notice can go too
-        self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
-            now - timedelta(days=self.retention.days["short"] + 1))),))
-        self.db.execute("DELETE FROM node_commands WHERE state!='pending' AND issued<?", (sort_key(format_ts(
-            now - timedelta(days=self.retention.days["standard"]))),))
-        self.db.execute("DELETE FROM node_command_meta WHERE NOT EXISTS (SELECT 1 FROM node_commands c "
-                        "WHERE c.node_id=node_command_meta.node_id AND c.seq=node_command_meta.seq)")
-        self.db.commit()
+        policy = self.retention.days
+        filters = [self._sweep_where(cat, days, now) for cat, days in policy.items()]
+        with self.db:
+            removed = 0
+            # SQLite can clear whole b-trees with secure_delete enabled. Prove there is no
+            # survivor under the same writer lock, including rows with unknown categories.
+            # PostgreSQL's advisory lock would not exclude ingest, so always filter there.
+            if self.storage.name == "sqlite" and policy.keys() == DEFAULT_RETENTION.keys():
+                self.storage.begin_write("audit")
+                predicate = " OR ".join(where for where, _ in filters)
+                params = tuple(value for _, args in filters for value in args)
+                survivor = self.db.execute(f"SELECT 1 FROM events WHERE NOT ({predicate}) LIMIT 1", params).fetchone()
+                if not survivor and self.db.execute("SELECT 1 FROM events LIMIT 1").fetchone():
+                    # DDL is transactional here. Never use executescript (implicit commit).
+                    self.db.execute("DROP TRIGGER rollup_weather_remove")
+                    removed = self.db.execute("DELETE FROM events").rowcount
+                    self.db.execute("DELETE FROM rollup_weather")
+                    self.db.execute(ROLLUP_REMOVE)
+                    filters = []
+            for where, args in filters:
+                removed += self.db.execute(f"DELETE FROM events WHERE {where}", args).rowcount
+            # a late copy of a withdrawn device's events would be swept by its own retention, so the notice can go too
+            self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
+                now - timedelta(days=policy["short"] + 1))),))
+            self.db.execute("DELETE FROM node_commands WHERE state!='pending' AND issued<?", (sort_key(format_ts(
+                now - timedelta(days=policy["standard"]))),))
+            self.db.execute("DELETE FROM node_command_meta WHERE NOT EXISTS (SELECT 1 FROM node_commands c "
+                            "WHERE c.node_id=node_command_meta.node_id AND c.seq=node_command_meta.seq)")
         if removed:
             self.audit(now, "retention.sweep", {"removed": removed})
         self._prune_audit(now)
@@ -974,9 +1005,16 @@ class CoreService:
 
     def delete_events(self, now: datetime, actor: str, *, since: str, until: str,
                       prefix: str = "") -> int:
-        removed = self.db.execute(
-            "DELETE FROM events WHERE ts>=? AND ts<? AND substr(event_type,1,?)=?",
-            (sort_key(since), sort_key(until), len(prefix), prefix)).rowcount
+        query = "DELETE FROM events WHERE ts>=? AND ts<?"
+        args = [sort_key(since), sort_key(until)]
+        if prefix:
+            query += " AND substr(event_type,1,?)=?"
+            args.extend((len(prefix), prefix))
+            if prefix.isascii() and prefix.isprintable():
+                # Give the type index a literal range, even for prefixes containing % or _.
+                query += " AND event_type>=? AND event_type<?"
+                args.extend((prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)))
+        removed = self.db.execute(query, args).rowcount
         if "presence.enrolled_device".startswith(prefix):
             self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
                             (sort_key(since), sort_key(until)))

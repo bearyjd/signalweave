@@ -421,7 +421,9 @@ def forget_count(c, *, since: str | None = None, until: str | None = None, senso
                  zone: str | None = None) -> dict[str, Any]:
     """What a deletion would remove. Changes nothing, not even the audit log."""
     where, args = _where(since, until, sensor, zone)
-    rows = c.db.execute(f"SELECT event_type, COUNT(*) FROM events WHERE {where} GROUP BY event_type", args).fetchall()
+    # SQLite otherwise scans the type index to avoid sorting, even for a narrow time range.
+    group = "+event_type" if (since or until) and c.storage.name == "sqlite" else "event_type"
+    rows = c.db.execute(f"SELECT event_type, COUNT(*) FROM events WHERE {where} GROUP BY {group}", args).fetchall()
     return {"count": sum(n for _, n in rows), "by_type": dict(sorted(rows))}
 
 
