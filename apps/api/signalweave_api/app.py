@@ -251,10 +251,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
         """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
         as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
-        latest: dict[tuple[str, str], dict] = {}
-        for e in c.events("sensor.adapter", synthetic=synthetic):
-            latest[e["node_id"], e["sensor_id"]] = e["metadata"]
-        cams = [m for m in latest.values() if m.get("vision_events") is True]
+        cams = [e["metadata"] for e in c.latest_sensor_adapters(synthetic).values()
+                if e["metadata"].get("vision_events") is True]
         return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
 
     @app.get("/api/summary")
@@ -379,9 +377,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def adapters(who=Depends(operator), c: CoreService = Depends(core)):
         """What each sensor is, as it last described itself. Read-only: settings live on the node."""
         state = {(v["node_id"], k.rsplit("/", 1)[-1]): v for k, v in c.sensor_status(reference(c)).items()}
-        latest: dict[tuple[str, str], dict] = {}
-        for e in c.events("sensor.adapter"):
-            latest[e["node_id"], e["sensor_id"]] = e
+        latest = c.latest_sensor_adapters()
 
         def health(n, s):
             if (n, s) not in state:
@@ -454,7 +450,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         problem = validate_settings(settings)
         if problem:
             raise HTTPException(422, problem)
-        known = {e["sensor_id"] for e in c.events("sensor.adapter") if e["node_id"] == node}
+        known = {s for n, s in c.latest_sensor_adapters() if n == node}
         unknown = sorted((set(settings.get("adapters", {})) | set(settings.get("zones", {}))) - known)
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
