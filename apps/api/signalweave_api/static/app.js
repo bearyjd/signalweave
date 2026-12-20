@@ -456,6 +456,9 @@ function drawFirstRun(fr) {
   line.replaceChildren(...(sim ? [simBadge(), el("span", `${sim} simulated and ${real} real sensor(s) reporting now.`)] : []));
 }
 
+// The banner changes only when a sensor goes silent (15 min) or the kind of data changes, and every tab click
+// refreshes it as well: a minute is soon enough for the rest.
+const FIRST_RUN_MS = 60000;
 async function refreshFirstRun() {
   if (!me) return;
   const mine = session;  // a refresh that outlives its sign-in must neither draw nor start another round
@@ -463,7 +466,7 @@ async function refreshFirstRun() {
   try { drawFirstRun(await api("/api/first-run")); } catch { /* the banner keeps what it showed; a sign-out clears it */ }
   if (mine === session) {  // calls overlap (every tab click starts one): only the last timer set may live
     clearTimeout(frTimer);
-    frTimer = setTimeout(() => refreshFirstRun(), 10000);
+    frTimer = setTimeout(() => refreshFirstRun(), FIRST_RUN_MS);
   }
 }
 
@@ -511,7 +514,7 @@ async function drawProgress() {
 
 async function overview() {
   const [sensors, vision, health, audits, firstSummary, attention] = await Promise.all([
-    api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300"),
+    api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300&skip_states=ok,disabled&keep=50"),
     api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1"),
     api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; })]);
   api("/api/privacy").then(drawPrivacy).catch(() => {});  // a side card: its failure must not stop the page
@@ -536,7 +539,7 @@ async function overview() {
     return [id, el("td", state, ["ok", "recovered"].includes(state) ? "good" : state === "disabled" ? "muted" : "bad"), when(s.last_seen),
       s.poll_ms == null ? "" : `${s.poll_ms} ms`, dataCell(s.synthetic)];
   }));
-  const feed = [...vision, ...health.filter((e) => !["ok", "disabled"].includes(e.metadata.state)), ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
+  const feed = [...vision, ...health, ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
   table($("#feed"), ["Time", "Event", "Zone", "Detail", "Data"],
     feed.map((e) => [when(e.timestamp), e.event_type, e.zone || "", describe(e), dataCell(e.provenance.synthetic)]));
   if (me.role !== "viewer") {
@@ -772,6 +775,33 @@ async function admin() {
     }
     return row;
   }));
+  drawCommandTables(nodes, commands, pushes);
+  clearTimeout(poll);
+  if (commands.some((c) => c.state === "pending")) poll = setTimeout(pollPending, 3000);
+  table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
+    ...Object.entries(storage.events_by_type)]);
+  if (storage.database_bytes > storage.warn_bytes) {
+    $("#storage").append(el("caption", `Over the ${(storage.warn_bytes / 1e6).toFixed(0)} MB warning size: shorten retention.`, "bad"));
+  }
+  const form = $("#retention");
+  if (!form.contains(document.activeElement)) {
+    form.replaceChildren(...Object.entries(days).map(([k, v]) => {
+      const l = el("label", k + " "), i = el("input");
+      Object.assign(i, { type: "number", min: 1, max: 3650, name: k, value: v, disabled: me.role !== "admin" });
+      l.append(i); return l;
+    }));
+    if (me.role === "admin") form.append(el("button", "Save"));
+  }
+  if (me.role !== "admin") return;
+  await drawPrivacyControls();
+  const log = await api("/api/audit?limit=100");
+  $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
+  $("#chain").className = log.chain_intact ? "good" : "bad";
+  table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
+}
+
+// The two tables a settings command changes. Shared by admin() and the pending-command poll, which redraws only these.
+function drawCommandTables(nodes, commands, pushes) {
   // Say why a command may be unanswered when the node's own report tells; if it never reported, a command
   // unanswered for two minutes means it is offline or has settings pushes off, and the server cannot tell which.
   const pendingText = (c) => {
@@ -802,28 +832,21 @@ async function admin() {
     }
     return row;
   }));
-  clearTimeout(poll);
-  if (commands.some((c) => c.state === "pending")) poll = setTimeout(() => { if (tab === "Admin" && me) admin().catch(() => {}); }, 3000);
-  table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
-    ...Object.entries(storage.events_by_type)]);
-  if (storage.database_bytes > storage.warn_bytes) {
-    $("#storage").append(el("caption", `Over the ${(storage.warn_bytes / 1e6).toFixed(0)} MB warning size: shorten retention.`, "bad"));
-  }
-  const form = $("#retention");
-  if (!form.contains(document.activeElement)) {
-    form.replaceChildren(...Object.entries(days).map(([k, v]) => {
-      const l = el("label", k + " "), i = el("input");
-      Object.assign(i, { type: "number", min: 1, max: 3650, name: k, value: v, disabled: me.role !== "admin" });
-      l.append(i); return l;
-    }));
-    if (me.role === "admin") form.append(el("button", "Save"));
-  }
-  if (me.role !== "admin") return;
-  await drawPrivacyControls();
-  const log = await api("/api/audit?limit=100");
-  $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
-  $("#chain").className = log.chain_intact ? "good" : "bad";
-  table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
+}
+
+// While a command waits for its node, ask only for the commands, pushes and nodes (not the storage, adapters, privacy
+// and audit that admin() reads). When none is pending any more, admin() draws the whole view again.
+async function pollPending() {
+  if (tab !== "Admin" || !me) return;
+  const mine = session;
+  try {
+    const [commands, pushes, nodes] = await Promise.all([api("/api/commands"), api("/api/pushes"), api("/api/nodes")]);
+    if (tab !== "Admin" || !me || mine !== session) return;  // a tab click or sign-out came while the requests ran
+    if (!commands.some((c) => c.state === "pending")) { await admin(); return; }
+    drawCommandTables(nodes, commands, pushes);
+    clearTimeout(poll);
+    poll = setTimeout(pollPending, 3000);
+  } catch { /* as before: the poll stops; the next click or reload draws the view */ }
 }
 
 async function revertPush(c) {
@@ -866,7 +889,19 @@ async function drawPrivacyControls() {
       el("td", r.state === "active" ? `consent ends ${when(r.ends)}` : r.stopped ? `consent ended ${when(r.ends)}; stopped` : r.stop_failed ? `consent ended ${when(r.ends)}; the node did not accept the stop. Core stores nothing new from it. Turn the sensor off on the node or allow remote settings there` : r.stop_sent ? `consent ended ${when(r.ends)}; stop sent, waiting` : `consent ended ${when(r.ends)}; stop not sent yet. Core stores nothing new from it`,
         r.state === "active" ? "good" : "bad"), consentButtons(c.days, r, r.state === "active" ? "Renew" : "Renew (does not switch on)")]),
     ...c.without_deadline.map((r) => [r.node_id, r.sensor_id, el("td", "no deadline", "muted"), consentButtons(c.days, r, "Set deadline")])];
+  // a reload (the pending-command poll ends with one) must not discard a deadline the admin is choosing: the chosen
+  // days of each row are put back after the redraw (not tied to focus: a select that was changed need not have it)
+  const chosen = new Map();
+  $("#consents").querySelectorAll("tr:has(td)").forEach((tr) => {
+    const sel = tr.querySelector("select"), cells = tr.querySelectorAll("td");
+    if (sel && cells.length >= 2) chosen.set(`${cells[0].textContent}\u0000${cells[1].textContent}`, sel.value);
+  });
   table($("#consents"), ["Node", "Sensor", "Consent", ""], rows);
+  $("#consents").querySelectorAll("tr:has(td)").forEach((tr) => {
+    const sel = tr.querySelector("select"), cells = tr.querySelectorAll("td");
+    const v = cells.length >= 2 && chosen.get(`${cells[0].textContent}\u0000${cells[1].textContent}`);
+    if (sel && v && [...sel.options].some((o) => o.value === v)) sel.value = v;
+  });
 }
 
 function consentButtons(days, r, label) {
@@ -920,7 +955,8 @@ async function show(name) {
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-current", b.textContent === name ? "page" : "false"));
   await TABS[name]();
   if (mine !== shown) return;  // a later click or sign-in owns the refresh timer
-  if (name !== "Admin") timer = setInterval(() => TABS[tab]().catch((e) => { if (!(e instanceof SignedOut) && tab === "Overview") attentionStatus(true); }), 10000);
+  // Overview shows what is happening now; Activity and Radio show hourly and daily quantities, a minute is enough
+  if (name !== "Admin") timer = setInterval(() => TABS[tab]().catch((e) => { if (!(e instanceof SignedOut) && tab === "Overview") attentionStatus(true); }), name === "Overview" ? 10000 : 60000);
 }
 
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.

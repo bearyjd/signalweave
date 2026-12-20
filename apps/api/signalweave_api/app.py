@@ -202,10 +202,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/events")
     def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
+               skip_states: str | None = Query(None, pattern=r"^[a-z_]{1,20}(,[a-z_]{1,20}){0,7}$"),
+               keep: int | None = Query(None, ge=1, le=1000),
                who=Depends(viewer), c: CoreService = Depends(core)):
+        """`skip_states` (labels, comma separated) and `keep` apply to the rows `limit` selected, in that order:
+        leave out the events whose metadata state is listed, then keep the newest `keep`. The Overview feed shows
+        only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser."""
         # who is at home, and how the sensors are laid out, are for operators
         hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
-        return hide_location(c.events(type, prefix=prefix, limit=limit, exclude=hidden), who["role"])
+        rows = c.events(type, prefix=prefix, limit=limit, exclude=hidden)
+        if skip_states:
+            skip = skip_states.split(",")
+            rows = [e for e in rows if e["metadata"].get("state") not in skip]
+        if keep:
+            rows = rows[-keep:]
+        return hide_location(rows, who["role"])
 
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
@@ -240,10 +251,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
         """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
         as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
-        latest: dict[tuple[str, str], dict] = {}
-        for e in c.events("sensor.adapter", synthetic=synthetic):
-            latest[e["node_id"], e["sensor_id"]] = e["metadata"]
-        cams = [m for m in latest.values() if m.get("vision_events") is True]
+        cams = [e["metadata"] for e in c.latest_sensor_adapters(synthetic).values()
+                if e["metadata"].get("vision_events") is True]
         return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
 
     @app.get("/api/summary")
@@ -339,9 +348,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def first_run(who=Depends(viewer), c: CoreService = Depends(core)):
         """Whether the sensors now reporting are simulated, real or both, and the next step. The dashboard turns
         `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced)."""
-        live = [v for v in c.sensor_status(reference(c)).values() if not v["stale"]]
+        status = c.sensor_status(reference(c))  # once: a second call could differ only by a clock tick
+        live = [v for v in status.values() if not v["stale"]]
         simulated = sum(v["synthetic"] for v in live)
-        known = bool(c.sensor_status(reference(c)))  # sensors that have reported before, all silent now
+        known = bool(status)  # sensors that have reported before, all silent now
         state = (("silent" if known else "empty") if not live else "simulated" if simulated == len(live)
                  else "real" if not simulated else "mixed")
         step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
@@ -367,9 +377,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def adapters(who=Depends(operator), c: CoreService = Depends(core)):
         """What each sensor is, as it last described itself. Read-only: settings live on the node."""
         state = {(v["node_id"], k.rsplit("/", 1)[-1]): v for k, v in c.sensor_status(reference(c)).items()}
-        latest: dict[tuple[str, str], dict] = {}
-        for e in c.events("sensor.adapter"):
-            latest[e["node_id"], e["sensor_id"]] = e
+        latest = c.latest_sensor_adapters()
 
         def health(n, s):
             if (n, s) not in state:
@@ -442,7 +450,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         problem = validate_settings(settings)
         if problem:
             raise HTTPException(422, problem)
-        known = {e["sensor_id"] for e in c.events("sensor.adapter") if e["node_id"] == node}
+        known = {s for n, s in c.latest_sensor_adapters() if n == node}
         unknown = sorted((set(settings.get("adapters", {})) | set(settings.get("zones", {}))) - known)
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")

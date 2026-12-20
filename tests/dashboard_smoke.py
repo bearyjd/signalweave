@@ -14,6 +14,7 @@ exported day, so use it on a throwaway copy of the database only.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import struct
@@ -120,6 +121,22 @@ CHECKING = ("<b>Core was away</b> or its clock changed, so it cannot yet say all
             "since. It can say more by 12:15:00Z.")
 
 
+def overview_again(page, tab) -> None:
+    """Leave the Overview and come back, then wait until the page has drawn from every request it makes.
+
+    The Overview draws when the slowest of its requests is back. On a larger database that was /api/sensors; after
+    the sensor_status and feed speed-ups it can be the summary or the health feed, so wait for all of them (the
+    page's Promise.all), then for the drawing."""
+    tab("Activity")
+    waits = ["**/api/sensors", "**/api/attention", "**/api/summary?days=1", "**/api/events?type=sensor.health**",
+             "**/api/events?prefix=vision.**", "**/api/events?type=audit.privacy_drop**"]
+    with contextlib.ExitStack() as stack:
+        for pattern in waits:
+            stack.enter_context(page.expect_response(pattern))
+        tab("Overview")
+    page.wait_for_timeout(150)
+
+
 def made_up(items: list[dict], suppressed: int = 0, empty: bool = False, checking: str | None = None,
             suppressed_on: str | None = "edge-2") -> str:
     nodes = {}
@@ -153,12 +170,7 @@ def attention_panel(page, tab, role: str) -> None:
             route.fulfill(content_type="application/json", body=json.dumps({"ignored_until": "2026-01-02T00:00:00Z"}))
 
     def refresh() -> None:  # leave the Overview and come back: that asks the server again
-        tab("Activity")
-        # the Overview draws the panel when the slowest of its requests is back, and on a larger database that is
-        # /api/sensors, not the attention answer: wait for both, then for the drawing
-        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
-            tab("Overview")
-        page.wait_for_timeout(150)
+        overview_again(page, tab)
 
     page.route("**/api/attention**", on_get)
     refresh()
@@ -383,6 +395,12 @@ def privacy_panel(page, tab, role: str) -> None:
     check("admin privacy: raising the level needs no confirmation",
           len(posts) == n + 2 and posts[-1][2] == {"level": "extended"}, posts[n:])
     page.locator("#consents tr:has(td)").nth(3).locator("select").select_option("90")
+    # an Admin reload (the pending-command poll ends with one) while a deadline is chosen must not reset the choice
+    page.evaluate("admin()")
+    page.wait_for_timeout(1500)
+    check("admin privacy: a reload of the Admin view keeps a deadline choice that is being made",
+          page.locator("#consents tr:has(td)").nth(3).locator("select").input_value() == "90",
+          page.locator("#consents tr:has(td)").nth(3).locator("select").input_value())
     page.locator("#consents tr:has(td)").nth(3).locator("button", has_text="Set deadline").click()
     expect(page.locator("#consentmsg")).to_contain_text("now ends")
     check("admin privacy: setting a deadline sends the node, the sensor and the chosen days",
@@ -449,10 +467,7 @@ def maintenance_panel(page, tab, role: str) -> None:
             route.fulfill(content_type="application/json", body=json.dumps({"until": "2026-01-01T04:00:00Z"}))
 
     def refresh() -> None:
-        tab("Activity")
-        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
-            tab("Overview")
-        page.wait_for_timeout(150)
+        overview_again(page, tab)
 
     page.route("**/api/attention**", on_route)
     refresh()
@@ -528,10 +543,7 @@ def advisory_panel(page, tab, role: str) -> None:
         route.fulfill(content_type="application/json", body=answer[0])
 
     def refresh() -> None:
-        tab("Activity")
-        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
-            tab("Overview")
-        page.wait_for_timeout(150)
+        overview_again(page, tab)
 
     page.route("**/api/attention**", on_route)
     refresh()
@@ -624,6 +636,27 @@ print(seq)
     expect(page.locator("#commands")).to_contain_text(f"revert of {seq}")
     check("write: after the revert the old row has no Revert button and the per-node result is pending",
           page.locator("#commands tr", has_text="seed").locator("button:has-text('Revert')").count() == 0
+          and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
+    # the revert is pending (no node answers): the 3 s poll asks for the commands, pushes and nodes only, not the
+    # storage, adapters, privacy and audit that a full reload reads, and the tables keep their rows
+    for _ in range(100):  # until the full reload that the revert click started is over (its requests go out in turn)
+        page.wait_for_timeout(300)
+        if not any("/api/" in r.url for r in list(LOADING)):
+            page.wait_for_timeout(300)
+            if not any("/api/" in r.url for r in list(LOADING)):
+                break
+    seen: list[str] = []
+    note = lambda r: seen.append(r.url[len(URL):].split("?")[0])  # noqa: E731
+    page.on("request", note)
+    page.wait_for_timeout(7000)
+    page.remove_listener("request", note)
+    api_calls = [u for u in seen if u.startswith("/api/")]
+    check("write: a pending command polls the commands, pushes and nodes",
+          all(u in api_calls for u in ("/api/commands", "/api/pushes", "/api/nodes")), api_calls)
+    heavy = [u for u in api_calls if u in ("/api/storage", "/api/audit", "/api/adapters", "/api/privacy",
+                                           "/api/retention")]
+    check("write: the pending poll does not reload the rest of the Admin tab", not heavy, heavy)
+    check("write: the pending poll keeps both tables filled", page.locator("#commands tr", has_text="seed").count() == 1
           and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
 
 

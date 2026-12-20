@@ -336,13 +336,35 @@ class Attention:
             "SELECT x FROM n WHERE x IS NOT NULL").fetchall()
         return [r[0] for r in rows]
 
+    def _health_sensors(self) -> list[tuple[str, str]]:
+        """Every (node, sensor) that has a health report, in order: one index seek per sensor (a loose scan of the
+        partial index `ix_events_health`), not a read of every report."""
+        out: list[tuple[str, str]] = []
+        for node in self._nodes():
+            sensor = ""  # sensor ids are never empty
+            while True:  # `node_id=? AND sensor_id>?` is what makes the planner take ix_events_health
+                row = self.db.execute("SELECT sensor_id FROM events WHERE event_type='sensor.health' AND node_id=? "
+                                      "AND sensor_id>? ORDER BY sensor_id LIMIT 1", (node, sensor)).fetchone()
+                if row is None:
+                    break
+                sensor = row[0]
+                out.append((node, sensor))
+        return out
+
     def _sensors(self, since: datetime) -> dict[str, list[str]]:
-        """Sensors that reported health since `since` (receipt clock; to the second, as the text is not fixed width)."""
+        """Sensors that reported health since `since` (receipt clock; to the second, as the text is not fixed width).
+        The newest report of a sensor to arrive nearly always answers; only if that one is older (a sensor gone
+        quiet, or core's clock stepped back) are its other reports looked at."""
+        mark = format_ts(since)[:19]
         out: dict[str, list[str]] = {}
-        for node, sensor in self.db.execute(
-                "SELECT DISTINCT node_id, sensor_id FROM events WHERE event_type='sensor.health' "
-                "AND substr(received_at, 1, 19) >= ? ORDER BY node_id, sensor_id", (format_ts(since)[:19],)):
-            out.setdefault(node, []).append(sensor)
+        for node, sensor in self._health_sensors():
+            newest = self.db.execute(
+                "SELECT substr(received_at, 1, 19) FROM events WHERE event_type='sensor.health' AND node_id=? AND "
+                "sensor_id=? ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
+            if newest[0] >= mark or self.db.execute(
+                    "SELECT 1 FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? AND "
+                    "substr(received_at, 1, 19) >= ? LIMIT 1", (node, sensor, mark)).fetchone():
+                out.setdefault(node, []).append(sensor)
         return out
 
     def _listed_sensors(self) -> dict[str, set[str]]:
@@ -358,9 +380,10 @@ class Attention:
         """Sensors whose newest health report (by arrival) is failed or degraded, however old it is. One that never
         reached the list (an upgrade, a restored database, core away for over a week) must not read as healthy."""
         out: dict[str, set[str]] = {}
-        for node, sensor, body in self.db.execute(
-                "SELECT node_id, sensor_id, body FROM events WHERE rowid IN (SELECT MAX(rowid) FROM events "
-                "WHERE event_type='sensor.health' GROUP BY node_id, sensor_id)"):
+        for node, sensor in self._health_sensors():
+            (body,) = self.db.execute(
+                "SELECT body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
+                "ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
             if conforming("sensor.health", json.loads(body).get("metadata", {})).get("state") in ("failed", "degraded"):
                 out.setdefault(node, set()).add(sensor)
         return out

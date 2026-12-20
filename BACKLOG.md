@@ -113,6 +113,19 @@
 - [ ] Whether to run Frigate instead of the built-in camera pipeline.
 
 ## Software
+- [x] Speed: `sensor_status` (behind `/api/sensors`, `/api/adapters`, `/api/first-run`) read every event of a node
+  several times (2026-12-20, perf-1). It now lists sensors by hopping along `ix_events_sensor` and seeks per sensor
+  (`ix_events_sensor_ts`); `/api/first-run` asks once instead of twice. Output unchanged:
+  tests/test_perf_golden_sensor_status.py (recorded from main's code, then passed after the change). Old and new code
+  alternating in one session on one 90-day simulated database (655,520 events, 7 runs each, `nice`, machine load
+  average 11 to 18 from other agents, tmpfs): `sensor_status` median 7507 ms (min 6808, max 9171) to 0.6 ms (0.4 to
+  0.9); `/api/sensors` 6716 ms (6156 to 9302) to 8.2 ms (5.9 to 9.5); `/api/first-run` 23039 ms (13396 to 33764) to
+  14.0 ms (12.7 to 18.5); `/api/adapters` 7878 ms (4991 to 13227) to 103 ms (77 to 386; what is left is reading the
+  `sensor.adapter` events, not changed). Index build on that database: 1.3 s and 1.4 s. Core builds the indexes at start
+  (`backfill=True`), the API never does (an old database is only slow until core has started). PostgreSQL: same
+  indexes in `PG_SCHEMA`. Not measured: ingest throughput with the two extra indexes, their size on disk, the 30-day
+  case, a plan check on PostgreSQL. A sensor that sends no `sensor.health` makes the health lookup walk back through
+  its events (as before, through `ix_events_type_ts`).
 - [x] Run CI: the workflow ran on GitHub (2026-12-16); the first run on `main` passed dependencies, test, stack (Docker) and image.
 - [ ] arm64 image: builds in CI under QEMU; never run, never built on a Pi or here (docs/RELEASING.md).
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
@@ -587,3 +600,58 @@
   second either side), constants, the audit text, cut names (64 characters), the lock taken before a write, and the order of the audit and the
   change. Not run: the dashboard, the browser smoke, anything on PostgreSQL (the mutants run on SQLite).
 
+- [x] Perf H2, dashboard refresh pattern (2026-12-20; `fix/perf-2`). Changed: the first-run banner refreshes every 60 s (was 10 s; every
+  tab click still refreshes it); Activity and Radio refresh every 60 s (Overview stays 10 s); the pending-command poll (3 s) reads only
+  `/api/commands`, `/api/pushes` and `/api/nodes` and redraws the two command tables (when none is pending any more it draws the whole
+  Admin tab as before); the Overview feed asks `/api/events?type=sensor.health&limit=300&skip_states=ok,disabled&keep=50` (new, optional
+  query parameters, applied after `limit`, labels only) instead of fetching 300 rows (167 KB) to drop the ok ones in the browser. Output
+  is identical: `tests/test_perf_golden_events_feed.py` compares the merged feed (admin and viewer) with
+  `tests/golden/perf2_overview_feed.json`, recorded from the old 300-row path; it failed before the API change. Not done: (d) the
+  privacy/consents "second call" does not exist inside `admin()` (one fetch in `drawPrivacyControls`; only Overview fetches `/api/privacy`
+  too, on another tab), so there was nothing to reuse; first-run was not folded into `/api/sensors` (an API contract change; the first-run
+  cost itself is H1's).
+  Numbers (30-day simulated database, 217 MB, one API process, same machine and session, `nice`, load average about 10 from other
+  agents; CPU is the API process's utime+stime from /proc with 10 ms resolution): per request set, 7 alternating repeats, median
+  (min to max): health feed old 20 ms CPU / 24.6 ms wall / 166 726 bytes, new 10 ms / 7.4 ms / 2 bytes (the simulation has no non-ok
+  health rows; CPU is at the clock's resolution, treat as unproven); full Admin reload (the old 3 s poll) 2480 ms (2410 to 2500), new
+  poll 20 ms (20 to 40); first-run 4250 ms (3870 to 4330) per tick; Activity tick (summary 90 d, progress, digest) 590 ms (560 to 650).
+  Requests in 65 s with one tab open, in a browser, old app.js (main's, served through a route) against the new one, one run each (a
+  count, not a timing): Admin with commands pending 112 requests (12 full reloads of nine calls each; first-run 4) against 64
+  (21 polls of three calls, first-run 1); Activity 26 against 4. Server CPU per minute from those counts and the medians above: Admin
+  with a pending command about 43 s to about 4 s, Activity about 23 s to about 4.5 s (the first-run call, 4.25 s each, is most of what
+  remains and is H1's). Admin with nothing pending has no poll: the saving there is the first-run timer alone (6 to 1 per minute).
+  Browser smoke on the 30-day database (admin and viewer, write checks on a throwaway copy): 259 ok, 0 failed, including three new
+  checks (the pending poll asks for commands, pushes and nodes; it does not reload storage, adapters, privacy, audit; both tables keep
+  their rows; they fail against main's app.js, which reloads all nine endpoints). Weaker than before: "no refresh timer survives
+  sign-out" waits 11 s, so it covers the Overview timer only, not the 60 s timers. No SQL or schema was touched (PostgreSQL not run).
+
+- [x] Hotspot H3, Activity analytics (2026-12-20, branch `fix/perf-3`): same output, less work. (1) `CoreService.latest_sensor_adapters` reads the
+  newest `sensor.adapter` event of each (node, sensor) in SQL (a window over time, then event id: the order the old Python loop kept) and parses
+  those bodies only; `needs_detector`, `/api/adapters`, the privacy statement, the consents view and the node-settings check use it instead of
+  parsing all 8,660 descriptions. (2) A covering index `ix_events_type_ts_syn (event_type, ts, synthetic)` (SQLite and PostgreSQL schemas; created
+  by `CREATE INDEX IF NOT EXISTS` when an existing database is opened: 0.6 to 1.7 s and about 34 MB on 655,520 events) answers the provenance
+  counts from the index (the weather count no longer reads the table row of each of about 130k rows). The older `ix_events_type_ts` is now a
+  prefix of it and was left in place. Golden test `tests/test_perf_golden_activity.py` (15 routes, recorded from main before the change,
+  identical after, on SQLite and PostgreSQL 16) and `tests/test_perf_h3.py`. Measured on a 90-day simulated database (655,520 events), through
+  the test client, a fresh process per sample, main and this branch alternating, 8 rounds, `nice`, a 20-core machine at load 10 to 15 (so the
+  spread is wide); median [min-max] ms, cold process / second call: summary 90 d 725 [653-952] to 420 [368-815] / 716 to 462 (35 to 42% faster);
+  progress 90 d 584 to 390 / 575 to 361 (33 to 37%); digest 317 to 230 / 317 to 240 (24 to 27%); summary 1 d 160 to 91 / 139 to 91 (35 to 43%);
+  `/api/privacy/consents` 123 to 43 / 87 to 45 (48 to 65%); `/api/privacy` 85 to 39 / 106 to 40 (54 to 62%). In process, 9 alternating runs: the
+  descriptions read 228 [120-265] to 60 [36-75] ms; the weather counts 342 [204-411] to 58 [29-70] ms. Not done, and why: a cache of parsed
+  timestamps (measured about 11% CPU on the summary, within the noise, so dropped); folding the progress card into `/api/summary` (changes the
+  dashboard and the response, which the smoke test must cover; summary and progress still compute the analysis twice); a sharing of one
+  `analysis()` between requests (a time-dependent cache). Found, not fixed: `sensor_status` took 10 s on this database (`/api/adapters` 8 to 10 s
+  before and after this change; the first-run `/api/sensors` uses it too), probably a query plan on a database that was never analysed: check
+  on a real one. Not measured: the plan of the new index on PostgreSQL at scale.
+
+- [x] Perf H4, the health queries of the needs-attention list (2026-12-20, branch fix/perf-4): `_bad_sensors` and `_sensors` read one
+  index seek per sensor (`ix_events_health`, nodes by `_nodes`, sensors by `sensor_id>?` hops) in place of a scan of every health report.
+  `_sensors` tests the newest report of a sensor and looks at the others only when that one is older than the window (a quiet sensor, or
+  core's clock stepped back), so the result is the same set. Measured A/B, alternating, 8 repeats, 90-day simulated database (650 MB),
+  nice, machine load average about 10 (other agents running), median (range): `_bad_sensors` 143 ms (135 to 206) to 0.1 ms (0.1 to 0.2);
+  `_sensors` 97 ms (90 to 122) to 0.1 ms; `Attention.report` 238 ms (230 to 328) to 2.2 ms (2.0 to 4.0). Output identical: the full report
+  and both queries hash equal on that database, and `tests/test_perf_golden_attention.py` compares them with JSON recorded from main on
+  seeded data (clock step back, quiet sensors, recovered ones). Ran on PostgreSQL 16 (attention, first-run and golden tests: 162 passed).
+  Not done (see the round's report): the settings write on each GET (it moves the gap-detection clock; needs an owner decision), a
+  background warm-up of the slow checks (first request about 550 ms, a one-off per 5 minutes), the attention mutants (not re-run), the
+  90-day figure of the whole `/api/attention` route (only the core part was timed).
