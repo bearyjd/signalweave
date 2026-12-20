@@ -1,0 +1,879 @@
+{
+ "sensor_status": {
+  "end": [
+   [
+    "audited",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ],
+   [
+    "late",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:11:00.000000Z",
+     "reported_state": "degraded",
+     "poll_ms": 7.5,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-cam",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-gps",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-sdr",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-wx",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a/shared",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "switched",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:04:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-cam",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-gps",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-sdr",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-wx",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-b/shared",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-07T00:03:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ]
+  ],
+  "plus_14m": [
+   [
+    "audited",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ],
+   [
+    "late",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:11:00.000000Z",
+     "reported_state": "degraded",
+     "poll_ms": 7.5,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-cam",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-gps",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-sdr",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-wx",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a/shared",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "switched",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:04:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-cam",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-gps",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-sdr",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-wx",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b/shared",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-07T00:03:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ]
+  ],
+  "plus_1h": [
+   [
+    "audited",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ],
+   [
+    "late",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:11:00.000000Z",
+     "reported_state": "degraded",
+     "poll_ms": 7.5,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-cam",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-gps",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-sdr",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-wx",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a/shared",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "switched",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:04:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-cam",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-gps",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-sdr",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-wx",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b/shared",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-07T00:03:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ]
+  ],
+  "plus_3d": [
+   [
+    "audited",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ],
+   [
+    "late",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:11:00.000000Z",
+     "reported_state": "degraded",
+     "poll_ms": 7.5,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-cam",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-gps",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-sdr",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-wx",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a/shared",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "switched",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:04:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-cam",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-gps",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-sdr",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-wx",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b/shared",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-07T00:03:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ]
+  ],
+  "before_start": [
+   [
+    "audited",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ],
+   [
+    "late",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:11:00.000000Z",
+     "reported_state": "degraded",
+     "poll_ms": 7.5,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-cam",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-gps",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-sdr",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a-wx",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-a/shared",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "switched",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:04:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-cam",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-gps",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-sdr",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-b-wx",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": false
+    }
+   ],
+   [
+    "node-b/shared",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-07T00:03:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": false
+    }
+   ]
+  ],
+  "stale_after_1m": [
+   [
+    "audited",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ],
+   [
+    "late",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:11:00.000000Z",
+     "reported_state": "degraded",
+     "poll_ms": 7.5,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-cam",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-gps",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-sdr",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a-wx",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-a/shared",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:01:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "switched",
+    {
+     "node_id": "node-a",
+     "last_seen": "2026-01-07T00:04:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-cam",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-gps",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-sdr",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b-wx",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-06T23:55:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": 0.0,
+     "synthetic": true,
+     "stale": true
+    }
+   ],
+   [
+    "node-b/shared",
+    {
+     "node_id": "node-b",
+     "last_seen": "2026-01-07T00:03:00.000000Z",
+     "reported_state": "ok",
+     "poll_ms": null,
+     "synthetic": false,
+     "stale": true
+    }
+   ]
+  ]
+ },
+ "routes": {
+  "/api/sensors": "{\"audited\":{\"node_id\":\"node-a\",\"last_seen\":\"2026-01-07T00:01:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":null,\"synthetic\":false,\"stale\":true},\"late\":{\"node_id\":\"node-a\",\"last_seen\":\"2026-01-07T00:11:00.000000Z\",\"reported_state\":\"degraded\",\"poll_ms\":7.5,\"synthetic\":true,\"stale\":true},\"node-a-cam\":{\"node_id\":\"node-a\",\"last_seen\":\"2026-01-06T23:55:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":0.0,\"synthetic\":true,\"stale\":true},\"node-a-gps\":{\"node_id\":\"node-a\",\"last_seen\":\"2026-01-06T23:55:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":0.0,\"synthetic\":true,\"stale\":true},\"node-a-sdr\":{\"node_id\":\"node-a\",\"last_seen\":\"2026-01-06T23:55:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":0.0,\"synthetic\":true,\"stale\":true},\"node-a-wx\":{\"node_id\":\"node-a\",\"last_seen\":\"2026-01-06T23:55:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":0.0,\"synthetic\":true,\"stale\":true},\"node-a/shared\":{\"node_id\":\"node-a\",\"last_seen\":\"2026-01-07T00:01:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":null,\"synthetic\":true,\"stale\":true},\"switched\":{\"node_id\":\"node-a\",\"last_seen\":\"2026-01-07T00:04:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":null,\"synthetic\":false,\"stale\":true},\"node-b-cam\":{\"node_id\":\"node-b\",\"last_seen\":\"2026-01-06T23:55:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":0.0,\"synthetic\":true,\"stale\":true},\"node-b-gps\":{\"node_id\":\"node-b\",\"last_seen\":\"2026-01-06T23:55:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":0.0,\"synthetic\":true,\"stale\":true},\"node-b-sdr\":{\"node_id\":\"node-b\",\"last_seen\":\"2026-01-06T23:55:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":0.0,\"synthetic\":true,\"stale\":true},\"node-b-wx\":{\"node_id\":\"node-b\",\"last_seen\":\"2026-01-06T23:55:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":0.0,\"synthetic\":true,\"stale\":true},\"node-b/shared\":{\"node_id\":\"node-b\",\"last_seen\":\"2026-01-07T00:03:00.000000Z\",\"reported_state\":\"ok\",\"poll_ms\":null,\"synthetic\":false,\"stale\":true}}",
+  "/api/adapters": "[{\"node_id\":\"node-a\",\"sensor_id\":\"describer\",\"adapter\":\"gps\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"described\":\"2026-01-07T00:01:00Z\",\"state\":\"unknown\",\"enabled\":true},{\"node_id\":\"node-a\",\"sensor_id\":\"node-a-cam\",\"adapter\":\"sim-vision\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"timestamp_precision_ms\":200.0,\"vision_events\":true,\"vehicle_events\":true,\"described\":\"2026-01-06T23:00:00Z\",\"state\":\"silent\",\"enabled\":true},{\"node_id\":\"node-a\",\"sensor_id\":\"node-a-gps\",\"adapter\":\"sim-gps\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"timestamp_precision_ms\":1.0,\"vision_events\":false,\"vehicle_events\":false,\"described\":\"2026-01-06T23:00:00Z\",\"state\":\"silent\",\"enabled\":true},{\"node_id\":\"node-a\",\"sensor_id\":\"node-a-sdr\",\"adapter\":\"sim-sdr\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"timestamp_precision_ms\":1000.0,\"vision_events\":false,\"vehicle_events\":false,\"described\":\"2026-01-06T23:00:00Z\",\"state\":\"silent\",\"enabled\":true},{\"node_id\":\"node-a\",\"sensor_id\":\"node-a-wx\",\"adapter\":\"sim-weather\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"timestamp_precision_ms\":1000.0,\"vision_events\":false,\"vehicle_events\":false,\"described\":\"2026-01-06T23:00:00Z\",\"state\":\"silent\",\"enabled\":true},{\"node_id\":\"node-b\",\"sensor_id\":\"node-b-cam\",\"adapter\":\"sim-vision\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"timestamp_precision_ms\":200.0,\"vision_events\":true,\"vehicle_events\":true,\"described\":\"2026-01-06T23:00:00Z\",\"state\":\"silent\",\"enabled\":true},{\"node_id\":\"node-b\",\"sensor_id\":\"node-b-gps\",\"adapter\":\"sim-gps\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"timestamp_precision_ms\":1.0,\"vision_events\":false,\"vehicle_events\":false,\"described\":\"2026-01-06T23:00:00Z\",\"state\":\"silent\",\"enabled\":true},{\"node_id\":\"node-b\",\"sensor_id\":\"node-b-sdr\",\"adapter\":\"sim-sdr\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"timestamp_precision_ms\":1000.0,\"vision_events\":false,\"vehicle_events\":false,\"described\":\"2026-01-06T23:00:00Z\",\"state\":\"silent\",\"enabled\":true},{\"node_id\":\"node-b\",\"sensor_id\":\"node-b-wx\",\"adapter\":\"sim-weather\",\"version\":\"0.0.1\",\"synthetic\":true,\"requires_hardware\":false,\"timestamp_precision_ms\":1000.0,\"vision_events\":false,\"vehicle_events\":false,\"described\":\"2026-01-06T23:00:00Z\",\"state\":\"silent\",\"enabled\":true}]",
+  "/api/first-run": "{\"state\":\"silent\",\"next_step\":\"check_edge\",\"sensors\":{\"simulated\":0,\"real\":0},\"events_24h\":{\"real\":0,\"simulated\":0}}"
+ }
+}

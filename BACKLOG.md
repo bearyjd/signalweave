@@ -113,6 +113,19 @@
 - [ ] Whether to run Frigate instead of the built-in camera pipeline.
 
 ## Software
+- [x] Speed: `sensor_status` (behind `/api/sensors`, `/api/adapters`, `/api/first-run`) read every event of a node
+  several times (2026-12-20, perf-1). It now lists sensors by hopping along `ix_events_sensor` and seeks per sensor
+  (`ix_events_sensor_ts`); `/api/first-run` asks once instead of twice. Output unchanged:
+  tests/test_perf_golden_sensor_status.py (recorded from main's code, then passed after the change). Old and new code
+  alternating in one session on one 90-day simulated database (655,520 events, 7 runs each, `nice`, machine load
+  average 11 to 18 from other agents, tmpfs): `sensor_status` median 7507 ms (min 6808, max 9171) to 0.6 ms (0.4 to
+  0.9); `/api/sensors` 6716 ms (6156 to 9302) to 8.2 ms (5.9 to 9.5); `/api/first-run` 23039 ms (13396 to 33764) to
+  14.0 ms (12.7 to 18.5); `/api/adapters` 7878 ms (4991 to 13227) to 103 ms (77 to 386; what is left is reading the
+  `sensor.adapter` events, not changed). Index build on that database: 1.3 s and 1.4 s. Core builds the indexes at start
+  (`backfill=True`), the API never does (an old database is only slow until core has started). PostgreSQL: same
+  indexes in `PG_SCHEMA`. Not measured: ingest throughput with the two extra indexes, their size on disk, the 30-day
+  case, a plan check on PostgreSQL. A sensor that sends no `sensor.health` makes the health lookup walk back through
+  its events (as before, through `ix_events_type_ts`).
 - [x] Run CI: the workflow ran on GitHub (2026-12-16); the first run on `main` passed dependencies, test, stack (Docker) and image.
 - [ ] arm64 image: builds in CI under QEMU; never run, never built on a Pi or here (docs/RELEASING.md).
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):

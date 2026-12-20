@@ -81,6 +81,14 @@ def _bucket(row: str) -> str:
             f" * {BUCKET_MIN}) || ':00.000000Z')")
 
 
+# which sensors there are, and each one's newest events (`sensor_status`). Built by core at its start, not by the API
+# (which opens with backfill=False): on a large existing database the build holds the write lock for about 2 s per
+# 650,000 events, and without them the queries are correct, only slow. PostgreSQL has them in PG_SCHEMA.
+SENSOR_INDEXES = """
+CREATE INDEX IF NOT EXISTS ix_events_sensor ON events(node_id, sensor_id);
+CREATE INDEX IF NOT EXISTS ix_events_sensor_ts ON events(node_id, sensor_id, ts);
+"""
+
 ROLLUP_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS rollup_weather (
   bucket TEXT PRIMARY KEY, observations INTEGER NOT NULL, raining INTEGER NOT NULL) WITHOUT ROWID;
@@ -187,6 +195,8 @@ class CoreService:
                                     else self.storage.rollup_from_events)
         if backfill:
             self._backfill_rollups()
+            if self.storage.name == "sqlite":
+                self.db.executescript(SENSOR_INDEXES)
         self.profile = profile
         self.max_future = timedelta(seconds=max_future_s)
         self._retention = retention
@@ -762,16 +772,34 @@ class CoreService:
             "UNION ALL SELECT bucket, observations, raining FROM rollup_weather WHERE bucket>=? ORDER BY 1",
             (first, start, whole, whole)).fetchall()
 
+    def _sensors(self) -> list[tuple[str, str]]:
+        """Every (node, sensor) pair in the events, in that order, found by hopping along `ix_events_sensor`
+        instead of grouping a scan of every event."""
+        pairs = []
+        (node,) = self.db.execute("SELECT MIN(node_id) FROM events").fetchone()
+        while node is not None:
+            (sid,) = self.db.execute("SELECT MIN(sensor_id) FROM events WHERE node_id=?", (node,)).fetchone()
+            while sid is not None:
+                pairs.append((node, sid))
+                (sid,) = self.db.execute("SELECT MIN(sensor_id) FROM events WHERE node_id=? AND sensor_id>?",
+                                         (node, sid)).fetchone()
+            (node,) = self.db.execute("SELECT MIN(node_id) FROM events WHERE node_id>?", (node,)).fetchone()
+        return pairs
+
     def sensor_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15)) -> dict:
         """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
-        rows = self.db.execute("SELECT node_id, sensor_id, MAX(ts) FROM events WHERE stage!='audit' "
-                               "AND event_type NOT IN "
-                               "('sensor.adapter', 'sensor.zones', 'node.command', 'node.status') "
-                               "GROUP BY node_id, sensor_id").fetchall()
-        names = Counter(sid for _, sid, _ in rows)
+        lasts = {}
+        for node, sid in self._sensors():
+            (last,) = self.db.execute(
+                "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
+                "AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command', 'node.status')",
+                (node, sid)).fetchone()
+            if last is not None:  # else only descriptions or supervisor reports: not a sensor
+                lasts[(node, sid)] = last
+        names = Counter(sid for _, sid in lasts)  # only real sensors can share a name
         out = {}
-        for node, sid, last in rows:
+        for (node, sid), last in lasts.items():
             # stale is about when core last HEARD the sensor (receipt clock), not the node's own timestamp, which a
             # node with a wrong clock gets wrong either way
             (heard,) = self.db.execute(
