@@ -789,16 +789,17 @@ class CoreService:
     def sensor_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15)) -> dict:
         """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
-        pairs = self._sensors()
-        names = Counter(sid for _, sid in pairs)
-        out = {}
-        for node, sid in pairs:
+        lasts = {}
+        for node, sid in self._sensors():
             (last,) = self.db.execute(
                 "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
                 "AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command', 'node.status')",
                 (node, sid)).fetchone()
-            if last is None:  # only descriptions or supervisor reports: not a sensor
-                continue
+            if last is not None:  # else only descriptions or supervisor reports: not a sensor
+                lasts[(node, sid)] = last
+        names = Counter(sid for _, sid in lasts)  # only real sensors can share a name
+        out = {}
+        for (node, sid), last in lasts.items():
             # stale is about when core last HEARD the sensor (receipt clock), not the node's own timestamp, which a
             # node with a wrong clock gets wrong either way
             (heard,) = self.db.execute(

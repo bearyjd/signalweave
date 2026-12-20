@@ -83,3 +83,15 @@ def test_first_run_asks_once(tmp_path, monkeypatch):
     monkeypatch.setattr(CoreService, "sensor_status", lambda self, *a, **k: calls.append(1) or real(self, *a, **k))
     assert c.get("/api/first-run").json()["state"] == "empty"
     assert len(calls) == 1
+
+
+def test_a_description_only_pair_does_not_make_a_shared_name_ambiguous():
+    """A sensor id that another node uses only for descriptions or supervisor reports is not a sensor there, so it
+    must not turn the real one's key into `node/sensor` (the output is the same as before perf-1)."""
+    core = CoreService()
+    desc = {"adapter": "gps", "version": "0.0.1", "synthetic": True, "requires_hardware": False}
+    for node, kind, meta in (("A", "gps.fix", {"fix": "3d"}), ("B", "sensor.adapter", desc)):
+        e = make_event(sensor_id="x", node_id=node, event_type=kind, when=T0, adapter="a", metadata=meta,
+                       synthetic=True)
+        assert core.ingest(json.dumps(e.to_dict()), T0) == "accepted"
+    assert list(core.sensor_status(T0)) == ["x"]
