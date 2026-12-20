@@ -1,0 +1,174 @@
+{
+  "empty_preview": {
+    "ephemeral": 0,
+    "short": 0,
+    "standard": 0,
+    "long": 0,
+    "audit": 0
+  },
+  "before": {
+    "events_by_type": {
+      "gps.fix": 4,
+      "node.status": 4,
+      "sensor.health": 4
+    },
+    "events_by_source": [
+      [
+        "gps.fix",
+        true,
+        4
+      ],
+      [
+        "node.status",
+        true,
+        4
+      ],
+      [
+        "sensor.health",
+        true,
+        4
+      ]
+    ],
+    "audit_records": 0
+  },
+  "preview": {
+    "ephemeral": 0,
+    "short": 1,
+    "standard": 3,
+    "long": 0,
+    "audit": 0
+  },
+  "removed": 4,
+  "after": {
+    "events_by_type": {
+      "gps.fix": 2,
+      "node.status": 3,
+      "sensor.health": 3
+    },
+    "events_by_source": [
+      [
+        "gps.fix",
+        true,
+        2
+      ],
+      [
+        "node.status",
+        true,
+        3
+      ],
+      [
+        "sensor.health",
+        true,
+        3
+      ]
+    ],
+    "audit_records": 2
+  },
+  "kept": [
+    [
+      "gps.fix",
+      "s2"
+    ],
+    [
+      "gps.fix",
+      "s3"
+    ],
+    [
+      "node.status",
+      "s0"
+    ],
+    [
+      "node.status",
+      "s1"
+    ],
+    [
+      "node.status",
+      "s2"
+    ],
+    [
+      "sensor.health",
+      "s0"
+    ],
+    [
+      "sensor.health",
+      "s1"
+    ],
+    [
+      "sensor.health",
+      "s2"
+    ]
+  ],
+  "forget": {
+    "count": 1,
+    "by_type": {
+      "gps.fix": 1
+    }
+  },
+  "forgotten": 1,
+  "deleted": 1,
+  "final": {
+    "events_by_type": {
+      "node.status": 3,
+      "sensor.health": 3
+    },
+    "events_by_source": [
+      [
+        "node.status",
+        true,
+        3
+      ],
+      [
+        "sensor.health",
+        true,
+        3
+      ]
+    ],
+    "audit_records": 4
+  },
+  "audit": [
+    [
+      "2026-01-05T12:00:00.5Z",
+      "retention.changed",
+      {
+        "by": "operator",
+        "days": {
+          "audit": 365,
+          "ephemeral": 1,
+          "long": 1,
+          "short": 1,
+          "standard": 1
+        }
+      }
+    ],
+    [
+      "2026-01-05T12:00:00.5Z",
+      "retention.sweep",
+      {
+        "removed": 4
+      }
+    ],
+    [
+      "2026-01-05T12:00:00.5Z",
+      "privacy.forgotten",
+      {
+        "by": "operator",
+        "removed": 1,
+        "sensor": null,
+        "since": "2026-01-04T12:00:01.5Z",
+        "until": null,
+        "zone": null
+      }
+    ],
+    [
+      "2026-01-05T12:00:00.5Z",
+      "data.deleted",
+      {
+        "by": "operator",
+        "prefix": true,
+        "removed": 1,
+        "since": "2026-01-04T12:00:00.5Z",
+        "until": "2026-01-04T12:00:01.5Z"
+      }
+    ]
+  ]
+}

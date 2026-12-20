@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS events (
   rowid BIGSERIAL,
   PRIMARY KEY (node_id, event_id));
 CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS ix_events_expiry ON events(retention, ts)
+  WHERE event_type NOT IN ('sensor.health', 'node.status');
+CREATE INDEX IF NOT EXISTS ix_events_report_expiry ON events(retention, substr(received_at, 1, 19))
+  WHERE event_type IN ('sensor.health', 'node.status');
+CREATE INDEX IF NOT EXISTS ix_events_received ON events(substr(received_at, 1, 19));
 CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
 CREATE INDEX IF NOT EXISTS ix_events_type_ts_syn ON events(event_type, ts, synthetic);
 CREATE INDEX IF NOT EXISTS ix_events_status ON events(node_id, sensor_id) WHERE event_type='node.status';

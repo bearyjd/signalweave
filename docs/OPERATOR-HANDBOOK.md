@@ -1,0 +1,59 @@
+# SignalWeave operator handbook
+
+Use this for a shift check, planned downtime or a data removal request. For installation and recovery of individual services, see [Deployment](DEPLOYMENT.md). For a hardware trial, use the [Pi checklist](PI-CHECKLIST.md). SQLite is the default. PostgreSQL is experimental.
+
+## Start a shift
+
+1. Check the server clock and the time of the latest report. Open **Needs attention**. After a server gap, wait for **checking** to resolve before treating a quiet panel as evidence of recovery.
+2. Check the source filter and the **SIMULATED** badges. Use real data for operational decisions. A simulated sensor can be healthy while the physical sensor is disconnected.
+3. Read **Learning progress** before interpreting an unusual hour or day. A gap in observations can mean missing coverage. Compare with sensor health and planned downtime.
+4. Review **What this install stores**. For a shared console, sign out at handover and have the next operator sign in with their own role.
+
+## Respond to an alert
+
+| Observation | First action | Recovery check |
+|---|---|---|
+| Several nodes go quiet together | Check the server clock, broker and core before restarting nodes. | Check for fresh receipts from each node. |
+| One node offline | Check power and network, then the edge service. The offline item groups sensor issues. | Wait for a new node report, then inspect any remaining sensor issues. |
+| One sensor degraded or failed | Follow the displayed fix and check its adapter and input. | Look for a fresh healthy report and allow time for the alert to clear. |
+| Clock warning or duplicate node | Compare clocks or check whether two installations share a node name. | Verify fresh reports after correcting the cause. Maintenance leaves these warnings visible. |
+| Settings push partly applied | Check each node's result before retrying. | If reverting, verify the new command's result on each affected node. |
+
+For planned work, an admin selects the node or sensor and duration, then **Put in maintenance**. End it when work finishes. Outstanding issues return immediately. **Ignore for 24 hours** acknowledges one issue and expires earlier if the cause clears. Neither action stops collection.
+
+## Handle a data request
+
+Use an admin account. Record the approved scope and UTC interval without copying event bodies. Check **Storage** and **Audit log** first.
+
+- **Retention level** changes future policy. Review the preview by category before confirming. Health and node status age from receipt time. Review consent deadlines separately.
+- **Forget** removes matching non-operational, non-audit events. Enter the narrowest applicable sensor, zone or time range, then **Count**. Either event time or receipt time can qualify. If the count changes, repeat the preview and review it again before confirming. A count alone cannot establish that the same rows still match.
+- **Delete** uses event time and a literal type prefix. The start is inclusive and the end exclusive. A blank prefix covers every type in range, including operational events. Check the interval and prefix before confirming.
+
+During deletion, let active readers finish. SQLite journal cleanup can wait for readers. If a request times out, check the audit record and remaining count before retrying. Check the audit chain after the operation. A passing chain check alone cannot detect a missing tail. Escalate a failed check and preserve the database for review. Do not edit the audit table.
+
+## Rehearse offline
+
+Run from the source root with the project virtual environment active. These commands use a fresh temporary directory and synthetic data. They do not connect to an edge node or start a listener.
+
+```bash
+export PYTHONPATH=$(python -c "import tomllib;print(':'.join(tomllib.load(open('pyproject.toml','rb'))['tool']['pytest']['ini_options']['pythonpath']))")
+lab=$(mktemp -d)
+python -m signalweave_edge.firstrun init --config "$lab/edge.toml" --node-id node-lab
+python -m signalweave_edge.firstrun status --config "$lab/edge.toml"
+python -m signalweave_sim --days 1 --db "$lab/core.db"
+python - "$lab/core.db" <<'PY'
+import sys
+from signalweave_core import CoreService
+
+core = CoreService(sys.argv[1], profile="lab")
+try:
+    rows = core.storage_stats()["events_by_source"]
+    assert rows and all(simulated for _, simulated, _ in rows)
+    assert core.verify_audit() and core.verify_rollups()
+    print("Synthetic events", sum(count for _, _, count in rows))
+finally:
+    core.close()
+PY
+```
+
+Expect simulated sensors and a positive event count. If a step fails, stop and check the environment and temporary path. Keep this exercise separate from production. Opening a database with CoreService can create indexes and fill missing rollups.
