@@ -1,11 +1,10 @@
-"""Golden output for the Overview feed (perf H2 e): the dashboard used to fetch 300 sensor.health events and drop the
-ok/disabled ones in the browser; it now asks the API to do that (`skip_states`, `keep`). The feed it draws must not change.
+"""Golden output for the Overview feed (perf H2 e): the dashboard used to fetch 300 sensor.health events and drop
+the ok/disabled ones in the browser; it now asks the API to do that (`skip_states`, `keep`). The feed must not change.
 
 tests/golden/perf2_overview_feed.json was recorded from the old code path (the 300-row fetch plus the browser's filter,
 mirrored in `old_feed`) on a seeded simulated database. Re-record only on purpose: SW_RECORD_GOLDEN=1."""
 import json
 import os
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -50,7 +49,7 @@ def client(app, role):
     return c
 
 
-def merge(vision, health, audits):  # the browser's merge: newest first, 50 rows (event ids are random per run: left out)
+def merge(vision, health, audits):  # the browser's merge: newest first, 50 rows; event ids are random per run: left out
     rows = sorted(vision + health + audits, key=lambda e: e["timestamp"], reverse=True)[:50]
     return [{k: v for k, v in e.items() if k != "event_id"} for e in rows]
 
@@ -75,7 +74,7 @@ def test_overview_feed_is_identical(tmp_path):
     if os.environ.get("SW_RECORD_GOLDEN") == "1":
         GOLDEN.write_text(json.dumps(got_old, indent=1, sort_keys=True))
     golden = json.loads(GOLDEN.read_text())
-    assert any(e["event_type"] == "sensor.health" for e in golden["operator"]), "the seed must put health rows in the feed"
+    assert any(e["event_type"] == "sensor.health" for e in golden["operator"]), "the seed must feed health rows"
     assert got_old == golden  # the seed still produces what was recorded
     for role in ("viewer", "operator"):
         assert new_feed(client(app, role)) == golden[role]

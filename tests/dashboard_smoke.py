@@ -625,17 +625,18 @@ print(seq)
     check("write: after the revert the old row has no Revert button and the per-node result is pending",
           page.locator("#commands tr", has_text="seed").locator("button:has-text('Revert')").count() == 0
           and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
-    # the revert is pending (no node answers): the 3 s poll asks for the commands, pushes and nodes only, not the storage,
-    # adapters, privacy and audit that a full reload reads, and the tables keep their rows
+    # the revert is pending (no node answers): the 3 s poll asks for the commands, pushes and nodes only, not the
+    # storage, adapters, privacy and audit that a full reload reads, and the tables keep their rows
     seen: list[str] = []
     note = lambda r: seen.append(r.url[len(URL):].split("?")[0])  # noqa: E731
     page.on("request", note)
     page.wait_for_timeout(7000)
     page.remove_listener("request", note)
     api_calls = [u for u in seen if u.startswith("/api/")]
-    check("write: a pending command polls /api/commands, /api/pushes and /api/nodes", all(
-        u in api_calls for u in ("/api/commands", "/api/pushes", "/api/nodes")), api_calls)
-    heavy = [u for u in api_calls if u in ("/api/storage", "/api/audit", "/api/adapters", "/api/privacy", "/api/retention")]
+    check("write: a pending command polls the commands, pushes and nodes",
+          all(u in api_calls for u in ("/api/commands", "/api/pushes", "/api/nodes")), api_calls)
+    heavy = [u for u in api_calls if u in ("/api/storage", "/api/audit", "/api/adapters", "/api/privacy",
+                                           "/api/retention")]
     check("write: the pending poll does not reload the rest of the Admin tab", not heavy, heavy)
     check("write: the pending poll keeps both tables filled", page.locator("#commands tr", has_text="seed").count() == 1
           and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
