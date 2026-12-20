@@ -1,11 +1,10 @@
-"""Hotspot H3 (Activity analytics): the latest description of each sensor read in SQL, a covering index for the
-provenance counts, and timestamps parsed once. Output equality is in test_perf_golden_activity.py."""
+"""Hotspot H3 (Activity analytics): the latest description of each sensor read in SQL, and a covering index for the
+provenance counts. Output equality is in test_perf_golden_activity.py."""
 import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import pytest
 from signalweave_core import CoreService
 from signalweave_events import make_event
 
@@ -32,8 +31,8 @@ def test_latest_adapter_events_equal_the_full_scan_and_read_few_rows(tmp_path):
     core = CoreService(str(tmp_path / "c.db"))
     for i in range(30):
         describe(core, "n1", "cam", T0 + timedelta(minutes=i), f"a{i:07d}", {"vision_events": i % 2 == 0})
-    describe(core, "n1", "cam", T0 - timedelta(days=3), "zzzzzzzz", {"vision_events": True})  # clock step: older, later id
-    describe(core, "n1", "cam", T0 + timedelta(minutes=29), "a0000029b", {"vision_events": False})  # same time, later id
+    describe(core, "n1", "cam", T0 - timedelta(days=3), "zzzzzzzz", {"vision_events": True})  # clock step
+    describe(core, "n1", "cam", T0 + timedelta(minutes=29), "a0000029b", {"vision_events": False})  # tie: later id
     describe(core, "n1", "gps", T0, "g0000001", {}, synthetic=True)
     describe(core, "n2", "cam", T0, "a0000000", {"vehicle_events": False}, synthetic=True)
     for synthetic in (None, True, False):
@@ -77,11 +76,3 @@ def test_an_existing_database_gets_the_index_on_open(tmp_path):
     con.close()
     core = CoreService(path)
     assert core.db.execute("SELECT 1 FROM sqlite_master WHERE name='ix_events_type_ts_syn'").fetchone()
-
-
-@pytest.mark.parametrize("n", [3])
-def test_parse_cache_returns_equal_values(n):
-    from signalweave_analytics import metrics
-    from signalweave_events import parse_ts
-    for s in ("2026-03-01T12:00:00Z", "2026-03-01T12:00:00.250000Z", "2026-03-01T14:00:00+02:00"):
-        assert metrics.parse_ts(s) == parse_ts(s) and metrics.parse_ts(s).tzinfo == parse_ts(s).tzinfo
