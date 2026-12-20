@@ -587,3 +587,21 @@
   second either side), constants, the audit text, cut names (64 characters), the lock taken before a write, and the order of the audit and the
   change. Not run: the dashboard, the browser smoke, anything on PostgreSQL (the mutants run on SQLite).
 
+- [x] Hotspot H3, Activity analytics (2026-12-20, branch `fix/perf-3`): same output, less work. (1) `CoreService.latest_sensor_adapters` reads the
+  newest `sensor.adapter` event of each (node, sensor) in SQL (a window over time, then event id: the order the old Python loop kept) and parses
+  those bodies only; `needs_detector`, `/api/adapters`, the privacy statement, the consents view and the node-settings check use it instead of
+  parsing all 8,660 descriptions. (2) A covering index `ix_events_type_ts_syn (event_type, ts, synthetic)` (SQLite and PostgreSQL schemas; created
+  by `CREATE INDEX IF NOT EXISTS` when an existing database is opened: 0.6 to 1.7 s and about 34 MB on 655,520 events) answers the provenance
+  counts from the index (the weather count no longer reads the table row of each of about 130k rows). The older `ix_events_type_ts` is now a
+  prefix of it and was left in place. Golden test `tests/test_perf_golden_activity.py` (15 routes, recorded from main before the change,
+  identical after, on SQLite and PostgreSQL 16) and `tests/test_perf_h3.py`. Measured on a 90-day simulated database (655,520 events), through
+  the test client, a fresh process per sample, main and this branch alternating, 8 rounds, `nice`, a 20-core machine at load 10 to 15 (so the
+  spread is wide); median [min-max] ms, cold process / second call: summary 90 d 725 [653-952] to 420 [368-815] / 716 to 462 (35 to 42% faster);
+  progress 90 d 584 to 390 / 575 to 361 (33 to 37%); digest 317 to 230 / 317 to 240 (24 to 27%); summary 1 d 160 to 91 / 139 to 91 (35 to 43%);
+  `/api/privacy/consents` 123 to 43 / 87 to 45 (48 to 65%); `/api/privacy` 85 to 39 / 106 to 40 (54 to 62%). In process, 9 alternating runs: the
+  descriptions read 228 [120-265] to 60 [36-75] ms; the weather counts 342 [204-411] to 58 [29-70] ms. Not done, and why: a cache of parsed
+  timestamps (measured about 11% CPU on the summary, within the noise, so dropped); folding the progress card into `/api/summary` (changes the
+  dashboard and the response, which the smoke test must cover; summary and progress still compute the analysis twice); a sharing of one
+  `analysis()` between requests (a time-dependent cache). Found, not fixed: `sensor_status` took 10 s on this database (`/api/adapters` 8 to 10 s
+  before and after this change; the first-run `/api/sensors` uses it too), probably a query plan on a database that was never analysed: check
+  on a real one. Not measured: the plan of the new index on PostgreSQL at scale.

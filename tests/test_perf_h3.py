@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from signalweave_core import CoreService
 from signalweave_events import make_event
 
@@ -52,6 +53,7 @@ def test_latest_adapter_events_equal_the_full_scan_and_read_few_rows(tmp_path):
     assert core.latest_sensor_adapters(synthetic=None) == core.latest_sensor_adapters()
 
 
+@pytest.mark.sqlite_only("reads SQLite's query plan")
 def test_provenance_counts_are_answered_from_a_covering_index(tmp_path):
     core = CoreService(str(tmp_path / "c.db"))
     plan = " ".join(r[3] for r in core.db.execute(
@@ -66,6 +68,7 @@ def test_the_index_is_in_both_schemas():
                          (ROOT / f).read_text()), f
 
 
+@pytest.mark.sqlite_only("opens the file with sqlite3")
 def test_an_existing_database_gets_the_index_on_open(tmp_path):
     path = str(tmp_path / "c.db")
     CoreService(path).close()
