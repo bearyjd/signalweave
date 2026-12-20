@@ -655,3 +655,12 @@
   Not done (see the round's report): the settings write on each GET (it moves the gap-detection clock; needs an owner decision), a
   background warm-up of the slow checks (first request about 550 ms, a one-off per 5 minutes), the attention mutants (not re-run), the
   90-day figure of the whole `/api/attention` route (only the core part was timed).
+
+- [ ] Performance, not yet done (2026-12-20; the profile of the performance round, 90-day database, 655k events): H5 `/api/storage`
+  579 ms (1.7 s cold), run on every Admin load; H6 the maintenance that holds the write lock: retention sweep 1 s with nothing
+  near expiry and 7.8 s when everything expires (no index on retention, 5 full scans, core ingest blocks meanwhile), forget
+  2 to 3 s, delete 1.6 s, privacy level preview 1.5 s. Also `/api/summary?days=90` 1.3 s and `/api/progress` 0.7 s (only
+  about 10 to 20% faster after H3, under the noise bar for summary). Ingest on a disk that fsyncs each event is about 430 to
+  550 events/s (CPU-bound about 4 to 5k/s). Measured against 30 and 90 days of simulated data on one machine, not on a Pi.
+- [x] A reload of the Admin view put the default 30 days back on a consent deadline that was being chosen (2026-12-20; seen as an
+  intermittent smoke failure). The chosen days of each row are now restored after the redraw; the smoke check fails without it.
