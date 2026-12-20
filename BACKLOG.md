@@ -675,7 +675,12 @@
   SQLite checks for survivors under the write lock before clearing both tables together. PostgreSQL keeps
   filtered deletes. Secure deletion, synchronous journal cleanup and audit timing are unchanged. See
   `tests/test_perf_maintenance.py` for pre-change results, competing writers, failure rollback and unknown categories.
-- [ ] Repeat H5/H6 at 90 days, including cold HTTP calls and large partial deletions. The earlier 655k-event
+- [x] H5/H6 follow-up on 90 synthetic days, seed 1 (654,247 rows), same method as above, with other tests
+  running. Storage counts 185 to 39 ms, retention preview 830 to 2.9 ms, empty sweep 425 to 0.13 ms,
+  count and forget 5,976 events 1045 to 154 ms, full expiry of 597,383 events 6969 to 1354 ms.
+  Database size rose from 743,137,280 to 790,310,912 bytes.
+- [ ] Investigate large partial deletes and repeat cold HTTP calls. Deleting all types for the preceding seven
+  days (50,888 rows) slowed from 568 to 814 ms in the 90-day run, one sample per version. The earlier 655k-event
   baseline measured storage at 579 ms (1.7 s cold), empty/full sweeps at 1/7.8 s, forget at 2 to 3 s,
   delete at 1.6 s and level preview at 1.5 s. Also `/api/summary?days=90` 1.3 s and `/api/progress` 0.7 s (only
   about 10 to 20% faster after H3, under the noise bar for summary). Ingest on a disk that fsyncs each event is about 430 to

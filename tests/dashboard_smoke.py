@@ -717,7 +717,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
         page.wait_for_timeout(100)
     check("handover: no refresh is still loading before the hold", not loading, [r.url[len(URL):] for r in loading])
     page.click("#zoneedit")
-    page.locator("#zones-map svg").click(position={"x": 80, "y": 80})
+    page.locator("#zones-map svg.editing").click(position={"x": 80, "y": 80})
     page.click("#zoneadd")  # no name yet, so this leaves a message
     for box in ("cmdmsg", "retentionmsg", "datamsg"):
         page.evaluate("id => document.getElementById(id).textContent = 'left'", box)
@@ -1340,6 +1340,11 @@ def analytics_cards(page, tab, role: str) -> None:
     page.keyboard.press("ArrowDown")
     at = page.evaluate("() => [document.activeElement.dataset.row, document.activeElement.dataset.col]")
     check(f"{role} analytics: arrow keys move between cells", at == ["1", "1"], at)
+    page.evaluate("() => activity()")  # force the same redraw as a periodic refresh
+    check(f"{role} analytics: a refresh keeps keyboard focus and a single tab stop",
+          page.evaluate("""() =>
+                           document.activeElement.matches('#baseline td[data-row="1"][data-col="1"][tabindex="0"]')
+                           && document.querySelectorAll('#baseline td[tabindex="0"]').length === 1"""))
     page.keyboard.press("End")
     page.keyboard.press("ArrowRight")  # at the edge: stays
     check(f"{role} analytics: the grid stops at its edge",
@@ -1550,7 +1555,7 @@ def main() -> None:
         check("overview: an admin gets the zone editor", page.locator("#zonetools").is_visible())
         page.click("#zoneedit")
         for x, y in ((80, 80), (240, 80), (160, 200)):
-            page.locator("#zones-map svg").click(position={"x": x, "y": y})
+            page.locator("#zones-map svg.editing").click(position={"x": x, "y": y})
         check("overview: clicking the map places corners", page.locator("#zones-map circle").count() == 3,
               page.locator("#zones-map circle").count())
         page.click("#zonecancel")
@@ -1573,7 +1578,7 @@ def main() -> None:
             view_box = page.locator("#zones-map svg").get_attribute("viewBox")
             check("overlay: the map takes the frame's shape", view_box == "0 0 640 640", view_box)
             box = page.locator("#zones-map svg").bounding_box()
-            page.locator("#zones-map svg").click(position={"x": box["width"] / 2, "y": box["height"] / 4})
+            page.locator("#zones-map svg.editing").click(position={"x": box["width"] / 2, "y": box["height"] / 4})
             place = page.evaluate("document.querySelector('#zones-map circle').getAttribute('cy') / 640")
             check("overlay: corners stay normalised on a square map", abs(place - 0.25) < 0.02, place)
             frame[0] = None  # the camera closed and deleted its frame
@@ -1686,7 +1691,7 @@ def main() -> None:
             tab("Overview")
             page.click("#zoneedit")
             for x, y in ((80, 80), (240, 80), (160, 200)):
-                page.locator("#zones-map svg").click(position={"x": x, "y": y})
+                page.locator("#zones-map svg.editing").click(position={"x": x, "y": y})
             page.fill("#zonename", "smoke zone")
             page.click("#zoneadd")
             page.click("#zonesend")

@@ -638,6 +638,9 @@ function drawBaseline(s, progress) {
   const unmeasured = b.measured === false;  // a motion-only camera: no cell may say 0
   $("#baselinenote").textContent = unmeasured ? `Not measured: ${hw ? hw.text : "the camera cannot count vehicles."}`
     : `${ready} of 168 hours have a typical value. ${hw ? hw.text : ""}`;
+  // A periodic refresh can land between keystrokes. Restore focus only if it was in this grid.
+  const active = grid.querySelector("td:focus");
+  const row = active ? Number(active.dataset.row) : 0, col = active ? Number(active.dataset.col) : 0;
   grid.replaceChildren();
   const head = el("tr"); head.setAttribute("role", "row"); head.append(el("th", s.timezone));
   head.firstChild.setAttribute("role", "columnheader");
@@ -651,7 +654,7 @@ function drawBaseline(s, progress) {
       const left = lost ? `; ${lost} day(s) left out because a camera was down or silent` : "";
       const td = el("td", unmeasured ? "n/a" : v === null ? "?" : SHOWN(v) + (lost ? "*" : ""), v === null ? "learning" : "");
       td.setAttribute("role", "gridcell");
-      td.tabIndex = i === 0 && h === 0 ? 0 : -1;
+      td.tabIndex = i === row && h === col ? 0 : -1;
       td.setAttribute("aria-label", unmeasured ? `${day} ${h}:00: not measured, the camera reports motion only`
         : v === null
         ? `${day} ${h}:00: still learning, ${n} of ${b.min_days} days${left}`
@@ -662,6 +665,7 @@ function drawBaseline(s, progress) {
     }
     grid.append(tr);
   });
+  if (active) grid.querySelector('td[tabindex="0"]').focus({ preventScroll: true });
 }
 $("#baseline").addEventListener("keydown", (ev) => {
   const td = ev.target.closest("td");
