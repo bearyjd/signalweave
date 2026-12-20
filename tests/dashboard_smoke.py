@@ -395,6 +395,12 @@ def privacy_panel(page, tab, role: str) -> None:
     check("admin privacy: raising the level needs no confirmation",
           len(posts) == n + 2 and posts[-1][2] == {"level": "extended"}, posts[n:])
     page.locator("#consents tr:has(td)").nth(3).locator("select").select_option("90")
+    # an Admin reload (the pending-command poll ends with one) while a deadline is chosen must not reset the choice
+    page.evaluate("admin()")
+    page.wait_for_timeout(1500)
+    check("admin privacy: a reload of the Admin view keeps a deadline choice that is being made",
+          page.locator("#consents tr:has(td)").nth(3).locator("select").input_value() == "90",
+          page.locator("#consents tr:has(td)").nth(3).locator("select").input_value())
     page.locator("#consents tr:has(td)").nth(3).locator("button", has_text="Set deadline").click()
     expect(page.locator("#consentmsg")).to_contain_text("now ends")
     check("admin privacy: setting a deadline sends the node, the sensor and the chosen days",

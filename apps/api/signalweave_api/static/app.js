@@ -889,7 +889,19 @@ async function drawPrivacyControls() {
       el("td", r.state === "active" ? `consent ends ${when(r.ends)}` : r.stopped ? `consent ended ${when(r.ends)}; stopped` : r.stop_failed ? `consent ended ${when(r.ends)}; the node did not accept the stop. Core stores nothing new from it. Turn the sensor off on the node or allow remote settings there` : r.stop_sent ? `consent ended ${when(r.ends)}; stop sent, waiting` : `consent ended ${when(r.ends)}; stop not sent yet. Core stores nothing new from it`,
         r.state === "active" ? "good" : "bad"), consentButtons(c.days, r, r.state === "active" ? "Renew" : "Renew (does not switch on)")]),
     ...c.without_deadline.map((r) => [r.node_id, r.sensor_id, el("td", "no deadline", "muted"), consentButtons(c.days, r, "Set deadline")])];
+  // a reload (the pending-command poll ends with one) must not discard a deadline the admin is choosing: the chosen
+  // days of each row are put back after the redraw (not tied to focus: a select that was changed need not have it)
+  const chosen = new Map();
+  $("#consents").querySelectorAll("tr:has(td)").forEach((tr) => {
+    const sel = tr.querySelector("select"), cells = tr.querySelectorAll("td");
+    if (sel && cells.length >= 2) chosen.set(`${cells[0].textContent}\u0000${cells[1].textContent}`, sel.value);
+  });
   table($("#consents"), ["Node", "Sensor", "Consent", ""], rows);
+  $("#consents").querySelectorAll("tr:has(td)").forEach((tr) => {
+    const sel = tr.querySelector("select"), cells = tr.querySelectorAll("td");
+    const v = cells.length >= 2 && chosen.get(`${cells[0].textContent}\u0000${cells[1].textContent}`);
+    if (sel && v && [...sel.options].some((o) => o.value === v)) sel.value = v;
+  });
 }
 
 function consentButtons(days, r, label) {
