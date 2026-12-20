@@ -202,10 +202,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/events")
     def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
+               skip_states: str | None = Query(None, pattern=r"^[a-z_]{1,20}(,[a-z_]{1,20}){0,7}$"),
+               keep: int | None = Query(None, ge=1, le=1000),
                who=Depends(viewer), c: CoreService = Depends(core)):
+        """`skip_states` (labels, comma separated) and `keep` apply to the rows `limit` selected, in that order:
+        leave out the events whose metadata state is listed, then keep the newest `keep`. The Overview feed shows
+        only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser."""
         # who is at home, and how the sensors are laid out, are for operators
         hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
-        return hide_location(c.events(type, prefix=prefix, limit=limit, exclude=hidden), who["role"])
+        rows = c.events(type, prefix=prefix, limit=limit, exclude=hidden)
+        if skip_states:
+            skip = skip_states.split(",")
+            rows = [e for e in rows if e["metadata"].get("state") not in skip]
+        if keep:
+            rows = rows[-keep:]
+        return hide_location(rows, who["role"])
 
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window

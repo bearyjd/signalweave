@@ -32,7 +32,7 @@ def seeded(tmp_path):
     core = CoreService(db)
     # health states of every kind, spread over the run, some after the last simulated health event
     base = START + timedelta(days=2, minutes=5)
-    for i, state in enumerate(["degraded", "failed", "ok", "disabled", "recovered", "degraded", "ok", "failed"] * 9):
+    for i, state in enumerate(["degraded", "failed", "ok", "disabled", "recovered", "degraded", "ok", "failed"] * 16):
         at = base + timedelta(minutes=i)
         e = make_event(sensor_id=f"gold-{i % 3}", node_id="gold", event_type="sensor.health", when=at, adapter="a",
                        metadata={"state": state, "poll_ms": float(i)}, synthetic=True)
