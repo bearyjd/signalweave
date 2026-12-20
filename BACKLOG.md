@@ -603,7 +603,7 @@
   health rows; CPU is at the clock's resolution, treat as unproven); full Admin reload (the old 3 s poll) 2480 ms (2410 to 2500), new
   poll 20 ms (20 to 40); first-run 4250 ms (3870 to 4330) per tick; Activity tick (summary 90 d, progress, digest) 590 ms (560 to 650).
   Requests in 65 s with one tab open, in a browser, old app.js (main's, served through a route) against the new one, one run each (a
-  count, not a timing): Admin with commands pending 112 requests (9 full reloads of nine calls, 12 times each; first-run 4) against 64
+  count, not a timing): Admin with commands pending 112 requests (12 full reloads of nine calls each; first-run 4) against 64
   (21 polls of three calls, first-run 1); Activity 26 against 4. Server CPU per minute from those counts and the medians above: Admin
   with a pending command about 43 s to about 4 s, Activity about 23 s to about 4.5 s (the first-run call, 4.25 s each, is most of what
   remains and is H1's). Admin with nothing pending has no poll: the saving there is the first-run timer alone (6 to 1 per minute).
