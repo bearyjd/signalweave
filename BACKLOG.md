@@ -643,3 +643,15 @@
   `analysis()` between requests (a time-dependent cache). Found, not fixed: `sensor_status` took 10 s on this database (`/api/adapters` 8 to 10 s
   before and after this change; the first-run `/api/sensors` uses it too), probably a query plan on a database that was never analysed: check
   on a real one. Not measured: the plan of the new index on PostgreSQL at scale.
+
+- [x] Perf H4, the health queries of the needs-attention list (2026-12-20, branch fix/perf-4): `_bad_sensors` and `_sensors` read one
+  index seek per sensor (`ix_events_health`, nodes by `_nodes`, sensors by `sensor_id>?` hops) in place of a scan of every health report.
+  `_sensors` tests the newest report of a sensor and looks at the others only when that one is older than the window (a quiet sensor, or
+  core's clock stepped back), so the result is the same set. Measured A/B, alternating, 8 repeats, 90-day simulated database (650 MB),
+  nice, machine load average about 10 (other agents running), median (range): `_bad_sensors` 143 ms (135 to 206) to 0.1 ms (0.1 to 0.2);
+  `_sensors` 97 ms (90 to 122) to 0.1 ms; `Attention.report` 238 ms (230 to 328) to 2.2 ms (2.0 to 4.0). Output identical: the full report
+  and both queries hash equal on that database, and `tests/test_perf_golden_attention.py` compares them with JSON recorded from main on
+  seeded data (clock step back, quiet sensors, recovered ones). Ran on PostgreSQL 16 (attention, first-run and golden tests: 162 passed).
+  Not done (see the round's report): the settings write on each GET (it moves the gap-detection clock; needs an owner decision), a
+  background warm-up of the slow checks (first request about 550 ms, a one-off per 5 minutes), the attention mutants (not re-run), the
+  90-day figure of the whole `/api/attention` route (only the core part was timed).
