@@ -14,6 +14,7 @@ exported day, so use it on a throwaway copy of the database only.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import struct
@@ -120,6 +121,22 @@ CHECKING = ("<b>Core was away</b> or its clock changed, so it cannot yet say all
             "since. It can say more by 12:15:00Z.")
 
 
+def overview_again(page, tab) -> None:
+    """Leave the Overview and come back, then wait until the page has drawn from every request it makes.
+
+    The Overview draws when the slowest of its requests is back. On a larger database that was /api/sensors; after
+    the sensor_status and feed speed-ups it can be the summary or the health feed, so wait for all of them (the
+    page's Promise.all), then for the drawing."""
+    tab("Activity")
+    waits = ["**/api/sensors", "**/api/attention", "**/api/summary?days=1", "**/api/events?type=sensor.health**",
+             "**/api/events?prefix=vision.**", "**/api/events?type=audit.privacy_drop**"]
+    with contextlib.ExitStack() as stack:
+        for pattern in waits:
+            stack.enter_context(page.expect_response(pattern))
+        tab("Overview")
+    page.wait_for_timeout(150)
+
+
 def made_up(items: list[dict], suppressed: int = 0, empty: bool = False, checking: str | None = None,
             suppressed_on: str | None = "edge-2") -> str:
     nodes = {}
@@ -153,12 +170,7 @@ def attention_panel(page, tab, role: str) -> None:
             route.fulfill(content_type="application/json", body=json.dumps({"ignored_until": "2026-01-02T00:00:00Z"}))
 
     def refresh() -> None:  # leave the Overview and come back: that asks the server again
-        tab("Activity")
-        # the Overview draws the panel when the slowest of its requests is back, and on a larger database that is
-        # /api/sensors, not the attention answer: wait for both, then for the drawing
-        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
-            tab("Overview")
-        page.wait_for_timeout(150)
+        overview_again(page, tab)
 
     page.route("**/api/attention**", on_get)
     refresh()
@@ -449,10 +461,7 @@ def maintenance_panel(page, tab, role: str) -> None:
             route.fulfill(content_type="application/json", body=json.dumps({"until": "2026-01-01T04:00:00Z"}))
 
     def refresh() -> None:
-        tab("Activity")
-        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
-            tab("Overview")
-        page.wait_for_timeout(150)
+        overview_again(page, tab)
 
     page.route("**/api/attention**", on_route)
     refresh()
@@ -528,10 +537,7 @@ def advisory_panel(page, tab, role: str) -> None:
         route.fulfill(content_type="application/json", body=answer[0])
 
     def refresh() -> None:
-        tab("Activity")
-        with page.expect_response("**/api/sensors"), page.expect_response("**/api/attention"):
-            tab("Overview")
-        page.wait_for_timeout(150)
+        overview_again(page, tab)
 
     page.route("**/api/attention**", on_route)
     refresh()
