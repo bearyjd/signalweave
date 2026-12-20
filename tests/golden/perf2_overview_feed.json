@@ -1,0 +1,2906 @@
+{
+ "operator": [
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 127.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:12:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 125.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:10:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 124.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:09:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 121.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:06:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 120.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:05:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 119.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:04:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 117.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:02:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 116.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:01:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 113.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:58:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 112.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:57:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 111.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:56:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 109.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:54:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 108.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:53:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 105.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:50:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 104.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:49:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 103.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:48:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 101.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:46:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 100.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:45:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 97.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:42:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 96.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:41:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 95.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:40:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 93.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:38:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 92.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:37:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 89.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:34:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 88.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:33:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 87.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:32:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 85.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:30:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 84.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:29:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 81.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:26:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 80.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:25:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 79.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:24:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 77.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:22:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 76.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:21:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 73.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:18:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 72.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:17:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 71.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:16:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 69.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:14:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 68.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:13:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 65.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:10:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 64.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:09:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 63.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:08:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 61.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:06:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 60.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:05:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 57.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:02:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 56.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:01:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 55.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:00:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 53.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T00:58:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 52.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T00:57:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 49.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T00:54:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 48.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T00:53:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  }
+ ],
+ "viewer": [
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 127.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:12:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 125.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:10:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 124.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:09:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 121.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:06:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 120.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:05:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 119.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:04:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 117.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:02:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 116.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T02:01:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 113.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:58:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 112.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:57:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 111.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:56:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 109.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:54:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 108.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:53:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 105.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:50:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 104.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:49:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 103.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:48:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 101.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:46:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 100.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:45:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 97.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:42:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 96.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:41:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 95.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:40:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 93.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:38:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 92.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:37:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 89.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:34:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 88.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:33:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 87.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:32:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 85.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:30:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 84.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:29:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 81.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:26:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 80.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:25:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 79.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:24:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 77.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:22:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 76.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:21:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 73.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:18:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 72.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:17:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 71.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:16:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 69.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:14:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 68.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:13:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 65.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:10:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 64.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:09:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 63.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:08:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 61.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:06:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 60.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:05:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 57.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:02:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 56.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:01:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 55.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T01:00:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 53.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-2",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T00:58:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 52.0,
+    "state": "recovered"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T00:57:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 49.0,
+    "state": "failed"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-1",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T00:54:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  },
+  {
+   "confidence": 1.0,
+   "event_type": "sensor.health",
+   "metadata": {
+    "poll_ms": 48.0,
+    "state": "degraded"
+   },
+   "node_id": "gold",
+   "privacy_class": "operational",
+   "provenance": {
+    "adapter": "a",
+    "adapter_version": "0.0.1",
+    "chain": [
+     "a@0.0.1"
+    ],
+    "synthetic": true
+   },
+   "quality": {
+    "flags": [],
+    "score": 1.0
+   },
+   "retention_category": "standard",
+   "schema_version": "1.0",
+   "sensor_id": "gold-0",
+   "stage": "normalized",
+   "timestamp": "2026-01-07T00:53:00Z",
+   "timestamp_uncertainty_ms": 50.0,
+   "zone": null
+  }
+ ]
+}
