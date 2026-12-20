@@ -3,12 +3,21 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone, tzinfo
+from functools import lru_cache
 from statistics import median
 from typing import Any, Iterable
 
-from signalweave_events import parse_ts
+from signalweave_events import parse_ts as _parse_ts
 
 from .spans import Spans, local_hour_span
+
+
+@lru_cache(maxsize=131_072)
+def parse_ts(s: str) -> datetime:
+    """`signalweave_events.parse_ts`, remembered: one summary reads each stored timestamp in five or more passes
+    (arrivals, dwell, occupancy, heatmap, baseline), and a datetime cannot be changed, so sharing it is safe.
+    The cache is bounded and lru_cache is thread-safe."""
+    return _parse_ts(s)
 
 Ev = dict[str, Any]
 

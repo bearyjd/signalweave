@@ -11,9 +11,9 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from statistics import median
 from typing import Any, Iterable
 
-from signalweave_events import format_ts, parse_ts
+from signalweave_events import format_ts
 
-from .metrics import dwell_durations
+from .metrics import dwell_durations, parse_ts
 from .spans import HOUR, RULE, Spans, local_hour_span
 
 Ev = dict[str, Any]

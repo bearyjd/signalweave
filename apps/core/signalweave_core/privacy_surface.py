@@ -154,10 +154,7 @@ def _clock(c, now: datetime, *, advance: bool = False) -> tuple[datetime, bool]:
 
 
 def known_sensors(c) -> dict[tuple[str, str], dict]:
-    latest: dict[tuple[str, str], dict] = {}
-    for e in c.events("sensor.adapter"):
-        latest[e["node_id"], e["sensor_id"]] = e["metadata"]
-    return latest
+    return {key: e["metadata"] for key, e in c.latest_sensor_adapters().items()}
 
 
 def needs_consent(meta: dict) -> bool:

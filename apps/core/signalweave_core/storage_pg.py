@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS events (
   PRIMARY KEY (node_id, event_id));
 CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
+CREATE INDEX IF NOT EXISTS ix_events_type_ts_syn ON events(event_type, ts, synthetic);
 CREATE INDEX IF NOT EXISTS ix_events_status ON events(node_id, sensor_id) WHERE event_type='node.status';
 CREATE INDEX IF NOT EXISTS ix_events_health ON events(node_id, sensor_id, rowid) WHERE event_type='sensor.health';
 CREATE TABLE IF NOT EXISTS audit (

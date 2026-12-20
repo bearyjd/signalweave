@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 from signalweave_api import app as api_mod
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
-from signalweave_core import CoreService
 from signalweave_events import make_event
 from signalweave_sim.scenario import Scenario, run_scenario
 

@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS events (
   PRIMARY KEY (node_id, event_id));
 CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ix_events_type_ts ON events(event_type, ts);
+CREATE INDEX IF NOT EXISTS ix_events_type_ts_syn ON events(event_type, ts, synthetic);
 CREATE INDEX IF NOT EXISTS ix_events_status ON events(node_id, sensor_id) WHERE event_type='node.status';
 CREATE INDEX IF NOT EXISTS ix_events_health ON events(node_id, sensor_id) WHERE event_type='sensor.health';
 CREATE TABLE IF NOT EXISTS audit (
@@ -708,6 +709,20 @@ class CoreService:
             args.append(limit)
             return [json.loads(r[0]) for r in self.db.execute(q, args)][::-1]
         return [json.loads(r[0]) for r in self.db.execute(q + " ORDER BY ts, event_id", args)]
+
+    def latest_sensor_adapters(self, synthetic: bool | None = None) -> dict[tuple[str, str], dict[str, Any]]:
+        """The newest `sensor.adapter` event of each (node, sensor): what each sensor last said it is. The same as
+        reading every such event oldest first and keeping the last of each pair (by time, then event id), but only
+        the newest body of each pair is parsed."""
+        rows = self.db.execute(
+            "SELECT body FROM (SELECT body, ROW_NUMBER() OVER (PARTITION BY node_id, sensor_id "
+            "ORDER BY ts DESC, event_id DESC) AS n FROM events "
+            f"WHERE event_type='sensor.adapter'{_only(synthetic)}) AS latest WHERE n=1").fetchall()
+        out = {}
+        for (body,) in rows:
+            e = json.loads(body)
+            out[e["node_id"], e["sensor_id"]] = e
+        return out
 
     def _camera_health_rows(self, columns: str, since: str, suffix: str, synthetic: bool | None = None) -> Any:
         like = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
