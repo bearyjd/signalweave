@@ -1,0 +1,138 @@
+{
+ "bad": {
+  "edge-a": [
+   "cam"
+  ],
+  "edge-b": [
+   "cam"
+  ],
+  "edge-d": [
+   "cam"
+  ]
+ },
+ "report": {
+  "checking": null,
+  "counts": {
+   "error": 3,
+   "ignored": 0,
+   "maintenance": 0,
+   "suppressed": 1,
+   "warning": 2
+  },
+  "generated": "2026-06-01T12:00:00Z",
+  "maintenance": [],
+  "nodes": [
+   {
+    "issues": [
+     {
+      "cause": "device_unreachable",
+      "first_seen": "2026-06-01T11:30:00Z",
+      "fix": "Check the device's cable and power, or that its network address can be reached from the node; if it stays this way, see docs/DEPLOYMENT.md, section Needs attention.",
+      "id": "a97b3163b872df8f",
+      "ignored": false,
+      "ignored_until": null,
+      "node": "edge-a",
+      "sensor": "cam",
+      "severity": "error",
+      "text": "This sensor cannot reach its device or source."
+     }
+    ],
+    "node": "edge-a",
+    "suppressed": 0
+   },
+   {
+    "issues": [
+     {
+      "cause": "adapter_error",
+      "first_seen": "2026-05-30T12:00:00Z",
+      "fix": "Restart the edge service on the node; if it fails again, see docs/DEPLOYMENT.md, section Needs attention.",
+      "id": "a65314d6ab61f2fe",
+      "ignored": false,
+      "ignored_until": null,
+      "node": "edge-b",
+      "sensor": "cam",
+      "severity": "error",
+      "text": "This sensor's adapter reported an error."
+     },
+     {
+      "cause": "no_data",
+      "first_seen": "2026-05-29T12:04:00Z",
+      "fix": "Check that its device is connected and the edge service on the node is running.",
+      "id": "23b53f1ada98be94",
+      "ignored": false,
+      "ignored_until": null,
+      "node": "edge-b",
+      "sensor": "wifi",
+      "severity": "warning",
+      "text": "This sensor has gone quiet."
+     }
+    ],
+    "node": "edge-b",
+    "suppressed": 0
+   },
+   {
+    "issues": [
+     {
+      "cause": "node_offline",
+      "first_seen": "2026-05-24T12:15:00Z",
+      "fix": "Check that the node is powered and on the network, then that its edge service is running.",
+      "id": "7492d5b4a5873892",
+      "ignored": false,
+      "ignored_until": null,
+      "node": "edge-d",
+      "sensor": null,
+      "severity": "error",
+      "text": "This node has stopped reporting."
+     }
+    ],
+    "node": "edge-d",
+    "suppressed": 1
+   },
+   {
+    "issues": [
+     {
+      "cause": "no_data",
+      "first_seen": "2026-05-29T12:04:00Z",
+      "fix": "Check that its device is connected and the edge service on the node is running.",
+      "id": "ba7f0c4701f93244",
+      "ignored": false,
+      "ignored_until": null,
+      "node": "edge-c",
+      "sensor": "cam",
+      "severity": "warning",
+      "text": "This sensor has gone quiet."
+     }
+    ],
+    "node": "edge-c",
+    "suppressed": 0
+   }
+  ],
+  "nodes_seen": 4,
+  "status": "attention"
+ },
+ "sensors": {
+  "edge-a": [
+   "cam",
+   "gps",
+   "sdr"
+  ],
+  "edge-b": [
+   "cam",
+   "wifi"
+  ],
+  "edge-c": [
+   "cam"
+  ]
+ },
+ "sensors_1d": {
+  "edge-a": [
+   "cam",
+   "gps",
+   "sdr"
+  ],
+  "edge-b": [
+   "cam"
+  ]
+ },
+ "sensors_future": {}
+}
