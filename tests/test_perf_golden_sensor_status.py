@@ -4,7 +4,8 @@ order included. The data is the seeded simulator plus the cases the query has to
 nodes, a sensor that only sent descriptions or supervisor reports (not listed), a late arrival with an old timestamp
 (`heard` goes by arrival, not by timestamp), an audit-stage event, and a sensor that switched from simulated to real.
 
-Record again (only after a deliberate change of the output): SW_RECORD_GOLDEN=1 pytest tests/test_perf_golden_sensor_status.py
+Record again (only after a deliberate change of the output):
+SW_RECORD_GOLDEN=1 pytest tests/test_perf_golden_sensor_status.py
 """
 import json
 import os
@@ -41,12 +42,15 @@ def build(db_path: str, monkeypatch) -> tuple[CoreService, datetime]:
     say(core, "shared", "node-a", "gps.fix", t)
     say(core, "shared", "node-b", "gps.fix", t + timedelta(minutes=2), synthetic=False)
     # only a description, only a supervisor report: no sensor to list
-    say(core, "describer", "node-a", "sensor.adapter", t, meta={"adapter": "gps", "version": "0.0.1", "synthetic": True, "requires_hardware": False})
-    say(core, "node-b-supervisor-only", "node-b", "node.status", t, meta={"remote_settings": False, "commands_refused": 0})
+    say(core, "describer", "node-a", "sensor.adapter", t, meta={"adapter": "gps", "version": "0.0.1", "synthetic": True,
+                                                          "requires_hardware": False})
+    say(core, "node-b-supervisor-only", "node-b", "node.status", t,
+        meta={"remote_settings": False, "commands_refused": 0})
     # arrives late with an old timestamp: the newest by timestamp is not the last heard
     say(core, "late", "node-a", "gps.fix", t + timedelta(minutes=10))
     say(core, "late", "node-a", "gps.fix", t + timedelta(minutes=1), received=t + timedelta(minutes=30))
-    say(core, "late", "node-a", "sensor.health", t + timedelta(minutes=5), meta={"state": "degraded", "poll_ms": 7.5})
+    say(core, "late", "node-a", "sensor.health", t + timedelta(minutes=5),
+        meta={"state": "degraded", "poll_ms": 7.5})
     # a simulated adapter replaced by a real one under the same id, same timestamp
     say(core, "switched", "node-a", "gps.fix", t + timedelta(minutes=3), synthetic=True)
     say(core, "switched", "node-a", "weather.observation", t + timedelta(minutes=3), synthetic=False,
@@ -59,8 +63,9 @@ def build(db_path: str, monkeypatch) -> tuple[CoreService, datetime]:
 
 def snapshot(core: CoreService, end: datetime) -> dict:
     out = {}
-    for name, now in (("end", end), ("plus_14m", end + timedelta(minutes=14)), ("plus_1h", end + timedelta(hours=1)),
-                      ("plus_3d", end + timedelta(days=3)), ("before_start", START - timedelta(days=1))):
+    for name, now in (("end", end), ("plus_14m", end + timedelta(minutes=14)),
+                      ("plus_1h", end + timedelta(hours=1)), ("plus_3d", end + timedelta(days=3)),
+                      ("before_start", START - timedelta(days=1))):
         out[name] = list(core.sensor_status(now).items())  # a list: the order of the keys is part of the output
     out["stale_after_1m"] = list(core.sensor_status(end + timedelta(minutes=14), timedelta(minutes=1)).items())
     return out
@@ -73,7 +78,8 @@ def check(name: str, value) -> None:
         golden[name] = value
         GOLDEN.write_text(json.dumps(golden, indent=1, sort_keys=False) + "\n")
         return
-    assert json.dumps(golden[name]) == json.dumps(value)  # not ==: the order of the keys is part of the output
+    # not ==: the order of the keys is part of the output
+    assert json.dumps(golden[name]) == json.dumps(value)
 
 
 def test_sensor_status_golden(tmp_path, monkeypatch):
@@ -83,7 +89,8 @@ def test_sensor_status_golden(tmp_path, monkeypatch):
     assert "describer" not in listed and "node-b-supervisor-only" not in listed
     assert "node-a/shared" in listed and "node-b/shared" in listed and len(listed) >= 8
     late = dict(snap["end"])["late"]
-    assert late["reported_state"] == "degraded" and late["last_seen"].startswith(format_ts(end + timedelta(minutes=11))[:16])
+    assert late["reported_state"] == "degraded"
+    assert late["last_seen"].startswith(format_ts(end + timedelta(minutes=11))[:16])
     check("sensor_status", snap)
 
 

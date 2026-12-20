@@ -339,9 +339,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def first_run(who=Depends(viewer), c: CoreService = Depends(core)):
         """Whether the sensors now reporting are simulated, real or both, and the next step. The dashboard turns
         `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced)."""
-        live = [v for v in c.sensor_status(reference(c)).values() if not v["stale"]]
+        status = c.sensor_status(reference(c))  # once: a second call could differ only by a clock tick
+        live = [v for v in status.values() if not v["stale"]]
         simulated = sum(v["synthetic"] for v in live)
-        known = bool(c.sensor_status(reference(c)))  # sensors that have reported before, all silent now
+        known = bool(status)  # sensors that have reported before, all silent now
         state = (("silent" if known else "empty") if not live else "simulated" if simulated == len(live)
                  else "real" if not simulated else "mixed")
         step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",

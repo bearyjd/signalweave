@@ -17,6 +17,11 @@ def fill(core, n, *, sensors=4):
         e = make_event(sensor_id=f"s{i % sensors}", node_id="n", event_type="gps.fix", when=at, adapter="a",
                        metadata={"fix": "3d"}, synthetic=True)
         assert core.ingest(json.dumps(e.to_dict()), at) == "accepted"
+    for k in range(sensors):  # each sensor's latest health report is its newest event, as in a running system
+        at = T0 + timedelta(seconds=n + k)
+        e = make_event(sensor_id=f"s{k}", node_id="n", event_type="sensor.health", when=at, adapter="a",
+                       metadata={"state": "ok", "poll_ms": 1.5}, synthetic=True)
+        assert core.ingest(json.dumps(e.to_dict()), at) == "accepted"
 
 
 def steps(core, now) -> int:
