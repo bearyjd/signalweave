@@ -627,6 +627,12 @@ print(seq)
           and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
     # the revert is pending (no node answers): the 3 s poll asks for the commands, pushes and nodes only, not the
     # storage, adapters, privacy and audit that a full reload reads, and the tables keep their rows
+    for _ in range(100):  # until the full reload that the revert click started is over (its requests go out in turn)
+        page.wait_for_timeout(300)
+        if not any("/api/" in r.url for r in list(LOADING)):
+            page.wait_for_timeout(300)
+            if not any("/api/" in r.url for r in list(LOADING)):
+                break
     seen: list[str] = []
     note = lambda r: seen.append(r.url[len(URL):].split("?")[0])  # noqa: E731
     page.on("request", note)
