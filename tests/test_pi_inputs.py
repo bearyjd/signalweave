@@ -48,3 +48,31 @@ def test_local_fix_only(inputs, monkeypatch, mode, expected):
     assert result["gpsd"] and result["fix"] == expected
     assert "lat" not in result and "lon" not in result
     assert (result["first_fix_s"] is not None) == (mode in (2, 3))
+
+
+@pytest.mark.parametrize("temp,flags,free,age", [(80000, 0, 3, 1), (0, 0, 3, 1), (45000, 1, 3, 1),
+                                                 (45000, 0x10000, 3, 1), (45000, 0, 1, 1), (45000, 0, 3, 31)])
+def test_trial_stops_on_bad_monitoring(inputs, temp, flags, free, age):
+    from pi_trial import safeguards
+    safeguards(45000, 0, 3 * 1024**3, 5)
+    with pytest.raises(RuntimeError):
+        safeguards(temp, flags, free * 1024**3, age)
+
+
+def test_trial_camera_requires_local_masked_configuration(inputs):
+    from pi_trial import camera_spec
+    settings = dict(type="camera", id="cam", source="/dev/video0", detector="yolox", model="/opt/model", masks=[])
+    assert camera_spec({"adapter": [settings]}, "cam")["masks"] == []
+    for changes in [{"preview_path": "image"}, {"source": "http://example.invalid"}, {"model": "relative"}]:
+        with pytest.raises(ValueError):
+            camera_spec({"adapter": [settings | changes]}, "cam")
+
+
+def test_delivery_overlap_and_delayed_ack(inputs):
+    from pi_delivery_check import check_batch
+    old = [(1, "first", 1), (2, "later", 0)]
+    assert check_batch(old, 0, set()) == (2, {"first"}, {"later"})
+    assert check_batch([(2, "later", 1), (3, "new", 1)], 2, {"later"}) == (3, {"later", "new"}, set())
+    for rows in [[], [(1, "first", 1)], [(3, "new", 1)], [(2, "other", 1), (3, "new", 1)]]:
+        with pytest.raises(ValueError):
+            check_batch(rows, 2, {"later"})

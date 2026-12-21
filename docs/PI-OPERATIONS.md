@@ -125,3 +125,34 @@ Ctrl-C. On the provisioning machine run `python scripts/pi_discovery.py check --
 using the independently supplied local name. A matching advertisement can be forged. The check only
 confirms an announcement exists. It never selects a destination, copies credentials or establishes
 trust. Use the same manually approved address and CA with the regular deployment command.
+
+## Monitored trial (experimental)
+
+Use a dedicated Linux Pi, a private output directory with at least 2 GiB free, working vcgencmd,
+local gpsd and the matched receive-only radio environment. Keep normal hardware readers stopped.
+Only run the camera part with an approved local YOLOX configuration including all masks and no preview.
+Run the radio check first. A short example follows.
+
+```sh
+timeout 660 python scripts/pi_trial.py --out trial.jsonl --seconds 600 --msps 1 --camera-config approved.toml
+```
+
+The child polls the physical adapters without publishing their events. The parent checks temperature,
+power flags, disk and worker progress every five seconds. It records counts, peak poll time and memory,
+never the frames, GPS positions or RF samples. Review the final completion marker **and** process exit
+status. Missing monitoring, input stalls, radio flags or dropped queued events fail the trial. Camera
+counts describe captured frames and emitted transitions. They cannot measure accuracy.
+
+For a separate synthetic TLS delivery stream, run this on the workstation against the trial core.
+
+```sh
+python scripts/pi_delivery_check.py --node garden --host user@pi.local --container trial_core_1 --seconds 600
+```
+
+The checker compares acknowledged spool IDs with the server while rows are still within retention.
+It reports aggregate counts only. It requires overlapping checkpoints, a draining queue and fresh spool
+activity during long tests. A checkpoint includes rows present at startup. An ID never observed in the
+spool cannot be verified. Stop the hardware test if delivery verification fails. Stop the test service
+and repeat the delivery check with zero duration for the final snapshot. Preserve failed logs. Only
+after a clean rehearsal proceed to 24 hours and then 72 hours, in sequence, with fresh output paths.
+Do not count a stopped run as successful.
