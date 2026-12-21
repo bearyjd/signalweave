@@ -105,3 +105,23 @@ def test_unknown_retention_survives_even_when_all_known_rows_expire():
     assert core.db.execute("SELECT sensor_id FROM events").fetchall() == [("unknown",)]
     assert core.verify_rollups()
     core.close()
+
+
+def test_range_delete_rolls_back_with_audit(monkeypatch):
+    core = CoreService(profile="lab")
+    now = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    add_weather(core, now, "test")
+    before = core.events()
+
+    def failed(*args):
+        raise OSError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "_audit_row", failed)
+        with pytest.raises(OSError):
+            core.delete_events(now, "operator", since=format_ts(now), until=format_ts(now + timedelta(days=1)))
+    assert core.events() == before
+    assert core.verify_rollups() and core.verify_audit()
+    assert core.delete_events(now, "operator", since=format_ts(now), until=format_ts(now + timedelta(days=1))) == 1
+    assert not core.events() and core.verify_rollups() and core.verify_audit()
+    core.close()

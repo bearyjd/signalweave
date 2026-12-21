@@ -1014,13 +1014,14 @@ class CoreService:
                 # Give the type index a literal range, even for prefixes containing % or _.
                 query += " AND event_type>=? AND event_type<?"
                 args.extend((prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)))
-        removed = self.db.execute(query, args).rowcount
-        if "presence.enrolled_device".startswith(prefix):
-            self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
-                            (sort_key(since), sort_key(until)))
-        self.db.commit()
-        self.audit(now, "data.deleted", {"by": actor, "since": since, "until": until,
-                                         "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
-                                         "removed": removed})
+        with self.db:
+            self.storage.begin_write("audit")
+            removed = self.db.execute(query, args).rowcount
+            if "presence.enrolled_device".startswith(prefix):
+                self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
+                                (sort_key(since), sort_key(until)))
+            self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
+                                                  "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
+                                                  "removed": removed})
         self._truncate_wal()
         return removed
