@@ -58,3 +58,25 @@ persistent instance counter. For retirement, drain pending events, disable the u
 `systemctl --user disable --now signalweave-edge-garden`, run
 `python3 scripts/init_secrets.py /private/server/secrets --revoke garden` on the server and restart
 the broker. Follow the site's deletion and withdrawal policy for remaining data and backups.
+
+## Back up and restore the SQLite core
+
+Stop **all** core, API and maintenance processes. Use a cleanly closed SQLite database on a trusted
+local filesystem. The tool refuses journal, WAL and shared-memory sidecars. Never delete these to get
+past the check. Reopen the database normally to recover pending writes, then shut down cleanly.
+Use private directories, enough space for the full copy and the installed project interpreter.
+
+```sh
+python scripts/core_snapshot.py backup /data/core.db /private/snapshots/core-01.db
+python scripts/core_snapshot.py verify /private/snapshots/core-01.db
+python scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/recovery/core.db
+```
+
+These commands validate SQLite integrity, the weather rollup and the retained audit chain. Compare the
+printed tail with a separately retained trusted value to detect truncation. This cannot authenticate a
+snapshot from an untrusted source. A snapshot only contains the core. Handle login data, secrets,
+configuration and pending edge spools separately. Restore into isolation with publishing disabled.
+Reconcile all subsequent deletions, consent withdrawals, policy and retention changes, pending commands
+and queued events before reconnecting anything. If this cannot be done, keep the restore offline.
+Apply deletion and expiry rules to every copy, including temporary files left by an abrupt shutdown.
+Use encrypted storage and dispose of superseded copies under the same policy as the original.
