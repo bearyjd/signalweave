@@ -89,7 +89,9 @@ int main(int argc, char **argv)
     if (!st) st = bladerf_set_gain(dev, ch, gain);
     if (st) { bladerf_close(dev); return fail("tune", st); }
 
-    const unsigned buf_samples = 65536;   /* 256 KiB per buffer in SC16 */
+    /* At 1 MSPS, 65536 samples take 65.536 ms. Keep the 50 ms stall test
+     * and use a smaller transfer so even a healthy read finishes in time. */
+    const unsigned buf_samples = actual_rate < 2000000 ? 32768 : 65536;
     st = bladerf_sync_config(dev, BLADERF_RX_X1, BLADERF_FORMAT_SC16_Q11, 64, buf_samples, 32, 3500);
     if (st) { bladerf_close(dev); return fail("sync_config", st); }
     double t_enable = now_s(), c0 = cpu_s();
@@ -118,9 +120,9 @@ int main(int argc, char **argv)
         last = t;
         if (lf && t - last_log >= 10) {
             double msps = (double)(samples - log_samples) / (t - last_log) / 1e6;   /* delivered in this interval */
-            fprintf(lf, "{\"t\": %.1f, \"buffers\": %" PRIu64 ", \"samples\": %" PRIu64 ", \"interval_msps\": %.3f, "
+            fprintf(lf, "{\"t\": %.1f, \"buffer_samples\": %u, \"buffers\": %" PRIu64 ", \"samples\": %" PRIu64 ", \"interval_msps\": %.3f, "
                     "\"max_gap_s\": %.4f, \"gaps_over_50ms\": %" PRIu64 ", \"errors\": %" PRIu64 "}\n",
-                    t - t_enable, buffers, samples, msps, max_gap, slow, errors);
+                    t - t_enable, buf_samples, buffers, samples, msps, max_gap, slow, errors);
             log_samples = samples;
             fflush(lf);
             last_log = t;
@@ -137,12 +139,12 @@ int main(int argc, char **argv)
 
     printf("{\"requested_rate\": %.0f, \"actual_rate\": %" PRIu32 ", \"bandwidth\": %" PRIu32 ", \"frequency\": %.0f, "
            "\"gain_db\": %d, \"format\": \"SC16_Q11\", \"wall_s\": %.2f, \"cpu_s\": %.2f, "
-           "\"cpu_percent_of_one_core\": %.1f, \"buffers\": %" PRIu64 ", \"samples\": %" PRIu64 ", "
+           "\"cpu_percent_of_one_core\": %.1f, \"buffer_samples\": %u, \"buffers\": %" PRIu64 ", \"samples\": %" PRIu64 ", "
            "\"expected_samples\": %.0f, \"delivered_msps\": %.3f, \"clock_factor\": %.4f, "
            "\"samples_missing\": %.0f, \"missing_percent\": %.4f, "
            "\"max_gap_s\": %.4f, \"gaps_over_50ms\": %" PRIu64 ", \"read_errors\": %" PRIu64 ", "
            "\"stopped_early\": %s}\n",
-           rate, actual_rate, actual_bw, freq, gain, wall, cpu, wall > 0 ? 100.0 * cpu / wall : 0.0, buffers, samples,
+           rate, actual_rate, actual_bw, freq, gain, wall, cpu, wall > 0 ? 100.0 * cpu / wall : 0.0, buf_samples, buffers, samples,
            expected, wall > 0 ? samples / wall / 1e6 : 0.0, expected > 0 ? samples / expected : 0.0,
            missing, expected > 0 ? 100.0 * missing / expected : 0.0, max_gap, slow, errors,
            stop_flag || errors > 50 ? "true" : "false");

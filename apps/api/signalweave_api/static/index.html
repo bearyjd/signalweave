@@ -26,6 +26,19 @@
     <p id="overview-source" class="sourceline" hidden></p>
     <div class="card" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>
       <p id="attentionstatus" class="muted" aria-live="polite"></p>
+      <form id="alertrules" autocomplete="off">
+        <details><summary>Overview alerts</summary>
+          <p class="muted">Active while Overview refreshes in this tab. Settings reset at sign-out.
+            Quiet hours use this device’s clock. Equal times disable quiet hours.</p>
+          <label>Show <select id="alertlevel"><option value="off">No alerts</option>
+            <option value="error">Problems</option><option value="all">Problems and warnings</option></select></label>
+          <label>Quiet from <input id="alertstart" type="time" value="22:00" required></label>
+          <label>until <input id="alertend" type="time" value="07:00" required></label>
+          <label>Repeat after <select id="alertcooldown"><option value="5">5 minutes</option>
+            <option value="30" selected>30 minutes</option><option value="60">1 hour</option></select></label>
+        </details>
+      </form>
+      <p id="alertbanner" class="error" role="status" hidden></p>
       <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div>
       <div id="maintenancetools" hidden>
         <p><label>Taking offline on purpose: <select id="maintnode"></select></label>
@@ -144,6 +157,7 @@
     <div class="card"><h2>Lab</h2><p id="lab"></p></div>
   </section>
 </main>
+<script src="/static/alerts.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

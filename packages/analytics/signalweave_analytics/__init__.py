@@ -7,6 +7,7 @@ from .metrics import (
     hour_of_week_baseline,
     hour_of_week_heatmap,
     incomplete_days,
+    incomplete_days_from_outages,
     local_time,
     occupancy_series,
     outages,
@@ -27,7 +28,8 @@ from .spans import Spans
 __all__ = [
     "not_measured_digest", "baseline_drift", "unusual_bands",
     "arrivals_by_day", "build_digest", "detect_anomalies", "dwell_durations", "hour_of_week_baseline",
-    "hour_of_week_heatmap", "hour_report", "incomplete_days", "learning_progress", "local_time",
+    "hour_of_week_heatmap", "hour_report", "incomplete_days", "incomplete_days_from_outages",
+    "learning_progress", "local_time",
     "occupancy_series", "OUTAGE_RULE", "outages", "rain_by_day", "rain_totals", "sensor_health", "Spans",
     "weather_effect", "weather_effect_by_day", "weekly", "wet_days", "zone_counts",
 ]

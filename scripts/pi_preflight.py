@@ -148,7 +148,7 @@ def rows() -> list[tuple[str, str]]:
         ("Tools", tools()),
         ("gpsd running (B7)", "yes" if run("pgrep", "-x", "gpsd") else "no"),
         ("chrony tracking (B7)", (run("chronyc", "tracking") or "chronyc not available").split("\n")[0]),
-        ("bladeRF probe (B1)", run("bladeRF-cli", "-p") or "bladeRF-cli not available or no device"),
+        ("bladeRF probe (B1)", "USB candidate" if "2cf0:5250" in (usb or "").lower() else "not detected"),
         ("Container engine", next((e for e in ("podman", "docker") if shutil.which(e)), "none")),
     ]
 

@@ -51,10 +51,10 @@ def emit(record: dict) -> None:
 
 
 def failure(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {exc}"[:200]
+    return type(exc).__name__  # a driver message can include serial numbers
 
 
-def check_rates(driver: str) -> bool:
+def check_rates(driver: str, rates, strict: bool) -> bool:
     try:
         source = SoapyIq(driver)
     except Exception as exc:  # noqa: BLE001 - a diagnostic reports whatever goes wrong
@@ -62,12 +62,16 @@ def check_rates(driver: str) -> bool:
         return False
     ok = True
     try:
-        for rate in RATES:
+        for rate in rates:
             record: dict = {"step": "read", "sample_rate": rate, "center_hz": CENTER_HZ}
             started = time.monotonic()
             try:
                 iq, overflow = source.read(CENTER_HZ, rate, SAMPLES)
-                record.update(describe(iq), overflow=overflow)
+                record.update(describe(iq), overflow=overflow, missing_samples=None, calibrated=False)
+                record["clean_read"] = (len(iq) == SAMPLES and not overflow and not record["suspect"]
+                                        and record["factor"] == 1 and not record["held_block_period"])
+                if strict and not record["clean_read"]:
+                    ok = False
             except Exception as exc:  # noqa: BLE001 - the other rates are still worth trying
                 record["error"], ok = failure(exc), False
             record["wall_s"] = round(time.monotonic() - started, 3)
@@ -77,8 +81,8 @@ def check_rates(driver: str) -> bool:
     return ok
 
 
-def check_adapter(driver: str) -> bool:
-    band = {"name": "ism_915", "center_hz": CENTER_HZ, "sample_rate": 2e6}
+def check_adapter(driver: str, rate: float, strict: bool) -> bool:
+    band = {"name": "ism_915", "center_hz": CENTER_HZ, "sample_rate": rate}
     adapter = SpectrumAdapter("sdr-check", "sdr-check", {"source": "soapy", "driver": driver, "bands": [band]})
     record: dict = {"step": "adapter_poll"}
     started = time.monotonic()
@@ -99,15 +103,24 @@ def check_adapter(driver: str) -> bool:
     record["repeat_factor"] = adapter.health.resource.get("repeat_factor", 1.0)
     record["wall_s"] = round(time.monotonic() - started, 3)
     emit(record)
+    if strict:
+        flags = {f for event in record.get("events", []) for f in event["quality"]["flags"]}
+        if record["repeat_factor"] != 1 or flags & {"overflow", "rate_suspect", "rate_corrected"}:
+            return False
     return "error" not in record
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--driver", default="driver=bladerf", help="SoapySDR device arguments")
+    parser.add_argument("--msps", type=int, choices=(1, 2, 5, 10, 20, 30), help="test one requested rate")
+    parser.add_argument("--strict", action="store_true", help="fail on padding, suspect rate or overflow")
     args = parser.parse_args(argv)
-    rates_ok = check_rates(args.driver)
-    adapter_ok = check_adapter(args.driver)
+    rates_ok = check_rates(args.driver, (args.msps * 1e6,) if args.msps else RATES, args.strict)
+    adapter_ok = check_adapter(args.driver, (args.msps or 2) * 1e6, args.strict)
+    if args.strict:
+        emit({"step": "verdict", "stream_check": "pass" if rates_ok and adapter_ok else "fail",
+              "calibration": "unverified", "timestamp_continuity": "requires separate metadata check"})
     return 0 if rates_ok and adapter_ok else 1
 
 

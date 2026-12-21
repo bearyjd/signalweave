@@ -10,10 +10,11 @@ longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-
 
 ## Honest status
 
-**Very little has met hardware, and nothing is `proven` on it.** One Raspberry Pi 5 with one bladeRF 2.0 micro has
-been used, receive-only: several benchmarks (one partly failed; [results](research/HARDWARE-BENCHMARKS.md)) and a
-few runs of the SDR adapter, including one 30-minute end-to-end run. One USB webcam has been used briefly, counting one person walking past once (one trial); no GPS receiver has been used. Everything below was otherwise tested with
-simulated data, video files, synthetic samples or fake servers.
+**Hardware support remains experimental.** The [measurement log](research/HARDWARE-BENCHMARKS.md)
+covers one Raspberry Pi 5, one receive-only bladeRF 2.0 micro, a USB webcam and local gpsd.
+The matched radio stack removed the observed sample repetition in short checks. A cold boot and
+calibrated reference are still outstanding. See [Pi operations](docs/PI-OPERATIONS.md) for enrollment,
+local checks, release rollback and offline recovery.
 
 | Area | State |
 |---|---|
@@ -23,8 +24,8 @@ simulated data, video files, synthetic samples or fake servers.
 | Analytics: arrivals, dwell, occupancy, heatmap, anomalies, hour-of-week and rain-stratified baselines | Tested on synthetic data only |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
 | Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam (**one person counted live, one trial**) |
-| SDR aggregate spectrum | Synthetic samples; **experimental** on one bladeRF (padded sample blocks; measurements flagged `overflow`; the 5 MSPS read stall was not seen in 120 trials once the stream is closed before each retune) |
-| GPS through `gpsd` | Fake server; **no receiver** |
+| SDR aggregate spectrum | **Experimental** on one xA9. The original mismatched stack produced held blocks and overflow flags. [Matched measurements](research/overnight/20261221-radio-comparison/README.md) |
+| GPS through `gpsd` | **Hardware-dependent**. Local gpsd reported no fix. Reference accuracy is unmeasured. |
 | Home Assistant discovery, Prometheus, separate server and edge stacks | Tested once on one host with synthetic data |
 | Raspberry Pi 5 | A simulated edge (not in a container) delivered to a server over the LAN, through broker stops and an edge kill |
 | CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds | Passed once on 2026-12-16; nothing run from the arm64 image |

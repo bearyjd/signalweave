@@ -1,5 +1,7 @@
 # Deployment
 
+See [Pi operations](PI-OPERATIONS.md) for the experimental user service and version rollback.
+
 ## Profiles
 
 | File / profile | Contents | Verified |

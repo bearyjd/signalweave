@@ -93,6 +93,9 @@ CREATE INDEX IF NOT EXISTS ix_events_report_expiry ON events(retention, substr(r
 CREATE INDEX IF NOT EXISTS ix_events_received ON events(substr(received_at, 1, 19));
 CREATE INDEX IF NOT EXISTS ix_events_sensor ON events(node_id, sensor_id);
 CREATE INDEX IF NOT EXISTS ix_events_sensor_ts ON events(node_id, sensor_id, ts);
+CREATE INDEX IF NOT EXISTS ix_camera_brief ON events(
+  event_type, ts, event_id, synthetic, node_id, sensor_id, json_extract(body, '$.metadata.state'))
+  WHERE event_type='sensor.health' AND lower(substr(sensor_id, -4))='-cam';
 """
 
 ROLLUP_SCHEMA = f"""
@@ -744,8 +747,11 @@ class CoreService:
 
     def _camera_health_rows(self, columns: str, since: str, suffix: str, synthetic: bool | None = None) -> Any:
         like = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        # Match the partial index predicate while preserving the original LIKE and custom suffixes.
+        camera = ("AND lower(substr(sensor_id, -4))='-cam' "
+                  if suffix == "-cam" and self.storage.name == "sqlite" else "")
         return self.db.execute(f"SELECT {columns} FROM events WHERE event_type='sensor.health' AND ts>=? "
-                               f"AND sensor_id {self.storage.like_op} ? ESCAPE '\\'{_only(synthetic)} "
+                               f"{camera}AND sensor_id {self.storage.like_op} ? ESCAPE '\\'{_only(synthetic)} "
                                "ORDER BY ts, event_id", (sort_key(since), "%" + like))
 
     def camera_health(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
@@ -1014,13 +1020,14 @@ class CoreService:
                 # Give the type index a literal range, even for prefixes containing % or _.
                 query += " AND event_type>=? AND event_type<?"
                 args.extend((prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)))
-        removed = self.db.execute(query, args).rowcount
-        if "presence.enrolled_device".startswith(prefix):
-            self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
-                            (sort_key(since), sort_key(until)))
-        self.db.commit()
-        self.audit(now, "data.deleted", {"by": actor, "since": since, "until": until,
-                                         "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
-                                         "removed": removed})
+        with self.db:
+            self.storage.begin_write("audit")
+            removed = self.db.execute(query, args).rowcount
+            if "presence.enrolled_device".startswith(prefix):
+                self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
+                                (sort_key(since), sort_key(until)))
+            self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
+                                                  "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
+                                                  "removed": removed})
         self._truncate_wal()
         return removed

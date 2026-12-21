@@ -200,6 +200,8 @@ def analyze_rx(
         reasons.append(f"{result.get('gaps_over_50ms')} gaps over 50 ms (longest {result.get('max_gap_s')} s)")
     if result.get("stopped_early"):
         reasons.append("stopped early")
+    if result.get("samples_missing", 0) > 0:
+        reasons.append(f"{result['samples_missing']} missing samples after in-flight allowance")
     rates = [p["interval_msps"] for p in progress if "interval_msps" in p]
     spread = None
     if len(rates) >= 2:
@@ -438,7 +440,7 @@ class Run:
         return {
             "status": "PASS" if ok else "FAIL",
             "info": info,
-            "note": "FPGA image 0.14.0 loaded by the host from ~/.config/Nuand/bladeRF (volatile, loaded on each open)",
+            "note": "FPGA version from the device at test time. Host-configured images are volatile.",
         }
 
     def b9(self) -> dict:

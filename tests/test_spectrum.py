@@ -448,6 +448,10 @@ def test_rate_check_script_reports_the_structure_and_no_samples(monkeypatch, cap
         assert r["run_lengths_first_64"] == {"4": 64} and r["runs_not_multiple_of_mode"] == 0
     assert records[3]["repeat_factor"] == 4 and "rate_corrected" in records[3]["events"][0]["quality"]["flags"]
     assert len(out) < 4000  # aggregates only
+    assert script.main(["--strict", "--msps", "1"]) == 1
+    strict = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(strict) == 3 and strict[-1]["stream_check"] == "fail"
+    assert strict[0]["missing_samples"] is None and not strict[0]["clean_read"]
     used = {name for name, _ in FakeDevice.calls}
     assert used <= {"setSampleRate", "setFrequency", "setupStream", "activateStream", "deactivateStream",
                     "closeStream"}

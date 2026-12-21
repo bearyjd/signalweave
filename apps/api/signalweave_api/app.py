@@ -27,7 +27,7 @@ from signalweave_analytics import (
     dwell_durations,
     hour_of_week_baseline,
     hour_of_week_heatmap,
-    incomplete_days,
+    incomplete_days_from_outages,
     learning_progress,
     not_measured_digest,
     occupancy_series,
@@ -230,13 +230,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         daily = arrivals_by_day(evs, z)
         buckets = c.rain_by_bucket(since) if synthetic is None else None  # the rollup does not tell the two apart
         rain = None if buckets is None else rain_by_day(buckets, z)
-        skip = incomplete_days(evs, z, now=reference(c))
         # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
         # today), or one kind only: read the observations
         if rain is None:
             rain = rain_totals(c.rain_observations(since, synthetic), z)
         now_ = reference(c)
         found = outages(evs, now=now_)
+        skip = incomplete_days_from_outages(found, z, now=now_)
         # the hour-of-week baseline leaves out the hours a camera was down, not whole days: only today is skipped
         return {"since": since, "evs": evs, "daily": daily, "skip": skip, "rain": rain, "outages": found,
                 "spans": Spans((a, min(b, now_)) for _, _, a, b in found),
