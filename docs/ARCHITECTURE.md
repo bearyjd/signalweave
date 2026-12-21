@@ -859,3 +859,16 @@ camera, a moving camera, one person standing in a doorway all day, a car parked 
 sidecar sits on disk next to the frame; it is as sensitive as the frame's counts of where people stand.
 
 **Cost of reversing.** Low: delete the sidecar write in `camera.py` and the two routes; nothing is in a database.
+
+### ADR-0023 — Explicit Pi enrollment and release selection
+
+Accepted (2026-12-21, experimental). An administrator transfers one enrolled node's credentials and
+a trusted source tree over host-key-checked SSH. Discovery can suggest a location only. The server CA
+and broker address are provisioned independently of advertisements. Keep the signing key and unrelated
+accounts on the server. The node has no remote settings key by default.
+
+A user service follows a per-node release symlink. Serialize changes under a local lock and validate
+the selected interpreter, source digest and policy before starting. The digest checks accidental damage.
+Trust rests on the administrator, checkout, SSH channel and local account. Keep the instance counter,
+spool and policy across releases. Switching back requires compatibility with those files. Operators
+verify delivery separately because the edge must be able to start while disconnected.
