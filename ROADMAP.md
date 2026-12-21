@@ -1,5 +1,7 @@
 # Roadmap
 
+See the [Pi deployment and reliability plan](docs/PI-OPERATIONS-PLAN.md) for the current rollout and acceptance checks.
+
 ## Smallest useful MVP
 One Pi (or any Linux box) with a **real webcam**, the core, API and dashboard: daily arrivals and
 dwell with sensor health. The software exists; it has not met a camera.
