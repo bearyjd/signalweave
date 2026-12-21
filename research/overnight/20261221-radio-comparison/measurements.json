@@ -1,0 +1,418 @@
+{
+  "original": {
+    "reads": [
+      {
+        "sample_rate": 1000000.0,
+        "factor": 4,
+        "held_block_period": 2032,
+        "kept_share": 0.25,
+        "overflow": true,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 2000000.0,
+        "factor": 4,
+        "held_block_period": 2032,
+        "kept_share": 0.25,
+        "overflow": true,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 5000000.0,
+        "factor": 4,
+        "held_block_period": 2032,
+        "kept_share": 0.25,
+        "overflow": true,
+        "samples": 262144
+      }
+    ],
+    "flags": {
+      "rf.band_power": [
+        "uncalibrated",
+        "overflow",
+        "rate_corrected"
+      ],
+      "rf.spectrum": [
+        "uncalibrated",
+        "overflow",
+        "rate_corrected"
+      ]
+    }
+  },
+  "fpga_only": {
+    "reads": [
+      {
+        "sample_rate": 1000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": true,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 2000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": true,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 5000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": true,
+        "samples": 262144
+      }
+    ],
+    "flags": {
+      "rf.band_power": [
+        "uncalibrated",
+        "overflow"
+      ],
+      "rf.spectrum": [
+        "uncalibrated",
+        "overflow"
+      ]
+    }
+  },
+  "valid1": {
+    "reads": [
+      {
+        "sample_rate": 1000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 2000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 5000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      }
+    ],
+    "flags": {
+      "rf.band_power": [
+        "uncalibrated"
+      ],
+      "rf.spectrum": [
+        "uncalibrated"
+      ]
+    }
+  },
+  "valid2": {
+    "reads": [
+      {
+        "sample_rate": 1000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 2000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 5000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      }
+    ],
+    "flags": {
+      "rf.band_power": [
+        "uncalibrated"
+      ],
+      "rf.spectrum": [
+        "uncalibrated"
+      ]
+    }
+  },
+  "valid3": {
+    "reads": [
+      {
+        "sample_rate": 1000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 2000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      },
+      {
+        "sample_rate": 5000000.0,
+        "factor": 1,
+        "held_block_period": 0,
+        "kept_share": 1.0,
+        "overflow": false,
+        "samples": 262144
+      }
+    ],
+    "flags": {
+      "rf.band_power": [
+        "uncalibrated"
+      ],
+      "rf.spectrum": [
+        "uncalibrated"
+      ]
+    }
+  },
+  "timestamp_checks": [
+    {
+      "rate": 1000000,
+      "reads": 122,
+      "samples": 3997696,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 2000000,
+      "reads": 244,
+      "samples": 7995392,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 5000000,
+      "reads": 610,
+      "samples": 19988480,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 10000000,
+      "reads": 1221,
+      "samples": 40009728,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 20000000,
+      "reads": 2443,
+      "samples": 80052224,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 30000000,
+      "reads": 3664,
+      "samples": 120061952,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 1000000,
+      "reads": 122,
+      "samples": 3997696,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 2000000,
+      "reads": 244,
+      "samples": 7995392,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 5000000,
+      "reads": 610,
+      "samples": 19988480,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 10000000,
+      "reads": 1221,
+      "samples": 40009728,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 20000000,
+      "reads": 2443,
+      "samples": 80052224,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 30000000,
+      "reads": 3664,
+      "samples": 120061952,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 1000000,
+      "reads": 122,
+      "samples": 3997696,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 2000000,
+      "reads": 244,
+      "samples": 7995392,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 5000000,
+      "reads": 610,
+      "samples": 19988480,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 10000000,
+      "reads": 1221,
+      "samples": 40009728,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 20000000,
+      "reads": 2443,
+      "samples": 80052224,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    },
+    {
+      "rate": 30000000,
+      "reads": 3664,
+      "samples": 120061952,
+      "gaps": 0,
+      "overruns": 0,
+      "short": 0,
+      "status": 0
+    }
+  ],
+  "plain_sc16": [
+    {
+      "config": "original",
+      "requested_rate": 1000000,
+      "delivered_msps": 3.998,
+      "gaps_over_50ms": 0,
+      "max_gap_s": 0.0165,
+      "read_errors": 0
+    },
+    {
+      "config": "fpga_only",
+      "requested_rate": 1000000,
+      "delivered_msps": 1.0,
+      "gaps_over_50ms": 77,
+      "max_gap_s": 0.0656,
+      "read_errors": 0
+    },
+    {
+      "config": "fpga_and_library",
+      "requested_rate": 1000000,
+      "delivered_msps": 1.0,
+      "gaps_over_50ms": 77,
+      "max_gap_s": 0.0656,
+      "read_errors": 0
+    },
+    {
+      "config": "fpga_and_library",
+      "requested_rate": 2000000,
+      "delivered_msps": 1.999,
+      "gaps_over_50ms": 0,
+      "max_gap_s": 0.0328,
+      "read_errors": 0
+    },
+    {
+      "config": "fpga_and_library",
+      "requested_rate": 5000000,
+      "delivered_msps": 4.998,
+      "gaps_over_50ms": 0,
+      "max_gap_s": 0.0132,
+      "read_errors": 0
+    },
+    {
+      "config": "fpga_and_library",
+      "requested_rate": 10000000,
+      "delivered_msps": 9.995,
+      "gaps_over_50ms": 0,
+      "max_gap_s": 0.0066,
+      "read_errors": 0
+    },
+    {
+      "config": "fpga_and_library",
+      "requested_rate": 20000000,
+      "delivered_msps": 19.99,
+      "gaps_over_50ms": 0,
+      "max_gap_s": 0.0035,
+      "read_errors": 0
+    },
+    {
+      "config": "fpga_and_library",
+      "requested_rate": 30000000,
+      "delivered_msps": 29.986,
+      "gaps_over_50ms": 0,
+      "max_gap_s": 0.0023,
+      "read_errors": 0
+    }
+  ]
+}
