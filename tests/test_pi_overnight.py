@@ -343,3 +343,10 @@ def test_slow_ssh_does_not_make_a_fresh_sample_look_stale(rig):
     rig.pi_epoch = lambda: over_ssh(lambda: int(po.time.now))
     rig.last_sample = lambda: over_ssh(lambda: sample(epoch=int(po.time.now)))
     rig.thermal_watch(False)()
+
+
+def test_rate_gate_still_rejects_stalls_and_small_measured_loss():
+    normal = {**GOOD, "delivered_msps": 1.0, "buffer_samples": 32768, "max_gap_s": 0.033}
+    assert po.analyze_rx(normal, prog(1, 1))["verdict"] == "PASS"
+    for change in ({"gaps_over_50ms": 1}, {"samples_missing": 1}, {"read_errors": 1}):
+        assert po.analyze_rx({**normal, **change}, prog(1, 1))["verdict"] == "FAIL"
