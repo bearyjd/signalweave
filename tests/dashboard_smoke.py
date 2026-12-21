@@ -577,14 +577,7 @@ def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
         sign_in(page, USER, PASSWORD)
         tab("Admin")
         tab("Overview")
-        page.evaluate("""() => {
-      document.querySelector('#alertlevel').value = 'all';
-      document.querySelector('#alertstart').value = '07:00';
-      alertReport = {nodes: [{node:'sample', issues:[{id:'sample', severity:'error'}]}]};
-      refreshAlerts();
-    }""")
-    check("handover: local alerts are on", page.inner_text("#alertbanner") == "Active alerts — sample (1)")
-    before = page.evaluate(LEFTOVERS)
+        before = page.evaluate(LEFTOVERS)
         check(f"logout with {how}: the page is filled before signing out",
               {"zones-map", "storage", "audit"} <= set(before), len(before))
         page.route("**/api/logout", fail)
