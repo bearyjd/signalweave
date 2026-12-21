@@ -78,12 +78,18 @@ def collect(pipe, camera, rate):
             pipe.poll(max(0, 1 - (time.monotonic() - started)))
 
 
-def run(out, seconds, camera, rate):
+def require_supervisor(path):
+    if path is not None and not 0 <= time.time() - path.stat().st_mtime <= 150:
+        raise RuntimeError("workstation heartbeat missing")
+
+
+def run(out, seconds, camera, rate, heartbeat=None):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
     process = context.Process(target=collect, args=(child, camera, rate), daemon=True)
     with out.open("x") as log:
         start = last_check = last_poll = time.monotonic()
+        require_supervisor(heartbeat)
         check(out.parent, 0)
         process.start()
         child.close()
@@ -92,6 +98,7 @@ def run(out, seconds, camera, rate):
             while True:
                 time.sleep(min(5, max(0, seconds - (time.monotonic() - start))))
                 now = time.monotonic()
+                require_supervisor(heartbeat)
                 status = check(out.parent, now - last_check)
                 last_check = now
                 if not process.is_alive():
@@ -140,6 +147,7 @@ if __name__ == "__main__":
     parser.add_argument("--msps", type=int, choices=(1, 2, 5), required=True)
     parser.add_argument("--camera-config", type=Path)
     parser.add_argument("--sensor", default="cam")
+    parser.add_argument("--heartbeat", type=Path, help="stop if supervisor file is older than 150 seconds")
     args = parser.parse_args()
     if not 120 <= args.seconds <= 72 * 3600:
         parser.error("duration outside 120 seconds to 72 hours")
@@ -148,4 +156,4 @@ if __name__ == "__main__":
     if args.camera_config:
         with args.camera_config.open("rb") as f:
             spec = camera_spec(tomllib.load(f), args.sensor)
-    run(args.out, args.seconds, spec, args.msps)
+    run(args.out, args.seconds, spec, args.msps, args.heartbeat)

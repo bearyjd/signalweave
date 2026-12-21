@@ -76,3 +76,18 @@ def test_delivery_overlap_and_delayed_ack(inputs):
     for rows in [[], [(1, "first", 1)], [(3, "new", 1)], [(2, "other", 1), (3, "new", 1)]]:
         with pytest.raises(ValueError):
             check_batch(rows, 2, {"later"})
+
+
+def test_supervisor_heartbeat(inputs, tmp_path, monkeypatch):
+    import pi_trial
+    heartbeat = tmp_path / "alive"
+    with pytest.raises(FileNotFoundError):
+        pi_trial.require_supervisor(heartbeat)
+    heartbeat.touch()
+    baseline = heartbeat.stat().st_mtime
+    monkeypatch.setattr(pi_trial.time, "time", lambda: baseline + 150)
+    pi_trial.require_supervisor(heartbeat)
+    for now in (baseline + 151, baseline - 30):
+        monkeypatch.setattr(pi_trial.time, "time", lambda now=now: now)
+        with pytest.raises(RuntimeError):
+            pi_trial.require_supervisor(heartbeat)

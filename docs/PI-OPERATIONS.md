@@ -156,3 +156,9 @@ spool cannot be verified. Stop the hardware test if delivery verification fails.
 and repeat the delivery check with zero duration for the final snapshot. Preserve failed logs. Only
 after a clean rehearsal proceed to 24 hours and then 72 hours, in sequence, with fresh output paths.
 Do not count a stopped run as successful.
+
+For unattended runs, also pass `--heartbeat /private/trial.alive` to the sensor process. Have the
+workstation touch that file on the Pi only after each successful delivery and disk check, at least
+once a minute. A missing, future-dated or older-than-150-second file stops the sensor run locally,
+including when SSH is unavailable. The completion marker belongs to the local sensor trial only.
+Check that the independent delivery monitor also succeeded for the entire interval.
