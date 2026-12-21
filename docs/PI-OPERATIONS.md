@@ -24,7 +24,9 @@ dependencies. Use a separate interpreter for each dependency change so that roll
 The service uses the system Python to launch the installer. It installs no OS packages.
 
 Add `--stage-only` to prepare and validate files without switching services. Repeat without it to activate.
-The first stage binds the broker and credentials. Keep the directory private. If interrupted, inspect the
+The first stage binds the broker and credentials.
+The installer checks that binding on startup and rollback. Restore a missing policy from a trusted
+copy before upgrading. Reinstalling an enrolled node will not recreate a missing policy. Keep the directory private. If interrupted, inspect the
 incomplete release and retry with a new version name. Do not remove the spool or the current or previous release.
 
 ## Check and recover
@@ -113,7 +115,9 @@ review. No automatic recalibration occurs. Never start a second camera reader to
 
 Run the strict radio check at each intended rate. Failure, repeated samples, overflow or an incompatible
 driver stack means leave the adapter simulated and inspect the host library, FPGA and plugin versions.
-A clean Soapy read cannot measure missing timestamps. Use the separate receive-only metadata continuity
+A clean Soapy read cannot measure missing timestamps. On the tested xA9, 30 MSPS overflowed in four strict Soapy checks despite a clean native benchmark.
+Keep that rate disabled for this adapter. See the [measurement record](../research/overnight/20261221-operations/ENDURANCE.md).
+Use the separate receive-only metadata continuity
 test and known-input calibration before relying on rates or absolute levels.
 
 ## Optional LAN announcement
@@ -151,7 +155,8 @@ python scripts/pi_delivery_check.py --node garden --host user@pi.local --contain
 
 The checker compares acknowledged spool IDs with the server while rows are still within retention.
 It reports aggregate counts only. It requires overlapping checkpoints, a draining queue and fresh spool
-activity during long tests. A checkpoint includes rows present at startup. An ID never observed in the
+activity during timed tests. Allow at least one reporting interval. The zero-duration final
+snapshot can verify an idle spool. A checkpoint includes rows present at startup. An ID never observed in the
 spool cannot be verified. Stop the hardware test if delivery verification fails. Stop the test service
 and repeat the delivery check with zero duration for the final snapshot. Preserve failed logs. Only
 after a clean rehearsal proceed to 24 hours and then 72 hours, in sequence, with fresh output paths.

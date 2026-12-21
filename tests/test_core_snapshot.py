@@ -94,3 +94,22 @@ def test_page_limit_rolls_back(files):
     assert core.verify_audit() and core.verify_rollups()
     core.close()
     assert mod.snapshot(source, target) == before
+
+
+@pytest.mark.parametrize("trigger", ["rollup_weather_add", "rollup_weather_remove"])
+def test_refuse_missing_maintenance_trigger(files, trigger):
+    mod, source, target = files
+    with closing(sqlite3.connect(source)) as db:
+        db.execute(f"DROP TRIGGER {trigger}")
+    with pytest.raises(ValueError, match="trigger"):
+        mod.snapshot(source, target)
+    assert not target.exists()
+
+
+def test_cannot_publish_into_database_sidecar(files):
+    mod, source, target = files
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(str(source) + suffix)
+        with pytest.raises(ValueError):
+            mod.snapshot(source, sidecar)
+        assert not sidecar.exists()

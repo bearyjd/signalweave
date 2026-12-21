@@ -91,3 +91,24 @@ def test_supervisor_heartbeat(inputs, tmp_path, monkeypatch):
         monkeypatch.setattr(pi_trial.time, "time", lambda now=now: now)
         with pytest.raises(RuntimeError):
             pi_trial.require_supervisor(heartbeat)
+
+
+def test_replaced_spool_with_reused_sequence(inputs):
+    from pi_delivery_check import check_batch
+    with pytest.raises(ValueError, match="checkpoint"):
+        check_batch([(1, "replaced", 1), (2, "new", 1)], 1, set(), previous_id="original")
+
+
+def test_monitor_rejects_stale_spool_but_allows_final_snapshot(inputs, monkeypatch):
+    import pi_delivery_check as delivery
+
+    def output(command, **kwargs):
+        return b'[[1, "old", 1]]' if command[0] == "ssh" else b"0"
+
+    monkeypatch.setattr(delivery.subprocess, "check_output", output)
+    clock = [0]
+    monkeypatch.setattr(delivery.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(delivery.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    delivery.monitor("localhost", "fixture", "core", 0, 2)
+    with pytest.raises(RuntimeError, match="no new"):
+        delivery.monitor("localhost", "fixture", "core", 60, 10)

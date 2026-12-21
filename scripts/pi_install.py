@@ -100,6 +100,8 @@ def point(root, slot, release):
 def selected(root, slot):
     link = root / slot
     if not link.is_symlink():
+        if link.exists():
+            raise ValueError("expected a release link")
         return None
     target = os.readlink(link)
     if not target.startswith("releases/") or not RELEASE.fullmatch(target[9:]):
@@ -114,9 +116,14 @@ def source_digest(base, files):
     return digest.hexdigest()
 
 
-def runtime(root, release, node):
+def runtime(root, release, node, *, initial_address=None):
     directory = root / "releases" / release
+    if directory.is_symlink() or (root / "releases").is_symlink():
+        raise ValueError("expected a local release directory")
     cfg = json.loads((directory / "runtime.json").read_text())
+    binding = initial_address or json.loads((root / "broker.json").read_text())
+    if binding != {"broker": cfg["broker"], "port": cfg["port"]}:
+        raise ValueError("release broker differs from enrollment")
     if cfg["source"] != source_digest(directory, source_files(directory)):
         raise ValueError("damaged release")
     python = cfg["python"]
@@ -155,6 +162,8 @@ def check_settings(args):
 
 def stage(root, args):
     dest = root / "releases" / args.release
+    if dest.is_symlink() or dest.parent.is_symlink():
+        raise ValueError("expected a local release directory")
     files = list(source_files())
     python = str(args.python.absolute()) if args.python else str(dest / "venv/bin/python")
     cfg = {"broker": args.broker, "port": args.port, "python": python, "source": source_digest(SOURCE, files)}
@@ -200,6 +209,13 @@ def install(args):
     path = Path.home() / ".config/systemd/user" / service
     if args.action == "install":
         check_settings(args)
+    if args.action != "run":
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise ValueError("node directory must be private and owned by this account")
+    for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "install.lock"):
+        if (root / name).is_symlink():
+            raise ValueError("linked enrollment file")
     if args.action == "run":
         current = selected(root, "current")
         if not current:
@@ -208,9 +224,6 @@ def install(args):
         python, env = runtime(root, current, node)
         os.chdir(root)
         os.execve(python, [python, "-P", "-m", "signalweave_edge.main", str(root / "edge.toml")], env)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
-        raise ValueError("node directory must be private and owned by this account")
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         old = selected(root, "current")
@@ -226,6 +239,10 @@ def install(args):
             target = args.release
             binding = root / "broker.json"
             address = {"broker": args.broker, "port": args.port}
+            if old and not binding.is_file():
+                raise ValueError("missing broker binding")
+            if (old or binding.exists()) and not (root / "edge.toml").is_file():
+                raise ValueError("missing sensor policy, restore edge.toml before upgrading")
             if binding.exists() and json.loads(binding.read_text()) != address:
                 raise ValueError("refusing to redirect an enrolled node")
             if old:
@@ -235,8 +252,6 @@ def install(args):
             material = {}
             for name, source in (("ca.crt", "ca.crt"), ("mqtt.password", node + ".password")):
                 local = root / name
-                if local.is_symlink():
-                    raise ValueError("linked credential")
                 if args.credentials:
                     data = (args.credentials / source).read_bytes()
                     if not data.strip() or (local.exists() and local.read_bytes() != data):
@@ -248,15 +263,16 @@ def install(args):
             if material:
                 ssl.create_default_context(cafile=str(args.credentials / "ca.crt"))
             stage(root, args)
-            if not binding.exists():
-                replace(binding, json.dumps(address).encode())
             for local, data in material.items():
                 replace(local, data)
             if not (root / "edge.toml").exists():
-                python, env = runtime(root, target, node)
+                # Publish the initial binding only after first-run configuration succeeds.
+                python, env = runtime(root, target, node, initial_address=address)
                 subprocess.run([python, "-P", "-m", "signalweave_edge.firstrun", "init", "--config",
                                 str(root / "edge.toml"), "--node-id", node], env=env, cwd=root, check=True,
-                               capture_output=True)
+                               capture_output=True, timeout=45)
+            if not binding.exists():
+                replace(binding, json.dumps(address).encode())
         validate(root, target, node)
         if args.stage_only:
             return {"staged": target, "active": old}

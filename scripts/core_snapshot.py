@@ -16,6 +16,8 @@ TABLES = {"events", "audit", "settings", "node_commands", "node_command_meta", "
 
 
 def offline(path: Path):
+    if path.name.endswith(("-wal", "-shm", "-journal")):
+        raise ValueError("reserved SQLite sidecar name")
     if path.is_symlink() or any(os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")):
         raise ValueError("linked path or database sidecars present")
 
@@ -27,6 +29,10 @@ def verify_db(db):
     if not TABLES <= tables or not db.execute(
             "SELECT 1 FROM settings WHERE key='rollup_weather' AND value='1'").fetchone():
         raise ValueError("requires a current, fully initialized core")
+    triggers = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='events'")}
+    if not {"rollup_weather_add", "rollup_weather_remove"} <= triggers:
+        raise ValueError("missing weather rollup trigger")
     kept = db.execute("SELECT bucket, observations, raining FROM rollup_weather ORDER BY bucket")
     if kept.fetchall() != db.execute(ROLLUP_FROM_EVENTS).fetchall():
         raise ValueError("weather rollup mismatch")

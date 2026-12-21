@@ -166,3 +166,43 @@ def test_damaged_rollback_target(installer):
     with pytest.raises(ValueError, match="damaged"):
         pi.install(args)
     assert pi.selected(root, "current") == "v2"
+
+
+def test_upgrade_preserves_missing_policy_for_recovery(installer):
+    pi, args, root, calls = installer
+    args.stage_only = False
+    pi.install(args)
+    calls.clear()
+    (root / "edge.toml").unlink()
+    args.release = "v2"
+    with pytest.raises(ValueError, match="policy"):
+        pi.install(args)
+    assert not (root / "edge.toml").exists()
+    assert pi.selected(root, "current") == "v1" and not calls
+
+
+def test_rollback_checks_original_broker(installer):
+    import json
+
+    pi, args, root, calls = installer
+    args.stage_only = False
+    pi.install(args)
+    args.release = "v2"
+    pi.install(args)
+    cfg = root / "releases/v1/runtime.json"
+    cfg.write_text(json.dumps(dict(json.loads(cfg.read_text()), broker="other.local")))
+    calls.clear()
+    args.action = "rollback"
+    with pytest.raises(ValueError, match="broker"):
+        pi.install(args)
+    assert pi.selected(root, "current") == "v2" and not calls
+
+
+def test_broken_release_pointer_does_not_reenroll(installer):
+    pi, args, root, calls = installer
+    pi.install(args)
+    (root / "current").write_text("unexpected")
+    args.release = "v2"
+    with pytest.raises(ValueError, match="link"):
+        pi.install(args)
+    assert not (root / "releases/v2").exists() and not calls

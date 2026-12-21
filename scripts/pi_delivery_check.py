@@ -31,10 +31,11 @@ print(missing)
 """
 
 
-def check_batch(rows, previous, pending):
+def check_batch(rows, previous, pending, *, previous_id=None):
     if not rows or (previous and rows[-1][0] < previous):
         raise ValueError("missing or reset spool")
-    if previous and not any(seq == previous for seq, _, _ in rows):
+    if previous and not any(seq == previous and (previous_id is None or event == previous_id)
+                            for seq, event, _ in rows):
         raise ValueError("checkpoint no longer overlaps spool")
     ids = {event for seq, event, sent in rows if seq > previous or event in pending}
     waiting = {event for seq, event, sent in rows if not sent}
@@ -53,13 +54,16 @@ def monitor(host, node, container, seconds, interval):
            host, shlex.join(["python3", "-I", "-c", REMOTE, node])]
     core = ["podman", "exec", "-i", container, "python", "-c", SERVER, node]
     start = last = time.monotonic()
-    previous, pending, confirmed = 0, set(), set()
+    previous, previous_id, pending, confirmed = 0, None, set(), set()
+    baseline = None
     while True:
         rows = json.loads(subprocess.check_output(ssh, timeout=30))
-        current, acked, pending = check_batch(rows, previous, pending)
+        current, acked, pending = check_batch(rows, previous, pending, previous_id=previous_id)
+        if baseline is None:
+            baseline = current
         if current > previous:
             last = time.monotonic()
-        previous = current
+        previous, previous_id = current, rows[-1][1]
         missing = int(subprocess.check_output(core, input=json.dumps(sorted(acked)).encode(), timeout=30))
         if missing or time.monotonic() - last > 600 or len(pending) > 1000:
             raise RuntimeError("delivery failure or no progress")
@@ -68,6 +72,8 @@ def monitor(host, node, container, seconds, interval):
         print(json.dumps({"elapsed_s": round(elapsed, 2), "distinct_verified": len(confirmed),
                           "pending": len(pending), "missing": missing}), flush=True)
         if elapsed >= seconds and not pending:
+            if seconds and current == baseline:
+                raise RuntimeError("no new spool event during timed check")
             return
         if elapsed >= seconds + 120:
             raise RuntimeError("backlog did not drain")
