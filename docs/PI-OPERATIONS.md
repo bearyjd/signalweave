@@ -89,3 +89,29 @@ issues appear together by node while Overview refreshes. The banner uses the sam
 ignored items and maintenance. It hides on a refresh failure. Check the timestamp before acting.
 The rules are private to this tab and reset at sign-out or reload. No browser notification permission,
 background delivery or external service is involved.
+
+## Commission the inputs (experimental)
+
+Use the project environment on the Pi. Stop the user service before opening a camera or radio it owns.
+These commands require explicit local execution.
+
+```sh
+python scripts/pi_inputs.py gps --seconds 30
+timeout 45 python scripts/pi_inputs.py camera --sensor cam --config /private/edge.toml --seconds 30
+python scripts/sdr_rate_check.py --strict --msps 1
+```
+
+The GPS check queries loopback gpsd and reports only the mode and elapsed time to the first fix seen
+during this check. A PPS device and synchronized system clock do not establish GPS lock or PPS discipline.
+Measure reference offset and jitter separately under sky view.
+
+The camera check requires an approved local camera entry. It applies the configured masks before
+comparing coarse contrast against the first usable view in memory. Nothing is saved. A displacement,
+weak match or low texture requires manual inspection of masks and zones. Verify the starting view
+yourself. The check cannot detect movement before it starts, and moving foreground objects may trigger
+review. No automatic recalibration occurs. Never start a second camera reader to check a live service.
+
+Run the strict radio check at each intended rate. Failure, repeated samples, overflow or an incompatible
+driver stack means leave the adapter simulated and inspect the host library, FPGA and plugin versions.
+A clean Soapy read cannot measure missing timestamps. Use the separate receive-only metadata continuity
+test and known-input calibration before relying on rates or absolute levels.
