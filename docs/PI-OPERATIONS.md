@@ -115,3 +115,13 @@ Run the strict radio check at each intended rate. Failure, repeated samples, ove
 driver stack means leave the adapter simulated and inspect the host library, FPGA and plugin versions.
 A clean Soapy read cannot measure missing timestamps. Use the separate receive-only metadata continuity
 test and known-input calibration before relying on rates or absolute levels.
+
+## Optional LAN announcement
+
+Manual addressing remains the default. On a trusted LAN with Avahi installed and a broker certificate
+covering the server's local name, run `python scripts/pi_discovery.py publish --port 8883` on the server
+in the foreground. This discloses the presence of the service and its port to that LAN. Stop it with
+Ctrl-C. On the provisioning machine run `python scripts/pi_discovery.py check --broker broker.local`
+using the independently supplied local name. A matching advertisement can be forged. The check only
+confirms an announcement exists. It never selects a destination, copies credentials or establishes
+trust. Use the same manually approved address and CA with the regular deployment command.
