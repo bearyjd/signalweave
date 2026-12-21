@@ -577,7 +577,14 @@ def logout_failure(page, tab, bad_responses: list[tuple[int, str]]) -> None:
         sign_in(page, USER, PASSWORD)
         tab("Admin")
         tab("Overview")
-        before = page.evaluate(LEFTOVERS)
+        page.evaluate("""() => {
+      document.querySelector('#alertlevel').value = 'all';
+      document.querySelector('#alertstart').value = '07:00';
+      alertReport = {nodes: [{node:'sample', issues:[{id:'sample', severity:'error'}]}]};
+      refreshAlerts();
+    }""")
+    check("handover: local alerts are on", page.inner_text("#alertbanner") == "Active alerts — sample (1)")
+    before = page.evaluate(LEFTOVERS)
         check(f"logout with {how}: the page is filled before signing out",
               {"zones-map", "storage", "audit"} <= set(before), len(before))
         page.route("**/api/logout", fail)
@@ -721,6 +728,13 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.click("#zoneadd")  # no name yet, so this leaves a message
     for box in ("cmdmsg", "retentionmsg", "datamsg"):
         page.evaluate("id => document.getElementById(id).textContent = 'left'", box)
+    page.evaluate("""() => {
+      document.querySelector('#alertlevel').value = 'all';
+      document.querySelector('#alertstart').value = '07:00';
+      alertReport = {nodes: [{node:'sample', issues:[{id:'sample', severity:'error'}]}]};
+      refreshAlerts();
+    }""")
+    check("handover: local alerts are on", page.inner_text("#alertbanner") == "Active alerts — sample (1)")
     before = page.evaluate(LEFTOVERS)
     check("handover: the admin's page is filled before signing out",
           {"presence", "zones-map", "zonemsg", "storage", "audit", "preview image"} <= set(before), len(before))
@@ -739,6 +753,9 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     hold[0] = False
     sign_in(page, VIEWER, VIEWER_PASSWORD)
     signed_out[0] = False
+    check("handover: alert rules and content reset",
+          page.input_value("#alertlevel") == "off" and not page.text_content("#alertbanner")
+          and page.input_value("#alertstart") == "22:00")
     check("handover: the second user is a viewer", page.inner_text("#whoname") == f"{VIEWER} (viewer)")
 
     left = page.evaluate(LEFTOVERS)

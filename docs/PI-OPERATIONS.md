@@ -80,3 +80,12 @@ Reconcile all subsequent deletions, consent withdrawals, policy and retention ch
 and queued events before reconnecting anything. If this cannot be done, keep the restore offline.
 Apply deletion and expiry rules to every copy, including temporary files left by an abrupt shutdown.
 Use encrypted storage and dispose of superseded copies under the same policy as the original.
+
+## Overview alerts
+
+Open **Needs attention → Overview alerts** after signing in. Choose problems only or include warnings,
+set quiet hours in browser local time and select the interval for repeat announcements. Matching active
+issues appear together by node while Overview refreshes. The banner uses the same issue list and respects
+ignored items and maintenance. It hides on a refresh failure. Check the timestamp before acting.
+The rules are private to this tab and reset at sign-out or reload. No browser notification permission,
+background delivery or external service is involved.
