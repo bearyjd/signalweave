@@ -125,3 +125,23 @@ def test_range_delete_rolls_back_with_audit(monkeypatch):
     assert core.delete_events(now, "operator", since=format_ts(now), until=format_ts(now + timedelta(days=1))) == 1
     assert not core.events() and core.verify_rollups() and core.verify_audit()
     core.close()
+
+
+@pytest.mark.sqlite_only(reason="SQLite partial index and LIKE semantics")
+def test_camera_index_preserves_order_source_case_and_custom_suffix(tmp_path):
+    core = CoreService(str(tmp_path / "index.db"), profile="lab")
+    now = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    for i, sensor in enumerate(("a-cam", "b-CAM", "c-cam", "a-other", "test_cam")):
+        event = make_event(sensor_id=sensor, node_id="node", event_type="sensor.health", when=now, adapter="a",
+                           synthetic=True, metadata={"state": "ok", "poll_ms": i})
+        assert core.ingest(json.dumps(event.to_dict()), now) == "accepted"
+
+    def queries():
+        return [core.camera_health_brief(format_ts(now), suffix, synthetic=source)
+                for suffix in ("-cam", "_cam", "-other", "") for source in (None, False, True)]
+
+    indexed = queries()
+    assert len(indexed[0]) == 3 and not indexed[1] and indexed[0] == indexed[2]
+    core.db.execute("DROP INDEX ix_camera_brief")
+    assert queries() == indexed
+    core.close()

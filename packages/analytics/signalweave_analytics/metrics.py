@@ -79,7 +79,14 @@ def incomplete_days(events: Iterable[Ev], tz: tzinfo = timezone.utc, *, now: dat
     """Days whose counts cannot be trusted: a camera reported failure, its heartbeats stopped for
     longer than `max_gap`, or the day is not over."""
     now = now or datetime.now(timezone.utc)
-    spans = [(a, b) for _, _, a, b in outages(events, now=now, sensor_suffix=sensor_suffix, max_gap=max_gap)]
+    found = outages(events, now=now, sensor_suffix=sensor_suffix, max_gap=max_gap)
+    return incomplete_days_from_outages(found, tz, now=now)
+
+
+def incomplete_days_from_outages(found: Iterable[tuple[str | None, str, datetime, datetime]],
+                                 tz: tzinfo, *, now: datetime) -> set[str]:
+    """Include both local dates of each gap and the unfinished day."""
+    spans = [(a, b) for _, _, a, b in found]
     out: set[str] = set()
     for a, b in spans + [(now, now)]:
         first, last = a.astimezone(tz).date(), b.astimezone(tz).date()
