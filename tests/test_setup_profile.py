@@ -15,6 +15,7 @@ mqtt_port = 9883
 stack = "full"
 hosts = ["sw.lan", "10.0.0.5"]
 nodes = ["porch", "yard"]
+timezone = "Europe/Berlin"
 
 [retention]
 standard = 60
@@ -34,6 +35,7 @@ wx = "none"
 def test_round_trip_is_exact_and_stable():
     p = sp.parse(FULL)
     assert p.api_port == 9443 and p.stack == "full" and p.hosts == ["sw.lan", "10.0.0.5"]
+    assert p.timezone == "Europe/Berlin"
     assert p.retention == {"standard": 60, "audit": 400} and p.sensors["wx"] == "none"
     text = sp.dumps(p)
     assert sp.parse(text) == p
@@ -59,6 +61,10 @@ def test_an_empty_profile_is_valid_and_decides_nothing():
     ('version = 1\n[server]\nhosts = ["a b"]\n', "bad_value"),
     ('version = 1\n[server]\nhosts = ["a", "a"]\n', "bad_value"),
     ('version = 1\n[server]\nnodes = ["Porch"]\n', "bad_value"),
+    ('version = 1\n[server]\ntimezone = "a b"\n', "bad_value"),
+    ('version = 1\n[server]\ntimezone = "../etc"\n', "bad_value"),
+    ('version = 1\n[server]\ntimezone = "A/B/C/D"\n', "bad_value"),
+    ("version = 1\n[server]\ntimezone = 1\n", "bad_value"),
     ("version = 1\n[retention]\naudit = 5\n", "bad_value"),
     ("version = 1\n[retention]\nstandard = 99999\n", "bad_value"),
     ("version = 1\n[retention]\nweekly = 7\n", "unknown_key"),

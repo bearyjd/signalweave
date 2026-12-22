@@ -37,6 +37,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import available_timezones
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import init_secrets  # noqa: E402  (same directory)
@@ -187,6 +188,7 @@ class Config:
     check_only: bool = False
     allow_public_bind: bool = False
     retention: dict[str, int] = field(default_factory=dict)   # days per category, from a setup profile
+    timezone: str | None = None   # None: keep what the settings file says, or UTC
 
     @property
     def env_path(self) -> Path:
@@ -568,17 +570,48 @@ def next_step_for(results: list[Result], check_only: bool) -> str:
 
 # ---------------------------------------------------------------- init (changes things)
 
+def timezone_known(name: str) -> bool:
+    return name in available_timezones() - {"localtime", "posixrules", "Factory"}  # names of files, not of places
+
+
+def image_knows_timezone(host: Host, engine: str, name: str) -> bool:
+    """Ask the image itself: core and the API stop at their start with a zone that their own files lack, and the lists
+    of two systems differ (Debian moved old names such as US/Eastern to a package that the image does not have)."""
+    got = host.run([engine, "run", "--rm", "--network", "none", IMAGE, "python", "-c",
+                    "import sys,zoneinfo;zoneinfo.ZoneInfo(sys.argv[1]);print('known')", name], timeout=60)
+    return bool(got and got[0] == 0 and got[1].strip().endswith("known"))
+
+
+def set_env_timezone(path: Path, name: str) -> bool:
+    """Change only the time zone in an existing settings file. True if the file changed."""
+    lines = path.read_text().splitlines()
+    kept = [ln for ln in lines if not ln.startswith("SW_TIMEZONE=")]
+    new = "\n".join([*kept, f"SW_TIMEZONE={name}"]) + "\n"
+    if read_env(path).get("SW_TIMEZONE") == name:
+        return False
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(new)
+    os.replace(tmp, path)
+    return True
+
+
 def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     """Non-secret compose settings. An existing file is kept as it is, unless `replace` (a certificate reissue, so the
     binds follow the new names). Returns created | kept | differs | rewritten."""
+    path = cfg.env_path
     names = wanted_names(cfg, lan)
     bind = lan or "127.0.0.1"
     lines = {"SW_SECRETS": str(cfg.secrets_dir.absolute()), "SW_MQTT_BIND": bind, "SW_API_BIND": bind,
              "SW_MQTT_PORT": str(cfg.mqtt_port), "SW_API_PORT": str(cfg.api_port),
              "SW_HOSTNAME": ",".join(names) if names else "localhost"}
+    zone = cfg.timezone or (read_env(path).get("SW_TIMEZONE") if path.exists() else None)
+    if zone:  # last, and only when one was chosen: without the line the compose file says UTC
+        lines["SW_TIMEZONE"] = zone
     text = "# Written by scripts/signalweave_init.py. Holds no secret. Use: podman-compose --env-file <this file> ...\n"
     text += "".join(f"{k}={v}\n" for k, v in lines.items())
-    path = cfg.env_path
     if path.exists():
         if path.read_text() == text:
             return "kept"
@@ -680,6 +713,11 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
 
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
     before = secrets_state(cfg.secrets_dir)
+    if cfg.timezone and start and eng and image_exists(host, eng[0]) \
+            and not image_knows_timezone(host, eng[0], cfg.timezone):
+        out.write(f"  the server image does not know the time zone {cfg.timezone}; nothing was changed. "
+                  "Use its current name, such as America/New_York for US/Eastern.\n")
+        return 1
     if reissue:
         for n in ("broker.crt", "broker.key", "api.crt", "api.key"):
             (cfg.secrets_dir / n).unlink(missing_ok=True)
@@ -688,10 +726,14 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if reissue and before != "none":
         did = "certificates reissued, secrets kept"
     out.write(f"  secrets and certificates: {did}\n")
+    zone_changed = bool(cfg.timezone and cfg.env_path.exists() and set_env_timezone(cfg.env_path, cfg.timezone))
     env_state = write_env(cfg, lan, replace=reissue)
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
         out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
+    zone_now = read_env(cfg.env_path).get("SW_TIMEZONE")
+    out.write(f"  site time zone:           {zone_now or 'UTC'}" + (" (changed)" if zone_changed else "")
+              + ("\n" if zone_now else "; set it with --timezone, for example --timezone Europe/Berlin\n"))
     if cfg.retention and (not start or not eng):
         out.write("  retention days:           not applied (the stack is not started); run this again once it runs\n")
     if not start or not eng:
@@ -715,6 +757,10 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         built = compose(host, eng, cfg, "build", env=env)
         if not built or built[0] != 0:
             out.write("The image build failed. Run it by hand to see why: podman-compose -f compose.secure.yml build\n")
+            return 1
+        if cfg.timezone and not image_knows_timezone(host, eng[0], cfg.timezone):
+            out.write(f"The server image does not know the time zone {cfg.timezone}, so the stack was not started. "
+                      "Run this again with its current name, such as America/New_York for US/Eastern.\n")
             return 1
     done = compose(host, eng, cfg, "up", "-d", env=env)
     if not done or done[0] != 0:
@@ -796,6 +842,9 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
                     help="write the choices of this run to a setup profile (no secret goes in it)")
     ap.add_argument("--retention", action="append", default=[], metavar="CATEGORY=DAYS",
                     help="keep events of a retention category this many days (repeatable; applied to a started stack)")
+    ap.add_argument("--timezone", metavar="AREA/CITY",
+                    help="the site's time zone, for days, hours and times on the dashboard (default UTC); on an "
+                    "existing install it changes only this setting")
     ap.add_argument("--project", default=PROJECT, help="compose project name (default signalweave)")
     ap.add_argument("--api-port", type=int, help="default 8443")
     ap.add_argument("--mqtt-port", type=int, help="default 8883")
@@ -825,7 +874,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
 def choices(a: argparse.Namespace):
     """The setup profile (if any) with the command line on top: what is typed wins, lists are joined."""
     given = sp.Profile(api_port=a.api_port, mqtt_port=a.mqtt_port, stack=a.stack, hosts=list(dict.fromkeys(a.host)),
-                       nodes=list(dict.fromkeys(a.node)))
+                       nodes=list(dict.fromkeys(a.node)), timezone=a.timezone)
     for item in a.retention:
         key, _, days = item.partition("=")
         try:
@@ -848,10 +897,14 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     except sp.ProfileError as exc:
         out.write(f"{exc}\n")
         return 1
+    if chosen.timezone is not None and not timezone_known(chosen.timezone):
+        out.write("Unknown time zone. Use a name of the time zone database, such as Europe/Berlin or "
+                  "America/New_York (timedatectl list-timezones lists them). Nothing was changed.\n")
+        return 1
     cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=chosen.hosts, nodes=chosen.nodes,
                  api_port=chosen.api_port or 8443, mqtt_port=chosen.mqtt_port or 8883, profile=chosen.stack or "server",
                  project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check,
-                 allow_public_bind=a.allow_public_bind, retention=chosen.retention)
+                 allow_public_bind=a.allow_public_bind, retention=chosen.retention, timezone=chosen.timezone)
     if a.check:
         results = preflight(host, cfg)
         if a.json:
@@ -863,7 +916,7 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         # the node ids and sensors of a profile read here pass through, so one file can serve server and edge
         keep = sp.Profile(api_port=cfg.api_port, mqtt_port=cfg.mqtt_port, stack=cfg.profile, hosts=chosen.hosts,
                           nodes=chosen.nodes, retention=chosen.retention, node_id=chosen.node_id,
-                          sensors=chosen.sensors)
+                          sensors=chosen.sensors, timezone=chosen.timezone)
         try:
             state = sp.write(a.save_profile, keep)
         except (sp.ProfileError, OSError) as exc:
