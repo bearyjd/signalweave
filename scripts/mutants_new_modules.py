@@ -103,6 +103,32 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "history:<module>:const:1000#1":
+        "the batch size of an export: a tuning value, any size gives the same rows",
+    "history:Position:const:1#1":
+        "row numbers start at 1: every number below 0 means the same",
+    "history:page:const:1#1":
+        "one row more is read to see whether there is a next page; two more tell the same",
+    "history:batches:const:1#1":
+        "row numbers start at 1: every number below 0 is before the first",
+    "cursors:<module>:const:16#1":
+        "a longer nonce; `seal` and `open` use the same constant",
+    "cursors:Cursors.__init__:const:32#1":
+        "a longer random key",
+    "cursors:Cursors.__init__:const:32#2":
+        "a longer random key",
+    "cursors:Cursors._mask:const:32#1":
+        "the 51 bytes of a position need two blocks either way",
+    "cursors:Cursors.seal:const:1#1":
+        "any negative number reads back as none",
+    "cursors:Cursors.seal:const:1#2":
+        "any negative number reads back as none",
+    "cursors:Cursors.open:const:4#1":
+        "the decoder ignores padding beyond what it needs, and every token has the same length",
+    "cursors:Cursors.open:const:0#2":
+        "row numbers start at 1: 0 never occurs",
+    "cursors:Cursors.open:cmp:row < 0#1":
+        "row numbers start at 1: 0 never occurs",
     "restart_guard:backoff_s:const:10#1":
         "the exponent is capped at 10 and the cap (300 s) is reached at 5: 11 gives the same",
     "restart_guard:RestartGuard._write:bool:os.path.dirname(self.path) or '.'#1":

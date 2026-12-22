@@ -117,6 +117,24 @@ def test_events_that_arrive_between_two_pages_are_returned_once_and_marked_late(
     assert page.events == [] and not page.more
 
 
+def test_one_event_that_arrives_before_the_last_page_is_announced():
+    core = CoreService()
+    store(core, *[ev(DAY, eid=f"event-{i:03d}") for i in range(3)])
+    page = history.page(core, ALL, 2)
+    store(core, ev(DAY, eid="late-one"))
+    page = history.page(core, ALL, 2, position=page.position)
+    assert ids(page.events) == ["event-002"] and page.more and not page.late
+    page = history.page(core, ALL, 2, position=page.position)
+    assert ids(page.events) == ["late-one"] and page.late and not page.more
+
+
+def test_an_export_loses_nothing_where_a_batch_ends_between_equal_times():
+    core = CoreService()
+    store(core, *[ev(DAY, eid=f"event-{i:03d}") for i in range(7)])
+    batches = [ids(b) for b in history.batches(core, ALL, 3)]
+    assert batches == [[f"event-{i:03d}" for i in part] for part in ((0, 1, 2), (3, 4, 5), (6,))]
+
+
 def test_a_list_opened_on_an_empty_day_finds_what_arrives_later():
     core = CoreService()
     page = history.page(core, ALL, 5)
@@ -386,7 +404,8 @@ def test_the_audit_log_does_not_repeat_what_was_typed_as_a_type_or_an_identifier
     assert exports(db)[0][1]["type"] is True and exports(db)[0][1]["sensor"] == "[redacted]"
 
 
-@pytest.mark.parametrize("bad", ["=1+1", "+1", "-1", "@SUM(A1)", "\t=1", "\r=1", "  =1", "\n=1", "\uff1d1", "-2+3"])
+@pytest.mark.parametrize("bad", ["=1+1", "+1", "-1", "@SUM(A1)", "\tplain", "\rplain", "\t=1",
+                                 "\r=1", "  =1", "\n=1", "\uff1d1", "-2+3"])
 def test_cells_a_spreadsheet_could_run_are_text(bad):
     assert cell(bad) == "'" + bad
 
