@@ -556,9 +556,9 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
   flapping and is removed only after 10 minutes of ok.
 - A node that has been seen stays "offline" until it reports again, however long it is silent: 7 days of silence, or
   retention removing its old status reports or all its events, does not turn it healthy, and it still counts in
-  `nodes_seen`. "Nothing is currently flagged" is shown only when no node is silent and no item is raised. The one way to stop seeing such
-  a node is an admin ignore (up to 168 hours; it is shown under "Ignored", never as "Nothing is currently flagged"); there is no
-  "forget this node" action yet.
+  `nodes_seen`. "Nothing is currently flagged" is shown only when no node is silent and no item is raised. An admin can ignore such
+  a node (up to 168 hours; it is shown under "Ignored", never as "Nothing is currently flagged") or forget it (Looking
+  after nodes, below).
 - Likewise a sensor that is on the list (failed, erroring or quiet) stays there, whatever the age of its last health
   report, until it reports ok again; an edge sends health only when a state changes. Only an admin ignore (up to
   168 hours) stops showing a sensor that was removed for good. "Nothing is currently flagged" is not a promise: a
@@ -773,3 +773,24 @@ are stored, and when each consent ends. Admins get "Privacy controls" on the Adm
 - *Forget* deletes events for a time range, a sensor or a zone. Press Count first (nothing is changed or logged), then
   Forget; the deletion is refused if the count changed in between and is recorded in the audit log as `privacy.forgotten`.
   Backups made earlier still hold the data.
+
+## Certificate expiry
+
+The dashboard warns ("Worth a look") 30 days before the CA, dashboard or broker certificate ends. The dashboard and
+broker certificates last 825 days: `python3 scripts/signalweave_init.py --reissue-certs` replaces them and keeps the CA.
+The CA lasts 1825 days and nothing renews it: a new CA means a new secrets directory's `ca.crt` on every node and in
+every browser that trusts it. Plan it before the warning.
+
+## Looking after nodes
+
+- **Forget** (Admin, Nodes table): hides an offline node until it sends anything again. Events are kept. Its broker
+  login still works; to revoke it run `python3 scripts/init_secrets.py secrets --revoke <node>` and restart the broker.
+  A forgotten camera's history is kept, so the days it was down before being forgotten still count as incomplete;
+  the days after do not. Forget is refused while core is putting off or refusing the node's messages for its clock,
+  its rate or its consent. A node whose messages are refused for another reason (a bad label, for one) can still be
+  forgotten, and its next message brings it back, so it may come and go from the list.
+  A core snapshot taken before this feature does not pass the new `verify`: take a new one after upgrading.
+- **What can I see**: what core has on record about a node. It cannot see the node or the network.
+- **Sensors, last 24 hours** (Overview): by when core received, so a backlog delivered late shows the outage as silent.
+  A cell is silent when core heard nothing from that sensor itself (each working sensor sends a heartbeat every 5
+  minutes); a failure stays shown while the node is heard, because an edge reports it once.

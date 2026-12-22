@@ -63,3 +63,10 @@ td .simbadge, .stats .simbadge { margin-left:0; }
 .zonemap .suggestion { fill: #bf8700; fill-opacity: 0.12; stroke: #bf8700; stroke-width: 2; stroke-dasharray: 8 5; }
 .zonemap .suggestlabel { font-size: 12px; fill: #7a5900; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
 #zonesuggestlist { padding-left: 1.2rem; margin: .3rem 0; }
+.striprow { display:flex; gap:.5rem; align-items:center; margin:.25rem 0; }
+.stripname { flex:0 0 18rem; overflow-wrap:anywhere; }
+.strip { flex:1; display:flex; height:1rem; min-width:0; }
+.strip .cell { flex:1; min-width:0; }
+.cell.ok { background:var(--good); } .cell.degraded { background:#d29922; } .cell.failed { background:var(--bad); }
+.cell.disabled, .cell.unknown { background:var(--muted); }
+.cell.silent { background:repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 4px); }

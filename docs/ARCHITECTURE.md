@@ -872,3 +872,26 @@ the selected interpreter, source digest and policy before starting. The digest c
 Trust rests on the administrator, checkout, SSH channel and local account. Keep the instance counter,
 spool and policy across releases. Switching back requires compatibility with those files. Operators
 verify delivery separately because the edge must be able to start while disconnected.
+
+### ADR-0024: Forgetting a node hides it until it speaks
+
+Accepted (2026-12-22, experimental). An admin may forget a node that core has not heard for the silence window
+(15 minutes). It leaves the needs-attention list, the node, sensor, adapter and zone views and what is derived from
+them. Its stored events, audit records and settings history stay; its attention, ignore and maintenance rows are
+dropped.
+
+**Coming back.** The only state is one row, and core deletes it when anything arrives from the node: stored,
+redelivered, deferred, rate limited or rejected (where the transport vouches for the sender). No clock, age or row
+number is involved, so a restart or a clock step cannot keep a live node hidden. After an event is stored core looks
+again; on PostgreSQL that second look waits for the attention lock, because a forget that began before the insert
+committed may not have seen it, and its own row is not visible until it commits (SQLite runs one writer at a time).
+The cost: on PostgreSQL every stored event waits for that lock, so ingest queues behind attention writes (not measured;
+the backend is experimental).
+
+**Counts.** A forgotten camera's open outage ends when it was forgotten, not at its last report: the days it was down
+stay incomplete, and the days after are not held against the counts.
+
+**Not revocation.** The node's broker account still works. Revoking is a separate step on the server
+(`scripts/init_secrets.py <secrets> --revoke <node>`), because the API holds no broker secrets.
+
+**Cost of reversing.** Low: drop the table and the three routes.

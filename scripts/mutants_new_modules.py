@@ -82,6 +82,18 @@ TARGETS: dict[str, Target] = {
                            ("parse", "choices", "main", "write_env", "read_env", "wanted_names", "used_node_ids",
                             "nearest_existing",
                             "disk_checks", "set_retention", "next_step_for", "secrets_state")),
+    "nodecare": Target("apps/core/signalweave_core/nodecare.py",
+                       ("tests/test_node_views.py", "tests/test_node_care_api.py", "tests/test_gaps_node_care.py")),
+    "forget": Target("apps/core/signalweave_core/attention.py",
+                     ("tests/test_node_forget.py", "tests/test_node_care_api.py", "tests/test_attention_api.py",
+                      "tests/test_attention.py", "tests/test_attention_time.py", "tests/test_attention_fuzz.py",
+                      "tests/test_gaps_node_care.py"),
+                     ("forget", "restore", "forgotten", "_without_forgotten", "_clock_nodes", "_nodes")),
+    "forget_core": Target("apps/core/signalweave_core/service.py",
+                          ("tests/test_node_forget.py", "tests/test_node_care_api.py", "tests/test_node_views.py",
+                           "tests/test_gaps_node_care.py"),
+                          ("forgotten_nodes", "forgotten_since", "_heard_again", "_clear_forgotten",
+                           "turned_away_since")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -169,6 +181,24 @@ EQUIVALENT: dict[str, str] = {
     "privacy_surface:_clock:const:0#3": "the branch above takes every step up to a week, so a positive step here is "
                                         "above a week anyway",
     "restart_guard:RestartGuard._ok:ret:return False#1": "None (the mutant's value) is as falsy as False",
+    "nodecare:<module>:const:4#1": "failed is already the highest rank: 5 keeps the order",
+    "nodecare:timeline:const:19#2":
+        "a 19-character receipt time is at most the top with its Z exactly when it is at most the top without it",
+    "nodecare:timeline:drop:sensors.sort(key=lambda s: (s['node_id'], s['sensor_id']))#1":
+        "sensor_status lists the pairs in that order already (`_sensors` walks them by MIN); the sort keeps the "
+        "order if that ever changes",
+    "forget:Attention.forget:swap:witnesses.pop(iid, None)#1":
+        "the in-memory copy and the table are separate: the order of the two removals is not visible",
+    "forget:Attention.forget:swap:self.db.execute('DELETE FROM attention_issues WHERE issue_id=?', (iid,#1":
+        "two deletes of different tables in one transaction",
+    "forget:Attention.forget:swap:self._put_witnesses(witnesses)#1":
+        "two writes of different rows in one transaction",
+    "forget:Attention.forget:swap:self.db.execute('DELETE FROM attention_maintenance WHERE node_id=?', (#1":
+        "two deletes of different tables in one transaction",
+    "forget:Attention.forget:swap:self.db.execute('INSERT INTO attention_forgotten VALUES (?,?,?)', (nod#1":
+        "the insert and the audit lock are in one transaction: the row is not visible before the commit either way",
+    "forget_core:CoreService._heard_again:guard:if not self.db.execute('SELECT 1 FROM attention_forgotten WHERE "
+    "node_i#1": "without it an empty transaction looks again and finds nothing: only slower",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

@@ -540,11 +540,40 @@ async function drawProgress() {
 }
 // ---- end of first run and simulated data -------------------------------------------------------------------------
 
+// One strip per sensor: the state is in the class (colour and pattern) and in each cell's title; the row's label says
+// the same in words for a screen reader.
+function drawTimeline(t) {
+  const box = $("#timeline");
+  box.replaceChildren();
+  if (!t.sensors.length) { box.append(el("p", "No data yet.", "muted")); return; }
+  const start = Date.parse(t.start), step = t.cell_minutes * 60000;
+  const at = (i) => new Date(start + i * step).toISOString().slice(11, 16) + "Z";
+  for (const s of t.sensors) {
+    const row = el("div", null, "striprow"), name = el("span", null, "stripname");
+    name.append(el("span", `${s.node_id} / ${s.sensor_id}`));
+    if (s.synthetic) name.append(simBadge());
+    const strip = el("div", null, "strip"), count = {};
+    s.cells.forEach((state, i) => {
+      count[state] = (count[state] || 0) + 1;
+      const c = el("span", null, `cell ${state}`);
+      c.title = `${at(i)} ${state}`;
+      strip.append(c);
+    });
+    strip.setAttribute("role", "img");
+    strip.setAttribute("aria-label", `${s.node_id} ${s.sensor_id}, last 24 hours: ` + Object.entries(count)
+      .map(([k, n]) => `${k} ${n * t.cell_minutes} minutes`).join(", "));
+    row.append(name, strip);
+    box.append(row);
+  }
+}
+
 async function overview() {
-  const [sensors, vision, health, audits, firstSummary, attention] = await Promise.all([
+  const [sensors, vision, health, audits, firstSummary, attention, strips] = await Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300&skip_states=ok,disabled&keep=50"),
     api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1"),
-    api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; })]);
+    api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; }),
+    api("/api/sensors/timeline").catch((e) => { rethrowSignedOut(e); return null; })]);  // a side card: may fail alone
+  if (strips) drawTimeline(strips);
   api("/api/privacy").then(drawPrivacy).catch(() => {});  // a side card: its failure must not stop the page
   if (attention) await drawAttention(attention);
   else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
@@ -777,23 +806,45 @@ async function admin() {
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
   if (me.role === "viewer") {
     $("#storage").replaceChildren(el("caption", "Requires the operator role."));
-    ["#nodes", "#adapters", "#commands", "#pushresults"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
+    ["#nodes", "#forgotten", "#adapters", "#commands", "#pushresults"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
+    $("#forgottenbox").hidden = true;
+    $("#diagnostic").replaceChildren();
     return;
   }
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
-  const [commands, pushes] = await Promise.all([api("/api/commands"), api("/api/pushes")]);
+  const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
+    api("/api/nodes/forgotten")]);
   const nodeData = (id) => {  // simulated if any of the node's sensors is; "real" only when all are known and real
     const mine = adapters.filter((a) => a.node_id === id), sim = mine.filter((a) => a.synthetic).length;
     if (!mine.length) return "unknown";
     const td = el("td"); if (sim) td.append(simBadge()); if (sim < mine.length) td.append(el("span", sim ? " and real" : "real"));
     return td;
   };
-  table($("#nodes"), ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog", "Data"], nodes.map((n) => [
-    el("td", n.conflict ? `${n.node_id}: two edges are using this node id` : n.node_id, n.conflict ? "bad" : ""),
-    el("td", n.reported ? `${when(n.reported)}${n.stale ? " (silent)" : ""}` : "never", n.stale ? "bad" : n.reported ? "good" : "muted"),
-    n.remote_settings === null ? "unknown" : n.remote_settings ? "on" : "off",
-    n.commands_refused ?? "unknown", n.spool_backlog ?? "unknown", nodeData(n.node_id)]));
+  const nodeHead = ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog", "Data"];
+  if (me.role === "admin") nodeHead.push("");
+  table($("#nodes"), nodeHead, nodes.map((n) => {
+    const row = [
+      el("td", n.conflict ? `${n.node_id}: two edges are using this node id` : n.node_id, n.conflict ? "bad" : ""),
+      el("td", n.reported ? `${when(n.reported)}${n.stale ? " (silent)" : ""}` : "never", n.stale ? "bad" : n.reported ? "good" : "muted"),
+      n.remote_settings === null ? "unknown" : n.remote_settings ? "on" : "off",
+      n.commands_refused ?? "unknown", n.spool_backlog ?? "unknown", nodeData(n.node_id)];
+    if (me.role === "admin") {
+      const td = el("td");
+      if (n.stale !== false) {
+        const b = el("button", "Forget", "quiet"); b.type = "button"; b.setAttribute("aria-label", `Forget ${n.node_id}`);
+        b.onclick = () => forgetNode(n.node_id);
+        td.append(b);
+      }
+      row.push(td);
+    }
+    const why = el("button", "What can I see", "quiet"); why.type = "button";
+    why.setAttribute("aria-label", `What can I see about ${n.node_id}`);
+    why.onclick = () => showDiagnostic(n.node_id);
+    row[0].append(document.createTextNode(" "), why);
+    return row;
+  }));
+  drawForgotten(forgotten);
   const head = ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"];
   if (me.role === "admin") head.push("");
   table($("#adapters"), head, adapters.map((a) => {
@@ -830,6 +881,42 @@ async function admin() {
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
   table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
+}
+
+// Forgetting hides a silent node until it sends something again (ADR-0024). The broker login is not touched.
+async function forgetNode(node) {
+  if (!confirm(`Forget ${node}? It leaves the node lists until it sends something again. Stored events are kept, and its broker login still works: to revoke that, run scripts/init_secrets.py <secrets> --revoke ${node}.`)) return;
+  await changeForgotten("/api/nodes/forget", node);
+}
+async function showDiagnostic(node) {
+  const box = $("#diagnostic");
+  $("#nodemsg").textContent = "";
+  try {
+    const d = await api(`/api/nodes/${encodeURIComponent(node)}/diagnostic`);
+    const ul = el("ul");
+    d.lines.forEach((l) => ul.append(el("li", l.text)));
+    box.replaceChildren(el("h3", `What core can see about ${d.node}`), ul);
+  } catch (e) { rethrowSignedOut(e); $("#nodemsg").textContent = `Could not look: ${e.message}`; }
+}
+async function changeForgotten(path, node) {
+  const msg = $("#nodemsg");
+  msg.textContent = "";
+  try { await api(path, { method: "POST", body: JSON.stringify({ node }) }); attentionShown = null; await admin(); }
+  catch (e) { rethrowSignedOut(e); msg.textContent = `Could not change that: ${e.message}`; }
+}
+function drawForgotten(list) {
+  $("#forgottenbox").hidden = !list.length;
+  const head = ["Node", "Forgotten", "By"];
+  if (me.role === "admin") head.push("");
+  table($("#forgotten"), head, list.map((f) => {
+    const row = [f.node, when(f.since), f.by];
+    if (me.role === "admin") {
+      const b = el("button", "List again", "quiet"); b.type = "button"; b.setAttribute("aria-label", `List ${f.node} again`);
+      b.onclick = () => changeForgotten("/api/nodes/restore", f.node);
+      const td = el("td"); td.append(b); row.push(td);
+    }
+    return row;
+  }));
 }
 
 // The two tables a settings command changes. Shared by admin() and the pending-command poll, which redraws only these.
@@ -1000,8 +1087,9 @@ function forget() {
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
-    "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
-  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, .admin").forEach((n) => (n.hidden = true));
+    "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg",
+    "#timeline", "#nodemsg", "#diagnostic", "#forgotten"].forEach((s) => $(s).replaceChildren());
+  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   attentionShown = null;
   attentionAsOf = null;

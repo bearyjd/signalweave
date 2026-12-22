@@ -72,6 +72,12 @@ exactly one of two places, and only `_rebase` moves a stored time; only `_age` t
                                                                 reports arrive after a step back; a raised one stands
                                                                 (rule 2)
   audit stamps of attention.ignored etc.  wall clock             written only, never read
+  attention_forgotten.at                  list `now`, stored     never read for an age here: a forgotten node returns
+                                                                when it sends something. Not moved: the outage count
+                                                                (`core.forgotten_since`, metrics.outages) ends a
+                                                                forgotten camera's outage there, capped at `now`, so a
+                                                                step back cannot extend it and a step forward ends it
+                                                                early by at most the step
 
 A new time fact must be added to this table, to `_rebase` (or be derived from a row that is), and to
 scripts/attention_mutants.py (a mutant that leaves it out), and tests/test_attention_fuzz.py (family 5) must move it.
@@ -319,6 +325,10 @@ class Arrival(NamedTuple):
     event: str = ""  # the event's id (its witness: row numbers are freed when retention removes rows)
 
 
+class StillReporting(Exception):
+    """A node that was heard recently cannot be forgotten."""
+
+
 class Attention:
     def __init__(self, core: Any, thresholds: Thresholds | None = None):
         self.core = core
@@ -334,7 +344,8 @@ class Attention:
             "WITH RECURSIVE n(x) AS (SELECT MIN(node_id) FROM events UNION ALL "
             "SELECT (SELECT MIN(node_id) FROM events WHERE node_id > n.x) FROM n WHERE x IS NOT NULL) "
             "SELECT x FROM n WHERE x IS NOT NULL").fetchall()
-        return [r[0] for r in rows]
+        forgotten = self.core.forgotten_nodes()
+        return [r[0] for r in rows if r[0] not in forgotten]
 
     def _health_sensors(self) -> list[tuple[str, str]]:
         """Every (node, sensor) that has a health report, in order: one index seek per sensor (a loose scan of the
@@ -429,11 +440,12 @@ class Attention:
         out: dict[str, datetime] = {}
         seen: set = set()
         stamps = self._stamps()
+        forgotten = {redact(n)[:64] for n in self.core.forgotten_nodes()}
         for rid, detail in self.core.db.execute(
                 "SELECT id, detail FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
             d = json.loads(detail)
             node = d.get("node")
-            if node in seen:
+            if node in seen or node in forgotten:
                 continue  # only the newest record of a node says anything
             seen.add(node)
             stamp = stamps.get(f"audit:{rid}")  # the list's copy of the record's time (`_observe`), never the record's
@@ -855,6 +867,7 @@ class Attention:
             return
         with self.db:
             self.core.storage.begin_write("attention")
+            wanted = self._without_forgotten(wanted)  # a forget may have landed since the conditions were read
             raise_, touch, reset, drop, expired = self._plan(now, wanted)
             for c in raise_:
                 self.db.execute("INSERT INTO attention_issues VALUES (?,?,?,?,?,?,NULL)",
@@ -876,6 +889,21 @@ class Attention:
                 witnesses.pop(iid, None)
             witnesses.update(changed)
             self._put_witnesses({k: v for k, v in witnesses.items() if k not in drop})
+
+    def _without_forgotten(self, wanted: dict[str, Condition]) -> dict[str, Condition]:
+        forgotten = self.core.forgotten_nodes()
+        out = {}
+        for iid, c in wanted.items():
+            if c.node in forgotten:
+                continue
+            if c.cause == "ingest_silent" and c.witness:
+                left = [n for n in c.witness["nodes"] if n not in forgotten]
+                if not left:
+                    continue
+                marks = {n: m for n, m in c.witness["marks"].items() if n not in forgotten}
+                c = Condition(c.node, c.sensor, c.cause, c.since, c.bad_s, witness={"nodes": left, "marks": marks})
+            out[iid] = c
+        return out
 
     def _witness_changes(self, wanted: dict[str, Condition], raising: set[str] = frozenset()) -> dict[str, dict]:
         """The witnesses to store: for an item that is wanted now on its own evidence (rule 2), what had arrived."""
@@ -1071,6 +1099,55 @@ class Attention:
         return [{"node": n, "sensor": s or None, "by": by, "until": format_ts(until),
                  "text": maintenance_text(until)}
                 for (n, s), (by, until) in sorted(self._maintained(now).items())]
+
+    # -- forget a node (admin, ADR-0024) ----------------------------------------------------------------
+    def forget(self, node: str, now: datetime, actor: str, wall: datetime | None = None) -> None:
+        """Leave a silent node out of the list and the node views until it sends something again. Its events stay
+        and its broker login is untouched. KeyError: core knows no such node; StillReporting: it was heard within
+        `stale_after_s`. `now` is the list's time base; the audit record is stamped `wall` (default `now`)."""
+        with self.db:
+            self.core.storage.begin_write("attention")
+            last = self._last_event(node)
+            if not node or not (last or self.db.execute(
+                    "SELECT 1 FROM attention_issues WHERE node_id=?", (node,)).fetchone()):
+                raise KeyError(node)
+            if last and _age(now, last.at) <= self.th.stale_after_s \
+                    or self.core.turned_away_since(node, now - timedelta(seconds=self.th.stale_after_s)):
+                raise StillReporting(node)
+            gone = [r[0] for r in self.db.execute("SELECT issue_id FROM attention_issues WHERE node_id=?", (node,))]
+            witnesses = self._witnesses()
+            # a server item stands for the nodes that went silent together: it no longer counts this one
+            for iid, cause in self.db.execute("SELECT issue_id, cause FROM attention_issues").fetchall():
+                was = witnesses.get(iid)
+                if cause == "ingest_silent" and was and node in was.get("nodes", []):
+                    was["nodes"] = [n for n in was["nodes"] if n != node]
+                    was.get("marks", {}).pop(node, None)
+                    if not was["nodes"]:
+                        gone.append(iid)
+            for iid in gone:
+                witnesses.pop(iid, None)
+                self.db.execute("DELETE FROM attention_issues WHERE issue_id=?", (iid,))
+                self.db.execute("DELETE FROM attention_ignored WHERE issue_id=?", (iid,))
+            self._put_witnesses(witnesses)
+            self.db.execute("DELETE FROM attention_maintenance WHERE node_id=?", (node,))
+            self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,))
+            self.db.execute("INSERT INTO attention_forgotten VALUES (?,?,?)", (node, actor, format_ts(now)))
+            self.core.storage.begin_write("audit")
+            self.core._audit_row(wall or now, "node.forgotten", {"by": actor, "node": redact(node)[:64]})
+
+    def restore(self, node: str, now: datetime, actor: str) -> bool:
+        """List a forgotten node again. False if it was not forgotten. `now` stamps the audit record."""
+        with self.db:
+            self.core.storage.begin_write("attention")
+            removed = self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,)).rowcount
+            if removed:
+                self.core.storage.begin_write("audit")
+                self.core._audit_row(now, "node.restored", {"by": actor, "node": redact(node)[:64]})
+        return bool(removed)
+
+    def forgotten(self) -> list[dict[str, Any]]:
+        return [{"node": n, "by": by, "since": since} for n, by, since in self.db.execute(
+            "SELECT node_id, actor, at FROM attention_forgotten ORDER BY node_id")]
 
     # -- ignore (admin) ---------------------------------------------------------------------------------
     def _raised(self, iid: str) -> tuple | None:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -14,7 +15,7 @@ from zoneinfo import ZoneInfo
 from signalweave_analytics import arrivals_by_day, baseline_drift, incomplete_days, local_time
 from signalweave_events import format_ts
 
-from .advisories import drift_item, restart_loops
+from .advisories import cert_items, drift_item, restart_loops
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import CoreService
@@ -46,8 +47,8 @@ def drift_for(core: CoreService, now: datetime, tz: ZoneInfo) -> dict:
         since = format_ts(now - timedelta(days=120))
         evs = core.events(prefix="vision.", since=since, synthetic=False) + core.camera_health_brief(since,
                                                                                                     synthetic=False)
-        value = baseline_drift(arrivals_by_day(evs, tz), incomplete_days(evs, tz, now=now),
-                               today=now.astimezone(tz).date())
+        skip = incomplete_days(evs, tz, now=now, retired=core.forgotten_since())
+        value = baseline_drift(arrivals_by_day(evs, tz), skip, today=now.astimezone(tz).date())
     except Exception:  # noqa: BLE001 - an extra check must never stop the other states
         logging.getLogger("signalweave.core").exception("the baseline drift check failed")
         value = {"status": "not_enough_data"}
@@ -84,7 +85,7 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
     values |= {"attention_errors": report["counts"]["error"], "attention_warnings": report["counts"]["warning"],
                "in_maintenance": report["counts"]["maintenance"],
                "restart_loops": len(loops)}
-    values["advisories"] = len(loops) + len(drift_item(drift_for(core, now, tz)))
+    values["advisories"] = len(loops) + len(drift_item(drift_for(core, now, tz))) + len(cert_items(os.environ, now))
     out = []
     for key, name in {**SENSORS, **ATTENTION_SENSORS}.items():
         uid = f"signalweave_{key}"
@@ -99,12 +100,19 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
     standing = values["attention_errors"] or values["attention_warnings"] or values["advisories"]
     out.append((f"{PREFIX}/{ATTENTION_PROBLEM}", "ON" if standing else "OFF"))
     latest: dict[str, dict] = {}
+    newest: dict[str, dict] = {}  # from any node: a withdrawal is not undone by forgetting the node that sent it
+    forgotten = core.forgotten_nodes()
     for e in core.events("presence.enrolled_device", synthetic=False):
-        latest[e["metadata"]["enrollment_ref"]] = e["metadata"]
-    for ref, meta in latest.items():
+        newest[e["metadata"]["enrollment_ref"]] = e["metadata"]
+        if e["node_id"] not in forgotten:
+            latest[e["metadata"]["enrollment_ref"]] = e["metadata"]
+    for ref in sorted(newest):
+        meta = None if newest[ref].get("withdrawn") else latest.get(ref)
         uid = f"signalweave_presence_{ref}"
         config_topic, state_topic = f"homeassistant/binary_sensor/{uid}/config", f"{PREFIX}/presence/{ref}"
-        if meta.get("withdrawn"):  # an empty retained message removes the entity and its last state
+        # an empty retained message removes the entity and its last state: a device whose newest report from any node
+        # is a withdrawal, or one that only forgotten nodes reported (not current; back when a node reports it again)
+        if meta is None or meta.get("withdrawn"):
             out += [(config_topic, ""), (state_topic, "")]
             continue
         out.append((config_topic, json.dumps(

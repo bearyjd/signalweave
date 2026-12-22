@@ -107,6 +107,7 @@ touched. The text is a sentence with whole numbers filled in; nothing a node wro
 |---|---|---|
 | `restart_loop` | warning | the node's latest `node.status` says `restarts_recent` is 2 or more (the edge's loop guard, restart_guard.py); not shown for a node that is silent (`node_offline`) or in maintenance, whose last report is not news |
 | `baseline_drift` | warning | experimental. Over the last 120 days of real arrivals, the last 14 usable days differ from the weekday medians of the history before them by at least half in both of their weeks, in the same direction, and by at least 20 arrivals; needs 28 earlier usable days and 3 of each weekday. It says the baseline may be out of date, not why. Computed at most every 5 minutes |
+| `cert_expiring` | warning | the CA, dashboard or broker certificate ends within 30 days or has ended, by the server's clock. Nodes sign in with passwords and have no certificate |
 
 Prometheus (`/metrics`, token) and the Home Assistant states count these and the list in fixed names (docs/DEPLOYMENT.md,
 Metrics); the learned RF baseline (`GET /api/rf/baseline`, experimental) is its own answer, not an advisory.

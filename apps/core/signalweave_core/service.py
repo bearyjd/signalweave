@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS attention_ignored (
 CREATE TABLE IF NOT EXISTS attention_maintenance (
   node_id TEXT NOT NULL, sensor_id TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL, expires TEXT NOT NULL,
   PRIMARY KEY (node_id, sensor_id));
+CREATE TABLE IF NOT EXISTS attention_forgotten (
+  node_id TEXT PRIMARY KEY, actor TEXT NOT NULL, at TEXT NOT NULL);
 """
 
 # Rain per 15 minutes of UTC (ADR-0015). Triggers keep it, so that no delete can leave a total behind:
@@ -301,6 +303,8 @@ class CoreService:
         return admitted
 
     def _ingest(self, payload: bytes | str, now: datetime, source_node: str | None) -> str:
+        if source_node is not None:
+            self._heard_again(source_node, now)
         if source_node is not None and not self._admit(source_node, now):
             return self._defer(now, source_node, "rate_limit")
         if len(payload) > MAX_PAYLOAD:
@@ -319,6 +323,8 @@ class CoreService:
             return self._reject(now, "schema_invalid", {"fields": fields}, d.get("event_id"))
         if source_node is not None and d["node_id"] != source_node:
             return self._reject(now, "node_mismatch", {"source": redact(source_node)[:64]}, d["event_id"])
+        if source_node is None:
+            self._heard_again(d["node_id"], now)
         # Defence in depth: core re-enforces the privacy policy independent of the edge.
         reason = permitted(d, self.profile)
         kind = d["event_type"] if d["event_type"] in EVENT_TYPES else "unregistered"
@@ -345,6 +351,7 @@ class CoreService:
                  int(d["provenance"]["synthetic"]), format_ts(now), json.dumps(d)))
             if presence and d["metadata"].get("withdrawn") is True:  # also on redelivery
                 removed = self._erase_presence(d)
+        self._heard_again(d["node_id"], now, settle=True)  # again: a forget may have landed since the first look
         if removed:
             self.audit(now, "presence.withdrawn", {"node": d["node_id"], "removed": removed})
             self._truncate_wal()
@@ -355,6 +362,52 @@ class CoreService:
         outcome = "accepted" if cur.rowcount else "duplicate"
         self.counters[outcome] += 1
         return outcome
+
+    # -- forgotten nodes (ADR-0024) -----------------------------------------
+    def forgotten_nodes(self) -> set[str]:
+        """Nodes an admin has forgotten: left out of node views until they send something."""
+        return {r[0] for r in self.db.execute("SELECT node_id FROM attention_forgotten")}
+
+    def forgotten_since(self) -> dict[str, datetime]:
+        """Forgotten nodes and when each was forgotten, on the list's time base."""
+        return {n: parse_ts(at) for n, at in self.db.execute("SELECT node_id, at FROM attention_forgotten")}
+
+    def _heard_again(self, node: str, now: datetime, *, settle: bool = False) -> None:
+        """A forgotten node sent something, whatever became of it: it is listed again. No clock or row number
+        decides this. `settle`: after the event is stored. On PostgreSQL a forget that began before the insert was
+        committed may not have seen it, and its row is not visible until it commits, so wait for it (it holds the
+        attention lock) before looking. SQLite runs one writer at a time, so a forget there saw the insert or is
+        already committed."""
+        if settle and self.storage.name != "sqlite":
+            with self.db:
+                self.storage.begin_write("attention")
+                self._clear_forgotten(node, now)
+            return
+        if not self.db.execute("SELECT 1 FROM attention_forgotten WHERE node_id=?", (node,)).fetchone():
+            return
+        with self.db:
+            self._clear_forgotten(node, now)
+
+    def _clear_forgotten(self, node: str, now: datetime) -> None:
+        """Inside a transaction."""
+        if self.db.execute("SELECT 1 FROM attention_forgotten WHERE node_id=?", (node,)).fetchone():
+            self.storage.begin_write("audit")
+            if self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,)).rowcount:
+                self._audit_row(now, "node.returned", {"node": redact(node)[:64]})
+
+    def turned_away_since(self, node: str, since: datetime) -> dict[str, str]:
+        """Audit kinds by which core put off or refused something from the node since `since`, newest time of each."""
+        name, out = redact(node)[:64], {}
+        kinds = ("defer.future_timestamp", "defer.rate_limit", "reject.node_mismatch", "reject.consent_ended")
+        quoted = json.dumps(name)
+        for kind, at, detail in self.db.execute(
+                f"SELECT kind, at, detail FROM audit WHERE at >= ? AND kind IN ({','.join('?' * len(kinds))}) "
+                "AND (detail LIKE ? OR detail LIKE ?) ORDER BY id",
+                (format_ts(since), *kinds, f'%"node": {quoted}%', f'%"source": {quoted}%')):
+            d = json.loads(detail)
+            if name in (d.get("node"), d.get("source")):
+                out[kind] = at
+        return out
 
     def _consent_ended(self, d: dict, now: datetime) -> bool:
         """True when the sensor's consent deadline has passed (ADR-0022). Judged at the later of the receipt time and
@@ -819,7 +872,10 @@ class CoreService:
         """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
         lasts = {}
+        forgotten = self.forgotten_nodes()
         for node, sid in self._sensors():
+            if node in forgotten:
+                continue
             (last,) = self.db.execute(
                 "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
                 "AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command', 'node.status')",
@@ -882,7 +938,10 @@ class CoreService:
         `conflict`: two installs seem to use the node id, judged on arrival times against `arrived_by`
         (default `now`; a caller whose `now` is data time passes the wall clock)."""
         out = []
+        forgotten = self.forgotten_nodes()
         for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
+            if node in forgotten:
+                continue
             event = self._current_report(node)
             meta = event.get("metadata", {}) if event else {}
             out.append({"node_id": node, "reported": event["timestamp"] if event else None,
@@ -907,7 +966,10 @@ class CoreService:
             "ELSE 2 END", (sort_key(format_ts(now - max_age)),))
         inside: dict[tuple[str, str], set[str]] = {}  # (node, camera) -> tracks present
         failed: set[tuple[str, str]] = set()
+        forgotten = self.forgotten_nodes()
         for node, sensor, kind, track, state, started in rows:
+            if node in forgotten:
+                continue
             camera = (node, sensor)
             if kind == "vision.vehicle.entered":
                 inside.setdefault(camera, set()).add(track)

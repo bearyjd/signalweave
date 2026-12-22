@@ -67,7 +67,7 @@ LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
-      "chain", "audit", "lab", "maintnode", "maintmsg"]
+      "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
                                    + "#maintenancetools, .admin")]
@@ -533,6 +533,81 @@ ADVISORIES = [
     {"id": "e" * 16, "node": None, "sensor": None, "cause": "baseline_drift", "severity": "warning",
      "experimental": True, "direction": "higher", "text": "The usual-hours baseline may be out of date: 12 against 3.",
      "fix": "Check that the camera still sees the same scene."}]
+
+
+def node_care(page, tab, role: str) -> None:
+    """The sensor strips are the server's own. The node list and the forgotten list are made up here and the two
+    writes are answered here, so nothing is changed on the server; the diagnostic is the server's own."""
+    tab("Overview")
+    server = page.request.get(URL + "/api/sensors/timeline").json()["sensors"]
+    expect(page.locator("#timeline .striprow")).to_have_count(len(server))
+    strip = page.locator("#timeline .strip").first
+    check(f"{role} node care: one strip per sensor with 96 cells and its states in words",
+          len(server) >= 1 and strip.locator(".cell").count() == 96
+          and "last 24 hours:" in (strip.get_attribute("aria-label") or ""), strip.get_attribute("aria-label"))
+    simulated = sum(s["synthetic"] for s in server)
+    badges = page.locator("#timeline .simbadge")
+    clipped = page.evaluate("() => [...document.querySelectorAll('#timeline .stripname, #timeline .stripname *')]"
+                            ".filter((n) => n.scrollWidth > n.clientWidth + 1 && n.clientWidth > 0).length")
+    check(f"{role} node care: every simulated strip is labelled and no name or label is cut off",
+          badges.count() == simulated and clipped == 0 and all(badges.nth(i).is_visible() for i in range(simulated)),
+          (badges.count(), simulated, clipped))
+    if role != "admin":
+        return
+    real = page.request.get(URL + "/api/nodes").json()
+    silent = {**real[0], "node_id": "care-silent", "stale": True, "reported": None}
+    fresh = {**real[0], "node_id": "care-fresh", "stale": False}
+    gone: list = []
+    posts: list = []
+
+    def on_nodes(route) -> None:
+        route.fulfill(content_type="application/json",
+                      body=json.dumps([fresh] if gone else [fresh, silent, real[0]]))
+
+    def on_forgotten(route) -> None:
+        rows = [{"node": "care-silent", "by": "admin", "since": "2026-01-01T00:00:00Z"}] if gone else []
+        route.fulfill(content_type="application/json", body=json.dumps(rows))
+
+    def on_write(route) -> None:
+        req = route.request
+        posts.append((req.url[len(URL):], req.post_data_json, req.headers.get("x-signalweave")))
+        gone[:] = [] if req.url.endswith("restore") else [1]
+        route.fulfill(content_type="application/json", body="{}")
+
+    page.route("**/api/nodes", on_nodes)
+    page.route("**/api/nodes/forgotten", on_forgotten)
+    page.route("**/api/nodes/forget", on_write)
+    page.route("**/api/nodes/restore", on_write)
+    tab("Admin")
+    table = page.locator("#nodes")
+    expect(table.locator("button[aria-label='Forget care-silent']")).to_have_count(1)
+    check("node care: a node that is reporting has no Forget button",
+          table.locator("button[aria-label='Forget care-fresh']").count() == 0)
+    asked: list = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    table.locator("button[aria-label='Forget care-silent']").click()
+    page.wait_for_timeout(300)
+    check("node care: forgetting asks first, says the login still works, and cancel sends nothing",
+          not posts and asked and "broker login still works" in asked[0] and "--revoke care-silent" in asked[0], asked)
+    page.once("dialog", lambda d: d.accept())
+    table.locator("button[aria-label='Forget care-silent']").click()
+    expect(page.locator("#forgotten button")).to_have_count(1)
+    check("node care: forget posts the node with the anti-forgery header and lists it as forgotten",
+          posts == [("/api/nodes/forget", {"node": "care-silent"}, "1")]
+          and page.locator("#forgottenbox").is_visible(), posts)
+    page.locator("#forgotten button").click()
+    expect(page.locator("#forgottenbox")).to_be_hidden()
+    check("node care: List again posts the node",
+          posts[-1][:2] == ("/api/nodes/restore", {"node": "care-silent"}), posts)
+    name = real[0]["node_id"]
+    table.locator(f"button[aria-label='What can I see about {name}']").click()
+    expect(page.locator("#diagnostic li").first).to_be_visible()
+    lines = page.locator("#diagnostic li").all_inner_texts()
+    check("node care: the diagnostic lists what core has and says what it cannot see",
+          len(lines) >= 2 and lines[-1].startswith("Core cannot see the node or the network."), lines)
+    for pattern in ("**/api/nodes", "**/api/nodes/forgotten", "**/api/nodes/forget", "**/api/nodes/restore"):
+        page.unroute(pattern)
+    tab("Overview")
 
 
 def advisory_panel(page, tab, role: str) -> None:
@@ -1552,6 +1627,7 @@ def main() -> None:
         maintenance_panel(page, tab, "admin")
         privacy_panel(page, tab, "admin")
         advisory_panel(page, tab, "admin")
+        node_care(page, tab, "admin")
 
         stats = page.locator("#stats .card")
         check("overview: four summary cards", stats.count() == 4,
@@ -1735,6 +1811,7 @@ def main() -> None:
             first_run(page, tab, "viewer")
             analytics_cards(page, tab, "viewer")
             zone_presets_and_walk_test(page, tab, "viewer")
+            node_care(page, tab, "viewer")
             signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
             page.click("#logout")
             expect(page.locator("#login")).to_be_visible()

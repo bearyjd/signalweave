@@ -51,7 +51,7 @@ ATTENTION_CAUSES = frozenset({
     "server_clock"})
 # Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
 # their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
-ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop"})
+ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}

@@ -201,3 +201,12 @@ def test_maintenance_routes_roles_bounds_audit_and_the_list(setup):
     log = a.get("/api/audit").json()
     kinds = [r[1] for r in log["records"] if r[1].startswith("attention.maintenance")]
     assert sorted(kinds) == ["attention.maintenance_ended", "attention.maintenance_started"] and log["chain_intact"]
+
+
+def test_forgetting_a_node_is_for_admins_and_refused_while_it_reports(setup):
+    head = {"X-SignalWeave": "1"}
+    assert client(setup, "operator").post("/api/nodes/forget", json={"node": "n1"}, headers=head).status_code == 403
+    admin = client(setup, "admin")
+    assert admin.post("/api/nodes/forget", json={"node": "nobody"}, headers=head).status_code == 404
+    assert admin.post("/api/nodes/forget", json={"node": 7}, headers=head).status_code == 422
+    assert admin.get("/api/nodes/forgotten").json() == []

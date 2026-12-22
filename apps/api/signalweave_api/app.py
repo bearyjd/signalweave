@@ -40,8 +40,8 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
-from signalweave_core import CoreService, advisories, opsmetrics, privacy_surface
-from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
+from signalweave_core import CoreService, advisories, nodecare, opsmetrics, privacy_surface
+from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
@@ -235,7 +235,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if rain is None:
             rain = rain_totals(c.rain_observations(since, synthetic), z)
         now_ = reference(c)
-        found = outages(evs, now=now_)
+        found = outages(evs, now=now_, retired=c.forgotten_since())
         skip = incomplete_days_from_outages(found, z, now=now_)
         # the hour-of-week baseline leaves out the hours a camera was down, not whole days: only today is skipped
         return {"since": since, "evs": evs, "daily": daily, "skip": skip, "rain": rain, "outages": found,
@@ -251,8 +251,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
         """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
         as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
-        cams = [e["metadata"] for e in c.latest_sensor_adapters(synthetic).values()
-                if e["metadata"].get("vision_events") is True]
+        forgotten = c.forgotten_nodes()
+        cams = [e["metadata"] for (node, _), e in c.latest_sensor_adapters(synthetic).items()
+                if node not in forgotten and e["metadata"].get("vision_events") is True]
         return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
 
     @app.get("/api/summary")
@@ -364,6 +365,20 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def sensors(who=Depends(viewer), c: CoreService = Depends(core)):
         return c.sensor_status(reference(c))
 
+    STRIPS_S = 60.0
+    strips: dict = {"at": None, "key": None, "value": None}
+
+    @app.get("/api/sensors/timeline")
+    def sensor_timeline(who=Depends(viewer), c: CoreService = Depends(core)):
+        """The last 24 hours of each sensor in 15-minute cells, by when core received (ADR-0024)."""
+        ref = reference(c)
+        # read once a minute however many viewers refresh; a new cell or a forgotten node reads again at once
+        key = (ref.hour, ref.minute // nodecare.CELL_MIN, frozenset(c.forgotten_nodes()))
+        held = strips["at"]
+        if held is None or strips["key"] != key or not 0 <= time.monotonic() - held < STRIPS_S:
+            strips.update(at=time.monotonic(), key=key, value=nodecare.timeline(c, ref))
+        return strips["value"]
+
     @app.get("/api/presence")
     def presence(who=Depends(operator), c: CoreService = Depends(core)):
         """Latest known state of each enrolled device. Withdrawn enrollments are not listed."""
@@ -371,7 +386,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         for e in c.events("presence.enrolled_device"):
             latest[e["node_id"], e["metadata"]["enrollment_ref"]] = e
         return [{"ref": ref, "node_id": node, "present": e["metadata"]["present"], "since": e["timestamp"]}
-                for (node, ref), e in sorted(latest.items()) if not e["metadata"].get("withdrawn")]
+                for (node, ref), e in sorted(latest.items())
+                if not e["metadata"].get("withdrawn") and node not in c.forgotten_nodes()]
 
     @app.get("/api/adapters")
     def adapters(who=Depends(operator), c: CoreService = Depends(core)):
@@ -388,7 +404,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return (n, s) not in state or state[n, s]["reported_state"] != "disabled"
 
         return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s),
-                 "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items())]
+                 "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items()) if n not in c.forgotten_nodes()]
 
     @app.get("/api/nodes")
     def nodes(who=Depends(operator), c: CoreService = Depends(core)):
@@ -493,7 +509,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         out = att.report(ref)
         quiet = att.silent_nodes() | {m["node"] for m in out["maintenance"] if m["node"] and m["sensor"] is None}
         out["advisories"] = (advisories.restart_loops(c.node_status(ref), quiet)
-                             + advisories.drift_item(slow_checks(c)["drift"]))
+                             + advisories.drift_item(slow_checks(c)["drift"])
+                             + advisories.cert_items(os.environ, now()))
         return out
 
     @app.get("/api/attention")
@@ -524,6 +541,42 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return {"removed": Attention(c).unignore(str(body.get("id", ""))[:64], now(), who["name"])}
         except KeyError:
             raise HTTPException(404, "no such issue") from None
+
+    @app.get("/api/nodes/forgotten")
+    def nodes_forgotten(who=Depends(operator), c: CoreService = Depends(core)):
+        return Attention(c).forgotten()
+
+    def node_body(body: dict) -> str:
+        node = body.get("node")
+        if not isinstance(node, str) or not NODE_ID.fullmatch(node):
+            raise HTTPException(422, "node must be a node id")
+        return node
+
+    @app.post("/api/nodes/forget")
+    def nodes_forget(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Leave a silent node out of the node views until it reports again (ADR-0024). Events are kept and the
+        broker login stays: revoke it with scripts/init_secrets.py."""
+        try:
+            Attention(c).forget(node_body(body), reference(c), who["name"], now())
+        except KeyError:
+            raise HTTPException(404, "no such node") from None
+        except StillReporting:
+            raise HTTPException(409, "this node has reported recently; forget it once it is offline") from None
+        return {"forgotten": True}
+
+    @app.post("/api/nodes/restore")
+    def nodes_restore(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        return {"restored": Attention(c).restore(node_body(body), now(), who["name"])}
+
+    @app.get("/api/nodes/{node}/diagnostic")
+    def node_diagnostic(node: str, who=Depends(operator), c: CoreService = Depends(core)):
+        """What core has on record about a node, in fixed lines."""
+        if not NODE_ID.fullmatch(node):
+            raise HTTPException(422, "node must be a node id")
+        try:
+            return nodecare.diagnostic(c, node, reference(c), now())
+        except KeyError:
+            raise HTTPException(404, "no such node") from None
 
     @app.get("/api/attention/maintenance")
     def attention_maintenance(who=Depends(viewer), c: CoreService = Depends(core)):
@@ -568,7 +621,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         # Only the newest report of each camera, and only recent ones: a zone that was removed, masked or
         # replaced must not linger. A report's zones all share one timestamp.
         newest: dict[tuple[str, str], str] = {}
-        recent = [e for e in c.events("sensor.zones", since=window(c, 2)) if e["zone"]]
+        forgotten = c.forgotten_nodes()
+        recent = [e for e in c.events("sensor.zones", since=window(c, 2))
+                  if e["zone"] and e["node_id"] not in forgotten]
         for e in recent:
             key = e["node_id"], e["sensor_id"]
             newest[key] = max(newest.get(key, ""), e["timestamp"])
