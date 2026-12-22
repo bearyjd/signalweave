@@ -39,6 +39,12 @@ class Spans:
         return [(max(a, start), min(b, end)) for a, b in self.spans if a < end and b > start]
 
 
+def local_midnight(day: date, tz: tzinfo) -> datetime:
+    """The UTC instant a local day starts, so that a day is [local_midnight(day), local_midnight(day + 1)): 23 or 25
+    hours when the clocks change. Where midnight itself is skipped, the day starts at the change."""
+    return datetime(day.year, day.month, day.day, tzinfo=tz).astimezone(timezone.utc)
+
+
 def local_hour_span(day: date, hour: int, tz: tzinfo) -> tuple[datetime, datetime] | None:
     """The UTC instants an hour of a local day starts and ends (its first pass if it happens twice), or None if the
     hour does not exist (spring forward)."""

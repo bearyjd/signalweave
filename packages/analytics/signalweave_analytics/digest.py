@@ -30,6 +30,14 @@ def hour_floor(now: datetime, tz: tzinfo) -> datetime:
     return (now - timedelta(microseconds=into)).astimezone(timezone.utc)
 
 
+def moment(t: datetime, tz: tzinfo) -> str:
+    """A time for a sentence: in the zone, with its offset, so that a repeated hour is not ambiguous."""
+    local = t.astimezone(tz)
+    if str(tz) == "UTC":
+        return format_ts(t)
+    return local.isoformat(" ", "minutes")
+
+
 def hour_counts(events: Iterable[Ev], tz: tzinfo, event_type: str = ARRIVAL) -> Counter[tuple[str, int]]:
     """Arrivals per (local day, local hour), one visit once per hour however many zones it crossed; the second pass
     of a repeated hour (fall back) is not counted, so the hour holds one hour of arrivals."""
@@ -121,7 +129,7 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, outage_list: li
                 and e["metadata"].get("state") in ("ok", "recovered") and start <= parse_ts(e["timestamp"]) < end}
     unusual = [h for h in report if h["status"].startswith("unusual")]
     high = sum(h["status"] == "unusual_high" for h in unusual)
-    lines = [f"Arrivals: {arrivals} in the {hours} hours from {format_ts(start)} to {format_ts(end)}."]
+    lines = [f"Arrivals: {arrivals} in the {hours} hours from {moment(start, tz)} to {moment(end, tz)}."]
     lines.append(f"Typical stay: {round(median(dwell) / 60, 1)} minutes over {len(dwell)} visits." if dwell
                  else "Typical stay: no completed visit to time.")
     lines.append("Unusual hours: none." if not unusual else
