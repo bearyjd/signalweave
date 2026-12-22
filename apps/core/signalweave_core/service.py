@@ -5,12 +5,15 @@ import hashlib
 import json
 import logging
 import math
+import sqlite3
 import sys
+import threading
 import time
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
@@ -139,6 +142,30 @@ def _rollup_subtract(where: str) -> str:
 # so the same index pages are read again and again.
 DELETE_CACHE_KIB = 65536
 SCRUB_WAIT_S = 10.0  # the busy timeout of the connection
+SCRUB_RETRY_S = (1, 2, 4, 8, 16, 32, *[60] * 58)  # pauses between later tries: about an hour, then the sweep's turn
+
+
+def _keep_truncating(path: str) -> None:
+    """In a thread of its own, after a delete had to leave its rows in the WAL. Each try has its own connection and
+    waits at most a second for readers, because writers wait with it. Ends with the process: core sweeps at start."""
+    for pause in SCRUB_RETRY_S:
+        time.sleep(pause)
+        if not Path(path).exists():
+            return
+        try:
+            db = sqlite3.connect(f"{Path(path).as_uri()}?mode=rw", uri=True, timeout=1)  # rw: never creates a file
+            try:
+                busy = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            finally:
+                db.close()
+        except sqlite3.Error as exc:
+            log.warning("a later truncation of the write-ahead log failed: %s", type(exc).__name__)
+            continue
+        if not busy:
+            log.info("the write-ahead log is truncated: the rows deleted before are gone from it")
+            return
+    log.warning("the write-ahead log was still in use after every later try: deleted rows may remain in it")
+
 
 MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
@@ -1036,16 +1063,25 @@ class CoreService:
 
     def _truncate_wal_after_delete(self) -> None:
         """SQLite refuses a checkpoint at once, without waiting, while another process runs one, as core's ingest does
-        after every few hundred events. The deleted rows would then stay in the WAL: ask again, for as long as the
-        checkpoint may wait for a reader."""
+        after every few hundred events. The deleted rows would then stay in the WAL: ask again, waiting for locks and
+        readers no longer than SCRUB_WAIT_S in total (writing the pages back takes what the disk needs). If the WAL is
+        still in use then, a thread goes on asking, so the rows do not have to stay until the next hourly sweep."""
         if self.storage.name != "sqlite":
             return self._truncate_wal()
         until = time.monotonic() + SCRUB_WAIT_S
-        while self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
-            if time.monotonic() >= until:
-                log.warning("the write-ahead log is in use: rows just deleted stay in it until a later truncation")
-                return
-            time.sleep(0.01)
+        (before,) = self.db.execute("PRAGMA busy_timeout").fetchone()
+        try:
+            while (left := until - time.monotonic()) > 0:
+                # a checkpoint waits for the whole busy timeout, so the last one must not start with all of it
+                self.db.execute(f"PRAGMA busy_timeout={int(left * 1000) + 1}")
+                if not self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    return
+                time.sleep(0.01)
+        finally:
+            self.db.execute(f"PRAGMA busy_timeout={before}")
+        log.warning("the write-ahead log is in use: rows just deleted stay in it until a later truncation")
+        path = self.db.execute("PRAGMA database_list").fetchone()[2]
+        threading.Thread(target=_keep_truncating, args=(path,), name="wal-truncate", daemon=True).start()
 
     @staticmethod
     def _sweep_where(cat: str, days: int, now: datetime) -> tuple[str, tuple]:

@@ -564,7 +564,12 @@ the API, the scripts and about 90 lines of tests.
    (libpq echoed it whole, password included).
 9. *Size.* `pg_database_size(current_database())`: the whole database, not only core's tables.
 10. *Deletion.* **Weaker than SQLite, and this is the main reason to keep SQLite for sites that make erasure promises.**
-    SQLite runs `secure_delete` and truncates the WAL, so a deleted row is overwritten. On PostgreSQL a delete leaves a dead
+    SQLite runs `secure_delete` and truncates the WAL, so a deleted row is overwritten, with two limits. *Index keys:* SQLite can
+    leave a copy of a key (event, node or sensor id, type, time) in unused space of an index page it has rearranged. Tests have
+    found such ids after a delete, before and after the change of 2026-12-22, and never an event body. *A WAL in use:* while another
+    process checkpoints or a reader stays open, the WAL cannot be truncated and holds the deleted rows. Range deletion and the
+    retention sweep then wait up to 10 s, log a warning, report the deletion as done, and try again in the background for about an
+    hour, as long as the process runs; the hourly sweep tries again too. On PostgreSQL a delete leaves a dead
     tuple until `VACUUM`, which core runs on its tables after retention sweeps, range deletions and consent withdrawals; VACUUM frees
     the space but does not overwrite it. Old row images also stay in write-ahead log segments, replicas, base backups and
     in the server's logs, where core cannot reach them. The retention, deletion and withdrawal answers are the same

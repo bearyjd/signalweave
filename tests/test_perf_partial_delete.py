@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from signalweave_core import CoreService
+from signalweave_core import CoreService, service
 from signalweave_events import format_ts, make_event
 
 GOLDEN = Path(__file__).parent / "golden" / "perf_partial_delete.json"
@@ -296,19 +296,65 @@ def test_a_checkpoint_of_another_process_cannot_keep_deleted_rows_in_the_wal(tmp
 
 
 @pytest.mark.sqlite_only("SQLite's checkpoint lock")
-def test_a_wal_that_stays_in_use_is_reported_and_does_not_fail_the_delete(tmp_path, monkeypatch, caplog):
-    from signalweave_core import service
-
+def test_a_wal_that_stays_in_use_is_reported_and_truncated_soon_after(tmp_path, monkeypatch, caplog):
     core = CoreService(str(tmp_path / "core.db"))
     fill(core, 12)
-    core.db.execute("PRAGMA busy_timeout=20")
     monkeypatch.setattr(service, "SCRUB_WAIT_S", 0.05)
+    monkeypatch.setattr(service, "SCRUB_RETRY_S", (0.05,) * 600, raising=False)
     reader = sqlite3.connect(tmp_path / "core.db")
     reader.execute("BEGIN")
     reader.execute("SELECT COUNT(*) FROM events").fetchone()
     assert remove(core, T0, T0 + 4 * HOUR) and "write-ahead log is in use" in caplog.text
+    wal = tmp_path / "core.db-wal"
+    assert b'"event_id"' in wal.read_bytes()  # what the warning is about
+    (thread,) = [t for t in threading.enumerate() if t.name == "wal-truncate"]
+    time.sleep(0.3)
+    assert thread.is_alive() and wal.stat().st_size
     reader.close()
+    thread.join(60)
+    assert not thread.is_alive() and wal.stat().st_size == 0
     core.close()
+
+
+@pytest.mark.sqlite_only("SQLite's checkpoint lock")
+def test_the_wait_for_the_wal_is_limited_in_total(tmp_path, monkeypatch):
+    """The lock is freed shortly before the time is up, with a reader still open: the last checkpoint must not wait
+    for that reader with the whole busy timeout of the connection (10 s)."""
+    path = str(tmp_path / "core.db")
+    core = CoreService(path)
+    fill(core, 12)
+    monkeypatch.setattr(service, "SCRUB_WAIT_S", 2.0)
+    monkeypatch.setattr(service, "SCRUB_RETRY_S", (), raising=False)
+    reader = sqlite3.connect(path)
+    other = sqlite3.connect(path, timeout=1, check_same_thread=False)
+    thread = threading.Thread(target=lambda: other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
+    began = []
+
+    def trace(sql):
+        if sql.startswith("PRAGMA wal_checkpoint") and not thread.ident:
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM events").fetchone()
+            thread.start()
+            time.sleep(0.2)  # by now it waits for the reader, holding the checkpoint lock
+            began.append(time.monotonic())
+
+    core.db.set_trace_callback(trace)
+    assert remove(core, T0, T0 + 4 * HOUR)
+    waited = time.monotonic() - began[0]
+    core.db.set_trace_callback(None)
+    thread.join()
+    assert waited < 8
+    assert core.db.execute("PRAGMA busy_timeout").fetchone() == (10000,)
+    for connection in (reader, other):
+        connection.close()
+    core.close()
+
+
+@pytest.mark.sqlite_only("SQLite's checkpoint lock")
+def test_later_truncations_do_not_create_a_database_that_is_gone(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "SCRUB_RETRY_S", (0, 0))
+    service._keep_truncating(str(tmp_path / "gone.db"))
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.sqlite_only("SQLite's writer lock and transactional DDL")
