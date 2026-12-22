@@ -51,7 +51,10 @@ ATTENTION_CAUSES = frozenset({
     "server_clock"})
 # Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
 # their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
-ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring"})
+ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", "events_lost", "spool_damaged",
+                             "node_storage", "server_storage", "disk_low"})
+# what a node says about its own store of undelivered events (`node.status.spool_fault`)
+SPOOL_STATES = frozenset({"ok", "full", "unwritable", "damaged"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
@@ -90,6 +93,7 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "node.status": {"remote_settings": BOOL, "commands_refused": NUM, "refused_bad_signature": NUM,
                     "refused_bad_format": NUM, "refused_wrong_node": NUM, "refused_replay": NUM,
                     "spool_backlog": NUM, "spool_evicted": NUM, "privacy_dropped": NUM, "started": BOOL,
+                    "spool_held": NUM, "spool_fault": SPOOL_STATES, "events_lost": NUM, "spool_damaged": NUM,
                     "instance": NUM, "session_takeovers": NUM, "boot": NUM, "seq": NUM,
                     "restarts_recent": NUM, "restart_backoff_s": NUM},
     "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,

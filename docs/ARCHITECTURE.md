@@ -910,3 +910,44 @@ stay incomplete, and the days after are not held against the counts.
 (`scripts/init_secrets.py <secrets> --revoke <node>`), because the API holds no broker secrets.
 
 **Cost of reversing.** Low: drop the table and the three routes.
+
+### ADR-0025: A store that fails is reported, and stops neither the edge nor the dashboard
+
+Accepted (2026-12-22, experimental: tested with limits on file size and pages and with damaged files, not on a full
+file system or on a Pi).
+
+**Edge.** The spool is the promise that a reading is not lost, so its failure used to end the process, which lost every
+later reading and started a crash loop. Now the edge holds new events in memory, bounded by number and bytes, publishes
+them from there, and writes them to the file when it takes writes again. The oldest is dropped first, as in the file.
+A damaged file is renamed with its journal, never deleted: it may be the only copy of undelivered readings. The edge
+does not try to read them out, because a half-readable database can also give wrong rows. It looks at the whole file at
+the start (about a second for 100,000 events), and a single row that is no event of this node any more counts as damage:
+it can never be confirmed, and the rows behind it would wait for ever. A file that cannot be read is given nothing new
+until it can. The price of keeping the files is that they hold readings that no retention, sweep or withdrawal reaches
+(docs/PRIVACY.md). Whether they should be deleted after some time is left to the owner. Rejected: a second spool elsewhere (the same disk,
+usually), and waiting for space (the sensors would go unread).
+
+**The count of losses** is kept apart from the spool, in a small file of a fixed size that is written over itself: it has
+to outlive a damaged spool, and a full disk refuses new blocks. It is a total since the install, so that a lost or late
+report loses nothing: core shows what the total rose by. The file names the install (ADR-0016) it counts for, so a cloned
+disk with a new number starts from zero.
+
+**When the note ends.** 7 days after the last rise, on core's receipt clock. If that clock is set by more than a minute while core
+runs, the times core noted since it started move with it. It is not tied to the backlog, which clears
+exactly when the loss is final, or to a restart. There is no button to dismiss it: that would be a new state with a new
+right, and nothing asked for it.
+
+**Server.** Core tells the API through a row in `settings`; on a full disk, where that row cannot be written, the API's
+own write fails and says the same. While the fault stands the needs-attention list is not evaluated: the time then is a
+gap, for which the existing rules apply unchanged. `server_storage` is an advisory and not a cause of that list, because
+the list cannot store a new item when the store is what fails. It is the only advisory with severity `error`, and the
+only new one a viewer sees: it has no number and explains why everything else on the page is old.
+
+A request that fails for the store is answered with 503. It does not say that nothing was done, because a deletion can be
+stored and only its clean-up fail. Without a session the answer does not name the storage: a notice for people who are
+not signed in is an open question for the owner. An SQL error that is a fault of the software stays a 500.
+
+**Sizes.** `used_bytes` is the file less its free pages. The limit is about that: only it answers to retention. The
+file is not shrunk (no `VACUUM`: it needs as much free space again, and holds the write lock).
+
+**Cost of reversing.** Low. The keys in `node.status` are additions; an older core rejects them, so core goes first.

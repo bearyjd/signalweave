@@ -21,6 +21,7 @@ from signalweave_events.commands import PUSH_RESULTS, REVERT_REFUSALS, validate_
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
 from signalweave_sdk import seconds_since
 
+from . import storagewatch
 from .storage import StoredStateUnreadable, open_storage
 
 MAX_PAYLOAD = 64 * 1024
@@ -408,6 +409,7 @@ class CoreService:
             self._command_result(d, now)      # the insert above and this line must not leave it pending
         if cur.rowcount and d["event_type"] == "node.status" and d["sensor_id"] == f"{d['node_id']}-supervisor":
             self._note_conflict(d["node_id"], now)
+            storagewatch.note_losses(self, d, now)
         outcome = "accepted" if cur.rowcount else "duplicate"
         self.counters[outcome] += 1
         return outcome
@@ -1055,7 +1057,9 @@ class CoreService:
                 sources.append((kind, False, total - simulated))
             if simulated:
                 sources.append((kind, True, simulated))
-        return {"database_bytes": self.storage.size_bytes(),
+        size, reusable = self.storage.size_bytes(), self.storage.reusable_bytes()
+        return {"database_bytes": size, "used_bytes": size - (reusable or 0), "reusable_bytes": reusable,
+                "free_disk_bytes": self.storage.free_bytes(),
                 "events_by_type": totals, "events_by_source": sources,
                 "audit_records": self.db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]}
 

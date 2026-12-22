@@ -611,6 +611,42 @@ ADVISORIES = [
      "fix": "Check that the camera still sees the same scene."}]
 
 
+SERVER_STORAGE = {
+    "id": "f" * 16, "node": None, "sensor": None, "cause": "server_storage", "severity": "error",
+    "text": "The server cannot write to its database, so nothing new is being stored. The list above is from before "
+            "that. The nodes keep their events and send them again.", "fix": "On the server, free space (df -h)."}
+
+
+def storage_table(page, tab) -> None:
+    """The sizes are made up here; the rest of the Admin view is the server's own."""
+    mb = 1_000_000
+    sizes = {"database_bytes": 3000 * mb, "used_bytes": 2500 * mb, "reusable_bytes": 500 * mb, "warn_bytes": 2048 * mb,
+             "free_disk_bytes": 700 * mb, "free_warn_bytes": 1024 * mb, "events_by_type": {"weather.observation": 7}}
+    page.route("**/api/storage", lambda route: route.fulfill(content_type="application/json", body=json.dumps(sizes)))
+
+    def load(first: str) -> str:
+        tab("Overview")
+        tab("Admin")
+        expect(page.locator("#storage")).to_contain_text(first)
+        return page.locator("#storage").inner_text()
+
+    text = load("in use2500.0 MB")
+    check("storage: use, freed space, file and free disk are apart, and both warnings show",
+          all(t in text for t in ("500.0 MB", "3000.0 MB", "700.0 MB (low)", "shorten retention")), text)
+    for width in (390, 1100):
+        page.set_viewport_size({"width": width, "height": 900})
+        snapshot(page, f"admin-storage-{width}")
+    sizes.update(used_bytes=100 * mb, reusable_bytes=2900 * mb, free_disk_bytes=9000 * mb)
+    text = load("in use100.0 MB")
+    check("storage: the size warning goes after deleting, though the file is as large",
+          "3000.0 MB" in text and "shorten" not in text and "(low)" not in text, text)
+    sizes.update(reusable_bytes=None, free_disk_bytes=None, used_bytes=3000 * mb)
+    text = load("in use3000.0 MB")
+    check("storage: a store that cannot tell shows only its size",
+          "Freed" not in text and "Free on" not in text and "null" not in text and "NaN" not in text, text)
+    page.unroute("**/api/storage")
+
+
 def node_care(page, tab, role: str) -> None:
     """The sensor strips are the server's own. The node list and the forgotten list are made up here and the two
     writes are answered here, so nothing is changed on the server; the diagnostic is the server's own."""
@@ -713,6 +749,18 @@ def advisory_panel(page, tab, role: str) -> None:
           and FLAGGED_NONE not in box.inner_text() and box.locator("p.ok").count() == 0
           and box.locator("button").count() == 0,
           box.inner_text()[:80])
+    answer[0] = json.dumps({**json.loads(made_up([])), "advisories": [SERVER_STORAGE, ADVISORIES[0]]})
+    refresh()
+    expect(rows.first).to_contain_text("(server_storage)")
+    check(f"{role} advisories: a server that cannot store is a problem, said first",
+          "The server has a problem" in box.locator("p").first.inner_text() and "Problem" in rows.first.inner_text()
+          and "No problem is flagged" not in box.inner_text() and FLAGGED_NONE not in box.inner_text(),
+          box.inner_text()[:120])
+    for width in (390, 1100):
+        page.set_viewport_size({"width": width, "height": 900})
+        check(f"{role} advisories: no sideways scrolling at {width} px", page.evaluate(
+            "() => document.documentElement.scrollWidth <= document.documentElement.clientWidth"))
+        snapshot(page, f"{role}-server-storage-{width}")
     answer[0] = made_up([])
     refresh()
     check(f"{role} advisories: gone with the data", box.locator("h3", has_text="Worth a look").count() == 0)
@@ -2192,6 +2240,9 @@ def main() -> None:
 
         tab("Admin")
         check("admin: storage listed", rows("#storage") >= 2, rows("#storage"))
+        storage_table(page, tab)
+        tab("Overview")
+        tab("Admin")
         # an empty table still has a "No data yet." row, so look for the nodes the server names
         nodes = [n["node_id"] for n in page.request.get(URL + "/api/nodes").json()]
         listed = page.locator("#nodes tr td:first-child").all_inner_texts()

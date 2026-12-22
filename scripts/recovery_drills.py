@@ -457,27 +457,52 @@ def edge_child(path: str, round_no: int, mode: str) -> None:
 
 
 def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
-    """How the edge takes a spool that fails. Nothing here was acknowledged, so nothing counts as missing."""
-    path = tmp / "spool.db"
+    """A spool that fails while the edge runs and the network is down: it goes on, and everything it still has reaches
+    core once the fault is over."""
+    path, core = tmp / "spool.db", open_core(tmp / "core.db")
     spool, transport = Spool(str(path)), MemoryTransport()
+    spool.RETRY_S = 0.0
     transport.up = False
-    node = edge_node(spool, transport)
-    node.tick(NOW - timedelta(hours=1))
-    c.offered = waiting(spool)
-    try:
-        if fault == "full":
-            spool.db.execute(f"PRAGMA max_page_count={spool.db.execute('PRAGMA page_count').fetchone()[0]}")
-        else:
-            spool.db.close()
-            damage(path, "spool")
-            node = edge_node(Spool(str(path)), transport)
-        for minute in range(1, 200):
-            node.tick(NOW - timedelta(hours=1) + timedelta(minutes=minute))
-    except sqlite3.Error as exc:
-        c.known = True
-        c.note = f"the edge process ends with {type(exc).__name__}; readings are lost until the spool is repaired"
+    node, minute = edge_node(spool, transport), iter(range(200))
+
+    def ticks(n: int) -> None:
+        for m in [next(minute) for _ in range(n)]:
+            node.tick(NOW - timedelta(hours=4) + timedelta(minutes=m))
+
+    ticks(3)
+    before = waiting(spool)
+    if fault == "full":
+        spool.db.execute(f"PRAGMA max_page_count={spool.db.execute('PRAGMA page_count').fetchone()[0]}")
+        ticks(60)
+        spool.db.execute("PRAGMA max_page_count=1000000")
+    elif fault == "disk":
+        with file_limit(max(Path(f"{path}{s}").stat().st_size for s in ("", "-wal"))):
+            ticks(60)
+    else:
+        spool.db.close()
+        damage(path, "spool")  # what a restart finds
+        spool = node.spool = Spool(str(path))
+        ticks(60)
+    held = spool.held
+    check(spool.state() == {"full": "full", "disk": "unwritable"}.get(fault, "damaged"), "the fault was not noticed")
+    check(held > 0 if fault != "damaged" else spool.set_aside == 1, "nothing was held, so the drill proved nothing")
+    c.offered = waiting(spool) | before
+    check(len(c.offered) > len(before) + 60, "the edge stopped sensing")
+    ticks(1)
+    c.offered |= waiting(spool)
+    check(not spool.held and spool.losses.lost == 0, "events are still held, or were dropped")
+    deliver(core, spool, c)
+    c.stored = stored(core)
+    check_core(core)
+    core.close()
+    if fault == "damaged":
+        kept = Path(f"{path}.damaged-1")
+        check(kept.stat().st_mode & 0o777 == 0o600, "the damaged file is not private")
+        check(c.offered - c.stored <= before, "an event from after the damage is missing")
+        c.note = f"the edge kept running on a new file; {len(before)} events stay in the damaged one, which is kept"
         return
-    c.note = "the edge kept running"
+    check(c.stored == c.offered, "core does not hold every event")
+    c.note = f"the edge kept running; {held} events held in memory, all delivered"
 
 
 DRILLS = {
@@ -490,6 +515,7 @@ DRILLS = {
     "snapshot-no-space": snapshot_no_space,
     "restore": restore,
     "edge-spool-full": lambda tmp, c: edge_spool_fault(tmp, c, "full"),
+    "edge-disk-full": lambda tmp, c: edge_spool_fault(tmp, c, "disk"),
     "edge-spool-damaged": lambda tmp, c: edge_spool_fault(tmp, c, "damaged"),
 }
 

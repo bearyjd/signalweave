@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 from datetime import date, datetime, timedelta, timezone
 from itertools import chain
@@ -43,10 +44,11 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
-from signalweave_core import CoreService, advisories, history, nodecare, opsmetrics, privacy_surface
+from signalweave_core import CoreService, advisories, history, nodecare, opsmetrics, privacy_surface, storagewatch
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
+from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
 from signalweave_core.suggest import NOTE as SUGGEST_NOTE
 from signalweave_core.suggest import suggest, valid_grid
@@ -83,6 +85,16 @@ HEADERS = {
 }
 
 
+STORAGE_FAULT = {
+    "busy": "The server's database is busy. Try again in a moment.",
+    "unwritable": "The server cannot use its storage. On the server, free space or check the disk "
+                  "(docs/PI-OPERATIONS.md, Disk full).",
+    "damaged": "The server's database is damaged. See docs/PI-OPERATIONS.md, Database damaged.",
+}
+# a request that changes something can fail after its change was stored, as a deletion does when only the clean-up fails
+OUTCOME_UNKNOWN = (" What you asked for may have been done all the same: look before you try again. What was deleted "
+                   "may stay in the database's journal until the server can write.")
+NOT_NOW = "This is not available now. Try again later, or ask the person who looks after the server."  # not signed in
 OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")
 # a filter value: compared with stored text, never a pattern
 Text = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -120,11 +132,14 @@ class SecurityHeaders:
 def create_app(db_path: str, auth_path: str, *, profile: str = "production", secure_cookie: bool = True,
                allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1"), tz_name: str = "UTC",
                metrics_token: str | None = None, preview_path: str | None = None,
-               db_warn_bytes: int = 2_048_000_000) -> FastAPI:
+               db_warn_bytes: int = 2_048_000_000,
+               disk_warn_bytes: int = advisories.DISK_WARN_MB * 1_000_000) -> FastAPI:
     auth = AuthStore(auth_path)
     tz = ZoneInfo(tz_name)
     cursors = Cursors()
-    CoreService(db_path, profile=profile, backfill=False).close()  # create schema up front
+    first = CoreService(db_path, profile=profile, backfill=False)  # create schema up front
+    store = first.storage  # closed: only asked what its errors mean
+    first.close()
     # Interactive docs are off: they load assets from a CDN.
     app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
@@ -133,6 +148,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     async def unencodable_text(request: Request, exc: UnicodeEncodeError):
         # a lone surrogate (JSON "\\ud800") is legal JSON but cannot be hashed, stored or audited
         return JSONResponse({"detail": "text contains a character that cannot be stored"}, status_code=422)
+
+    async def storage_fault(request: Request, exc: Exception):
+        """A full, damaged or locked store, said in words a person can act on. The accounts are always in SQLite. Who is
+        not signed in is told only that it does not work now."""
+        lite = isinstance(exc, sqlite3.Error)
+        kind = sqlite_fault_kind(exc) if lite else store.fault_kind(exc)
+        if kind == "software" or not (sqlite_is_fault(exc) if lite else store.is_fault(exc)):
+            raise exc  # not the store's fault: a bug, and a 500
+        logging.getLogger("signalweave.api").error("a request failed: the store is %s (%s)", kind, type(exc).__name__)
+        detail = STORAGE_FAULT[kind] if getattr(request.state, "signed_in", False) else NOT_NOW
+        if detail != NOT_NOW and request.method not in ("GET", "HEAD"):
+            detail += OUTCOME_UNKNOWN
+        return JSONResponse({"detail": detail}, status_code=503, headers=HEADERS)
+
+    for error in {sqlite3.DatabaseError, *store.transient_errors} - {MemoryError}:
+        app.add_exception_handler(error, storage_fault)
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
         # FastAPI's own answer echoes the rejected input, which cannot be written as JSON when it holds NaN or
@@ -156,6 +188,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             who = auth.session(request.cookies.get(COOKIE, ""))
             if not who:
                 raise HTTPException(401, "not signed in")
+            request.state.signed_in = True
             name, have = who
             if ROLES.index(have) < ROLES.index(role):
                 raise HTTPException(403, f"requires {role}")
@@ -588,19 +621,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     def attention_report(c: CoreService) -> dict:
         """The list, and the advisories beside it (computed again each time; see signalweave_core.advisories)."""
-        att = Attention(c)
         ref = reference(c)
-        out = att.report(ref)
-        quiet = att.silent_nodes() | {m["node"] for m in out["maintenance"] if m["node"] and m["sensor"] is None}
-        out["advisories"] = (advisories.restart_loops(c.node_status(ref), quiet)
+        out, fault = storagewatch.attention(c, ref)
+        out["advisories"] = (advisories.standing(c, out, Attention(c).silent_nodes(), fault, ref, disk_warn_bytes)
                              + advisories.drift_item(slow_checks(c)["drift"])
                              + advisories.cert_items(os.environ, now()))
         return out
 
     @app.get("/api/attention")
     def attention(who=Depends(viewer), c: CoreService = Depends(core)):
-        """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention)."""
-        return attention_report(c)
+        """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention). A viewer is
+        not given the advisories made from what only operators may read."""
+        out = attention_report(c)
+        if who["role"] == "viewer":
+            out["advisories"] = [a for a in out["advisories"] if a["cause"] not in advisories.OPERATOR_ONLY]
+        return out
 
     @app.get("/api/rf/baseline")
     def rf_baseline(who=Depends(operator), c: CoreService = Depends(core)):
@@ -791,7 +826,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/storage")
     def storage(who=Depends(operator), c: CoreService = Depends(core)):
-        return {**c.storage_stats(), "warn_bytes": db_warn_bytes}
+        """`database_bytes`: the file. `used_bytes`: what is in use, which `warn_bytes` is about. `reusable_bytes`:
+        freed by deletes and filled first by new events; the file does not shrink. The last and `free_disk_bytes` are
+        null where the store cannot say (PostgreSQL)."""
+        return {**c.storage_stats(), "warn_bytes": db_warn_bytes, "free_warn_bytes": disk_warn_bytes}
 
     def fresh_preview() -> Path:
         path = Path(preview_path) if preview_path else None
@@ -991,13 +1029,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(404)
         s = c.storage_stats()
         lines = [f"signalweave_database_bytes {s['database_bytes']}",
+                 f"signalweave_database_used_bytes {s['used_bytes']}",
                  f"signalweave_database_warn_bytes {db_warn_bytes}",
+                 f"signalweave_storage_free_warn_bytes {disk_warn_bytes}",
                  f"signalweave_audit_records {s['audit_records']}"]
         lines += [f'signalweave_events{{event_type="{t}",source="{"simulated" if syn else "real"}"}} {n}'
                   for t, syn, n in s["events_by_source"]]
         stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
         report = attention_report(c)
+        for name, value in (("signalweave_database_reusable_bytes", s["reusable_bytes"]),
+                            ("signalweave_storage_free_bytes", s["free_disk_bytes"]),
+                            ("signalweave_storage_writable",
+                             int(all(a["cause"] != "server_storage" for a in report["advisories"])))):
+            if value is not None:
+                lines.append(f"{name} {value}")
         rf = slow_checks(c)["rf"]
         per_node: dict[str, int] = {}
         for i in rf["items"]:
@@ -1025,4 +1071,5 @@ def app_from_env() -> FastAPI:
         tz_name=env.get("SW_TIMEZONE", "UTC"),
         metrics_token=Path(token_file).read_text().strip() if token_file else None,
         preview_path=env.get("SW_PREVIEW_PATH"),
-        db_warn_bytes=int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000)
+        db_warn_bytes=int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000,
+        disk_warn_bytes=advisories.disk_warn_bytes(env))

@@ -41,6 +41,7 @@ class EdgeNode:
                              "or events would be delivered at most once")
         self.node_id, self.adapters = node_id, adapters
         self.instance = instance  # this install's number (ADR-0016); 0: none
+        spool.losses.bind(instance)
         self._id_instance = instance if salt_ids else 0  # in event ids only if it survives a restart
         # A command's expiry is judged on the wall clock, not on a simulated tick clock.
         self.command_clock = command_clock or (lambda: datetime.now(timezone.utc))
@@ -90,6 +91,7 @@ class EdgeNode:
             except Exception as exc:  # noqa: BLE001 - the others must still stop, and the acks still be kept
                 log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
         self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
+        self.spool.finish()
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []
@@ -276,6 +278,9 @@ class EdgeNode:
                       **{f"refused_{why}": refused.get(why, 0)
                          for why in ("bad_signature", "bad_format", "wrong_node", "replay")},
                       "spool_backlog": backlog, "spool_evicted": self.spool.evicted,
+                      # of events that passed the privacy filter only: a masked zone is not in any of these either
+                      "spool_held": self.spool.held, "spool_fault": self.spool.state(),
+                      "events_lost": self.spool.losses.lost, "spool_damaged": self.spool.losses.damaged,
                       # never the masked-zone drops: a count over time would say when masked activity happened
                       "privacy_dropped": sum(v for why, v in self.privacy.dropped.items() if why != "masked_zone"),
                       "started": started, "instance": self.instance,
@@ -390,6 +395,9 @@ class EdgeNode:
                 "in_flight": len(self.transport.in_flight()), "publish_window": self.transport.publish_window,
                 "stalled": self.transport.stalled, "publish_refused": self.transport.publish_refused,
                 "instance": self.instance, "session_takeovers": self.transport.session_takeovers,
-                "spool_evicted": self.spool.evicted, "privacy_dropped": dict(self.privacy.dropped),
+                "spool_evicted": self.spool.evicted, "spool_held": self.spool.held,
+                "spool_dropped": self.spool.dropped, "spool_fault": self.spool.state(),
+                "events_lost": self.spool.losses.lost, "spool_damaged": self.spool.losses.damaged,
+                "privacy_dropped": dict(self.privacy.dropped),
                 "adapters": {a.sensor_id: json.loads(json.dumps(vars(a.health)))
                              for a in self.adapters}}

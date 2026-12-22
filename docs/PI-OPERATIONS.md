@@ -127,11 +127,17 @@ on the acknowledgement. How often you take a snapshot sets how much that can be.
 
 ### Disk full
 
-Core does not acknowledge what it cannot store, so the edges keep it, and it goes on when there is space. It
-does not run on for ever: when the retention sweep fails five times in a row (about five minutes, if events are due for
+The dashboard warns ahead (`disk_low`, under 1 GB by default), and says "The server cannot write to its database" when
+it has happened, to anyone who is signed in. Core does not acknowledge what it cannot store, so the edges keep it. Core
+reads unhealthy meanwhile, and goes on by itself when there is space. It does not run on for ever: when the retention sweep fails five times in a row (about five minutes, if events are due for
 deletion), core exits. With `restart: unless-stopped` (as in `compose.secure.yml`) the container then starts
 again and again. That, with `database or disk is full` or `disk I/O error` in the log, points to the full disk and not
-to a damaged database. Signing in can fail too, as it writes to `auth.db`.
+to a damaged database.
+
+**Nobody can sign in** while `auth.db` is on the full disk: a sign-in is written there. The page says only that this
+is not available now, because it does not tell people who are not signed in what is wrong with the server. A browser that
+is signed in already still shows the dashboard, as long as the server can open the database at all. Otherwise work on
+the server itself, with the steps below. Signing in works again as soon as there is space, without a restart.
 
 1. Do not delete `core.db`, `auth.db` or any `-wal`, `-shm` or `-journal` file. A `-wal` file holds stored events.
 2. Free space outside the data directory first: old logs, unused images, superseded snapshots and `.sw-copy-*`
@@ -148,10 +154,26 @@ to a damaged database. Signing in can fail too, as it writes to `auth.db`.
 
    At `INCOMPLETE` or `Refused` go on as for a damaged database. Otherwise point `SW_DB_PATH` and `SW_AUTH_DB` at the new
    files and start again. Keep the old files until the new ones have run for a while.
-5. When core stores again, watch the backlog of every node in the dashboard until it is zero. An edge that had to
-   drop events says so as `spool_evicted` in its `node.status` reports (in an export, not on the dashboard).
-6. If the edge's own disk is full, its process stops and readings are lost from then on (a known gap). Free space
-   and restart it. The events already in its spool are kept.
+   If the dashboard refused a request meanwhile, it may have been done all the same: look before you repeat it. After a
+   deletion, the deleted rows can stay in the `-wal` file until core's next sweep that succeeds (at most an hour later).
+5. When core stores again, watch the backlog of every node in the dashboard until it is zero. A backlog of zero does
+   not mean that nothing was lost: a node that had to drop events is listed under "Worth a look" with the number, for
+   7 days.
+
+### A node's own disk
+
+The edge does not stop when its spool cannot be written or is damaged. The dashboard shows it to operators.
+
+- **Full, or not writable.** New events are held in memory, at most 5,000 or 16 MB, and sent from there. When more
+  arrive the oldest are dropped and counted as lost. Free space on the node; the edge tries again every 5 seconds and
+  writes the held events to the spool. Do not restart it before that: events that are only in memory are lost with the
+  process. A normal stop counts them, a power cut does not.
+- **Damaged.** At its start the edge looks at the whole spool. If the file or one waiting row is
+  damaged, it moves the file aside as `<spool>.damaged-1`, `-2` and so on (mode 0600, with its `-wal` and `-shm`), starts a new spool and goes on. It deletes and overwrites none of them. Undelivered events in the old file are
+  not sent; `sqlite3 <file> .recover` on a copy may show them. The file holds readings, possibly with
+  presence and location, which no retention or withdrawal reaches: delete it when nobody needs it, under your disposal
+  policy. After ten such files the edge holds events in memory only, until some are removed: replace
+  the disk or memory card.
 
 ### After a restore
 
@@ -197,11 +219,12 @@ to a damaged database. Signing in can fail too, as it writes to `auth.db`.
 python scripts/recovery_drills.py
 ```
 
-This plays a full, a damaged and a killed core database, an edge killed while it writes, a backup without enough
+This plays a full, a damaged and a killed core database, an edge killed while it writes, one whose spool is full,
+cannot be written or is damaged, a backup without enough
 space and a whole restore, on temporary files with synthetic data. It prints one line per drill with the number of events offered,
 acknowledged, stored and missing, and exits 1 if an acknowledged event is missing. It needs the `api` and `dev`
-extras, takes under a minute on an idle machine and touches no installed service. `KNOWN` marks a failure that is
-not fixed yet: an edge whose own spool is full or damaged stops. A power cut, containers and a Pi are not covered.
+extras, takes under a minute on an idle machine and touches no installed service. Events that stay in a damaged spool are not acknowledged, so they do not count as missing. A full
+disk is played with limits on the file size. A power cut, containers and a Pi are not covered.
 
 ## Overview alerts
 

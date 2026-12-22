@@ -10,7 +10,9 @@ that is chosen only by a `postgres://` address and needs the optional `pg` extra
 """
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import sqlite3
 from typing import Any, Protocol
 
@@ -23,6 +25,31 @@ class StorageNotSupported(ValueError):
 
 class StoredStateUnreadable(Exception):
     """A record core itself wrote cannot be read back: the store is damaged, whatever event was being handled."""
+
+
+# what a fault of the store means for the person who has to act (`fault_kind`)
+FAULT_KINDS = ("busy", "damaged", "unwritable", "software")
+
+
+def sqlite_is_fault(exc: BaseException) -> bool:
+    """Damage (SQLITE_CORRUPT, SQLITE_NOTADB) is raised as DatabaseError itself. Its other subclasses can be the
+    event's doing (a value that cannot be bound, too large, breaks a constraint) and must end in a rejection."""
+    return isinstance(exc, SqliteStorage.transient_errors) or type(exc) is sqlite3.DatabaseError
+
+
+def sqlite_fault_kind(exc: BaseException) -> str:
+    """Which of FAULT_KINDS an error of SQLite is, by its result code. "busy" is another writer and passes by itself.
+    "software" is a statement that does not fit the database (SQLITE_ERROR: no such table or column): the event is not
+    to blame, so `sqlite_is_fault` holds, but nobody should be sent to look at the disk for it."""
+    if isinstance(exc, StoredStateUnreadable) or "decode to UTF-8" in str(exc):  # Python's own error, without a code
+        return "damaged"
+    code = getattr(exc, "sqlite_errorcode", None)
+    code = None if code is None else code & 0xFF
+    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return "busy"
+    if code == sqlite3.SQLITE_ERROR:
+        return "software"
+    return "damaged" if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) else "unwritable"
 
 
 _PATH = re.compile(r"[a-z_]+(\.[a-z_]+)*")
@@ -45,7 +72,10 @@ class Storage(Protocol):
     like_op: str  # case-insensitive LIKE
 
     def is_fault(self, exc: BaseException) -> bool: ...  # the store failed, not the event: do not acknowledge it
+    def fault_kind(self, exc: BaseException) -> str: ...  # one of FAULT_KINDS, for an error that `is_fault`
     def size_bytes(self) -> int: ...
+    def reusable_bytes(self) -> int | None: ...  # the part of `size_bytes` that deletes have freed; None: not known
+    def free_bytes(self) -> int | None: ...  # left on the disk the store is on; None: not known
     def scrub_journal(self) -> None: ...  # deleted row images must not linger in the write-ahead log
     def close(self) -> None: ...
     def begin_write(self, lock: str) -> None: ...  # inside `with connection`: serialise writers that chain on a row
@@ -65,20 +95,37 @@ class SqliteStorage:
     like_op = "LIKE"  # case-insensitive for ASCII
 
     def __init__(self, path: str, schema: str, *, check_same_thread: bool = True):
+        self.path = path
         self.connection = sqlite3.connect(path, timeout=10, check_same_thread=check_same_thread)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not just unlinked
         self.connection.executescript(schema)
 
     def is_fault(self, exc: BaseException) -> bool:
-        """Damage (SQLITE_CORRUPT, SQLITE_NOTADB) is raised as DatabaseError itself. Its other subclasses can be the
-        event's doing (a value that cannot be bound, too large, breaks a constraint) and must end in a rejection."""
-        return isinstance(exc, self.transient_errors) or type(exc) is sqlite3.DatabaseError
+        return sqlite_is_fault(exc)
 
-    def size_bytes(self) -> int:
-        (pages,) = self.connection.execute("PRAGMA page_count").fetchone()
+    def fault_kind(self, exc: BaseException) -> str:
+        return sqlite_fault_kind(exc)
+
+    def _pages(self, pragma: str) -> int:
+        (pages,) = self.connection.execute(f"PRAGMA {pragma}").fetchone()
         (size,) = self.connection.execute("PRAGMA page_size").fetchone()
         return pages * size
+
+    def size_bytes(self) -> int:
+        return self._pages("page_count")
+
+    def reusable_bytes(self) -> int | None:
+        """Whole free pages. The file never shrinks; new events fill these first."""
+        return self._pages("freelist_count")
+
+    def free_bytes(self) -> int | None:
+        if self.path == ":memory:":
+            return None
+        try:
+            return shutil.disk_usage(os.path.dirname(os.path.abspath(self.path))).free
+        except OSError:
+            return None
 
     def scrub_journal(self) -> None:
         # secure_delete cleans the database file; old row images linger in the WAL until truncated

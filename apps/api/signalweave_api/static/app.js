@@ -418,7 +418,9 @@ function renderAttention(a) {
   const checking = a.checking ? el("p", shownZone() !== "UTC" && a.checking.until  // the sentence names only the time of day
     ? a.checking.text.replace(/\d\d:\d\d:\d\dZ/, when(a.checking.until).slice(11)) : a.checking.text, "muted checking") : null;
   const advisoryCount = (a.advisories || []).length;  // never say "nothing flagged" (green) above an advisory
-  if (!live.length) {
+  const serverProblem = (a.advisories || []).some((i) => i.severity === "error");  // then the list itself is old
+  if (serverProblem) box.append(el("p", "The server has a problem, so this list may be out of date. See below.", "error"));
+  if (!live.length && !serverProblem) {
     if (checking) box.append(checking);
     else if (a.nodes_seen === 0) box.append(el("p", "No node has reported yet, so nothing can be checked.", "muted"));
     else if (ignoredCount) box.append(el("p", `Nothing new needs attention. ${ignoredCount} ignored item${ignoredCount === 1 ? "" : "s"} below.`, "muted"));
@@ -433,7 +435,7 @@ function renderAttention(a) {
     if (g.suppressed && g.node === null) box.append(el("p", `${g.suppressed} item${g.suppressed === 1 ? "" : "s"} from nodes that went silent at the same time ${g.suppressed === 1 ? "is" : "are"} hidden under this one.`, "muted"));
     else if (g.suppressed) box.append(el("p", `${g.suppressed} more item${g.suppressed === 1 ? "" : "s"} on this node ${g.suppressed === 1 ? "is" : "are"} hidden while it is offline.`, "muted"));
   }
-  if (live.length && checking) box.append(checking);
+  if ((live.length || serverProblem) && checking) box.append(checking);
   if (a.maintenance && a.maintenance.length) {
     box.append(el("h3", "In maintenance"));
     const ul = el("ul");
@@ -447,7 +449,8 @@ function renderAttention(a) {
     for (const i of a.advisories) {
       const li = el("li");
       const head = el("p");
-      head.append(el("span", "Advisory", "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
+      const bad = i.severity === "error";
+      head.append(el("span", bad ? "Problem" : "Advisory", bad ? "sev error" : "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
       li.append(head, el("p", `What to do: ${i.fix}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
       ul.append(li);
     }
@@ -941,9 +944,13 @@ async function admin() {
   drawCommandTables(nodes, commands, pushes);
   clearTimeout(poll);
   if (commands.some((c) => c.state === "pending")) poll = setTimeout(pollPending, 3000);
-  table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
+  const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
+  const low = storage.free_disk_bytes !== null && storage.free_disk_bytes < storage.free_warn_bytes;
+  table($("#storage"), ["Item", "Value"], [["Database, in use", mb(storage.used_bytes)],
+    ...(storage.reusable_bytes === null ? [] : [["Freed by deletions, for new events", mb(storage.reusable_bytes)], ["Database file", mb(storage.database_bytes)]]),
+    ...(storage.free_disk_bytes === null ? [] : [["Free on the server's disk", el("td", `${mb(storage.free_disk_bytes)}${low ? " (low)" : ""}`, low ? "bad" : "")]]),
     ...Object.entries(storage.events_by_type)]);
-  if (storage.database_bytes > storage.warn_bytes) {
+  if (storage.used_bytes > storage.warn_bytes) {
     $("#storage").append(el("caption", `Over the ${(storage.warn_bytes / 1e6).toFixed(0)} MB warning size: shorten retention.`, "bad"));
   }
   const form = $("#retention");
