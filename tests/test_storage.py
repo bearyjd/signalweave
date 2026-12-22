@@ -1,13 +1,16 @@
 """The storage seam (ADR-0017): SQLite by default; PostgreSQL (tests/test_postgres.py) needs its driver."""
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from signalweave_core import CoreService
+from signalweave_core import CoreService, storage
 from signalweave_core.mqtt_ingest import handle
 from signalweave_core.storage import SqliteStorage, StorageNotSupported, StoredStateUnreadable, open_storage
 from signalweave_edge import Spool
@@ -200,3 +203,57 @@ def test_which_postgresql_errors_are_faults_of_the_store(state, base, fault, mon
     assert PgStorage.is_fault(PgStorage, exc) is fault
     if isinstance(psycopg, SimpleNamespace):
         del sys.modules["signalweave_core.storage_pg"]  # it was built on the stand-in
+
+
+# -- the schema marker (ADR-0025) ------------------------------------------------------------------------
+OLD_DATABASE = Path(__file__).parent / "golden" / "core_78a4267.sql"  # made by the code from before the marker
+
+
+def marker(core):
+    row = core.db.execute("SELECT value FROM settings WHERE key='schema_version'").fetchone()
+    return row and row[0]
+
+
+@SQLITE_FILE
+@pytest.mark.parametrize("backfill", [True, False])  # core, the API
+def test_a_database_from_before_the_marker_opens_and_is_marked(tmp_path, backfill):
+    path = tmp_path / "core.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(OLD_DATABASE.read_text())
+        assert not db.execute("SELECT 1 FROM settings WHERE key='schema_version'").fetchone()
+    core = CoreService(str(path), backfill=backfill)
+    assert marker(core) == str(storage.SCHEMA_VERSION) and len(core.events()) == 3
+    assert core.verify_audit() and core.verify_rollups() and core.retention.days["standard"] == 77
+    core.close()
+
+
+@pytest.mark.parametrize("stored", ["2", "99", "0x1", "", "-1", "\u0662", "9" * 5000])
+def test_older_code_refuses_a_database_of_a_newer_schema(tmp_path, stored):
+    path = str(tmp_path / "core.db")
+    core = CoreService(path)
+    assert marker(core) == "1"
+    with core.db:
+        core.db.execute("UPDATE settings SET value=? WHERE key='schema_version'", (stored,))
+        core.db.execute("DELETE FROM settings WHERE key='rollup_weather'")
+    core.close()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    for backfill in (True, False):
+        with pytest.raises(storage.SchemaTooNew, match="a newer version wrote it. Nothing was changed"):
+            CoreService(path, backfill=backfill)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@SQLITE_FILE
+@pytest.mark.parametrize("module, says", [("signalweave_core.mqtt_ingest", "core did not start: "),
+                                          ("signalweave_api.main", "the API did not start: ")])
+def test_a_service_ends_with_one_clear_message_on_a_newer_schema(tmp_path, module, says):
+    core = CoreService(str(tmp_path / "core.db"))
+    with core.db:
+        core.db.execute("UPDATE settings SET value='2' WHERE key='schema_version'")
+    core.close()
+    done = subprocess.run([sys.executable, "-m", module], capture_output=True, text=True, timeout=60, env={
+        **os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "SW_DB_PATH": str(tmp_path / "core.db"),
+        "SW_AUTH_DB": str(tmp_path / "auth.db")})
+    assert done.returncode == 1 and len(done.stderr.strip().splitlines()) == 1, done.stderr
+    assert done.stderr.startswith(says + "this database has schema version 2 and this version of SignalWeave reads up "
+                                         "to 1")

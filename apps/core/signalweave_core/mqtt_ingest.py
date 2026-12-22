@@ -27,6 +27,7 @@ from . import homeassistant, privacy_surface
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import MAX_PAYLOAD, CoreService
+from .storage import SchemaTooNew
 
 SESSION_EXPIRY_S = 7 * 24 * 3600
 SWEEP_EVERY_S = 3600
@@ -108,9 +109,12 @@ def main() -> None:
     from paho.mqtt.properties import Properties
 
     env = os.environ
-    core = CoreService(env.get("SW_DB_PATH", "/data/core.db"), profile=env.get("SW_PROFILE", "production"),
-                       max_future_s=float(env.get("SW_MAX_FUTURE_S", "3600")),
-                       node_rate=float(env.get("SW_NODE_RATE", "50")))
+    try:
+        core = CoreService(env.get("SW_DB_PATH", "/data/core.db"), profile=env.get("SW_PROFILE", "production"),
+                           max_future_s=float(env.get("SW_MAX_FUTURE_S", "3600")),
+                           node_rate=float(env.get("SW_NODE_RATE", "50")))
+    except SchemaTooNew as exc:
+        sys.exit(f"core did not start: {exc}")
     warn_bytes = int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000
     READY_FILE.unlink(missing_ok=True)
     keys_dir = Path(env["SW_COMMAND_KEYS_DIR"]) if env.get("SW_COMMAND_KEYS_DIR") else None

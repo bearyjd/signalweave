@@ -29,9 +29,9 @@ from signalweave_events.privacy import ADVISORY_CAUSES
 RESTART_LOOP_AT = 2  # the same as the edge guard's FREE: from here on it waits before starting (tested)
 RESTART_TEXT = ("This node has been started again after a crash {count} times in the last 30 minutes and now waits "
                 "{wait} seconds before it starts.")
-RESTART_FIX = ("Read the edge service's log once for the error that stops it (journalctl -u signalweave-edge, or "
-               "podman logs); restarting it by hand does not help until that is fixed. It tries again by itself, "
-               "after a longer wait each time.")
+RESTART_FIX = ("Read the edge service's log once for the error that stops it (journalctl --user -u "
+               "signalweave-edge-NODE with the node's name for NODE, or podman logs); restarting it by "
+               "hand does not help until that is fixed. It tries again by itself, after a longer wait each time.")
 DRIFT_TEXT_KEY = "baseline_drift"
 
 
