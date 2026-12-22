@@ -117,12 +117,38 @@ def test_each_step_of_a_real_install_in_turn_until_it_is_complete(core):
     steps, step, _ = got(core, done)
     assert steps["retention"] and step["step"] == "simulated_data"
     assert "Still stored: 1 simulated event." in step["text"] and "from 2026-02-27 until 2026-02-28" in step["text"]
-    assert "also deletes" not in step["text"]
+    assert "Delete simulated events only" in step["text"]
     core.delete_events(done, "ann", since="2026-02-27T00:00:00Z", until="2026-02-28T00:00:00Z")
     steps, step, out = got(core, done)
     assert out["complete"] and step is None and all(steps.values())
     # a week later the walk's result is gone and the camera has been silent for hours: still set up
     assert got(core, done + timedelta(days=5))[2]["complete"]
+
+
+def test_following_the_last_step_on_the_day_of_the_set_up_undoes_no_other_step(core):
+    """The days named end after today, so they hold what the real sensors have said about themselves too."""
+    morning = NOW - timedelta(hours=3)
+    camera(core, at=morning, synthetic=True)
+    put(core, "porch-cam", "vision.vehicle.entered", {"track_id": "t1"}, at=morning, synthetic=True)
+    camera(core)
+    zones(core)
+    put(core, "porch-supervisor", "node.status", {"remote_settings": True, "commands_refused": 0})
+    now = walk(core)
+    ps.set_retention_level(core, "standard", now, "ann")
+    before, step, _ = got(core, now)
+    assert step["step"] == "simulated_data" and "from 2026-03-02 until 2026-03-03" in step["text"]
+    assert [s for s, done in before.items() if not done] == ["simulated_data"]
+    adapters = core.latest_sensor_adapters()
+    assert adapters
+    assert core.delete_events(now, "ann", since="2026-03-02T00:00:00Z", until="2026-03-03T00:00:00Z",
+                              simulated_only=True) == 3
+    steps, _, out = got(core, now)
+    assert out["complete"] and all(steps.values()), steps
+    assert core.latest_sensor_adapters() == adapters and core.node_status(now)
+    assert out["cameras"] == [{"node_id": "porch", "sensor_id": "porch-cam", "zones": True}]
+    assert core.audit_log()[-1][1:] == ("data.deleted", {
+        "by": "ann", "since": "2026-03-02T00:00:00Z", "until": "2026-03-03T00:00:00Z", "prefix": False, "removed": 3,
+        "simulated_only": True}) and core.verify_audit()
 
 
 def test_the_days_named_for_the_simulated_data_hold_all_of_it_in_the_time_zone_shown(core):
@@ -134,7 +160,7 @@ def test_the_days_named_for_the_simulated_data_hold_all_of_it_in_the_time_zone_s
     put(core, "porch-gps", "gps.fix", {"fix": "3d"}, at=datetime(2026, 2, 26, 6, tzinfo=timezone.utc))
     put(core, "porch-gps", "gps.fix", {"fix": "3d"}, at=datetime(2026, 2, 28, 6, tzinfo=timezone.utc))  # the day after
     text = got(core, tz=zone)[1]["text"]
-    assert "from 2026-02-26 until 2026-02-28" in text and "also deletes the 1 real event of those days" in text
+    assert "from 2026-02-26 until 2026-02-28" in text
 
 
 def test_a_live_simulated_sensor_is_switched_or_removed_first(core):

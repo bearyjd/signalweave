@@ -369,6 +369,19 @@ def test_a_retention_sweep_is_counted_and_damaged_values_are_not_echoed(later):
     assert not any(secret in "\n".join(lines) for secret in SECRETS)
 
 
+def test_a_deletion_of_simulated_events_only_is_listed_as_that(later):
+    mod, snap, source = later
+    core = CoreService(str(source), profile="lab")
+    since, until = "2026-01-05T00:00:00Z", "2026-01-07T00:00:00Z"
+    notices = core.db.execute("SELECT * FROM presence_withdrawals").fetchall()
+    n = core.delete_events(NOW + timedelta(hours=9), "ann", since=since, until=until, simulated_only=True)
+    assert n and notices and core.db.execute("SELECT * FROM presence_withdrawals").fetchall() == notices
+    assert core.verify_rollups()
+    core.close()
+    assert mod.changes(snap, source)[0][-2].endswith(
+        f"deletion: {since} to {until}, all types, simulated events only, {n} events")
+
+
 @pytest.mark.parametrize("kind", ["export", "database"])
 def test_a_snapshot_without_audit_records_cannot_vouch_for_the_audit_source(files, tmp_path, kind):
     mod, _, _ = files
@@ -590,3 +603,85 @@ def test_carry_says_what_core_refused(files, tmp_path):
     done = run("carry", source, restored)
     assert done.returncode == 1 and "INCOMPLETE: core refused 1 of the events" in done.stdout
     assert mod.snapshot(restored)[0] == 1
+
+
+@pytest.mark.parametrize("snapshot_days, live_days, kept", [
+    ({"standard": 30}, {"standard": 365}, 365), ({"standard": 365}, {"standard": 30}, 365),
+    ({}, {"standard": 365}, 365)])
+def test_the_first_sweep_after_carry_removes_nothing_that_the_longer_setting_keeps(files, tmp_path, snapshot_days,
+                                                                                    live_days, kept):
+    """Core sweeps as soon as it starts, before anyone can set the retention again."""
+    mod, source, target = files
+    now = NOW + timedelta(days=59)
+    core = CoreService(str(source), node_rate=0)
+    if snapshot_days:
+        core.set_retention(snapshot_days, NOW, "ann")
+    core.close()
+    restored = two_states(mod, source, target, tmp_path)
+    core = CoreService(str(source), node_rate=0)
+    core.set_retention(live_days, NOW, "ann")
+    for n in range(1, 60):
+        at = NOW + timedelta(days=n)
+        assert core.ingest(weather(n, when=at), at) == "accepted"
+    core.close()
+    done = run("carry", source, restored)
+    assert done.returncode == 0 and done.stdout.startswith("59 events carried over\n60 events"), done.stdout
+    longer = live_days["standard"] == kept
+    assert ("Retention: standard 365 days" in done.stdout) == longer
+    core = CoreService(str(restored))
+    assert core.retention.days["standard"] == kept and core.verify_audit()
+    assert core.apply_retention(now) == 0 and len(core.events()) == 60
+    core.close()
+
+
+@pytest.mark.parametrize("value", ["{", "[]", '{"standard": "long"}', '{"standard": 0}', '{"standard": 99999}', "5"])
+def test_carry_does_not_take_an_unusable_retention_setting(files, tmp_path, value):
+    mod, source, target = files
+    restored = two_states(mod, source, target, tmp_path)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("INSERT INTO settings VALUES ('retention_days', ?)", (value,))
+        db.commit()
+    done = run("carry", source, restored)
+    assert done.returncode == 1 and "INCOMPLETE: how long the replaced database kept data cannot be read" in done.stdout
+    core = CoreService(str(restored))
+    assert core.db.execute("SELECT 1 FROM settings WHERE key='retention_days'").fetchone() is None
+    core.close()
+
+
+def test_a_retention_category_of_a_newer_version_is_left_out(files, tmp_path):
+    mod, source, target = files
+    restored = two_states(mod, source, target, tmp_path)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("INSERT INTO settings VALUES ('retention_days', '{\"new\": 5, \"standard\": 400}')")
+        db.commit()
+    done = run("carry", source, restored)
+    assert done.returncode == 0 and "Retention: standard 400 days," in done.stdout, done.stdout
+    core = CoreService(str(restored))
+    assert core.retention.days["standard"] == 400 and "new" not in core.retention.days
+    core.close()
+
+
+# -- a server from before the node list could forget a node (e209080 and earlier) --------------------------
+def test_a_database_from_before_forgotten_nodes_is_copied_and_restored(files, tmp_path):
+    mod, source, target = files
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("DROP TABLE attention_forgotten")
+        db.execute("DELETE FROM settings WHERE key='schema_version'")
+        db.commit()
+    for args in (("verify", source), ("backup", source, target), ("recover", source, tmp_path / "recovered.db"),
+                 ("restore", target, tmp_path / "restored.db")):
+        done = run(*args)
+        assert done.returncode == 0 and "1 events" in done.stdout, (args[0], done.stderr)
+    core = CoreService(str(tmp_path / "restored.db"))  # this version adds what is missing
+    assert core.forgotten_nodes() == set() and core.verify_audit()
+    core.close()
+    assert mod.snapshot(tmp_path / "restored.db")[0] == 1
+
+
+def test_a_database_with_the_schema_marker_must_have_every_table(files):
+    mod, source, _ = files
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("DROP TABLE attention_forgotten")
+        db.commit()
+    with pytest.raises(mod.Refused):
+        mod.snapshot(source)

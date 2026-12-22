@@ -180,6 +180,7 @@ const NAMES = {
     "sensor": "sensor",
     "seq": "number",
     "session_takeovers": "connections taken over",
+    "simulated_only": "simulated events only",
     "since": "from",
     "source": "source",
     "spool_damaged": "damaged stores replaced",
@@ -214,10 +215,11 @@ const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 // One value in words. Values of events and audit records are numbers, booleans, words of fixed lists and labels.
 function plainValue(key, v) {
   if (v === null || v === undefined) return "none";
+  if (key === "prefix") return v === true ? "some (which is not recorded)" : v ? eventName(v) : "all";  // of a deletion
+  if (key === "adapters") return Object.entries(v).map(([k, x]) => `${k} ${x === true ? "on" : x === false ? "off" : plainValue("", x)}`).join(", ");
   if (v === true) return "yes";
   if (v === false) return "no";
   if (key === "event_type" || key === "dropped_event_type" || key === "type") return eventName(v);
-  if (key === "prefix") return v ? eventName(v) : "all";
   if (key === "cause" || key === "result") return spaced(v);
   if (key === "level") return plainName("level", v);
   if (key === "categories") return v.map((c) => plainName("category", c)).join(", ");
@@ -226,13 +228,15 @@ function plainValue(key, v) {
   if (key === "days" && Array.isArray(v)) return v.map((d) => WEEKDAYS[d] ?? String(d)).join(" ");
   if (key === "state") return plainName("state", v);
   if (key === "reason") return plainName("drop", v) === String(v) ? spaced(v) : plainName("drop", v);
-  if (Array.isArray(v)) return v.map((x) => plainValue("", x)).join(", ");
+  if (Array.isArray(v)) return v.map((x) => plainValue("", x)).join(", ") || "none";
   if (typeof v === "object") return Object.entries(v).map(([k, x]) => (Object.hasOwn(NAMES.category, k)
     ? `${plainName("category", k)} ${x}` : `${k}: ${plainValue("", x)}`)).join(", ");
   return String(v);
 }
-// "node: porch, removed: 5": every entry of an event's or a record's data, in words. `skip`: keys left out.
-const facts = (data, skip = []) => Object.entries(data).filter(([k, v]) => v !== null && !skip.includes(k))
+// "node: porch, removed: 5": every entry of an event's or a record's data, in words. `skip`: keys left out. An empty
+// group says nothing: a settings change that touches only the zones has no sensors to name.
+const emptyGroup = (v) => v === null || (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length);
+const facts = (data, skip = []) => Object.entries(data).filter(([k, v]) => !emptyGroup(v) && !skip.includes(k))
   .map(([k, v]) => `${plainName("key", k) === k ? spaced(k) : plainName("key", k)}: ${plainValue(k, v)}`).join(", ");
 
 // A fixed "what to do" sentence of the server without the shell commands in it, for someone who cannot run them.

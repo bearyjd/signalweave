@@ -990,7 +990,8 @@ async function admin() {
       const td = el("td"); td.append(b); row.push(td);
     }
     return row;
-  }));
+  }), nodes.length ? "No sensor's description is stored: none was sent yet, or it was deleted or has expired. A running node describes its sensors again within an hour, and when it starts."
+    : "No node has reported yet, so no sensor is known.");
   drawCommandTables(nodes, commands, pushes);
   clearTimeout(poll);
   if (commands.some((c) => c.state === "pending")) poll = setTimeout(pollPending, 3000);
@@ -1625,13 +1626,15 @@ $("#delete").onclick = async () => {
   let r;
   try { r = await range(); }
   catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = `Nothing was deleted: ${e.message}.`; return; }
-  if (!r || !confirm(`Permanently delete all events from ${when(r.since)} up to ${when(r.until)}?`)) return;
+  const only = $("#data").simulated.checked;
+  if (!r || !confirm(only ? `Permanently delete the simulated events from ${when(r.since)} up to ${when(r.until)}? Real events are kept.`
+    : `Permanently delete all events, real ones too, from ${when(r.since)} up to ${when(r.until)}?`)) return;
   // a delete waits for readers of the database (up to its 10 s busy timeout), so it says it is working
   $("#delete").disabled = true;
   $("#datamsg").textContent = "Deleting…";
   try {
-    const out = await api("/api/delete", { method: "POST", body: JSON.stringify({ ...r, confirm: "delete" }) });
-    $("#datamsg").textContent = `Deleted ${out.removed} events.`;
+    const out = await api("/api/delete", { method: "POST", body: JSON.stringify({ ...r, simulated_only: only, confirm: "delete" }) });
+    $("#datamsg").textContent = `Deleted ${out.removed} ${only ? "simulated " : ""}events.`;
   } catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = e.message; }
   finally { $("#delete").disabled = false; }
 };

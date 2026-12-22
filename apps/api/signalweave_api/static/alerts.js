@@ -55,7 +55,7 @@ let banners = alertBanners(), alertEditing = null;  // alertEditing: the rule in
 
 function resetAlerts() {  // at sign-out: nothing of this user's rules, matches or history stays
   clearInterval(alertTimer);
-  alertState = alertTimer = alertAsOf = alertShown = alertEditing = null;
+  alertState = alertTimer = alertAsOf = alertShown = alertEditing = quietFilled = null;
   alertPastGen++;
   banners = alertBanners();
   ["#alertbanners", "#alertsummary", "#alertlist", "#alertmsg", "#alertquietnow", "#alerttype", "#alertzone", "#alertcooldown",
@@ -179,11 +179,21 @@ function drawAlertRules() {
     ? `Quiet hours from ${alertTime(quiet.start)} to ${alertTime(quiet.end)}${alertState.quiet_now ? ", now: no banner is shown" : ""}. Matches are still listed below.`
     : "No quiet hours.";
   $("#alertadd").hidden = !may || alertEditing !== null;
-  if (may && $("#alertquiet").hidden) {  // filled once, not under the hands of someone who is changing it
-    $("#alertquiet").hidden = false;
-    $("#alertquieton").checked = !!quiet;
-    if (quiet) { $("#alertquietstart").value = alertTime(quiet.start); $("#alertquietend").value = alertTime(quiet.end); }
-  }
+  $("#alertquiet").hidden = !may;
+  if (may && !fillQuiet(quiet)) $("#alertquietnow").append(" The form below holds a change that is not saved: saving it replaces this for everyone.");
+}
+// The form follows what is stored, also when someone else changed it, but not under the hands of a person who is
+// changing it: then it returns false.
+let quietFilled = null;  // the fields as they were last filled
+function fillQuiet(quiet) {
+  const on = $("#alertquieton"), from = $("#alertquietstart"), to = $("#alertquietend");
+  const fields = () => JSON.stringify([on.checked, from.value, to.value]);
+  const saved = on.checked ? quiet && alertTime(quiet.start) === from.value && alertTime(quiet.end) === to.value : !quiet;
+  if (quietFilled !== null && fields() !== quietFilled && !saved) return false;
+  on.checked = !!quiet;
+  if (quiet) { from.value = alertTime(quiet.start); to.value = alertTime(quiet.end); }
+  quietFilled = fields();
+  return true;
 }
 
 // ---- changing rules (operators) ----------------------------------------------------------------------------------
@@ -305,6 +315,9 @@ async function loadAlertPast() {
   }));
 }
 function setUpAlerts() {  // called once by app.js
+  // the banners stay at the top of the page: whatever is scrolled to stops below them, however many there are
+  new ResizeObserver(() => { document.documentElement.style.scrollPaddingTop = `${$("#alertbanners").offsetHeight}px`; })
+    .observe($("#alertbanners"));
   $("#alertdays").append(...ALERT_DAYS.map((name, i) => {
     const label = el("label"), box = Object.assign(el("input"), { type: "checkbox", value: String(i), defaultChecked: true });
     label.append(box, ` ${name}`);

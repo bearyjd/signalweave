@@ -1037,8 +1037,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def delete(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         if body.get("confirm") != "delete":
             raise HTTPException(422, "set confirm to 'delete'")
+        simulated_only = body.get("simulated_only", False)
+        if not isinstance(simulated_only, bool):  # never guessed: the other reading deletes more
+            raise HTTPException(422, "simulated_only must be true or false")
         removed = c.delete_events(now(), who["name"], since=ts(str(body.get("since"))),
-                                  until=ts(str(body.get("until"))), prefix=str(body.get("prefix", ""))[:64])
+                                  until=ts(str(body.get("until"))), prefix=str(body.get("prefix", ""))[:64],
+                                  simulated_only=simulated_only)
         return {"removed": removed}
 
     # -- privacy surface (ADR-0022) ----------------------------------------

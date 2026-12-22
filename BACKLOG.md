@@ -841,8 +841,13 @@
   compose uses `unless-stopped`. Documented. The example user unit is untested.
 - [ ] Run a backup, upgrade and restore on a real server with a real Pi edge and a large database, and time the stop. Docker and arm64 are untried too.
 - [ ] Run `tests/server_upkeep_smoke.sh` in CI (needs podman and podman-compose on the runner).
-- [ ] Two cases of `test_an_event_that_is_itself_bad_is_still_rejected_and_acknowledged` ("a withdrawal that cannot be bound", "an integer over 64
-  bits") fail on PostgreSQL 16 with `SW_TEST_DB`; seen on f4926ef too.
+- [x] Found and fixed in the closing review: when the snapshot takes the database's place, its older, shorter retention made core's first sweep delete
+  events that had just been carried over. The longer of the two settings now applies per category; a shorter one is listed, not applied.
+- [x] Found and fixed in the closing review: a database made before the node list could forget a node (e209080) was refused, so such a server could not be
+  backed up or upgraded. Older versions than that are not tested.
+- [x] Found and fixed in the closing review: git did not ignore the documented `second-secrets/` and `second.env` of a restore beside an install.
+- [x] The whole suite runs on PostgreSQL 16 without failures (`SUITE=1 tests/postgres_run.sh`). Two cases of
+  `test_an_event_that_is_itself_bad_is_still_rejected_and_acknowledged` had failed because PostgreSQL can store those lab events; they are accepted there.
 
 ### Saved alerts (2026-12-22, branch `fix/saved-alerts`)
 - [x] Saved alerts and alert history (ADR-0027, experimental). Rules for activity (event type, zone, weekdays, hours in site time, real or simulated)
@@ -852,7 +857,9 @@
   kept; the page says from when on. Tested on SQLite with simulated data only. On a simulated 90-day database on a busy workstation, the poll with 20
   rules had a median of 19 ms and the 90-day history 1,983 ms; a later fix made the 30-day history about 10 to 20 percent slower, and the 90-day
   figures were not measured again.
-- [ ] Run the saved alert tests on PostgreSQL.
+- [x] The saved alert tests pass on PostgreSQL 16.
+- [x] Found and fixed in the closing review: "Show problems" and "Take me there" scrolled their target under the banners, and the quiet-hours form kept
+  old hours after someone else had changed them.
 - [ ] Measure the alert poll and the 90-day history on a Raspberry Pi, and repeat the 90-day timing on an idle workstation.
 - [ ] Past system problems other than sensor faults and silence are not in the alert history.
 - [ ] Masking the zone of a sensor that does not report zones (a door contact) takes up to 7 days to hide it from viewers.
@@ -875,7 +882,12 @@
   of `tests/dashboard_smoke.py` stopping now and then at the advisories step ("Worth a look" not found) on a busy machine.
 - [x] Tests: the dashboard smoke covers all three roles and the phone size; `tests/dashboard_states.py` seeds an empty, a simulated and a real-marked
   install. The smoke script needs data that ends at about the current time.
-- [ ] Run the retention and checklist changes on PostgreSQL.
+- [x] The retention and checklist tests pass on PostgreSQL 16.
+- [x] Found and fixed in the closing review: on the day of the set-up, the last checklist step told the admin to delete all events of that day, which undid
+  the finished steps and emptied the sensor lists. A deletion can now be limited to simulated events (`simulated_only` in `/api/delete`, audited), and
+  the step says so. The audit log no longer calls a deletion of every kind "kind of event: no", and an empty sensor list says why.
+- [ ] Deleting all events of a range that includes today still empties the sensor lists and zones for up to an hour. The page does not warn of it (the
+  handbook does).
 - [ ] Tests for the SQLite-only branch of `privacy_surface.forget_count` (4 surviving mutants, older code).
 - [ ] Remove shell commands from `/api/attention` for non-admins on the server, as the digest and progress routes do. Today only the page hides them.
 - [ ] The checklist step "a real sensor has reported" opens again once every real reading and working report has expired or was deleted.

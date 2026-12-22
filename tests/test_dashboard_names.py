@@ -113,6 +113,16 @@ assert.equal(facts({ by: "ann", days: { short: 5, audit: 30 }, gone: null }),
 assert.equal(facts({ event_type: "gps.fix", reason: "invalid_label" }),
   "kind of event: GPS position, reason: a name in it is not allowed");
 assert.equal(facts({ prefix: "vision." }), "kind of event: vision.");
+// a deletion as core records it: false is no limit, true a limit that is not kept
+assert.equal(facts({ by: "ann", prefix: false, removed: 7 }), "by: ann, kind of event: all, removed: 7");
+assert.equal(facts({ prefix: true }), "kind of event: some (which is not recorded)");
+assert.equal(facts({ prefix: "gps.fix", simulated_only: true }),
+  "kind of event: GPS position, simulated events only: yes");
+// a settings change as core records it
+assert.equal(facts({ seq: 4, adapters: { "n-gps": false, "n-cam": true }, zones: {} }),
+  "number: 4, sensors: n-gps off, n-cam on");
+assert.equal(facts({ seq: 5, adapters: {}, zones: { "n-cam": ["Drive", "Gate"], "n-yard": [] } }),
+  "number: 5, zones: n-cam: Drive, Gate, n-yard: none");
 assert.equal(facts({ kind: "activity", type: "vision.vehicle.entered", zone: null, days: [0, 6], start: 1320, end: 5,
   enabled: false }),
   "about: activity, kind of event: Vehicle arrived, days: Mon Sun, from: 22:00, until: 00:05, switched on: no");

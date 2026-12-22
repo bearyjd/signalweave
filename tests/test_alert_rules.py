@@ -670,7 +670,7 @@ def test_api_refuses_bad_rules_and_too_many(site):
 
 # -- a server that cannot store (ADR-0025) -------------------------------------------------------------------------
 @pytest.mark.parametrize("told", [True, False], ids=["core says so", "the write fails"])
-def test_a_store_that_fails_ends_neither_the_poll_nor_blames_the_nodes(core, monkeypatch, told):
+def test_a_store_that_fails_ends_neither_the_poll_nor_blames_the_nodes(core, monkeypatch, store_error, told):
     for n in range(0, 20):
         store(core, "sensor.health", ago(minutes=20 - n), state="ok")
     save_system = AlertRules(core).save(dict(SYSTEM), NOW, NOW, "op")
@@ -680,7 +680,7 @@ def test_a_store_that_fails_ends_neither_the_poll_nor_blames_the_nodes(core, mon
         core.db.commit()
     else:
         def full(self, *_a, **_k):
-            raise sqlite3.OperationalError("database or disk is full")
+            raise store_error("full")
         monkeypatch.setattr(Attention, "evaluate", full)
     later = NOW + timedelta(hours=3)  # core stored nothing since, so every node looks silent
     seen = current(core, later)
@@ -695,5 +695,5 @@ def test_a_mistake_in_a_statement_is_not_taken_for_a_store_that_fails(core, monk
     def wrong(self, *_a, **_k):
         self.db.execute("SELECT * FROM no_such_table")
     monkeypatch.setattr(Attention, "evaluate", wrong)
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(sqlite3.OperationalError if core.storage.name == "sqlite" else Exception, match="no_such_table"):
         current(core)

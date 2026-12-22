@@ -835,10 +835,12 @@ class Upkeep:
         carried = re.search(r"^(\d+) events carried over", text, re.M)
         if not carried:
             raise Stop(f"Adding the events stored since failed: {self.reason(text)}")
+        longer = re.search(r"^Note: (Retention: [a-z0-9 ,]+)", text, re.M)  # the next start sweeps by it
         _, changed = self.tool(old, "changes", f"/backup/{name}", kept, mounts=mounts[1:])
         return [f"The snapshot is in place. {carried[1]} events that were stored after it were added.",
+                *([f"{longer[1]}."] if longer else []),
                 *([f"{self.reason(text)} The replaced database is kept in {aside}."] if code else []),
-                "Not carried over: settings, zones and other choices made on the dashboard since the snapshot. "
+                "Not carried over: other settings, zones and choices made on the dashboard since the snapshot. "
                 "Deletions, consent and retention changes since it (repeat them now):",
                 *("  " + line for line in changed.splitlines())]
 

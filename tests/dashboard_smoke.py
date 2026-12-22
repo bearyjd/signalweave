@@ -87,7 +87,7 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
     print(f"not run  {name}  ({why})")
 
 
-# what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
+# what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates, a tick
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults",
@@ -108,7 +108,8 @@ LEFTOVERS = """() => [
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
-  ...[...document.querySelectorAll("#data input, #zonename")].filter((i) => i.value).map((i) => "typed " + i.name)]"""
+  ...[...document.querySelectorAll("#data input, #zonename")]
+      .filter((i) => (i.type === "checkbox" ? i.checked : i.value)).map((i) => "typed " + i.name)]"""
 
 
 LOADING: set = set()  # requests started and not yet finished or failed (filled by watch_loading)
@@ -1509,6 +1510,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     signed_out[0] = False
     tab("Admin")
     page.fill("input[name=since]", "2026-01-01")
+    page.check("input[name=simulated]")
     tab("Overview")
     expect(page.locator("#preview")).to_be_visible()
     expect(page.locator("#presence")).to_contain_text("lab-device")

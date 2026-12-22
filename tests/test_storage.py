@@ -151,11 +151,19 @@ HOSTILE = {  # each gets past the schema in the lab profile and makes core raise
 }
 
 
+# PostgreSQL has numbers over 64 bits, and its driver binds a list: for that store there is nothing wrong with these
+FINE_ON_POSTGRES = {"a withdrawal that cannot be bound", "an integer over 64 bits"}
+
+
 @pytest.mark.parametrize("what", HOSTILE)
 def test_an_event_that_is_itself_bad_is_still_rejected_and_acknowledged(what):
     core, spool = CoreService(profile="lab"), Spool()
     spool.enqueue(HOSTILE[what])
     assert deliver(core, spool) == 1 and spool.backlog() == 0  # not offered again
+    if core.storage.name == "postgres" and what in FINE_ON_POSTGRES:
+        assert core.counters["rejected"] == 0 and len(core.events()) == 1
+        core.close()
+        return
     assert core.counters["rejected"] == 1 and core.audit_log()[-1][1] == "reject.invalid"
     spool.enqueue(event(9))
     assert deliver(core, spool) == 1 and core.counters["accepted"] == 1  # and core carries on

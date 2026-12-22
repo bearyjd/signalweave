@@ -495,6 +495,21 @@ def test_a_failed_upgrade_to_a_newer_schema_goes_back_without_losing_a_confirmed
     assert sorted(p.name for p in server.volume.iterdir()) == ["auth.db", "core.db"]
 
 
+def test_going_back_to_the_snapshot_keeps_the_longer_retention(server):
+    """The core that is started then sweeps at once."""
+    def act(db):
+        core = CoreService(str(db), node_rate=0)
+        core.set_retention({"standard": 365}, NOW, "ada")
+        core.close()
+        store(db, range(5, 12), 99)
+    server.images[NEW] = ("2" * 64, "new", False, act)
+    code, text = cli(server, "upgrade", "--image", NEW)
+    assert code == 1 and "Retention: standard 365 days" in text and "Not carried over: other settings, zones" in text
+    core = CoreService(str(server.volume / "core.db"))
+    assert core.retention.days["standard"] == 365
+    core.close()
+
+
 def test_a_failed_upgrade_with_the_same_schema_keeps_the_database(server):
     newer(server, range(5, 12), None)
     code, text = cli(server, "upgrade", "--image", NEW)
@@ -777,6 +792,18 @@ def test_a_volume_that_cannot_be_removed_again_is_named(server, made):
 
 
 # ------------------------------------------------------------------------------------------------ the runner
+
+def test_git_ignores_the_secrets_and_settings_of_a_documented_second_project():
+    """A restore writes every key of the server there, and upgrades are done with git in the same tree."""
+    text = (ROOT / "docs/DEPLOYMENT.md").read_text()
+    secrets, envs = (set(re.findall(rf"--{flag}\s+(?!<)([\w.-]+)", text)) for flag in ("secrets", "env-file"))
+    assert "second-secrets" in secrets and "second.env" in envs
+    paths = [f"{d}/{n}" for d in secrets for n in ("ca.key", "commands/node-pi.key")] + sorted(envs)
+    done = subprocess.run(["git", "-C", str(ROOT), "check-ignore", *paths], capture_output=True, text=True)
+    if done.returncode == 128:
+        pytest.skip("not a git checkout")
+    assert set(done.stdout.split()) == set(paths)
+
 
 def test_a_timeout_ends_the_helpers_of_the_command_too(tmp_path):
     mark = tmp_path / "late"

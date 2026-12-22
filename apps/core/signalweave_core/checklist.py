@@ -9,10 +9,9 @@ checklist does not come back because of an outage.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, tzinfo
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
-from signalweave_analytics import local_midnight
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES
 
@@ -125,16 +124,11 @@ def _next_simulated(c, sensors: list[dict], n: int, first: str, last: str, tz: t
                         "restart the node.", "command": command}
     start = parse_ts(first).astimezone(tz).date()
     end = parse_ts(last).astimezone(tz).date() + timedelta(days=1)
-
-    def at(day: date) -> str:
-        return sort_key(format_ts(local_midnight(day, tz)))
-    (real,) = c.db.execute("SELECT COUNT(*) FROM events WHERE synthetic=0 AND ts>=? AND ts<?",
-                           (at(start), at(end))).fetchone()
-    text = (f"Still stored: {_plural(n, 'simulated event')}. Simulated data goes by itself at its age limit. "
-            f"To remove them now: Admin, Export or delete, from {start} until {end}.")
-    if real:
-        text += f" That also deletes the {_plural(real, 'real event')} of those days."
-    return {"text": text, "view": "Admin"}
+    # Never all events of those days: on the day of the set-up they are also what the real sensors have said about
+    # themselves, and without that the steps before this one, the sensor lists and the zones are gone.
+    return {"text": f"Still stored: {_plural(n, 'simulated event')}. Simulated data goes by itself at its age limit. "
+                    f"To remove it now: Admin, Export or delete, from {start} until {end}, tick \"Delete simulated "
+                    "events only\" and press Delete. Real events are kept.", "view": "Admin"}
 
 
 def _next_real_sensor(sensors: list[dict]) -> dict[str, Any]:

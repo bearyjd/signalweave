@@ -903,11 +903,11 @@ def test_a_statement_that_does_not_fit_is_not_a_full_disk(core, monkeypatch):
         storagewatch.attention(core, T0)
 
 
-def test_the_watch_tells_the_api_and_ends_when_an_event_is_stored(core):
+def test_the_watch_tells_the_api_and_ends_when_an_event_is_stored(core, store_error):
     clock = Clock()
     watch = StorageWatch(core, clock)
     assert not watch.failed(ValueError("the event's fault")) and watch.fault is None
-    assert watch.failed(error(sqlite3.SQLITE_FULL)) and watch.fault == "unwritable"
+    assert watch.failed(store_error("full")) and watch.fault == "unwritable"
     watch.check()
     assert stored_fault(core) == "unwritable"
     watch.stored()
@@ -915,10 +915,10 @@ def test_the_watch_tells_the_api_and_ends_when_an_event_is_stored(core):
     assert watch.fault is None and stored_fault(core) is None
 
 
-def test_the_watch_recovers_without_an_event_when_writing_works_for_two_minutes(core):
+def test_the_watch_recovers_without_an_event_when_writing_works_for_two_minutes(core, store_error):
     clock = Clock()
     watch = StorageWatch(core, clock)
-    watch.failed(error(sqlite3.SQLITE_IOERR))
+    watch.failed(store_error("io"))
     for _ in range(11):
         watch.check()
         clock.now += 10
@@ -929,36 +929,36 @@ def test_the_watch_recovers_without_an_event_when_writing_works_for_two_minutes(
     assert watch.fault is None and stored_fault(core) is None
 
 
-def test_a_damaged_database_that_takes_one_event_is_still_damaged(core):
+def test_a_damaged_database_that_takes_one_event_is_still_damaged(core, store_error):
     clock = Clock()
     watch = StorageWatch(core, clock)
-    watch.failed(error(sqlite3.SQLITE_CORRUPT, sqlite3.DatabaseError))
+    watch.failed(store_error("damaged"))
     watch.stored()
-    watch.failed(error(sqlite3.SQLITE_FULL))
+    watch.failed(store_error("full"))
     assert watch.fault == "damaged"
 
 
-def test_a_lock_is_a_fault_only_when_it_lasts(core):
+def test_a_lock_is_a_fault_only_when_it_lasts(core, store_error):
     clock = Clock()
     watch = StorageWatch(core, clock)
-    assert watch.failed(error(sqlite3.SQLITE_BUSY)) and watch.fault is None
+    assert watch.failed(store_error("busy")) and watch.fault is None
     watch.stored()
     clock.now += 100
-    watch.failed(error(sqlite3.SQLITE_BUSY))
+    watch.failed(store_error("busy"))
     clock.now += 59
-    watch.failed(error(sqlite3.SQLITE_BUSY))
+    watch.failed(store_error("busy"))
     assert watch.fault is None
     clock.now += 1
-    watch.failed(error(sqlite3.SQLITE_BUSY))
+    watch.failed(store_error("busy"))
     assert watch.fault == "unwritable"
 
 
-def test_failures_a_minute_apart_are_one_lock(core):
+def test_failures_a_minute_apart_are_one_lock(core, store_error):
     clock = Clock()
     watch = StorageWatch(core, clock)
-    watch.failed(error(sqlite3.SQLITE_BUSY))
+    watch.failed(store_error("busy"))
     clock.now += 60
-    watch.failed(error(sqlite3.SQLITE_BUSY))
+    watch.failed(store_error("busy"))
     assert watch.fault == "unwritable"
 
 
@@ -993,12 +993,12 @@ def test_a_bug_in_the_check_is_logged_and_does_not_stop_core(core, monkeypatch, 
     assert "the storage check failed" in caplog.text
 
 
-def test_two_locks_far_apart_are_not_one_long_one(core):
+def test_two_locks_far_apart_are_not_one_long_one(core, store_error):
     clock = Clock()
     watch = StorageWatch(core, clock)
-    watch.failed(error(sqlite3.SQLITE_BUSY))
+    assert watch.failed(store_error("busy"))
     clock.now += 7200
-    watch.failed(error(sqlite3.SQLITE_BUSY))
+    assert watch.failed(store_error("busy"))
     assert watch.fault is None
 
 

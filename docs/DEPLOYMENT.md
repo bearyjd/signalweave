@@ -213,6 +213,8 @@ with its exact command (with the `--config` path used below) or the place in the
 nothing. "Has reported" means that core holds a reading or a working report of a real sensor from any time, so a later
 fault or switching the sensor off does not reopen the step. "Chosen" means that an admin saved a level or days once; applying the level that is already set counts. That
 a real camera was walked through is remembered as the time of its last test (the test's result is still dropped after a day).
+The last step names the days and the box "Delete simulated events only" (Admin, Export or delete), which keeps the real events of
+those days: on the day of the set-up they include what the real sensors said about themselves, on which the other steps rest.
 
 ### Switching a sensor to a real one
 One command changes one sensor in `edge.toml` and keeps its id, so nothing else is edited and the dashboard keeps one row:
@@ -832,6 +834,8 @@ A restore goes into a project, secrets directory and settings file that do not e
    `python3 scripts/server_upkeep.py restore <backup>`. Beside an existing install add `--project second --env-file second.env
    --secrets second-secrets`. If the address or the ports differ, add `--bind <address>`, `--mqtt-port`, `--api-port`. The image that made
    the backup is used if it is there, otherwise one is built from the source tree.
+   **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
+   `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
    name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
    with the same `--project`, `--env-file` and `--secrets`) and change the address on each node.
@@ -859,6 +863,10 @@ so nothing is lost.
 3. Check the version on the dashboard (Admin, Storage, "Software version") and that the nodes report.
 4. Later, remove images you no longer need with `podman rmi signalweave:<old>`. Nothing is removed for you.
 
+**From how old a version?** The snapshot tool reads databases made by e209080 (2026-12-20) and later. If an older one is refused
+(`requires a current, fully initialized core`), nothing is changed and the old version is started again. There is no tested way to
+upgrade from such a version.
+
 Always start the stack with `--env-file signalweave.env` from then on: without it compose uses `signalweave:local`, the old code.
 
 **If the new version is not healthy** the command goes back to the image that ran before by itself and ends with status 1. By then core
@@ -866,8 +874,10 @@ of the new version may have confirmed events, and the nodes have erased them. **
 
 - If the old version can use the database as it is, the database stays. Nothing is replaced.
 - If its own check refuses the database (a newer schema, or damage), the backup from before the switch takes its place, and each event that is only in the
-  replaced database goes through the old version's ingest with its first receipt time. What was changed on the dashboard in between
-  is not carried over; deletions and consent changes are listed so that you can repeat them. If the old core refuses an event, the
+  replaced database goes through the old version's ingest with its first receipt time. How long data is kept is carried over where the
+  replaced database kept it for longer, because core deletes by that setting as soon as it starts; if that setting cannot be read, the
+  command says so. Nothing else that was changed on the dashboard in between is carried over, a shorter retention included; deletions,
+  consent and retention changes are listed so that you can repeat them. If the old core refuses an event, the
   command says how many. The replaced database stays in the backup directory (`replaced-<time>/`), with the logs of the new version.
 - If the check cannot be made (podman does not start the container, no answer in time, a full disk), that says nothing about the database. It is left as
   it is, core and the dashboard stay stopped, and the command ends with status 3. Mend the cause and run the `rollback` command that it prints.
@@ -962,7 +972,6 @@ every browser that trusts it. Plan it before the warning.
   the days after do not. Forget is refused while core is putting off or refusing the node's messages for its clock,
   its rate or its consent. A node whose messages are refused for another reason (a bad label, for one) can still be
   forgotten, and its next message brings it back, so it may come and go from the list.
-  A core snapshot taken before this feature does not pass the new `verify`: take a new one after upgrading.
 - **What can I see**: what core has on record about a node. It cannot see the node or the network.
 - **Sensors, last 24 hours** (Overview): by when core received, so a backlog delivered late shows the outage as silent.
   A cell is silent when core heard nothing from that sensor itself (each working sensor sends a heartbeat every 5

@@ -38,6 +38,7 @@ from signalweave_events.privacy import EVENT_TYPES  # noqa: E402
 
 TABLES = {"events", "audit", "settings", "node_commands", "node_command_meta", "presence_withdrawals",
           "attention_issues", "attention_ignored", "attention_maintenance", "attention_forgotten", "rollup_weather"}
+ADDED_LATER = {"attention_forgotten"}  # a core from before it may lack it; the next version to open the file adds it
 ACCOUNT_TABLES = {"users": ["name", "role", "salt", "hash"], "sessions": ["token_hash", "name", "expires"],
                   "failures": ["key", "at"]}
 SIDECARS = ("-wal", "-shm", "-journal")
@@ -63,11 +64,14 @@ def verify_db(db):
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise Refused("integrity check failed")
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    needed = TABLES
     if "settings" in tables:
         row = db.execute("SELECT value FROM settings WHERE key='schema_version'").fetchone()
         if row and not (str(row[0]).isdigit() and int(row[0]) <= SCHEMA_VERSION):
             raise Refused("a newer version of SignalWeave wrote this database")
-    if not TABLES <= tables or not db.execute(
+        if not row:  # code from before the marker wrote it
+            needed = TABLES - ADDED_LATER
+    if not needed <= tables or not db.execute(
             "SELECT 1 FROM settings WHERE key='rollup_weather' AND value='1'").fetchone():
         raise Refused("requires a current, fully initialized core")
     triggers = {row[0] for row in db.execute(
@@ -288,7 +292,8 @@ def describe(kind: str, d: dict) -> str | None:
         prefix = d.get("prefix")
         what = (f"type {prefix}" if prefix in EVENT_TYPES
                 else "types with one prefix (the audit log does not keep which)" if prefix else "all types")
-        return f"deletion: {_span(d)}, {what}, {_count(d.get('removed'))} events"
+        kept = ", simulated events only" if d.get("simulated_only") is True else ""
+        return f"deletion: {_span(d)}, {what}{kept}, {_count(d.get('removed'))} events"
     if kind == "privacy.forgotten":
         limits = "".join(f", one {k} only" for k in ("sensor", "zone") if d.get(k))
         return f"deletion (forget): {_span(d)}{limits}, {_count(d.get('removed'))} events"
@@ -427,18 +432,42 @@ def changes(taken: Path, source: Path, *, full: bool = False) -> tuple[list[str]
     return lines, list(dict.fromkeys(doubts)), notes
 
 
-def carry(source: Path, target: Path) -> tuple[dict[str, int], list[str], tuple]:
+def _longer_retention(db, core) -> dict[str, int]:
+    """The categories that the database `db` keeps for more days than `core` does. ValueError if it cannot be read."""
+    try:
+        row = db.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()
+        theirs = {k: n for k, n in json.loads(row[0]).items() if k in DEFAULT_RETENTION} if row else {}
+    except (sqlite3.DatabaseError, TypeError, AttributeError) as exc:
+        raise ValueError from exc
+    if any(type(n) is not int or not 1 <= n <= 3650 for n in theirs.values()):
+        raise ValueError
+    mine = core.retention.days
+    return {k: n for k, n in theirs.items() if n > mine[k]}
+
+
+def carry(source: Path, target: Path) -> tuple[dict[str, int], dict[str, int], list[str], tuple]:
     """Add to `target`, a restored snapshot that nothing uses, the events that `source`, the database it stands in
     for, has and it lacks. The nodes no longer have them. Each goes through core's own ingest with the time it was
     first received, as if its node had sent it again: a consent withdrawal among them erases again, and what the
-    privacy rules refuse stays out. `source` may be of a newer schema: only four columns are read.
-    (counts, doubts, what the verification of the result found)"""
+    privacy rules refuse stays out. `source` may be of a newer schema: only four columns and one setting are read.
+
+    The setting is how long data is kept. Core sweeps as soon as it starts, so with an older, shorter setting it would
+    delete events that were just added before anyone could change it. The longer of the two is kept for each category;
+    a setting that was shortened since is left for a person to repeat, like every other change.
+    (counts, the retention days taken over, doubts, what the verification of the result found)"""
     snapshot(target)
     counts = {"accepted": 0, "duplicate": 0, "rejected": 0, "deferred": 0}
+    longer: dict[str, int] = {}
     with readable(source, target.parent) as (db, doubts, _):
         core = CoreService(str(target), node_rate=0)
         try:
             core.throwaway_data()  # flushed once, below
+            try:
+                if longer := _longer_retention(db, core):
+                    core.set_retention(longer, datetime.now(timezone.utc), "core_snapshot.py")
+            except ValueError:
+                doubts.append("how long the replaced database kept data cannot be read, so the snapshot's setting "
+                              "applies: if it was made longer since, core deletes the older events when it starts")
             try:
                 for node, event, received, body in db.execute(
                         "SELECT node_id, event_id, received_at, body FROM events ORDER BY rowid"):
@@ -456,7 +485,7 @@ def carry(source: Path, target: Path) -> tuple[dict[str, int], list[str], tuple]
             core.close()
     with target.open("rb") as f:
         os.fsync(f.fileno())
-    return counts, doubts, snapshot(target)
+    return counts, longer, doubts, snapshot(target)
 
 
 def _is_time(value) -> bool:
@@ -498,8 +527,11 @@ def main():
         if args.action == "changes":
             lines, doubts, notes = changes(args.source, args.target, full=args.full)
         elif args.action == "carry":
-            counts, doubts, result = carry(args.source, args.target)
+            counts, longer, doubts, result = carry(args.source, args.target)
             print(f"{counts['accepted']} events carried over")
+            if longer:
+                notes.append("Retention: " + ", ".join(f"{k} {n} days" for k, n in longer.items())
+                             + ", as in the replaced database, which kept data for longer than the snapshot")
         elif args.action == "recover":
             result, doubts, notes = recover(args.source, args.target, accounts=args.accounts)
         else:

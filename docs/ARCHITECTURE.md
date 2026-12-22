@@ -972,7 +972,10 @@ database, that stays. If not, the snapshot is restored and every event that only
 ingest with its first receipt time. Ingest and not a copy of rows, so that a consent withdrawal among them erases again and the
 privacy rules of the old version hold. Four columns of `events` are read (`node_id`, `event_id`, `received_at`, `body`), so they must
 keep their names and meaning in every schema, or going back across that change does not work. Settings, commands and
-audit records of the replaced database are not merged; its deletions and consent changes are listed for a person.
+audit records of the replaced database are not merged; its deletions and consent changes are listed for a person. One setting is the
+exception: `retention_days`, for each category the longer of the two. Core sweeps when it starts, so the snapshot's older, shorter
+setting would delete events that were just carried over before a person could change it. A shorter one is listed and not applied:
+going back never deletes by itself.
 
 **The tool in the image.** The snapshot tool knows the tables of its version, so each image carries its own; an image from before
 that gets the source tree's.

@@ -14,6 +14,7 @@ PW = "correct horse battery"
 H = {"x-signalweave": "1"}
 START = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=3)
 DAY0 = f"since={START:%Y-%m-%d}T00:00:00Z&until={START + timedelta(days=1):%Y-%m-%d}T00:00:00Z"
+DAY1 = f"since={START + timedelta(days=1):%Y-%m-%d}T00:00:00Z&until={START + timedelta(days=2):%Y-%m-%d}T00:00:00Z"
 
 
 @pytest.fixture(scope="module")
@@ -90,6 +91,30 @@ def test_export_then_delete(data, app):
     assert a.post("/api/delete", json={**body, "confirm": "delete"}, headers=H).json()["removed"] == len(lines)
     assert a.get(f"/api/export?{DAY0}").text == ""
     assert CoreService(data[0]).verify_audit()
+
+
+def test_a_delete_of_simulated_events_only_keeps_the_real_ones(data, app):
+    a = client(app, "admin")
+    body = {**dict(part.split("=") for part in DAY1.split("&")), "confirm": "delete"}
+    core = CoreService(data[0])
+    with core.db:  # one of the day's events stands for a real one
+        core.db.execute("UPDATE events SET synthetic=0 WHERE event_id=(SELECT MIN(event_id) FROM events "
+                        "WHERE ts>=? AND ts<?)", (body["since"], body["until"]))
+    core.close()
+
+    def deleted():  # the newest record of a deletion
+        return next(d for _, kind, d in a.get("/api/audit").json()["records"] if kind == "data.deleted")
+    before = len(a.get(f"/api/export?{DAY1}").text.splitlines())
+    for guess in ("true", 1, None, [True]):
+        r = a.post("/api/delete", json={**body, "simulated_only": guess}, headers=H)
+        assert r.status_code == 422 and "simulated_only" in r.text
+    assert len(a.get(f"/api/export?{DAY1}").text.splitlines()) == before
+    out = a.post("/api/delete", json={**body, "simulated_only": True}, headers=H).json()
+    assert before > 2 and out == {"removed": before - 1}
+    assert len(a.get(f"/api/export?{DAY1}").text.splitlines()) == 1
+    assert deleted()["simulated_only"] is True
+    assert a.post("/api/delete", json={**body, "simulated_only": False}, headers=H).json() == {"removed": 1}
+    assert "simulated_only" not in deleted()
 
 
 def test_login_is_throttled_and_failures_do_not_log_the_typed_name(app):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -47,10 +48,10 @@ def seed(kind: str, db: str) -> None:
     if kind == "real":
         n = [0]
 
-        def put(at, event_type, metadata, zone=None):
+        def put(at, event_type, metadata, zone=None, sensor="porch-cam"):
             n[0] += 1
-            e = make_event(sensor_id="porch-cam", node_id="porch", event_type=event_type, when=at, adapter="camera",
-                           synthetic=False, event_id=f"states-{n[0]:08d}", metadata=metadata, zone=zone)
+            e = make_event(sensor_id=sensor, node_id="porch", event_type=event_type, when=at, adapter="camera",
+                           synthetic=sensor != "porch-cam", event_id=f"states-{n[0]:08d}", metadata=metadata, zone=zone)
             assert core.ingest(json.dumps(e.to_dict()), at) == "accepted"
 
         noon = now.replace(hour=0, minute=0, second=0)
@@ -59,6 +60,8 @@ def seed(kind: str, db: str) -> None:
                 at = noon - timedelta(days=back) + timedelta(hours=10 + i)
                 put(at, "vision.vehicle.entered", {"track_id": f"t{back}x{i}", "category": "car"}, "Drive")
         start = now - timedelta(minutes=5)
+        # a simulated sensor that was removed, on the day of the set-up
+        put(now - timedelta(minutes=40), "weather.observation", {"temp_c": 4.0}, sensor="porch-wx")
         put(start, "sensor.adapter", {"adapter": "camera", "version": "1.0", "synthetic": False,
                                       "requires_hardware": True, "vision_events": True, "vehicle_events": True})
         put(start, "sensor.zones", {"polygon": [0.1, 0.5, 0.9, 0.5, 0.9, 0.9, 0.1, 0.9]}, "Drive")
@@ -107,6 +110,73 @@ def steps(page) -> list[bool]:
     return [t.startswith("Done") for t in page.locator("#setupsteps li").all_inner_texts()]
 
 
+def with_banners(page, how_many: int) -> None:
+    """From the next poll on, this many activity rules and one for system problems match."""
+    asked = page.request.get(page.url.split("#")[0] + "api/alerts").json()
+    rules = [{"id": f"r{i}", "kind": "activity", "type": "vision.vehicle.entered", "zone": None, "days": [i % 7],
+              "start": 0, "end": 0, "source": "all", "cooldown": 30, "enabled": True} for i in range(how_many)]
+    alerts = [{"rule": r["id"], "count": 1, "simulated": 1, "keys": ["k"], "zones": ["Drive"],
+               "latest": asked["generated"]} for r in rules]
+    rules.append({"id": "sys", "kind": "system", "level": "all", "cooldown": 30, "enabled": True})
+    alerts.append({"rule": "sys", "count": 1, "simulated": 0, "keys": ["k"], "nodes": [{"node": "porch", "count": 1}]})
+    body = json.dumps({**asked, "rules": rules, "alerts": alerts, "quiet": None, "quiet_now": False})
+    page.route("**/api/alerts", lambda route: route.fulfill(content_type="application/json", body=body))
+    page.wait_for_function("(n) => document.querySelectorAll('.alertbanner').length === n", arg=how_many + 1,
+                           timeout=15000)
+
+
+COVERED = """(id) => [document.querySelector("#alertbanners").getBoundingClientRect().bottom,
+  document.querySelector(id).closest(".card").getBoundingClientRect().top].map(Math.round)"""
+
+
+def below_banners(page) -> None:
+    for width, height, how_many in ((1280, 900, 3), (390, 844, 5), (390, 844, 0)):
+        page.set_viewport_size({"width": width, "height": height})
+        with_banners(page, how_many)
+        tab(page, "Activity", "#anomalies td")
+        page.click("#alertbanners button:text-is('Show problems')")
+        page.wait_for_function("() => document.querySelector('section[data-tab=Overview]').checkVisibility()")
+        page.wait_for_timeout(300)
+        bottom, top = page.evaluate(COVERED, "#attention")
+        check(f"{width}px, {how_many + 1} banners: Show problems puts the list in view below them",
+              bottom > 20 and bottom - 1 <= top < height - 100, (bottom, top))
+        page.unroute("**/api/alerts")
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.wait_for_function("() => !document.querySelector('.alertbanner')", timeout=15000)
+
+
+def quiet_form(page) -> None:
+    """Someone else changes the quiet hours while this page is open."""
+    page.click("#tabs button:text-is('Overview')")
+    page.click("#alertbox > summary")
+    fields = """() => [document.querySelector("#alertquieton").checked,
+        document.querySelector("#alertquietstart").value,
+        document.querySelector("#alertquietend").value]"""
+
+    def other(quiet, said: str) -> None:
+        r = page.request.put(page.url.split("#")[0] + "api/alerts/quiet", headers={"x-signalweave": "1"},
+                             data={"quiet": quiet})
+        assert r.ok, r.text()
+        page.wait_for_function("(t) => document.querySelector('#alertquietnow').textContent.includes(t)", arg=said,
+                               timeout=15000)
+
+    other({"start": 60, "end": 120}, "from 01:00 to 02:00")
+    check("quiet hours: a form nobody touched follows a change by someone else",
+          page.evaluate(fields) == [True, "01:00", "02:00"], page.evaluate(fields))
+    page.fill("#alertquietend", "03:30")
+    other({"start": 60, "end": 180}, "from 01:00 to 03:00")
+    check("quiet hours: a change that is being made is left alone, and the page says that saving replaces the other",
+          page.evaluate(fields) == [True, "01:00", "03:30"] and "saving it replaces" in text(page, "#alertquietnow"),
+          text(page, "#alertquietnow"))
+    page.click("#alertquietsave")
+    page.wait_for_function("() => document.querySelector('#alertquietnow').textContent.includes('to 03:30')")
+    check("quiet hours: once saved, nothing is said about an unsaved change",
+          "not saved" not in text(page, "#alertquietnow"), text(page, "#alertquietnow"))
+    other(None, "No quiet hours.")
+    check("quiet hours: after a save the form follows again", page.evaluate(fields)[0] is False, page.evaluate(fields))
+    page.click("#alertbox > summary")
+
+
 NOT_STORED = "No arrivals are stored for the last 90 days."
 
 
@@ -134,6 +204,8 @@ def empty(page, shot) -> None:
     check("empty: no node has reported, and no settings were sent",
           text(page, "#nodes td") == "No node has reported yet."
           and text(page, "#commands td") == "No settings have been sent to a node.", text(page, "#nodes td"))
+    check("empty: the list of sensors and their adapters says why it is empty",
+          text(page, "#adapters td") == "No node has reported yet, so no sensor is known.", text(page, "#adapters td"))
     forget_button(page)
 
 
@@ -155,11 +227,13 @@ def simulated(page, shot) -> None:
     tab(page, "Activity", "#anomalies td")
     check("simulated: one day of data is not ready to be judged, and is not called usual",
           text(page, "#anomalies td").startswith("Not ready yet"), text(page, "#anomalies td"))
+    below_banners(page)
+    quiet_form(page)
 
 
 def real(page, shot) -> None:
-    check("real: only the retention is left to choose, and there is no command for it",
-          steps(page) == [True, True, True, True, False, True] and page.locator("#setupnext pre").count() == 0,
+    check("real: retention and the simulated data are left, and there is no command for the first",
+          steps(page) == [True, True, True, True, False, False] and page.locator("#setupnext pre").count() == 0,
           text(page, "#setupnext"))
     shot("overview")
     tab(page, "Activity", "#anomalies td")
@@ -167,14 +241,45 @@ def real(page, shot) -> None:
     check("real: enough days and none unusual says so with the number of days",
           said.startswith("Nothing unusual in the ") and "judged so far" in said, said)
     page.click("#tabs button:text-is('Overview')")
+    with_banners(page, 3)
     page.click("#setupnext button")
     page.wait_for_function("() => document.querySelector('#levelpick').options.length === 3")
+    page.wait_for_timeout(300)
+    bottom, top = page.evaluate(COVERED, "#privacycontrols")
+    check("real: Take me there stops below the banners", bottom > 20 and bottom - 1 <= top < 800, (bottom, top))
+    page.unroute("**/api/alerts")
+    page.wait_for_function("() => !document.querySelector('.alertbanner')", timeout=15000)
     check("real: the checklist's button opens the place where retention is chosen, and saves nothing itself",
           page.locator("section[data-tab=Admin]").is_visible()
           and page.request.get(page.url.split("#")[0] + "api/setup").json()["complete"] is False)
     page.select_option("#levelpick", "standard")
     page.click("#levelform button")
     page.wait_for_function("() => document.querySelector('#levelmsg').textContent.includes('is saved')")
+    page.click("#tabs button:text-is('Overview')")
+    page.wait_for_function("() => document.querySelector('#setupnext').textContent.includes('simulated event')",
+                           timeout=15000)
+    said = text(page, "#setupnext")
+    since, until = re.search(r"from (\S+) until (\S+),", said).groups()
+    page.click("#setupnext button")
+    page.wait_for_function("() => document.querySelector('#adapters td') !== null")
+    sensors = text(page, "#adapters")
+    page.fill("#data input[name=since]", since)
+    page.fill("#data input[name=until]", until)
+    page.check("#data input[name=simulated]")
+    asked: list[str] = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.accept()))
+    page.click("#delete")
+    page.wait_for_function("() => document.querySelector('#datamsg').textContent.startsWith('Deleted')", timeout=20000)
+    check("real: the last step deletes the simulated event and nothing else",
+          text(page, "#datamsg") == "Deleted 1 simulated events." and "Real events are kept" in asked[0],
+          (asked, text(page, "#datamsg")))
+    page.click("#tabs button:text-is('Overview')")
+    tab(page, "Admin", "#audit td")
+    check("real: after it the sensors are still listed, with their controls",
+          "porch-cam" in sensors and text(page, "#adapters") == sensors, text(page, "#adapters"))
+    row = text(page, "#audit tr:has-text('Deleted events') .said")
+    check("real: the audit log says what was deleted",
+          "kind of event: all, removed: 1" in row and "simulated events only: yes" in row, row)
     page.click("#tabs button:text-is('Overview')")
     page.wait_for_function("() => document.querySelector('#setupcard').hidden", timeout=15000)
     check("real: the finished checklist goes away", page.locator("#setupcard").is_hidden())
