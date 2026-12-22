@@ -30,7 +30,7 @@ SEED = os.environ.get("SW_FUZZ_SEED", "20260619")
 CALLS = int(os.environ.get("SW_FUZZ_CALLS", "15"))  # per route; raise it (and SW_FUZZ_SEED) for a longer hunt
 BUDGET_S = 3.0  # one call
 WRITE_TABLES = ("events", "audit", "settings", "node_commands", "node_command_meta", "presence_withdrawals",
-                "attention_issues", "attention_ignored", "attention_maintenance")
+                "attention_issues", "attention_ignored", "attention_maintenance", "attention_forgotten")
 
 NASTY_STR = ["", " ", "x" * 5000, "a" * 70, "\x00", "\x1b[31m", "\r\n", "%00", "../../etc/passwd", "..\\..", "a/b",
              "a?b#c", "%2e%2e%2f", "‮", "😀", "é" * 40, "'; DROP TABLE events;--", "{{7*7}}", "<script>",

@@ -12,7 +12,7 @@ from pathlib import Path
 from signalweave_core.service import ROLLUP_FROM_EVENTS
 
 TABLES = {"events", "audit", "settings", "node_commands", "node_command_meta", "presence_withdrawals",
-          "attention_issues", "attention_ignored", "attention_maintenance", "rollup_weather"}
+          "attention_issues", "attention_ignored", "attention_maintenance", "attention_forgotten", "rollup_weather"}
 
 
 def offline(path: Path):

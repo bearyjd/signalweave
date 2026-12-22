@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS attention_ignored (
 CREATE TABLE IF NOT EXISTS attention_maintenance (
   node_id TEXT NOT NULL, sensor_id TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL, expires TEXT NOT NULL,
   PRIMARY KEY (node_id, sensor_id));
+CREATE TABLE IF NOT EXISTS attention_forgotten (
+  node_id TEXT PRIMARY KEY, actor TEXT NOT NULL, at TEXT NOT NULL);
 """
 
 # Rain per 15 minutes of UTC (ADR-0015). Triggers keep it, so that no delete can leave a total behind:
@@ -301,6 +303,8 @@ class CoreService:
         return admitted
 
     def _ingest(self, payload: bytes | str, now: datetime, source_node: str | None) -> str:
+        if source_node is not None:
+            self._heard_again(source_node, now)
         if source_node is not None and not self._admit(source_node, now):
             return self._defer(now, source_node, "rate_limit")
         if len(payload) > MAX_PAYLOAD:
@@ -319,6 +323,8 @@ class CoreService:
             return self._reject(now, "schema_invalid", {"fields": fields}, d.get("event_id"))
         if source_node is not None and d["node_id"] != source_node:
             return self._reject(now, "node_mismatch", {"source": redact(source_node)[:64]}, d["event_id"])
+        if source_node is None:
+            self._heard_again(d["node_id"], now)
         # Defence in depth: core re-enforces the privacy policy independent of the edge.
         reason = permitted(d, self.profile)
         kind = d["event_type"] if d["event_type"] in EVENT_TYPES else "unregistered"
@@ -355,6 +361,21 @@ class CoreService:
         outcome = "accepted" if cur.rowcount else "duplicate"
         self.counters[outcome] += 1
         return outcome
+
+    # -- forgotten nodes (ADR-0024) -----------------------------------------
+    def forgotten_nodes(self) -> set[str]:
+        """Nodes an admin has forgotten: left out of node views until they send something."""
+        return {r[0] for r in self.db.execute("SELECT node_id FROM attention_forgotten")}
+
+    def _heard_again(self, node: str, now: datetime) -> None:
+        """A forgotten node sent something, whatever became of it: it is listed again. No clock or row number
+        decides this."""
+        if not self.db.execute("SELECT 1 FROM attention_forgotten WHERE node_id=?", (node,)).fetchone():
+            return
+        with self.db:
+            self.storage.begin_write("audit")
+            if self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,)).rowcount:
+                self._audit_row(now, "node.returned", {"node": redact(node)[:64]})
 
     def _consent_ended(self, d: dict, now: datetime) -> bool:
         """True when the sensor's consent deadline has passed (ADR-0022). Judged at the later of the receipt time and
@@ -819,7 +840,10 @@ class CoreService:
         """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
         lasts = {}
+        forgotten = self.forgotten_nodes()
         for node, sid in self._sensors():
+            if node in forgotten:
+                continue
             (last,) = self.db.execute(
                 "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
                 "AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command', 'node.status')",
@@ -882,7 +906,10 @@ class CoreService:
         `conflict`: two installs seem to use the node id, judged on arrival times against `arrived_by`
         (default `now`; a caller whose `now` is data time passes the wall clock)."""
         out = []
+        forgotten = self.forgotten_nodes()
         for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
+            if node in forgotten:
+                continue
             event = self._current_report(node)
             meta = event.get("metadata", {}) if event else {}
             out.append({"node_id": node, "reported": event["timestamp"] if event else None,

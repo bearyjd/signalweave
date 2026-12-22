@@ -777,23 +777,40 @@ async function admin() {
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
   if (me.role === "viewer") {
     $("#storage").replaceChildren(el("caption", "Requires the operator role."));
-    ["#nodes", "#adapters", "#commands", "#pushresults"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
+    ["#nodes", "#forgotten", "#adapters", "#commands", "#pushresults"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
+    $("#forgottenbox").hidden = true;
     return;
   }
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
-  const [commands, pushes] = await Promise.all([api("/api/commands"), api("/api/pushes")]);
+  const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
+    api("/api/nodes/forgotten")]);
   const nodeData = (id) => {  // simulated if any of the node's sensors is; "real" only when all are known and real
     const mine = adapters.filter((a) => a.node_id === id), sim = mine.filter((a) => a.synthetic).length;
     if (!mine.length) return "unknown";
     const td = el("td"); if (sim) td.append(simBadge()); if (sim < mine.length) td.append(el("span", sim ? " and real" : "real"));
     return td;
   };
-  table($("#nodes"), ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog", "Data"], nodes.map((n) => [
-    el("td", n.conflict ? `${n.node_id}: two edges are using this node id` : n.node_id, n.conflict ? "bad" : ""),
-    el("td", n.reported ? `${when(n.reported)}${n.stale ? " (silent)" : ""}` : "never", n.stale ? "bad" : n.reported ? "good" : "muted"),
-    n.remote_settings === null ? "unknown" : n.remote_settings ? "on" : "off",
-    n.commands_refused ?? "unknown", n.spool_backlog ?? "unknown", nodeData(n.node_id)]));
+  const nodeHead = ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog", "Data"];
+  if (me.role === "admin") nodeHead.push("");
+  table($("#nodes"), nodeHead, nodes.map((n) => {
+    const row = [
+      el("td", n.conflict ? `${n.node_id}: two edges are using this node id` : n.node_id, n.conflict ? "bad" : ""),
+      el("td", n.reported ? `${when(n.reported)}${n.stale ? " (silent)" : ""}` : "never", n.stale ? "bad" : n.reported ? "good" : "muted"),
+      n.remote_settings === null ? "unknown" : n.remote_settings ? "on" : "off",
+      n.commands_refused ?? "unknown", n.spool_backlog ?? "unknown", nodeData(n.node_id)];
+    if (me.role === "admin") {
+      const td = el("td");
+      if (n.stale !== false) {
+        const b = el("button", "Forget", "quiet"); b.type = "button"; b.setAttribute("aria-label", `Forget ${n.node_id}`);
+        b.onclick = () => forgetNode(n.node_id);
+        td.append(b);
+      }
+      row.push(td);
+    }
+    return row;
+  }));
+  drawForgotten(forgotten);
   const head = ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"];
   if (me.role === "admin") head.push("");
   table($("#adapters"), head, adapters.map((a) => {
@@ -830,6 +847,32 @@ async function admin() {
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
   table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
+}
+
+// Forgetting hides a silent node until it sends something again (ADR-0024). The broker login is not touched.
+async function forgetNode(node) {
+  if (!confirm(`Forget ${node}? It leaves the node lists until it sends something again. Stored events are kept, and its broker login still works: to revoke that, run scripts/init_secrets.py <secrets> --revoke ${node}.`)) return;
+  await changeForgotten("/api/nodes/forget", node);
+}
+async function changeForgotten(path, node) {
+  const msg = $("#nodemsg");
+  msg.textContent = "";
+  try { await api(path, { method: "POST", body: JSON.stringify({ node }) }); attentionShown = null; await admin(); }
+  catch (e) { rethrowSignedOut(e); msg.textContent = `Could not change that: ${e.message}`; }
+}
+function drawForgotten(list) {
+  $("#forgottenbox").hidden = !list.length;
+  const head = ["Node", "Forgotten", "By"];
+  if (me.role === "admin") head.push("");
+  table($("#forgotten"), head, list.map((f) => {
+    const row = [f.node, when(f.since), f.by];
+    if (me.role === "admin") {
+      const b = el("button", "List again", "quiet"); b.type = "button"; b.setAttribute("aria-label", `List ${f.node} again`);
+      b.onclick = () => changeForgotten("/api/nodes/restore", f.node);
+      const td = el("td"); td.append(b); row.push(td);
+    }
+    return row;
+  }));
 }
 
 // The two tables a settings command changes. Shared by admin() and the pending-command poll, which redraws only these.

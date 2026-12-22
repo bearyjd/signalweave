@@ -41,7 +41,7 @@ from signalweave_analytics import (
     zone_counts,
 )
 from signalweave_core import CoreService, advisories, opsmetrics, privacy_surface
-from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention
+from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
@@ -388,7 +388,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return (n, s) not in state or state[n, s]["reported_state"] != "disabled"
 
         return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s),
-                 "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items())]
+                 "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items()) if n not in c.forgotten_nodes()]
 
     @app.get("/api/nodes")
     def nodes(who=Depends(operator), c: CoreService = Depends(core)):
@@ -525,6 +525,32 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except KeyError:
             raise HTTPException(404, "no such issue") from None
 
+    @app.get("/api/nodes/forgotten")
+    def nodes_forgotten(who=Depends(operator), c: CoreService = Depends(core)):
+        return Attention(c).forgotten()
+
+    def node_body(body: dict) -> str:
+        node = body.get("node")
+        if not isinstance(node, str) or not NODE_ID.fullmatch(node):
+            raise HTTPException(422, "node must be a node id")
+        return node
+
+    @app.post("/api/nodes/forget")
+    def nodes_forget(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Leave a silent node out of the node views until it reports again (ADR-0024). Events are kept and the
+        broker login stays: revoke it with scripts/init_secrets.py."""
+        try:
+            Attention(c).forget(node_body(body), reference(c), who["name"], now())
+        except KeyError:
+            raise HTTPException(404, "no such node") from None
+        except StillReporting:
+            raise HTTPException(409, "this node has reported recently; forget it once it is offline") from None
+        return {"forgotten": True}
+
+    @app.post("/api/nodes/restore")
+    def nodes_restore(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        return {"restored": Attention(c).restore(node_body(body), now(), who["name"])}
+
     @app.get("/api/attention/maintenance")
     def attention_maintenance(who=Depends(viewer), c: CoreService = Depends(core)):
         """What is in maintenance now, and the bounds (minutes) an admin may set."""
@@ -568,7 +594,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         # Only the newest report of each camera, and only recent ones: a zone that was removed, masked or
         # replaced must not linger. A report's zones all share one timestamp.
         newest: dict[tuple[str, str], str] = {}
-        recent = [e for e in c.events("sensor.zones", since=window(c, 2)) if e["zone"]]
+        forgotten = c.forgotten_nodes()
+        recent = [e for e in c.events("sensor.zones", since=window(c, 2))
+                  if e["zone"] and e["node_id"] not in forgotten]
         for e in recent:
             key = e["node_id"], e["sensor_id"]
             newest[key] = max(newest.get(key, ""), e["timestamp"])
