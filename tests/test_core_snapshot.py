@@ -526,3 +526,67 @@ def test_accounts_are_recovered_from_an_unfinished_change(accounts, tmp_path):
     assert mod.snapshot(target, accounts=True)[:2] == (2, 1)
     Path(f"{left}-journal").write_bytes(b"\xff" * 600)
     assert run("recover", left, tmp_path / "bad.db", "--accounts").returncode == 1
+
+
+# -- going back to a snapshot without losing what was stored since -----------------------------------------
+def two_states(mod, source, target, tmp_path):
+    """(a snapshot restored, the database that went on after it)"""
+    mod.snapshot(source, target)
+    restored = tmp_path / "restored.db"
+    mod.snapshot(target, restored)
+    return restored
+
+
+def test_carry_adds_what_was_stored_since_with_its_receipt_time(files, tmp_path):
+    mod, source, target = files
+    restored = two_states(mod, source, target, tmp_path)
+    core = CoreService(str(source))
+    for n in (3, 1, 2):
+        assert core.ingest(weather(n), NOW + timedelta(minutes=10 + n)) == "accepted"
+    with core.db:  # a schema this code does not know: only the events are read
+        core.db.execute("UPDATE settings SET value='99' WHERE key='schema_version'")
+        core.db.execute("ALTER TABLE events ADD COLUMN later TEXT")
+    want = core.db.execute("SELECT event_id, received_at, body FROM events ORDER BY rowid").fetchall()
+    core.close()
+    for args in ((source,), (source, tmp_path / "new.db")):
+        done = run("verify" if len(args) == 1 else "recover", *args)
+        assert done.returncode == 1 and "a newer version of SignalWeave wrote this database" in done.stderr
+    before = source.read_bytes()
+    done = run("carry", source, restored)
+    assert done.returncode == 0 and done.stdout.startswith("3 events carried over\n4 events, audit tail"), done.stdout
+    assert source.read_bytes() == before
+    core = CoreService(str(restored))
+    assert core.db.execute("SELECT event_id, received_at, body FROM events ORDER BY rowid").fetchall() == want
+    assert core.verify_audit() and core.verify_rollups()
+    assert core.db.execute("SELECT kind, detail FROM audit ORDER BY id DESC LIMIT 1").fetchone() == (
+        "restore.carried", '{"events": 3, "refused": 0}')
+    core.close()
+    assert run("carry", source, restored).stdout.startswith("0 events carried over")  # again adds nothing
+
+
+def test_carry_erases_again_what_a_withdrawal_erased(files, tmp_path):
+    mod, source, target = files
+    core = CoreService(str(source))
+    assert core.ingest(presence(1, present=True), NOW + timedelta(minutes=1)) == "accepted"
+    core.close()
+    restored = two_states(mod, source, target, tmp_path)
+    core = CoreService(str(source))
+    assert core.ingest(presence(5, present=False, withdrawn=True), NOW + timedelta(minutes=5)) == "accepted"
+    core.close()
+    assert run("carry", source, restored).returncode == 0
+    with closing(sqlite3.connect(restored)) as db:
+        rows = db.execute("SELECT body FROM events WHERE event_type='presence.enrolled_device'").fetchall()
+        assert len(rows) == 1 and json.loads(rows[0][0])["metadata"]["withdrawn"] is True
+        assert db.execute("SELECT count(*) FROM presence_withdrawals").fetchone() == (1,)
+
+
+def test_carry_says_what_core_refused(files, tmp_path):
+    mod, source, target = files
+    restored = two_states(mod, source, target, tmp_path)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("INSERT INTO events SELECT 'other', ts, node_id, sensor_id, event_type, stage, zone, retention, "
+                   "privacy, synthetic, received_at, '{}' FROM events")
+        db.commit()
+    done = run("carry", source, restored)
+    assert done.returncode == 1 and "INCOMPLETE: core refused 1 of the events" in done.stdout
+    assert mod.snapshot(restored)[0] == 1
