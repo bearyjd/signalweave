@@ -319,6 +319,20 @@ def test_the_lifetime_cpu_cap_kills_a_process(adapter):
             time.sleep(0.05)
 
 
+@needs_sandbox
+def test_a_process_that_dies_just_before_a_request_is_reported_by_its_exit(adapter):
+    a = adapter()
+    a.start()
+    assert run(a)
+    os.killpg(a._proc.pid, 9)
+    while not a._exited(a._proc):
+        time.sleep(0.01)
+    a._write({"op": "poll"})  # what a poll does when the process ends after the poll looked whether it had
+    assert a._fault == isolated.NOT_ACCEPTING
+    with pytest.raises(RuntimeError, match="exited \\(-9\\)"):
+        a.poll(NOW)
+
+
 def test_the_cpu_budget_is_an_average_over_a_window():
     b = CpuBudget(50, 30)
     b.reset(0)

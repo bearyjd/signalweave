@@ -807,9 +807,9 @@
   left alone.
 - [ ] A list left open while the newest events are deleted can miss later arrivals (SQLite reuses row numbers); a refresh fixes it.
 - [ ] Phone layout of History: each event takes up to seven short lines; a denser row would help on busy days.
-- [ ] `tests/test_isolated_plugins.py::test_the_lifetime_cpu_cap_kills_a_process` failed once in each of two full runs on a heavily loaded host
-  (2026-12-22): the poll reported "the plugin process is not accepting requests" instead of "exited (-9)". It passed 6 times after each. Probably
-  a race in how the exit is reported.
+- [x] `tests/test_isolated_plugins.py::test_the_lifetime_cpu_cap_kills_a_process` failed now and then on a heavily loaded host (2026-12-22): the poll
+  reported "the plugin process is not accepting requests" instead of "exited (-9)", when the process ended between the look at it and the request. The
+  next poll now reports the exit; a test does this on purpose. Not run with the container backend.
 
 ### Server upkeep (2026-12-22, branch `fix/server-upkeep`)
 - [x] Server backup, restore, upgrade and rollback with one command each (`scripts/server_upkeep.py`, experimental). Tested only with rootless podman
