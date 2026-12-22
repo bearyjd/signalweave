@@ -50,3 +50,22 @@ def test_dependabot_ignores_python_minor_and_major_bumps():
     block = text.split("dependency-name: python", 1)[1].split("- package-ecosystem", 1)[0]
     assert "version-update:semver-major" in block
     assert "version-update:semver-minor" in block
+
+
+def test_an_unpinned_or_affected_sqlite_fails():
+    source = (ROOT / "infrastructure" / "docker" / "fetch_sqlite.py").read_text()
+    dockerfile = (ROOT / "infrastructure" / "docker" / "Dockerfile.python").read_text()
+    assert check_hashes.sqlite_errors(source, dockerfile) == []
+    old = source.replace('VERSION = "3.54.1"', 'VERSION = "3.46.1"')
+    assert any("WAL-reset" in e for e in check_hashes.sqlite_errors(old, dockerfile))
+    unhashed = source.replace("27416ae5", "")
+    assert any("arm64" in e for e in check_hashes.sqlite_errors(unhashed, dockerfile))
+    assert check_hashes.sqlite_errors(source, dockerfile.replace("dpkg -i", "true"))
+
+
+def test_the_race_script_knows_which_versions_have_the_fix():
+    spec = importlib.util.spec_from_file_location("sqlite_wal_race", ROOT / "scripts" / "sqlite_wal_race.py")
+    race = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(race)
+    versions = "3.44.5 3.44.6 3.45.0 3.46.1 3.50.6 3.50.7 3.51.0 3.51.2 3.51.3 3.54.1".split()
+    assert [v for v in versions if race.has_fix(v)] == ["3.44.6", "3.50.7", "3.51.3", "3.54.1"]

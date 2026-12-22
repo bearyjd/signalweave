@@ -303,3 +303,14 @@ def test_paho_itself_accepts_and_acknowledges_through_the_transport_callbacks(mo
     with t._c._out_message_mutex:
         t._c._do_on_publish(mid, 0, None)
     assert t.drain_published() == [1] and not t._c._out_messages
+
+
+@pytest.mark.parametrize("payload, expected", [
+    (b'{"event_id": "e1", "outcome": "rejected"}', [("e1", "rejected")]),
+    (b'{"event_id": "e1"}', [("e1", None)]),  # a core that does not say
+    (b'{"event_id": "e1", "outcome": ["x"]}', [("e1", None)]),
+    (b'{"event_id": 1, "outcome": "accepted"}', []), (b'["e1"]', []), (b'not json', [])])
+def test_an_answer_from_core_carries_its_outcome(monkeypatch, payload, expected):
+    link = _Link(monkeypatch, ack_topic="acks")
+    link.t._on_message(None, None, type("Msg", (), {"topic": "acks", "payload": payload})())
+    assert link.t.drain_acks() == expected and link.t.drain_acks() == []

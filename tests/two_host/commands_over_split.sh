@@ -172,22 +172,29 @@ wait_edge_events() {  # more than 3 events from the edge reached core after <ts>
   local n; n=$(core_q "select count(*) from events where node_id='$NODE' and ts>'$1'")
   isint "$n" && [ "$n" -gt 3 ]
 }
-delivery_dump() {  # <since-ts>: when the edge is not "back", show what it stored and what core kept or refused
+delivery_dump() {  # <since-ts>: when the edge is not "back", show what it stored, what core answered and what core holds
   # never aborts (set -e is on): the caller still has to report its own failure
-  echo "diag: waited for events after $1; edge spool, last 16 rows (seq sent event_id; type and time only while unsent):"
-  $ENGINE exec -i "$(ecid)" python - <<'PY' 2>&1 | sed 's/^/diag:   /' || echo "diag: the spool could not be read"
+  echo "diag: waited for events after $1; edge spool, last 24 rows (seq sent event_id ack-outcome; type and time only while unsent):"
+  $ENGINE exec -i "$(ecid)" python - > "$tmp/spool.dump" 2>&1 <<'PY' || echo "diag: the spool could not be read"
 import json, sqlite3
 db = sqlite3.connect("/data/spool.db")
-q = "select seq, sent, substr(event_id,1,8), payload from spool order by seq desc limit 16"
-for seq, sent, ref, payload in reversed(db.execute(q).fetchall()):
-    d = json.loads(payload) if payload else {}  # an acknowledged row keeps only its id
-    print(seq, sent, ref, d.get("event_type", ""), d.get("timestamp", ""))
+q = "select seq, sent, event_id, outcome, payload from spool order by seq desc limit 24"
+for seq, sent, event_id, outcome, payload in reversed(db.execute(q).fetchall()):
+    d = json.loads(payload) if payload else {}  # an acknowledged row keeps only its id and what core answered
+    print(seq, sent, event_id, outcome or "no-answer", d.get("event_type", ""), d.get("timestamp", ""))
 PY
-  echo "diag: core, last 16 events stored (received_at ts type sensor event_id) and last 12 audit rows:"
-  $ENGINE exec -i "$(scid core)" python - "$NODE" <<'PY' 2>&1 | sed 's/^/diag:   /' || echo "diag: core could not be read"
+  sed 's/^/diag:   /' "$tmp/spool.dump" || true
+  echo "diag: core, the same ids (event_id: what core holds; ABSENT after 'accepted' or 'duplicate' is a lost event),"
+  echo "diag: then its last 16 events stored (received_at ts type sensor event_id) and last 12 audit rows:"
+  $ENGINE exec -i "$(scid core)" python - "$NODE" $(awk '$1 ~ /^[0-9]+$/ {print $3}' "$tmp/spool.dump") <<'PY' 2>&1 | sed 's/^/diag:   /' || echo "diag: core could not be read"
 import sqlite3, sys
 db = sqlite3.connect("/data/core.db")
-q = ("select received_at, ts, event_type, sensor_id, substr(event_id,1,8) from events where node_id=? "
+print("sqlite", sqlite3.sqlite_version, "quick_check", db.execute("pragma quick_check").fetchone()[0])
+for i in sys.argv[2:]:
+    row = db.execute("select event_type, ts from events where event_id=?", (i,)).fetchone()
+    refused = db.execute("select kind from audit where kind like 'reject.%' and instr(detail, ?)", (i,)).fetchone()
+    print(i, *(("stored", *row) if row else refused or ("ABSENT",)))
+q = ("select received_at, ts, event_type, sensor_id, event_id from events where node_id=? "
      "order by rowid desc limit 16")
 for row in reversed(db.execute(q, (sys.argv[1],)).fetchall()):
     print(*row)

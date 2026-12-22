@@ -80,8 +80,9 @@ class Transport(abc.ABC):
         """Tokens the broker has acknowledged since the last call (pipelined transports only)."""
         return []
 
-    def drain_acks(self) -> list[str]:
-        """Event ids core has confirmed since the last call (empty if acks are not used)."""
+    def drain_acks(self) -> list[str | tuple[str, str | None]]:
+        """What core has answered since the last call, as event ids or (event id, outcome); empty if acks are
+        not used."""
         return []
 
     def drain_commands(self) -> list[bytes]:
@@ -96,14 +97,14 @@ class MemoryTransport(Transport):
         self.up = True
         self.subscribers: list[Callable[[str, bytes], None]] = []
         self.log: list[tuple[str, bytes]] = []
-        self.acks: list[str] = []
+        self.acks: list[str | tuple[str, str | None]] = []
         self.commands: list[bytes] = []
 
     def drain_commands(self) -> list[bytes]:
         out, self.commands = self.commands, []
         return out
 
-    def drain_acks(self) -> list[str]:
+    def drain_acks(self) -> list[str | tuple[str, str | None]]:
         out, self.acks = self.acks, []
         return out
 
@@ -159,7 +160,7 @@ class MqttTransport(Transport):
         self._ack_topic = ack_topic
         self._command_topic = command_topic
         self._commands: deque[bytes] = deque(maxlen=8)  # core sends again until it is answered
-        self._acks: deque[str] = deque()  # appended by the network thread, drained by the node
+        self._acks: deque[str | tuple[str, str | None]] = deque()  # appended by the network thread, drained by the node
         self._c.on_message = self._on_message
         self._c.on_connect = self._on_connect
         self._c.on_connect_fail = self._on_connect_fail
@@ -245,13 +246,15 @@ class MqttTransport(Transport):
             self._commands.append(bytes(msg.payload))
             return
         try:
-            event_id = json.loads(msg.payload)["event_id"]
+            ack = json.loads(msg.payload)
+            event_id = ack["event_id"]
         except (ValueError, KeyError, TypeError):
             return
         if isinstance(event_id, str):
-            self._acks.append(event_id)
+            outcome = ack.get("outcome")
+            self._acks.append((event_id, outcome if isinstance(outcome, str) else None))
 
-    def drain_acks(self) -> list[str]:
+    def drain_acks(self) -> list[str | tuple[str, str | None]]:
         return [self._acks.popleft() for _ in range(len(self._acks))]
 
     # -- the publish window: everything below runs on the node thread ----------
