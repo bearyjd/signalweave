@@ -60,11 +60,20 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
 - [ ] Compare partial deletion, summary and progress against identical seeded snapshots. Include read
   and writer costs, sparse and dense ranges, mixed sources, timezone boundaries and storage growth.
   Verify byte-equivalent analytics, exact survivors, rollback, concurrent writers, rollups and audit chains.
-- [ ] Provide offline local backup, verification and restore to a fresh location. Check integrity, audit
+  Partial deletes and sweeps done 2026-12-22 (`scripts/bench_delete.py`, `tests/test_perf_partial_delete.py`): same
+  results, about a quarter less CPU, no gain claimed in wall time. Open: summary and progress, cold HTTP calls, an idle host.
+- [x] Provide offline local backup, verification and restore to a fresh location. Check integrity, audit
   continuity, rollups, access modes, corruption, insufficient disk space and interrupted restore. Prevent
   accidental replacement of live data. Document retention and consent reconciliation before reactivation.
+  Done 2026-12-22 for core and accounts (`scripts/core_snapshot.py`, `tests/test_core_snapshot.py`; steps in
+  [Pi operations](PI-OPERATIONS.md#back-up-and-restore-the-sqlite-core)), on a workstation. Too little space is tested
+  with a page limit, not on a full file system. Not rehearsed on a Pi or on a containerised server.
 - [ ] Exercise network loss, broker restarts, edge death, full disk and database recovery on disposable
   fixtures. Never fill the actual system disk or damage a live database.
+  Done 2026-12-22 at process level (`scripts/recovery_drills.py`): edge death, a full core database, a full disk under
+  core (file size limit), the files of a killed core, a damaged index and table, restore and redelivery. Repeated edge
+  restarts with every event reconciled by id: `tests/two_host/edge_restart.sh`. Open: the edge stops when its own spool
+  is full or damaged (reported as KNOWN), and network loss and broker restarts were not part of these drills.
 
 ## 5. Fleet operations
 

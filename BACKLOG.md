@@ -169,12 +169,41 @@
     8 such events each). Diagnostic copies (baseline, then the acks-lost phase) failed it: edge never redelivers
     (8 of 8 not delivered again), core does not answer a redelivery (8 unconfirmed after 120 s), core stores it twice
     (8 readings twice).
-  - [ ] `commands_over_split.sh`, restart step: cause unknown, possibly lost events. It failed once (2026-12-16, one
-    machine: fewer than 4 events in core within 90 s of `restart`), and in one diagnostic run core held only the 3
-    whole-minute readings 100 s after the restart, none of the edge's start-up health or node.status events, while
-    the edge spool had nothing unsent. The next 7 captures had the health events (node.status was listed in one).
-    The earlier one-off failures of the other-key and keyless steps may be this too. When that wait fails the script
-    now prints the last spool row number before the restart, the edge spool, core's last events and audit rows.
+  - [ ] `commands_over_split.sh`, restart step: cause unknown, possibly lost events; not reproduced since, which is not the same as solved.
+    It failed once (2026-12-16: fewer than 4 events in core within 90 s of `restart`), and in one diagnostic run core lacked the edge's
+    start-up health and node.status events while the edge spool had nothing unsent. That was on SQLite 3.46.1.
+    On 2026-12-22 `tests/two_host/edge_restart.sh` repeated only the restart step and reconciled every event by id (one amd64 machine,
+    every second restart after a stop of core with its broker session wiped):
+    - SQLite 3.46.1, all sensors on, 24 restarts: 177 spooled, 177 accepted, 177 stored, 0 rejected, 0 unexplained.
+    - SQLite 3.54.1, all sensors on, 24 restarts: 188, 188, 188, 0, 0 unexplained.
+    - SQLite 3.54.1, 24 restarts, the last 12 with the weather sensor switched off by a push sent while the edge's network was cut:
+      182, 182, 182, 0, 0 unexplained.
+    - Each run had all 25 node.status and 100 health start-up events. The full script passed 3 times in a row, twice over.
+
+    Candidates:
+    - (a) core acknowledges an event it did not store: not seen in 72 restarts. Core at 78a4267 answered "rejected" when its database was
+      damaged, and the edge then dropped the event (fixed 2026-12-22, see the damaged database entry below). Not shown to be the cause.
+    - (b) start-up events never spooled, or lost at SIGTERM: not seen; covered without podman by `tests/test_delivery_and_privacy.py`.
+    - (c) repeated ids: possible for start-up health events only if the clock comes by the same second again (next entry); it cannot
+      explain missing node.status events, whose ids have a number per run. Not seen in the loops.
+    - (d) the script's comparison and its "more than 3 events" threshold: no fault found (a start sends 5 new events); left as they were.
+    - (e) SQLite WAL-reset bug: real in 3.46.1, not shown to be the cause and not ruled out. Clean loops on 3.54.1 say nothing about the
+      original failure on 3.46.1.
+
+    Not ruled out: a rare race; (e); the switched-off state on 3.46.1; the original run's exact history of cuts and probes. If the wait
+    fails again the script prints core's answer for each event id and what core holds; ABSENT after "accepted" or "duplicate" is a lost event.
+  - [ ] Start-up health ids repeat within one second: the id comes from sensor, state, whole second and install number (ADR-0016), so if
+    the clock comes by the same second again (set back, or the simulated clock, which starts at midnight on every start) the spool silently
+    drops the later start's health events; its node.status is kept. A test pins this. Adding the run number fixes it but changes ADR-0016's
+    rule that a restarted edge re-creates its own ids, and three tests in `tests/test_duplicate_nodes.py`: owner's decision.
+  - [x] SQLite WAL-reset bug in the image: the base image's 3.46.1 (Debian trixie, no backport) can lose committed events or damage core.db,
+    because core and the API are two processes on it. `scripts/sqlite_wal_race.py` damaged a database in 2 of 12 runs of 25 s on 3.46.1 and
+    in none of 12 on 3.54.1 (2026-12-22, one amd64 machine under load). The image now installs Debian forky's 3.54.1-2, pinned by sha256
+    (docs/RELEASING.md).
+  - [ ] SQLite pin: the arm64 package is hashed but not run; the build was not tried in GitHub CI or with Docker; the other two-host scenarios
+    and the compose and plugin smoke tests were not run on the new image; no tool updates the pin; servers without containers use the host's
+    SQLite and core does not warn about an affected version.
+  - [x] The edge spool records what core answered for each event (`outcome`: accepted, duplicate, rejected, other).
   - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
     due (seen: about 15, 16, 22 and 23 s); measured, not a defect.
   - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.
@@ -679,11 +708,88 @@
   running. Storage counts 185 to 39 ms, retention preview 830 to 2.9 ms, empty sweep 425 to 0.13 ms,
   count and forget 5,976 events 1045 to 154 ms, full expiry of 597,383 events 6969 to 1354 ms.
   Database size rose from 743,137,280 to 790,310,912 bytes.
-- [ ] Investigate large partial deletes and repeat cold HTTP calls. Deleting all types for the preceding seven
-  days (50,888 rows) slowed from 568 to 814 ms in the 90-day run, one sample per version. The earlier 655k-event
-  baseline measured storage at 579 ms (1.7 s cold), empty/full sweeps at 1/7.8 s, forget at 2 to 3 s,
-  delete at 1.6 s and level preview at 1.5 s. Also `/api/summary?days=90` 1.3 s and `/api/progress` 0.7 s (only
-  about 10 to 20% faster after H3, under the noise bar for summary). Ingest on a disk that fsyncs each event is about 430 to
-  550 events/s (CPU-bound about 4 to 5k/s). Measured against 30 and 90 days of simulated data on one machine, not on a Pi.
+- [x] Large partial deletes (2026-12-22, branch `fix/partial-delete`). `scripts/bench_delete.py` compares two versions of core on copies of one
+  seeded 90-day database (654,030 events, 800,092,160 bytes), alternating, with a competing writer. Deleting all types for the last seven
+  days (50,868 rows), 78a4267 against the branch, median [min-max]:
+  - 11 runs each at load about 75 on 20 cores: CPU 2.271 [2.059-2.393] to 1.678 [1.635-1.809] s, wall 6.889 [4.360-15.884] and
+    5.549 [3.063-20.046] s, ingest wait 6.256 [3.700-14.365] and 4.378 [2.857-19.796] s.
+  - 7 runs each on the final code at load 67: CPU 2.216 [2.002-2.286] to 1.713 [1.598-1.798] s, wall 5.934 [5.350-10.684] and
+    5.834 [2.792-8.696] s, ingest wait 5.208 [4.916-7.281] and 5.102 [2.574-8.231] s.
+
+  So about a quarter less CPU; wall time and ingest wait are inside the noise and no gain is claimed there. An independent review run at load
+  about 75 had CPU ranges that touched (2.233 [2.041-2.267] to 1.597 [1.514-2.122] s). Largest WAL about 96 MB in both, median file growth 0.
+  CPU that each part adds on the old code (5 runs, a few hundredths of a second are noise): remove trigger 0.28 s, `ix_events_type_ts_syn` 0.23,
+  `ix_events_sensor_ts` 0.20, `ix_events_report_expiry` 0.17, `ix_events_expiry` 0.13, `ix_events_sensor` 0.12, `ix_events_type_ts` 0.09,
+  `ix_events_received` 0.08, the others about 0. SQLite now corrects the rain rollup with one statement per delete, in the same transaction,
+  with a 64 MB page cache; PostgreSQL keeps its trigger. Results are identical (`tests/test_perf_partial_delete.py`, recorded on 78a4267).
+- [x] Deleted rows could stay in the WAL unnoticed (2026-12-22): SQLite refuses `wal_checkpoint(TRUNCATE)` at once while another process
+  checkpoints, and core ignored the result. Seen on 78a4267 in 1 of 5 benchmark runs (97 MB left), and in 1 of 5 review runs of the first fix,
+  whose retries ran out. Range delete and retention sweep now wait for locks and readers up to about 10 s in total, log a warning if the WAL is
+  still in use, and go on trying in the background for about an hour while the process runs.
+- [ ] Owner: after such a warning the delete is still reported as done. Should the API answer or the audit log say that the rows are still in the WAL?
+- [ ] The same ignored result in the other callers of `_truncate_wal` (forget in `privacy_surface.py`, and the consent withdrawal in ingest in
+  `service.py`).
+- [ ] Repeat `scripts/bench_delete.py` on an idle host for wall time and ingest wait. `ix_events_type_ts` and `ix_events_sensor` are prefixes of
+  other indexes; dropping them would make deletes cheaper, after checking the query plans that use them (the event history's plan test names
+  `ix_events_type_ts`).
+- [ ] Owner: SQLite's `secure_delete` can leave copies of deleted ids in rearranged index pages, never a body, before and after this change.
+  Counts differ by probe: 101 of 1,300 event ids with ids in sequence (same in both versions); 32 old and 70 new node or sensor keys over 16
+  sweeps of 6,000 events in a review; 11 and 11 node ids over 4 similar sweeps. Now stated in ADR-0017 item 10 and docs/PRIVACY.md. Removing
+  them would need a VACUUM.
+- [ ] Repeat cold HTTP calls. The earlier 655k-event baseline measured storage at 579 ms (1.7 s cold), empty/full sweeps at 1/7.8 s, forget at
+  2 to 3 s, delete at 1.6 s and level preview at 1.5 s. Also `/api/summary?days=90` 1.3 s and `/api/progress` 0.7 s (only about 10 to 20% faster
+  after H3, under the noise bar for summary). Ingest on a disk that fsyncs each event is about 430 to 550 events/s (CPU-bound about 4 to 5k/s).
+  Measured against 30 and 90 days of simulated data on one machine, not on a Pi.
 - [x] A reload of the Admin view put the default 30 days back on a consent deadline that was being chosen (2026-12-20; seen as an
   intermittent smoke failure). The chosen days of each row are now restored after the redraw; the smoke check fails without it.
+
+### Recovery (2026-12-22, branch `fix/recovery-drills`)
+- [x] A damaged core database lost events silently. A damaged index or table page raises `sqlite3.DatabaseError` itself, which core took for bad
+  input: it rejected and acknowledged a valid event it had not stored, and the edge erased the only copy (reproduced at 78a4267).
+  `Storage.is_fault` now separates faults of the store from faults of the event; faults are raised and not acknowledged. PostgreSQL had the same
+  hole (`InternalError`, XX001/XX002); its classification is tested without a server, not against a damaged one. Unreadable consent records and
+  withdrawal notices no longer cause a rejection either. Bad events are still rejected and acknowledged. Tests: tests/test_storage.py.
+- [x] Recovery drills: `scripts/recovery_drills.py`, one line per drill with ids offered, acknowledged, stored and missing; exit 1 on a lost
+  event. Last run: 8 passed, 2 known failures, 0 failed. Synthetic data, temporary files, pipes instead of MQTT.
+- [x] Database with a journal beside it: `core_snapshot.py recover` writes one verified file that includes the `-wal`, after a kill or a full disk
+  (where even a clean stop leaves it). SQLite drops a damaged journal without a word; the tool checks it and reports INCOMPLETE with exit status 1.
+- [x] Accounts snapshot (`core_snapshot.py --accounts`, without sessions and failed sign-ins), report of changes after a snapshot
+  (`core_snapshot.py changes`, with `--full` for an admin), and a notice about leftover `.sw-copy-*` directories.
+- [ ] The edge process ends when its spool is full (`OperationalError`) or damaged (`DatabaseError`). When this is fixed, the two `edge-spool-*`
+  drills turn from KNOWN to PASS by themselves.
+- [ ] A deletion by type prefix is audited as `prefix: true`, so it cannot be repeated exactly after a restore. Decide whether the audit record may
+  keep the prefix.
+- [ ] Account changes (add, delete, role, password) are not audited, so a restore can bring back old access unnoticed. Compare the account list by
+  hand until then.
+- [ ] `spool_evicted` is reported in `node.status` but not shown on the dashboard.
+- [ ] Not rehearsed: a full file system (the drill uses a file size limit), killing a core process (the drill copies an open core's files), the
+  repeated container restart on a full disk, a containerised server, a Pi.
+- Limit: events acknowledged between the last snapshot and the damage cannot be recovered, because the edge erases its copy on the
+  acknowledgement. The snapshot interval sets how much that can be.
+- Limit: a journal that is gone without a trace cannot be detected. `changes` prints how far the audit source reaches, to compare with when core
+  last ran.
+
+### Event history and export (2026-12-22, branch `fix/event-history`)
+- [x] Event history: any past day by zone, event, node, sensor and real/simulated, paged without loss or repeats, opened from the arrivals chart, in
+  site time or UTC (`/api/history`, `/api/history/choices`, `/api/range`). Viewers get no operator-only type, location, count or filter choice.
+  Same answers on SQLite and PostgreSQL (`tests/postgres_run.sh`, 11 passed).
+- [x] History queries read only their own time range: every filter combination uses an index that ends in the time, without sorting, and an export or
+  a deep page starts at its place in the list. 7, 14 and 28 days (120,960, 241,920 and 483,840 synthetic events, in memory) took 1.9, 3.9 and
+  8.1 CPU s. Tests check the query plans and count SQLite steps. Not measured on a Pi or from disk.
+- [x] Streamed export as JSONL or CSV of a filtered selection, audited at start (`data.export_started`) and end (`data.exported` with rows and
+  `complete`). Spreadsheet formulas neutralised. 100,000 events under a 12 MB Python memory cap in the test (allocations, not process RSS).
+- [x] A broken export no longer looks complete: the http middleware ended a failed stream normally; it is now plain ASGI.
+- [x] Views have addresses (reload, back, bookmarks), kept when a reload cannot ask who is signed in. Failed loads show the reason, the last good
+  load and a retry, and mark old figures; a load that a newer one overtook does not count as a good one.
+- [x] Forget: a change of time zone cancels a counted or still running count, and the confirmation names the period, sensor and zone.
+- [x] `signalweave_init.py --timezone` and the setup profile key `server.timezone`.
+- [ ] Run `--timezone` on a real stack: do the containers restart with the new zone?
+- [ ] `GET /api/privacy/consents` writes the consent clock, so a read can answer 500 "database is locked" when another writer holds the database for
+  over 10 s (seen once on a heavily loaded host; the cause of that one answer was not established). A failed reading could be skipped instead.
+- [ ] `/api/first-run` gives viewers `events_24h` counted over all event types, operator-only ones included. It was there before this work and was
+  left alone.
+- [ ] A list left open while the newest events are deleted can miss later arrivals (SQLite reuses row numbers); a refresh fixes it.
+- [ ] Phone layout of History: each event takes up to seven short lines; a denser row would help on busy days.
+- [ ] `tests/test_isolated_plugins.py::test_the_lifetime_cpu_cap_kills_a_process` failed once in each of two full runs on a heavily loaded host
+  (2026-12-22): the poll reported "the plugin process is not accepting requests" instead of "exited (-9)". It passed 6 times after each. Probably
+  a race in how the exit is reported.
