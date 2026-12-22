@@ -57,6 +57,21 @@ td .simbadge, .stats .simbadge { margin-left:0; }
 .sourceline[hidden], .simbanner[hidden] { display:none; }
 .progress { list-style:none; padding:0; margin:0 0 .6rem; }
 .progress li { margin-bottom:.7rem; } .progress progress { display:block; width:100%; max-width:420px; height:.7rem; }
+/* how current a view is, and marks on what is not */
+.loadstate { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:0 0 1rem; } .loadstate[hidden] { display:none; }
+.loadstate button { padding:.1rem .5rem; }
+section.stale .card:not(.ownstate), .card.stale { opacity:.6; outline:2px dashed var(--bad); outline-offset:-2px; }
+section.stale .card:not(.ownstate) h2::after, .card.stale h2::after, section.stale .stats .card > .muted::after { content:" (out of date)"; color:var(--bad); }
+section.unloaded > :not(.ownstate) { display:none; }
+.chart .day { cursor:pointer; } .chart .day .hit { fill:transparent; stroke:none; } .chart .day:hover .hit { fill:var(--accent); fill-opacity:.15; }
+.chart .day:focus-visible { outline:none; } .chart .day:focus-visible .hit { stroke:var(--fg); stroke-width:2; fill:var(--accent); fill-opacity:.15; vector-effect:non-scaling-stroke; }
+#histform label, #histform select, #histform input { max-width:100%; } #histrows th.late { padding-top:1rem; color:var(--muted); }
+@media (max-width: 640px) {
+  #histform label { flex:1 1 100%; display:flex; gap:.5rem; align-items:center; justify-content:space-between; } #histform select, #histform input { flex:0 1 13rem; min-width:0; }
+  #histrows tr:has(td) { display:block; padding:.5rem 0; border-bottom:1px solid var(--line); } #histrows tr:first-child { display:none; }
+  #histrows td { display:flex; gap:.6rem; border:0; padding:.05rem 0; overflow-wrap:anywhere; } #histrows td:empty { display:none; }
+  #histrows td[data-label]::before { content:attr(data-label); flex:0 0 4.5rem; color:var(--muted); }
+}
 :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
 .zonemap .detbox { fill: none; stroke: #d1242f; stroke-width: 2; }
 .zonemap .detlabel { font-size: 12px; fill: #d1242f; paint-order: stroke; stroke: #fff; stroke-width: 3px; }

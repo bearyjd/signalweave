@@ -20,6 +20,7 @@ jobs:
       - run: .venv/bin/ruff check .
       - run: .venv/bin/python -m pytest tests
       - run: node --check apps/api/signalweave_api/static/app.js
+      - run: node --check apps/api/signalweave_api/static/places.js
       - run: python3 scripts/check_hashes.py
   dependencies:
     runs-on: ubuntu-latest

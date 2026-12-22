@@ -9,18 +9,23 @@ and add a check that nothing of the admin's is left for a viewer who signs in ne
 SW_MASKED_ZONE names a zone that the one camera offering the preview masks (the editor checks that it never shows).
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
-exported day, so use it on a throwaway copy of the database only.
+exported day, so use it on a throwaway copy of the database only. SW_SHOTS names a directory for screenshots of the
+History view and of views that could not load.
 """
 from __future__ import annotations
 
 import base64
 import contextlib
+import csv
 import json
 import os
 import struct
 import sys
 import zlib
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -32,8 +37,22 @@ EXPECT_ARRIVALS = os.environ.get("SW_EXPECT_ARRIVALS", "1") != "0"
 VIEWER, VIEWER_PASSWORD = os.environ.get("SW_VIEWER_USER"), os.environ.get("SW_VIEWER_PASSWORD")
 MASKED = os.environ.get("SW_MASKED_ZONE")  # a zone the camera masks: it must never be reported, listed, drawn or sent
 NOT_REMOVED = ["The latest camera preview frame and its detection boxes are not deleted.", "Backups keep the data."]
+SHOTS = os.environ.get("SW_SHOTS")
+SITE = ["UTC"]  # the server's time zone, from /api/me after the first sign-in: the page shows times in it
 PIXEL = base64.b64decode(  # a 1x1 PNG
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+
+
+def shown(ts: str) -> str:
+    """A server time as the page writes it."""
+    if SITE[0] == "UTC":
+        return ts[:19].replace("T", " ") + "Z"
+    return datetime.fromisoformat(ts).astimezone(ZoneInfo(SITE[0])).isoformat(" ", "seconds")
+
+
+def snapshot(page, name: str) -> None:
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/{name}.png", full_page=True)
 
 
 def png(width: int, height: int) -> bytes:
@@ -46,7 +65,8 @@ def png(width: int, height: int) -> bytes:
 
 
 # each tab and something that exists only once its data has been drawn
-TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "Radio": "#rf > *", "Admin": "#audit tr td"}
+TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "History": "#histstatus:not(:empty)",
+        "Radio": "#rf > *", "Admin": "#audit tr td"}
 
 results: list[tuple[str, bool, str]] = []
 skipped: list[str] = []
@@ -67,7 +87,9 @@ LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
-      "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten"]
+      "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
+      "histtitle", "histstatus", "histnote", "histrows", "histmsg", "histtype", "histzone", "histnode", "histsensor",
+      "loaderror"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
                                    + "#maintenancetools, .admin")]
@@ -75,6 +97,8 @@ LEFTOVERS = """() => [
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
       ? ["attention"] : []),
+  ...(!document.getElementById("login").hidden && (location.hash || document.getElementById("histday").value
+      || document.getElementById("loadedat").textContent) ? ["address, day or time of the last load"] : []),
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
@@ -146,7 +170,7 @@ def made_up(items: list[dict], suppressed: int = 0, empty: bool = False, checkin
         nodes[suppressed_on]["suppressed"] = suppressed
     live = [i for i in items if not i["ignored"]]
     return json.dumps({"status": ("attention" if live else "checking" if checking else "ignored" if items else "clear"),
-                       "checking": ({"nodes": 2, "until": "2026-01-01T00:15:00Z", "text": checking}
+                       "checking": ({"nodes": 2, "until": "2026-01-01T12:15:00Z", "text": checking}
                                     if checking else None),
                        "generated": "2026-01-01T00:00:00Z",
                        "nodes_seen": 0 if empty else 2,
@@ -198,7 +222,7 @@ def attention_panel(page, tab, role: str) -> None:
           and "No node has reported" not in box.inner_text(), box.inner_text()[:80])
     check(f"{role} attention: markup in the checking line stays text",
           box.locator("b").count() == 0 and "<b>Core was away</b>" in box.inner_text()
-          and "can say more by 12:15:00Z" in box.inner_text())
+          and f"can say more by {shown('2026-01-01T12:15:00Z')[11:]}" in box.inner_text(), box.inner_text()[-60:])
     answer[0] = made_up([{**ISSUE, "ignored": True}], checking=CHECKING)
     refresh()
     check(f"{role} attention: only ignored items while checking is not called nothing new",
@@ -207,7 +231,9 @@ def attention_panel(page, tab, role: str) -> None:
     answer[0] = made_up([ISSUE], checking=CHECKING)
     refresh()
     check(f"{role} attention: the items are listed and the checking line stands under them",
-          box.locator("li").count() == 1 and box.inner_text().rstrip().endswith("12:15:00Z."), box.inner_text()[-60:])
+          box.locator("li").count() == 1
+          and box.inner_text().rstrip().endswith(shown("2026-01-01T12:15:00Z")[11:] + "."),
+          box.inner_text()[-60:])
     answer[0] = made_up([SERVER, OFFLINE], suppressed=3, suppressed_on=None)
     refresh()
     check(f"{role} attention: the server item has its own heading and says what is hidden under it",
@@ -368,8 +394,9 @@ def privacy_panel(page, tab, role: str) -> None:
           and page.locator("#levelpick option").count() == 3)
     texts = page.locator("#consents tr:has(td)").all_inner_texts()
     check("admin privacy: each consent says when it ends, or that it ended and the sensor is stopped",
-          len(texts) == 4 and "consent ends 2026-02-01 00:00:00Z" in texts[0]
-          and "consent ended 2026-01-01 00:00:00Z; stopped" in texts[1] and "no deadline" in texts[3], texts)
+          len(texts) == 4 and f"consent ends {shown('2026-02-01T00:00:00Z')}" in texts[0]
+          and f"consent ended {shown('2026-01-01T00:00:00Z')}; stopped" in texts[1]
+          and "no deadline" in texts[3], texts)
     check("admin privacy: a stop the node never accepted says what to do, not just waiting",
           "did not accept the stop" in texts[2] and "allow remote settings" in texts[2]
           and "waiting" not in texts[2], texts)
@@ -475,8 +502,9 @@ def maintenance_panel(page, tab, role: str) -> None:
     expect(box.locator("h3", has_text="In maintenance")).to_have_count(1)
     rows = box.locator("h3", has_text="In maintenance").locator("xpath=following-sibling::ul[1]/li")
     texts = rows.all_inner_texts()
+    ends = "2026-01-01T04:00Z" if SITE[0] == "UTC" else shown("2026-01-01T04:00:00Z")
     check(f"{role} maintenance: each target is a row with its fixed end time and what it holds back",
-          len(texts) == 2 and "edge-1: In maintenance until 2026-01-01T04:00Z. (2 items held back)" in texts[0]
+          len(texts) == 2 and f"edge-1: In maintenance until {ends}. (2 items held back)" in texts[0]
           and "(1 item held back)" in texts[1], texts)
     check(f"{role} maintenance: markup in a node or sensor name stays text",
           "<b>edge-9</b> / <i>cam</i>" in texts[1] and box.locator("b, i").count() == 0, texts[-1:])
@@ -733,6 +761,306 @@ print(seq)
     check("write: the pending poll does not reload the rest of the Admin tab", not heavy, heavy)
     check("write: the pending poll keeps both tables filled", page.locator("#commands tr", has_text="seed").count() == 1
           and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
+
+
+def answers(page, path: str) -> dict:
+    return page.request.get(URL + path).json()
+
+
+def listed_times(page) -> list[str]:
+    return page.locator("#histrows td[data-label=Time]").all_inner_texts()
+
+
+def all_of(page, query: str) -> list[dict]:
+    """Every event of a selection, by the API's own paging."""
+    out, cursor = [], ""
+    while True:
+        got = answers(page, f"/api/history?{query}&limit=1000{cursor}")
+        out += got["events"]
+        if not got["more"]:
+            return out
+        cursor = f"&cursor={got['next']}"
+
+
+def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
+    """History: a past day and a zone, paging, the clock choice, addresses, and (admin) the export."""
+    today = shown(datetime.now(timezone.utc).isoformat())[:10]
+    # the newest past day that has a zone to filter by
+    for back in range(1, 90):
+        day = (date.fromisoformat(today) - timedelta(back)).isoformat()
+        zones = answers(page, f"/api/history/choices?day={day}")["zones"]
+        if zones:
+            break
+    else:
+        not_run(f"{role} history", "no past day has an event with a zone")
+        return
+    tab("History")
+    check(f"{role} history: it opens on today", page.input_value("#histday") == today, page.input_value("#histday"))
+    for width in (1280, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.fill("#histday", day)
+        page.select_option("#histzone", "")
+        page.wait_for_function("(z) => [...document.querySelector('#histzone').options].some((o) => o.value === z)",
+                               arg=zones[0])
+        with page.expect_response("**/api/history?**"):
+            page.select_option("#histzone", zones[0])
+        want = all_of(page, urlencode({"day": day, "zone": zones[0]}))
+        expect(page.locator("#histstatus")).to_contain_text(f"{len(want)} event")
+        while page.inner_text("#histmore") == "Load more":
+            before = page.locator("#histrows td[data-label=Time]").count()
+            page.click("#histmore")
+            page.wait_for_function("(n) => document.querySelectorAll('#histrows td[data-label=Time]').length > n",
+                                   arg=before)
+        times = listed_times(page)
+        in_zone = page.locator("#histrows td[data-label=Zone]").all_inner_texts()
+        check(f"{role} history {width}px: a past day and a zone list only that day's events there, in site time",
+              times == [shown(e["timestamp"]) for e in want] and all(t.startswith(day) for t in times)
+              and set(in_zone) == {zones[0]} and len(want) > 0, f"{len(times)} events of {day} in {zones[0]}")
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"{role} history {width}px: the page does not scroll sideways", over <= 0, over)
+        snapshot(page, f"history-{role}-{width}")
+    page.set_viewport_size({"width": 1280, "height": 900})
+    listed = page.locator("#histrows tr").count()
+    page.click("#histmore")
+    expect(page.locator("#histmsg")).to_contain_text("Nothing new as of")
+    check(f"{role} history: asking for later arrivals keeps the list", page.locator("#histrows tr").count() == listed)
+
+    address = page.evaluate("location.hash")
+    check(f"{role} history: the address names the day and the zone", f"day={day}" in address and "zone=" in address,
+          address)
+    page.reload()
+    page.wait_for_selector(TABS["History"])
+    check(f"{role} history: a reload returns to the same selection",
+          page.evaluate("location.hash") == address and page.input_value("#histday") == day
+          and page.input_value("#histzone") == zones[0] and page.locator("#histrows tr").count() > 1)
+    page.click("#histprev")
+    page.wait_for_function("(d) => document.querySelector('#histday').value !== d", arg=day)
+    page.wait_for_selector(TABS["History"])
+    page.go_back()
+    page.wait_for_function("(d) => document.querySelector('#histday').value === d", arg=day)
+    page.wait_for_selector(TABS["History"])
+    check(f"{role} history: back returns to the day before the step", page.evaluate("location.hash") == address)
+
+    if page.locator("#tzbox").is_visible():
+        with page.expect_response("**/api/history?**tz=UTC**"):
+            page.select_option("#tzpick", "UTC")
+        expect(page.locator("#histtitle")).to_contain_text("(UTC)")
+        page.wait_for_selector(TABS["History"])
+        times = listed_times(page)
+        check(f"{role} history: in UTC the same date is the UTC day, in UTC times",
+              all(t.startswith(day) and t.endswith("Z") for t in times), times[:1])
+        page.select_option("#tzpick", "")
+        expect(page.locator("#histtitle")).not_to_contain_text("(UTC)")
+    else:
+        not_run(f"{role} history: times in UTC", "the site's time zone is UTC")
+
+    # the types a viewer may not see: not offered, and a made-up address for one lists nothing and offers nothing
+    hidden = ("presence.", "sensor.zones", "sensor.adapter", "node.")
+    offered = page.locator("#histtype option").evaluate_all("(o) => o.map((x) => x.value)")
+    if role != "admin":
+        check(f"{role} history: no operator-only kind is offered", not any(o.startswith(hidden) for o in offered),
+              offered)
+        page.evaluate("(d) => { location.hash = `#/history?day=${d}&type=node.status`; }", day)
+        expect(page.locator("#histstatus")).to_contain_text("No events of this day match")
+        check(f"{role} history: asking for an operator-only kind by address lists nothing",
+              page.locator("#histrows td").count() == 0 and page.locator("#histexport").is_hidden())
+        tab("Overview")
+        return
+    # export: the selection, not only the page listed; a refusal stays on the page
+    page.click("#histclear")
+    expect(page.locator("#histzone")).to_have_value("")
+    page.wait_for_selector(TABS["History"])
+    want = all_of(page, f"day={day}")
+    if page.inner_text("#histmore") == "Load more":
+        first = page.locator("#histrows td[data-label=Time]").count()
+        page.click("#histmore")
+        page.wait_for_function("(n) => document.querySelectorAll('#histrows td[data-label=Time]').length > n",
+                               arg=first)
+        kinds = page.locator("#histrows td[data-label=Event]").all_inner_texts()
+        got = list(zip(listed_times(page), kinds, strict=True))
+        check("history: Load more adds the next events of the day after the first ones, none twice",
+              got == [(shown(e["timestamp"]), e["event_type"]) for e in want[:len(got)]] and len(got) > first,
+              f"{first}, then {len(got)} of {len(want)}")
+    else:
+        not_run("history: Load more", "the day fits on one page")
+    for fmt in ("csv", "jsonl"):
+        with page.expect_download() as info:
+            page.click(f"#hist{fmt}")
+        text = Path(info.value.path()).read_text()
+        rows = list(csv.reader(text.splitlines())) if fmt == "csv" else [json.loads(x) for x in text.splitlines()]
+        stamps = [r[0] for r in rows[1:]] if fmt == "csv" else [r["timestamp"] for r in rows]
+        check(f"history: {fmt} export holds every event of the selection, oldest first",
+              stamps == [e["timestamp"] for e in want] and info.value.suggested_filename == f"signalweave-{day}.{fmt}",
+              f"{len(stamps)} of {len(want)}, {info.value.suggested_filename}")
+        expect(page.locator("#histmsg")).to_contain_text("Exported to")
+    mark = len(bad_responses)
+    page.route("**/api/export**", lambda r: r.fulfill(status=500, content_type="application/json",
+                                                      body='{"detail": "disk trouble"}'))
+    page.click("#histcsv")
+    expect(page.locator("#histmsg")).to_contain_text("The export failed, no file was saved: disk trouble.")
+    check("history: a failed export says why and leaves the page in place",
+          page.locator("#histrows td").count() > 0 and page.evaluate("location.pathname") == "/"
+          and page.locator("#histcsv").is_enabled())
+    page.unroute("**/api/export**")
+    page.wait_for_timeout(100)
+    del bad_responses[mark:]
+    tab("Overview")
+
+
+def arrivals_open_a_day(page, tab, arrivals: int) -> None:
+    if not arrivals:
+        not_run("activity: a click on a day of the arrivals chart opens it")
+        return
+    tab("Activity")
+    days = page.locator("#arrivals .day")
+    index = page.evaluate("() => [...document.querySelectorAll('#arrivals .day rect title')]"
+                          ".findIndex((t) => Number(t.textContent.split(': ')[1]) > 0)")
+    day = days.nth(index).get_attribute("data-day")
+    days.nth(index).click()
+    expect(page.locator("#histday")).to_have_value(day)
+    expect(page.locator("#histtype")).to_have_value("vision.vehicle.entered")
+    page.wait_for_selector(TABS["History"])
+    times = listed_times(page)
+    check("activity: a click on a day of the arrivals chart opens that day's arrivals in History",
+          times and all(t.startswith(day) for t in times), f"{len(times)} listed for {day}")
+    page.go_back()
+    page.wait_for_selector(TABS["Activity"])
+    check("activity: back returns to the chart", page.locator("#arrivals").is_visible()
+          and page.evaluate("location.hash").startswith("#/activity"))
+    page.locator("#arrivals .day[tabindex='0']").focus()
+    page.keyboard.press("Home")
+    first = page.evaluate("document.activeElement.dataset.day")
+    page.keyboard.press("Enter")
+    expect(page.locator("#histday")).to_have_value(first)
+    check("activity: a day can be opened with the keyboard", first == days.first.get_attribute("data-day"), first)
+    tab("Overview")
+
+
+def failed_loads(page, tab, bad_responses: list[tuple[int, str]], page_errors: list[str]) -> None:
+    """No server, and a summary that answers 500: every view says so, with the time of its last good load and a retry,
+    and marks its old figures; one that never loaded shows no empty cards."""
+    state, retry = page.locator("#loaderror"), page.locator("#reload")
+    mark, errors = len(bad_responses), len(page_errors)
+    for name in TABS:
+        tab(name)
+        expect(page.locator("#loadedat")).to_contain_text("Updated ")
+
+    def old_marks(name: str) -> list[str]:
+        """What a reader sees after each card title: the words, not only the colour."""
+        return page.evaluate("""(n) => [...document.querySelectorAll(
+            `section[data-tab=${n}] .card:not(.ownstate) h2, section[data-tab=${n}] .stats .card > .muted`)]
+            .filter((h) => h.getClientRects().length).map((h) => getComputedStyle(h, "::after").content)""", name)
+
+    page.route("**/api/**", lambda r: r.abort())
+    for name in TABS:
+        page.click(f"#tabs button:text-is('{name}')")
+        expect(state).to_contain_text("Could not load this view: the server could not be reached.")
+        marks = old_marks(name)
+        check(f"no server: {name} says so, when it was last updated, and offers a retry",
+              "it was last updated 20" in state.inner_text() and retry.inner_text() == "Retry"
+              and page.locator("#loadedat").inner_text() == "", state.inner_text())
+        check(f"no server: {name} marks every old figure", marks and all("out of date" in m for m in marks), len(marks))
+        snapshot(page, f"no-server-{name}")
+    # another day of the history is not shown under the rows of the last one
+    tab_was = page.input_value("#histday")
+    page.click("#tabs button:text-is('History')")
+    page.click("#histprev")
+    expect(page.locator("#histday")).not_to_have_value(tab_was)
+    expect(state).to_contain_text("has not been loaded yet")
+    check("no server: a day that could not be loaded shows no rows of another day",
+          page.locator("#histrows td").count() == 0 and page.locator("#histcard").is_hidden())
+    page.unroute("**/api/**")
+    retry.click()
+    expect(state).to_be_empty()
+    expect(page.locator("#loadedat")).to_contain_text("Updated ")
+    check("a retry that works clears the message", page.locator("#histcard").is_visible())
+
+    page.route("**/api/summary**", lambda r: r.fulfill(status=500, content_type="application/json",
+                                                      body='{"detail": "broken"}'))
+    for name in ("Overview", "Activity"):
+        page.click(f"#tabs button:text-is('{name}')")
+        expect(state).to_contain_text("Could not load this view: broken.")
+        check(f"summary 500: {name} says so, with the last good load, and marks old figures",
+              "it was last updated 20" in state.inner_text() and all("out of date" in m for m in old_marks(name)))
+    for name in ("History", "Radio", "Admin"):  # these do not use it
+        tab(name)
+        expect(page.locator("#loadedat")).to_contain_text("Updated ")
+    page.reload()  # nothing has ever loaded on this page now
+    page.wait_for_selector(TABS["Admin"])
+    page.click("#tabs button:text-is('Activity')")
+    expect(state).to_contain_text("has not been loaded yet")
+    check("summary 500: an Activity that never loaded shows the message and no blank cards",
+          page.locator("section[data-tab=Activity] .card:visible").count() == 0 and retry.is_visible())
+    snapshot(page, "never-loaded-Activity")
+    page.click("#tabs button:text-is('Overview')")
+    expect(state).to_contain_text("has not been loaded yet")
+    check("summary 500: an Overview that never loaded still shows what needs attention",
+          page.locator("#attentioncard").is_visible() and page.locator("#attention").inner_text() != ""
+          and page.locator("section[data-tab=Overview] .card:visible").count() == 1)
+    page.unroute("**/api/summary**")
+    retry.click()
+    expect(state).to_be_empty()
+    page.wait_for_timeout(200)
+    made_up = [b for b in bad_responses[mark:] if b[0] == 500 and b[1].startswith("/api/summary")]
+    bad_responses[mark:] = [b for b in bad_responses[mark:] if b not in made_up]  # the rest is judged at the end
+    check("failed loads: the summary was refused here", len(made_up) >= 3, len(made_up))
+    check("failed loads: no uncaught error in the console", len(page_errors) == errors, page_errors[errors:])
+    tab("Overview")
+
+
+def addresses(page, tab) -> None:
+    """Reload and back on every view."""
+    for name in TABS:
+        tab(name)
+        page.reload()
+        page.wait_for_selector(TABS[name])
+        check(f"address: a reload on {name} returns to it",
+              page.locator(f"section[data-tab={name}]").is_visible()
+              and page.locator("#tabs button[aria-current=page]").inner_text() == name, page.evaluate("location.hash"))
+    names = list(TABS)
+    for name in names[-2::-1]:
+        page.go_back()
+        page.wait_for_selector(TABS[name])
+        check(f"address: back returns to {name}", page.locator(f"section[data-tab={name}]").is_visible())
+    tab("Overview")
+
+
+def another_user_goes_back(page, tab, signed_out: list[bool]) -> None:
+    """An admin looks at one day and zone and signs out; a viewer signs in and presses back."""
+    sign_in(page, USER, PASSWORD)
+    page.evaluate("() => { location.hash = '#/history?day=2026-01-02&zone=Secret+garden&node=first-user-node'; }")
+    page.wait_for_selector(TABS["History"])
+    tab("Admin")
+    page.click("#tabs button:text-is('History')")
+    page.wait_for_selector(TABS["History"])
+    check("handover: the first user's filter is in the address", "Secret" in page.evaluate("location.hash"))
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+    check("handover: signing out clears the address, the title and the list",
+          page.evaluate("location.hash") == "" and page.title() == "SignalWeave" and not page.evaluate(LEFTOVERS))
+    page.go_back()  # while nobody is signed in
+    page.wait_for_timeout(300)
+    check("handover: back with nobody signed in shows nothing of it",
+          page.evaluate("location.hash") == "" and page.locator("#login").is_visible())
+    sign_in(page, VIEWER, VIEWER_PASSWORD)
+    signed_out[0] = False
+    seen = []
+    for _ in range(3):
+        page.go_back()
+        page.wait_for_timeout(500)
+        seen.append(page.evaluate("() => location.hash + ' ' + document.querySelector('#histform').innerText "
+                                  "+ document.querySelector('#histday').value"))
+    check("handover: back after another user's sign-in shows none of the first user's choices",
+          not any("Secret" in s or "first-user" in s or "2026-01-02" in s for s in seen)
+          and page.locator("section[data-tab=Overview]").is_visible(), [s.split(" ")[0] for s in seen])
+    page.goto(URL + "/#/history?day=2026-01-03")  # typed, or a bookmark: followed
+    page.reload()
+    page.wait_for_selector(TABS["History"])
+    check("address: a bookmark is followed", page.input_value("#histday") == "2026-01-03")
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
 
 
 def role_handover(page, tab, signed_out: list[bool]) -> None:
@@ -1609,6 +1937,8 @@ def main() -> None:
         page.click("#login button")
         page.wait_for_selector(TABS["Overview"])
         check("sign in", page.inner_text("#whoname") == f"{USER} (admin)", page.inner_text("#whoname"))
+        SITE[0] = answers(page, "/api/me")["timezone"]
+        page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
         cookie = next(c for c in page.context.cookies() if c["httpOnly"])
         check("session cookie is HttpOnly and SameSite=Strict", cookie["sameSite"] == "Strict")
 
@@ -1703,6 +2033,10 @@ def main() -> None:
 
         first_run(page, tab, "admin")
         analytics_cards(page, tab, "admin")
+        event_history(page, tab, "admin", bad_responses)
+        arrivals_open_a_day(page, tab, arrivals)
+        addresses(page, tab)
+        failed_loads(page, tab, bad_responses, page_errors)
 
         tab("Radio")
         paths = page.locator("#rf svg path").count()
@@ -1734,7 +2068,7 @@ def main() -> None:
             with page.expect_download() as info:
                 page.click("#export")
             lines = Path(info.value.path()).read_text().splitlines()
-            inside = all(day <= json.loads(x)["timestamp"] < until for x in lines)
+            inside = all(shown(json.loads(x)["timestamp"])[:10] == day for x in lines)
             check("admin: export gives JSON lines for the chosen day only", lines and inside,
                   f"{len(lines)} events from {day}")
         else:
@@ -1763,7 +2097,7 @@ def main() -> None:
                 page.click("#delete")
                 # a delete waits for readers of the database, up to its 10 s busy timeout: wait longer than that
                 expect(page.locator("#datamsg")).to_contain_text("Deleted", timeout=20000)
-                gone = page.request.get(f"{URL}/api/export?since={day}T00:00:00Z&until={until}T00:00:00Z").text()
+                gone = page.request.get(f"{URL}/api/export?day={day}").text()
                 check("write: confirmed delete removes that day", gone.strip() == "", page.inner_text("#datamsg"))
             else:
                 not_run("write: cancelling the delete keeps the data")
@@ -1812,10 +2146,12 @@ def main() -> None:
             analytics_cards(page, tab, "viewer")
             zone_presets_and_walk_test(page, tab, "viewer")
             node_care(page, tab, "viewer")
+            event_history(page, tab, "viewer", bad_responses)
             signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
             page.click("#logout")
             expect(page.locator("#login")).to_be_visible()
             role_handover(page, tab, signed_out)
+            another_user_goes_back(page, tab, signed_out)
         else:
             print("skip handover to a viewer: SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")
 

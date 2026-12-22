@@ -25,6 +25,7 @@ step "pytest"
 "$VENV/bin/python" -m pytest tests
 step "node --check"
 node --check apps/api/signalweave_api/static/app.js
+node --check apps/api/signalweave_api/static/places.js
 if [ "${AUDIT:-0}" = 1 ]; then
   step "pip-audit"
   uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip

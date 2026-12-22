@@ -10,7 +10,7 @@
 <header>
   <h1>SignalWeave</h1>
   <nav id="tabs" hidden></nav>
-  <div id="who" hidden><span id="whoname"></span> <button id="logout" class="quiet">Sign out</button></div>
+  <div id="who" hidden><label id="tzbox" hidden>Times in <select id="tzpick"></select></label> <span id="whoname"></span> <button id="logout" class="quiet">Sign out</button></div>
 </header>
 <div id="simbanner" class="simbanner" role="status" hidden></div>
 <main>
@@ -22,9 +22,12 @@
     <p id="loginerror" class="error" role="alert"></p>
   </form>
 
+  <p id="loadstate" class="loadstate" hidden><span id="loadedat" class="muted"></span>
+    <span id="loaderror" class="error" role="alert"></span> <button id="reload" type="button" class="quiet">Refresh</button></p>
+
   <section data-tab="Overview" hidden>
     <p id="overview-source" class="sourceline" hidden></p>
-    <div class="card" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>
+    <div class="card ownstate" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>
       <p id="attentionstatus" class="muted" aria-live="polite"></p>
       <form id="alertrules" autocomplete="off">
         <details><summary>Overview alerts</summary>
@@ -98,7 +101,8 @@
       <table id="digestunusual"></table>
       <p id="digestrule" class="muted"></p>
       <p class="muted">A summary computed when this page loads, from fixed sentences. Nothing is sent anywhere. Experimental: not checked against real data.</p></div>
-    <div class="card"><h2>Vehicle arrivals per day</h2><div id="arrivals" class="chart"></div></div>
+    <div class="card"><h2>Vehicle arrivals per day</h2><div id="arrivals" class="chart"></div>
+      <p class="muted">Click a day to see its arrivals in History.</p></div>
     <div class="card"><h2>Per week</h2><table id="weeks"></table></div>
     <div class="card"><h2>Rain and arrivals</h2><table id="weather"></table><p id="weathernote" class="muted"></p></div>
     <div class="card"><h2>Visits by zone</h2><table id="zones"></table></div>
@@ -108,6 +112,31 @@
       <div class="scroll"><table id="baseline" class="heat baseline" role="grid" aria-label="Typical arrivals in each hour of the week"></table></div>
       <p class="muted">Each cell is the median over earlier days with the same weekday. ? means the cell is still learning: fewer days than it needs. * means days were left out of it because a camera was down or silent in that hour. Experimental.</p></div>
     <div class="card"><h2>Unusual days</h2><table id="anomalies"></table><p id="coverage" class="muted"></p></div>
+  </section>
+
+  <section data-tab="History" hidden>
+    <form id="histform" class="card ownstate row" autocomplete="off">
+      <button id="histprev" type="button" class="quiet">Previous day</button>
+      <label>Day <span class="zonename"></span> <input id="histday" type="date" min="2000-01-01" max="2100-12-31" required></label>
+      <button id="histnext" type="button" class="quiet">Next day</button>
+      <label>Event <select id="histtype" data-filter="type"></select></label>
+      <label>Zone <select id="histzone" data-filter="zone"></select></label>
+      <label>Node <select id="histnode" data-filter="node"></select></label>
+      <label>Sensor <select id="histsensor" data-filter="sensor"></select></label>
+      <label>Data <select id="histsource" data-filter="source"><option value="">Real and simulated</option>
+        <option value="real">Real only</option><option value="simulated">Simulated only</option></select></label>
+      <label>Order <select id="historder" data-filter="order"><option value="">Oldest first</option>
+        <option value="desc">Newest first</option></select></label>
+      <button id="histclear" type="button" class="quiet">Clear filters</button>
+    </form>
+    <div class="card" id="histcard"><h2 id="histtitle"></h2>
+      <p id="histstatus" role="status"></p>
+      <p id="histnote" class="muted"></p>
+      <p id="histexport" hidden><button id="histcsv" type="button">Export CSV</button>
+        <button id="histjsonl" type="button">Export JSONL</button> <span class="muted">All events of this selection, not only those listed.</span></p>
+      <p id="histmsg" class="muted" aria-live="polite"></p>
+      <div class="scroll"><table id="histrows" aria-labelledby="histtitle"></table></div>
+      <p><button id="histmore" type="button" hidden>Load more</button></p></div>
   </section>
 
   <section data-tab="Radio" hidden>
@@ -143,8 +172,8 @@
       <p id="consentmsg" class="muted"></p>
       <h3>Forget</h3>
       <form id="forgetform" class="row">
-        <label>From (UTC) <input type="date" name="forget_since"></label>
-        <label>Until (UTC, exclusive) <input type="date" name="forget_until"></label>
+        <label>From <span class="zonename"></span> <input type="date" name="forget_since"></label>
+        <label>Until, exclusive <span class="zonename"></span> <input type="date" name="forget_until"></label>
         <label>Sensor <input name="sensor" maxlength="128" pattern="[A-Za-z0-9_.\-]{1,128}"></label>
         <label>Zone <input name="zone" maxlength="32" pattern="[A-Za-z][A-Za-z0-9 _\-]{0,31}"></label>
         <button type="button" id="forgetcount">Count</button>
@@ -153,17 +182,19 @@
       <p id="forgetmsg" class="muted" aria-live="polite"></p></div>
     <div class="card admin"><h2>Export or delete</h2>
       <form id="data" class="row">
-        <label>From (UTC) <input type="date" name="since" required></label>
-        <label>Until (UTC, exclusive) <input type="date" name="until" required></label>
+        <label>From <span class="zonename"></span> <input type="date" name="since" required></label>
+        <label>Until, exclusive <span class="zonename"></span> <input type="date" name="until" required></label>
         <button type="button" id="export">Export JSONL</button>
+        <button type="button" id="exportcsv">Export CSV</button>
         <button type="button" id="delete" class="danger">Delete</button>
       </form>
-      <p id="datamsg" class="muted"></p></div>
+      <p id="datamsg" class="muted" aria-live="polite"></p></div>
     <div class="card admin"><h2>Audit log</h2><p id="chain"></p><div class="scroll tall"><table id="audit"></table></div></div>
     <div class="card"><h2>Lab</h2><p id="lab"></p></div>
   </section>
 </main>
 <script src="/static/alerts.js"></script>
+<script src="/static/places.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
