@@ -351,7 +351,7 @@ class CoreService:
                  int(d["provenance"]["synthetic"]), format_ts(now), json.dumps(d)))
             if presence and d["metadata"].get("withdrawn") is True:  # also on redelivery
                 removed = self._erase_presence(d)
-        self._heard_again(d["node_id"], now)  # again: a forget may have landed since the first look
+        self._heard_again(d["node_id"], now, settle=True)  # again: a forget may have landed since the first look
         if removed:
             self.audit(now, "presence.withdrawn", {"node": d["node_id"], "removed": removed})
             self._truncate_wal()
@@ -368,12 +368,29 @@ class CoreService:
         """Nodes an admin has forgotten: left out of node views until they send something."""
         return {r[0] for r in self.db.execute("SELECT node_id FROM attention_forgotten")}
 
-    def _heard_again(self, node: str, now: datetime) -> None:
+    def forgotten_since(self) -> dict[str, datetime]:
+        """Forgotten nodes and when each was forgotten, on the list's time base."""
+        return {n: parse_ts(at) for n, at in self.db.execute("SELECT node_id, at FROM attention_forgotten")}
+
+    def _heard_again(self, node: str, now: datetime, *, settle: bool = False) -> None:
         """A forgotten node sent something, whatever became of it: it is listed again. No clock or row number
-        decides this."""
+        decides this. `settle`: after the event is stored. On PostgreSQL a forget that began before the insert was
+        committed may not have seen it, and its row is not visible until it commits, so wait for it (it holds the
+        attention lock) before looking. SQLite runs one writer at a time, so a forget there saw the insert or is
+        already committed."""
+        if settle and self.storage.name != "sqlite":
+            with self.db:
+                self.storage.begin_write("attention")
+                self._clear_forgotten(node, now)
+            return
         if not self.db.execute("SELECT 1 FROM attention_forgotten WHERE node_id=?", (node,)).fetchone():
             return
         with self.db:
+            self._clear_forgotten(node, now)
+
+    def _clear_forgotten(self, node: str, now: datetime) -> None:
+        """Inside a transaction."""
+        if self.db.execute("SELECT 1 FROM attention_forgotten WHERE node_id=?", (node,)).fetchone():
             self.storage.begin_write("audit")
             if self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,)).rowcount:
                 self._audit_row(now, "node.returned", {"node": redact(node)[:64]})

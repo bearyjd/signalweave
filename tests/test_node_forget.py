@@ -181,16 +181,35 @@ def test_a_node_core_is_putting_off_or_refusing_is_not_silent(core):
     core.ingest(event("n2", at(90_000), "nf-ahead"), at(3590))
     with pytest.raises(StillReporting):
         att.forget("n2", at(3600), "admin", wall=at(3600))
+    with pytest.raises(StillReporting):  # the records are on the list's time base, not the wall clock of the audit
+        att.forget("n2", at(3600), "admin", wall=at(10 * 86400))
 
 
-def test_a_forgotten_cameras_open_outage_ends_at_its_last_report():
+def test_a_forgotten_cameras_dead_days_stay_incomplete_and_the_days_after_do_not():
     beats = [{"event_type": "sensor.health", "node_id": n, "sensor_id": f"{n}-cam", "metadata": {"state": "ok"},
               "timestamp": "2026-03-01T12:00:00Z"} for n in ("n1", "n2")]
-    later = at(3 * 86400)
-    assert len(incomplete_days(beats, now=later)) == 5
-    assert incomplete_days(beats, now=later, retired={"n1", "n2"}) == {"2026-03-01", "2026-03-05"}  # its day, today
-    kept = outages(beats, now=later, retired={"n1", "n2"})
-    assert [(a, b) for _, _, a, b in kept] == [(a, a) for _, _, a, _ in kept]
+    later = at(5 * 86400)  # 2026-03-07
+    forgot = {"n1": at(86400), "n2": at(86400)}  # 2026-03-03: it was down on the 1st, 2nd and 3rd
+    assert len(incomplete_days(beats, now=later)) == 7
+    assert incomplete_days(beats, now=later, retired=forgot) == {"2026-03-01", "2026-03-02", "2026-03-03",
+                                                                  "2026-03-07"}  # and today, which is not over
+    assert {b for _, _, _, b in outages(beats, now=later, retired=forgot)} == {at(86400)}
+    assert {b for _, _, _, b in outages(beats, now=at(3600), retired={"n1": later})} == {at(3600)}  # never past now
+
+
+def test_a_forgotten_camera_still_failing_is_down_until_the_forget():
+    fail = [{"event_type": "sensor.health", "node_id": "n1", "sensor_id": "n1-cam", "metadata": {"state": "failed"},
+             "timestamp": "2026-03-01T12:00:00Z"}]
+    kept = outages(fail, now=at(5 * 86400), retired={"n1": at(86400)})
+    assert sorted(b for _, _, _, b in kept)[-1] == at(86400)
+    assert "2026-03-02" in incomplete_days(fail, now=at(5 * 86400), retired={"n1": at(86400)})
+    assert "2026-03-05" not in incomplete_days(fail, now=at(5 * 86400), retired={"n1": at(86400)})
+
+
+def test_core_says_when_each_node_was_forgotten(core):
+    att = gone(core)
+    att.forget("n2", at(3600), "admin")
+    assert core.forgotten_since() == {"n2": at(3600)}
 
 
 def test_a_forgotten_nodes_presence_and_vehicles_are_not_current(core):
@@ -200,3 +219,109 @@ def test_a_forgotten_nodes_presence_and_vehicles_are_not_current(core):
     assert core.vehicles_present(at(3600)) == 1
     att.forget("n2", at(3600), "admin")
     assert core.vehicles_present(at(3600)) == 0
+
+
+def test_home_assistant_clears_a_forgotten_nodes_presence_and_restores_it(core):
+    from zoneinfo import ZoneInfo
+
+    from signalweave_core import homeassistant
+    att = gone(core)
+    e = make_event(sensor_id="p1", node_id="n2", event_type="presence.enrolled_device", when=at(5), adapter="ble",
+                   synthetic=False, event_id="nf-presence", metadata={"enrollment_ref": "tablet", "present": True})
+    assert core.ingest(json.dumps(e.to_dict()), at(5)) == "accepted"
+
+    def topics():
+        return {t: m for t, m in homeassistant.messages(core, at(3600), ZoneInfo("UTC")) if "presence_tablet" in t
+                or t.endswith("/presence/tablet")}
+    assert set(topics().values()) >= {"ON"}
+    att.forget("n2", at(3600), "admin")
+    assert topics() and set(topics().values()) == {""}
+    att.restore("n2", at(3600), "admin")
+    assert "ON" in topics().values()
+
+
+def test_a_report_stored_while_a_forget_is_deciding_brings_the_node_back(tmp_path):
+    """Two connections, as the API and the ingest worker have. The forget has looked for the node's last event and
+    not seen the report, which is stored before the forget commits: the report must still win. On PostgreSQL the
+    report's insert does not wait for the forget, so its second look must."""
+    import threading
+    path = str(tmp_path / "core.db")
+    setup = CoreService(path, profile="production")
+    gone(setup)
+    setup.close()
+    looked, go, errors = threading.Event(), threading.Event(), []
+
+    def forgetting():
+        try:
+            c = CoreService(path, profile="production")
+            att = Attention(c)
+            real = att._last_event
+
+            def then_wait(node):
+                last = real(node)
+                looked.set()
+                go.wait(10)
+                return last
+            att._last_event = then_wait
+            att.forget("n2", at(3600), "admin")
+            c.close()
+        except Exception as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    def reporting():
+        try:
+            c = CoreService(path, profile="production")
+            status(c, "n2", 3590)
+            c.close()
+        except Exception as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    first = threading.Thread(target=forgetting)
+    first.start()
+    assert looked.wait(10)
+    second = threading.Thread(target=reporting)
+    second.start()
+    second.join(1.0)  # it stores the report, then waits for the forget (or, wrongly, is done)
+    go.set()
+    first.join(20)
+    second.join(20)
+    assert not errors
+    after = CoreService(path, profile="production")
+    assert after.forgotten_nodes() == set()
+    after.close()
+
+
+def test_a_forgotten_nodes_wrong_clock_does_not_count_toward_the_servers(core):
+    """With a clock window longer than the silence a forget needs, a forgotten node's old deferral is still in the
+    window: it must not make two wrong clocks, which would blame core's own."""
+    from signalweave_core.attention import Thresholds
+    world(core)
+    status(core, "n3", 0)
+    att = Attention(core, Thresholds(clock_window_s=3600))
+    for node in ("n2", "n3"):
+        core.ingest(event(node, at(100_000), f"clock-{node}"), at(100))
+    for s in range(300, 901, 300):
+        status(core, "n1", s)
+        health(core, "n1", "cam", s)
+        health(core, "n1", "gps", s)
+        out = report(att, s)
+    assert (None, None, "server_clock") in causes(out)
+    status(core, "n1", 1200)
+    att.forget("n2", at(1200), "admin")
+    for s in range(1200, 2101, 300):  # a server item ends only after `clear_after_s` without its cause
+        status(core, "n1", s)
+        health(core, "n1", "cam", s)
+        health(core, "n1", "gps", s)
+        out = report(att, s)
+    assert (None, None, "server_clock") not in causes(out) and ("n3", None, "clock_suspect") in causes(out)
+
+
+def test_a_server_item_left_with_only_forgotten_nodes_is_dropped(core):
+    from signalweave_core.attention import Condition
+    att = gone(core)
+    att.forget("n2", at(3600), "admin")
+    wanted = {"srv": Condition("", "", "ingest_silent", at(0), witness={"nodes": ["n2"], "marks": {"n2": None}}),
+              "both": Condition("", "", "ingest_silent", at(0),
+                                witness={"nodes": ["n1", "n2"], "marks": {"n1": None, "n2": None}})}
+    kept = att._without_forgotten(wanted)
+    assert list(kept) == ["both"] and kept["both"].witness == {"nodes": ["n1"], "marks": {"n1": None}}

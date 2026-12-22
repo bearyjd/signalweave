@@ -785,7 +785,12 @@ every browser that trusts it. Plan it before the warning.
 
 - **Forget** (Admin, Nodes table): hides an offline node until it sends anything again. Events are kept. Its broker
   login still works; to revoke it run `python3 scripts/init_secrets.py secrets --revoke <node>` and restart the broker.
-  A forgotten camera's history is kept, so the days it was down before being forgotten still count as incomplete.
+  A forgotten camera's history is kept, so the days it was down before being forgotten still count as incomplete;
+  the days after do not. Forget is refused while core is putting off or refusing the node's messages for its clock,
+  its rate or its consent. A node whose messages are refused for another reason (a bad label, for one) can still be
+  forgotten, and its next message brings it back, so it may come and go from the list.
   A core snapshot taken before this feature does not pass the new `verify`: take a new one after upgrading.
 - **What can I see**: what core has on record about a node. It cannot see the node or the network.
 - **Sensors, last 24 hours** (Overview): by when core received, so a backlog delivered late shows the outage as silent.
+  A cell is silent when core heard nothing from that sensor itself (each working sensor sends a heartbeat every 5
+  minutes); a failure stays shown while the node is heard, because an edge reports it once.

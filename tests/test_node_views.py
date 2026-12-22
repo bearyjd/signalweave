@@ -20,21 +20,54 @@ def reading(core, s, node="n1"):
     put(core, node, "cam", "weather.observation", at(s), {"temp_c": 1.0, "raining": False})
 
 
-def test_a_state_carries_on_while_the_node_is_heard_and_silence_is_not_ok(core):
+def test_a_state_carries_on_while_the_sensor_is_heard_and_silence_is_not_ok(core):
     reading(core, 0)
     health(core, "n1", "cam", 0)
-    status(core, "n1", 900)
+    health(core, "n1", "cam", 900)
+    status(core, "n1", 1800)
     out = timeline(core, at(3 * 900 + 60))
     assert len(cells(out)) == CELLS
     assert cells(out)[-4:] == ["ok", "ok", "silent", "silent"]
     assert cells(out)[0] == "silent"  # before anything was heard
 
 
+def test_a_dead_sensor_on_a_live_node_is_silent_not_ok(core):
+    reading(core, 0)
+    health(core, "n1", "cam", 0)
+    for s in range(300, 3601, 300):
+        status(core, "n1", s)
+        health(core, "n1", "gps", s)
+        # a description proves the node, not the sensor
+        put(core, "n1", "cam", "sensor.adapter", at(s), {"adapter": "synthetic", "synthetic": True})
+    out = timeline(core, at(3600))
+    assert cells(out)[-5:] == ["ok", "silent", "silent", "silent", "silent"]
+    assert cells(out, sensor="gps")[-4:] == ["ok"] * 4
+
+
+def test_a_failure_stays_shown_while_the_node_is_heard_because_the_edge_says_it_once(core):
+    reading(core, 0)
+    health(core, "n1", "cam", 0, "failed", "OSError")
+    for s in range(300, 3601, 300):
+        status(core, "n1", s)
+    assert cells(timeline(core, at(3600)))[-5:] == ["failed"] * 5
+    assert cells(timeline(core, at(3 * 3600)))[-1] == "silent"  # the node went quiet too
+
+
+def test_a_sensor_id_with_a_slash_shared_by_two_nodes_keeps_its_strip():
+    core = CoreService(profile="lab")  # production refuses a "/" in an id; a lab core does not
+    for node in ("n1", "n2"):
+        put(core, node, "usb/cam", "weather.observation", at(0), {"temp_c": 1.0, "raining": False})
+        health(core, node, "usb/cam", 0, "degraded" if node == "n2" else "ok")
+    out = timeline(core, at(60))
+    assert cells(out, "n1", "usb/cam")[-1] == "ok" and cells(out, "n2", "usb/cam")[-1] == "degraded"
+    core.close()
+
+
 def test_a_cell_shows_the_worst_state_in_it_and_the_next_shows_the_last(core):
     reading(core, 0)
     health(core, "n1", "cam", 10, "failed", "OSError")
     health(core, "n1", "cam", 20, "ok")
-    status(core, "n1", 900)
+    health(core, "n1", "cam", 900)
     assert cells(timeline(core, at(960)))[-2:] == ["failed", "ok"]
 
 
@@ -80,10 +113,10 @@ def test_an_unknown_node_has_no_diagnostic(core):
         diagnostic(core, "nobody", at(0), at(0))
 
 
-def test_the_cell_in_progress_is_not_silent_for_a_node_just_heard(core):
+def test_the_cell_in_progress_is_not_silent_for_a_sensor_just_heard(core):
     reading(core, 0)
     health(core, "n1", "cam", 0)
-    status(core, "n1", 1700)
+    health(core, "n1", "cam", 1700)
     assert cells(timeline(core, at(1860)))[-1] == "ok"
     assert cells(timeline(core, at(3600)))[-1] == "silent"
 
@@ -94,3 +127,14 @@ def test_other_nodes_refusals_do_not_push_this_ones_out(core):
     for _ in range(600):
         core.audit(at(2), "reject.node_mismatch", {"source": "other"})
     assert "reject_node_mismatch" in codes(diagnostic(core, "n1", at(60), at(60)))
+
+
+def test_the_diagnostic_names_waiting_settings_and_maintenance(core):
+    from signalweave_core.attention import Attention
+    status(core, "n1", 0)
+    health(core, "n1", "cam", 0)
+    core.queue_command("n1", {"adapters": {"cam": {"enabled": False}}}, at(10), "admin")
+    Attention(core).maintain("n1", "", 60, at(20), "admin")
+    out = diagnostic(core, "n1", at(30), at(30))
+    assert codes(out)[-3:] == ["pending_commands", "maintenance", "limit"]
+    assert out["lines"][-3]["text"].startswith("1 settings change")

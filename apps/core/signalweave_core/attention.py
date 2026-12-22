@@ -1108,7 +1108,7 @@ class Attention:
                     "SELECT 1 FROM attention_issues WHERE node_id=?", (node,)).fetchone()):
                 raise KeyError(node)
             if last and _age(now, last.at) <= self.th.stale_after_s \
-                    or self.core.turned_away_since(node, (wall or now) - timedelta(seconds=self.th.stale_after_s)):
+                    or self.core.turned_away_since(node, now - timedelta(seconds=self.th.stale_after_s)):
                 raise StillReporting(node)
             gone = [r[0] for r in self.db.execute("SELECT issue_id FROM attention_issues WHERE node_id=?", (node,))]
             witnesses = self._witnesses()

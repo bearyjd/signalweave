@@ -235,7 +235,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if rain is None:
             rain = rain_totals(c.rain_observations(since, synthetic), z)
         now_ = reference(c)
-        found = outages(evs, now=now_, retired=c.forgotten_nodes())
+        found = outages(evs, now=now_, retired=c.forgotten_since())
         skip = incomplete_days_from_outages(found, z, now=now_)
         # the hour-of-week baseline leaves out the hours a camera was down, not whole days: only today is skipped
         return {"since": since, "evs": evs, "daily": daily, "skip": skip, "rain": rain, "outages": found,

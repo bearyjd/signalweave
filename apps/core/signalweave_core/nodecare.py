@@ -17,6 +17,8 @@ CELLS = 96
 HEARD_LATELY = timedelta(minutes=10)  # two heartbeats
 STATES = ("ok", "degraded", "failed", "disabled", "silent", "unknown")
 _WORSE = {"unknown": 0, "ok": 1, "disabled": 2, "degraded": 3, "failed": 4}
+_QUIET_WHEN = ("degraded", "failed")  # an edge reports these once and then says nothing more about the sensor
+_NODE_ONLY = ("sensor.adapter", "sensor.zones", "node.status", "node.command")  # the same list as `sensor_status`
 
 
 def _cell_of(at: str, start: datetime) -> int:
@@ -29,46 +31,65 @@ def _state(body: str) -> str:
 
 
 def timeline(core: Any, now: datetime) -> dict[str, Any]:
-    """96 cells of 15 minutes ending with the one `now` is in. An edge sends health only when the state changes, so a
-    cell shows the last state reported (the worst of those in it) while core heard anything from the node, and
-    "silent" when it heard nothing. A backlog delivered late counts when it arrived."""
+    """96 cells of 15 minutes ending with the one `now` is in. An edge sends health when the state changes and a
+    heartbeat for each working or disabled sensor every 5 minutes, so a cell shows the last state reported (the worst
+    of those in it) while core heard the sensor itself, and "silent" when it did not. A failure is the exception: an
+    edge stops sending for a failed sensor, so the failure stays shown while core hears the node. A backlog delivered
+    late counts when it arrived."""
     step = timedelta(minutes=CELL_MIN)
     aligned = now.replace(minute=now.minute - now.minute % CELL_MIN, second=0, microsecond=0)
     start = aligned - step * (CELLS - 1)
     mark, top = format_ts(start)[:19], format_ts(now)[:19]
     db = core.db
-    heard: dict[str, set[int]] = {}  # node -> cells core received anything from it in
+    heard: dict[tuple[str, str | None], set[int]] = {}  # (node, sensor) and (node, None) -> cells core heard it in
     recent = format_ts(now - HEARD_LATELY)[:16]
-    for node, minute in db.execute(
-            "SELECT DISTINCT node_id, substr(received_at, 1, 16) FROM events WHERE substr(received_at, 1, 19) >= ? "
-            "AND substr(received_at, 1, 19) <= ?", (mark, top)):
-        cells_heard = heard.setdefault(node, set())
-        cells_heard.add(_cell_of(minute + ":00", start))
-        if minute >= recent:
-            cells_heard.add(CELLS - 1)  # a heartbeat every 5 minutes: the new cell is not silence yet
+    for node, sensor, kind, minute in db.execute(
+            "SELECT DISTINCT node_id, sensor_id, event_type, substr(received_at, 1, 16) FROM events "
+            "WHERE substr(received_at, 1, 19) >= ? AND substr(received_at, 1, 19) <= ?", (mark, top)):
+        cell = _cell_of(minute + ":00", start)
+        # a description, a zone list or a supervisor report is sent for a dead sensor too: it proves the node only
+        keys = [(node, None)] if kind in _NODE_ONLY else [(node, None), (node, sensor)]
+        for key in keys:
+            cells_heard = heard.setdefault(key, set())
+            cells_heard.add(cell)
+            if minute >= recent:
+                cells_heard.add(CELLS - 1)  # a heartbeat every 5 minutes: the new cell is not silence yet
     reports: dict[tuple[str, str], dict[int, list[str]]] = {}
     for node, sensor, at, body in db.execute(
             "SELECT node_id, sensor_id, substr(received_at, 1, 19), body FROM events "
             "WHERE event_type || '' = 'sensor.health' "  # not the type index: it holds every report ever kept
             "AND substr(received_at, 1, 19) >= ? AND substr(received_at, 1, 19) <= ? ORDER BY rowid", (mark, top)):
         reports.setdefault((node, sensor), {}).setdefault(_cell_of(at, start), []).append(_state(body))
+    ids = _sensor_ids(core)
     sensors = []
     for key, info in core.sensor_status(now).items():
-        node, sensor = info["node_id"], key.rsplit("/", 1)[-1]
+        node = info["node_id"]
+        sensor = ids.get((node, key), key)
         before = db.execute(
-            "SELECT body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id>=? AND "
-            "sensor_id<=? AND substr(received_at, 1, 19) < ? ORDER BY rowid DESC LIMIT 1",
-            (node, sensor, sensor, mark)).fetchone()
+            "SELECT body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? AND "
+            "substr(received_at, 1, 19) < ? ORDER BY rowid DESC LIMIT 1", (node, sensor, mark)).fetchone()
         current = _state(before[0]) if before else "unknown"
+        own, node_heard = heard.get((node, sensor), set()), heard.get((node, None), set())
         cells = []
         for i in range(CELLS):
             new = reports.get((node, sensor), {}).get(i, [])
             shown = max([current, *new], key=_WORSE.__getitem__) if new else current
             current = new[-1] if new else current
-            cells.append(shown if i in heard.get(node, ()) else "silent")
+            kept = i in own or (shown in _QUIET_WHEN and i in node_heard)
+            cells.append(shown if kept else "silent")
         sensors.append({"node_id": node, "sensor_id": sensor, "synthetic": info["synthetic"], "cells": cells})
     sensors.sort(key=lambda s: (s["node_id"], s["sensor_id"]))
     return {"start": format_ts(start), "cell_minutes": CELL_MIN, "sensors": sensors}
+
+
+def _sensor_ids(core: Any) -> dict[tuple[str, str], str]:
+    """(node, key in `sensor_status`) -> sensor id. The key is the id, or node/id when two nodes share it; an id may
+    itself hold a "/", so the key is matched, never split."""
+    out: dict[tuple[str, str], str] = {}
+    for node, sid in core._sensors():
+        out.setdefault((node, f"{node}/{sid}"), sid)
+        out[(node, sid)] = sid  # the plain id wins over a node/id spelling that happens to look the same
+    return out
 
 
 def _ago(now: datetime, then: datetime) -> str:
@@ -94,7 +115,7 @@ def diagnostic(core: Any, node: str, now: datetime, wall: datetime) -> dict[str,
     db = core.db
     last = db.execute("SELECT received_at FROM events WHERE rowid=(SELECT MAX(rowid) FROM events WHERE node_id=?)",
                       (node,)).fetchone()
-    seen = core.turned_away_since(node, wall - timedelta(hours=24))
+    seen = core.turned_away_since(node, now - timedelta(hours=24))  # the list's time base, as the records' times
     if not last and not seen:
         raise KeyError(node)
     lines: list[tuple[str, str]] = []

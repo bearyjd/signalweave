@@ -79,13 +79,20 @@ _CERTS = {
 }
 
 
+_UNREADABLE: set[str] = set()  # paths already logged: the list is read every few seconds
+
+
 def _ends(path: str) -> datetime | None:
-    try:  # the standard library's own reader of a PEM file; it has no public name
+    try:  # the standard library's own reader of a PEM file; it has no public name, so any failure is "unreadable"
         text = ssl._ssl._test_decode_cert(path)["notAfter"]
-        return datetime.fromtimestamp(ssl.cert_time_to_seconds(text), timezone.utc)
+        ends = datetime.fromtimestamp(ssl.cert_time_to_seconds(text), timezone.utc)
     except Exception as exc:  # noqa: BLE001 - an extra check must never take the list down with it
-        logging.getLogger("signalweave.core").warning("cannot read a watched certificate: %s", type(exc).__name__)
+        if path not in _UNREADABLE:
+            _UNREADABLE.add(path)
+            logging.getLogger("signalweave.core").warning("cannot read a watched certificate: %s", type(exc).__name__)
         return None
+    _UNREADABLE.discard(path)  # readable again: a later failure is news
+    return ends
 
 
 def cert_items(env: Mapping[str, str], wall: datetime) -> list[dict[str, Any]]:
