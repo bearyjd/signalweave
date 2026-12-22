@@ -126,6 +126,31 @@ python scripts/check_hashes.py     # offline: every entry hashed, versions equal
 `scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. The image build with these
 files has **not been run**. 
 
+### SQLite in the image
+Core and the API are two processes on one SQLite file in WAL mode. SQLite 3.7.0 to 3.51.2 has the "WAL-reset" bug
+(https://sqlite.org/wal.html, fixed in 3.51.3, 3.50.7 and 3.44.6): if one process checkpoints at the instant another
+restarts the log, committed transactions can be lost or the file damaged. Checked on 2026-12-22:
+
+- The base image (Debian trixie) ships `libsqlite3-0` 3.46.1-7+deb13u2, which is **affected**. Debian has not
+  backported the fix: neither the package changelog nor its 15 patches mention it, and `walCheckpoint()` in the 3.46.1
+  source lacks the salt check that 3.51.3 added.
+- `scripts/sqlite_wal_race.py` (one process commits, one checkpoints without pause; far harsher than core and the API)
+  is the test. Before it was tidied into that script it damaged the database or lost committed rows in 8 of 12 runs of
+  25 s with 3.46.1 and in none of 12 with 3.54.1 (one busy amd64 machine).
+
+So the image installs Debian forky's `libsqlite3-0` 3.54.1-2 over it, fetched from snapshot.debian.org and checked by
+sha256 for amd64 and arm64 (`infrastructure/docker/fetch_sqlite.py`; the build fails on another hash or version, and
+`scripts/check_hashes.py` fails if the pin is missing or affected). The arm64 package was hashed, not run. Nothing
+updates this pin automatically: Dependabot does not know it, and Debian's security updates for trixie do not reach it.
+Look at https://tracker.debian.org/pkg/sqlite3 before a release. To move it, take the version, sha256 and `Depends` from
+the suite's `Packages` file (`Depends` must be met by the base image), the sha1 with `sha1sum` of the same file, and run:
+
+```bash
+podman run --rm --network none -v ./scripts:/s:ro --tmpfs /tmp signalweave:local python /s/sqlite_wal_race.py 60
+```
+Drop the pin when the base image's own SQLite has the fix. **Without containers** the host's SQLite is used: run the
+script there. An affected version matters where core and the API run; an edge has one process on its spool.
+
 ### GitHub actions
 Every action in `.github/workflows/` is pinned by full commit id with the tag in a trailing comment
 (`uses: owner/name@<40 hex>  # v4.4.0`); `scripts/check_hashes.py` fails on a tag or branch reference. Dependabot
