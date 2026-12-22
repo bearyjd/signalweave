@@ -293,12 +293,12 @@ class AlertRules:
         quiet = state["quiet"] and {"start": state["quiet"][0], "end": state["quiet"][1]}
         out: dict[str, Any] = {"timezone": str(tz), "generated": format_ts(now), "quiet": quiet, "quiet_now": False,
                                "rules": [], "alerts": []}
+        local = now.astimezone(tz)
+        out["quiet_now"] = self.quiet_at(state, local.hour * 60 + local.minute)
         if not state["rules"]:
             return out
         zones = self.zones_in_use(now) if any(r["kind"] == "activity" for r in state["rules"]) else set()
         out["rules"] = self._shown(state, zones, viewer, hidden)
-        local = now.astimezone(tz)
-        out["quiet_now"] = self.quiet_at(state, local.hour * 60 + local.minute)
         rules = [r for r in out["rules"] if r["enabled"]]
         if not rules:
             return out

@@ -7,6 +7,7 @@ wording, by core's receipt clock. It is a reading of what is stored, not a log o
 * Only failed or degraded sensors and silence can be read back. Other problems are listed while they stand.
 * A stretch in which no node reported can also mean that core was off, so it is one item that says so.
 * Silence is not concluded from data that is gone: a gap that touches a deleted range is left out.
+* A problem that began before `since` counts from its first report after it.
 * What maintenance covered from the moment it would have been raised to its end is left out (from the audit log).
 """
 from __future__ import annotations
@@ -19,7 +20,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import redact
 
 from .attention import TEXT, Thresholds, _health_cause, issue_id
-from .service import DEFAULT_RETENTION, CoreService, sort_key
+from .service import DEFAULT_RETENTION, CoreService
 
 NOTHING_CAME = "No node's reports were received. Either the server was not receiving, or every node was silent."
 BAD = ("failed", "degraded")
@@ -141,4 +142,4 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
             before = (at, st)
         if before and before[1] not in BAD:  # else it still stands, and the list speaks for it
             close(episode)
-    return [p for p in out if sort_key(p["first_seen"]) >= sort_key(format_ts(since))]
+    return out
