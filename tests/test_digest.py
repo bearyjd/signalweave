@@ -382,6 +382,12 @@ def test_texts_are_fixed_templates_and_no_free_text_reaches_them():
     assert "does not" not in " ".join(d["lines"])
 
 
+def test_the_sentence_gives_the_window_in_site_time_with_its_offset():
+    now = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)  # the clocks went back in the night
+    line = build_digest([], ZoneInfo("Europe/Berlin"), now=now, outage_list=[], first_day=now.date())["lines"][0]
+    assert line == "Arrivals: 0 in the 24 hours from 2026-10-24 14:00+02:00 to 2026-10-25 13:00+01:00."
+
+
 def test_history_skips_the_hour_that_never_happened_and_counts_the_repeated_hour_once():
     ny = ZoneInfo("America/New_York")
     # spring forward, 2026-03-08: Sundays at 02:00 have 4 arrivals, except that day, which has no 02:00 at all

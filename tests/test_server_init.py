@@ -50,6 +50,7 @@ class FakeHost(si.Host):
         self.started = False
         self.admins = 0
         self.retention_calls = 0
+        self.image_zones = {"UTC", "Europe/Berlin", "America/New_York"}
         self.argv: list[list[str]] = []
         self.stdin: list[str] = []
         self.envs: list[dict] = []
@@ -76,6 +77,8 @@ class FakeHost(si.Host):
             return 0, self.rootless + "\n"
         if c.startswith("podman ps"):
             return 0, "cid-api\n" if self.started else ""
+        if c.startswith("podman run") and "zoneinfo" in c:
+            return (0, "known\n") if cmd[-1] in self.image_zones else (1, "")
         if c.startswith("podman image inspect"):
             return 0, "{}"
         if c.startswith("podman inspect"):
@@ -430,7 +433,7 @@ def init_cli(h, tmp_path, *extra, tty=True):
     ch = si.choices(c)
     conf = si.Config(secrets_dir=c.secrets, root=ROOT, env_file=tmp_path / "signalweave.env", hosts=ch.hosts,
                      nodes=ch.nodes, api_port=ch.api_port or 8443, mqtt_port=ch.mqtt_port or 8883,
-                     profile=ch.stack or "server", retention=ch.retention)
+                     profile=ch.stack or "server", retention=ch.retention, timezone=ch.timezone)
     code = si.init(h, conf, out, start=not c.no_start, reset_admin=c.reset_admin, reissue=c.reissue_certs)
     return code, out.getvalue()
 
@@ -606,6 +609,53 @@ def test_existing_env_file_is_kept_even_if_it_differs(tmp_path):
     code, text = init_cli(h, tmp_path)
     assert (tmp_path / "signalweave.env").read_text() == "SW_API_PORT=9999\n" and "differs" in text
     assert "https://" in text and ":9999" in text and ":8443" not in text
+
+
+@needs_openssl
+def test_the_site_time_zone_is_set_kept_and_changed_alone(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    code, text = init_cli(h, tmp_path)
+    assert code == 0 and "UTC; set it with --timezone" in text and "SW_TIMEZONE" not in env.read_text()
+    env.write_text(env.read_text() + "# a note of the operator\n")
+    before = env.read_text()
+    code, text = init_cli(h, tmp_path, "--timezone", "Europe/Berlin")
+    assert code == 0 and "Europe/Berlin (changed)" in text
+    assert env.read_text() == before + "SW_TIMEZONE=Europe/Berlin\n"  # nothing else in the file moved
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    code, text = init_cli(h, tmp_path)                                  # a later run without the flag keeps it
+    assert code == 0 and "Europe/Berlin\n" in text and "changed" not in text.split("site time zone")[1].split("\n")[0]
+    init_cli(h, tmp_path, "--timezone", "America/New_York")
+    assert env.read_text().count("SW_TIMEZONE=") == 1 and "SW_TIMEZONE=America/New_York\n" in env.read_text()
+
+
+@needs_openssl
+def test_a_time_zone_given_at_the_first_run_is_in_the_file_and_a_second_run_changes_nothing(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    assert init_cli(h, tmp_path, "--timezone", "Europe/Berlin")[0] == 0
+    before = env.read_bytes()
+    assert b"SW_TIMEZONE=Europe/Berlin\n" in before
+    code, text = init_cli(h, tmp_path, "--timezone", "Europe/Berlin")
+    assert code == 0 and env.read_bytes() == before and "(changed)" not in text
+
+
+@pytest.mark.parametrize("bad", ["Mars/Olympus", "europe/berlin", "localtime", "../../etc/passwd", "",
+                                 "Europe/Berlin\nX=1"])
+def test_an_unknown_time_zone_is_refused_before_anything_is_written(tmp_path, bad):
+    h, out = FakeHost(tmp_path), Tty(True)
+    code = si.main(["--secrets", str(tmp_path / "secrets"), "--env-file", str(tmp_path / "x.env"), "--timezone", bad],
+                   host=h, out=out)
+    assert code == 1 and list(tmp_path.iterdir()) == [] and h.argv == []
+    assert len(out.getvalue().splitlines()) == 1
+
+
+@needs_openssl
+def test_a_zone_that_only_this_host_knows_stops_before_anything_changes(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    init_cli(h, tmp_path)
+    before, h.argv = env.read_bytes(), []
+    code, text = init_cli(h, tmp_path, "--timezone", "Asia/Tokyo")
+    assert code == 1 and "does not know the time zone Asia/Tokyo" in text and env.read_bytes() == before
+    assert not any("up" in a for a in h.argv)
 
 
 def test_init_secrets_write_leaves_identical_files_alone(tmp_path):

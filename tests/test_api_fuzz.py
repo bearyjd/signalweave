@@ -92,7 +92,13 @@ ROUTES = [
     ("GET", "/api/progress", ("days", "tz", "source"), (), (), "viewer"),
     ("GET", "/api/rf", ("hours", "source"), (), (), "viewer"),
     ("GET", "/api/audit", ("limit",), (), (), "admin"),
+    ("GET", "/api/history", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "order",
+                             "limit", "cursor"), (), (), "viewer"),
+    ("GET", "/api/history/choices", ("day", "since", "until", "tz"), (), (), "viewer"),
+    ("GET", "/api/range", ("since", "until", "tz"), (), (), "viewer"),
     ("GET", "/api/export", ("since", "until"), (), (), "admin"),
+    ("GET", "/api/export", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "format"),
+     (), (), "admin"),
     ("POST", "/api/login", (), ("username", "password"), (), None),
     ("POST", "/api/nodes/{node}/settings/revert", (), ("seq",), ("node",), "admin"),
     ("POST", "/api/nodes/{node}/settings", (), ("adapters", "zones"), ("node",), "admin"),
@@ -179,12 +185,12 @@ def fire(client, method, path, query, body, raw=None):
     return r, time.monotonic() - t
 
 
-@pytest.mark.parametrize("route", ROUTES, ids=lambda r: f"{r[0]} {r[1]}")
+@pytest.mark.parametrize("route", ROUTES, ids=lambda r: f"{r[0]} {r[1]}" + (" day" if "day" in r[2] else ""))
 def test_route_survives_fuzzing(master, tmp_path, route):
     method, template, qnames, bkeys, pnames, role = route
     db, clients = session(master, tmp_path)
     client = clients[role]
-    rng = random.Random(f"{SEED}{method}{template}")
+    rng = random.Random(f"{SEED}{method}{template}{'day' if 'day' in qnames else ''}")
     for _ in range(CALLS):
         path = template
         for p in pnames:
@@ -209,12 +215,35 @@ def test_route_survives_fuzzing(master, tmp_path, route):
             assert table_dump(db) == before, f"{label}: {r.status_code} but the store changed"
 
 
+def test_near_valid_history_queries(master, tmp_path):
+    """One value wrong in an otherwise accepted query: that reaches the store, which random junk in every value does
+    not. A viewer never gets an operator-only kind out of it, whatever the value."""
+    db, clients = session(master, tmp_path)
+    good = {"day": f"{START:%Y-%m-%d}", "tz": "Europe/Berlin", "type": "sensor.health", "node": "node-a",
+            "sensor": "node-a-cam", "zone": "driveway", "source": "all", "order": "desc", "limit": "5"}
+    rng = random.Random(SEED + "history")
+    client, answered = clients["viewer"], 0
+    for _ in range(CALLS * 8):
+        q = {k: v for k, v in good.items() if k in ("day", "limit") or rng.random() < 0.3}
+        name = rng.choice(list(good) + ["cursor"])
+        q[name] = rng.choice(["presence.enrolled_device", "node.status", "node-a-supervisor"]) if rng.random() < 0.3 \
+            else query_value(rng)
+        r, took = fire(client, "GET", "/api/history", q, None)
+        check_response(r, f"GET /api/history {q!r:.300}", took)
+        if r.status_code == 200:
+            answered += 1
+            assert not any(e["event_type"].startswith(("presence.", "sensor.zones", "sensor.adapter", "node."))
+                           for e in r.json()["events"]), q
+    assert answered >= CALLS
+
+
 def test_large_limits_are_clamped(master, tmp_path):
     db, clients = session(master, tmp_path)
     v, a = clients["viewer"], clients["admin"]
     for path in ("/api/events?limit=1001", "/api/events?limit=10000000000000000000", "/api/summary?days=401",
                  "/api/digest?hours=73", "/api/rf?hours=169", "/api/rf?hours=1e999", "/api/rf?hours=nan",
-                 "/api/progress?days=100000", "/api/events?limit=0", "/api/events?limit=-5"):
+                 "/api/progress?days=100000", "/api/events?limit=0", "/api/events?limit=-5",
+                 f"/api/history?day={START:%Y-%m-%d}&limit=1001"):
         assert v.get(path).status_code == 422, path
     assert a.get("/api/audit?limit=2001").status_code == 422
     assert len(v.get("/api/events?limit=1000").json()) <= 1000

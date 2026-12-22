@@ -9,6 +9,7 @@ by path on a host where SignalWeave is not installed.
     stack = "server"         # "server" or "full" (the compose profile)
     hosts = ["sw.lan"]       # LAN names or addresses for the certificates
     nodes = ["porch"]        # node ids that get an account
+    timezone = "Europe/Berlin"   # the site's time zone, for days and hours on the dashboard
     [retention]              # days per category; audit at least 30; 1..3650
     standard = 90
     [edge]                   # python -m signalweave_edge.firstrun
@@ -38,11 +39,12 @@ NODE_RE = re.compile(r"[a-z][a-z0-9-]{0,40}")  # what scripts/init_secrets.py al
 STACKS = ("server", "full")
 RETENTION_KEYS = ("ephemeral", "short", "standard", "long", "audit")  # events.RETENTION_CATEGORIES
 MIN_AUDIT_DAYS = 30                                                   # core.service.MIN_AUDIT_DAYS
+ZONE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]{0,30}(/[A-Za-z0-9_+-]{1,30}){0,2}")  # the shape only
 SENSOR_IDS = ("gps", "sdr", "cam", "wx")                              # the sensor ids of firstrun.SIMULATED
 SENSOR_MODES = ("simulated", "real", "none")
 MAX_LIST = 32
 SECTIONS: dict[str, tuple[str, ...]] = {
-    "server": ("api_port", "mqtt_port", "stack", "hosts", "nodes"),
+    "server": ("api_port", "mqtt_port", "stack", "hosts", "nodes", "timezone"),
     "retention": RETENTION_KEYS,
     "edge": ("node_id",),
     "sensors": SENSOR_IDS,
@@ -77,6 +79,7 @@ class Profile:
     stack: str | None = None
     hosts: list[str] = field(default_factory=list)
     nodes: list[str] = field(default_factory=list)
+    timezone: str | None = None
     retention: dict[str, int] = field(default_factory=dict)
     node_id: str | None = None
     sensors: dict[str, str] = field(default_factory=dict)
@@ -84,6 +87,10 @@ class Profile:
 
 def _port(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 65535
+
+
+def _zone(v: Any) -> bool:
+    return isinstance(v, str) and bool(ZONE_RE.fullmatch(v))
 
 
 def _names(v: Any, ok) -> bool:
@@ -137,6 +144,10 @@ def parse(text: str) -> Profile:
             if not _names(s[key], ok):
                 raise ProfileError("bad_value")
             setattr(p, key, list(s[key]))
+    if "timezone" in s:
+        if not _zone(s["timezone"]):
+            raise ProfileError("bad_value")
+        p.timezone = s["timezone"]
     for key, v in raw.get("retention", {}).items():
         if not _days(key, v):
             raise ProfileError("bad_value")
@@ -171,7 +182,7 @@ def validate(p: Profile) -> None:
     """The same rules the reader applies, for a profile built in code or from the command line."""
     ok = ((p.api_port is None or _port(p.api_port)) and (p.mqtt_port is None or _port(p.mqtt_port))
           and (p.stack is None or p.stack in STACKS) and _names(p.hosts, HOST_RE.fullmatch)
-          and _names(p.nodes, NODE_RE.fullmatch)
+          and _names(p.nodes, NODE_RE.fullmatch) and (p.timezone is None or _zone(p.timezone))
           and all(k in RETENTION_KEYS and _days(k, v) for k, v in p.retention.items())
           and (p.node_id is None or (isinstance(p.node_id, str) and bool(NODE_RE.fullmatch(p.node_id))))
           and all(k in SENSOR_IDS and v in SENSOR_MODES for k, v in p.sensors.items()))
@@ -196,6 +207,8 @@ def dumps(p: Profile) -> str:
         server.append("hosts = [" + ", ".join(_q(h) for h in p.hosts) + "]")
     if p.nodes:
         server.append("nodes = [" + ", ".join(_q(n) for n in p.nodes) + "]")
+    if p.timezone is not None:
+        server.append(f"timezone = {_q(p.timezone)}")
     if server:
         lines += ["", "[server]"] + server
     if p.retention:
@@ -231,7 +244,7 @@ def merge(base: Profile, over: Profile) -> Profile:
     """`over` wins where it decides something; lists are the union, `base` first."""
     out = Profile(**{k: list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v
                      for k, v in base.__dict__.items()})
-    for k in ("api_port", "mqtt_port", "stack", "node_id"):
+    for k in ("api_port", "mqtt_port", "stack", "node_id", "timezone"):
         if getattr(over, k) is not None:
             setattr(out, k, getattr(over, k))
     for k in ("hosts", "nodes"):
