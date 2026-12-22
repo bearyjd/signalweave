@@ -549,7 +549,8 @@ function drawTimeline(t) {
   const start = Date.parse(t.start), step = t.cell_minutes * 60000;
   const at = (i) => new Date(start + i * step).toISOString().slice(11, 16) + "Z";
   for (const s of t.sensors) {
-    const row = el("div", null, "striprow"), name = el("span", `${s.node_id} / ${s.sensor_id}`, "stripname");
+    const row = el("div", null, "striprow"), name = el("span", null, "stripname");
+    name.append(el("span", `${s.node_id} / ${s.sensor_id}`));
     if (s.synthetic) name.append(simBadge());
     const strip = el("div", null, "strip"), count = {};
     s.cells.forEach((state, i) => {
@@ -1086,8 +1087,9 @@ function forget() {
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
-    "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg"].forEach((s) => $(s).replaceChildren());
-  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, .admin").forEach((n) => (n.hidden = true));
+    "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg",
+    "#timeline", "#nodemsg", "#diagnostic", "#forgotten"].forEach((s) => $(s).replaceChildren());
+  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   attentionShown = null;
   attentionAsOf = null;
