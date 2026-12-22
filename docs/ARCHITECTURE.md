@@ -709,6 +709,11 @@ that could start collection (ADR-0010).
    is the default table. Setting one calls `set_retention` (so it is audited as `retention.changed`, plus `retention.level`)
    and takes effect at the next sweep. Nothing is restored: a sweep deletes, a later longer level only keeps what remains.
    A hand-edited table reads as `custom`.
+   One rule covers the level and the days set directly (`PUT /api/retention`): a change that keeps any category for less
+   time needs a dry run, then `confirm`, `expect` (its count) and `as_of` (when it was counted, at most 15 minutes ago).
+   The server counts again as of that moment, under the write lock, and refuses (409) a count that differs; without `as_of`
+   a busy database would refuse nearly always, because events cross the age limit all the time. The preview counts events
+   and audit records. `signalweave_init.py --retention` runs on the server's own host and applies its days without asking.
 3. *Consent.* A deadline of 30, 90 or 365 days per (node, sensor), in the `settings` table under `consents`. Only a stop
    exists as a command: when the deadline passes, `consent_sweep` (in core's loop) marks it expired for good and queues the
    existing settings command that turns that adapter off, retried after 10 minutes, then 20, 40 and so on up to 6 hours, until the node reports it applied; after 8 failed

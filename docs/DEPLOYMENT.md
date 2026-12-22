@@ -203,7 +203,15 @@ What you see: every simulated event carries `provenance.synthetic = true`. The d
 beside simulated sensors, events, adapters, nodes, radio and chart data, and a banner that cannot be dismissed,
 "Showing simulated data: enable your real sensors", with the next step, for as long as a sensor that reported in
 the last 15 minutes is simulated. With no data at all the banner says so and names `init`. Silent sensors are not
-counted, so the banner goes away once the simulated ones are switched or stopped.
+counted, so the banner goes away once the simulated ones are switched or stopped. The commands are shown to admins; the
+other roles read that an admin can do it.
+
+Admins also get a checklist on the Overview, "Finish setting up" (`GET /api/setup`, admin only, read-only): a node has
+connected, a real sensor has reported, zones are drawn and a walk test was run for every real camera, retention was
+chosen, no simulated data is left. Each step is worked out from stored data on every request, and the next open one comes
+with its exact command (with the `--config` path used below) or the place in the dashboard. It grants nothing and pairs
+nothing. "Chosen" means that an admin saved a level or days once; applying the level that is already set counts. That
+a real camera was walked through is remembered as the time of its last test (the test's result is still dropped after a day).
 
 ### Switching a sensor to a real one
 One command changes one sensor in `edge.toml` and keeps its id, so nothing else is edited and the dashboard keeps one row:
@@ -218,7 +226,7 @@ python -m signalweave_edge.firstrun remove wx                         # drop a s
 ```
 then restart the node. The command reads the result back the way the node does before it replaces the file
 (`edge.toml.bak` keeps the previous one), and never opens a device or a connection: whether the radio, camera or
-gpsd works shows when the node starts, in its log and in Admin, Adapters. `camera` starts with `detector = "motion"`
+gpsd works shows when the node starts, in its log and in Admin, Sensors and their adapters. `camera` starts with `detector = "motion"`
 (no model file, motion events only: use `yolox` for vehicles). **The motion preset produces no arrival statistics**:
 it emits `motion.detected` only, never `vision.vehicle.*`, so Overview's arrivals stay at 0 and the learning-progress
 card says "needs a vehicle detector" instead of a date. The one fix is `use cam camera --set detector=yolox --set model=<file>`
@@ -781,6 +789,7 @@ are stored, and when each consent ends. Admins get "Privacy controls" on the Adm
   back what was already deleted.
 - *Retention level.* Choosing a level that keeps data for less time first shows how many stored events the next sweep
   would delete, and asks you to confirm; the change and its audit record are one commit. A longer level asks nothing.
+  The days set one by one under "How long data is kept, in days" follow the same rule.
 - *Consent deadlines* of 30, 90 or 365 days per sensor. After the deadline core queues a settings command that turns the
   sensor off (it needs the node to have settings pushes on). Renewing sets a new deadline and does not turn the sensor back
   on; use the adapter switch for that. Renewing (or clearing a deadline) also cancels a stop that was still waiting.

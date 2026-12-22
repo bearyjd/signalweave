@@ -31,10 +31,12 @@
 - Lint: `.venv/bin/ruff check .`
 - Dashboard in a browser: `SW_PASSWORD=... python tests/dashboard_smoke.py` against a running API (needs Playwright with
   Chromium, not in the project extras). Run after changing `static/` or API routes. `SW_VIEWER_USER` and
-  `SW_VIEWER_PASSWORD` (a viewer account) add the sign-out handover check; `SW_IGNORE_TLS=1` accepts a private CA.
+  `SW_VIEWER_PASSWORD` (a viewer account) add the sign-out handover check, `SW_OPERATOR_USER` and `SW_OPERATOR_PASSWORD` the operator's view; `SW_IGNORE_TLS=1` accepts a private CA.
   The data must include vehicle arrivals or the run fails; `SW_EXPECT_ARRIVALS=0`, for a server where none are
   expected, reports those checks as not run. `SW_MASKED_ZONE` names a zone the one camera masks (the editor check
   that it never shows; else not run). Needs one camera with zones, or the editor checks fail. Restart the API between batches of about 10 runs (login limit).
+  `python tests/dashboard_states.py` (no server needed; `SW_CORE_PYTHON` if Playwright is in another environment) checks a new, a
+  simulated and a real-marked install. Plain names for new event types, bands and audit actions go in `static/names.js` (tested).
 - The CI workflow runs on GitHub (bearyjd/signalweave); the same steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
 - Mutation check of the W4-W11 modules: `.venv/bin/python scripts/mutants_new_modules.py [target ...]` (about 10 min for all on a busy

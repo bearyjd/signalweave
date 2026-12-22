@@ -59,32 +59,40 @@ async function api(path, { as, ...options } = {}) {
   }
 }
 
-function table(node, head, rows) {
-  node.replaceChildren();
-  const tr = el("tr");
-  head.forEach((h) => tr.append(el("th", h)));
-  node.append(tr);
-  for (const row of rows) {
-    const r = el("tr");
-    row.forEach((c) => r.append(c instanceof Node ? c : el("td", c)));
-    node.append(r);
-  }
-  if (!rows.length) { const r = el("tr"); const d = el("td", "No data yet.", "muted"); d.colSpan = head.length; r.append(d); node.append(r); }
+// Tables with the class "stack" are drawn as one block per row on a phone: each cell then carries its column's name. The
+// roles are written out because a browser forgets them once a table is no longer laid out as one.
+const role = (node, name) => { node.setAttribute("role", name); return node; };
+function headRow(head) {
+  const tr = role(el("tr", null, "head"), "row");
+  head.forEach((h) => { const th = role(el("th", h), "columnheader"); if (!h) th.setAttribute("aria-label", "Actions"); tr.append(th); });
+  return tr;
 }
+function bodyRow(head, cells) {
+  const tr = role(el("tr"), "row");
+  cells.forEach((c, i) => {
+    const td = role(c instanceof Node ? c : el("td", c), "cell"); td.dataset.label = head[i]; tr.append(td);
+  });
+  return tr;
+}
+// `empty`: what an empty table means here (nothing stored, nothing unusual, not ready yet), never just "no data".
+function table(node, head, rows, empty) {
+  role(node, "table").replaceChildren(headRow(head), ...rows.map((r) => bodyRow(head, r)));
+  if (!rows.length) {
+    const r = role(el("tr"), "row"), d = role(el("td", empty, "muted empty"), "cell");
+    d.colSpan = head.length; r.append(d); node.append(r);
+  }
+}
+// The plain name of something, with its internal name small beside it (names.js).
+function coded(tag, kind, name, cls) {
+  const n = el(tag, plainName(kind, name), cls);
+  if (n.textContent !== name) n.append(" ", el("small", name, "code"));
+  return n;
+}
+const stateCell = (state) => el("td", plainName("state", state), ["ok", "recovered"].includes(state) ? "good" : state === "disabled" ? "muted" : "bad");
 const when = (t) => timeIn(t, shownZone());
 const stat = (label, value) => { const c = el("div", null, "card"); c.append(el("span", label, "muted"), el("b", value)); return c; };
 
-function describe(e) {
-  const m = e.metadata;
-  if (e.event_type.startsWith("vision.vehicle")) return [m.color, m.category].filter(Boolean).join(" ");
-  if (e.event_type === "sensor.health") return m.state;
-  if (e.event_type === "audit.privacy_drop") return m.reason;
-  if (e.event_type === "weather.observation") return `${m.temp_c} °C${m.raining ? ", rain" : ""}`;
-  return m.direction || m.name || "";
-}
-// Every event has something to say in the history: what it carries, except the random per-visit id and long lists.
-const detail = (e) => describe(e) || Object.entries(e.metadata).filter(([k, v]) => v !== null && k !== "track_id" && !Array.isArray(v))
-  .map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`).join(", ");
+const kindCell = (e) => { const td = el("td", eventName(e.event_type)); td.title = e.event_type; return td; };
 
 let previewUrl = null, previewAspect = 9 / 16, previewGen = 0;  // own copy of the masked preview frame, drawn behind the zone editor
 let zoneDraft = null;  // {node, sensor, zones: [{zone, polygon}], points: []} while an admin edits zones
@@ -99,7 +107,8 @@ function resetExtras() {
 }
 
 function drawZones(zones) {
-  $("#zonecard").hidden = !zones.length && !zoneDraft;
+  $("#zonecard").hidden = !zones.length && !zoneDraft && !bareCameras().length;
+  $("#zonesnone").hidden = zones.length > 0;
   const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
   const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Property zones", class: "zonemap" });
@@ -248,13 +257,16 @@ $("#walkstart").onclick = () => {
 };
 
 function zoneTools(zones) {
-  const cams = [...new Map(zones.map((z) => [`${z.node_id}/${z.sensor_id}`, z])).keys()];
+  const cams = [...new Set([...zones.map((z) => `${z.node_id}/${z.sensor_id}`), ...bareCameras()])];
   $("#zonetools").hidden = me.role !== "admin" || !cams.length;
   const pick = $("#zonecam");
   if (!zoneDraft && [...pick.options].map((o) => o.value).join() !== cams.join()) {
     pick.replaceChildren(...cams.map((c) => Object.assign(el("option", c), { value: c })));
   }
 }
+
+// Real cameras that report no zone yet: known from the setup checklist, so only to an admin, who can draw the first one.
+const bareCameras = () => (setupList?.cameras || []).filter((c) => !c.zones).map((c) => `${c.node_id}/${c.sensor_id}`);
 
 let zonePresets = [];  // the closed list of ready-made shapes, from the server
 $("#zoneedit").onclick = () => {
@@ -348,12 +360,14 @@ async function ignoreIssue(path, id, button) {
   try { await api(path, { method: "POST", body: JSON.stringify({ id, hours: 24 }) }); attentionShown = null; await drawAttention(); }
   catch (e) { rethrowSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
 }
+// Commands for a shell on the server are for an admin only.
+const toDo = (i) => (me.role === "admin" ? i.fix : withoutCommands(i.fix));
 function attentionItem(i) {
   const li = el("li");
   const head = el("p");
   head.append(el("span", i.severity === "error" ? "Problem" : "Warning", `sev ${i.severity}`),
     el("span", i.sensor ? `${i.sensor}: ${i.text}` : i.text));
-  li.append(head, el("p", `What to do: ${i.fix}`), el("p", `Since ${when(i.first_seen)} (${i.cause})`, "muted"));
+  li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", `Since ${when(i.first_seen)} (${i.cause})`, "muted"));
   if (me.role === "admin") {
     const b = el("button", i.ignored ? "Stop ignoring" : "Ignore for 24 hours", "quiet");
     b.type = "button";
@@ -448,7 +462,7 @@ function renderAttention(a) {
       const li = el("li");
       const head = el("p");
       head.append(el("span", "Advisory", "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
-      li.append(head, el("p", `What to do: ${i.fix}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
+      li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
       ul.append(li);
     }
     box.append(ul);
@@ -481,14 +495,21 @@ async function drawAttention(data) {
 const BANNER_TEXT = {
   simulated: "Showing simulated data: enable your real sensors.",
   mixed: "Showing simulated and real data together: switch the remaining simulated sensors to real ones (the weather sensor has no real type: remove it).",
-  empty: "No data yet.",
-  silent: "No sensor has reported recently.",
+  empty: "Nothing is stored yet: no node has reported.",
+  silent: "No sensor has reported in the last 15 minutes.",
 };
 const NEXT_STEP_TEXT = {
   start_edge: "Next step: on a node, run 'python -m signalweave_edge.firstrun init', then start the node. Data appears within a minute or two.",
   check_edge: "Next step: check that the node is running and can reach this server; the stored history is unchanged.",
   enable_real: "Next step: on the node, run 'python -m signalweave_edge.firstrun use <sensor> <type> --config <your edge.toml>' for one sensor (sensors: gps, sdr, cam, wx; real types: gpsd, sdr, camera), then restart the node (docs/DEPLOYMENT.md, First run).",
   finish_switching: "Next step: switch the sensors still marked SIMULATED the same way, or leave them as they are.",
+};
+// What the others are told instead of a command they cannot run.
+const NEXT_STEP_OTHERS = {
+  start_edge: "An admin can connect the first node.",
+  check_edge: "The stored history is unchanged. An admin can check the node.",
+  enable_real: "An admin can switch the sensors to real ones.",
+  finish_switching: "",
 };
 // activitySource, rfSource: which data the Activity charts and the Radio page show (null: not decided yet);
 // *Chosen: the viewer picked it, so real data appearing later does not move it
@@ -505,8 +526,10 @@ function markHeadings(root, on) {  // a badge in every card title under root whi
 
 function drawFirstRun(fr) {
   const banner = $("#simbanner"), line = $("#overview-source");
-  const text = Object.hasOwn(BANNER_TEXT, fr.state) ? BANNER_TEXT[fr.state] : "";
-  const next = Object.hasOwn(NEXT_STEP_TEXT, fr.next_step) ? NEXT_STEP_TEXT[fr.next_step] : "";
+  const steps = me.role === "admin" ? NEXT_STEP_TEXT : NEXT_STEP_OTHERS;
+  let text = Object.hasOwn(BANNER_TEXT, fr.state) ? BANNER_TEXT[fr.state] : "";
+  if (me.role !== "admin") text = text.split(": ")[0].replace(/\.?$/, ".");  // what is shown, without what to do about it
+  const next = Object.hasOwn(steps, fr.next_step) ? steps[fr.next_step] : "";
   banner.hidden = !text || fr.state === "real";
   banner.className = fr.state === "empty" || fr.state === "silent" ? "simbanner info" : "simbanner";
   banner.replaceChildren(...(banner.hidden ? [] : [el("span", text), el("span", ` ${next}`, "next")]));
@@ -522,15 +545,61 @@ async function refreshFirstRun() {
   if (!me) return;
   const mine = session;  // a refresh that outlives its sign-in must neither draw nor start another round
   clearTimeout(frTimer);
+  const list = refreshSetup().catch(unlessSignedOut);
   try { drawFirstRun(await api("/api/first-run")); answering(null); }
   catch (e) { if (!(e instanceof SignedOut)) answering(e.message); }  // the banner keeps what it showed
+  await list;
   if (mine === session) {  // calls overlap (every tab click starts one): only the last timer set may live
     clearTimeout(frTimer);
     frTimer = setTimeout(() => refreshFirstRun(), FIRST_RUN_MS);
   }
 }
 
+// ---- setup checklist ---------------------------------------------------------------------------------------------
+// What is left to set up, for an admin, as the server finds it in its stored data. It only shows: each step is done
+// elsewhere, by the person. Once everything is done it goes away and is not asked for again during this sign-in.
+let setupList = null, setupGen = 0;
+async function refreshSetup() {
+  if (me?.role !== "admin" || setupList?.complete) return;
+  const n = ++setupGen;
+  let list;
+  try { list = await api(`/api/setup?${zoneArg().slice(1)}`); }
+  catch (e) { rethrowSignedOut(e); return; }  // what it showed stays: the view says when the server does not answer
+  if (n !== setupGen) return;
+  setupList = list;
+  drawSetup();
+}
+let setupShown = null;
+function drawSetup() {
+  const card = $("#setupcard"), key = JSON.stringify(setupList);
+  card.hidden = setupList.complete;
+  if (key === setupShown) return;  // not redrawn under a person who is selecting the command or on its button
+  setupShown = key;
+  const { steps, next } = setupList;
+  $("#setupcount").textContent = `${steps.filter((s) => s.done).length} of ${steps.length} steps are done.`;
+  $("#setupsteps").replaceChildren(...steps.map((s) => {
+    const li = el("li", null, s.done ? "done" : next?.step === s.id ? "next" : "");
+    li.append(el("span", s.done ? "Done" : "Not done", s.done ? "mark good" : "mark"), el("span", s.title));
+    return li;
+  }));
+  $("#setupnext").replaceChildren(...(next ? [el("p", `Next: ${next.text}`)] : []));
+  if (next?.command) $("#setupnext").append(el("pre", next.command));
+  if (Object.hasOwn(TABS, next?.view || "")) {
+    const place = { zones: "#zonecard", walk_test: "#zonecard", retention: "#privacycontrols", simulated_data: "#data" }[next.step];
+    const b = el("button", "Take me there", "quiet"); b.type = "button";
+    b.onclick = async () => {
+      if (tab !== next.view) await go(next.view);
+      const target = place && $(place).closest(".card");
+      if (target && !target.hidden) { target.scrollIntoView({ block: "start" }); target.querySelector("button, input, select")?.focus({ preventScroll: true }); }
+    };
+    $("#setupnext").append(b);
+  }
+}
+
 function forgetFirstRun() {
+  setupList = setupShown = null; setupGen++;
+  $("#setupcard").hidden = true;
+  ["#setupcount", "#setupsteps", "#setupnext"].forEach((s) => $(s).replaceChildren());
   clearTimeout(frTimer);
   activitySource = rfSource = activityDrawn = rfDrawn = null; activityChosen = rfChosen = false;
   activityGen++; rfGen++;
@@ -583,7 +652,7 @@ function drawProgress(p) {
 function drawTimeline(t) {
   const box = $("#timeline");
   box.replaceChildren();
-  if (!t.sensors.length) { box.append(el("p", "No data yet.", "muted")); return; }
+  if (!t.sensors.length) { box.append(el("p", "No sensor has reported in the last 24 hours.", "muted")); return; }
   const start = Date.parse(t.start), step = t.cell_minutes * 60000;
   const at = (i) => timeIn(start + i * step, shownZone()).replace(/^\S+ (\d\d:\d\d):\d\d/, "$1");
   for (const s of t.sensors) {
@@ -594,15 +663,19 @@ function drawTimeline(t) {
     s.cells.forEach((state, i) => {
       count[state] = (count[state] || 0) + 1;
       const c = el("span", null, `cell ${state}`);
-      c.title = `${at(i)} ${state}`;
+      c.title = `${at(i)} ${plainName("state", state)}`;
       strip.append(c);
     });
     strip.setAttribute("role", "img");
     strip.setAttribute("aria-label", `${s.node_id} ${s.sensor_id}, last 24 hours: ` + Object.entries(count)
-      .map(([k, n]) => `${k} ${n * t.cell_minutes} minutes`).join(", "));
+      .map(([k, n]) => `${plainName("state", k)} ${n * t.cell_minutes} minutes`).join(", "));
     row.append(name, strip);
     box.append(row);
   }
+  const axis = el("div", null, "stripaxis axis"), ends = el("div", null, "ends");
+  ends.append(el("span", at(0)), el("span", "now"));
+  axis.append(el("span", null, "stripname"), ends);
+  box.append(axis);
 }
 
 // A side card may fail alone; what it showed before is then marked as old, like a whole view (loadState).
@@ -610,7 +683,9 @@ function sideCard(box, ok) {
   box.closest(".card").classList.toggle("stale", !ok && box.childElementCount > 0);
   if (!ok && !box.childElementCount) box.append(el(box.tagName === "UL" ? "li" : "p", "This could not be loaded.", "error"));
 }
+let overviewGen = 0, overviewDrawn = 0;  // loads of the Overview started, and the newest one whose list of problems came
 async function overview() {
+  const n = ++overviewGen;
   const main = Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300&skip_states=ok,disabled&keep=50"),
     api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1")]);
@@ -618,7 +693,11 @@ async function overview() {
   const side = api("/api/sensors/timeline").catch((e) => { rethrowSignedOut(e); return null; });
   side.catch(() => {});
   const attention = await api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; });
-  if (attention) await drawAttention(attention);
+  // each click and each refresh starts a load: a list that a newer one overtook is not drawn over it
+  const newest = n > overviewDrawn;
+  if (newest) overviewDrawn = n;
+  if (!newest) { /* what the newer load drew stays */ }
+  else if (attention) await drawAttention(attention);
   else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
   const strips = await side;
   if (strips) drawTimeline(strips);
@@ -626,7 +705,7 @@ async function overview() {
   api("/api/privacy").then((p) => { drawPrivacy(p); return true; }, (e) => e instanceof SignedOut)
     .then((ok) => { if (me) { $("#privacycard").hidden = false; sideCard($("#privacy"), ok); } });
   const [sensors, vision, health, audits, firstSummary] = await main;
-  $("#maintenancetools").hidden = me.role !== "admin";
+  $("#maintenancetools").hidden = me.role !== "admin" || !Object.keys(sensors).length;
   if (me.role === "admin") drawMaintenanceTools(sensors);
   const list = Object.entries(sensors);
   // real and simulated data are never added together here: with both, the figures are the real data's, and say so
@@ -637,17 +716,17 @@ async function overview() {
     stat("Sensors reporting", `${list.filter(([, s]) => !s.stale).length} of ${list.length}`),
     stat(`Arrivals, last 24 h${only}`, Object.values(summary.arrivals_by_day).reduce((a, b) => a + b, 0)),
     stat(`Vehicles present${only}`, present),
-    stat(`Median visit${only}`, summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`)];
+    stat(`Typical visit${only}`, summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`)];
   if (summary.provenance.simulated > 0 && summary.source !== "real") cards.forEach((c) => c.append(simBadge()));
   $("#stats").replaceChildren(...cards);
-  table($("#sensors"), ["Sensor", "State", "Last seen", "Poll", "Data"], list.map(([id, s]) => {
-    const state = s.stale ? "silent" : s.reported_state;
-    return [id, el("td", state, ["ok", "recovered"].includes(state) ? "good" : state === "disabled" ? "muted" : "bad"), when(s.last_seen),
+  table($("#sensors"), ["Sensor", "State", "Last heard", "Reading takes", "Data"], list.map(([id, s]) => {
+    return [id, stateCell(s.stale ? "silent" : s.reported_state), when(s.last_seen),
       s.poll_ms == null ? "" : `${s.poll_ms} ms`, dataCell(s.synthetic)];
-  }));
+  }), "No sensor has reported yet.");
   const feed = [...vision, ...health, ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
   table($("#feed"), ["Time", "Event", "Zone", "Detail", "Data"],
-    feed.map((e) => [when(e.timestamp), e.event_type, e.zone || "", describe(e), dataCell(e.provenance.synthetic)]));
+    feed.map((e) => [when(e.timestamp), kindCell(e), e.zone || "", sayEvent(e), dataCell(e.provenance.synthetic)]),
+    list.length ? "Nothing has been seen, and no sensor has reported a problem." : "Nothing is stored yet: no sensor has reported.");
   loadState("Overview").part = true;
   if (me.role !== "viewer") {
     const zones = await api("/api/zones");
@@ -656,7 +735,7 @@ async function overview() {
     drawWalk(await api("/api/walktests"));
     const home = await api("/api/presence");
     $("#presencecard").hidden = !home.length;
-    table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]));
+    table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]), "");
     // the generation is taken before the request: of two overlapping refreshes only the later one may set the frame
     const mine = session, gen = ++previewGen;
     let r = null, frame = null;
@@ -685,20 +764,27 @@ async function overview() {
   }
 }
 
+// The labels of a chart are text beside the drawing, not in it: the drawing is stretched to the card's width, and on a
+// phone its text was squashed with it.
+function framed(drawing, above, below) {
+  const line = (texts) => { const d = el("div", null, "axis"); d.append(...texts.map((t) => el("span", t))); return d; };
+  return [line(above), drawing, line(below)];
+}
 // `open(day)`: what a click on a day does. One day is in the tab order; arrow keys move, Enter opens.
 function bars(node, entries, open) {
+  if (!entries.length) { node.replaceChildren(el("p", "No arrivals are stored for the last 90 days.", "muted")); return; }
   const W = 1000, H = 180, max = Math.max(1, ...entries.map(([, v]) => v)), w = W / Math.max(1, entries.length);
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "group", "aria-label": "Arrivals per day" });
   const held = node.querySelector(".day:focus")?.dataset.day;  // a periodic refresh must not lose the keyboard's place
   const at = entries.findIndex(([k]) => k === held), stop = at >= 0 ? at : entries.length - 1;
   entries.forEach(([k, v], i) => {
-    const h = (H - 30) * v / max, g = svg("g", { class: "day", role: "button", tabindex: i === stop ? 0 : -1,
+    const h = (H - 14) * v / max, g = svg("g", { class: "day", role: "button", tabindex: i === stop ? 0 : -1,
       "aria-label": `${k}: ${v} arrival${v === 1 ? "" : "s"}. Open this day` });
     g.dataset.day = k;
-    const r = svg("rect", { x: i * w + 1, y: H - h - 16, width: Math.max(1, w - 2), height: h });
+    const r = svg("rect", { x: i * w + 1, y: H - h, width: Math.max(1, w - 2), height: h });
     const t = svg("title", {}); t.textContent = `${k}: ${v}`; r.append(t);
     // the whole column can be clicked: a quiet day has no bar to hit
-    const hit = svg("path", { d: `M${i * w} 0h${w}v${H - 14}h${-w}z`, class: "hit" });
+    const hit = svg("path", { d: `M${i * w} 0h${w}v${H}h${-w}z`, class: "hit" });
     const label = svg("title", {}); label.textContent = `${k}: ${v}. Open this day`; hit.append(label);
     g.append(r, hit); g.onclick = () => open(k); s.append(g);
   });
@@ -712,10 +798,7 @@ function bars(node, entries, open) {
     const next = days[Math.max(0, Math.min(days.length - 1, to))];
     ev.target.setAttribute("tabindex", -1); next.setAttribute("tabindex", 0); next.focus();
   };
-  const first = svg("text", { x: 0, y: H - 3 }), last = svg("text", { x: W, y: H - 3, "text-anchor": "end" });
-  first.textContent = entries.length ? entries[0][0] : ""; last.textContent = entries.length ? entries.at(-1)[0] : "";
-  const top = svg("text", { x: 0, y: 11 }); top.textContent = `max ${max}`;
-  s.append(first, last, top); node.replaceChildren(s);
+  node.replaceChildren(...framed(s, [`most in a day: ${max}`], [entries[0][0], entries.at(-1)[0]]));
   if (at >= 0) s.querySelector('.day[tabindex="0"]').focus({ preventScroll: true });
 }
 
@@ -728,13 +811,13 @@ async function activity() {
   bars($("#arrivals"), Object.entries(s.arrivals_by_day), (day) => go("History", { day, type: "vision.vehicle.entered",
     ...(s.source === "all" ? {} : { source: s.source }) }));
   table($("#weeks"), ["Week", "Arrivals", "Departures"], Object.entries(s.arrivals_by_week).reverse().slice(0, 8)
-    .map(([w, n]) => [w, n, s.departures_by_week[w] ?? 0]));
+    .map(([w, n]) => [w, n, s.departures_by_week[w] ?? 0]), "No arrivals are stored for the last 90 days.");
   const wx = s.weather;
-  table($("#weather"), ["Days", "Count", "Median arrivals"], [["Wet", wx.wet.days, wx.wet.median ?? "–"], ["Dry", wx.dry.days, wx.dry.median ?? "–"]]);
+  table($("#weather"), ["Days", "Count", "Median arrivals"], [["Wet", wx.wet.days, wx.wet.median ?? "–"], ["Dry", wx.dry.days, wx.dry.median ?? "–"]], "");
   $("#weathernote").textContent = wx.enough_data
     ? "An association only: weekdays and season are not accounted for."
     : "Not enough wet and dry days yet to compare (needs 3 of each).";
-  table($("#zones"), ["Zone", "Visits"], Object.entries(s.zones));
+  table($("#zones"), ["Zone", "Visits"], Object.entries(s.zones), "No visits are stored for the last 90 days.");
   const heat = $("#heatmap"), max = Math.max(1, ...s.heatmap.flat());
   heat.replaceChildren();
   const head = el("tr"); head.append(el("th", s.timezone));
@@ -752,7 +835,12 @@ async function activity() {
   drawBaseline(s, progress);
   drawDigest(digest);
   const odd = s.anomalies.filter((a) => a.status !== "normal" && a.status !== "insufficient_data").reverse();
-  table($("#anomalies"), ["Day", "Arrivals", "Usual", "Verdict"], odd.map((a) => [a.day, a.value, a.baseline, a.status.replaceAll("_", " ")]));
+  const judged = s.anomalies.filter((a) => a.status !== "insufficient_data").length;
+  table($("#anomalies"), ["Day", "Arrivals", "Usual", "Verdict"], odd.map((a) => [a.day, a.value, a.baseline, plainName("verdict", a.status)]),
+    s.needs_detector ? "Not measured: the camera reports motion only, so no arrivals are counted."
+      : !s.anomalies.length ? "No arrivals are stored for the last 90 days."
+        : !judged ? "Not ready yet: no day can be judged so far. Learning progress above says what is missing."
+          : `Nothing unusual in the ${judged} day${judged === 1 ? "" : "s"} judged so far.`);
   const waiting = s.anomalies.filter((a) => a.status === "insufficient_data").length;
   $("#coverage").textContent = `${waiting} day(s) are not judged yet: see Learning progress above. ` +
     `${s.incomplete_days.length} day(s) have incomplete data (${progress.gap_days} before today).`;
@@ -810,11 +898,10 @@ $("#baseline").addEventListener("keydown", (ev) => {
   td.tabIndex = -1; next.tabIndex = 0; next.focus();
 });
 
-const UNUSUAL_TEXT = { unusual_high: "busier than usual", unusual_low: "quieter than usual" };
 function drawDigest(d) {
   $("#digest").replaceChildren(...d.lines.map((t) => el("li", t)));
   table($("#digestunusual"), ["Hour (local)", "Arrivals", "Expected", "Verdict"],
-    d.unusual.map((h) => [h.local, h.count, `${h.expected[0]} to ${h.expected[1]}`, UNUSUAL_TEXT[h.status]]));
+    d.unusual.map((h) => [h.local, h.count, `${h.expected[0]} to ${h.expected[1]}`, plainName("verdict", h.status)]), "");
   $("#digestunusual").hidden = !d.unusual.length;
   $("#digestrule").textContent = d.rule;
 }
@@ -824,9 +911,7 @@ function line(points) {
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": "Band power" });
   const d = points.map((p, i) => `${i ? "L" : "M"}${(i / Math.max(1, points.length - 1) * W).toFixed(1)} ${(H - (p[1] - lo) / (hi - lo) * H).toFixed(1)}`).join("");
   s.append(svg("path", { d, "vector-effect": "non-scaling-stroke" }));
-  const a = svg("text", { x: 2, y: 11 }), b = svg("text", { x: 2, y: H - 3 });
-  a.textContent = `${hi.toFixed(0)} dBm`; b.textContent = `${lo.toFixed(0)} dBm`; s.append(a, b);
-  return s;
+  return framed(s, [`${hi.toFixed(0)} dBm`], [`${lo.toFixed(0)} dBm`, "last 24 hours"]);
 }
 
 function waterfall(rows) {
@@ -857,16 +942,16 @@ async function radio() {
   const cards = [];
   for (const band of new Set([...Object.keys(data.band_power), ...Object.keys(data.spectrum)])) {
     const card = el("div", null, "card"), points = data.band_power[band] || [];
-    card.append(el("h2", band));
+    card.append(coded("h2", "band", band));
     if (points.length) {
-      const chart = el("div", null, "chart"); chart.append(line(points));
-      card.append(chart, el("p", `Channel occupancy now: ${Math.round(points.at(-1)[3] * 100)} %`, "muted"));
+      const chart = el("div", null, "chart"); chart.append(...line(points));
+      card.append(chart, el("p", `Signal level. At the latest reading the band was busy ${Math.round(points.at(-1)[3] * 100)} % of the time.`, "muted"));
     }
     const rows = data.spectrum[band];
-    if (rows?.length) card.append(el("p", "Waterfall, newest at top", "muted"), waterfall(rows));
+    if (rows?.length) card.append(el("p", "Waterfall: signal level across the band, brighter is stronger, newest at the top.", "muted"), waterfall(rows));
     cards.push(card);
   }
-  box.replaceChildren(...(cards.length ? cards : [el("p", "No radio data yet.", "muted")]));
+  box.replaceChildren(...(cards.length ? cards : [el("p", "No radio readings in the last 24 hours.", "muted")]));
   const sim = data.provenance.simulated, real = data.provenance.real;  // the radio data cannot be filtered: label it
   markHeadings(box, sim > 0 && data.source !== "real");
   $("#rf-source").hidden = !sim;
@@ -884,13 +969,6 @@ async function admin() {
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
-  if (me.role === "viewer") {
-    $("#storage").replaceChildren(el("caption", "Requires the operator role."));
-    ["#nodes", "#forgotten", "#adapters", "#commands", "#pushresults"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
-    $("#forgottenbox").hidden = true;
-    $("#diagnostic").replaceChildren();
-    return;
-  }
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
   const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
@@ -901,7 +979,7 @@ async function admin() {
     const td = el("td"); if (sim) td.append(simBadge()); if (sim < mine.length) td.append(el("span", sim ? " and real" : "real"));
     return td;
   };
-  const nodeHead = ["Node", "Last report", "Settings pushes", "Refused commands", "Backlog", "Data"];
+  const nodeHead = ["Node", "Last report", "Takes settings from here", "Refused commands", "Events waiting", "Data"];
   if (me.role === "admin") nodeHead.push("");
   table($("#nodes"), nodeHead, nodes.map((n) => {
     const row = [
@@ -923,14 +1001,14 @@ async function admin() {
     why.onclick = () => showDiagnostic(n.node_id);
     row[0].append(document.createTextNode(" "), why);
     return row;
-  }));
+  }), "No node has reported yet.");
   drawForgotten(forgotten);
   const head = ["Node", "Sensor", "Adapter", "Version", "Data", "Hardware", "State"];
   if (me.role === "admin") head.push("");
   table($("#adapters"), head, adapters.map((a) => {
     const off = !a.enabled;
     const row = [a.node_id, a.sensor_id, a.adapter, a.version, dataCell(a.synthetic), a.requires_hardware ? "needed" : "no",
-      el("td", a.state, ["ok", "recovered"].includes(a.state) ? "good" : a.state === "disabled" ? "muted" : "bad")];
+      stateCell(a.state)];
     if (me.role === "admin") {
       const b = el("button", off ? "Enable" : "Disable", off ? "" : "quiet"); b.type = "button";
       b.onclick = () => setAdapter(a, off);
@@ -941,17 +1019,19 @@ async function admin() {
   drawCommandTables(nodes, commands, pushes);
   clearTimeout(poll);
   if (commands.some((c) => c.state === "pending")) poll = setTimeout(pollPending, 3000);
-  table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
-    ...Object.entries(storage.events_by_type)]);
+  table($("#storage"), ["Stored", "Amount"], [["Database file", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
+    ...Object.entries(storage.events_by_type).map(([k, n]) => [coded("td", "event", k), n.toLocaleString("en-GB")])], "");
   if (storage.database_bytes > storage.warn_bytes) {
-    $("#storage").append(el("caption", `Over the ${(storage.warn_bytes / 1e6).toFixed(0)} MB warning size: shorten retention.`, "bad"));
+    $("#storage").append(el("caption", `Over the ${(storage.warn_bytes / 1e6).toFixed(0)} MB warning size. ${me.role === "admin" ? "Keep data for less time below." : "An admin can keep data for less time."}`, "bad"));
   }
   const form = $("#retention");
   if (!form.contains(document.activeElement)) {
     form.replaceChildren(...Object.entries(days).map(([k, v]) => {
-      const l = el("label", k + " "), i = el("input");
-      Object.assign(i, { type: "number", min: 1, max: 3650, name: k, value: v, disabled: me.role !== "admin" });
-      l.append(i); return l;
+      const l = el(me.role === "admin" ? "label" : "p"), name = coded("span", "category", k);
+      if (me.role !== "admin") { l.append(name, `: ${v} day${v === 1 ? "" : "s"}`); return l; }
+      const i = el("input");
+      Object.assign(i, { type: "number", min: k === "audit" ? 30 : 1, max: 3650, name: k, defaultValue: v, required: true });
+      l.append(name, i); return l;
     }));
     if (me.role === "admin") form.append(el("button", "Save"));
   }
@@ -961,7 +1041,11 @@ async function admin() {
   const log = await api("/api/audit?limit=100");
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
-  table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => [when(t), k, JSON.stringify(d)]));
+  table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => {
+    const td = el("td");
+    td.append(el("span", timesIn(facts(d), shownZone()), "said"), el("code", JSON.stringify(d), "raw"));
+    return [when(t), coded("td", "audit", k), td];
+  }), "Nothing has been recorded yet.");
 }
 
 // Forgetting hides a silent node until it sends something again (ADR-0024). The broker login is not touched.
@@ -997,7 +1081,7 @@ function drawForgotten(list) {
       const td = el("td"); td.append(b); row.push(td);
     }
     return row;
-  }));
+  }), "");
 }
 
 // The two tables a settings command changes. Shared by admin() and the pending-command poll, which redraws only these.
@@ -1017,7 +1101,7 @@ function drawCommandTables(nodes, commands, pushes) {
   const resultClass = (r) => (r === "applied" ? "good" : r === "no_answer" ? "muted" : "bad");
   const detail = (c) => pendingText(c) || (c.reason ? `${c.result_text} (${c.reason.replaceAll("_", " ")})` : c.result_text);
   table($("#pushresults"), ["Node", "Last settings change", "Result"], pushes.map((p) => [p.node_id, when(p.issued),
-    el("td", detail(commands.find((c) => c.node_id === p.node_id && c.seq === p.seq) || { ...p, state: "" }), resultClass(p.result))]));
+    el("td", detail(commands.find((c) => c.node_id === p.node_id && c.seq === p.seq) || { ...p, state: "" }), resultClass(p.result))]), "No settings have been sent to a node.");
   const head2 = ["Time", "Node", "By", "Change", "Result"];
   if (me.role === "admin") head2.push("");
   table($("#commands"), head2, commands.map((c) => {
@@ -1031,7 +1115,7 @@ function drawCommandTables(nodes, commands, pushes) {
       row.push(td);
     }
     return row;
-  }));
+  }), "No settings have been sent to a node.");
 }
 
 // While a command waits for its node, ask only for the commands, pushes and nodes (not the storage, adapters, privacy
@@ -1080,7 +1164,7 @@ async function drawPrivacyControls() {
   const [p, c] = await Promise.all([api("/api/privacy"), api("/api/privacy/consents")]);
   const pick = $("#levelpick");
   if (!$("#levelform").contains(document.activeElement)) {
-    pick.replaceChildren(...p.levels.map((l) => Object.assign(el("option", l), { value: l })));
+    pick.replaceChildren(...p.levels.map((l) => Object.assign(el("option", plainName("level", l)), { value: l })));
     if (p.level === "custom") pick.prepend(Object.assign(el("option", "custom (edited by hand)"), { value: "", disabled: true }));
     pick.value = p.level === "custom" ? "" : p.level;
   }
@@ -1096,7 +1180,7 @@ async function drawPrivacyControls() {
     const sel = tr.querySelector("select"), cells = tr.querySelectorAll("td");
     if (sel && cells.length >= 2) chosen.set(`${cells[0].textContent}\u0000${cells[1].textContent}`, sel.value);
   });
-  table($("#consents"), ["Node", "Sensor", "Consent", ""], rows);
+  table($("#consents"), ["Node", "Sensor", "Consent", ""], rows, "No sensor here needs a consent deadline.");
   $("#consents").querySelectorAll("tr:has(td)").forEach((tr) => {
     const sel = tr.querySelector("select"), cells = tr.querySelectorAll("td");
     const v = cells.length >= 2 && chosen.get(`${cells[0].textContent}\u0000${cells[1].textContent}`);
@@ -1165,6 +1249,9 @@ const TABS = { Overview: overview, Activity: activity, History: eventHistory, Ra
 // Overview shows what is happening now; Activity and Radio show hourly and daily quantities, a minute is enough. A list
 // being read (History) and forms being filled in (Admin) are not replaced under the reader: they have a button.
 const REFRESH_MS = { Overview: 10000, Activity: 60000, Radio: 60000 };
+
+// Admin holds nothing a viewer may see or do, so a viewer has no such view.
+const views = () => Object.keys(TABS).filter((v) => v !== "Admin" || me.role !== "viewer");
 
 // ---- how current a view is ---------------------------------------------------------------------------------------
 // Each view keeps the time of its last good load. A failed one says so, with that time and a retry, and what the view
@@ -1264,7 +1351,7 @@ function go(view, chosen = view === "History" ? kept : {}, replace = false) {
   return show(view);
 }
 function arrive() {  // at the address in the browser's bar
-  const place = foreign() ? null : placeOf(location.hash, Object.keys(TABS));
+  const place = foreign() ? null : placeOf(location.hash, views());
   setUtc(!!place?.utc);
   return go(place?.view ?? "Overview", place?.chosen ?? {}, true);
 }
@@ -1315,15 +1402,15 @@ async function eventHistory() {
   addPage(page);
 }
 function drawChoices(c) {
-  const fill = (id, any, items) => {
+  const fill = (id, any, items, name = String) => {
     const pick = $(id), chosen = kept[pick.dataset.filter] || "";
     // a filter from another day stays chosen, and says that this day has nothing for it
-    if (chosen && !items.some(([v]) => v === chosen)) items.push([chosen, `${chosen} (none on this day)`]);
+    if (chosen && !items.some(([v]) => v === chosen)) items.push([chosen, `${name(chosen)} (none on this day)`]);
     pick.replaceChildren(...[["", any], ...items].map(([v, t]) => Object.assign(el("option", t), { value: v })));
     pick.value = chosen;
   };
   const plain = (names) => names.map((v) => [v, v]);
-  fill("#histtype", "All events", c.types.map((t) => [t.name, `${t.name} (${t.count})`]));
+  fill("#histtype", "All events", c.types.map((t) => [t.name, `${eventName(t.name)} (${t.count})`]), eventName);
   fill("#histzone", "All zones", plain(c.zones));
   fill("#histnode", "All nodes", plain(c.nodes));
   fill("#histsensor", "All sensors", plain(c.sensors));
@@ -1332,19 +1419,16 @@ function drawChoices(c) {
 function addPage(page) {
   const rows = $("#histrows"), many = (n) => `${n} event${n === 1 ? "" : "s"}`;
   if (!rows.childElementCount && page.events.length) {
-    const tr = el("tr"); HISTORY_HEAD.forEach((h) => tr.append(el("th", h))); rows.append(tr);
+    role(rows, "table").append(headRow(HISTORY_HEAD));
   }
   if (page.late && page.events.length && list.listed && !list.late) {
-    const tr = el("tr"), th = el("th", "These arrived after the list was opened:", "late");
+    const tr = role(el("tr"), "row"), th = el("th", "These arrived after the list was opened:", "late");
     th.colSpan = HISTORY_HEAD.length; tr.append(th); rows.append(tr);
     list.late = true;
   }
   for (const e of page.events) {
-    const tr = el("tr");
-    [when(e.timestamp), e.event_type, e.zone || "", e.node_id, e.sensor_id, detail(e), dataCell(e.provenance.synthetic)].forEach((c, i) => {
-      const td = c instanceof Node ? c : el("td", c); td.dataset.label = HISTORY_HEAD[i]; tr.append(td);
-    });
-    rows.append(tr);
+    rows.append(bodyRow(HISTORY_HEAD, [when(e.timestamp), coded("td", "event", e.event_type), e.zone || "", e.node_id, e.sensor_id,
+      sayEvent(e), dataCell(e.provenance.synthetic)]));
   }
   list.listed += page.events.length;
   list.total = Math.max(list.total, list.listed);
@@ -1397,6 +1481,7 @@ function forget(keepAddress) {
     "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
+  $("#auditraw").checked = false; $("#audit").classList.remove("raw");
   attentionShown = null;
   attentionAsOf = null;
   delete $("#maintnode").dataset.key;
@@ -1429,6 +1514,7 @@ function signedIn(user) {
   me = user;
   $("#login").hidden = true; $("#tabs").hidden = false; $("#who").hidden = false;
   $("#whoname").textContent = `${user.name} (${user.role})`;
+  document.querySelectorAll("#tabs button").forEach((b) => { b.hidden = !views().includes(b.textContent); });
   startSignIn(user);
   arrive();
 }
@@ -1465,7 +1551,7 @@ async function confirmRetention(path, word, change, what, msg) {
   const put = (extra) => api(path, { method: "PUT", body: JSON.stringify({ ...change, ...extra }) });
   const plan = await put({ dry_run: true });
   if (!plan.lowers) return { out: await put({}), deleted: null };
-  const kinds = Object.entries(plan.by_category).map(([k, n]) => `${n} ${k}`).join(", ");
+  const kinds = Object.entries(plan.by_category).map(([k, n]) => `${plainName("category", k)}: ${n}`).join(", ");
   msg.textContent = `${what} keeps data for less time: ${plan.count} stored records would be deleted${kinds ? ` (${kinds})` : ""}. Nothing has changed yet.`;
   if (!confirm(`${what} deletes older data at the next sweep (${plan.count} records now${kinds ? `: ${kinds}` : ""}). This cannot be undone and is recorded in the audit log. Apply it?`)) return null;
   return { out: await put({ confirm: word, expect: plan.count, as_of: plan.as_of }), deleted: plan.count };
@@ -1486,17 +1572,19 @@ $("#retention").onsubmit = async (ev) => {
     load("Admin");
   } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `Not saved: ${e.message}`; }
 };
+$("#auditraw").onchange = (ev) => $("#audit").classList.toggle("raw", ev.target.checked);
 $("#forgetform").oninput = forgetChanged;
 $("#levelform").onsubmit = async (ev) => {
   ev.preventDefault();
   const level = $("#levelpick").value;
   if (!level) return;
+  const name = `The level ${plainName("level", level)}`;
   try {
-    const done = await confirmRetention("/api/privacy/level", "level", { level }, `Level ${level}`, $("#levelmsg"));
+    const done = await confirmRetention("/api/privacy/level", "level", { level }, name, $("#levelmsg"));
     if (!done) return;
     $("#levelmsg").textContent = done.deleted !== null
-      ? `Level ${level} saved. At the next sweep older data is deleted (${done.deleted} records counted); it does not come back.`
-      : `Level ${level} saved. It applies at the next sweep; nothing is deleted by it, and data already deleted does not come back.`;
+      ? `${name} is saved. At the next sweep older data is deleted (${done.deleted} records counted); it does not come back.`
+      : `${name} is saved. It applies at the next sweep; nothing is deleted by it, and data already deleted does not come back.`;
   } catch (e) { if (!(e instanceof SignedOut)) $("#levelmsg").textContent = e.message; }
   load("Admin");
 };
@@ -1509,7 +1597,7 @@ $("#forgetcount").onclick = async () => {
     if (mine !== forgetGen) return;
     const out = await api("/api/privacy/forget", { method: "POST", body: JSON.stringify(body) });
     if (mine !== forgetGen) return;
-    const kinds = Object.entries(out.by_type).map(([k, n]) => `${k}: ${n}`).join(", ");
+    const kinds = Object.entries(out.by_type).map(([k, n]) => `${eventName(k)}: ${n}`).join(", ");
     $("#forgetmsg").textContent = `${out.count} events match${kinds ? ` (${kinds})` : ""}. Nothing has been deleted. Not removed: ${(out.not_removed || []).join(" ")}`;
     if (out.count > 0) { forgetPlan = { body, count: out.count }; $("#forgetgo").disabled = false; }
   } catch (e) { if (!(e instanceof SignedOut) && mine === forgetGen) $("#forgetmsg").textContent = e.message; }

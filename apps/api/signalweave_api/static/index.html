@@ -42,23 +42,28 @@
         </details>
       </form>
       <p id="alertbanner" class="error" role="status" hidden></p>
-      <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div>
-      <div id="maintenancetools" hidden>
-        <p><label>Taking offline on purpose: <select id="maintnode"></select></label>
-          <label>for <select id="maintminutes"><option value="60">1 hour</option><option value="240" selected>4 hours</option>
-            <option value="480">8 hours</option><option value="1440">24 hours</option></select></label>
-          <button id="maintstart" type="button">Put in maintenance</button></p>
-        <p id="maintmsg" class="error" role="alert"></p>
-        <p class="muted">While in maintenance a node or sensor is listed above, not as a problem. It is checked normally again when the time ends. Server-wide items, clock problems and a second install of the same node are never held back.</p>
-      </div></div>
+      <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div></div>
     <div id="stats" class="stats"></div>
-    <div class="card"><h2>Sensors, last 24 hours</h2><div id="timeline"></div>
-      <p class="muted">15-minute cells, by when this server received. Green ok, amber degraded, red failed, grey disabled or unknown, striped: nothing heard from the node.</p></div>
-    <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
-      <ul id="privacy" aria-labelledby="privacytitle"></ul>
-      <p class="muted">Computed from this server's own settings. Retention is applied by a sweep, so data can outlive its limit by a short while.</p></div>
+    <div class="card"><h2>Recent events</h2><div class="scroll tall"><table id="feed" class="stack"></table></div></div>
     <div class="card" id="presencecard" hidden><h2>Household presence</h2><table id="presence"></table></div>
+    <div class="card" id="previewcard" hidden><h2>Camera preview (privacy-masked)</h2><img id="preview" alt="Masked camera preview"></div>
+    <div class="card"><h2>Sensors, last 24 hours</h2><div id="timeline"></div>
+      <p class="muted">15-minute cells, by when this server received. Green working, amber failing some readings, red failed, grey switched off or unknown, striped: nothing heard.</p></div>
+    <div class="card"><h2>Sensors</h2><div class="scroll"><table id="sensors" class="stack"></table></div></div>
+    <div class="card" id="setupcard" hidden><h2 id="setuptitle">Finish setting up</h2>
+      <p id="setupcount" class="muted"></p>
+      <ol id="setupsteps" aria-labelledby="setuptitle"></ol>
+      <div id="setupnext"></div>
+      <p class="muted">Read from what this server has stored. Nothing here pairs a node or changes a setting. This card goes away once every step is done.</p></div>
+    <div class="card" id="maintenancetools" hidden><h2>Planned downtime</h2>
+      <p><label>Taking offline on purpose: <select id="maintnode"></select></label>
+        <label>for <select id="maintminutes"><option value="60">1 hour</option><option value="240" selected>4 hours</option>
+          <option value="480">8 hours</option><option value="1440">24 hours</option></select></label>
+        <button id="maintstart" type="button">Put in maintenance</button></p>
+      <p id="maintmsg" class="error" role="alert"></p>
+      <p class="muted">While in maintenance a node or sensor is listed under Needs attention, not as a problem. It is checked normally again when the time ends. Server-wide items, clock problems and a second install of the same node are never held back.</p></div>
     <div class="card" id="zonecard" hidden><h2>Property zones</h2><div id="zones-map"></div>
+      <p id="zonesnone" hidden>No zones are drawn yet.</p>
       <p class="muted">As reported by the camera. Privacy masks are never shown here.</p>
       <div id="zonetools" hidden>
         <p><select id="zonecam" aria-label="Camera"></select> <button id="zoneedit" type="button">Edit zones</button>
@@ -83,9 +88,9 @@
       </div>
       <div id="walkbox" hidden><h3>Walk test <span class="muted">(experimental)</span></h3>
         <p class="muted" id="walknote"></p><div id="walklist"></div><p id="walkmsg" class="muted"></p></div></div>
-    <div class="card"><h2>Sensors</h2><div class="scroll"><table id="sensors"></table></div></div>
-    <div class="card"><h2>Live events</h2><div class="scroll tall"><table id="feed"></table></div></div>
-    <div class="card" id="previewcard" hidden><h2>Camera preview (privacy-masked)</h2><img id="preview" alt="Masked camera preview"></div>
+    <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
+      <ul id="privacy" aria-labelledby="privacytitle"></ul>
+      <p class="muted">Computed from this server's own settings. Retention is applied by a sweep, so data can outlive its limit by a short while.</p></div>
   </section>
 
   <section data-tab="Activity" hidden>
@@ -98,7 +103,7 @@
     <div class="card" id="progresscard" hidden><h2>Learning progress</h2><ul id="progress" class="progress"></ul>
       <p class="muted">What the unusual-days and hour-of-week views have collected so far, against what they need.</p></div>
     <div class="card" id="digestcard"><h2>Last 24 hours</h2><ul id="digest" class="digest"></ul>
-      <table id="digestunusual"></table>
+      <table id="digestunusual" class="stack"></table>
       <p id="digestrule" class="muted"></p>
       <p class="muted">A summary computed when this page loads, from fixed sentences. Nothing is sent anywhere. Experimental: not checked against real data.</p></div>
     <div class="card"><h2>Vehicle arrivals per day</h2><div id="arrivals" class="chart"></div>
@@ -106,12 +111,14 @@
     <div class="card"><h2>Per week</h2><table id="weeks"></table></div>
     <div class="card"><h2>Rain and arrivals</h2><table id="weather"></table><p id="weathernote" class="muted"></p></div>
     <div class="card"><h2>Visits by zone</h2><table id="zones"></table></div>
-    <div class="card"><h2>Arrivals by hour of week</h2><div class="scroll"><table id="heatmap" class="heat"></table></div></div>
+    <div class="card"><h2>Arrivals by hour of week</h2><p class="swipe muted">Scroll sideways to see every hour.</p>
+      <div class="scroll"><table id="heatmap" class="heat"></table></div></div>
     <div class="card"><h2>Typical arrivals by hour of week</h2>
       <p id="baselinenote" class="muted"></p>
+      <p class="swipe muted">Scroll sideways to see every hour.</p>
       <div class="scroll"><table id="baseline" class="heat baseline" role="grid" aria-label="Typical arrivals in each hour of the week"></table></div>
       <p class="muted">Each cell is the median over earlier days with the same weekday. ? means the cell is still learning: fewer days than it needs. * means days were left out of it because a camera was down or silent in that hour. Experimental.</p></div>
-    <div class="card"><h2>Unusual days</h2><table id="anomalies"></table><p id="coverage" class="muted"></p></div>
+    <div class="card"><h2>Unusual days</h2><table id="anomalies" class="stack"></table><p id="coverage" class="muted"></p></div>
   </section>
 
   <section data-tab="History" hidden>
@@ -135,7 +142,7 @@
       <p id="histexport" hidden><button id="histcsv" type="button">Export CSV</button>
         <button id="histjsonl" type="button">Export JSONL</button> <span class="muted">All events of this selection, not only those listed.</span></p>
       <p id="histmsg" class="muted" aria-live="polite"></p>
-      <div class="scroll"><table id="histrows" aria-labelledby="histtitle"></table></div>
+      <div class="scroll"><table id="histrows" class="stack" aria-labelledby="histtitle"></table></div>
       <p><button id="histmore" type="button" hidden>Load more</button></p></div>
   </section>
 
@@ -152,22 +159,24 @@
 
   <section data-tab="Admin" hidden>
     <div class="card"><h2>Storage</h2><table id="storage"></table></div>
-    <div class="card"><h2>Nodes</h2><div class="scroll"><table id="nodes"></table></div>
+    <div class="card"><h2>Nodes</h2><div class="scroll"><table id="nodes" class="stack"></table></div>
       <p id="nodemsg" class="error" role="alert"></p>
       <div id="diagnostic" role="region" aria-live="polite"></div>
-      <div id="forgottenbox" hidden><h3>Forgotten nodes</h3><div class="scroll"><table id="forgotten"></table></div>
+      <div id="forgottenbox" hidden><h3>Forgotten nodes</h3><div class="scroll"><table id="forgotten" class="stack"></table></div>
         <p class="muted">Listed again as soon as they send anything. Their stored events were kept.</p></div></div>
-    <div class="card"><h2>Adapters</h2><div class="scroll"><table id="adapters"></table></div>
-      <p class="muted">Admins can switch an adapter the node already has on or off; it applies as soon as the node gets the command. New adapters, sources and privacy masks are set in the node's <code>edge.toml</code>.</p>
+    <div class="card"><h2>Sensors and their adapters</h2><div class="scroll"><table id="adapters" class="stack"></table></div>
+      <p class="muted admin">Disable or Enable switches a sensor the node already has; it applies as soon as the node gets the command. New sensors, sources and privacy masks are set in the node's <code>edge.toml</code>.</p>
       <p id="cmdmsg" class="muted"></p>
-      <h3>Result of the last settings change, per node</h3><div class="scroll"><table id="pushresults"></table></div>
-      <h3>Settings sent to nodes</h3><div class="scroll tall"><table id="commands"></table></div></div>
-    <div class="card"><h2>Retention (days)</h2><form id="retention" class="row"></form><p id="retentionmsg" class="muted"></p></div>
+      <h3>Result of the last settings change, per node</h3><div class="scroll"><table id="pushresults" class="stack"></table></div>
+      <h3>Settings sent to nodes</h3><div class="scroll tall"><table id="commands" class="stack"></table></div></div>
+    <div class="card"><h2>How long data is kept, in days</h2>
+      <p class="muted">Short-term: radio spectra, household presence, and what nodes and cameras say about themselves. Standard: what the sensors measured and saw. Long-term: sensor failures. Very short-lived data comes only from the lab.</p>
+      <form id="retention" class="row"></form><p id="retentionmsg" class="muted"></p></div>
     <div class="card admin" id="privacycontrols"><h2>Privacy controls</h2>
       <h3>Retention level</h3>
       <form id="levelform" class="row"><label>Level <select id="levelpick" name="level"></select></label><button>Apply</button></form>
       <p id="levelmsg" class="muted"></p>
-      <h3>Consent deadlines</h3><div class="scroll"><table id="consents"></table></div>
+      <h3>Consent deadlines</h3><div class="scroll"><table id="consents" class="stack"></table></div>
       <p class="muted">When a deadline passes, the node is told to stop that sensor. Renewing sets a new deadline; it does not switch the sensor back on.</p>
       <p id="consentmsg" class="muted"></p>
       <h3>Forget</h3>
@@ -189,12 +198,15 @@
         <button type="button" id="delete" class="danger">Delete</button>
       </form>
       <p id="datamsg" class="muted" aria-live="polite"></p></div>
-    <div class="card admin"><h2>Audit log</h2><p id="chain"></p><div class="scroll tall"><table id="audit"></table></div></div>
-    <div class="card"><h2>Lab</h2><p id="lab"></p></div>
+    <div class="card admin"><h2>Audit log</h2><p id="chain"></p>
+      <p><label><input type="checkbox" id="auditraw"> Show the records as they are stored</label></p>
+      <div class="scroll tall"><table id="audit" class="stack"></table></div></div>
+    <div class="card"><h2>Profile</h2><p id="lab"></p></div>
   </section>
 </main>
 <script src="/static/alerts.js"></script>
 <script src="/static/places.js"></script>
+<script src="/static/names.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
