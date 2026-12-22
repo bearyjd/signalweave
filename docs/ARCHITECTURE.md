@@ -431,6 +431,11 @@ and is still there.
    subtract from the bucket, so no delete path (retention, range deletion, raw SQL, a process running older code)
    can leave it behind. **A rollup row exists only while at least one of its source events exists, and it is removed
    in the same transaction as the last one.** `secure_delete` and the WAL truncation cover it: it is the same database.
+   *Exception since 2026-12-22, SQLite only:* a range deletion and the retention sweep hold the write lock, drop the
+   delete trigger, subtract the doomed events from their buckets in one statement, delete them and create the trigger
+   again, all in one transaction. No other connection can write while the trigger is missing, and a failure at any
+   point rolls the trigger back with the rest. A new bulk delete must go through `CoreService._delete_matching` or
+   leave the trigger alone. PostgreSQL always uses its trigger.
 4. *Events are never updated or replaced.* The triggers rely on this. Code that did `UPDATE events` or
    `INSERT OR REPLACE` would need triggers of its own.
 5. *Backfill once, by core.* A database without the `rollup_weather` setting is rebuilt from its events when core
