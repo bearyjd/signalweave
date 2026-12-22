@@ -1,0 +1,14 @@
+3004467110e2b2790c8f6128f998c2149905a88eed91a87f11af3db524d60c65  /home/user/.config/Nuand/bladeRF/hostedxA9.rbf
+	libbladeRF.so.2 => /home/user/.local/opt/signalweave-radio-2025.10/runtime/usr/lib/aarch64-linux-gnu/libbladeRF.so.2 (0x00007ffedab30000)
+1000000.0 False 1 1.0
+2000000.0 False 1 1.0
+5000000.0 False 1 1.0
+rf.band_power ['uncalibrated']
+rf.spectrum ['uncalibrated']
+rate=1000000 reads=122 samples=3997696 gaps=0 overruns=0 short=0 status=0
+rate=2000000 reads=244 samples=7995392 gaps=0 overruns=0 short=0 status=0
+rate=5000000 reads=610 samples=19988480 gaps=0 overruns=0 short=0 status=0
+rate=10000000 reads=1221 samples=40009728 gaps=0 overruns=0 short=0 status=0
+rate=20000000 reads=2443 samples=80052224 gaps=0 overruns=0 short=0 status=0
+rate=30000000 reads=3664 samples=120061952 gaps=0 overruns=0 short=0 status=0
+throttled=0x0

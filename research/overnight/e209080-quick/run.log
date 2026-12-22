@@ -1,0 +1,30 @@
+2026-12-20T23:36:41Z run 20261220T233641Z-quick against user@192.168.1.184; output /home/user/workspace/bearyjd/signalweave/research/overnight/e209080-quick
+2026-12-20T23:36:41Z === preflight: preflight checks
+2026-12-20T23:36:58Z === preflight: PASS
+2026-12-20T23:36:58Z === b1: B1 bladeRF identify
+2026-12-20T23:37:01Z === b1: PASS
+2026-12-20T23:37:01Z === b9: B9 power and thermal
+2026-12-20T23:37:02Z B9 idle 20 s
+2026-12-20T23:37:23Z B9 load: 4 busy processes for 40 s
+2026-12-20T23:38:25Z B9 cooldown 15 s
+2026-12-20T23:38:52Z === b9: PASS
+2026-12-20T23:38:52Z === b2: B2 receive-only sweep
+2026-12-20T23:38:52Z B2 1 MSPS for 15 s
+2026-12-20T23:39:17Z B2 5 MSPS for 15 s
+2026-12-20T23:39:42Z B2 10 MSPS for 15 s
+2026-12-20T23:40:07Z B2 20 MSPS for 15 s
+2026-12-20T23:40:33Z B2 30 MSPS for 15 s
+2026-12-20T23:40:58Z === b2: FAIL
+2026-12-20T23:40:58Z === b3: B3 spectrum aggregation cost
+2026-12-20T23:41:00Z === b3: PASS
+2026-12-20T23:41:00Z === b8_b10: B8/B10 broker outages and edge kill
+2026-12-20T23:41:16Z B8/B10: baseline 60 s of flow
+2026-12-20T23:42:17Z outage 1: broker stopped for 40 s
+2026-12-20T23:42:58Z outage 1: broker started; backlog during outage 0
+2026-12-20T23:43:04Z outage 2 + edge SIGKILL: broker stopped for 40 s (edge will be SIGKILLed half way)
+2026-12-20T23:43:44Z outage 2 + edge SIGKILL: broker started; backlog during outage 8
+2026-12-20T23:44:21Z === b8_b10: FAIL
+2026-12-20T23:44:21Z === soak: soak: edge + bladeRF receive
+2026-12-20T23:44:21Z soak: 90 s with bladeRF receiving at 10 MSPS, edge on the Pi, broker outage every 45 s
+2026-12-20T23:46:36Z === soak: PASS
+2026-12-20T23:46:36Z done: /home/user/workspace/bearyjd/signalweave/research/overnight/e209080-quick/SUMMARY.md

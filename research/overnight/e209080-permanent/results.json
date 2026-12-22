@@ -1,0 +1,443 @@
+{
+  "finished": "2026-12-21T05:08:36Z",
+  "host": "user@192.168.1.184",
+  "pi_start": {
+    "arm_hz": 1500016128,
+    "epoch": 1797812288,
+    "ext5v_v": 5.13488,
+    "load1": 0.06,
+    "temp_c": 48.8,
+    "throttled": 0
+  },
+  "quick": false,
+  "run_id": "20261221T001757Z",
+  "stages": {
+    "b1": {
+      "finished": "2026-12-21T00:18:15Z",
+      "info": {
+        "board": "Nuand bladeRF 2.0 (bladerf2)",
+        "cli": "1.10.0-0.2025.10-2",
+        "firmware": "2.6.0-git-09c82087",
+        "flash": "128 Mbit",
+        "fpga": "0.16.0 (configured by USB host)",
+        "fpga_size": "301 KLE",
+        "libbladerf": "2.6.0-0.2025.10-2",
+        "serial": "REDACTED",
+        "usb_speed": "SuperSpeed"
+      },
+      "note": "FPGA image 0.16.0 loaded by the host from ~/.config/Nuand/bladeRF (volatile, host image persisted)",
+      "seconds": 1,
+      "status": "PASS",
+      "title": "B1 bladeRF identify"
+    },
+    "b2": {
+      "finished": "2026-12-21T01:52:49Z",
+      "note": "INCONCLUSIVE when the delivered rate is not the requested rate: 'zero overruns at the rate we advertise' cannot be claimed until that is explained",
+      "runs": {
+        "1000000": {
+          "intervals": 59,
+          "notes": [],
+          "rate_spread_percent": 0.0,
+          "reasons": [
+            "9156 gaps over 50 ms (longest 0.0658 s)"
+          ],
+          "result": {
+            "actual_rate": 1000000,
+            "bandwidth": 800000,
+            "buffers": 9156,
+            "clock_factor": 1.0,
+            "cpu_percent_of_one_core": 0.3,
+            "cpu_s": 1.89,
+            "delivered_msps": 1.0,
+            "expected_samples": 600049823,
+            "format": "SC16_Q11",
+            "frequency": 915000000,
+            "gain_db": 30,
+            "gaps_over_50ms": 9156,
+            "max_gap_s": 0.0658,
+            "missing_percent": 0.0,
+            "read_errors": 0,
+            "requested_rate": 1000000,
+            "samples": 600047616,
+            "samples_missing": 0,
+            "stopped_early": false,
+            "wall_s": 600.05
+          },
+          "verdict": "FAIL"
+        },
+        "10000000": {
+          "intervals": 59,
+          "notes": [],
+          "rate_spread_percent": 0.03,
+          "reasons": [],
+          "result": {
+            "actual_rate": 10000000,
+            "bandwidth": 8000000,
+            "buffers": 91553,
+            "clock_factor": 1.0,
+            "cpu_percent_of_one_core": 2.6,
+            "cpu_s": 15.63,
+            "delivered_msps": 10.0,
+            "expected_samples": 6000039722,
+            "format": "SC16_Q11",
+            "frequency": 915000000,
+            "gain_db": 30,
+            "gaps_over_50ms": 0,
+            "max_gap_s": 0.0098,
+            "missing_percent": 0.0,
+            "read_errors": 0,
+            "requested_rate": 10000000,
+            "samples": 6000017408,
+            "samples_missing": 0,
+            "stopped_early": false,
+            "wall_s": 600.0
+          },
+          "verdict": "PASS"
+        },
+        "20000000": {
+          "intervals": 59,
+          "notes": [],
+          "rate_spread_percent": 0.03,
+          "reasons": [],
+          "result": {
+            "actual_rate": 20000000,
+            "bandwidth": 16000000,
+            "buffers": 183105,
+            "clock_factor": 1.0,
+            "cpu_percent_of_one_core": 5.1,
+            "cpu_s": 30.71,
+            "delivered_msps": 20.0,
+            "expected_samples": 12000013894,
+            "format": "SC16_Q11",
+            "frequency": 915000000,
+            "gain_db": 30,
+            "gaps_over_50ms": 0,
+            "max_gap_s": 0.0059,
+            "missing_percent": 0.0,
+            "read_errors": 0,
+            "requested_rate": 20000000,
+            "samples": 11999969280,
+            "samples_missing": 0,
+            "stopped_early": false,
+            "wall_s": 600.0
+          },
+          "verdict": "PASS"
+        },
+        "30000000": {
+          "intervals": 59,
+          "notes": [],
+          "rate_spread_percent": 0.03,
+          "reasons": [],
+          "result": {
+            "actual_rate": 30000000,
+            "bandwidth": 24000000,
+            "buffers": 274658,
+            "clock_factor": 1.0,
+            "cpu_percent_of_one_core": 7.6,
+            "cpu_s": 45.36,
+            "delivered_msps": 30.0,
+            "expected_samples": 18000053871,
+            "format": "SC16_Q11",
+            "frequency": 915000000,
+            "gain_db": 30,
+            "gaps_over_50ms": 0,
+            "max_gap_s": 0.0055,
+            "missing_percent": 0.0,
+            "read_errors": 0,
+            "requested_rate": 30000000,
+            "samples": 17999986688,
+            "samples_missing": 0,
+            "stopped_early": false,
+            "wall_s": 600.0
+          },
+          "verdict": "PASS"
+        },
+        "5000000": {
+          "intervals": 59,
+          "notes": [],
+          "rate_spread_percent": 0.02,
+          "reasons": [],
+          "result": {
+            "actual_rate": 5000000,
+            "bandwidth": 4000000,
+            "buffers": 45777,
+            "clock_factor": 1.0,
+            "cpu_percent_of_one_core": 1.3,
+            "cpu_s": 7.97,
+            "delivered_msps": 5.0,
+            "expected_samples": 3000052689,
+            "format": "SC16_Q11",
+            "frequency": 915000000,
+            "gain_db": 30,
+            "gaps_over_50ms": 0,
+            "max_gap_s": 0.0142,
+            "missing_percent": 0.0,
+            "read_errors": 0,
+            "requested_rate": 5000000,
+            "samples": 3000041472,
+            "samples_missing": 0,
+            "stopped_early": false,
+            "wall_s": 600.01
+          },
+          "verdict": "PASS"
+        }
+      },
+      "seconds": 3247,
+      "status": "FAIL",
+      "sysmon": {
+        "arm_hz_max": 1700024448,
+        "arm_hz_min": 1500012800,
+        "ext5v_max_v": 5.159,
+        "ext5v_min_v": 5.1121,
+        "load1_max": 0.22,
+        "samples": 324,
+        "temp_max_c": 51.0,
+        "temp_mean_c": 47.7,
+        "temp_min_c": 45.0,
+        "throttled_first": "0x0",
+        "throttled_new_bits": "0x0",
+        "throttled_seen": "0x0"
+      },
+      "title": "B2 receive-only sweep"
+    },
+    "b3": {
+      "default_bands": 2,
+      "default_config_core_fraction": 0.0038,
+      "finished": "2026-12-21T01:52:51Z",
+      "input": "synthetic complex64 noise",
+      "note": "criterion: under 50% of one core; synthetic input, radio read not included",
+      "rows": [
+        {
+          "averages": 64,
+          "core_fraction_default_bands_1hz": 0.0038,
+          "core_fraction_one_band_1hz": 0.0019,
+          "fft_size": 1024,
+          "median_ms": 1.92,
+          "p95_ms": 1.96,
+          "samples": 65536
+        },
+        {
+          "averages": 64,
+          "core_fraction_default_bands_1hz": 0.0157,
+          "core_fraction_one_band_1hz": 0.0078,
+          "fft_size": 4096,
+          "median_ms": 7.84,
+          "p95_ms": 7.88,
+          "samples": 262144
+        },
+        {
+          "averages": 512,
+          "core_fraction_default_bands_1hz": 0.0275,
+          "core_fraction_one_band_1hz": 0.0137,
+          "fft_size": 1024,
+          "median_ms": 13.74,
+          "p95_ms": 13.78,
+          "samples": 524288
+        }
+      ],
+      "seconds": 1,
+      "status": "PASS",
+      "title": "B3 spectrum aggregation cost"
+    },
+    "b8_b10": {
+      "events_produced": 90,
+      "finished": "2026-12-21T02:07:47Z",
+      "not_run": "pulling the network cable (needs a person at the cable or sudo for `ip link`)",
+      "seconds": 896,
+      "status": "PASS",
+      "steps": [
+        {
+          "acked_missing": 0,
+          "examples": [],
+          "in_core": 62,
+          "ok": true,
+          "produced": 62,
+          "produced_missing": 0,
+          "step": "baseline"
+        },
+        {
+          "backlog_before": 0,
+          "backlog_during": 7,
+          "delivery": {
+            "acked_missing": 0,
+            "examples": [],
+            "in_core": 69,
+            "ok": true,
+            "produced": 69,
+            "produced_missing": 0
+          },
+          "drained_after_s": 6,
+          "kill_edge": false,
+          "label": "outage 1",
+          "ok": true,
+          "reasons": []
+        },
+        {
+          "backlog_before": 0,
+          "backlog_during": 21,
+          "delivery": {
+            "acked_missing": 0,
+            "examples": [],
+            "in_core": 90,
+            "ok": true,
+            "produced": 90,
+            "produced_missing": 0
+          },
+          "drained_after_s": 5,
+          "kill_edge": true,
+          "label": "outage 2 + edge SIGKILL",
+          "ok": true,
+          "reasons": []
+        },
+        {
+          "acked_missing": 0,
+          "examples": [],
+          "in_core": 90,
+          "ok": true,
+          "produced": 90,
+          "produced_missing": 0,
+          "step": "final"
+        }
+      ],
+      "title": "B8/B10 broker outages and edge kill"
+    },
+    "b9": {
+      "cooldown": {
+        "arm_hz_max": 1500022656,
+        "arm_hz_min": 1500012800,
+        "ext5v_max_v": 5.14292,
+        "ext5v_min_v": 5.12282,
+        "load1_max": 2.64,
+        "samples": 31,
+        "temp_max_c": 55.4,
+        "temp_mean_c": 50.5,
+        "temp_min_c": 47.7,
+        "throttled_first": "0x0",
+        "throttled_new_bits": "0x0",
+        "throttled_seen": "0x0"
+      },
+      "finished": "2026-12-21T00:58:42Z",
+      "idle": {
+        "arm_hz_max": 1500022656,
+        "arm_hz_min": 1500012800,
+        "ext5v_max_v": 5.14024,
+        "ext5v_min_v": 5.12282,
+        "load1_max": 0.08,
+        "samples": 30,
+        "temp_max_c": 48.8,
+        "temp_mean_c": 47.1,
+        "temp_min_c": 45.5,
+        "throttled_first": "0x0",
+        "throttled_new_bits": "0x0",
+        "throttled_seen": "0x0"
+      },
+      "load": {
+        "arm_hz_max": 2400037120,
+        "arm_hz_min": 1500012800,
+        "ext5v_max_v": 5.15364,
+        "ext5v_min_v": 5.12818,
+        "load1_max": 4.24,
+        "samples": 181,
+        "temp_max_c": 66.4,
+        "temp_mean_c": 64.3,
+        "temp_min_c": 54.9,
+        "throttled_first": "0x0",
+        "throttled_new_bits": "0x0",
+        "throttled_seen": "0x0"
+      },
+      "load_seconds": 1800,
+      "note": "4 busy processes on 4 cores; no fan information recorded",
+      "reasons": [],
+      "seconds": 2427,
+      "status": "PASS",
+      "title": "B9 power and thermal"
+    },
+    "preflight": {
+      "finished": "2026-12-21T00:18:13Z",
+      "first_sample": {
+        "arm_hz": 1500016128,
+        "epoch": 1797812288,
+        "ext5v_v": 5.13488,
+        "load1": 0.06,
+        "temp_c": 48.8,
+        "throttled": 0
+      },
+      "pi": [
+        "pico",
+        "up 4 days, 20 hours, 32 minutes",
+        "throttled=0x0",
+        "temp=48.8'C",
+        "/dev/mmcblk0p2  117G  6.9G  106G   7% /",
+        "rxbench-ok",
+        "venv-ok",
+        "1"
+      ],
+      "seconds": 16,
+      "status": "PASS",
+      "title": "preflight checks"
+    },
+    "soak": {
+      "delivery": {
+        "acked_missing": 0,
+        "examples": [],
+        "in_core": 891,
+        "ok": true,
+        "produced": 891,
+        "produced_missing": 0
+      },
+      "edge_restarts": 0,
+      "edge_rss_kb": "37856",
+      "finished": "2026-12-21T05:08:36Z",
+      "note": "partial B4: bladeRF receive + edge process only; no camera, no GPS; check the delivered-rate ratio in the raw receive counts",
+      "outages": [
+        {
+          "backlog_before": 0,
+          "backlog_during": 7,
+          "drained_after_s": 6,
+          "kill_edge": false,
+          "label": "soak outage 1",
+          "ok": true,
+          "reasons": []
+        },
+        {
+          "backlog_before": 0,
+          "backlog_during": 6,
+          "drained_after_s": 16,
+          "kill_edge": false,
+          "label": "soak outage 2",
+          "ok": true,
+          "reasons": []
+        }
+      ],
+      "reasons": [],
+      "rx_chunk_verdicts": [
+        "PASS",
+        "PASS",
+        "PASS",
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "rx_chunks": 6,
+      "seconds": 10849,
+      "snapshots": 482,
+      "status": "PASS",
+      "sysmon": {
+        "arm_hz_max": 2400037120,
+        "arm_hz_min": 1500012800,
+        "ext5v_max_v": 5.16972,
+        "ext5v_min_v": 5.10138,
+        "load1_max": 0.34,
+        "samples": 1082,
+        "temp_max_c": 50.5,
+        "temp_mean_c": 47.7,
+        "temp_min_c": 45.0,
+        "throttled_first": "0x0",
+        "throttled_new_bits": "0x0",
+        "throttled_seen": "0x0"
+      },
+      "title": "soak: edge + bladeRF receive"
+    }
+  },
+  "started": "2026-12-21T00:17:57Z"
+}

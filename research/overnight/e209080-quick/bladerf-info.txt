@@ -1,0 +1,21 @@
+[INFO @ host/libraries/libbladeRF/src/helpers/version.c:79] Firmware version (v2.6.0) is newer than entries in libbladeRF's compatibility table. Please update libbladeRF if problems arise.
+
+  bladeRF-cli version:        1.9.0-0.2024.05-1
+  libbladeRF version:         2.5.0-0.2024.05-1
+
+  Firmware version:           2.6.0-git-09c82087
+  FPGA version:               0.14.0 (configured by USB host)
+
+
+  Board:                    Nuand bladeRF 2.0 (bladerf2)
+  Serial #:                 REDACTED
+  VCTCXO DAC calibration:   0x1e4f
+  FPGA size:                301 KLE
+  FPGA loaded:              yes
+  Flash size:               128 Mbit
+  USB bus:                  2
+  USB address:              2
+  USB speed:                SuperSpeed
+  Backend:                  libusb
+  Instance:                 0
+

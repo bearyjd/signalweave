@@ -1,0 +1,2 @@
+{"t": 10.0, "buffers": 6105, "samples": 400097280, "interval_msps": 40.004, "max_gap_s": 0.0017, "gaps_over_50ms": 0, "errors": 0}
+{"t": 20.0, "buffers": 12209, "samples": 800129024, "interval_msps": 40.000, "max_gap_s": 0.0023, "gaps_over_50ms": 0, "errors": 0}

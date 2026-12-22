@@ -1,0 +1,1 @@
+{"first_run": {"state": "simulated", "next_step": "enable_real", "sensors": {"simulated": 4, "real": 0}, "events_24h": {"real": 0, "simulated": 38}}, "visible_badges": 4, "live_pi_sensors": 4, "feed_rows": 23}
