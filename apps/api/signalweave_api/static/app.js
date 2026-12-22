@@ -1520,6 +1520,7 @@ for (const [id, format] of Object.entries(EXPORTS)) {
   };
 }
 $("#delete").onclick = async () => {
+  $("#datamsg").textContent = "";  // what an earlier export or delete said
   let r;
   try { r = await range(); }
   catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = `Nothing was deleted: ${e.message}.`; return; }
