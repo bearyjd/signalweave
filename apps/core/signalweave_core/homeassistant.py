@@ -100,18 +100,18 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
     standing = values["attention_errors"] or values["attention_warnings"] or values["advisories"]
     out.append((f"{PREFIX}/{ATTENTION_PROBLEM}", "ON" if standing else "OFF"))
     latest: dict[str, dict] = {}
-    refs: set[str] = set()
+    newest: dict[str, dict] = {}  # from any node: a withdrawal is not undone by forgetting the node that sent it
     forgotten = core.forgotten_nodes()
     for e in core.events("presence.enrolled_device", synthetic=False):
-        refs.add(e["metadata"]["enrollment_ref"])
+        newest[e["metadata"]["enrollment_ref"]] = e["metadata"]
         if e["node_id"] not in forgotten:
             latest[e["metadata"]["enrollment_ref"]] = e["metadata"]
-    for ref in sorted(refs):
-        meta = latest.get(ref)
+    for ref in sorted(newest):
+        meta = None if newest[ref].get("withdrawn") else latest.get(ref)
         uid = f"signalweave_presence_{ref}"
         config_topic, state_topic = f"homeassistant/binary_sensor/{uid}/config", f"{PREFIX}/presence/{ref}"
-        # an empty retained message removes the entity and its last state: a withdrawn device, or one that only
-        # forgotten nodes reported (that state is not current; it comes back when a node reports it again)
+        # an empty retained message removes the entity and its last state: a device whose newest report from any node
+        # is a withdrawal, or one that only forgotten nodes reported (not current; back when a node reports it again)
         if meta is None or meta.get("withdrawn"):
             out += [(config_topic, ""), (state_topic, "")]
             continue

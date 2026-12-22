@@ -341,3 +341,19 @@ def test_a_forgotten_node_does_not_clear_a_device_a_live_node_still_reports(core
     sent = dict(homeassistant.messages(core, at(3600), ZoneInfo("UTC")))
     assert sent["signalweave/v1/state/presence/phone"] == "ON"
     assert sent["homeassistant/binary_sensor/signalweave_presence_phone/config"] != ""
+
+
+def test_a_withdrawal_stays_in_force_after_its_node_is_forgotten(core):
+    from zoneinfo import ZoneInfo
+
+    from signalweave_core import homeassistant
+    att = gone(core)
+    for node, when, meta in (("n1", 0, {"present": True}), ("n2", 100, {"present": False, "withdrawn": True})):
+        e = make_event(sensor_id="p1", node_id=node, event_type="presence.enrolled_device", when=at(when),
+                       adapter="ble", synthetic=False, event_id=f"nf-withdrawn-{node}",
+                       metadata={"enrollment_ref": "phone", **meta})
+        assert core.ingest(json.dumps(e.to_dict()), at(when)) == "accepted"
+    att.forget("n2", at(3600), "admin")
+    sent = dict(homeassistant.messages(core, at(3600), ZoneInfo("UTC")))
+    assert sent["signalweave/v1/state/presence/phone"] == ""
+    assert sent["homeassistant/binary_sensor/signalweave_presence_phone/config"] == ""
