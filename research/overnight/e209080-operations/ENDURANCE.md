@@ -31,7 +31,8 @@ continuity independently.
 
 ## Strict adapter checks
 
-At 1, 5, 10 and 20 MSPS the short SoapySDR check passed, with no repetition or overflow.
+At 1, 5, 10 and 20 MSPS the short SoapySDR check passed, with no repetition or overflow
+([strict-*.jsonl](series/), [controller log](series/first-controller.log), which ends in the 30 MSPS refusal).
 At 30 MSPS both the read and the adapter poll flagged overflow. The qualification stopped.
 [Three further cycles](repeat.log) reproduced the 30 MSPS failure every time, while 20 and
 1 MSPS passed each time. The direct libbladeRF benchmark is a different read path. Its clean
@@ -49,7 +50,7 @@ accuracy can be inferred. No frames, positions, identities or RF samples were sa
 Peak poll durations were 1.454 ms for GPS, 0.395 ms for SDR and 0.770 ms for camera. The
 sensor worker reached 140,048 KiB peak RSS. Peak temperature was 50.7°C with zero throttle
 flags and zero reported queue losses. The [parallel synthetic delivery check](rehearsal.delivery)
-verified 235 distinct spool IDs, including 170 from earlier trials. The final backlog and
+verified 235 distinct spool IDs, 170 of them already present at its first check. The final backlog and
 missing counts were both zero.
 
 The 24-hour stage started at 05:31:23 UTC. Only the GPS and receive-only SDR workers continue

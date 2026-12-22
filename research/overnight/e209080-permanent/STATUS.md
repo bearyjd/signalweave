@@ -22,7 +22,8 @@
 
 - 20 MSPS **PASS**. Delivered 20.0 MSPS. 
 
-- 30 MSPS **PASS**. Delivered 30.0 MSPS. 
+- 30 MSPS **PASS**. Delivered 30.0 MSPS. This is the direct libbladeRF read path only; through SoapySDR, which the
+  adapter uses, 30 MSPS fails on overflow ([operations](../e209080-operations/ENDURANCE.md)).
 
 At 1 MSPS the 65,536-sample read spans 65.536 ms. The 50 ms gate remains unchanged. Its result alone cannot establish sample loss.
 

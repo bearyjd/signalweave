@@ -1,0 +1,19 @@
+2026-12-21T04:08:37.265063+00:00 waiting for endurance and corrected run
+2026-12-21T04:22:08.040533+00:00 waiting for endurance and corrected run
+2026-12-21T05:19:15.015663+00:00 strict passed 1
+2026-12-21T05:19:19.885676+00:00 strict passed 5
+2026-12-21T05:19:24.705263+00:00 strict passed 10
+2026-12-21T05:19:28.974192+00:00 strict passed 20
+{"elapsed_s": 0.49, "distinct_verified": 170, "pending": 0, "missing": 0}
+2026-12-21T05:19:33.144757+00:00 final snapshot reached
+Traceback (most recent call last):
+  File "/tmp/sw-ops-runs/series2.py", line 88, in <module>
+    remote('source ~/sw-ops-e209080/profile; timeout 160 "$PY" -P sdr_rate_check.py --strict --msps '+str(rate),timeout=175,stdout=f,stderr=sp.DEVNULL)
+    ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/sw-ops-runs/series2.py", line 16, in remote
+    return sp.run(ssh+[command],check=True,timeout=timeout,**kw)
+           ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/subprocess.py", line 578, in run
+    raise CalledProcessError(retcode, process.args,
+                             output=stdout, stderr=stderr)
+subprocess.CalledProcessError: Command '['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', '-o', 'ConnectTimeout=8', 'user@192.168.1.184', 'source ~/sw-ops-e209080/profile; timeout 160 "$PY" -P sdr_rate_check.py --strict --msps 30']' returned non-zero exit status 1.
