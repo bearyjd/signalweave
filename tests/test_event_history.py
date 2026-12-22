@@ -2,7 +2,9 @@
 it for a viewer that only operators may see."""
 import csv
 import io
+import itertools
 import json
+import re
 import shutil
 import subprocess
 from datetime import date, datetime, timedelta, timezone
@@ -177,29 +179,113 @@ def test_every_filter_narrows_and_they_combine():
         "zones": ["Drive", "Street"], "nodes": ["porch", "yard"], "sensors": ["porch-cam", "yard-cam"]}
 
 
+COMBOS = [dict(zip(("event_type", "node", "sensor", "zone", "synthetic", "exclude"), values, strict=True))
+          for values in itertools.product((None, "weather.observation", "node.status", "sensor.health"),
+                                          (None, "porch"), (None, "porch-cam"), (None, "Drive"), (None, True),
+                                          ((), OPERATOR_ONLY))]
+
+
 @pytest.mark.sqlite_only("reads SQLite's query plan")
-def test_the_queries_use_an_index():
+def test_every_filter_reads_in_order_from_an_index_that_ends_in_the_time():
     core = CoreService()
     store(core, ev(DAY))
-    seen = []
+    seen, queries = [], []
     core.db.set_trace_callback(seen.append)
-    combos = [{}, {"event_type": "weather.observation"}, {"zone": "Drive"}, {"node": "porch"},
-              {"node": "porch", "sensor": "porch-wx"}, {"exclude": OPERATOR_ONLY}, {"synthetic": True}]
-    for kw in combos:
+    for kw in COMBOS:
         sel = Selection(ALL.since, ALL.until, **kw)
+        index = ("ix_events_sensor_ts" if sel.node and sel.sensor else "ix_events_type_ts" if sel.event_type
+                 else "ix_events_ts")
+        seen.clear()
         for newest_first in (False, True):
             history.page(core, sel, 10, newest_first=newest_first)
             history.page(core, sel, 10, newest_first=newest_first, position=Position(0, 5, sel.where()[1][0], 1))
         history.choices(core, sel)
         list(history.batches(core, sel))
+        mine = [(q, index) for q in seen if q.startswith("SELECT")]
+        assert len(mine) >= 8, kw
+        queries += mine
     core.db.set_trace_callback(None)
-    seen = [q for q in seen if q.startswith("SELECT")]
-    assert len(seen) >= len(combos) * 8
-    for q in seen:
+    for q, index in queries:
         plan = " / ".join(r[3] for r in core.db.execute("EXPLAIN QUERY PLAN " + q))
-        assert "SEARCH events USING" in plan and "INDEX ix_events_" in plan and "SCAN" not in plan, (q, plan)
-        if "ORDER BY" in q and "event_type=" not in q and "node_id=" not in q:
-            assert "TEMP B-TREE" not in plan, (q, plan)  # the time index gives the order: a page reads only its rows
+        # both ends of the time range bound the index: a node's or a type's other days are not read
+        assert re.match(r"SEARCH events USING (COVERING )?INDEX " + index
+                        + r"(_syn)? \(([a-z_]+=\? AND )*ts>\? AND ts<\?\)", plan), (q, plan)
+        assert "SCAN" not in plan, (q, plan)
+        if "ORDER BY" in q:
+            assert "TEMP B-TREE" not in plan, (q, plan)  # the index gives the order: a page reads only its rows
+
+
+def steps(core, work):
+    """How much SQLite works for `work()`, in units of 100 steps of its machine: unlike seconds, the same on a busy
+    host."""
+    n = [0]
+
+    def tick():
+        n[0] += 1
+    core.db.set_progress_handler(tick, 100)
+    try:
+        work()
+    finally:
+        core.db.set_progress_handler(None, 0)
+    return n[0]
+
+
+@pytest.fixture(scope="module")
+def forty_days():
+    """600 events a day for 40 days from one node with three sensors, written straight into the table."""
+    core = CoreService()
+    core.throwaway_data()
+    e = ev(DAY, eid="placeholder-id")
+    rows = []
+    for i in range(40 * 600):
+        t = DAY + timedelta(seconds=144 * i)
+        body = json.dumps({**e, "event_id": f"many-{i:06d}", "timestamp": format_ts(t)})
+        rows.append((f"many-{i:06d}", f"{t:%Y-%m-%dT%H:%M:%S}.000000Z", "porch", f"porch-{i % 3}", e["event_type"],
+                     e["stage"], "Drive", "standard", "operational", 1, format_ts(t), body))
+    with core.db:
+        core.db.executemany(core.storage.insert_event_sql, rows)
+    return core
+
+
+@pytest.mark.sqlite_only("counts SQLite's steps")
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("kw", [{"node": "porch"}, {"node": "porch", "sensor": "porch-1"}, {"sensor": "porch-1"},
+                                {"zone": "Drive"}, {"node": "porch", "event_type": "weather.observation"}])
+def test_a_filtered_day_costs_no_more_than_the_day_whatever_else_is_stored(forty_days, kw, newest_first):
+    day = DAY + timedelta(days=20)
+    since, until = format_ts(day), format_ts(day + timedelta(days=1))
+
+    def read(**kw):
+        page = history.page(forty_days, Selection(since, until, **kw), 50, newest_first=newest_first)
+        assert len(page.events) == 50
+    plain, filtered = steps(forty_days, read), steps(forty_days, lambda: read(**kw))
+    assert filtered < 3 * plain, (plain, filtered)
+
+
+@pytest.mark.sqlite_only("counts SQLite's steps")
+@pytest.mark.parametrize("kw", [{}, {"node": "porch"}, {"node": "porch", "sensor": "porch-1"}])
+def test_a_long_export_costs_as_much_per_event_as_a_short_one(forty_days, kw):
+    def export(days):
+        sel = Selection(format_ts(DAY), format_ts(DAY + timedelta(days=days)), **kw)
+        rows = sum(len(b) for b in history.batches(forty_days, sel, 50))
+        assert rows == days * 600 // (3 if "sensor" in kw else 1)
+    short, long = steps(forty_days, lambda: export(5)), steps(forty_days, lambda: export(40))
+    assert long < 8 * 1.5 * short, (short, long)
+
+
+@pytest.mark.sqlite_only("counts SQLite's steps")
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_a_page_deep_in_a_list_costs_no_more_than_an_early_one(forty_days, newest_first):
+    sel = Selection(format_ts(DAY), format_ts(DAY + timedelta(days=40)))
+    pages, at, more = [], None, True
+    while more:
+        def read():
+            nonlocal at, more
+            page = history.page(forty_days, sel, 1000, newest_first=newest_first, position=at)
+            at, more = page.position, page.more
+        pages.append(steps(forty_days, read))
+    assert len(pages) == 24  # the first also counts the list, the last looks for later arrivals
+    assert max(pages[2:-1]) < 1.5 * pages[1], pages
 
 
 # -- days

@@ -26,6 +26,9 @@ class SignedOut extends Error { constructor() { super("signed out"); } }
 const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
 const rethrowSignedOut = (e) => { if (e instanceof SignedOut) throw e; };  // for a failure the caller shows itself
 
+// A newer load of the same view has started, and this one drew nothing: it says nothing about how current the view is.
+class Superseded extends Error { constructor() { super("a newer load has started"); } }
+
 // The server refused, failed or could not be reached. Its message is fit to show.
 class LoadError extends Error {}
 const ANSWER_MS = 60000;  // a read that takes longer counts as failed, or old figures would look current for ever
@@ -719,7 +722,7 @@ function bars(node, entries, open) {
 async function activity() {
   const n = ++activityGen, s = await activityData(), query = `source=${s.source}${zoneArg()}`;
   const [progress, digest] = await Promise.all([api(`/api/progress?days=90&${query}`), api(`/api/digest?${query}`)]);
-  if (n !== activityGen) return;  // a newer load owns the page; nothing is drawn before everything is here
+  if (n !== activityGen) throw new Superseded();  // a newer load owns the page; nothing is drawn before everything is here
   drawSource(s);
   drawProgress(progress);
   bars($("#arrivals"), Object.entries(s.arrivals_by_day), (day) => go("History", { day, type: "vision.vehicle.entered",
@@ -847,7 +850,7 @@ async function radio() {
     rfSource = mixed ? "real" : "all";
     if (data.source !== rfSource) data = await get(rfSource);
   }
-  if (n !== rfGen) return;
+  if (n !== rfGen) throw new Superseded();
   rfDrawn = data.source;
   $("#rfbar").hidden = !mixed; $("#rfpick").value = data.source;
   const box = $("#rf");
@@ -1149,7 +1152,14 @@ async function forgetBody() {
   if (v("zone")) body.zone = v("zone");
   return body;
 }
-function forgetReset() { forgetPlan = null; $("#forgetgo").disabled = true; }
+let forgetGen = 0;  // a count that was asked for before the form or its time zone changed must not arm Forget
+function forgetReset() { forgetPlan = null; forgetGen++; $("#forgetgo").disabled = true; }
+const forgetChanged = () => { forgetReset(); $("#forgetmsg").textContent = ""; };
+function forgetWhat({ since, until, sensor, zone }) {  // the request itself in words, not what the form says by now
+  const period = since && until ? `from ${when(since)} up to ${when(until)}` : since ? `from ${when(since)} on`
+    : until ? `up to ${when(until)}` : "of any time";
+  return [period, sensor && `sensor ${sensor}`, zone && `zone ${zone}`].filter(Boolean).join(", ");
+}
 
 const TABS = { Overview: overview, Activity: activity, History: eventHistory, Radio: radio, Admin: admin };
 // Overview shows what is happening now; Activity and Radio show hourly and daily quantities, a minute is enough. A list
@@ -1183,7 +1193,7 @@ async function load(view) {
   let error = null;
   try { await TABS[view](); }
   catch (e) {
-    if (e instanceof SignedOut) return true;
+    if (e instanceof SignedOut || e instanceof Superseded) return true;
     error = e;
   }
   if (mine !== session) return true;
@@ -1240,7 +1250,9 @@ function startSignIn(user) {
 const foreign = () => !!history.state?.signIn && history.state.signIn !== signIn;
 const cleanAddress = () => history.replaceState(null, "", location.pathname);
 function setUtc(on) {
-  utcTimes = on && me.timezone !== "UTC";
+  const utc = on && me.timezone !== "UTC";
+  if (utc !== utcTimes) forgetChanged();  // its dates now mean another period than the one that was counted
+  utcTimes = utc;
   $("#tzpick").value = utcTimes ? "UTC" : "";
   document.querySelectorAll(".zonename").forEach((n) => { n.textContent = `(${shownZone()})`; });
 }
@@ -1258,10 +1270,12 @@ function arrive() {  // at the address in the browser's bar
 }
 addEventListener("popstate", () => { if (me) arrive(); else if (foreign()) cleanAddress(); });
 $("#tzpick").onchange = (ev) => { setUtc(ev.target.value === "UTC"); go(tab, tab === "History" ? kept : {}, true); };
-function forgetPlaces() {
-  if (signIn || foreign()) cleanAddress();
+function forgetPlaces(keepAddress) {
+  if (!keepAddress) {
+    if (signIn || foreign()) cleanAddress();
+    try { sessionStorage.removeItem(SIGN_IN_KEY); } catch { /* nothing was kept */ }
+  }
   signIn = null; kept = {}; utcTimes = false; loadStates = {}; list = {}; listGen++;
-  try { sessionStorage.removeItem(SIGN_IN_KEY); } catch { /* nothing was kept */ }
   document.title = "SignalWeave";
   $("#tzpick").replaceChildren();
   document.querySelectorAll(".zonename").forEach((n) => n.replaceChildren());
@@ -1288,8 +1302,9 @@ async function eventHistory() {
     drawLoadState();
   }
   const [page, choices] = await Promise.all([api(`/api/history?${query}${zoneArg()}`),
-    api(`/api/history/choices?day=${day}${zoneArg()}`)]);
-  if (n !== listGen) return;
+    api(`/api/history/choices?day=${day}${zoneArg()}`)])
+    .catch((e) => { throw e instanceof LoadError && n !== listGen ? new Superseded() : e; });  // it was for another selection
+  if (n !== listGen) throw new Superseded();
   clearList();
   list = { key: query + zoneArg(), query, day, listed: 0, total: page.total, choices };
   drawChoices(choices);
@@ -1368,9 +1383,9 @@ for (const format of ["csv", "jsonl"]) {
 }
 
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
-function forget() {
+function forget(keepAddress) {
   forgetFirstRun();
-  forgetPlaces();
+  forgetPlaces(keepAddress);
   resetAlerts();
   $("#alertrules").reset();
   $("#alertrules details").open = false;
@@ -1397,13 +1412,15 @@ function forget() {
   zoneDraft = null;
 }
 
-function showLogin() {
+// keepAddress: nobody has signed out as far as this page knows. The address and the number of its sign-in stay, so that
+// a reload returns to it; whoever signs in as someone else gets another number, and the address is then not followed.
+function showLogin(keepAddress = false) {
   session += 1;
   shown += 1;  // a view still loading must not start its refresh timer
   clearInterval(timer);
   clearTimeout(poll);
   me = null;
-  forget();
+  forget(keepAddress);
   $("#login").hidden = false; $("#tabs").hidden = true; $("#who").hidden = true; $("#loadstate").hidden = true;
   document.querySelectorAll("section[data-tab]").forEach((s) => (s.hidden = true));
 }
@@ -1447,7 +1464,7 @@ $("#retention").onsubmit = async (ev) => {
   try { await api("/api/retention", { method: "PUT", body: JSON.stringify(days) }); $("#retentionmsg").textContent = "Saved."; }
   catch (e) { if (!(e instanceof SignedOut)) $("#retentionmsg").textContent = e.message; }
 };
-$("#forgetform").oninput = () => { forgetReset(); $("#forgetmsg").textContent = ""; };
+$("#forgetform").oninput = forgetChanged;
 $("#levelform").onsubmit = async (ev) => {
   ev.preventDefault();
   const level = $("#levelpick").value;
@@ -1473,17 +1490,20 @@ $("#levelform").onsubmit = async (ev) => {
 $("#forgetcount").onclick = async () => {
   forgetReset();
   if (!$("#forgetform").reportValidity()) return;
+  const mine = forgetGen;
   try {
     const body = await forgetBody();
+    if (mine !== forgetGen) return;
     const out = await api("/api/privacy/forget", { method: "POST", body: JSON.stringify(body) });
+    if (mine !== forgetGen) return;
     const kinds = Object.entries(out.by_type).map(([k, n]) => `${k}: ${n}`).join(", ");
     $("#forgetmsg").textContent = `${out.count} events match${kinds ? ` (${kinds})` : ""}. Nothing has been deleted. Not removed: ${(out.not_removed || []).join(" ")}`;
     if (out.count > 0) { forgetPlan = { body, count: out.count }; $("#forgetgo").disabled = false; }
-  } catch (e) { if (!(e instanceof SignedOut)) $("#forgetmsg").textContent = e.message; }
+  } catch (e) { if (!(e instanceof SignedOut) && mine === forgetGen) $("#forgetmsg").textContent = e.message; }
 };
 $("#forgetgo").onclick = async () => {
   const plan = forgetPlan;
-  if (!plan || !confirm(`Permanently delete ${plan.count} events? This cannot be undone and is recorded in the audit log.`)) return;
+  if (!plan || !confirm(`Permanently delete ${plan.count} events (${forgetWhat(plan.body)})? This cannot be undone and is recorded in the audit log.`)) return;
   forgetReset();
   try {
     const out = await api("/api/privacy/forget", { method: "POST",
@@ -1536,6 +1556,7 @@ $("#delete").onclick = async () => {
 };
 
 api("/api/me").then(signedIn, (e) => {
-  showLogin();
-  if (!(e instanceof SignedOut)) $("#loginerror").textContent = `Could not tell whether you are signed in: ${e.message}.`;
+  if (e instanceof SignedOut) return;  // api() has shown the sign-in form
+  showLogin(true);
+  $("#loginerror").textContent = `Could not tell whether you are signed in: ${e.message}. Reload the page to try again, or sign in.`;
 });

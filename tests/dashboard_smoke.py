@@ -473,9 +473,57 @@ def privacy_panel(page, tab, role: str) -> None:
     page.click("#forgetcount")
     expect(page.locator("#forgetmsg")).to_contain_text("0 events match")
     check("admin forget: nothing to delete leaves Forget off", page.locator("#forgetgo").is_disabled())
+    forget_period(page, posts)
     page.unroute("**/api/privacy")
     page.unroute("**/api/privacy/**")
     tab("Overview")
+
+
+def forget_period(page, posts: list) -> None:
+    """Forget deletes the period the form shows: a count made in another time zone is not good for it."""
+    form, go, message = "#forgetform input[name=%s]", page.locator("#forgetgo"), page.locator("#forgetmsg")
+    page.fill(form % "sensor", "")
+    page.fill(form % "forget_since", "2026-01-10")
+    page.fill(form % "forget_until", "2026-01-11")
+
+    def count() -> dict:
+        page.click("#forgetcount")
+        expect(message).to_contain_text("5 events match")
+        return posts[-1][2]
+
+    def confirmation() -> str:
+        said = []
+        page.once("dialog", lambda d: (said.append(d.message), d.dismiss()))
+        go.click()
+        return said[0]
+
+    local, said = count(), confirmation()
+    check("admin forget: the confirmation names the period",
+          f"from {shown(local['since'])} up to {shown(local['until'])}" in said
+          and shown(local["since"]).startswith("2026-01-10 00:00"), said)
+    if page.locator("#tzbox").is_visible():
+        page.select_option("#tzpick", "UTC")
+        check("admin forget: another time zone switches Forget off and clears the count",
+              go.is_disabled() and message.inner_text() == "", message.inner_text())
+        asked = count()
+        check("admin forget: a new count is for the period in the zone now shown",
+              (asked["since"], asked["until"]) == ("2026-01-10T00:00:00Z", "2026-01-11T00:00:00Z") and asked != local
+              and "from 2026-01-10 00:00:00Z up to 2026-01-11 00:00:00Z" in confirmation(), asked)
+        held = []
+        page.route("**/api/range?**", held.append)
+        page.click("#forgetcount")
+        while not held:
+            page.wait_for_timeout(50)
+        page.select_option("#tzpick", "")
+        held[0].continue_()
+        page.wait_for_timeout(700)
+        page.unroute("**/api/range?**")
+        check("admin forget: a count still running when the time zone changes does not switch Forget on",
+              go.is_disabled() and message.inner_text() == "", message.inner_text())
+    else:
+        not_run("admin forget: another time zone switches Forget off", "the site's time zone is UTC")
+    page.fill(form % "forget_since", "")
+    page.fill(form % "forget_until", "")
 
 
 def maintenance_panel(page, tab, role: str) -> None:
@@ -1008,6 +1056,89 @@ def failed_loads(page, tab, bad_responses: list[tuple[int, str]], page_errors: l
     tab("Overview")
 
 
+def overtaken_loads(page, tab) -> None:
+    """A load that a newer one overtook draws nothing, so it must not count as the last good one."""
+    held, at, state = [], page.locator("#loadedat"), page.locator("#loaderror")
+
+    def wait_for(n: int) -> None:
+        for _ in range(200):
+            if len(held) >= n:
+                return
+            page.wait_for_timeout(50)
+        raise AssertionError(f"{len(held)} of {n} requests came")
+
+    def answer_first(path: str) -> None:
+        with page.expect_response(path):
+            held[0].continue_()
+        page.wait_for_timeout(500)
+
+    tab("History")
+    expect(at).to_contain_text("Updated ")
+    page.route("**/api/history?**", held.append)
+    page.click("#histprev")
+    page.click("#histprev")
+    wait_for(2)
+    answer_first("**/api/history?**")
+    check("overtaken: a History request for a day already left is not a good load of the next",
+          at.inner_text() == "Loading…" and page.locator("#histrows td").count() == 0, at.inner_text())
+    held[1].abort()
+    expect(state).to_contain_text("Could not load this view")
+    check("overtaken: when that day then fails, no earlier load is claimed",
+          "has not been loaded yet" in state.inner_text() and page.locator("#histcard").is_hidden(), state.inner_text())
+    page.unroute("**/api/history?**")
+    page.click("#reload")
+    expect(at).to_contain_text("Updated ")
+
+    for name, path in (("Activity", "**/api/digest?**"), ("Radio", "**/api/rf?**")):
+        tab(name)
+        expect(at).to_contain_text("Updated ")
+        before = at.inner_text()
+        page.wait_for_timeout(1100)  # the time is shown to the second
+        held.clear()
+        page.route(path, held.append)
+        page.click("#reload")
+        page.click("#reload")
+        wait_for(2)
+        answer_first(path)
+        if name == "Radio":  # it may ask twice, once per kind of data: answer those of the first load
+            for extra in held[2:]:
+                extra.continue_()
+            page.wait_for_timeout(500)
+        check(f"overtaken: {name} keeps the time of the figures it shows", at.inner_text() == before,
+              f"{before} / {at.inner_text()}")
+        held[1].abort()
+        expect(state).to_contain_text(f"it was last updated {before.removeprefix('Updated ')}")
+        page.unroute(path)
+        page.click("#reload")
+        expect(state).to_be_empty()
+        expect(at).to_contain_text("Updated ")
+    tab("Overview")
+
+
+def reload_without_an_answer(page, tab, bad_responses: list[tuple[int, str]]) -> None:
+    """/api/me fails once while the page reloads: the user is still signed in, so the address is kept."""
+    mark, address = len(bad_responses), "#/history?day=2026-01-04"
+    tab("History")
+    page.evaluate("(a) => { location.hash = a; }", address)
+    page.wait_for_function("() => document.querySelector('#histday').value === '2026-01-04'")
+    page.wait_for_selector(TABS["History"])
+    page.route("**/api/me", lambda r: r.fulfill(status=500, content_type="application/json",
+                                                body='{"detail": "busy"}'))
+    page.reload()
+    expect(page.locator("#loginerror")).to_contain_text("Could not tell whether you are signed in: busy.")
+    check("address: a reload that could not ask who is signed in keeps the address",
+          page.evaluate("location.hash") == address and page.locator("#tabs").is_hidden(),
+          page.evaluate("location.hash"))
+    page.unroute("**/api/me")
+    page.reload()
+    page.wait_for_selector("#whoname:not(:empty)")
+    page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
+    check("address: the next reload returns to the view", page.input_value("#histday") == "2026-01-04"
+          and page.evaluate("location.hash") == address, page.evaluate("location.hash"))
+    bad_responses[mark:] = [b for b in bad_responses[mark:] if b != (500, "/api/me")]
+    tab("Overview")
+
+
 def addresses(page, tab) -> None:
     """Reload and back on every view."""
     for name in TABS:
@@ -1054,6 +1185,19 @@ def another_user_goes_back(page, tab, signed_out: list[bool]) -> None:
     check("handover: back after another user's sign-in shows none of the first user's choices",
           not any("Secret" in s or "first-user" in s or "2026-01-02" in s for s in seen)
           and page.locator("section[data-tab=Overview]").is_visible(), [s.split(" ")[0] for s in seen])
+    # the same when the page could not ask who is signed in, and someone else then uses the sign-in form
+    tab("History")
+    page.evaluate("() => { location.hash = '#/history?day=2026-01-02&zone=Secret+garden'; }")
+    page.wait_for_function("() => document.querySelector('#histday').value === '2026-01-02'")
+    page.wait_for_selector(TABS["History"])
+    page.route("**/api/me", lambda r: r.abort())
+    page.reload()
+    expect(page.locator("#loginerror")).to_contain_text("Could not tell whether you are signed in")
+    page.unroute("**/api/me")
+    sign_in(page, USER, PASSWORD)
+    check("handover: an address kept over a failed start is not followed for another user",
+          page.locator("section[data-tab=Overview]").is_visible() and "Secret" not in page.evaluate("location.hash"),
+          page.evaluate("location.hash"))
     page.goto(URL + "/#/history?day=2026-01-03")  # typed, or a bookmark: followed
     page.reload()
     page.wait_for_selector(TABS["History"])
@@ -2036,6 +2180,8 @@ def main() -> None:
         event_history(page, tab, "admin", bad_responses)
         arrivals_open_a_day(page, tab, arrivals)
         addresses(page, tab)
+        reload_without_an_answer(page, tab, bad_responses)
+        overtaken_loads(page, tab)
         failed_loads(page, tab, bad_responses, page_errors)
 
         tab("Radio")

@@ -33,10 +33,24 @@ class Selection:
     synthetic: bool | None = None
     exclude: tuple[str, ...] = ()
 
-    def where(self) -> tuple[str, list[Any]]:
-        q, args = "ts>=? AND ts<?", [sort_key(self.since), sort_key(self.until)]
-        for column, value in (("event_type", self.event_type), ("node_id", self.node), ("sensor_id", self.sensor),
-                              ("zone", self.zone)):
+    def where(self, after: tuple[str, int] | None = None, newest_first: bool = False) -> tuple[str, list[Any]]:
+        """The condition, and what fills it in. `after`: only what follows this (ts, row) in the reading order. It takes
+        the place of the bound it tightens: with both, SQLite starts at the looser one and steps over all it has read.
+
+        Core keeps no statistics, so SQLite takes an equality for better than a range of time, and would read and sort
+        all that a node ever sent for one day of it. `||''` keeps a column out of the choice of the index: what is left
+        is one index that ends in the time, so a query reads only its own time range, in order."""
+        lower, upper = ("ts>=?", [sort_key(self.since)]), ("ts<?", [sort_key(self.until)])
+        if after and newest_first:
+            upper = ("(ts, rowid) < (?, ?)", list(after))
+        elif after:
+            lower = ("(ts, rowid) > (?, ?)", list(after))
+        q, args = f"{lower[0]} AND {upper[0]}", lower[1] + upper[1]
+        other, sensor = "||''", ""
+        if self.node is None or self.sensor is None:  # there is an index for one sensor of one node
+            other, sensor = "", "||''"
+        for column, value in ((f"event_type{other}", self.event_type), (f"node_id{sensor}", self.node),
+                              (f"sensor_id{sensor}", self.sensor), ("zone||''", self.zone)):
             if value is not None:
                 q += f" AND {column}=?"
                 args.append(value)
@@ -71,12 +85,9 @@ def _arrivals(c: CoreService, sel: Selection, above: int) -> tuple[int, int]:
 
 
 def _read(c: CoreService, sel: Selection, at: Position, limit: int, newest_first: bool) -> list[tuple]:
-    q, args = sel.where()
+    q, args = sel.where(None if at.ts is None else (at.ts, at.row), newest_first)
     q += " AND rowid>? AND rowid<=?"
     args += [at.low, at.high]
-    if at.ts is not None:
-        q += f" AND (ts, rowid) {'<' if newest_first else '>'} (?, ?)"
-        args += [at.ts, at.row]
     way = "DESC" if newest_first else "ASC"
     return c.db.execute(f"SELECT ts, rowid, body FROM events WHERE {q} ORDER BY ts {way}, rowid {way} LIMIT ?",
                         (*args, limit)).fetchall()

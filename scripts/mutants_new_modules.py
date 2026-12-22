@@ -114,9 +114,9 @@ EQUIVALENT: dict[str, str] = {
     "cursors:<module>:const:16#1":
         "a longer nonce; `seal` and `open` use the same constant",
     "cursors:Cursors.__init__:const:32#1":
-        "a longer random key",
+        "a longer random key: nothing depends on its length, and no answer shows it",
     "cursors:Cursors.__init__:const:32#2":
-        "a longer random key",
+        "a longer random key: nothing depends on its length, and no answer shows it",
     "cursors:Cursors._mask:const:32#1":
         "the 51 bytes of a position need two blocks either way",
     "cursors:Cursors.seal:const:1#1":
