@@ -759,7 +759,7 @@ large database. It needs podman, podman-compose and the Python standard library.
 Every command takes `--dry-run`: it prints the steps and changes nothing. If the install uses another project name or
 settings file, add `--project` and `--env-file`.
 
-Exit status 0: done. 1: refused or failed, and the server is as it was. 3: the server needs a person; the last lines say why.
+Exit status 0: done. 1: refused, failed or interrupted, and the server is as it was. 3: the server needs a person; the last lines say why.
 
 ### Back up
 1. `python3 scripts/server_upkeep.py backup --dry-run`, then the same without `--dry-run`.
@@ -767,7 +767,9 @@ Exit status 0: done. 1: refused or failed, and the server is as it was. 3: the s
 3. Copy the directory to an encrypted place on another disk. Remove old ones on schedule: retention and deletion do not reach them.
 
 Core and the dashboard stop while the files are copied (seconds for a small database); the broker keeps running, and the nodes keep
-what core has not confirmed. If a step fails, or you press Ctrl-C, the unfinished copy is removed and the server started again. If
+what core has not confirmed. If a step fails, or you press Ctrl-C or lose the SSH session, the unfinished copy is removed and the
+server started again. A step that stops or starts containers is finished first, so this can take until the server is healthy
+(`--wait`, 180 seconds at most by default); press Ctrl-C once and wait for the prompt. If
 the script itself is killed (`kill -9`, power loss) nothing starts the server again: use the command under "After a host reboot". The
 directory that is left has no `backup.json`; `restore` refuses it and the next backup names it.
 
@@ -800,6 +802,10 @@ A restore goes into a project, secrets directory and settings file that do not e
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep port 8883 closed
    in the firewall until it is done.
 
+If a restore is interrupted, or the server does not get healthy, after the data was put in place, it ends with status 3. The restored
+volume, secrets and settings file stay; the output names them and gives the commands to start or to remove them. Before that point
+everything this run made is removed.
+
 Events that core confirmed after the backup are lost: the nodes no longer have them. For a planned move, stop the server
 first (step 2 with `stop` instead of `down`) and then make the backup, which leaves a stopped server stopped. Nothing is confirmed after it,
 so nothing is lost.
@@ -821,14 +827,19 @@ Always start the stack with `--env-file signalweave.env` from then on: without i
 of the new version may have confirmed events, and the nodes have erased them. **None of these is dropped:**
 
 - If the old version can use the database as it is, the database stays. Nothing is replaced.
-- If it cannot (a newer schema, or damage), the backup from before the switch takes its place, and each event that is only in the
+- If its own check refuses the database (a newer schema, or damage), the backup from before the switch takes its place, and each event that is only in the
   replaced database goes through the old version's ingest with its first receipt time. What was changed on the dashboard in between
   is not carried over; deletions and consent changes are listed so that you can repeat them. If the old core refuses an event, the
   command says how many. The replaced database stays in the backup directory (`replaced-<time>/`), with the logs of the new version.
+- If the check cannot be made (podman does not start the container, no answer in time, a full disk), that says nothing about the database. It is left as
+  it is, core and the dashboard stay stopped, and the command ends with status 3. Mend the cause and run the `rollback` command that it prints.
 
 **To go back later**, after an upgrade that looked good: `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the
 upgrade made (it printed the command). It works the same way. Before a schema change this keeps everything; after one, the settings
 and pushed zones are those of the backup, and accounts stay as they are.
+
+It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
+data, it starts the version that ran again and ends with status 1. Ctrl-C does not stop a rollback once it has begun to stop the server.
 
 **Schema version.** Core's database says which schema it has (ADR-0025). Older code refuses a newer one with one message and
 changes nothing: core and the dashboard then restart again and again with that message in `podman logs`. Use `rollback`, or start the

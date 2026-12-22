@@ -81,7 +81,7 @@ class Podman(su.Host):
         if cmd[0] in ("openssl",):
             return super().run(cmd, timeout)
         self.argv.append(list(cmd))
-        for word, do in self.fail.items():
+        for word, do in list(self.fail.items()):
             if word in " ".join(cmd):
                 got = do(self)
                 if got is not None:
@@ -286,6 +286,74 @@ def test_an_interrupted_backup_starts_the_server_again(server, how):
     assert code == 1 and "Interrupted" in text and running(server) and backups(server) == []
 
 
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("step", ["podman stop", "podman start", "podman ps"])
+def test_a_signal_while_the_server_stops_or_starts_waits_until_that_is_done(server, step, sig):
+    """Killing `podman start` leaves containers half started, so the signal must not reach it."""
+    def press(h):
+        if step == "podman ps" and not h.started:  # there: while it waits for the health checks
+            return None
+        h.fail.clear()
+        os.kill(os.getpid(), sig)
+        os.kill(os.getpid(), signal.SIGTERM)  # a lost session can send more than one
+        return None
+    server.fail[step] = press
+    before = [signal.getsignal(s) for s in su.SIGNALS]
+    code, text = cli(server, "backup")
+    assert code == 1 and "Interrupted. The server is as it was." in text
+    assert running(server) and server.started == 1 and backups(server) == []
+    assert [signal.getsignal(s) for s in su.SIGNALS] == before
+
+
+def test_a_second_signal_does_not_stop_the_way_back(server):
+    def press(h):
+        h.fail.clear()
+        h.fail["podman rm"] = lambda _: os.kill(os.getpid(), signal.SIGHUP)
+        os.kill(os.getpid(), signal.SIGINT)
+    server.fail["recover /data/auth.db"] = press
+    code, text = cli(server, "backup")
+    assert code == 1 and "Interrupted" in text and running(server) and backups(server) == []
+
+
+def test_an_interrupt_does_not_hide_that_the_server_did_not_come_back(server):
+    def broken(h):
+        h.images[OLD] = (*h.images[OLD][:2], False, None)
+        os.kill(os.getpid(), signal.SIGINT)
+    server.fail["podman start"] = broken
+    code, text = cli(server, "backup")
+    assert code == 3 and "NEEDS ATTENTION" in text and "as it was" not in text
+
+
+def times(n, answer=(125, "Error: no")):
+    """Fail the first n times, then work."""
+    left = [n]
+
+    def do(_):
+        left[0] -= 1
+        return answer if left[0] >= 0 else None
+    return do
+
+
+@pytest.mark.parametrize("n", [1, 5])
+def test_podman_ps_that_fails_while_waiting_does_not_cost_the_backup(server, n):
+    fails = times(n)
+    server.fail["podman ps -a"] = lambda h: fails(h) if h.started else None
+    code, text = cli(server, "backup")
+    assert code == 0 and running(server) and (backups(server)[0] / "backup.json").exists(), text
+
+
+def test_podman_ps_that_fails_after_a_failed_copy_does_not_leave_the_server_stopped(server):
+    server.fail["recover /data/auth.db"] = lambda _: (1, "Refused: x.")
+    server.fail["podman ps -a"] = lambda h: None if running(h) else (125, "Error: no")
+    code, text = cli(server, "backup")
+    assert code == 1 and running(server) and "Nothing was changed" not in text
+
+
+def test_podman_start_is_tried_again(server):
+    server.fail["podman start"] = times(2)
+    assert cli(server, "backup")[0] == 0 and running(server)
+
+
 def test_a_terminal_that_went_away_does_not_stop_the_restart(server):
     class Gone(io.StringIO):
         def write(self, s):
@@ -434,6 +502,125 @@ def test_a_failed_upgrade_with_the_same_schema_keeps_the_database(server):
     assert ids(server.volume / "core.db") == expected(*range(12)) and running(server)
 
 
+def dashboard_changes(h):
+    """Lost if the snapshot takes the place of the live files: one event is deleted, and bob replaces ada."""
+    with closing(sqlite3.connect(h.volume / "core.db")) as db:
+        db.execute("DELETE FROM events WHERE event_id=?", (event_of[1].event_id,))
+        db.commit()
+    accounts = AuthStore(str(h.volume / "auth.db"))
+    accounts.set_user("bob", PW, "admin")
+    accounts.delete_user("ada")
+
+
+def names(h):
+    with closing(sqlite3.connect(f"file:{h.volume / 'auth.db'}?mode=ro", uri=True)) as db:
+        return {r[0] for r in db.execute("SELECT name FROM users")}
+
+
+@pytest.mark.parametrize("answer", [(125, "Error: no"), (137, ""), (1, "Snapshot failed (OSError). Check x."),
+                                    (1, "Snapshot failed (OperationalError). Check x.")])
+def test_a_check_that_failed_once_does_not_replace_the_database(server, answer):
+    cli(server, "upgrade", "--image", NEW)
+    dashboard_changes(server)
+    server.fail["recover /data/core.db"], server.fail["recover /data/auth.db"] = times(1, answer), times(1, answer)
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == 0 and server.services["core"]["image"] == OLD, text
+    assert ids(server.volume / "core.db") == expected(0, 2, 3, 4) and names(server) == {"bob"}
+
+
+@pytest.mark.parametrize("answer", [(125, "Error: no"), None, (1, "Snapshot failed (OSError). Check x.")])
+def test_a_check_that_cannot_be_made_leaves_the_database_alone(server, answer):
+    newer(server, range(5, 12), None)
+    if answer is None:  # no answer in time: not asked again, it can take an hour
+        run = server.run
+        server.run = lambda cmd, *a, **k: (server.argv.append(cmd) if f"/check-{su.CORE}" in " ".join(cmd)
+                                           else run(cmd, *a, **k))
+    else:
+        server.fail[f"/check-{su.CORE}"] = lambda _: answer
+    code, text = cli(server, "upgrade", "--image", NEW)
+    assert code == 3 and "could not be checked" in text and "was not changed" in text
+    assert f"rollback {backups(server)[0]}" in text and ids(server.volume / "core.db") == expected(*range(12))
+    if answer is None:
+        assert sum(f"/check-{su.CORE}" in " ".join(a) for a in server.argv) == 1
+        del server.run
+    server.fail.clear()
+    server.clock += 5
+    assert cli(server, "rollback", backups(server)[0])[0] == 0  # the advice in that message works
+    assert ids(server.volume / "core.db") == expected(*range(12)) and running(server)
+
+
+def test_a_damaged_database_is_replaced_and_what_can_be_read_is_carried_over(server):
+    cli(server, "upgrade", "--image", NEW)
+    (server.volume / "auth.db").write_bytes(b"not a database" * 100)
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == 0 and "The accounts are those of the snapshot" in text and names(server) == {"ada"}
+
+
+@pytest.mark.parametrize("later", ["works", "fails"])
+def test_a_journal_with_a_damaged_end_does_not_cost_the_settings(server, later):
+    """The old version can use such a database. The journal is kept, because it is gone after the first start."""
+    cli(server, "upgrade", "--image", NEW)
+    text = "5 events, audit tail empty\nINCOMPLETE: the journal (-wal) is damaged: 1 transactions are missing\n"
+    server.fail["recover /data/core.db"] = lambda _: (1, text)
+    dashboard_changes(server)
+    if later == "fails":
+        server.fail["recover /data/auth.db"] = lambda _: (125, "Error: no")
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == (later == "fails") and "INCOMPLETE: the journal" in text
+    assert ids(server.volume / "core.db") == expected(0, 2, 3, 4)
+    (aside,) = backups(server)[0].glob("replaced-*")
+    assert ids(aside / "core.db") == expected(0, 2, 3, 4)
+
+
+FULL = (1, "OSError: [Errno 28] No space left on device")
+
+
+@pytest.mark.parametrize("what", ["/check-core.db", "/check-auth.db", "import os, shutil, sys\nname, to", " carry ",
+                                  "who = pwd.getpwnam", "restore /backup/auth.db", "podman stop", "podman ps -q"])
+def test_a_rollback_that_fails_before_it_changed_data_starts_the_running_version_again(server, what):
+    cli(server, "upgrade", "--image", NEW)
+    with closing(sqlite3.connect(server.volume / "core.db")) as db:  # so that the snapshot is needed
+        db.execute("UPDATE settings SET value='99' WHERE key='schema_version'")
+        db.commit()
+    if "auth" in what:
+        (server.volume / "auth.db").write_bytes(b"not a database" * 100)
+    made, before, server.clock = backups(server)[0], tree(server.volume), server.clock + 5
+    kept = tree(made)
+    server.fail[what] = lambda _: (125, "Error: no") if "who" in what else FULL
+    code, text = cli(server, "rollback", made)
+    assert code == 1 and "The rollback was not done" in text and "NEEDS ATTENTION" not in text, text
+    assert running(server) and server.services["core"]["image"] == NEW
+    assert su.si.read_env(server.tmp / "signalweave.env")["SW_IMAGE"] == NEW
+    assert {k: v[1] for k, v in tree(server.volume).items()} == {k: v[1] for k, v in before.items()}
+    assert {k: v[1] for k, v in tree(made).items()} == {k: v[1] for k, v in kept.items()}
+
+
+@pytest.mark.parametrize("why", ["full", "read-only"])
+def test_a_rollback_without_room_is_refused_before_anything_stops(server, why, monkeypatch):
+    cli(server, "upgrade", "--image", NEW)
+    made = backups(server)[0]
+    server.argv.clear()
+    if why == "full":
+        monkeypatch.setattr(server, "free_bytes", lambda _: 1000, raising=False)
+    else:
+        monkeypatch.setattr(su.os, "access", lambda *_: False)
+    code, text = cli(server, "rollback", made)
+    assert code == 1 and "Nothing was changed" in text and running(server) and "stop" not in verbs(server)
+    assert not list(made.glob("replaced-*"))
+
+
+def test_both_files_are_replaced_together_or_not_at_all(server):
+    """Putting them in place is one step, and it is tried again if podman could not start it."""
+    cli(server, "upgrade", "--image", NEW)
+    for name in ("core.db", "auth.db"):
+        (server.volume / name).write_bytes(b"not a database" * 100)
+    server.fail["who = pwd.getpwnam"] = times(1)
+    server.fail[" carry "] = lambda _: (0, "0 events carried over\n")
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == 0 and ids(server.volume / "core.db") == expected(*range(5)) and names(server) == {"ada"}, text
+    assert sum("who = pwd.getpwnam" in " ".join(a) for a in server.argv) == 2
+
+
 def test_a_new_version_that_reports_another_version_is_not_accepted(server):
     server.fail["build_info"] = lambda h: (0, "version other\n") if h.services["api"]["image"] == NEW else None
     code, text = cli(server, "upgrade", "--image", NEW)
@@ -552,6 +739,41 @@ def test_a_failed_restore_removes_only_what_it_made(server, made):
     assert code == 1 and "was removed again" in text
     assert server.volumes == {"signalweave_core-data"} and tree(server.old_volume) == before
     assert not (server.tmp / "s2").exists() and not (server.tmp / "new.env").exists()
+
+
+@pytest.mark.parametrize("step", ["podman-compose", "podman inspect"])
+@pytest.mark.parametrize("extra", [[], ["--no-start"]])
+def test_an_interrupted_restore_says_what_is_there_and_what_to_do_with_it(server, made, step, extra):
+    if extra and step == "podman inspect":
+        pytest.skip("there is no wait without a start")
+
+    def press(h):
+        h.fail.clear()
+        os.kill(os.getpid(), signal.SIGINT)
+    server.fail[step] = press
+    code, text = restore(server, made, *extra)
+    assert code == 3 and "as it was" not in text and "Interrupted" in text
+    for thing in ("second_core-data", str(server.tmp / "s2"), str(server.tmp / "new.env"), "up -d", "down -v"):
+        assert thing in text
+    assert ids(server.volume / "core.db") == expected(*range(5))
+
+
+@pytest.mark.parametrize("step", ["volume create", "restore /backup/core.db"])
+def test_a_restore_interrupted_before_the_data_is_in_place_leaves_nothing(server, made, step):
+    def press(h):
+        h.fail.clear()
+        os.kill(os.getpid(), signal.SIGTERM)
+    server.fail[step] = press
+    code, text = restore(server, made)
+    assert code == 1 and "Interrupted. Nothing of this restore is left" in text
+    assert server.volumes == {"signalweave_core-data"}
+    assert not (server.tmp / "s2").exists() and not (server.tmp / "new.env").exists()
+
+
+def test_a_volume_that_cannot_be_removed_again_is_named(server, made):
+    server.fail["verify /data/auth.db"] = server.fail["volume rm"] = lambda _: (1, "Refused: x.")
+    code, text = restore(server, made)
+    assert code == 3 and "Refused: x." in text and "could not be removed" in text and "second_core-data" in text
 
 
 # ------------------------------------------------------------------------------------------------ the runner

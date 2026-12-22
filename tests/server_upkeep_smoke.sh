@@ -3,7 +3,8 @@
 # broker only by the LAN address and the published port. Checks: dry runs, a backup, a backup whose second half fails, an
 # upgrade, two upgrades whose new version does not get healthy (one with a newer schema, one with the same), a rollback by
 # hand, and a restore into a second project that the same edge then uses. After each step every event id that the edge was
-# told is stored is looked up in core. Synthetic data only.
+# told is stored is looked up in core. Also: signals while a backup starts the server again, and a rollback whose check of the
+# database podman does not run. Synthetic data only.
 # Builds signalweave:upkeep-smoke-{a,b,c,d} from this tree and removes these tags at the end. signalweave:local is not
 # touched and nothing is pulled if the Dockerfile's base image is there. START_IMAGE=<tag> begins with another image,
 # for example one built from an older commit.
@@ -151,6 +152,29 @@ grep -q 'copy of the accounts was not made: Refused: an account record is not us
 healthy || die "not healthy after the failed backup"
 ok "a backup that fails after the events were copied leaves nothing behind and a healthy server"
 
+# a real signal while `podman start` runs, early and later: the start is finished, the unfinished copy goes
+for try in "INT 0.05" "TERM 0.4" "HUP 1.5"; do
+  read -r sig delay <<< "$try"
+  $PY - "$sig" "$delay" "$tmp/out.sig" "${common[@]}" --to "$tmp/backups" <<'EOF' || { cat "$tmp/out.sig"; die "backup with SIG$sig"; }
+import signal, subprocess, sys, time
+name, delay, out, *args = sys.argv[1:]
+p = subprocess.Popen([sys.executable, "scripts/server_upkeep.py", "backup", *args], text=True, stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT)
+text = ""
+for line in p.stdout:
+    text += line
+    if "start core and the dashboard again" in line:
+        time.sleep(float(delay))
+        p.send_signal(getattr(signal, "SIG" + name))
+open(out, "w").write(text)
+sys.exit(p.wait() != 1 or "Interrupted. The server is as it was." not in text)
+EOF
+  healthy || die "not healthy after SIG$sig: $(podman ps -a --filter "label=com.docker.compose.project=$A")"
+  [ "$(ls -A "$tmp/backups")" = "$(basename "$first")" ] || die "an interrupted backup was left"
+done
+ok "SIGINT, SIGTERM and SIGHUP while a backup starts the server again: it is healthy, and the unfinished copy is gone"
+all_there "after the interrupted backups"
+
 login; old_version=$(version)
 upkeep 0 up1 upgrade "${common[@]}" --to "$tmp/backups" --image $TAG-b
 healthy && login || die "not healthy after the upgrade"
@@ -176,6 +200,17 @@ healthy && login && [ "$(version)" = upkeep-smoke-b ] || die "not back on the ol
 grep -q 'Kept as it is' "$tmp/out.up3" || die "the database was replaced without need: $(cat "$tmp/out.up3")"
 ok "a failed upgrade with the same schema went back and kept the database: $(grep -o '[0-9]* events now, [0-9]* in the snapshot' "$tmp/out.up3")"
 all_there "after the failed upgrade with the same schema"
+
+# podman that does not start the container of the check (its exit status 125) says nothing about the database
+mkdir "$tmp/shim"; printf '#!/bin/sh\ncase "$*" in *" recover "*) exit 125;; esac\nexec %s "$@"\n' "$(command -v podman)" > "$tmp/shim/podman"
+chmod +x "$tmp/shim/podman"
+before=$(ls -A "$second")
+PATH=$tmp/shim:$PATH upkeep 1 back0 rollback "$second" "${common[@]}"
+grep -q 'server runs as before' "$tmp/out.back0" && healthy && login && [ "$(version)" = upkeep-smoke-b ] || die "a rollback that could not check: $(cat "$tmp/out.back0")"
+[ "$(ls -A "$second")" = "$before" ] || die "the failed rollback left something in the backup"
+kept_state > "$tmp/after"; diff "$tmp/before" "$tmp/after" || die "the failed rollback changed settings, accounts or secrets"
+ok "a rollback that cannot check the database changes nothing and starts the running version again"
+all_there "after the rollback that was not done"
 
 upkeep 0 back rollback "$second" "${common[@]}"
 healthy && login && [ "$(version)" = "$old_version" ] || die "rollback by hand"

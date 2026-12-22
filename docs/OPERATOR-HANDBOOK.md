@@ -61,12 +61,15 @@ with `--dry-run` first.
 
 1. `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the upgrade made.
 2. Read the output: it says whether the database stayed as it was. If it was replaced, repeat the changes that it lists.
+   `The rollback was not done, and the server runs as before`: mend the reason it gives (often a full disk) and run it again.
 3. Check the software version and the nodes.
 
 **After a host reboot** the server does not start by itself.
 
 1. `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d`
 2. `podman ps`: three containers, all `healthy` after about a minute. Then check that the nodes report and their backlogs fall.
+
+**Do not press Ctrl-C twice or close the window** while a command runs: it first brings the server back, which can take some minutes.
 
 **If a command ends with `THE SERVER NEEDS ATTENTION`**: leave the nodes running, delete nothing, and follow the lines below that text.
 

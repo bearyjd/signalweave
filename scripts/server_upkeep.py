@@ -21,8 +21,8 @@ without network. No image is pulled or published by name, and no image or volume
 that a `restore` which failed had just made.
 
 Verified only with rootless podman on amd64. SQLite only: a server on PostgreSQL is refused.
-Exit status: 0 done; 1 refused or failed, and the server is as it was (after a failed upgrade: back on the old
-version); 3 the server needs a person, the last lines say what for.
+Exit status: 0 done; 1 refused, failed or interrupted, and the server is as it was (after a failed upgrade: back on the
+old version); 3 the server needs a person, the last lines say what for.
 """
 from __future__ import annotations
 
@@ -53,6 +53,9 @@ OWN_TOOL, HOST_TOOL = "/app/scripts/core_snapshot.py", "/run/sw/core_snapshot.py
 USING = ("core", "api")        # the services that have the database open
 COPY_S = 3600                  # the longest one copy or check may take
 WORK = "/data/.sw-upkeep"      # where a restored database is made ready, on the volume
+NO_ANSWER = "no answer in time"
+NOT_RUN = 125                  # podman's exit status when the container did not start
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 IMAGE_RE = re.compile(r"[a-z0-9][a-z0-9._/:-]{0,200}")
 
 # Run inside a container of the image. Fixed text; arguments follow as argv.
@@ -77,15 +80,17 @@ MAKE_WORK = """import os, shutil, sys
 shutil.rmtree(sys.argv[1], ignore_errors=True)
 os.mkdir(sys.argv[1], 0o700)"""
 PUT_IN_PLACE = """import os, pwd, sys
-work, name = sys.argv[1:]
+work, *names = sys.argv[1:]
 who = pwd.getpwnam("signalweave")
-os.chown(f"{work}/{name}", who.pw_uid, who.pw_gid)
+for name in names: os.chown(f"{work}/{name}", who.pw_uid, who.pw_gid)
 os.chown("/data", who.pw_uid, who.pw_gid)
-for end in ("-wal", "-shm", "-journal"):
-    if os.path.exists(f"/data/{name}{end}"): os.unlink(f"/data/{name}{end}")
-os.replace(f"{work}/{name}", f"/data/{name}")
+for name in names:
+    for end in ("-wal", "-shm", "-journal"):
+        if os.path.exists(f"/data/{name}{end}"): os.unlink(f"/data/{name}{end}")
+    os.replace(f"{work}/{name}", f"/data/{name}")
 fd = os.open("/data", os.O_RDONLY); os.fsync(fd)
 if not os.listdir(work): os.rmdir(work)"""
+CLEAR = "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)"
 # Asks the running API over TLS, with the metrics token read inside its container: no secret in an argument.
 ASK_VERSION = """import re, ssl, urllib.request as u
 token = open("/run/sw/metrics-token").read().strip()
@@ -107,7 +112,14 @@ class NeedsPerson(Exception):
 
 
 class Interrupted(BaseException):
-    """SIGTERM or SIGHUP (a lost SSH session): handled like Ctrl-C, so that the server is started again."""
+    """Ctrl-C, SIGTERM or SIGHUP (a lost SSH session)."""
+
+
+def interrupt(*_) -> None:
+    """Only the first signal counts: what follows it is the way back, which a second one must not stop."""
+    for s in SIGNALS:
+        signal.signal(s, lambda *_: None)
+    raise Interrupted
 
 
 class Host(si.Host):
@@ -141,15 +153,33 @@ class Host(si.Host):
 
 @contextmanager
 def undisturbed():
-    """Finish the way back even if Ctrl-C is pressed again. A handler that does nothing, not SIG_IGN: an ignored signal
-    would be inherited by the containers started here."""
-    names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-    before = [signal.signal(s, lambda *_: None) for s in names]
+    """Finish what must not stop halfway. Yields a list that is not empty once a signal has come. A handler, not
+    SIG_IGN: an ignored signal would be inherited by the containers started here."""
+    came: list[int] = []
+
+    def note(number, _):
+        if not came:
+            try:
+                os.write(2, b"\nInterrupted: this step is finished first.\n")
+            except OSError:
+                pass
+        came.append(number)
+    before = [signal.signal(s, note) for s in SIGNALS]
     try:
-        yield
+        yield came
     finally:
-        for s, h in zip(names, before, strict=True):
+        for s, h in zip(SIGNALS, before, strict=True):
             signal.signal(s, h)
+
+
+def whole(do):
+    """Run `do` to its end, and only then act on a signal that came meanwhile. A killed `podman start` or `stop` leaves
+    containers in a state that the next command can fail on."""
+    with undisturbed() as came:
+        result = do()
+    if came:
+        interrupt()
+    return result
 
 
 def sha256(path: Path) -> str:
@@ -184,6 +214,7 @@ class Upkeep:
         self.probes: dict[str, dict] = {}
         self.stamp = f"{host.now():%Y%m%dT%H%M%SZ}"
         self.boxes = 0
+        self.journal_kept = False
 
     # -- talking ---------------------------------------------------------------------------------------
     def say(self, text: str) -> None:
@@ -204,13 +235,18 @@ class Upkeep:
         return got[1].strip() if got and got[0] == 0 else None
 
     def containers(self, *services: str) -> list[dict]:
-        text = self.ask("ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}", "--format", "json")
-        try:
-            rows = json.loads(text or "null") or []
-        except ValueError:
-            rows = None
-        if text is None or rows is None:
-            raise Stop("podman did not answer. Nothing was changed.")
+        for again in (True, True, False):
+            text = self.ask("ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}", "--format",
+                            "json")
+            try:
+                rows = None if text is None else json.loads(text or "null") or []
+            except ValueError:
+                rows = None
+            if rows is not None:
+                break
+            if not again:
+                raise Stop("podman did not say which containers there are (podman ps -a).")
+            self.host.sleep(2)
         out = [{"id": r["Id"], "service": (r.get("Labels") or {}).get("com.docker.compose.service"),
                 "running": r.get("State") == "running", "image_id": r.get("ImageID", ""), "image": r.get("Image", "")}
                for r in rows]
@@ -234,7 +270,10 @@ class Upkeep:
     def wait_healthy(self, services: tuple[str, ...], seconds: float) -> bool:
         end = self.host.monotonic() + seconds
         while True:
-            found = {c["service"]: c["id"] for c in self.containers(*services)}
+            try:
+                found = {c["service"]: c["id"] for c in self.containers(*services)}
+            except Stop:  # no answer is not healthy yet, and no reason to give up what was done so far
+                found = {}
             if set(found) == set(services) and all(self.health(i) == "healthy" for i in found.values()):
                 return True
             if self.host.monotonic() >= end:
@@ -254,6 +293,14 @@ class Upkeep:
             tuple[int, str]:
         """Runs as root in the container, which in rootless podman is the user who runs this: what it writes to a
         backup belongs to that user. DAC_OVERRIDE to read the files of core's account, CHOWN to give them back."""
+        for again in (True, True, False):
+            code, text = self.one_box(image, argv, mounts, timeout)
+            if code != NOT_RUN or not again:
+                break
+            self.host.sleep(2)  # the command never ran, so running it again is safe
+        return code, text
+
+    def one_box(self, image: str, argv: tuple[str, ...], mounts: list, timeout: float) -> tuple[int, str]:
         self.boxes += 1
         name = f"{self.project}-upkeep-{self.stamp.lower()}-{self.boxes}"
         cmd = ["podman", "run", "--rm", "--pull", "never", "--name", name, "--network", "none", "--read-only",
@@ -268,7 +315,7 @@ class Upkeep:
             raise
         if got is None:
             self.host.run(["podman", "rm", "-f", name], timeout=60)
-            return 1, "no answer in time"
+            return 1, NO_ANSWER
         return got
 
     def probe(self, image: str) -> dict:
@@ -380,10 +427,18 @@ class Upkeep:
         if users is None or users:
             raise Stop("Something else still uses the data volume. Stop it first.")
 
-    def start(self, services: tuple[str, ...]) -> bool:
-        ids = [c["id"] for s in USING if s in services for c in self.containers(s)]
-        return not ids or (self.ask("start", *ids, timeout=300) is not None
-                           and self.wait_healthy(services, self.wait_s))
+    def active(self) -> dict[str, str]:
+        """service -> container id, of those that run now."""
+        return {c["service"]: c["id"] for s in USING for c in self.containers(s) if c["running"]}
+
+    def start(self, active: dict[str, str]) -> bool:
+        """Takes the ids from before the stop, so that nothing has to be asked first."""
+        for again in (True, True, False):
+            if self.ask("start", *active.values(), timeout=300) is not None:
+                return self.wait_healthy(tuple(active), self.wait_s)
+            if again:
+                self.host.sleep(5)
+        return False
 
     def up(self, env: dict[str, str], *extra: str) -> None:
         """Whether it worked shows in the health checks. A version that never gets healthy would keep it waiting."""
@@ -407,6 +462,17 @@ class Upkeep:
             out.append((str(path.relative_to(secrets)), stat.S_IMODE(info.st_mode), path.read_bytes()))
         return out
 
+    @staticmethod
+    def room_for(info: dict) -> int:
+        """Two copies of both databases: the one that stays, and a working copy of the snapshot tool."""
+        return 2 * info["all"] + 64 * 1024 ** 2
+
+    def need_space(self, place: Path, need: int, advice: str) -> None:
+        free = self.host.free_bytes(si.nearest_existing(place))
+        if free is None or free < need:
+            raise Stop(f"Not enough free space at {place}: this needs {need // 1024 ** 2 + 1} MiB. {advice} "
+                       "Nothing was changed.")
+
     def new_backup_dir(self, parent: Path, need: int) -> Path:
         parent = parent.absolute()
         target = parent / f"{self.project}-{self.stamp}"
@@ -416,10 +482,7 @@ class Upkeep:
             if old.is_dir() and not (old / MANIFEST).exists():
                 self.say(f"  Left by an interrupted run, not a usable backup: {old} (it can hold events and secrets; "
                          "remove it if no other backup is running)")
-        free = self.host.free_bytes(si.nearest_existing(parent))
-        if free is None or free < need:
-            raise Stop(f"Not enough free space at {parent}: this needs {need // 1024 ** 2 + 1} MiB. Give another place "
-                       "with --to. Nothing was changed.")
+        self.need_space(parent, need, "Give another place with --to.")
 
         def make():
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -464,8 +527,8 @@ class Upkeep:
         if not info["core"]:
             raise Stop("There is no database in the volume yet, so there is nothing to back up. Nothing was changed.")
         files = self.read_secrets(secrets)
-        active = tuple(c["service"] for c in self.containers(*USING) if c["running"])
-        target = self.new_backup_dir(parent, 2 * info["all"] + 64 * 1024 ** 2)
+        active = self.active()
+        target = self.new_backup_dir(parent, self.room_for(info))
         manifest = {"format": FORMAT, "created": self.stamp, "project": self.project, "image": image,
                     "image_id": ident, "schema": info["schema"],
                     "profile": "full" if any(c["service"] == "edge" for c in self.containers()) else "server"}
@@ -480,15 +543,18 @@ class Upkeep:
             self.change(f"copy {len(files)} secret files and the settings file", keep_files)
             stopped = True
             self.change("stop core and the dashboard (the broker keeps running; nodes keep what is not confirmed)",
-                        self.stop)
+                        lambda: whole(self.stop))
             manifest |= self.change("copy the events and the accounts in a container without network",
                                     lambda: self.copy_out(image, target), {"events": 0, "accounts": 0})
             if not then:
-                stopped = False
-                try:
-                    self.start_again(active)
-                except NeedsPerson as exc:  # the copy may be the more useful for it: finish that first
-                    trouble = exc
+                with undisturbed() as came:
+                    try:
+                        self.start_again(active)
+                    except NeedsPerson as exc:  # the copy may be the more useful for it: finish that first
+                        trouble = exc
+                    stopped = False
+                if came:
+                    raise trouble or Interrupted
             self.change("check the copies", lambda: self.check_copy(image, target, manifest))
 
             def finish():
@@ -517,7 +583,7 @@ class Upkeep:
             then(target, manifest)
         return target, manifest
 
-    def start_again(self, active: tuple[str, ...]) -> None:
+    def start_again(self, active: dict[str, str]) -> None:
         if not active:
             self.say("  Core and the dashboard were not running before, and are left stopped.")
         elif not self.change("start core and the dashboard again and wait until they are healthy",
@@ -622,14 +688,14 @@ class Upkeep:
     def switch(self, target: Path, manifest: dict, secrets: Path, old: str, new: str) -> int:
         try:
             self.change("add secret files that the new version needs and that are missing (none is replaced)",
-                        lambda: init_secrets.init(secrets, [], []))
-            self.change(f"write SW_IMAGE={new} to {self.env_file}", lambda: self.set_image(new))
+                        lambda: whole(lambda: init_secrets.init(secrets, [], [])))
+            self.change(f"write SW_IMAGE={new} to {self.env_file}", lambda: whole(lambda: self.set_image(new)))
             self.change("start the new version (all containers of the project are made again)",
-                        lambda: self.up(self.settings()))
+                        lambda: whole(lambda: self.up(self.settings())))
             why = self.change(f"wait up to {self.wait_s:.0f} seconds for it to be healthy, and ask it for its version",
                               lambda: self.why_unhealthy(new))
         except BaseException as exc:
-            why = "it was interrupted" if isinstance(exc, (KeyboardInterrupt, Interrupted)) else \
+            why = "it was interrupted" if isinstance(exc, KeyboardInterrupt | Interrupted) else \
                 str(exc) if isinstance(exc, Stop) else f"a step failed ({type(exc).__name__})"
         if self.dry:
             self.say(f"  if it is not healthy: go back to {old}, with every event that was stored meanwhile")
@@ -658,71 +724,123 @@ class Upkeep:
             if not path.exists():
                 write_new(path, (self.ask("logs", "--tail", "500", c["id"]) or "").encode())
 
-    def go_back(self, target: Path, manifest: dict, old: str) -> None:
+    def go_back(self, target: Path, manifest: dict, old: str, active: dict[str, str] | None = None) -> None:
         """Run `old` again without losing an event that the newer version confirmed: the node has erased its copy.
 
-        If the old version's own check accepts the database as it is now, it stays. Otherwise (a newer schema, or
-        damage) the snapshot takes its place, and every event that is only in the replaced database is added to it."""
+        If the old version's own check accepts the database as it is now, it stays. Only if that check refuses it (a
+        newer schema, or damage) the snapshot takes its place, and every event that is only in the replaced database is
+        added to it. `active`: the containers to start again if this fails before anything was changed."""
         aside = target / f"replaced-{self.stamp}"
+        changed = prepared = False
         try:
             self.change(f"keep the logs of the version that is left in {aside}", lambda: self.save_logs(aside))
             self.change("stop core and the dashboard", self.stop)
+            ready: dict[str, list[str]] = {}
             for name in (CORE, ACCOUNTS):
-                self.change(f"see if {old} can go on with the {'events' if name == CORE else 'accounts'} as they are "
-                            "now; if not, put the snapshot in place" + (" and add the events stored since"
-                                                                        if name == CORE else ""),
-                            lambda name=name: self.settle(target, aside, manifest, old, name))
+                refusal = self.change(
+                    f"see if {old} can go on with the {'events' if name == CORE else 'accounts'} as they are now; if "
+                    "it refuses them, the snapshot takes their place" + (", with the events stored since added to it"
+                                                                      if name == CORE else ""),
+                    lambda name=name: self.refusal(aside, manifest, old, name))
+                if refusal:
+                    self.say(f"    Not usable for {old}: {refusal}")
+                    if not prepared:
+                        prepared = True
+                        self.step("Preparing the volume", self.box(old, "python", "-c", MAKE_WORK, WORK,
+                                                                   mounts=[(self.volume, "/data", "rw")]))
+                    ready[name] = self.prepare(target, aside, old, name)
+            if ready:
+                code, text = self.change("put the snapshot in place", lambda: self.box(
+                    old, "python", "-c", PUT_IN_PLACE, WORK, *ready, mounts=[(self.volume, "/data", "rw")]))
+                changed = code != NOT_RUN
+                self.step("Putting it in place", (code, text))
+                for line in sum(ready.values(), []):
+                    self.say(f"    {line}")
+            changed = True
             self.change(f"write the image {old} to {self.env_file}", lambda: self.set_image(old))
             self.change("start that version", lambda: self.up(self.settings()))
             if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
                 raise Stop(f"{old} did not get healthy in {self.wait_s:.0f} seconds.")
         except Exception as exc:
             what = str(exc) if isinstance(exc, Stop) else f"{type(exc).__name__}."
+            if not changed:
+                if prepared:
+                    self.box(old, "python", "-c", CLEAR, WORK, mounts=[(self.volume, "/data", "rw")])
+                if active:
+                    self.say(f"  Failed: {what}\n  Nothing was changed yet, so the version that ran is started again.")
+                    self.start_again(active)
+                    if not self.journal_kept:
+                        shutil.rmtree(aside, ignore_errors=True)  # of this run, and nothing in it was replaced
+                    raise Stop(f"The rollback was not done, and the server runs as before. The reason: {what}") from exc
+                what += (f"\nThe database was not changed. When the cause is gone, run: python "
+                         f"scripts/server_upkeep.py rollback {target}{self.same_flags()}")
             raise NeedsPerson(f"Going back did not finish: {what}\nLeave the nodes running: they keep what core has "
                               f"not confirmed. The backup is in {target}. If the database had to be replaced, the "
                               f"replaced one is in {aside}; do not delete it. See \"Upgrade and roll back\" in "
                               "docs/DEPLOYMENT.md.") from exc
 
-    def settle(self, target: Path, aside: Path, manifest: dict, old: str, name: str) -> None:
-        extra = ["--accounts"] if name == ACCOUNTS else []
-        live, box = (self.volume, "/data", "rw"), f"/backup/{aside.name}"
-        backup = (target, "/backup", "rw")
-        code, text = self.tool(old, "recover", f"/data/{name}", f"{box}/check-{name}", *extra,
-                               mounts=[(self.volume, "/data", "ro"), backup])
-        (aside / f"check-{name}").unlink(missing_ok=True)
-        if code == 0:
-            if name == CORE:
-                now = self.counts(name, code, text)["events"]
-                self.say(f"    Kept as it is: {now} events now, {manifest['events']} in the snapshot. Every event "
-                         "stored since the snapshot is still there.")
-            return
-        self.say(f"    Not usable for {old}: {self.reason(text)}")
+    def step(self, what: str, result: tuple[int, str]) -> str:
+        if result[0]:
+            raise Stop(f"{what} failed: {self.reason(result[1])}")
+        return result[1]
 
-        def step(what: str, result: tuple[int, str]) -> str:
-            if result[0]:
-                raise Stop(f"{what} failed: {self.reason(result[1])}")
-            return result[1]
-        step("Keeping the replaced database", self.box(old, "python", "-c", RAW_COPY, name, box, mounts=[live, backup]))
-        step("Preparing the volume", self.box(old, "python", "-c", MAKE_WORK, WORK, mounts=[live]))
-        step("Restoring the snapshot", self.tool(old, "restore", f"/backup/{name}", f"{WORK}/{name}", *extra,
-                                                 mounts=[live, backup]))
-        if name == CORE:
-            code, text = self.tool(old, "carry", f"{box}/{name}", f"{WORK}/{name}", mounts=[live, backup])
-            carried = re.search(r"^(\d+) events carried over", text, re.M)
-            if not carried:
-                raise Stop(f"Adding the events stored since failed: {self.reason(text)}")
-            _, changed = self.tool(old, "changes", f"/backup/{name}", f"{box}/{name}", mounts=[backup])
-        step("Putting it in place", self.box(old, "python", "-c", PUT_IN_PLACE, WORK, name, mounts=[live]))
+    def refusal(self, aside: Path, manifest: dict, old: str, name: str) -> str | None:
+        """Why the old version cannot use this database, or None if it can. Only an answer of its snapshot tool about
+        the data counts. A check that could not be made says nothing about the data, which then has to stay as it is:
+        the snapshot does not have the deletions, settings and account changes made since."""
+        extra = ["--accounts"] if name == ACCOUNTS else []
+        what = "accounts" if name == ACCOUNTS else "events"
+        for _ in range(2):
+            code, text = self.tool(old, "recover", f"/data/{name}", f"/backup/{aside.name}/check-{name}", *extra,
+                                   mounts=[(self.volume, "/data", "ro"), (aside.parent, "/backup", "rw")])
+            (aside / f"check-{name}").unlink(missing_ok=True)
+            for left in aside.glob(".sw-copy-*"):  # of a check that was killed
+                shutil.rmtree(left, ignore_errors=True)
+            if code == 0:
+                if name == CORE:
+                    now = self.counts(name, code, text)["events"]
+                    self.say(f"    Kept as it is: {now} events now, {manifest['events']} in the snapshot. Every event "
+                             "stored since the snapshot is still there.")
+                return None
+            if re.search(r"^INCOMPLETE\b", text, re.M):
+                # Usable, but the end of the journal is damaged, and SQLite drops that end at the next start.
+                self.step("Keeping a copy of the database and its journal", self.raw_copy(aside, old, name))
+                self.journal_kept = True
+                self.say(f"    The {what} are kept as they are. {self.reason(text)} A copy with the journal is "
+                         f"in {aside}.")
+                return None
+            # DatabaseError itself is SQLite's "malformed" or "not a database"; a full disk is an OperationalError
+            if re.search(r"^(Refused: (?!linked path)|Snapshot failed \(DatabaseError\))", text, re.M):
+                return self.reason(text)
+            if text == NO_ANSWER:
+                break
+            self.host.sleep(5)
+        raise Stop(f"The {what} could not be checked with {old}, so they were left as they are: {self.reason(text)}")
+
+    def raw_copy(self, aside: Path, old: str, name: str) -> tuple[int, str]:
+        return self.box(old, "python", "-c", RAW_COPY, name, f"/backup/{aside.name}",
+                        mounts=[(self.volume, "/data", "ro"), (aside.parent, "/backup", "rw")])
+
+    def prepare(self, target: Path, aside: Path, old: str, name: str) -> list[str]:
+        """Make the snapshot ready in WORK, beside the live file, which is not changed. Returns what to say once it is
+        in place."""
+        mounts = [(self.volume, "/data", "rw"), (target, "/backup", "rw")]
+        self.step("Keeping the replaced database", self.raw_copy(aside, old, name))
+        self.step("Restoring the snapshot", self.tool(old, "restore", f"/backup/{name}", f"{WORK}/{name}", *(
+            ["--accounts"] if name == ACCOUNTS else []), mounts=mounts))
         if name == ACCOUNTS:
-            self.say("    The accounts are those of the snapshot. Changes to accounts since then have to be repeated.")
-            return
-        self.say(f"    The snapshot is in place. {carried[1]} events that were stored after it were added.")
-        if code:
-            self.say(f"    {self.reason(text)} The replaced database is kept in {aside}.")
-        self.say("    Not carried over: settings, zones and other choices made on the dashboard since the snapshot. "
-                 "Deletions, consent and retention changes since it (repeat them now):")
-        for line in changed.splitlines():
-            self.say(f"      {line}")
+            return ["The accounts are those of the snapshot. Changes to accounts since then have to be repeated."]
+        kept = f"/backup/{aside.name}/{name}"
+        code, text = self.tool(old, "carry", kept, f"{WORK}/{name}", mounts=mounts)
+        carried = re.search(r"^(\d+) events carried over", text, re.M)
+        if not carried:
+            raise Stop(f"Adding the events stored since failed: {self.reason(text)}")
+        _, changed = self.tool(old, "changes", f"/backup/{name}", kept, mounts=mounts[1:])
+        return [f"The snapshot is in place. {carried[1]} events that were stored after it were added.",
+                *([f"{self.reason(text)} The replaced database is kept in {aside}."] if code else []),
+                "Not carried over: settings, zones and other choices made on the dashboard since the snapshot. "
+                "Deletions, consent and retention changes since it (repeat them now):",
+                *("  " + line for line in changed.splitlines())]
 
     def rollback(self, source: Path) -> int:
         env, secrets = self.an_install()
@@ -736,9 +854,14 @@ class Upkeep:
                 raise Stop("The server already runs the version of this backup. To put its data back, use `restore` "
                            "with a new project. Nothing was changed.")
             self.say(f"Rollback of the project {self.project}:")
+            advice = "Copy the backup to another disk and give that path, or make room."
+            if not os.access(source, os.W_OK | os.X_OK):
+                raise Stop(f"{source} cannot be written to, and a rollback keeps what it replaces there. {advice} "
+                           "Nothing was changed.")
             old = self.keep_image(manifest["image"], manifest["image_id"])
+            self.need_space(source, self.room_for(self.probe(manifest["image_id"])), advice)
             with undisturbed():
-                self.go_back(source, manifest, old)
+                self.go_back(source, manifest, old, self.active())
         self.say("Dry run: nothing was changed." if self.dry else f"\nRollback complete. The server runs {old}. The "
                  "source tree is still the newer one; upgrade only from a version that works.")
         return 0
@@ -796,35 +919,49 @@ class Upkeep:
         has_tool = None if self.dry else self.has_tool(image)
         made: list = []
         try:
-            self.change(f"put the secrets into {secrets}", lambda: self.put_secrets(source, secrets, manifest, made))
+            self.change(f"put the secrets into {secrets}",
+                        lambda: whole(lambda: self.put_secrets(source, secrets, manifest, made)))
 
             def put_env():
                 made.append(self.env_file)
                 self.env_file.parent.mkdir(parents=True, exist_ok=True)
                 write_new(self.env_file, ("# Written by scripts/server_upkeep.py restore. Holds no secret.\n" + "".join(
                     f"{k}={v}\n" for k, v in env.items())).encode())
-            self.change(f"write the settings to {self.env_file}", put_env)
+            self.change(f"write the settings to {self.env_file}", lambda: whole(put_env))
 
             def make_volume():
                 self.must("volume", "create", "--label", f"io.podman.compose.project={self.project}", "--label",
                           f"com.docker.compose.project={self.project}", self.volume)
                 made.append(self.volume)
-            self.change(f"make the volume {self.volume}", make_volume)
+            self.change(f"make the volume {self.volume}", lambda: whole(make_volume))
             self.change("put the events and the accounts into it and compare them with the backup",
                         lambda: self.put_data(source, manifest, image, has_tool))
-        except BaseException:
+        except BaseException as exc:
             with undisturbed():
+                if isinstance(exc, Stop):
+                    self.say(f"  Failed: {exc}")
                 self.undo(made)
             raise
         env["_profile"] = manifest.get("profile", "server")
-        if not start:
-            self.change("make the containers, not started (--no-start)", lambda: self.up(env, "--no-start"))
-        else:
-            self.change("start the server", lambda: self.up(env))
-            if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
-                raise NeedsPerson(f"The data was restored, but core or the dashboard is not healthy after "
-                                  f"{self.wait_s:.0f} seconds. Look at: podman logs of the core and api containers of "
-                                  f"{self.project}.")
+        try:
+            if not start:
+                self.change("make the containers, not started (--no-start)",
+                            lambda: whole(lambda: self.up(env, "--no-start")))
+            else:
+                self.change("start the server", lambda: whole(lambda: self.up(env)))
+                if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
+                    raise Stop(f"Core or the dashboard is not healthy after {self.wait_s:.0f} seconds. Look at: podman "
+                               f"logs of the core and api containers of {self.project}.")
+        except (Exception, KeyboardInterrupt, Interrupted) as exc:
+            what = str(exc) if isinstance(exc, Stop) else f"Failed: {type(exc).__name__}." if isinstance(
+                exc, Exception) else "Interrupted."
+            compose = (f"podman-compose --env-file {self.env_file} -p {self.project} -f compose.secure.yml --profile "
+                       f"{env['_profile']}")
+            raise NeedsPerson(
+                f"{what}\nThe data was restored completely and is still there: the volume {self.volume}, the secrets "
+                f"in {secrets} (every key of the server) and the settings file {self.env_file}. The containers may be "
+                f"there and running.\n  To start it, in the source tree: {compose} up -d\n  To remove it: {compose} "
+                f"down -v, then delete {secrets} and {self.env_file}. No other project was touched.") from exc
         if self.dry:
             self.say("Dry run: nothing was changed.")
             return 0
@@ -870,13 +1007,20 @@ class Upkeep:
 
     def undo(self, made: list) -> None:
         """Only what this very run made."""
+        left = []
         for thing in reversed(made):
             if thing == self.volume:
-                self.ask("volume", "rm", self.volume)
-            elif isinstance(thing, Path) and thing.is_dir():
-                shutil.rmtree(thing, ignore_errors=True)
+                gone = self.ask("volume", "rm", self.volume) is not None
             else:
-                thing.unlink(missing_ok=True)
+                try:
+                    shutil.rmtree(thing) if thing.is_dir() else thing.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                gone = not os.path.lexists(thing)
+            left += [] if gone else [str(thing)]
+        if left:
+            raise NeedsPerson("The restore did not finish, and this part of it could not be removed again (it can hold "
+                              f"events and keys): {', '.join(left)}. No other project was touched.")
         if made:
             self.say("  What this run had made (secrets, settings, volume) was removed again.")
 
@@ -923,15 +1067,11 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     return a
 
 
-def interrupt(*_) -> None:
-    raise Interrupted
-
-
 def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
     a = parse(argv)
     out = out or sys.stdout
     before = os.umask(0o077)
-    handlers = {s: signal.signal(s, interrupt) for s in (signal.SIGTERM, signal.SIGHUP)}
+    handlers = {s: signal.signal(s, interrupt) for s in SIGNALS}
     work = Upkeep(host or Host(), out, project=a.project, env_file=a.env_file, wait_s=a.wait, dry=a.dry_run)
     try:
         if a.action == "backup":
@@ -954,7 +1094,8 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         work.say(f"\nFailed: {type(exc).__name__} ({exc.strerror}).")
         return 1
     except (KeyboardInterrupt, Interrupted):
-        work.say("\nInterrupted. The server was put back as it was.")
+        work.say("\nInterrupted. " + ("Nothing of this restore is left." if a.action == "restore" else
+                                     "The server is as it was."))
         return 1
     finally:
         os.umask(before)
