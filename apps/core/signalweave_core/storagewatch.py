@@ -134,6 +134,20 @@ def attention(core: Any, now: datetime) -> tuple[dict[str, Any], str | None]:
     return att.report(now, evaluate=False), fault
 
 
+def current_issues(core: Any, now: datetime) -> list[dict[str, Any]]:
+    """The groups of the needs-attention list for the poll of saved alerts, by the rules of `attention`: a store that
+    fails neither ends the poll nor makes every node look silent."""
+    att = Attention(core)
+    if stored_fault(core) is None:
+        try:
+            return att.current(now)
+        except Exception as exc:  # noqa: BLE001 - only a fault of the store is dealt with
+            if not core.storage.is_fault(exc) or core.storage.fault_kind(exc) == "software":
+                raise
+            core.db.rollback()
+    return att.current(now, evaluate=False)
+
+
 # -- what nodes lost -------------------------------------------------------------------------------------
 def _state(value: str | None) -> dict[str, Any]:
     try:

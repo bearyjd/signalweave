@@ -19,6 +19,7 @@ before the capability is enabled.
 | Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |
 | Damaged spool set aside on a node (the undelivered events in it, of any kind) | Only copy of undelivered readings | sensitive | **none: until a person deletes it** | At most ten files, mode 0600, on the node only; see Limits (ADR-0025). |
 | Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
+| Saved alert rules (event type, zone name, weekdays, hours, cooldown) and quiet hours | Banners in the open dashboard | operational | until deleted; changes also in the audit log | No free text. What matched is not stored: banners and the alert history are computed from the events on each request (ADR-0027). |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 
 ## Enforced in code (tested)
@@ -38,6 +39,14 @@ before the capability is enabled.
 - The event history (any role) follows the same rules: a viewer's list, counts and filter choices leave out the event
   types only operators may see, and coordinates; asking for one by name answers as for a type that does not exist. The
   mark that continues a list is encrypted, because a plain position would tell how many hidden events lie between.
+- Saved alerts (ADR-0027) keep no record of a match, so an alert is gone with its event. A viewer is not told of a rule, a
+  match or a count about an event type only operators may see, nor about a zone that no camera reports now (it may have
+  been masked). The server is never told which zones are masked. It learns that a zone is gone from what the camera says
+  about itself at every start and once an hour, so a mask hides the zone's rule and matches as soon as the edge that was
+  restarted with it has reached the server. An edge older than this release may take up to an hour more, and a node that
+  never comes back keeps the zones it last reported for 7 days (or as long as short-term data is kept, if that is less).
+  A zone that is also used by a sensor without zones of its own, such as a door contact, stays visible for up to that
+  long after the sensor's last event there.
 - Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).
 - An export (JSON lines or CSV, of all events or of a filtered selection) writes two audit records:
   `data.export_started` before the first event leaves, and `data.exported` at its end with the number of rows and

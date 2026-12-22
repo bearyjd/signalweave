@@ -306,33 +306,7 @@ $("#zonesend").onclick = async () => {
 let attentionShown = null, attentionAsOf = null;
 // The time line says how old the list is, and says so loudly when a refresh failed, so an old "nothing flagged" is never
 // mistaken for a current one.
-let evaluateAlerts = alertRules(), alertReport = null;
-function resetAlerts() {
-  evaluateAlerts = alertRules();
-  alertReport = null;
-  $("#alertbanner").hidden = true;
-  $("#alertbanner").textContent = "";
-}
-function refreshAlerts() {
-  const banner = $("#alertbanner");
-  if (!me || !alertReport || !$("#alertrules").checkValidity()) {
-    banner.hidden = true;
-    return;
-  }
-  const minutes = (field) => $(field).valueAsNumber / 60000;
-  const result = evaluateAlerts(alertReport, {
-    start: minutes("#alertstart"), end: minutes("#alertend"), level: $("#alertlevel").value,
-    cooldown: Number($("#alertcooldown").value),
-  }, new Date(), performance.now());
-  banner.hidden = result.quiet || !result.groups.size;
-  if (banner.hidden) { banner.textContent = ""; return; }
-  const text = "Active alerts — " + Array.from(result.groups, ([node, n]) => (node || "Server") + " (" + n + ")").join(", ");
-  if (result.announce || banner.textContent !== text) banner.textContent = text;
-}
-$("#alertrules").onsubmit = (e) => e.preventDefault();
-$("#alertrules").onchange = refreshAlerts;
 function attentionStatus(failed) {
-  if (failed) { alertReport = null; $("#alertbanner").hidden = true; }
   const p = $("#attentionstatus");
   if (failed) {
     p.className = "error";
@@ -470,8 +444,6 @@ async function drawAttention(data) {
   const a = data || await api("/api/attention");
   attentionAsOf = a.generated;
   attentionStatus(false);
-  alertReport = a;
-  refreshAlerts();
   const key = me.role + shownZone() + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes, a.maintenance, a.advisories]);
   if (key === attentionShown) return;
   attentionShown = key;
@@ -1259,9 +1231,11 @@ const cleanAddress = () => history.replaceState(null, "", location.pathname);
 function setUtc(on) {
   const utc = on && me.timezone !== "UTC";
   if (utc !== utcTimes) forgetChanged();  // its dates now mean another period than the one that was counted
+  const rezoned = utc !== utcTimes;
   utcTimes = utc;
   $("#tzpick").value = utcTimes ? "UTC" : "";
   document.querySelectorAll(".zonename").forEach((n) => { n.textContent = `(${shownZone()})`; });
+  if (rezoned) alertsRezoned();
 }
 function go(view, chosen = view === "History" ? kept : {}, replace = false) {
   if (view === "History") kept = Object.fromEntries(Object.entries(chosen).filter(([, v]) => v));
@@ -1394,8 +1368,6 @@ function forget(keepAddress) {
   forgetFirstRun();
   forgetPlaces(keepAddress);
   resetAlerts();
-  $("#alertrules").reset();
-  $("#alertrules details").open = false;
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
@@ -1438,6 +1410,7 @@ function signedIn(user) {
   $("#whoname").textContent = `${user.name} (${user.role})`;
   startSignIn(user);
   arrive();
+  startAlerts();
 }
 
 $("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => go(name); return b; }));
@@ -1562,6 +1535,7 @@ $("#delete").onclick = async () => {
   finally { $("#delete").disabled = false; }
 };
 
+setUpAlerts();
 api("/api/me").then(signedIn, (e) => {
   if (e instanceof SignedOut) return;  // api() has shown the sign-in form
   showLogin(true);

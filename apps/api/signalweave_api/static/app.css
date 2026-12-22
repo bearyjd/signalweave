@@ -85,3 +85,12 @@ section.unloaded > :not(.ownstate) { display:none; }
 .cell.ok { background:var(--good); } .cell.degraded { background:#d29922; } .cell.failed { background:var(--bad); }
 .cell.disabled, .cell.unknown { background:var(--muted); }
 .cell.silent { background:repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 4px); }
+
+#alertbanners { position:sticky; top:0; z-index:2; max-height:40vh; overflow:auto; background:var(--card); }
+#alertbanners > * { margin:0; padding:.5rem 1rem; border-bottom:2px solid var(--bad); }
+.alertbanner { display:flex; gap:.4rem .8rem; flex-wrap:wrap; align-items:center; } .alertbanner p { margin:0; flex:1 1 16rem; overflow-wrap:anywhere; }
+.alertbanner button { padding:.1rem .5rem; }
+#alertbox { margin-top:.6rem; } #alertbox h3 { margin:.8rem 0 .3rem; font-size:.95rem; } #alertlist { padding-left:1.2rem; } #alertlist li { margin:.3rem 0; }
+#alertlist button { padding:.1rem .5rem; } #alertform h3 { flex:1 1 100%; } #alertform fieldset { border:0; margin:0; padding:0; min-width:0; }
+#alertform fieldset[hidden] { display:none; } #alertform[hidden], #alertquiet[hidden] { display:none; }
+#alertform label, #alertform select { max-width:100%; } #alertform fieldset p { flex:1 1 100%; margin:0; }

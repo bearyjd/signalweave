@@ -45,6 +45,10 @@ class Target:
 
 
 TARGETS: dict[str, Target] = {
+    "alertrules": Target("apps/core/signalweave_core/alertrules.py",
+                         ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py")),
+    "problems": Target("apps/core/signalweave_core/problems.py",
+                       ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py")),
     "history": Target("apps/core/signalweave_core/history.py", ("tests/test_event_history.py",)),
     "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
     "exporting": Target("apps/api/signalweave_api/exporting.py",
@@ -105,6 +109,60 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "alertrules:check:const:7#1":
+        "there are 7 days, and a day that is given twice is refused",
+    "alertrules:in_hours:ret:return False#1":
+        "the only caller asks whether it is true, and None is not",
+    "alertrules:site_clock.read:const:16#1":
+        "only the memory of what was read: it is read again",
+    "alertrules:site_clock.read:const:16#3":
+        "only the memory of what was read: it is read again",
+    "alertrules:AlertRules._change:swap:self.db.execute(self.core.storage.upsert_setting_sql, (KEY, json.dumps#1":
+        "both are in one commit",
+    "alertrules:AlertRules.save.change:const:8#1":
+        "a longer random id: nothing depends on its length",
+    "alertrules:AlertRules._events:guard:if not types:     return []#1":
+        "SQLite finds nothing in an empty list (PostgreSQL would refuse it)",
+    "alertrules:AlertRules._events:if:received#1":
+        "only how many rows are read: `current` looks at the receipt times again",
+    "alertrules:AlertRules.current:guard:if not state['rules']:     return out#1":
+        "only saves work: without rules the rest finds nothing",
+    "alertrules:AlertRules.current:const:19#2":
+        "a longer text with the same beginning is not less than the shorter one either",
+    "alertrules:AlertRules.past:const:1#2":
+        "one group more is cut off with the others at the end",
+    "problems:<module>:const:1900#1":
+        "any time before all data",
+    "problems:<module>:const:1#2":
+        "any time before all data",
+    "problems:<module>:const:1#3":
+        "any time before all data",
+    "problems:<module>:const:9000#1":
+        "any time after all data",
+    "problems:<module>:const:1#4":
+        "any time after all data",
+    "problems:<module>:const:1#5":
+        "any time after all data",
+    "problems:readable_from:const:19#1":
+        "a setting changed in the very second in which the history begins",
+    "problems:past_problems:swap:reports.setdefault((node, sensor), []).append((at, st, err, bool(synth#1":
+        "two notes about one report, neither read in between",
+    "problems:_audited:const:1#1":
+        "maintenance lasts a day at most: one that began earlier is over",
+    "problems:_audited:const:19#1":
+        "maintenance that began exactly a day before is over when the history begins",
+    "problems:_audited:cmp:spans[-1][1] > when#1":
+        "ended at its end either way",
+    "problems:past_problems:arith:a + stale#1":
+        "maintenance is never of the server",
+    "problems:past_problems:const:0.0#1":
+        "two reports of a sensor in one second: a second of bad time at most",
+    "problems:past_problems:const:0.0#2":
+        "every cause of a bad report has a time in `raise_after_s`",
+    "problems:past_problems:const:0.0#3":
+        "the time left is above 0, or it would have been raised before: under a second",
+    "problems:past_problems:cmp:quiet > stale#1":
+        "the next condition takes something away from `quiet` and asks the same",
     "history:<module>:const:1000#1":
         "the batch size of an export: a tuning value, any size gives the same rows",
     "history:Position:const:1#1":

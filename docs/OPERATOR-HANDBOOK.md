@@ -7,7 +7,10 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 1. Check the server clock and the time of the latest report. Open **Needs attention**. After a server gap, wait for **checking** to resolve before treating a quiet panel as evidence of recovery.
 2. Check the source filter and the **SIMULATED** badges. Use real data for operational decisions. A simulated sensor can be healthy while the physical sensor is disconnected.
 3. Read **Learning progress** before interpreting an unusual hour or day. A gap in observations can mean missing coverage. Compare with sensor health and planned downtime.
-4. Review **What this install stores**. For a shared console, sign out at handover and have the next operator sign in with their own role.
+4. Open **Saved alerts** under Needs attention. Read the alert history for what matched since the last shift, and check that the
+   rules you rely on are switched on, that their zones are still reported and when quiet hours apply. Banners show only
+   while a signed-in dashboard is open.
+5. Review **What this install stores**. For a shared console, sign out at handover and have the next operator sign in with their own role.
 
 ## Respond to an alert
 
@@ -22,6 +25,10 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 | A node lost events | Find out why: a long outage, or the node's own disk. Treat that period as incomplete. | The note goes 7 days after the last loss. |
 | A node cannot write to its own disk | Free space on the node before you restart anything there. | Wait for a new node report. |
 | Settings push partly applied | Check each node's result before retrying. | If reverting, verify the new command's result on each affected node. |
+
+A banner names a rule and how many events or problems match it. **Show events** opens the first place to look; **Dismiss** hides
+the banner on this page until the cooldown is over. A match says that a sensor reported something, not who or what it was.
+A **SIMULATED** badge means the event did not come from a real sensor.
 
 For planned work, an admin selects the node or sensor and duration, then **Put in maintenance**. End it when work finishes. Outstanding issues return immediately. **Ignore for 24 hours** acknowledges one issue and expires earlier if the cause clears. Neither action stops collection.
 

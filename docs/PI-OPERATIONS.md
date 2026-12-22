@@ -229,14 +229,22 @@ acknowledged, stored and missing, and exits 1 if an acknowledged event is missin
 extras, takes under a minute on an idle machine and touches no installed service. Events that stay in a damaged spool are not acknowledged, so they do not count as missing. A full
 disk is played with limits on the file size. A power cut, containers and a Pi are not covered.
 
-## Overview alerts
+## Saved alerts
 
-Open **Needs attention → Overview alerts** after signing in. Choose problems only or include warnings,
-set quiet hours in browser local time and select the interval for repeat announcements. Matching active
-issues appear together by node while Overview refreshes. The banner uses the same issue list and respects
-ignored items and maintenance. It hides on a refresh failure. Check the timestamp before acting.
-The rules are private to this tab and reset at sign-out or reload. No browser notification permission,
-background delivery or external service is involved.
+Open **Needs attention → Saved alerts** on the Overview. An operator or admin adds a rule about an activity (an event in a
+zone or anywhere, on chosen days and hours of the site's time zone) or about system problems. Rules are kept on the server
+and are the same for everyone who may see them. While a signed-in dashboard is open on any view, a rule that matches shows
+one banner, at most once per cooldown. Quiet hours hold the banners back, not the matches.
+
+**Alert history** lists what the rules match in the stored data, also from when no dashboard was open. An entry goes when its
+events are deleted or expire. System problems that are over are listed only for as long as healthy reports are kept (the
+standard retention): without them a short fault cannot be told from a long one, and the page says from when on it can tell.
+Ignored issues and planned maintenance raise no banner. An event that arrives more than 24
+hours late is in the history only. A reload shows the banners of the current cooldown again.
+
+No notification leaves the dashboard: with no page open, nobody is told. Check the time of the last check if the banner area
+says that alerts could not be checked. A rule about a zone that no sensor reports any more says so and cannot match until it is
+edited.
 
 ## Commission the inputs (experimental)
 

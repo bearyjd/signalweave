@@ -302,10 +302,11 @@ class EdgeNode:
                 log.debug("sensor %s cannot describe itself yet: %s", a.sensor_id, type(exc).__name__)
             return []
         self._described[a.sensor_id] = now
-        hour = int(now.timestamp()) // 3600
 
         def make(event_type, metadata, zone=None):
-            key = f"{a.sensor_id}:{event_type}:{zone}:{hour}:{json.dumps(metadata, sort_keys=True)}"
+            # the time and not the hour: after a restart in the same hour, core would drop what it has already and keep
+            # the old zones, so that one masked meanwhile went on being reported until the next hour
+            key = f"{a.sensor_id}:{event_type}:{zone}:{now.isoformat()}:{json.dumps(metadata, sort_keys=True)}"
             return make_event(
                 sensor_id=a.sensor_id, node_id=self.node_id, event_type=event_type, when=now, zone=zone,
                 adapter="edge-supervisor", stage="normalized", retention_category="standard",

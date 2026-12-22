@@ -45,6 +45,7 @@ from signalweave_analytics import (
     zone_counts,
 )
 from signalweave_core import CoreService, advisories, history, nodecare, opsmetrics, privacy_surface, storagewatch
+from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
@@ -662,6 +663,67 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return {"removed": Attention(c).unignore(str(body.get("id", ""))[:64], now(), who["name"])}
         except KeyError:
             raise HTTPException(404, "no such issue") from None
+
+    # -- saved alerts (ADR-0027) -------------------------------------------
+    def alert_view(who: dict) -> dict:
+        """What a role may know of: never an operator-only type, nor a zone that no sensor reports."""
+        viewer_ = who["role"] == "viewer"
+        return {"viewer": viewer_, "hidden": OPERATOR_ONLY if viewer_ else ()}
+
+    @app.get("/api/alerts")
+    def alerts(who=Depends(viewer), c: CoreService = Depends(core)):
+        """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view."""
+        return AlertRules(c).current(reference(c), tz, **alert_view(who))
+
+    @app.get("/api/alerts/history")
+    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(viewer), c: CoreService = Depends(core)):
+        """What the rules match in the stored data of the last `days` days of the site, today included."""
+        ref = reference(c)
+        since = local_midnight(ref.astimezone(tz).date() - timedelta(days - 1), tz)
+        return AlertRules(c).past(since, ref, tz, **alert_view(who))
+
+    @app.get("/api/alerts/choices")
+    def alerts_choices(who=Depends(operator), c: CoreService = Depends(core)):
+        """What a rule can be made of."""
+        return {"types": list(ACTIVITY_TYPES), "cooldowns": list(COOLDOWNS), "max_rules": MAX_RULES,
+                "zones": sorted({zone for _, zone in AlertRules(c).zones_in_use(reference(c))})}
+
+    def save_rule(c: CoreService, body: dict, who: dict, rule_id: str | None = None) -> dict:
+        try:
+            return AlertRules(c).save(body, reference(c), now(), who["name"], rule_id)
+        except KeyError:
+            raise HTTPException(404, "no such rule") from None
+        except TooManyRules:
+            raise HTTPException(409, f"there can be {MAX_RULES} rules; delete one first") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post("/api/alerts/rules")
+    def alert_rule_add(body: dict = Body(...), who=Depends(operator), c: CoreService = Depends(core)):
+        return save_rule(c, body, who)
+
+    @app.put("/api/alerts/rules/{rule_id}")
+    def alert_rule_change(rule_id: str, body: dict = Body(...), who=Depends(operator), c: CoreService = Depends(core)):
+        return save_rule(c, body, who, rule_id)
+
+    @app.delete("/api/alerts/rules/{rule_id}")
+    def alert_rule_remove(rule_id: str, who=Depends(operator), c: CoreService = Depends(core)):
+        try:
+            AlertRules(c).remove(rule_id, now(), who["name"])
+        except KeyError:
+            raise HTTPException(404, "no such rule") from None
+        return {"removed": True}
+
+    @app.put("/api/alerts/quiet")
+    def alerts_quiet(body: dict = Body(...), who=Depends(operator), c: CoreService = Depends(core)):
+        """`quiet`: null, or start and end in minutes of the site's day: no banner is shown between them."""
+        if set(body) != {"quiet"}:
+            raise HTTPException(422, "send quiet and nothing else")
+        try:
+            AlertRules(c).set_quiet(body["quiet"], now(), who["name"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"quiet": body["quiet"]}
 
     @app.get("/api/nodes/forgotten")
     def nodes_forgotten(who=Depends(operator), c: CoreService = Depends(core)):
