@@ -32,10 +32,11 @@ def test_the_documented_command_runs_every_drill(tmp_path, drills):
     assert [x[1] for x in lines] == list(drills.DRILLS)
     for status, name, offered, acknowledged, stored, missing in lines:
         assert missing == "0" and int(offered) > 0
-        if status == "PASS" and not name.startswith("edge-spool"):
+        assert status == "PASS", name
+        if name == "edge-spool-damaged":  # what the damaged file held stays in it
+            assert int(offered) > int(acknowledged) == int(stored) > 60
+        else:
             assert offered == acknowledged == stored, name
-        else:  # the only failures that may be known: the edge on a spool that cannot be written
-            assert name.startswith("edge-spool"), name
     assert not list(tmp_path.iterdir())  # the fixtures are gone
 
 
