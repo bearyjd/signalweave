@@ -846,16 +846,36 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def audit(limit: int = Query(200, ge=1, le=2000), who=Depends(admin), c: CoreService = Depends(core)):
         return {"chain_intact": c.verify_audit(), "records": c.audit_log(limit)[::-1]}
 
+    CONFIRMATION = ("dry_run", "confirm", "expect", "as_of")
+
+    def confirmed_retention(body: dict, word: str, preview, change):
+        """The one rule for every request that can shorten how long data is kept: count, then confirm that count."""
+        try:
+            if body.get("dry_run") is True:
+                return {"dry_run": True, **preview()}
+            expect, as_of = body.get("expect"), body.get("as_of")
+            return change({"confirm": body.get("confirm") == word, "expect": expect if type(expect) is int else None,
+                           "as_of": None if as_of is None else ts(str(as_of))})
+        except privacy_surface.LevelNeedsConfirm as exc:
+            raise HTTPException(409, f"{exc}; it would delete {exc.preview['count']} records now") from None
+        except privacy_surface.ForgetChanged as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
     @app.get("/api/retention")
     def retention(who=Depends(operator), c: CoreService = Depends(core)):
         return c.retention.days
 
     @app.put("/api/retention")
-    def set_retention(days: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
-        try:
-            return c.set_retention(days, now(), who["name"]).days
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
+    def set_retention(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Days per category; a category that is left out stays as it is. `dry_run`: what this would delete at the next
+        sweep; changes nothing. Keeping any category for less time needs `confirm: "retention"`, `expect` (the
+        dry-run count) and `as_of` (when it was counted), like the level. Keeping it for longer does not."""
+        days = {k: v for k, v in body.items() if k not in CONFIRMATION}
+        return confirmed_retention(
+            body, "retention", lambda: privacy_surface.retention_change_preview(c, days, now()),
+            lambda given: privacy_surface.change_retention(c, days, now(), who["name"], **given)["days"])
 
     @app.get("/api/export")
     def export(format: str = Query("jsonl", pattern="^(jsonl|csv)$"), sel: history.Selection = Depends(selection),
@@ -914,21 +934,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.put("/api/privacy/level")
     def privacy_level(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         """`dry_run`: what the level would delete at the next sweep; changes nothing. Lowering the level needs
-        `confirm: "level"` and `expect` (the dry-run count), like forget. Raising it does not."""
+        `confirm: "level"`, `expect` (the dry-run count) and `as_of` (when it was counted). Raising it does not."""
         level = str(body.get("level"))
-        try:
-            if body.get("dry_run") is True:
-                return {"dry_run": True, **privacy_surface.level_preview(c, level, now())}
-            expect = body.get("expect")
-            return privacy_surface.set_retention_level(
-                c, level, now(), who["name"], confirm=body.get("confirm") == "level",
-                expect=expect if isinstance(expect, int) and not isinstance(expect, bool) else None)
-        except privacy_surface.LevelNeedsConfirm as exc:
-            raise HTTPException(409, f"{exc}; it would delete {exc.preview['count']} events now") from None
-        except privacy_surface.ForgetChanged as exc:
-            raise HTTPException(409, str(exc)) from None
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
+        return confirmed_retention(
+            body, "level", lambda: privacy_surface.level_preview(c, level, now()),
+            lambda given: privacy_surface.set_retention_level(c, level, now(), who["name"], **given))
 
     @app.get("/api/privacy/consents")
     def privacy_consents(who=Depends(operator), c: CoreService = Depends(core)):

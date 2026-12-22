@@ -1458,31 +1458,44 @@ $("#logout").onclick = async () => {
     ? "This page was cleared, but the server could not end the session: reloading may sign you back in. Sign in and out again later."
     : "";
 };
+// Both ways to keep data for less time, the days per category and the level, ask first what the next sweep would delete,
+// by its own rule, and send that count back with the confirmation; the server refuses anything else. `what` opens the
+// sentence shown. Returns the server's answer, or null if the person did not confirm.
+async function confirmRetention(path, word, change, what, msg) {
+  const put = (extra) => api(path, { method: "PUT", body: JSON.stringify({ ...change, ...extra }) });
+  const plan = await put({ dry_run: true });
+  if (!plan.lowers) return { out: await put({}), deleted: null };
+  const kinds = Object.entries(plan.by_category).map(([k, n]) => `${n} ${k}`).join(", ");
+  msg.textContent = `${what} keeps data for less time: ${plan.count} stored records would be deleted${kinds ? ` (${kinds})` : ""}. Nothing has changed yet.`;
+  if (!confirm(`${what} deletes older data at the next sweep (${plan.count} records now${kinds ? `: ${kinds}` : ""}). This cannot be undone and is recorded in the audit log. Apply it?`)) return null;
+  return { out: await put({ confirm: word, expect: plan.count, as_of: plan.as_of }), deleted: plan.count };
+}
 $("#retention").onsubmit = async (ev) => {
   ev.preventDefault();
-  const days = Object.fromEntries([...new FormData(ev.target)].map(([k, v]) => [k, Number(v)]));
-  try { await api("/api/retention", { method: "PUT", body: JSON.stringify(days) }); $("#retentionmsg").textContent = "Saved."; }
-  catch (e) { if (!(e instanceof SignedOut)) $("#retentionmsg").textContent = e.message; }
+  const form = ev.target, msg = $("#retentionmsg");
+  // only what was changed here: another admin may have changed the rest since this form was drawn
+  const edited = [...form.querySelectorAll("input")].filter((i) => i.value !== i.defaultValue);
+  if (!edited.length) { msg.textContent = "Nothing to save: no number was changed."; return; }
+  try {
+    const done = await confirmRetention("/api/retention", "retention",
+      Object.fromEntries(edited.map((i) => [i.name, Number(i.value)])), "This change", msg);
+    if (!done) return;
+    msg.textContent = done.deleted === null ? "Saved. Nothing is deleted by this."
+      : `Saved. At the next sweep older data is deleted (${done.deleted} records counted); it does not come back.`;
+    form.replaceChildren();  // the form is drawn again with what is stored now
+    load("Admin");
+  } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `Not saved: ${e.message}`; }
 };
 $("#forgetform").oninput = forgetChanged;
 $("#levelform").onsubmit = async (ev) => {
   ev.preventDefault();
   const level = $("#levelpick").value;
   if (!level) return;
-  const put = (extra) => api("/api/privacy/level", { method: "PUT", body: JSON.stringify({ level, ...extra }) });
   try {
-    // what the next sweep would delete, counted by the sweep's own rule, before anything is changed
-    const plan = await put({ dry_run: true });
-    let extra = {};
-    if (plan.lowers) {
-      const kinds = Object.entries(plan.by_category).map(([k, n]) => `${n} ${k}`).join(", ");
-      $("#levelmsg").textContent = `Level ${level} keeps data for less time: ${plan.count} stored events would be deleted${kinds ? ` (${kinds})` : ""}. Nothing has changed yet.`;
-      if (!confirm(`Level ${level} deletes older data at the next sweep (${plan.count} events now). This cannot be undone and is recorded in the audit log. Apply it?`)) return;
-      extra = { confirm: "level", expect: plan.count };
-    }
-    const out = await put(extra);
-    $("#levelmsg").textContent = out.lowers
-      ? `Level ${level} saved. At the next sweep older data is deleted (${out.to_delete} events counted now); it does not come back.`
+    const done = await confirmRetention("/api/privacy/level", "level", { level }, `Level ${level}`, $("#levelmsg"));
+    if (!done) return;
+    $("#levelmsg").textContent = done.deleted !== null
+      ? `Level ${level} saved. At the next sweep older data is deleted (${done.deleted} records counted); it does not come back.`
       : `Level ${level} saved. It applies at the next sweep; nothing is deleted by it, and data already deleted does not come back.`;
   } catch (e) { if (!(e instanceof SignedOut)) $("#levelmsg").textContent = e.message; }
   load("Admin");

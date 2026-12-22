@@ -615,7 +615,8 @@ def test_mutations_write_their_audit_record_before_the_commit_not_after():
     """Mutant check: swapping a mutation back to `change; commit; c.audit(...)` fails this. The privacy-surface
     mutations may not call the committing `audit` at all: they use `_audit_row` inside their own transaction."""
     import inspect
-    for fn in (ps.set_consent, ps.clear_consent, ps.consent_sweep, ps.forget, ps.set_retention_level, ps._cancel_stop):
+    for fn in (ps.set_consent, ps.clear_consent, ps.consent_sweep, ps.forget, ps.set_retention_level,
+               ps.change_retention, ps._cancel_stop):
         src = inspect.getsource(fn)
         assert "c.audit(" not in src, fn.__name__
     for fn in (ps.set_consent, ps.clear_consent, ps.forget):
@@ -698,3 +699,78 @@ def test_an_expired_consent_can_be_renewed_after_the_adapter_record_is_swept(cor
     assert ps.consents_view(core, d(45, minutes=2))["consents"][0]["state"] == "active"
     with pytest.raises(ValueError):
         ps.set_consent(core, "n9", "nope", 30, d(45, minutes=2), "ann")
+
+
+# -- the same rule for single categories ----------------------------------------------------------------
+def test_shortening_one_category_is_counted_by_the_sweep_rule_and_needs_that_count(core):
+    aged(core)
+    pre = ps.retention_change_preview(core, {"standard": 30, "long": 900}, T0)
+    assert pre["lowers"] and pre["shorter"] == ["standard"] and pre["by_category"] == {"standard": 4}
+    assert core.retention.days["standard"] == 90
+    with pytest.raises(ps.LevelNeedsConfirm, match="keeping data for less time"):
+        ps.change_retention(core, {"standard": 30}, T0, "ann")
+    with pytest.raises(ps.ForgetChanged, match="now 4"):
+        ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=3)
+    assert core.retention.days["standard"] == 90 and not [k for _, k, _ in core.audit_log() if "retention" in k]
+    out = ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=4)
+    assert out["to_delete"] == 4 and out["days"]["standard"] == 30 and out["days"]["long"] == 730
+    assert core.apply_retention(T0) == 4
+    assert [x for _, k, x in core.audit_log() if k == "retention.shortened"] == [
+        {"by": "ann", "categories": ["standard"], "to_delete": 4}]
+
+
+def test_keeping_data_for_longer_needs_no_count(core):
+    out = ps.change_retention(core, {"standard": 91}, T0, "ann")
+    assert out["lowers"] is False and core.retention.days["standard"] == 91
+    assert "retention.shortened" not in [k for _, k, _ in core.audit_log()]
+
+
+def test_shortening_the_audit_log_counts_its_records_and_the_sweep_removes_as_many(core):
+    for i in range(5):
+        core.audit(T0 - timedelta(days=200 - i), "auth.login", {"user": "ann"})
+    core.audit(T0, "auth.login", {"user": "ann"})
+    pre = ps.retention_change_preview(core, {"audit": 100}, T0)
+    assert pre["by_category"] == {"audit": 5}
+    ps.change_retention(core, {"audit": 100}, T0, "ann", confirm=True, expect=5)
+    core.apply_retention(T0)
+    assert [x for _, k, x in core.audit_log() if k == "audit.pruned"] == [{"removed": 5}] and core.verify_audit()
+
+
+def test_a_count_stays_valid_while_events_pass_their_age_limit_but_not_when_the_data_changes(core):
+    """On a busy server an event reaches the limit every few seconds: a count repeated for a later time would then
+    never be the one that was confirmed. The count is repeated for the time of the preview."""
+    def at_the_limit(i):
+        put(core, "n1", "w1", "weather.observation", T0 - timedelta(days=30, seconds=-5 * i), WX,
+            received=T0 - timedelta(days=30, seconds=-5 * i))
+    for i in range(-3, 10):
+        at_the_limit(i)
+    pre = ps.retention_change_preview(core, {"standard": 30}, T0)
+    later = T0 + timedelta(seconds=20)
+    assert ps.retention_change_preview(core, {"standard": 30}, later)["count"] > pre["count"] == 3
+    with pytest.raises(ps.ForgetChanged):
+        ps.change_retention(core, {"standard": 30}, later, "ann", confirm=True, expect=pre["count"])
+    at_the_limit(-4)  # a late event: the data did change
+    with pytest.raises(ps.ForgetChanged):
+        ps.change_retention(core, {"standard": 30}, later, "ann", confirm=True, expect=3, as_of=pre["as_of"])
+    assert ps.change_retention(core, {"standard": 30}, later, "ann", confirm=True, expect=4,
+                               as_of=pre["as_of"])["to_delete"] == 4
+
+
+@pytest.mark.parametrize("off", [timedelta(minutes=-16), timedelta(seconds=1)])
+def test_an_old_count_or_one_from_the_future_is_not_accepted(core, off):
+    with pytest.raises(ps.ForgetChanged, match="count again"):
+        ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=0, as_of=format_ts(T0 + off))
+    assert ps.retention_level(core) == "standard"
+
+
+def test_a_failed_audit_undoes_a_retention_change(core):
+    before = state(core)
+    break_audit(core)
+    with pytest.raises(AuditDown):
+        ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=0)
+    assert state(core) == before and core.retention.days["standard"] == 90
+
+
+def test_true_is_not_a_number_of_days(core):
+    with pytest.raises(ValueError, match="invalid retention"):
+        core.set_retention({"standard": True}, T0, "ann")

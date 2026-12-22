@@ -176,8 +176,6 @@ EQUIVALENT: dict[str, str] = {
         "a group with no node is never in maintenance, so it is kept either way",
     "init_profile:used_node_ids:const:2#1": "a longer or shorter wait for a lock that nothing holds",
     "init_profile:used_node_ids:drop:db.close()#1": "the connection is closed when it is collected, one line later",
-    "privacy_surface:level_preview:const:0#2":
-        "`now_would` has every category the new level has, so the default is never used",
     "privacy_surface:consent_sweep:const:1#1":
         "sensor and node ids are labels with no slash: a second split changes nothing",
     "privacy_surface:consent_sweep:const:1#2":

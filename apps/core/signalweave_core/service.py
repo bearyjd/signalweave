@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import PUSH_RESULTS, REVERT_REFUSALS, validate_settings
@@ -299,21 +299,28 @@ class CoreService:
         row = self.db.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()
         return RetentionPolicy({**DEFAULT_RETENTION, **json.loads(row[0])} if row else dict(DEFAULT_RETENTION))
 
-    def set_retention(self, days: dict[str, int], now: datetime, actor: str, *,
-                      also_audit: tuple[str, dict] | None = None) -> RetentionPolicy:
-        """`also_audit`: a second record written in the same transaction as the setting (one commit)."""
+    @staticmethod
+    def check_retention(days: dict[str, int]) -> None:
+        """ValueError unless every entry is a known category with a whole number of days that may be set."""
         for k, v in days.items():
-            if k not in DEFAULT_RETENTION or not isinstance(v, int) or not 1 <= v <= 3650:
+            if k not in DEFAULT_RETENTION or type(v) is not int or not 1 <= v <= 3650:  # type: True is an int as well
                 raise ValueError(f"invalid retention setting {k!r}")
             if k == "audit" and v < MIN_AUDIT_DAYS:  # a hijacked session must not be able to erase its tracks
                 raise ValueError(f"audit records must be kept at least {MIN_AUDIT_DAYS} days")
-        merged = {**self.retention.days, **days}
+
+    def set_retention(self, days: dict[str, int], now: datetime, actor: str, *,
+                      check: Callable[[], tuple[str, dict] | None] | None = None) -> RetentionPolicy:
+        """`check` is called under the write lock, before anything changes: it raises to refuse the change, or returns
+        a second audit record, which is written in the same commit as the setting."""
+        self.check_retention(days)
         with self.db:  # the setting and its audit records are one commit: no change without a record
             self.storage.begin_write("audit")
+            merged = {**self.retention.days, **days}
+            also = check() if check else None
             self.db.execute(self.storage.upsert_setting_sql, ("retention_days", json.dumps(merged)))
             self._audit_row(now, "retention.changed", {"by": actor, "days": merged})
-            if also_audit:
-                self._audit_row(now, *also_audit)
+            if also:
+                self._audit_row(now, *also)
         return RetentionPolicy(merged)
 
     # -- ingest ------------------------------------------------------------
@@ -758,14 +765,24 @@ class CoreService:
         row = self.db.execute("SELECT value FROM settings WHERE key='audit_anchor'").fetchone()
         return row[0] if row else ""
 
-    def _prune_audit(self, now: datetime) -> int:
-        """Delete the oldest run of expired audit records, keeping the chain verifiable."""
-        cutoff = sort_key(format_ts(now - timedelta(days=self.retention.days["audit"])))
-        last = None
+    def _expired_audit(self, days: int, now: datetime) -> tuple[int, tuple[int, str] | None]:
+        """The records a prune with this many days would remove: how many, and the id and hash of the last one. Used
+        by the prune and by its preview (`expired_audit_count`)."""
+        cutoff = sort_key(format_ts(now - timedelta(days=days)))
+        count, last = 0, None
         for row_id, at, digest in self.db.execute("SELECT id, at, hash FROM audit ORDER BY id"):
             if sort_key(at) >= cutoff:
                 break
-            last = (row_id, digest)
+            count, last = count + 1, (row_id, digest)
+        return count, last
+
+    def expired_audit_count(self, days: int, now: datetime) -> int:
+        """How many audit records a sweep run now with this many days would remove. Changes nothing."""
+        return self._expired_audit(days, now)[0]
+
+    def _prune_audit(self, now: datetime) -> int:
+        """Delete the oldest run of expired audit records, keeping the chain verifiable."""
+        _, last = self._expired_audit(self.retention.days["audit"], now)
         if last is None:
             return 0
         with self.db:

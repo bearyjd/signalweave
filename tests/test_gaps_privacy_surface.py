@@ -495,7 +495,8 @@ def aged_events(c, days, n=4):
 def test_a_preview_counts_only_what_the_new_level_would_delete_beyond_the_current_one(core):
     aged_events(core, 60)  # between 30 and 90 days: the standard level keeps it, the minimal one drops it
     pre = ps.level_preview(core, "minimal", T0)
-    assert pre == {"level": "minimal", "lowers": True, "count": 4, "by_category": {"standard": 4}}
+    assert pre == {"level": "minimal", "days": ps.LEVELS["minimal"], "lowers": True, "shorter": ["long", "short", "standard"],
+                   "count": 4, "by_category": {"standard": 4}, "as_of": "2026-03-02T12:00:00Z"}
     assert ps.level_preview(core, "extended", T0)["count"] == 0
     aged_events(core, 100)  # the current setting deletes these at the next sweep anyway
     assert ps.level_preview(core, "minimal", T0)["count"] == 4 and ps.level_preview(core, "standard", T0)["count"] == 0
@@ -503,8 +504,9 @@ def test_a_preview_counts_only_what_the_new_level_would_delete_beyond_the_curren
 
 def test_a_level_that_is_the_current_one_lowers_nothing_and_a_bad_one_is_refused(core):
     aged_events(core, 60)
-    assert ps.level_preview(core, "standard", T0) == {"level": "standard", "lowers": False, "count": 0,
-                                                      "by_category": {}}
+    assert ps.level_preview(core, "standard", T0) == {
+        "level": "standard", "days": ps.LEVELS["standard"], "lowers": False, "shorter": [], "count": 0,
+        "by_category": {}, "as_of": "2026-03-02T12:00:00Z"}
     out = ps.set_retention_level(core, "standard", T0, "ann")  # no confirmation: it deletes nothing
     assert out["lowers"] is False and out["to_delete"] == 0
     with pytest.raises(ValueError, match="unknown retention level"):
