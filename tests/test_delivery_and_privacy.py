@@ -362,7 +362,7 @@ def test_a_spool_of_an_earlier_version_gains_the_outcome_and_keeps_its_rows(tmp_
     old = sqlite3.connect(path)
     old.execute("CREATE TABLE spool (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL,"
                 " payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0, published_at REAL)")
-    old.execute("INSERT INTO spool(event_id, payload) VALUES ('event-0-xx', '{}')")
+    old.execute("INSERT INTO spool(event_id, payload) VALUES ('event-0-xx', '{\"event_id\":\"event-0-xx\"}')")
     old.commit()
     old.close()
     for _ in range(2):  # opening it again must not add the column again

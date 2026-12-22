@@ -247,8 +247,20 @@ EQUIVALENT: dict[str, str] = {
         "one statement: SQLite takes the write lock with it, and only core writes this row",
     "storagewatch:note_losses:guard:if not lost and (not damaged):     return#1":
         "without it the totals of 0 are looked up and no rise is found: only slower",
+    "storagewatch:StorageWatch.failed:ret:return False#2":
+        "None is as false as False to both callers",
+    "storagewatch:LossClock.__init__:const:0.0#1":
+        "the first look sets it before it is read",
+    "storagewatch:LossClock._move:drop:self.core.storage.begin_write('audit')#1":
+        "one statement: SQLite takes the write lock with it, and only core writes this row",
+    "storagewatch:LossClock._move:swap:self.core.storage.begin_write('audit')#1":
+        "one statement: SQLite takes the write lock with it, and only core writes this row",
     "losses:<module>:const:128#1":
-        "the fixed size of the file: any size that holds both numbers does",
+        "the fixed size of the file: any size that holds the numbers does",
+    "losses:LossRecord.__init__:const:0.0#1":
+        "every failed write sets it before it is read",
+    "losses:LossRecord.retry:cmp:time.monotonic() >= self._retry_at#1":
+        "one instant of the clock",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

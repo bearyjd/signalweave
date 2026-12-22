@@ -521,6 +521,7 @@ def test_a_count_that_failed_is_not_tried_at_every_event(tmp_path, monkeypatch, 
     record = LossRecord(str(tmp_path / "losses"))
     for _ in range(5):
         record.retry()
+    assert LossRecord.RETRY_S == 5.0  # as docs/DEPLOYMENT.md says
     assert len(tries) == 1 and not record.saved and "cannot be kept" in caplog.text
     record._retry_at = 0.0
     record.retry()
@@ -543,6 +544,19 @@ def test_a_cloned_disk_with_a_new_number_does_not_bring_the_old_losses(tmp_path)
     assert (clone.lost, clone.damaged) == (3, 1)
     kept = LossRecord(path)
     assert (kept.lost, kept.damaged, kept.instance) == (3, 1, 22)
+
+
+def test_a_count_without_a_number_is_taken_over_and_the_number_is_kept_at_once(tmp_path):
+    path = tmp_path / "losses"
+    path.write_text('{"lost": 5, "damaged": 1}')
+    record = LossRecord(str(path))
+    assert record.instance == LossRecord(None).instance == 0
+    record.bind(11)
+    assert (record.lost, record.damaged) == (5, 1) and LossRecord(str(path)).instance == 11
+    record.add(lost=2, damaged=1)  # since the start, so they belong to whatever number comes
+    record.bind(22)
+    record.bind(33)
+    assert (record.lost, record.damaged) == (7, 2)
 
 
 def test_the_node_ties_the_count_to_its_install(tmp_path):
@@ -747,6 +761,20 @@ def test_a_loss_from_before_a_restart_keeps_its_time_unless_it_is_ahead(core):
     assert lost(core, clock.now + timedelta(days=4, minutes=-1)) == {"n2": (4, 0), "n3": (5, 0)}
     assert lost(core, clock.now + timedelta(days=7)) == {"n2": (4, 0), "n3": (5, 0)}
     assert lost(core, clock.now + timedelta(days=7, seconds=1)) == {}
+
+
+def test_a_loss_from_before_the_start_does_not_follow_a_clock_that_goes_wrong_and_back(core):
+    report(core, T0 - timedelta(days=3), events_lost=3)
+    clock = TwoClocks(core, T0)
+    clock.set(days=30)
+    clock.set(days=-30)
+    assert lost(core, T0 + timedelta(days=4)) == {"n1": (3, 0)}
+    assert lost(core, T0 + timedelta(days=4, seconds=1)) == {}
+
+
+def test_the_time_since_the_start_of_the_machine_only_rises():
+    first = storagewatch._since_boot()
+    assert 0 < first <= storagewatch._since_boot()
 
 
 def test_a_clock_that_is_set_twice_and_one_that_drifts(core):
