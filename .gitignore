@@ -5,6 +5,7 @@ __pycache__/
 /graft/
 models/
 secrets/
+backups/
 *.db
 *.db-*
 *.egg-info/
