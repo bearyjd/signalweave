@@ -9,8 +9,10 @@ import os
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
+from itertools import chain
 from pathlib import Path
 from statistics import median
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -29,6 +31,7 @@ from signalweave_analytics import (
     hour_of_week_heatmap,
     incomplete_days_from_outages,
     learning_progress,
+    local_midnight,
     not_measured_digest,
     occupancy_series,
     outages,
@@ -40,7 +43,7 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
-from signalweave_core import CoreService, advisories, nodecare, opsmetrics, privacy_surface
+from signalweave_core import CoreService, advisories, history, nodecare, opsmetrics, privacy_surface
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
@@ -51,10 +54,14 @@ from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import validate_settings
+from signalweave_events.privacy import EVENT_TYPES, redact
 from signalweave_events.zone_presets import ZONE_PRESETS
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .auth import ROLES, SESSION_S, AuthStore
+from .cursors import BadCursor, Cursors
+from .exporting import FORMATS, ClosingStream, as_csv, jsonl
 
 COOKIE = "sw_session"
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secrets.py allows
@@ -77,6 +84,37 @@ HEADERS = {
 
 
 OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")
+# a filter value: compared with stored text, never a pattern
+Text = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
+Zone = Annotated[str | None, Query(alias="zone", max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
+Day = Annotated[str | None, Query(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
+Source = Annotated[str, Query(pattern="^(all|real|simulated)$")]
+
+
+class SecurityHeaders:
+    """Fixed headers on every answer, and no large bodies. Plain ASGI on purpose: a `@app.middleware("http")` function
+    ends the answer normally when a stream breaks, so an export cut off half-way would look whole to the receiver."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def with_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message).update(HEADERS)
+            await send(message)
+
+        # nothing here needs a large body; refuse before reading one
+        given, app = Headers(scope=scope), self.app
+        length = given.get("content-length")
+        if "chunked" in given.get("transfer-encoding", "").lower():
+            app = PlainTextResponse("length required", status_code=411)
+        elif length and (not length.isdigit() or int(length) > MAX_BODY):
+            app = PlainTextResponse("request too large", status_code=413)
+        await app(scope, receive, with_headers)
 
 
 def create_app(db_path: str, auth_path: str, *, profile: str = "production", secure_cookie: bool = True,
@@ -85,6 +123,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                db_warn_bytes: int = 2_048_000_000) -> FastAPI:
     auth = AuthStore(auth_path)
     tz = ZoneInfo(tz_name)
+    cursors = Cursors()
     CoreService(db_path, profile=profile, backfill=False).close()  # create schema up front
     # Interactive docs are off: they load assets from a CDN.
     app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None)
@@ -103,17 +142,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                          "type": str(e.get("type", "invalid"))} for e in exc.errors()[:20]]},
                             status_code=422, headers=HEADERS)
 
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next):
-        # nothing here needs a large body; refuse before reading one
-        length = request.headers.get("content-length")
-        if "chunked" in request.headers.get("transfer-encoding", "").lower():
-            return PlainTextResponse("length required", status_code=411, headers=HEADERS)
-        if length and (not length.isdigit() or int(length) > MAX_BODY):
-            return PlainTextResponse("request too large", status_code=413, headers=HEADERS)
-        response = await call_next(request)
-        response.headers.update(HEADERS)
-        return response
+    app.add_middleware(SecurityHeaders)
 
     def core():
         c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
@@ -198,6 +227,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             for e in events:
                 e["metadata"].pop("lat", None)
                 e["metadata"].pop("lon", None)
+                if str(e["metadata"].get("dropped_event_type")).startswith(OPERATOR_ONLY):
+                    del e["metadata"]["dropped_event_type"]  # a note that one was dropped names its type
         return events
 
     @app.get("/api/events")
@@ -218,9 +249,62 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             rows = rows[-keep:]
         return hide_location(rows, who["role"])
 
+    # -- event history: any past range, filtered, paged, exported ------------
+    SOURCES = {"all": None, "real": False, "simulated": True}
+
+    def midnight(day: str, z: ZoneInfo, plus: int = 0) -> str:
+        try:
+            return format_ts(local_midnight(date.fromisoformat(day) + timedelta(plus), z))
+        except (ValueError, OverflowError):
+            raise HTTPException(422, "no such day") from None
+
+    def period(day: Day = None, since: Text = None, until: Text = None,
+               tz_override: str | None = Query(None, alias="tz")) -> tuple[str, str, ZoneInfo]:
+        """`day`: a calendar day of the time zone (23 or 25 hours when the clocks change); or `since` and `until`."""
+        z = zone(tz_override)
+        if day is not None and since is None and until is None:
+            return midnight(day, z), midnight(day, z, 1), z
+        if day is not None or since is None or until is None:
+            raise HTTPException(422, "give a day, or since and until")
+        return ts(since), ts(until), z
+
+    def selection(type: Text = None, node: Text = None, sensor: Text = None, zone_name: Zone = None,
+                  source: Source = "all", when=Depends(period), who=Depends(viewer)) -> history.Selection:
+        return history.Selection(when[0], when[1], type or None, node or None, sensor or None, zone_name or None,
+                                 SOURCES[source], OPERATOR_ONLY if who["role"] == "viewer" else ())
+
+    @app.get("/api/range")
+    def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
+                  who=Depends(viewer)):
+        """The instants two calendar days start in the time zone, for the forms that take dates."""
+        z = zone(tz_override)
+        return {"timezone": str(z), "since": since and midnight(since, z), "until": until and midnight(until, z)}
+
+    @app.get("/api/history")
+    def event_history(limit: int = Query(100, ge=1, le=1000), order: str = Query("asc", pattern="^(asc|desc)$"),
+                      cursor: str | None = Query(None, max_length=400), sel: history.Selection = Depends(selection),
+                      when=Depends(period), who=Depends(viewer), c: CoreService = Depends(core)):
+        """One page of the events of a day or range, oldest first (`order=desc`: newest first). `next` asks for the
+        page after it, with the same filters. Paging until `more` is false gives every matching event once: those
+        that arrive meanwhile come at the end, marked `late`, and `next` still finds later ones after that."""
+        context = json.dumps([who["role"], order, sel.where()])
+        try:
+            at = cursors.open(cursor, context) if cursor is not None else None
+        except BadCursor:
+            raise HTTPException(422, "this list cannot be continued; load it again") from None
+        page = history.page(c, sel, limit, newest_first=order == "desc", position=at)
+        return {"timezone": str(when[2]), "since": sel.since, "until": sel.until,
+                "events": hide_location(page.events, who["role"]), "next": cursors.seal(page.position, context),
+                "more": page.more, "total": page.total, "late": page.late}
+
+    @app.get("/api/history/choices")
+    def history_choices(when=Depends(period), who=Depends(viewer), c: CoreService = Depends(core)):
+        """What a day or range can be filtered by. A viewer's lists leave out what only operators may see."""
+        hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
+        return history.choices(c, history.Selection(when[0], when[1], exclude=hidden))
+
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
-    SOURCES = {"all": None, "real": False, "simulated": True}
 
     def analysis(c: CoreService, days: int, z: ZoneInfo, synthetic: bool | None) -> dict:
         """The arrivals, gaps and rain of one window, shared by the summary and the learning-progress card."""
@@ -774,12 +858,43 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, str(exc)) from None
 
     @app.get("/api/export")
-    def export(since: str, until: str, who=Depends(admin), c: CoreService = Depends(core)):
-        rows = c.events(since=ts(since), until=ts(until))
-        c.audit(now(), "data.exported", {"by": who["name"], "since": since, "until": until, "rows": len(rows)})
-        return PlainTextResponse("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows),
-                                 media_type="application/x-ndjson",
-                                 headers={"Content-Disposition": "attachment; filename=signalweave.jsonl"})
+    def export(format: str = Query("jsonl", pattern="^(jsonl|csv)$"), sel: history.Selection = Depends(selection),
+               when=Depends(period), who=Depends(admin)):
+        """The events of a day or range that pass the filters, streamed: a year does not have to fit in memory. The
+        audit log gets a record before the first event leaves, and one with the row count when the export is over,
+        `complete` or not."""
+        given = {"node": sel.node, "sensor": sel.sensor, "zone": sel.zone}
+        what = {"by": who["name"], "since": sel.since, "until": sel.until, "format": format,
+                **{k: redact(v)[:64] for k, v in given.items() if v},
+                **({"type": sel.event_type if sel.event_type in EVENT_TYPES else True} if sel.event_type else {}),
+                **({"source": "simulated" if sel.synthetic else "real"} if sel.synthetic is not None else {})}
+        # a connection of its own: it is used after this function has returned
+        c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
+        sent = {"rows": 0, "complete": False}
+
+        def counted(batches):
+            for events in batches:
+                sent["rows"] += len(events)
+                yield events
+            sent["complete"] = True
+
+        def done() -> None:
+            try:
+                c.audit(now(), "data.exported", {**what, **sent})
+            finally:
+                c.close()
+
+        try:
+            batches = history.batches(c, sel)
+            head = next(batches, None)  # a store that cannot be read is an error answer, not a cut-off file
+            c.audit(now(), "data.export_started", what)
+        except BaseException:
+            c.close()
+            raise
+        rows = counted(chain([head] if head else [], batches))
+        return ClosingStream(as_csv(rows, when[2]) if format == "csv" else jsonl(rows), done,
+                             media_type=FORMATS[format],
+                             headers={"Content-Disposition": f"attachment; filename=signalweave.{format}"})
 
     @app.post("/api/delete")
     def delete(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):

@@ -45,6 +45,10 @@ class Target:
 
 
 TARGETS: dict[str, Target] = {
+    "history": Target("apps/core/signalweave_core/history.py", ("tests/test_event_history.py",)),
+    "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
+    "exporting": Target("apps/api/signalweave_api/exporting.py",
+                        ("tests/test_event_history.py", "tests/test_event_export_large.py")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
                            ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py")),
     "digest": Target("packages/analytics/signalweave_analytics/digest.py",

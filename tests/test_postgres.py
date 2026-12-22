@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import pytest
-from signalweave_core import CoreService
+from signalweave_core import CoreService, history
 from signalweave_events import format_ts, make_event
 from signalweave_sim import Scenario, run_scenario
 
@@ -54,6 +54,44 @@ def pair(pg_dsn, sim):
         for body in bodies:
             assert core.ingest(body, res.end) in ("accepted", "duplicate")
     return lite, pg, res.end
+
+
+def every_page(core, sel, limit, newest_first, late=()):
+    """All events of a selection by paging; `late` is stored after the first page."""
+    out, at, more = [], None, True
+    while more:
+        page = history.page(core, sel, limit, newest_first=newest_first, position=at)
+        out += [(page.late, e) for e in page.events]
+        for body in late:
+            assert core.ingest(body, T0 + timedelta(days=3)) == "accepted"
+        late = ()
+        at, more = page.position, page.more or not at
+    return out
+
+
+@NEEDS_PG
+def test_the_event_history_pages_filters_and_exports_alike(pg_dsn, sim):
+    lite, pg, _ = pair(pg_dsn, sim)
+    since, until = format_ts(T0), format_ts(T0 + timedelta(days=1))
+    some = lite.events(event_type="vision.vehicle.entered", limit=1)[0]
+    late = [json.dumps({**some, "event_id": uuid.uuid4().hex, "timestamp": format_ts(T0 + timedelta(hours=h))})
+            for h in (1, 1, 20)]
+    for i, kw in enumerate(({}, {"event_type": "vision.vehicle.entered"}, {"zone": some["zone"]}, {"node": "node-b"},
+                            {"sensor": some["sensor_id"], "exclude": ("sensor.",)}, {"synthetic": False})):
+        sel = history.Selection(since, until, **kw)
+        want = [e for b in history.batches(lite, sel, 17) for e in b]
+        assert [e for b in history.batches(pg, sel, 17) for e in b] == want
+        assert history.choices(pg, sel) == history.choices(lite, sel)
+        assert history.page(pg, sel, 5).total == history.page(lite, sel, 5).total == len(want)
+        for newest_first in (False, True):
+            got = every_page(lite, sel, 37, newest_first)
+            assert every_page(pg, sel, 37, newest_first) == got
+            assert [e for _, e in got] == (want[::-1] if newest_first else want)
+        assert want or i == 5
+    sel = history.Selection(since, until)
+    got = every_page(lite, sel, 37, False, late)
+    assert every_page(pg, sel, 37, False, late) == got and sum(flag for flag, _ in got) == 3
+    pg.close()
 
 
 def rollup(core):
