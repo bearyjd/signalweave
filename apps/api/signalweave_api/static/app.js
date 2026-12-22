@@ -941,7 +941,7 @@ async function admin() {
   drawCommandTables(nodes, commands, pushes);
   clearTimeout(poll);
   if (commands.some((c) => c.state === "pending")) poll = setTimeout(pollPending, 3000);
-  table($("#storage"), ["Item", "Value"], [["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
+  table($("#storage"), ["Item", "Value"], [["Software version", storage.version ?? "unknown"], ["Database", `${(storage.database_bytes / 1e6).toFixed(1)} MB`],
     ...Object.entries(storage.events_by_type)]);
   if (storage.database_bytes > storage.warn_bytes) {
     $("#storage").append(el("caption", `Over the ${(storage.warn_bytes / 1e6).toFixed(0)} MB warning size: shorten retention.`, "bad"));

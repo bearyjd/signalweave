@@ -65,6 +65,8 @@ from .exporting import FORMATS, ClosingStream, as_csv, jsonl
 
 COOKIE = "sw_session"
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secrets.py allows
+VERSION = os.environ.get("SW_VERSION", "")  # set when the image is built (infrastructure/docker/Dockerfile.python)
+VERSION = VERSION if re.fullmatch(r"[0-9A-Za-z._-]{1,64}", VERSION) else "unknown"
 MAX_BODY = 16 * 1024
 PREVIEW_MAX_AGE_S = 60
 SIDECAR = ".tracks.json"  # the camera adapter's boxes and counts, beside the preview frame (W10, experimental)
@@ -791,7 +793,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/storage")
     def storage(who=Depends(operator), c: CoreService = Depends(core)):
-        return {**c.storage_stats(), "warn_bytes": db_warn_bytes}
+        return {**c.storage_stats(), "warn_bytes": db_warn_bytes, "version": VERSION}
 
     def fresh_preview() -> Path:
         path = Path(preview_path) if preview_path else None
@@ -990,7 +992,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if not metrics_token or not hmac.compare_digest(given, f"Bearer {metrics_token}".encode()):
             raise HTTPException(404)
         s = c.storage_stats()
-        lines = [f"signalweave_database_bytes {s['database_bytes']}",
+        lines = [f'signalweave_build_info{{version="{VERSION}"}} 1',  # server_upkeep.py asks this after an upgrade
+                 f"signalweave_database_bytes {s['database_bytes']}",
                  f"signalweave_database_warn_bytes {db_warn_bytes}",
                  f"signalweave_audit_records {s['audit_records']}"]
         lines += [f'signalweave_events{{event_type="{t}",source="{"simulated" if syn else "real"}"}} {n}'
