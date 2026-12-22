@@ -5,11 +5,16 @@ import hashlib
 import json
 import logging
 import math
+import sqlite3
 import sys
+import threading
+import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Iterable
+from pathlib import Path
+from typing import Any, Iterable, Iterator
 
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import PUSH_RESULTS, REVERT_REFUSALS, validate_settings
@@ -122,6 +127,45 @@ END;
 # the same totals computed from the events: the backfill, and the check of what the triggers keep
 ROLLUP_FROM_EVENTS = (f"SELECT {_bucket('')}, COUNT(*), SUM({_rain('')} NOT IN (0, '')) FROM events "
                       f"WHERE event_type = 'weather.observation' AND {_rain('')} IS NOT NULL GROUP BY 1 ORDER BY 1")
+
+
+def _rollup_subtract(where: str) -> str:
+    """What the remove trigger would do, one event at a time, for every event matching `where`; the caller then
+    drops the rows that reached nothing. Needs the events still there, and the trigger gone."""
+    return (f"UPDATE rollup_weather SET observations = observations - gone.n, raining = raining - gone.wet FROM ("
+            f"SELECT {_bucket('')} AS start, COUNT(*) AS n, SUM({_rain('')} NOT IN (0, '')) AS wet FROM events "
+            f"WHERE ({where}) AND event_type = 'weather.observation' AND {_rain('')} IS NOT NULL GROUP BY 1) AS gone "
+            f"WHERE bucket = gone.start")
+
+
+# Page cache of a SQLite connection while it deletes. The default (2 MB) is smaller than what a large delete touches,
+# so the same index pages are read again and again.
+DELETE_CACHE_KIB = 65536
+SCRUB_WAIT_S = 10.0  # the busy timeout of the connection
+SCRUB_RETRY_S = (1, 2, 4, 8, 16, 32, *[60] * 58)  # pauses between later tries: about an hour, then the sweep's turn
+
+
+def _keep_truncating(path: str) -> None:
+    """In a thread of its own, after a delete had to leave its rows in the WAL. Each try has its own connection and
+    waits at most a second for readers, because writers wait with it. Ends with the process: core sweeps at start."""
+    for pause in SCRUB_RETRY_S:
+        time.sleep(pause)
+        if not Path(path).exists():
+            return
+        try:
+            db = sqlite3.connect(f"{Path(path).as_uri()}?mode=rw", uri=True, timeout=1)  # rw: never creates a file
+            try:
+                busy = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            finally:
+                db.close()
+        except sqlite3.Error as exc:
+            log.warning("a later truncation of the write-ahead log failed: %s", type(exc).__name__)
+            continue
+        if not busy:
+            log.info("the write-ahead log is truncated: the rows deleted before are gone from it")
+            return
+    log.warning("the write-ahead log was still in use after every later try: deleted rows may remain in it")
+
 
 MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
@@ -1025,6 +1069,28 @@ class CoreService:
     def _truncate_wal(self) -> None:
         self.storage.scrub_journal()
 
+    def _truncate_wal_after_delete(self) -> None:
+        """SQLite refuses a checkpoint at once, without waiting, while another process runs one, as core's ingest does
+        after every few hundred events. The deleted rows would then stay in the WAL: ask again, waiting for locks and
+        readers no longer than SCRUB_WAIT_S in total (writing the pages back takes what the disk needs). If the WAL is
+        still in use then, a thread goes on asking, so the rows do not have to stay until the next hourly sweep."""
+        if self.storage.name != "sqlite":
+            return self._truncate_wal()
+        until = time.monotonic() + SCRUB_WAIT_S
+        (before,) = self.db.execute("PRAGMA busy_timeout").fetchone()
+        try:
+            while (left := until - time.monotonic()) > 0:
+                # a checkpoint waits for the whole busy timeout, so the last one must not start with all of it
+                self.db.execute(f"PRAGMA busy_timeout={int(left * 1000) + 1}")
+                if not self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    return
+                time.sleep(0.01)
+        finally:
+            self.db.execute(f"PRAGMA busy_timeout={before}")
+        log.warning("the write-ahead log is in use: rows just deleted stay in it until a later truncation")
+        path = self.db.execute("PRAGMA database_list").fetchone()[2]
+        threading.Thread(target=_keep_truncating, args=(path,), name="wal-truncate", daemon=True).start()
+
     @staticmethod
     def _sweep_where(cat: str, days: int, now: datetime) -> tuple[str, tuple]:
         """The rows the sweep removes for one category: the one definition, used by the sweep and by its preview.
@@ -1044,60 +1110,101 @@ class CoreService:
             out[cat] = self.db.execute(f"SELECT COUNT(*) FROM events WHERE {where}", args).fetchone()[0]
         return out
 
+    @contextmanager
+    def _delete_cache(self) -> Iterator[None]:
+        """Wrap the transaction and the WAL truncation: changed pages stay cached until the commit, and freeing the
+        cache between the two would leave deleted rows in the WAL for longer."""
+        if self.storage.name != "sqlite":
+            yield
+            return
+        (before,) = self.db.execute("PRAGMA cache_size").fetchone()
+        self.db.execute(f"PRAGMA cache_size=-{DELETE_CACHE_KIB}")
+        try:
+            yield
+        finally:
+            self.db.execute(f"PRAGMA cache_size={before}")
+
+    def _delete_matching(self, filters: list[tuple[str, tuple]]) -> int:
+        """Delete the events that match one of `filters` (which must not overlap), in the transaction of the caller,
+        which commits or rolls back everything here together: SQLite's DDL is transactional.
+
+        On SQLite the rollup is corrected in one statement per filter, without the trigger: a trigger runs once for
+        every deleted event of any type and makes SQLite collect the rows first. The trigger is only ever missing
+        under the write lock, so no other connection can delete without it. PostgreSQL's lock would not keep ingest
+        out, and dropping a trigger there blocks readers, so its trigger stays."""
+        if self.storage.name != "sqlite":
+            return sum(self.db.execute(f"DELETE FROM events WHERE {where}", args).rowcount for where, args in filters)
+        self.storage.begin_write("audit")
+        filters = [(where, args) for where, args in filters
+                   if self.db.execute(f"SELECT 1 FROM events WHERE {where} LIMIT 1", args).fetchone()]
+        if not filters:  # the usual hourly sweep: leave the schema alone
+            return 0
+        removed = 0
+        self.db.execute("DROP TRIGGER IF EXISTS rollup_weather_remove")  # never executescript: it commits
+        for where, args in filters:
+            self.db.execute(_rollup_subtract(where), args)
+            removed += self.db.execute(f"DELETE FROM events WHERE {where}", args).rowcount
+        self.db.execute("DELETE FROM rollup_weather WHERE observations <= 0")
+        self.db.execute(ROLLUP_REMOVE)
+        return removed
+
     def apply_retention(self, now: datetime) -> int:
         policy = self.retention.days
         filters = [self._sweep_where(cat, days, now) for cat, days in policy.items()]
-        with self.db:
-            removed = 0
-            # SQLite can clear whole b-trees with secure_delete enabled. Prove there is no
-            # survivor under the same writer lock, including rows with unknown categories.
-            # PostgreSQL's advisory lock would not exclude ingest, so always filter there.
-            if self.storage.name == "sqlite" and policy.keys() == DEFAULT_RETENTION.keys():
-                self.storage.begin_write("audit")
-                predicate = " OR ".join(where for where, _ in filters)
-                params = tuple(value for _, args in filters for value in args)
-                survivor = self.db.execute(f"SELECT 1 FROM events WHERE NOT ({predicate}) LIMIT 1", params).fetchone()
-                if not survivor and self.db.execute("SELECT 1 FROM events LIMIT 1").fetchone():
-                    # DDL is transactional here. Never use executescript (implicit commit).
-                    self.db.execute("DROP TRIGGER rollup_weather_remove")
-                    removed = self.db.execute("DELETE FROM events").rowcount
-                    self.db.execute("DELETE FROM rollup_weather")
-                    self.db.execute(ROLLUP_REMOVE)
-                    filters = []
-            for where, args in filters:
-                removed += self.db.execute(f"DELETE FROM events WHERE {where}", args).rowcount
-            # a late copy of a withdrawn device's events would be swept by its own retention, so the notice can go too
-            self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
-                now - timedelta(days=policy["short"] + 1))),))
-            self.db.execute("DELETE FROM node_commands WHERE state!='pending' AND issued<?", (sort_key(format_ts(
-                now - timedelta(days=policy["standard"]))),))
-            self.db.execute("DELETE FROM node_command_meta WHERE NOT EXISTS (SELECT 1 FROM node_commands c "
-                            "WHERE c.node_id=node_command_meta.node_id AND c.seq=node_command_meta.seq)")
-        if removed:
-            self.audit(now, "retention.sweep", {"removed": removed})
-        self._prune_audit(now)
-        self._truncate_wal()
+        with self._delete_cache():
+            with self.db:
+                removed = 0
+                # SQLite can clear whole b-trees with secure_delete enabled. Prove there is no
+                # survivor under the same writer lock, including rows with unknown categories.
+                # PostgreSQL's advisory lock would not exclude ingest, so always filter there.
+                if self.storage.name == "sqlite" and policy.keys() == DEFAULT_RETENTION.keys():
+                    self.storage.begin_write("audit")
+                    predicate = " OR ".join(where for where, _ in filters)
+                    params = tuple(value for _, args in filters for value in args)
+                    survivor = self.db.execute(f"SELECT 1 FROM events WHERE NOT ({predicate}) LIMIT 1",
+                                               params).fetchone()
+                    if not survivor and self.db.execute("SELECT 1 FROM events LIMIT 1").fetchone():
+                        # DDL is transactional here. Never use executescript (implicit commit).
+                        self.db.execute("DROP TRIGGER rollup_weather_remove")
+                        removed = self.db.execute("DELETE FROM events").rowcount
+                        self.db.execute("DELETE FROM rollup_weather")
+                        self.db.execute(ROLLUP_REMOVE)
+                        filters = []
+                removed += self._delete_matching(filters)
+                # a late copy of a withdrawn device's events would be swept by its own retention, so the notice
+                # can go too
+                self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
+                    now - timedelta(days=policy["short"] + 1))),))
+                self.db.execute("DELETE FROM node_commands WHERE state!='pending' AND issued<?", (sort_key(format_ts(
+                    now - timedelta(days=policy["standard"]))),))
+                self.db.execute("DELETE FROM node_command_meta WHERE NOT EXISTS (SELECT 1 FROM node_commands c "
+                                "WHERE c.node_id=node_command_meta.node_id AND c.seq=node_command_meta.seq)")
+            if removed:
+                self.audit(now, "retention.sweep", {"removed": removed})
+            self._prune_audit(now)
+            self._truncate_wal_after_delete()
         return removed
 
     def delete_events(self, now: datetime, actor: str, *, since: str, until: str,
                       prefix: str = "") -> int:
-        query = "DELETE FROM events WHERE ts>=? AND ts<?"
+        where = "ts>=? AND ts<?"
         args = [sort_key(since), sort_key(until)]
         if prefix:
-            query += " AND substr(event_type,1,?)=?"
+            where += " AND substr(event_type,1,?)=?"
             args.extend((len(prefix), prefix))
             if prefix.isascii() and prefix.isprintable():
                 # Give the type index a literal range, even for prefixes containing % or _.
-                query += " AND event_type>=? AND event_type<?"
+                where += " AND event_type>=? AND event_type<?"
                 args.extend((prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)))
-        with self.db:
-            self.storage.begin_write("audit")
-            removed = self.db.execute(query, args).rowcount
-            if "presence.enrolled_device".startswith(prefix):
-                self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
-                                (sort_key(since), sort_key(until)))
-            self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
-                                                  "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
-                                                  "removed": removed})
-        self._truncate_wal()
+        with self._delete_cache():
+            with self.db:
+                self.storage.begin_write("audit")
+                removed = self._delete_matching([(where, tuple(args))])
+                if "presence.enrolled_device".startswith(prefix):
+                    self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
+                                    (sort_key(since), sort_key(until)))
+                self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
+                                                      "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
+                                                      "removed": removed})
+            self._truncate_wal_after_delete()
         return removed

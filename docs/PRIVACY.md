@@ -62,6 +62,9 @@ was computed from. It is not exported: the events are.
 - Withdrawal notices reach core only while the presence adapter runs and can reach it.
 - Camera preview and any video source you configure can show people; keep preview off unless needed.
 - Deletion does not reach backups, filesystem snapshots or SSD remanence.
+- In the database file, SQLite can leave copies of deleted ids (never seen: event contents) in unused index space. If the
+  database is busy, deleted rows can stay in its write-ahead log for a while after a deletion is reported as done; core
+  logs a warning and keeps trying (ADR-0017, item 10).
 - Data about a household can identify its members even without identifiers.
 
 ## Prohibited by design

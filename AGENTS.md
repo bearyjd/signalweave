@@ -42,6 +42,8 @@
   `TARGETS`, a survivor that is behaviour gets a test (`tests/test_gaps_*.py`), one that is not goes in `EQUIVALENT` with the reason.
 - Recovery drills (temporary files, no containers): `.venv/bin/python scripts/recovery_drills.py`. Run after changing core ingest, the
   storage error classes, the spool or `core_snapshot.py`; exit 1 if an acknowledged event is missing. A `KNOWN` line is a failure not fixed yet.
+- Partial delete timing against an older core, and equal results: `python scripts/bench_delete.py` (synthetic, at most 90 days, needs git; `--costs`
+  adds the cost per index and trigger). Run it after changing `delete_events`, `apply_retention`, the rollup triggers or an index on `events`.
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
 - SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
   `PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py`.
