@@ -17,14 +17,14 @@ Separate paired ingest check in memory. Replay the first 4,100 events by timesta
 
 ## Automated checks
 
+Only the SQLite retry has its log here ([sqlite-retry.log](series/sqlite-retry.log)); the other lines were copied from
+the workstation's output, whose logs were not kept.
+
 - Read browser check, 249 passed, 0 failed.
 - Write browser check, 262 passed, 0 failed.
 - Masked write browser check, aborted with an out-of-window fixture, rerun using current generated dates.
 - Masked write browser check, interrupted by a SQLite disk I/O error during sign-out, retried on private storage.
 - Masked write browser check, 264 passed, 0 failed.
-Only the SQLite retry has its log here ([sqlite-retry.log](series/sqlite-retry.log)); the other lines were copied from
-the workstation's output, whose logs were not kept.
-
 - sqlite suite, 39 failed, 2017 passed, 11 skipped, 1 warning, 5 errors in 519.89s (0:08:39).
 - pg suite, 1992 passed, 80 skipped, 1 warning in 1378.84s (0:22:58).
 - SQLite private-storage retry, 2061 passed, 11 skipped, 1 warning in 677.58s (0:11:17).
