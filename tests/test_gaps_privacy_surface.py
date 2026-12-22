@@ -567,3 +567,13 @@ def test_a_renewal_that_lands_while_the_sweep_runs_is_not_overwritten(trusted):
     ps.consent_sweep(c, d(31))
     rec = ps._records(c)["n1/gps1"]
     assert rec["state"] == "active" and rec["deadline"] == format_ts(d(31, seconds=1) + timedelta(days=90))
+
+
+def test_a_count_can_be_confirmed_from_the_moment_it_is_made_until_exactly_a_quarter_of_an_hour_later():
+    made = "2026-03-02T12:00:00Z"
+    at = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
+    second = timedelta(seconds=1)
+    assert ps.counted_at(made, at) == at == ps.counted_at(made, at + timedelta(minutes=15))
+    for now in (at - second, at + timedelta(minutes=15) + second):
+        with pytest.raises(ps.ForgetChanged):
+            ps.counted_at(made, now)
