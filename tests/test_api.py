@@ -74,8 +74,8 @@ def test_viewers_do_not_see_the_property_location(app):
 
 def test_mutation_needs_the_anti_forgery_header_and_is_audited(app):
     a = client(app, "admin")
-    assert a.put("/api/retention", json={"standard": 60}).status_code == 403
-    assert a.put("/api/retention", json={"standard": 60}, headers=H).json()["standard"] == 60
+    assert a.put("/api/retention", json={"standard": 120}).status_code == 403
+    assert a.put("/api/retention", json={"standard": 120}, headers=H).json()["standard"] == 120
     assert a.put("/api/retention", json={"standard": 0}, headers=H).status_code == 422
     log = a.get("/api/audit").json()
     assert log["chain_intact"] and any(r[1] == "retention.changed" for r in log["records"])

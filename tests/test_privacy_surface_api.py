@@ -131,6 +131,71 @@ def test_the_level_dry_run_is_admin_only(setup):
         assert c.put("/api/privacy/level", json={"level": "minimal", "dry_run": True}, headers=H).status_code == 403
 
 
+CATEGORIES = {"ephemeral": 2, "short": 3, "standard": 5, "long": 100, "audit": 60}
+
+
+@pytest.fixture
+def aged(setup):
+    """Weather readings of 20 days ago, and every category kept for longer than the days asked for in the tests."""
+    core = CoreService(setup[0], profile="production")
+    now = datetime.now(timezone.utc)
+    core.set_retention({"ephemeral": 10}, now, "seed")
+    for i in range(3):
+        put(core, "n1", "cam1", "weather.observation", now - timedelta(days=20, hours=i), {"temp_c": 1.0})
+    core.close()
+    return setup
+
+
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_shortening_any_category_needs_the_previewed_count(aged, category):
+    c, url = client(aged, "admin"), "/api/retention"
+    before = c.get(url).json()
+    want = {category: CATEGORIES[category]}
+    refused = c.put(url, json=want, headers=H)
+    assert refused.status_code == 409 and "confirm" in refused.json()["detail"]
+    dry = c.put(url, json={**want, "dry_run": True}, headers=H).json()
+    assert dry["dry_run"] and dry["shorter"] == [category]
+    assert dry["count"] == (3 if category == "standard" else 0)
+    given = {"confirm": "retention", "expect": dry["count"], "as_of": dry["as_of"]}
+    for wrong in ({"expect": dry["count"] + 1}, {"expect": None}, {"expect": bool(dry["count"])}, {"confirm": "level"},
+                  {"confirm": True}, {"as_of": "2026-01-01T00:00:00Z"}):
+        assert c.put(url, json={**want, **given, **wrong}, headers=H).status_code == 409, wrong
+    assert c.put(url, json={**want, **given, "as_of": "soon"}, headers=H).status_code == 422
+    assert c.get(url).json() == before
+    assert c.put(url, json={**want, **given}, headers=H).json() == {**before, **want}
+    assert c.get(url).json() == {**before, **want}
+
+
+def test_a_count_that_changed_since_the_preview_is_refused(aged):
+    c, url = client(aged, "admin"), "/api/retention"
+    dry = c.put(url, json={"standard": 5, "dry_run": True}, headers=H).json()
+    core = CoreService(aged[0], profile="production")
+    now = datetime.now(timezone.utc)
+    put(core, "n1", "cam1", "weather.observation", now - timedelta(days=21), {"temp_c": 1.0})
+    core.close()
+    r = c.put(url, json={"standard": 5, "confirm": "retention", "expect": dry["count"], "as_of": dry["as_of"]},
+              headers=H)
+    assert r.status_code == 409 and "now 4" in r.json()["detail"] and c.get(url).json()["standard"] == 90
+
+
+def test_lengthening_needs_no_confirmation_but_one_shorter_category_among_longer_ones_does(aged):
+    c, url = client(aged, "admin"), "/api/retention"
+    dry = c.put(url, json={"standard": 91, "dry_run": True}, headers=H).json()
+    assert dry["lowers"] is False and dry["count"] == 0 and c.get(url).json()["standard"] == 90
+    assert c.put(url, json={"standard": 91, "long": 800}, headers=H).json()["standard"] == 91
+    assert c.put(url, json={"standard": 120, "short": 6}, headers=H).status_code == 409
+    assert c.get(url).json()["standard"] == 91
+    for bad in ({"standard": 0}, {"standard": True}, {"standard": "5"}, {"other": 5}, {"audit": 5}):
+        for dry_run in (True, False):  # a preview of a setting that cannot be made is refused as well
+            assert c.put(url, json={**bad, "dry_run": dry_run}, headers=H).status_code == 422, bad
+
+
+@pytest.mark.parametrize("role", ["viewer", "operator"])
+def test_the_retention_dry_run_is_admin_only(setup, role):
+    r = client(setup, role).put("/api/retention", json={"standard": 5, "dry_run": True}, headers=H)
+    assert r.status_code == 403
+
+
 def test_forget_dry_run_then_confirm(setup):
     c = client(setup, "admin")
     before = n_events(setup)

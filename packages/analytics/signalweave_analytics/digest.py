@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from signalweave_events import format_ts, parse_ts
 
 from .metrics import dwell_durations
+from .progress import DETECTOR_COMMAND
 from .spans import HOUR, RULE, Spans, local_hour_span
 
 Ev = dict[str, Any]
@@ -152,8 +153,7 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, outage_list: li
 
 
 NOT_MEASURED = ("not measured: the camera reports motion only, so no arrivals are counted. "
-                "Switch it with: firstrun use <camera id> camera --set detector=yolox --set model=<model file> "
-                "(docs/DEPLOYMENT.md, First run).")
+                + DETECTOR_COMMAND)
 
 
 def not_measured_digest(tz: tzinfo, *, now: datetime, hours: int = 24) -> dict[str, Any]:

@@ -282,7 +282,8 @@ def test_progress_says_a_motion_camera_needs_a_vehicle_detector(tmp_path):
     assert p["needs_detector"] is True
     for f in p["features"]:
         assert f["status"] == "needs_detector" and "needs a vehicle detector" in f["text"]
-        assert "detector=yolox" in f["text"] and f.get("first_result") is None and f.get("complete_on") is None
+        assert "An admin can set up a vehicle detector" in f["text"]
+        assert f.get("first_result") is None and f.get("complete_on") is None
 
 
 def test_progress_keeps_its_dates_for_a_camera_that_can_see_vehicles(tmp_path):
@@ -356,7 +357,7 @@ def test_digest_and_baseline_do_not_claim_zero_arrivals_from_a_motion_only_camer
     assert all(h["status"] == "not_measured" and h["count"] is None for h in d["hours"])
     text = " ".join(d["lines"])
     assert "not measured" in text and "Arrivals: 0" not in text and "Unusual hours: none" not in text
-    assert "detector=yolox" in text
+    assert "An admin can set up a vehicle detector" in text
     s = c.get("/api/summary?days=35&tz=UTC").json()
     b = s["baseline_hour_of_week"]
     assert s["needs_detector"] is True and b["measured"] is False

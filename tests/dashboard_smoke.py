@@ -6,6 +6,8 @@ Needs an admin account and data from the last 90 days, vehicle arrivals included
 checks that need one are listed as "not run". SW_EXPECT_ARRIVALS=0, for a server where none are expected, lists those
 checks as "not run" without failing. SW_VIEWER_USER and SW_VIEWER_PASSWORD name a viewer account
 and add a check that nothing of the admin's is left for a viewer who signs in next in the same tab.
+SW_OPERATOR_USER and SW_OPERATOR_PASSWORD name an operator account and add what an operator is shown. The three
+states of a new, a simulated and a real install are in tests/dashboard_states.py, which needs no server.
 SW_MASKED_ZONE names a zone that the one camera offering the preview masks (the editor checks that it never shows).
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
@@ -20,6 +22,7 @@ import contextlib
 import csv
 import json
 import os
+import re
 import struct
 import sys
 import zlib
@@ -36,6 +39,7 @@ USER, PASSWORD = os.environ.get("SW_USER", "me"), os.environ["SW_PASSWORD"]
 WRITE = os.environ.get("SW_WRITE_TESTS") == "1"
 EXPECT_ARRIVALS = os.environ.get("SW_EXPECT_ARRIVALS", "1") != "0"
 VIEWER, VIEWER_PASSWORD = os.environ.get("SW_VIEWER_USER"), os.environ.get("SW_VIEWER_PASSWORD")
+OPERATOR, OPERATOR_PASSWORD = os.environ.get("SW_OPERATOR_USER"), os.environ.get("SW_OPERATOR_PASSWORD")
 MASKED = os.environ.get("SW_MASKED_ZONE")  # a zone the camera masks: it must never be reported, listed, drawn or sent
 NOT_REMOVED = ["The latest camera preview frame and its detection boxes are not deleted.", "Backups keep the data."]
 SHOTS = os.environ.get("SW_SHOTS")
@@ -89,12 +93,13 @@ LEFTOVERS = """() => [
       "cmdmsg", "commands", "pushresults",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
+      "setupcount", "setupsteps", "setupnext",
       "histtitle", "histstatus", "histnote", "histrows", "histmsg", "histtype", "histzone", "histnode", "histsensor",
       "loaderror"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
-                                   + "#maintenancetools, .admin")]
-      .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
+                                   + "#maintenancetools, #setupcard, .admin")]
+      .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.textContent.slice(0, 40))),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
       ? ["attention"] : []),
@@ -325,6 +330,9 @@ CONSENTS = {"days": [30, 90, 365], "consents": [
     "without_deadline": [{"node_id": "edge-2", "sensor_id": "cam"}]}
 
 
+COUNTED_AT = "2026-01-05T00:00:00Z"
+
+
 def privacy_panel(page, tab, role: str) -> None:
     """The privacy statement on the Overview and, for an admin, the controls. The server's answers are made up here."""
     posts, asked, outcome = [], [], ["ok"]
@@ -356,7 +364,7 @@ def privacy_panel(page, tab, role: str) -> None:
             if body.get("dry_run"):
                 route.fulfill(content_type="application/json", body=json.dumps(
                     {"dry_run": True, "level": body["level"], "lowers": lowers, "count": 7 if lowers else 0,
-                     "by_category": {"standard": 7} if lowers else {}}))
+                     "as_of": COUNTED_AT, "by_category": {"standard": 7} if lowers else {}}))
             else:
                 route.fulfill(content_type="application/json", body=json.dumps(
                     {"level": body["level"], "applies": "next sweep", "lowers": lowers,
@@ -380,9 +388,9 @@ def privacy_panel(page, tab, role: str) -> None:
           page.locator("#privacy img").count() == 0 and page.evaluate("window.pwned") is None)
     if role != "admin":
         asked.clear()
-        page.click("#tabs button:text-is('Admin')")  # a viewer's Admin tab has nothing to wait for
+        page.evaluate("() => { location.hash = '#/admin'; }")  # the view is not offered, so ask for it by address
         page.wait_for_timeout(400)
-        check("viewer privacy: no controls are shown and no operator-only route is asked",
+        check(f"{role} privacy: no controls are shown and no admin route is asked",
               not page.locator("#privacycontrols").is_visible() and not any("consents" in a for a in asked), asked)
         page.unroute("**/api/privacy")
         page.unroute("**/api/privacy/**")
@@ -409,12 +417,13 @@ def privacy_panel(page, tab, role: str) -> None:
     page.wait_for_timeout(300)
     check("admin privacy: lowering the level first asks what it would delete, and cancelling changes nothing",
           len(posts) == n + 1 and posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal", "dry_run": True})
-          and "7 stored events would be deleted" in page.locator("#levelmsg").inner_text(), posts[n:])
+          and "7 stored records would be deleted" in page.locator("#levelmsg").inner_text(), posts[n:])
     page.once("dialog", lambda d: d.accept())
     page.click("#levelform button")
     expect(page.locator("#levelmsg")).to_contain_text("older data is deleted")
     check("admin privacy: a confirmed lower level repeats the counted number and says older data is deleted",
-          posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal", "confirm": "level", "expect": 7})
+          posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal", "confirm": "level", "expect": 7,
+                                                             "as_of": COUNTED_AT})
           and posts[-1][3]["x-signalweave"] == "1", posts[-1][:3])
     page.select_option("#levelpick", "extended")
     n = len(posts)
@@ -633,14 +642,14 @@ def storage_table(page, tab) -> None:
 
     text = load("in use2500.0 MB")
     check("storage: use, freed space, file and free disk are apart, and both warnings show",
-          all(t in text for t in ("500.0 MB", "3000.0 MB", "700.0 MB (low)", "shorten retention")), text)
+          all(t in text for t in ("500.0 MB", "3000.0 MB", "700.0 MB (low)", "Over the 2048 MB warning size")), text)
     for width in (390, 1100):
         page.set_viewport_size({"width": width, "height": 900})
         snapshot(page, f"admin-storage-{width}")
     sizes.update(used_bytes=100 * mb, reusable_bytes=2900 * mb, free_disk_bytes=9000 * mb)
     text = load("in use100.0 MB")
     check("storage: the size warning goes after deleting, though the file is as large",
-          "3000.0 MB" in text and "shorten" not in text and "(low)" not in text, text)
+          "3000.0 MB" in text and "warning size" not in text and "(low)" not in text, text)
     sizes.update(reusable_bytes=None, free_disk_bytes=None, used_bytes=3000 * mb)
     text = load("in use3000.0 MB")
     check("storage: a store that cannot tell shows only its size",
@@ -904,10 +913,10 @@ def saved_alerts(page, tab, arrivals: int) -> None:
     zone = answers(page, "/api/alerts/choices")["zones"][0]
     day = date.fromisoformat(shown(answers(page, "/api/alerts")["generated"])[:10]).weekday()
     add_rule(page, type="vision.vehicle.entered", zone=f"={zone}", start="22:00", end="06:00", days=[0, 1, 2, 3, 4])
-    expect(page.locator("#alertlist")).to_contain_text(f"Vehicle entered in {zone}, 22:00 to 06:00, weekdays.")
+    expect(page.locator("#alertlist")).to_contain_text(f"Vehicle arrived in {zone}, 22:00 to 06:00, weekdays.")
     page.reload()
     page.wait_for_selector(TABS["Overview"])
-    expect(page.locator("#alertlist li")).to_contain_text(f"Vehicle entered in {zone}, 22:00 to 06:00, weekdays.")
+    expect(page.locator("#alertlist li")).to_contain_text(f"Vehicle arrived in {zone}, 22:00 to 06:00, weekdays.")
     check("alerts: a rule is still there after a reload", page.locator("#alertlist li").count() == 1)
     page.click("#alertbox > summary")
     page.click("#alertlist button:text-is('Edit')")
@@ -977,7 +986,7 @@ def saved_alerts(page, tab, arrivals: int) -> None:
     check("alerts: the history says if earlier system problems cannot be told, as the server answers",
           ("no longer stored" in page.locator("#alertpastnote").inner_text()) == bool(since), since)
     check("alerts: the history lists every match in site time with its rule",
-          past and all(shown(e["first"]) in listed for e in past) and "Vehicle entered, all day, every day" in listed,
+          past and all(shown(e["first"]) in listed for e in past) and "Vehicle arrived, all day, every day" in listed,
           len(past))
     if past[0]["simulated"]:
         check("alerts: simulated matches in the history say SIMULATED",
@@ -1032,10 +1041,10 @@ e = make_event(sensor_id="smoke-animal", node_id=sys.argv[2], event_type="vision
 assert CoreService(sys.argv[1]).ingest(json.dumps(e.to_dict()), when) == "accepted"
 """, db, answers(page, "/api/nodes")[0]["node_id"]], check=True)
     try:
-        expect(page.locator("#alertbanners")).to_contain_text("Animal entered", timeout=12000)
+        expect(page.locator("#alertbanners")).to_contain_text("Animal arrived", timeout=12000)
     except AssertionError:
         pass
-    got = [t for t in banner_texts(page) if "Animal entered" in t]
+    got = [t for t in banner_texts(page) if "Animal arrived" in t]
     check(name, not any("Animal" in t for t in before) and len(got) == 1 and "1 match SIMULATED" in got[0], got)
     tab("Overview")
 
@@ -1158,7 +1167,7 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         page.click("#histmore")
         page.wait_for_function("(n) => document.querySelectorAll('#histrows td[data-label=Time]').length > n",
                                arg=first)
-        kinds = page.locator("#histrows td[data-label=Event]").all_inner_texts()
+        kinds = page.locator("#histrows td[data-label=Event] .code").all_inner_texts()
         got = list(zip(listed_times(page), kinds, strict=True))
         check("history: Load more adds the next events of the day after the first ones, none twice",
               got == [(shown(e["timestamp"]), e["event_type"]) for e in want[:len(got)]] and len(got) > first,
@@ -1325,12 +1334,16 @@ def overtaken_loads(page, tab) -> None:
 
     for name, path in (("Activity", "**/api/digest?**"), ("Radio", "**/api/rf?**")):
         tab(name)
+        # the time of an earlier visit is shown at once, while the load that this click starts is still running: wait
+        # for that load, or its end would look like the overtaken one's
+        page.wait_for_function("() => { const v = loadState(tab); return v.started === v.done; }")
         expect(at).to_contain_text("Updated ")
         before = at.inner_text()
         page.wait_for_timeout(1100)  # the time is shown to the second
         held.clear()
         page.route(path, held.append)
         page.click("#reload")
+        wait_for(1)  # each load asks for the summary first: begun together, the second can get here before the first
         page.click("#reload")
         wait_for(2)
         answer_first(path)
@@ -1346,7 +1359,25 @@ def overtaken_loads(page, tab) -> None:
         page.click("#reload")
         expect(state).to_be_empty()
         expect(at).to_contain_text("Updated ")
+
+    # the Overview draws its list of problems before the rest: the answer of an older load must not replace a newer one
     tab("Overview")
+    expect(at).to_contain_text("Updated ")
+    held.clear()
+    page.route("**/api/attention", held.append)
+    page.click("#reload")
+    page.click("#reload")
+    wait_for(2)
+    said = {**json.loads(made_up([])), "advisories": ADVISORIES}
+    held[1].fulfill(content_type="application/json", body=json.dumps(said))
+    expect(page.locator("#attention h3", has_text="Worth a look")).to_have_count(1)
+    held[0].fulfill(content_type="application/json", body=made_up([]))
+    page.wait_for_timeout(500)
+    check("overtaken: the Overview keeps the newer list of problems when an older answer comes late",
+          page.locator("#attention h3", has_text="Worth a look").count() == 1)
+    page.unroute("**/api/attention")
+    page.click("#reload")
+    expect(page.locator("#attention h3", has_text="Worth a look")).to_have_count(0)
 
 
 def reload_without_an_answer(page, tab, bad_responses: list[tuple[int, str]]) -> None:
@@ -1508,7 +1539,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
         page.click("#alertbox > summary")
         add_rule(page, type="presence.enrolled_device")
         expect(page.locator("#alertpast td").first).to_be_visible()
-        expect(page.locator("#alertlist")).to_contain_text("Enrolled device")
+        expect(page.locator("#alertlist")).to_contain_text("Household presence")
         page.click("#alertadd")
         expect(page.locator("#alertform")).to_be_visible()
         expect(page.locator("#alertbanners .alertbanner").first).to_be_visible(timeout=15000)
@@ -1555,7 +1586,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
         expect(page.locator("#alertpast td").first).to_be_visible()
         seen = page.inner_text("#alertbox") + page.inner_text("#alertbanners")
         check("handover: a viewer sees the shared rules and matches, no way to change them, no operator-only rule",
-              "Vehicle entered" in seen and "Enrolled device" not in seen and "presence" not in seen
+              "Vehicle arrived" in seen and "Household presence" not in seen and "presence" not in seen
               and page.locator("#alertlist button, #alertadd:visible, #alertquiet:visible").count() == 0, seen[:200])
         snapshot(page, "alerts-viewer")
         page.click("#alertbox > summary")
@@ -2187,8 +2218,10 @@ def first_run(page, tab, role: str) -> None:
     else:
         text = banner.inner_text()
         if fr["state"] == "simulated":
-            check(f"{role} first run: the banner says to enable real sensors",
-                  text.startswith("Showing simulated data: enable your real sensors.") and "Next step:" in text, text)
+            check(f"{role} first run: the banner says to enable real sensors, with the command only for an admin",
+                  text.startswith("Showing simulated data: enable your real sensors.") and "Next step:" in text
+                  and "firstrun use" in text if role == "admin"
+                  else text == "Showing simulated data. An admin can switch the sensors to real ones.", text)
         else:
             check(f"{role} first run: the banner says both kinds are shown",
                   "simulated and real data together" in text, text)
@@ -2295,6 +2328,156 @@ def first_run(page, tab, role: str) -> None:
     tab("Overview")
 
 
+def views(page) -> list[str]:
+    return page.locator("#tabs button").evaluate_all(
+        "(b) => b.filter((x) => x.checkVisibility()).map((x) => x.textContent)")
+
+
+# cards that are shown and have nothing in them but their heading
+EMPTY_CARDS = """() => [...document.querySelectorAll(".card")].filter((c) => c.checkVisibility()).filter((c) => {
+  const copy = c.innerText.trim(), heading = [...c.querySelectorAll("h2, h3")].map((h) => h.innerText.trim()).join("");
+  return copy.replace(/\\s+/g, "") === heading.replace(/\\s+/g, "")
+    && !c.querySelector("svg, img, canvas, input, button");
+}).map((c) => c.innerText)"""
+COMMAND = re.compile(r"firstrun|podman|journalctl|python -m|scripts/|--\w")
+# every control that changes something on the server or a node: an admin's
+ADMIN_CONTROLS = ("#maintenancetools, #zonetools, #setupcard, #attention button, #adapters button, #commands button, "
+                  "#retention input, #retention button, #nodes button[aria-label^=Forget], #forgotten button, "
+                  "#privacycontrols, #data, #audit, #histexport")
+
+
+def shown_to(page, tab, role: str) -> None:
+    """Each role is offered the views it has something in, and in them no empty card, no command and no control that
+    it cannot use."""
+    offered = views(page)
+    check(f"{role} shown: the Admin view is offered to those who have something in it",
+          offered == [t for t in TABS if t != "Admin" or role != "viewer"], offered)
+    for name in offered:
+        if name == "Admin" and role != "admin":
+            page.click("#tabs button:text-is('Admin')")
+            page.wait_for_selector("#storage tr td")
+            page.wait_for_selector("#retention p")
+        else:
+            tab(name)
+        page.wait_for_timeout(200)
+        empty = page.evaluate(EMPTY_CARDS)
+        check(f"{role} shown: no empty card on {name}", not empty, empty or "")
+        if role != "admin":
+            said = sorted(set(COMMAND.findall(page.inner_text("body"))))
+            controls = page.locator(ADMIN_CONTROLS).evaluate_all(
+                "(n) => n.filter((x) => x.checkVisibility()).map((x) => x.id || x.outerHTML.slice(0, 80))")
+            check(f"{role} shown: no command and no control for an admin on {name}", not said and not controls,
+                  (said, controls))
+    if role == "viewer":
+        page.evaluate("() => { location.hash = '#/admin'; }")
+        page.wait_for_timeout(300)
+        check("viewer shown: the address of the Admin view shows the Overview instead",
+              page.locator("section[data-tab=Overview]").is_visible()
+              and page.locator("section[data-tab=Admin]").is_hidden(), page.evaluate("location.hash"))
+    tab("Overview")
+
+
+def reading_order(page, tab) -> None:
+    """The Overview answers first and sets up later; the checklist says what the server says."""
+    tab("Overview")
+    order = page.evaluate("""() => ["attentioncard", "stats", "feed", "sensors", "setupcard", "maintenancetools",
+        "zonecard", "privacycard"].map((id) => document.getElementById(id))
+        .every((n, i, all) => !i || all[i - 1].compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)""")
+    check("overview: attention, figures and events come before setup, maintenance, zones and storage", order)
+    listed = page.request.get(URL + "/api/setup").json()
+    if listed["complete"]:
+        check("overview: a finished setup shows no checklist", page.locator("#setupcard").is_hidden())
+        return
+    rows = page.locator("#setupsteps li").all_inner_texts()
+    check("overview: the checklist says done or not done for each step, and the next command",
+          len(rows) == len(listed["steps"])
+          and all(r.startswith("Done" if s["done"] else "Not done") and s["title"] in r
+                  for r, s in zip(rows, listed["steps"], strict=True))
+          and page.locator("#setupnext pre").all_inner_texts() == [c for c in [listed["next"]["command"]] if c], rows)
+
+
+# On a phone: the buttons of every table that is shown, the ones that cannot be brought into view by scrolling down
+UNREACHABLE = """() => [...document.querySelectorAll("table button, table select")].filter((b) => b.checkVisibility())
+  .filter((b) => { b.scrollIntoView({ block: "center", inline: "nearest" });
+    for (let n = b.parentElement; n; n = n.parentElement) if (n.scrollLeft) return true;  // needed a sideways scroll
+    const r = b.getBoundingClientRect();
+    return r.left < 0 || r.right > innerWidth
+      || !b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })
+  .map((b) => b.getAttribute("aria-label") || b.textContent)"""
+# tables wider than their box without a word about it
+HIDDEN_SIDEWAYS = """() => [...document.querySelectorAll(".scroll")].filter((n) => n.checkVisibility())
+  .filter((n) => n.scrollWidth > n.clientWidth && !n.previousElementSibling?.matches(".swipe"))
+  .map((n) => n.firstElementChild.id)"""
+AXES = """(id) => [...document.querySelectorAll(id + " .axis span")].map((n) => ({
+  text: n.textContent, size: parseFloat(getComputedStyle(n).fontSize), high: n.getBoundingClientRect().height,
+  drawn: !!n.closest("svg") }))"""
+
+
+def phone(page, tab, role: str) -> None:
+    """390x844: nothing is wider than the page, no column or button is out of sight without a word about it, chart
+    labels can be read."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    buttons = 0
+    for name in views(page):
+        if name == "Admin" and role != "admin":
+            page.click("#tabs button:text-is('Admin')")
+            page.wait_for_selector("#storage tr td")
+        else:
+            tab(name)
+        page.wait_for_timeout(200)
+        over, cut = page.evaluate("document.documentElement.scrollWidth - innerWidth"), page.evaluate(HIDDEN_SIDEWAYS)
+        check(f"{role} phone: {name} fits, and what scrolls sideways says so", over <= 0 and not cut, (over, cut))
+        away = page.evaluate(UNREACHABLE)
+        buttons += page.locator("table button").count()
+        check(f"{role} phone: every button in a table on {name} is reached without scrolling sideways", not away, away)
+        chart = {"Activity": "#arrivals", "Radio": "#rf"}.get(name)
+        if chart and page.locator(f"{chart} svg").count():
+            axes = page.evaluate(AXES, chart)
+            check(f"{role} phone: the labels of the {name} charts are 11 px or larger and not squashed",
+                  len(axes) >= 3 and page.locator(f"{chart} svg text").count() == 0
+                  and all(a["size"] >= 11 and a["high"] >= 11 and not a["drawn"] for a in axes), axes[:4])
+        elif chart:
+            not_run(f"{role} phone: the labels of the {name} charts", "nothing to draw")
+        if name == "Overview":
+            wide = page.evaluate("""() => { const box = document.querySelector("#timeline").clientWidth;
+                return [...document.querySelectorAll("#timeline .strip")].map((s) => s.clientWidth / box); }""")
+            check(f"{role} phone: each 24-hour strip is as wide as its card", wide and min(wide) > 0.97, wide)
+        if role == "admin":
+            snapshot(page, f"phone-{name}")
+    if role == "admin":
+        check("admin phone: there were buttons in tables to reach", buttons >= 2, buttons)
+    page.set_viewport_size({"width": 1100, "height": 900})
+    tab("Overview")
+
+
+def shorten_retention(page) -> None:
+    """The form counts and asks before any data is kept for less time, and not when it is kept for longer."""
+    def stored() -> dict:
+        return page.request.get(URL + "/api/retention").json()
+
+    was, asked = stored(), []
+    page.fill("#retention input[name=short]", "5")
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    page.click("#retention button")
+    expect(page.locator("#retentionmsg")).to_contain_text("Nothing has changed yet", timeout=20000)
+    page.wait_for_timeout(300)
+    check("write: keeping data for less time asks first with a count, and cancelling changes nothing",
+          stored() == was and len(asked) == 1 and re.search(r"\d+ records now", asked[0]), asked)
+    page.once("dialog", lambda d: d.accept())
+    page.click("#retention button")
+    expect(page.locator("#retentionmsg")).to_contain_text("Saved. At the next sweep", timeout=20000)
+    check("write: the confirmed change is saved, and only that", stored() == {**was, "short": 5}, stored())
+    expect(page.locator("#retention input[name=short]")).to_have_value("5")
+    page.fill("#retention input[name=short]", "6")
+    page.click("#retention button")  # no dialog handler: a confirmation here would be dismissed and save nothing
+    expect(page.locator("#retentionmsg")).to_contain_text("Nothing is deleted by this", timeout=20000)
+    check("write: keeping data for longer needs no confirmation", stored()["short"] == 6)
+    refused = page.request.put(URL + "/api/retention", data=json.dumps({"short": 4}),
+                               headers={"x-signalweave": "1", "content-type": "application/json"})
+    check("write: the server refuses to shorten without the confirmed count", refused.status == 409
+          and stored()["short"] == 6, refused.status)
+
+
 def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
@@ -2343,7 +2526,7 @@ def main() -> None:
         cookie = next(c for c in page.context.cookies() if c["httpOnly"])
         check("session cookie is HttpOnly and SameSite=Strict", cookie["sameSite"] == "Strict")
 
-        # nothing to draw, total or export without one: say so here instead of passing on "No data yet." rows
+        # nothing to draw, total or export without one: say so here instead of passing on the rows that say so
         arrivals = sum(page.request.get(URL + "/api/summary?days=90").json()["arrivals_by_day"].values())
         if not arrivals and EXPECT_ARRIVALS:
             check("arrivals: the server has some in the last 90 days", False,
@@ -2433,6 +2616,9 @@ def main() -> None:
             not_run("activity: visits by zone")
 
         first_run(page, tab, "admin")
+        reading_order(page, tab)
+        shown_to(page, tab, "admin")
+        phone(page, tab, "admin")
         analytics_cards(page, tab, "admin")
         event_history(page, tab, "admin", bad_responses)
         arrivals_open_a_day(page, tab, arrivals)
@@ -2452,7 +2638,7 @@ def main() -> None:
         storage_table(page, tab)
         tab("Overview")
         tab("Admin")
-        # an empty table still has a "No data yet." row, so look for the nodes the server names
+        # an empty table still has a row that says so: look for the nodes the server names
         nodes = [n["node_id"] for n in page.request.get(URL + "/api/nodes").json()]
         listed = page.locator("#nodes tr td:first-child").all_inner_texts()
         check("admin: nodes listed", nodes and all(any(t.startswith(n) for t in listed) for n in nodes), listed)
@@ -2491,10 +2677,7 @@ def main() -> None:
         if WRITE:
             saved_alerts(page, tab, arrivals)
             tab("Admin")
-            page.fill("#retention input[name=short]", "5")
-            page.click("#retention button")
-            expect(page.locator("#retentionmsg")).to_have_text("Saved.")
-            check("write: retention is saved", page.request.get(URL + "/api/retention").json()["short"] == 5)
+            shorten_retention(page)
             if day:  # never press delete without a chosen day
                 page.fill("input[name=since]", day)  # saved_alerts reloaded the page, which emptied the form
                 page.fill("input[name=until]", until)
@@ -2544,13 +2727,27 @@ def main() -> None:
         signed_out[0] = True
         page.click("#logout")
         expect(page.locator("#login")).to_be_visible()
-        status = page.request.get(URL + "/api/me").status
+        status = page.evaluate("() => fetch('/api/me').then((r) => r.status)")
         check("sign out ends the session", status == 401, status)
 
         logout_failure(page, tab, bad_responses)
 
+        if OPERATOR and OPERATOR_PASSWORD:
+            sign_in(page, OPERATOR, OPERATOR_PASSWORD)
+            signed_out[0] = False
+            shown_to(page, tab, "operator")
+            phone(page, tab, "operator")
+            privacy_panel(page, tab, "operator")
+            signed_out[0] = True
+            page.click("#logout")
+            expect(page.locator("#login")).to_be_visible()
+        else:
+            not_run("operator: what an operator is shown", "SW_OPERATOR_USER and SW_OPERATOR_PASSWORD are not set")
+
         if VIEWER and VIEWER_PASSWORD:
             sign_in(page, VIEWER, VIEWER_PASSWORD)
+            shown_to(page, tab, "viewer")
+            phone(page, tab, "viewer")
             first_run(page, tab, "viewer")
             analytics_cards(page, tab, "viewer")
             zone_presets_and_walk_test(page, tab, "viewer")

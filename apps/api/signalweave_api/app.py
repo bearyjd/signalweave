@@ -44,10 +44,12 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
+from signalweave_analytics.progress import DETECTOR_ASK, DETECTOR_COMMAND
 from signalweave_core import CoreService, advisories, history, nodecare, opsmetrics, privacy_surface, storagewatch
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
 from signalweave_core.attention import reference as attention_reference
+from signalweave_core.checklist import checklist
 from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
@@ -339,6 +341,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
         return history.choices(c, history.Selection(when[0], when[1], exclude=hidden))
 
+    def said_to(role: str, text: str) -> str:
+        """A fixed sentence without the command only an admin could run."""
+        return text if role == "admin" else text.replace(DETECTOR_COMMAND, DETECTOR_ASK)
+
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
 
@@ -435,6 +441,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         nd = needs_detector(c, syn)
         out = (not_measured_digest(z, now=reference(c), hours=hours) if nd else
                build_digest(a["evs"], z, now=reference(c), outage_list=a["outages"], first_day=first, hours=hours))
+        out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
         counts = c.synthetic_counts(a["since"])
         return {"source": source, "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
                 "experimental": True, "needs_detector": nd, **out}
@@ -459,6 +466,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone(tz_override), SOURCES[source]
         a = analysis(c, days, z, syn)
         out = progress_of(c, a, z, syn)
+        out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
         counts = c.synthetic_counts(a["since"])
         weather_counts = c.synthetic_counts(a["since"], "weather.")
         total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary: rain of the other kind skews
@@ -480,6 +488,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         counts = c.synthetic_counts(window(c, 24), "")
         return {"state": state, "next_step": step, "sensors": {"simulated": simulated, "real": len(live) - simulated},
                 "events_24h": counts}
+
+    @app.get("/api/setup")
+    def setup(tz_override: str | None = Query(None, alias="tz"), who=Depends(admin), c: CoreService = Depends(core)):
+        """What is left to set up, from stored data, with the exact next step. Reads only: it pairs and grants nothing.
+        For admins, because its steps are commands on a node and admin forms."""
+        return checklist(c, reference(c), zone(tz_override))
 
     @app.get("/api/sensors")
     def sensors(who=Depends(viewer), c: CoreService = Depends(core)):
@@ -949,16 +963,36 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def audit(limit: int = Query(200, ge=1, le=2000), who=Depends(admin), c: CoreService = Depends(core)):
         return {"chain_intact": c.verify_audit(), "records": c.audit_log(limit)[::-1]}
 
+    CONFIRMATION = ("dry_run", "confirm", "expect", "as_of")
+
+    def confirmed_retention(body: dict, word: str, preview, change):
+        """The one rule for every request that can shorten how long data is kept: count, then confirm that count."""
+        try:
+            if body.get("dry_run") is True:
+                return {"dry_run": True, **preview()}
+            expect, as_of = body.get("expect"), body.get("as_of")
+            return change({"confirm": body.get("confirm") == word, "expect": expect if type(expect) is int else None,
+                           "as_of": None if as_of is None else ts(str(as_of))})
+        except privacy_surface.LevelNeedsConfirm as exc:
+            raise HTTPException(409, f"{exc}; it would delete {exc.preview['count']} records now") from None
+        except privacy_surface.ForgetChanged as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
     @app.get("/api/retention")
     def retention(who=Depends(operator), c: CoreService = Depends(core)):
         return c.retention.days
 
     @app.put("/api/retention")
-    def set_retention(days: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
-        try:
-            return c.set_retention(days, now(), who["name"]).days
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
+    def set_retention(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Days per category; a category that is left out stays as it is. `dry_run`: what this would delete at the next
+        sweep; changes nothing. Keeping any category for less time needs `confirm: "retention"`, `expect` (the
+        dry-run count) and `as_of` (when it was counted), like the level. Keeping it for longer does not."""
+        days = {k: v for k, v in body.items() if k not in CONFIRMATION}
+        return confirmed_retention(
+            body, "retention", lambda: privacy_surface.retention_change_preview(c, days, now()),
+            lambda given: privacy_surface.change_retention(c, days, now(), who["name"], **given)["days"])
 
     @app.get("/api/export")
     def export(format: str = Query("jsonl", pattern="^(jsonl|csv)$"), sel: history.Selection = Depends(selection),
@@ -1017,21 +1051,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.put("/api/privacy/level")
     def privacy_level(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         """`dry_run`: what the level would delete at the next sweep; changes nothing. Lowering the level needs
-        `confirm: "level"` and `expect` (the dry-run count), like forget. Raising it does not."""
+        `confirm: "level"`, `expect` (the dry-run count) and `as_of` (when it was counted). Raising it does not."""
         level = str(body.get("level"))
-        try:
-            if body.get("dry_run") is True:
-                return {"dry_run": True, **privacy_surface.level_preview(c, level, now())}
-            expect = body.get("expect")
-            return privacy_surface.set_retention_level(
-                c, level, now(), who["name"], confirm=body.get("confirm") == "level",
-                expect=expect if isinstance(expect, int) and not isinstance(expect, bool) else None)
-        except privacy_surface.LevelNeedsConfirm as exc:
-            raise HTTPException(409, f"{exc}; it would delete {exc.preview['count']} events now") from None
-        except privacy_surface.ForgetChanged as exc:
-            raise HTTPException(409, str(exc)) from None
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
+        return confirmed_retention(
+            body, "level", lambda: privacy_surface.level_preview(c, level, now()),
+            lambda given: privacy_surface.set_retention_level(c, level, now(), who["name"], **given))
 
     @app.get("/api/privacy/consents")
     def privacy_consents(who=Depends(operator), c: CoreService = Depends(core)):

@@ -68,7 +68,8 @@ TARGETS: dict[str, Target] = {
     "suggest": Target("apps/core/signalweave_core/suggest.py",
                       ("tests/test_overlay_zones.py", "tests/test_gaps_suggest.py")),
     "walktest": Target("apps/core/signalweave_core/walktest.py",
-                       ("tests/test_walktest.py", "tests/test_gaps_walktest.py")),
+                       ("tests/test_walktest.py", "tests/test_gaps_walktest.py", "tests/test_setup_checklist.py")),
+    "checklist": Target("apps/core/signalweave_core/checklist.py", ("tests/test_setup_checklist.py",)),
     "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
                               ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
                                "tests/test_gaps_privacy_surface.py")),
@@ -163,6 +164,8 @@ EQUIVALENT: dict[str, str] = {
         "the time left is above 0, or it would have been raised before: under a second",
     "problems:past_problems:cmp:quiet > stale#1":
         "the next condition takes something away from `quiet` and asks the same",
+    "checklist:_sensors:const:1#1":
+        "only the last part of the key is used, however many times it is split",
     "history:<module>:const:1000#1":
         "the batch size of an export: a tuning value, any size gives the same rows",
     "history:Position:const:1#1":
@@ -236,8 +239,6 @@ EQUIVALENT: dict[str, str] = {
         "a group with no node is never in maintenance, so it is kept either way",
     "init_profile:used_node_ids:const:2#1": "a longer or shorter wait for a lock that nothing holds",
     "init_profile:used_node_ids:drop:db.close()#1": "the connection is closed when it is collected, one line later",
-    "privacy_surface:level_preview:const:0#2":
-        "`now_would` has every category the new level has, so the default is never used",
     "privacy_surface:consent_sweep:const:1#1":
         "sensor and node ids are labels with no slash: a second split changes nothing",
     "privacy_surface:consent_sweep:const:1#2":

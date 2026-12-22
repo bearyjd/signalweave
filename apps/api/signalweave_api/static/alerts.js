@@ -1,19 +1,10 @@
 "use strict";
 // Saved alerts. The server says which rules there are and what matches them now; this page decides when a banner is
 // due, so that a rule shows one banner per cooldown however many events match it. Loaded before app.js, whose helpers
-// (api, el, $, when, go) it uses only once that has run. Nothing is kept in the browser: a reload starts afresh.
+// (api, el, $, when, go) it uses only once that has run, as it does the plain names of events (names.js). Nothing is kept in the browser: a reload starts afresh.
 
 const ALERT_POLL_MS = 10000;  // on every view, as often as the Overview refreshes
 const ALERT_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const ALERT_TYPES = {
-  "contact.state": "Contact opened or closed", "presence.enrolled_device": "Enrolled device came or left",
-  "vision.motion.detected": "Motion detected", "vision.person.detected": "Person detected",
-  "vision.vehicle.entered": "Vehicle entered", "vision.vehicle.exited": "Vehicle left",
-  "vision.person.entered": "Person entered", "vision.person.exited": "Person left",
-  "vision.animal.entered": "Animal entered", "vision.animal.exited": "Animal left",
-  "vision.package.entered": "Package appeared", "vision.package.exited": "Package gone",
-};
-const alertTypeName = (type) => ALERT_TYPES[type] || type;
 const alertTime = (minute) => `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 const alertSpan = (minutes) => (minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "hour" : `${minutes / 60} hours`);
 
@@ -26,7 +17,7 @@ function alertRuleText(rule) {
   if (rule.kind === "system") return rule.level === "error" ? "System problems" : "System problems and warnings";
   const hours = rule.start === rule.end ? (rule.start ? `from ${alertTime(rule.start)} for 24 hours` : "all day")
     : `${alertTime(rule.start)} to ${alertTime(rule.end)}`;
-  return [`${alertTypeName(rule.type)}${rule.zone === null ? "" : ` in ${rule.zone}`}`, hours, alertDays(rule.days),
+  return [`${eventName(rule.type)}${rule.zone === null ? "" : ` in ${rule.zone}`}`, hours, alertDays(rule.days),
     { real: "real data", simulated: "simulated data" }[rule.source]].filter(Boolean).join(", ");
 }
 
@@ -238,7 +229,7 @@ async function editRule(rule) {
   const zones = choices.zones.map((z) => [`=${z}`, z]);  // "=": a zone's name cannot be taken for "any"
   if (rule?.zone && !choices.zones.includes(rule.zone)) zones.push([`=${rule.zone}`, `${rule.zone} (not reported now)`]);
   $("#alertform").reset();
-  fill("#alerttype", choices.types.map((t) => [t, alertTypeName(t)]), rule?.type || "vision.vehicle.entered");
+  fill("#alerttype", choices.types.map((t) => [t, eventName(t)]), rule?.type || "vision.vehicle.entered");
   fill("#alertzone", [["", "Any zone"], ...zones], rule?.zone ? `=${rule.zone}` : "");
   fill("#alertcooldown", choices.cooldowns.map((m) => [String(m), alertSpan(m)]), String(rule?.cooldown ?? 30));
   if (rule) {

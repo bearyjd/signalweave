@@ -1,15 +1,17 @@
 """When the dashboard shows a banner for a saved rule. No page, network or clock in these tests."""
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-ALERTS = Path(__file__).resolve().parents[1] / "apps/api/signalweave_api/static/alerts.js"
+STATIC = Path(__file__).resolve().parents[1] / "apps/api/signalweave_api/static"
+SCRIPTS = "".join((STATIC / name).read_text() for name in ("alerts.js", "names.js"))
 
 
 def node(script: str) -> None:
-    done = subprocess.run(["node", "-e", ALERTS.read_text() + 'const assert = require("node:assert/strict");' + script],
+    done = subprocess.run(["node", "-e", SCRIPTS + 'const assert = require("node:assert/strict");' + script],
                           capture_output=True, text=True, timeout=15)
     assert done.returncode == 0, done.stderr
 
@@ -69,11 +71,11 @@ def test_the_words_of_a_rule():
 const rule = {kind:"activity", type:"vision.vehicle.entered", zone:"Porch", days:[0,1,2,3,4],
   start:1320, end:360, source:"all"};
 const says = (change) => alertRuleText({...rule, ...change});
-assert.equal(says({}), "Vehicle entered in Porch, 22:00 to 06:00, weekdays");
-assert.equal(says({zone:null, days:[5,6], source:"real"}), "Vehicle entered, 22:00 to 06:00, weekends, real data");
+assert.equal(says({}), "Vehicle arrived in Porch, 22:00 to 06:00, weekdays");
+assert.equal(says({zone:null, days:[5,6], source:"real"}), "Vehicle arrived, 22:00 to 06:00, weekends, real data");
 assert.equal(says({start:0, end:0, days:[0,1,2,3,4,5,6], source:"simulated"}),
-  "Vehicle entered in Porch, all day, every day, simulated data");
-assert.equal(says({start:5, end:5, days:[2]}), "Vehicle entered in Porch, from 00:05 for 24 hours, Wed");
+  "Vehicle arrived in Porch, all day, every day, simulated data");
+assert.equal(says({start:5, end:5, days:[2]}), "Vehicle arrived in Porch, from 00:05 for 24 hours, Wed");
 assert.equal(alertRuleText({kind:"system", level:"error"}), "System problems");
 assert.equal(alertRuleText({kind:"system", level:"all"}), "System problems and warnings");
 assert.deepEqual([5, 60, 240].map(alertSpan), ["5 minutes", "hour", "4 hours"]);
@@ -83,4 +85,15 @@ assert.deepEqual([5, 60, 240].map(alertSpan), ["5 minutes", "hour", "4 hours"]);
 @pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
 def test_every_kind_a_rule_can_name_has_words():
     from signalweave_core.alertrules import ACTIVITY_TYPES
-    node(f"assert.deepEqual(Object.keys(ALERT_TYPES).sort(), {list(ACTIVITY_TYPES)!r});")
+    node(f"for (const t of {list(ACTIVITY_TYPES)!r}) assert.notEqual(eventName(t), t);")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+def test_the_scripts_of_the_page_can_be_loaded_together(tmp_path):
+    """They share one scope: a name that two of them declare stops the second from running."""
+    names = re.findall(r'<script src="/static/([a-z]+\.js)">', (STATIC / "index.html").read_text())
+    assert {"alerts.js", "names.js", "places.js"} < set(names) and names[-1] == "app.js"
+    whole = tmp_path / "all.js"
+    whole.write_text("".join((STATIC / name).read_text() for name in names))
+    done = subprocess.run(["node", "--check", str(whole)], capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
