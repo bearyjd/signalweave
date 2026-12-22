@@ -48,10 +48,13 @@
   adds the real webcam, with no preview, and needs OpenCV and onnxruntime on the Pi via `--pi-pythonpath`). Uses ports 28301/28311 and the `sw-int-srv` project.
 - Stacks: `BROKER_RESTART=1 tests/compose_smoke.sh`, `tests/compose_secure_smoke.sh`,
   `tests/compose_profiles_smoke.sh` (podman). Run them after changing transport, spool, core ingest or compose files.
-- Two-host split (server and edge as separate projects): `tests/two_host_run.sh` (all five) or
+- Two-host split (server and edge as separate projects): `tests/two_host_run.sh` (all six) or
   `tests/two_host_run.sh tests/two_host/<scenario>.sh`. It builds `signalweave:local` from this tree first; the scripts in
   `tests/two_host/` never build, so run directly they test whatever image carries that tag. Files starting with `_` are
-  skipped. (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: all five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
+  skipped. (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
+- Restart reconciliation: `RESTARTS=20 tests/two_host/edge_restart.sh` (one of the six) restarts the edge that many times and accounts for
+  every event by id: spooled, what core answered, stored, rejected. The edge spool keeps core's answer in its `outcome` column.
+- SQLite WAL-reset check of any image or Python: `python scripts/sqlite_wal_race.py [seconds]` (docs/RELEASING.md).
 - Pi hardware run (unattended, from the workstation over SSH): `python scripts/pi_overnight.py --host user@<pi>` (about 5.5 h;
   `--quick` rehearses it in about 10 min). Receive-only; records measurements to `research/overnight/<run id>/` and never edits
   the benchmark log. Uses ports 28201/28211 and the `sw-pio-srv` compose project. Needs `scripts/pi/rxbench.c` built on the Pi
