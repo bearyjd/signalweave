@@ -12,7 +12,10 @@ A file that fails never stops the node (ADR-0025). No method here raises for a f
   silent, and written to the file as soon as it takes writes again (tried every `RETRY_S`). What was published or
   finished meanwhile is remembered in memory too (`_late`), or the same rows would be sent again on every flush.
 * Damaged: the file and its journal get a new name, `<spool>.damaged-<n>` with mode 0600, and a new file is started.
-  Nothing is deleted or overwritten.
+  Nothing is deleted or overwritten. A row that cannot be what this node wrote counts as damage too, because the rows
+  behind it would wait for ever.
+* Not readable, though SQLite does not call it damaged: events stay in memory until every waiting row can be read again.
+  Moving them into a file that cannot be read would lose them without a word.
 
 Held events have negative numbers where rows of the file have positive ones.
 """
@@ -35,7 +38,37 @@ log = logging.getLogger("signalweave.edge")
 OUTCOMES = ("accepted", "duplicate", "rejected")  # what core's acknowledgement can say; anything else is "other"
 FAULT_TEXT = {"full": "there is no space left for the spool", "unwritable": "the spool cannot be written",
               "damaged": "the spool is damaged and cannot be set aside"}
-SQLITE_CORRUPT, SQLITE_FULL, SQLITE_NOTADB = 11, 13, 26
+SQLITE_ERROR, SQLITE_CORRUPT, SQLITE_FULL, SQLITE_NOTADB = 1, 11, 13, 26
+WAL_HEADER = 32  # bytes: a journal that is no longer than this holds no event
+
+
+class Damaged(sqlite3.DatabaseError):
+    """Damage that SQLite itself does not report."""
+
+
+def _is_damage(exc: sqlite3.DatabaseError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is None:  # raised by Python and not by SQLite: a text that is not UTF-8 any more
+        return isinstance(exc, Damaged) or "decode to UTF-8" in str(exc)
+    # SQLITE_ERROR: the statements here are fixed and right for a spool, so the file is not one any more
+    return code & 0xff in (SQLITE_ERROR, SQLITE_CORRUPT, SQLITE_NOTADB)
+
+
+def _checked(seq: Any, event_id: Any, payload: Any) -> tuple[int, str]:
+    """A row as the node hands it on, if it is one that `enqueue` wrote. Anything else would never be confirmed."""
+    try:
+        if seq > 0 and isinstance(payload, str) and json.loads(payload)["event_id"] == event_id:
+            return seq, payload
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    raise Damaged("a waiting row is not an event of this node")
+
+
+def _size(path: str) -> int:
+    try:
+        return os.stat(path).st_size
+    except OSError:
+        return 0
 
 
 class Spool:
@@ -62,12 +95,16 @@ class Spool:
         self._done_to = 0  # every unfinished row up to this one is done in `_late`: `pending` starts after it
         self._rows = 0
         self._retry_at = 0.0
+        self._unread = False  # reading failed: nothing is written until all that waits can be read again
         self._finished_since_trim = 0
         self._checkpointed = time.monotonic()
         self._try(self._open)
+        self._read(self._read_all)  # now, and not when the network is back: new events would go into a bad file
 
     # -- the file ----------------------------------------------------------------------------------------
     def _open(self) -> None:
+        if self.path != ":memory:" and not _size(self.path) and _size(f"{self.path}-wal") > WAL_HEADER:
+            raise Damaged("the file is empty and its journal is not")  # SQLite would delete the journal
         self.db = sqlite3.connect(self.path)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA secure_delete=ON")
@@ -83,10 +120,12 @@ class Spool:
         self.db.execute("CREATE INDEX IF NOT EXISTS ix_spool_sent ON spool(sent, seq)")
         (self._rows,) = self.db.execute("SELECT COUNT(*) FROM spool").fetchone()
 
-    def _close(self) -> None:
+    def _close(self, *, damaged: bool = False) -> None:
         db, self.db = self.db, None
         if db is not None:
             try:
+                if damaged and hasattr(db, "setconfig"):  # Python 3.12: closing then leaves the journal alone
+                    db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
                 db.close()
             except sqlite3.Error:
                 pass
@@ -102,7 +141,7 @@ class Spool:
                 return True, work()
             except sqlite3.DatabaseError as exc:
                 code = getattr(exc, "sqlite_errorcode", None)
-                damaged = code is not None and code & 0xff in (SQLITE_CORRUPT, SQLITE_NOTADB)
+                damaged = _is_damage(exc)
                 if not damaged and not isinstance(exc, (sqlite3.OperationalError, sqlite3.InternalError)):
                     raise
                 self._rows = rows
@@ -110,9 +149,9 @@ class Spool:
                     self.db.rollback()
                 except (sqlite3.Error, AttributeError):
                     pass
-                if opening:  # half open: start again at the next try
-                    self._close()
                 if not damaged:
+                    if opening:  # half open: start again at the next try
+                        self._close()
                     self._failed("full" if code is not None and code & 0xff == SQLITE_FULL else "unwritable")
                     return False, None
                 if not self._put_aside():
@@ -129,10 +168,17 @@ class Spool:
                         FAULT_TEXT[fault], self.hold_max)
 
     def _put_aside(self) -> bool:
-        """Give a damaged file and its journal a new name. False if that cannot be done: it is then left as it is."""
-        self._close()
-        self._late.clear()  # about rows of that file
-        self._done_to = self._rows = 0
+        """Give a damaged file and its journal a new name. False if that cannot be done: it is then left as it is.
+        The files are renamed before the connection is closed, because closing deletes the journal by its name."""
+        try:
+            return self._rename_damaged()
+        finally:
+            self._close(damaged=True)
+            self._late.clear()  # about rows of that file
+            self._done_to = self._rows = 0
+            self._unread = False
+
+    def _rename_damaged(self) -> bool:
         if self.path == ":memory:":
             return True
         parts = ("", "-wal", "-shm")
@@ -141,10 +187,11 @@ class Spool:
             if any(os.path.lexists(name + p) for p in parts):
                 continue
             try:
-                for p in reversed(parts):  # the file itself last: until then the next start finds it damaged again
-                    if os.path.lexists(self.path + p):
-                        os.chmod(self.path + p, 0o600)
-                        os.rename(self.path + p, name + p)
+                there = [p for p in parts if os.path.lexists(self.path + p)]
+                for p in there:
+                    os.chmod(self.path + p, 0o600)
+                for p in reversed(there):  # the file itself last: until then the next start finds it damaged again
+                    os.rename(self.path + p, name + p)
             except OSError as exc:
                 log.warning("the damaged spool cannot be set aside: %s", type(exc).__name__)
                 return False
@@ -157,13 +204,16 @@ class Spool:
     def _ready(self) -> bool:
         """May the file be written now? A file that failed is tried again every `RETRY_S`, by writing to it what
         waits in memory."""
+        self.losses.retry()
         if self.fault and time.monotonic() >= self._retry_at:
             self._recover()
         return self.fault is None
 
     def _recover(self) -> None:
         ok = True
-        if self._late:
+        if self._unread or self.db is None:
+            ok, _ = self._try(self._read_all)
+        if ok and self._late:
             ok, _ = self._try(self._write_late)
         while ok and self._held:
             ok, _ = self._try(self._write_held)
@@ -172,6 +222,14 @@ class Spool:
         if ok:
             self.fault = None
             log.warning("the spool can be written again")
+
+    def _read_all(self) -> None:
+        """Look at the whole file. About a second for a full one of 100,000 events."""
+        if self.db.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",):
+            raise Damaged("the check of the file failed")
+        for row in self.db.execute("SELECT seq, event_id, payload FROM spool WHERE sent=0"):
+            _checked(*row)
+        self._unread = False
 
     def _probe(self) -> None:
         self.db.execute("INSERT INTO spool(event_id, payload, sent) VALUES ('probe', ?, 1)", ("0" * 8192,))
@@ -272,17 +330,17 @@ class Spool:
         early, late = time.time() - retry_after, time.time() + 5  # later than `late`: the clock stepped back
 
         def due(at: float | None) -> bool:
-            return at is None or at <= early or at > late
+            return not isinstance(at, (int, float)) or at <= early or at > late
 
         def read() -> list[tuple[int, str]]:
             if not self._late:
-                return self.db.execute(
-                    "SELECT seq, payload FROM spool WHERE sent=0 AND (published_at IS NULL OR published_at<=?"
-                    " OR published_at>?) ORDER BY seq LIMIT ?", (early, late, limit)).fetchall()
+                return [_checked(*row) for row in self.db.execute(
+                    "SELECT seq, event_id, payload FROM spool WHERE sent=0 AND (published_at IS NULL OR published_at<=?"
+                    " OR published_at>?) ORDER BY seq LIMIT ?", (early, late, limit)).fetchall()]
             out, leading = [], True
-            cursor = self.db.execute("SELECT seq, payload, published_at FROM spool WHERE sent=0 AND seq>? ORDER BY seq",
-                                     (self._done_to,))
-            for seq, payload, at in cursor:
+            cursor = self.db.execute("SELECT seq, event_id, payload, published_at FROM spool WHERE sent=0 AND seq>?"
+                                     " ORDER BY seq", (self._done_to,))
+            for seq, event_id, payload, at in cursor:
                 published, done, _ = self._late.get(seq, (None, False, None))
                 if done:
                     if leading:
@@ -290,19 +348,27 @@ class Spool:
                     continue
                 leading = False
                 if due(published or at):
-                    out.append((seq, payload))
+                    out.append(_checked(seq, event_id, payload))
                     if len(out) >= limit:
                         break
             cursor.close()  # an open read would keep the journal from being reused
             return out
 
-        rows = (self._try(read)[1] or []) if self.db is not None else []
+        rows = self._read(read) or []
         for token, (_, payload, at) in self._held.items():
             if len(rows) >= limit:
                 break
             if due(at):
                 rows.append((token, payload))
         return rows
+
+    def _read(self, work: Callable[[], Any]) -> Any:
+        """The result of a read, or None if the file cannot be read."""
+        if self.db is None:
+            return None
+        ok, result = self._try(work)
+        self._unread |= not ok
+        return result
 
     def mark_published(self, seq: int) -> None:
         self.mark_published_many([seq])
@@ -387,5 +453,5 @@ class Spool:
         def count() -> int:
             return self.db.execute("SELECT COUNT(*) FROM spool WHERE sent=0").fetchone()[0]
 
-        waiting = (self._try(count)[1] or 0) if self.db is not None else 0
+        waiting = self._read(count) or 0
         return max(0, waiting - sum(done for _, done, _ in self._late.values())) + len(self._held)

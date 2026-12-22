@@ -87,10 +87,14 @@ HEADERS = {
 
 STORAGE_FAULT = {
     "busy": "The server's database is busy. Try again in a moment.",
-    "unwritable": "The server cannot use its storage, so this cannot be done and nobody can sign in. On the server, "
-                  "free space or check the disk (docs/PI-OPERATIONS.md, Disk full).",
+    "unwritable": "The server cannot use its storage. On the server, free space or check the disk "
+                  "(docs/PI-OPERATIONS.md, Disk full).",
     "damaged": "The server's database is damaged. See docs/PI-OPERATIONS.md, Database damaged.",
 }
+# a request that changes something can fail after its change was stored, as a deletion does when only the clean-up fails
+OUTCOME_UNKNOWN = (" What you asked for may have been done all the same: look before you try again. What was deleted "
+                   "may stay in the database's journal until the server can write.")
+NOT_NOW = "This is not available now. Try again later, or ask the person who looks after the server."  # not signed in
 OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")
 # a filter value: compared with stored text, never a pattern
 Text = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -146,13 +150,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return JSONResponse({"detail": "text contains a character that cannot be stored"}, status_code=422)
 
     async def storage_fault(request: Request, exc: Exception):
-        """A full, damaged or locked store, said in words a person can act on. The accounts are always in SQLite."""
+        """A full, damaged or locked store, said in words a person can act on. The accounts are always in SQLite. Who is
+        not signed in is told only that it does not work now."""
         lite = isinstance(exc, sqlite3.Error)
-        if not (sqlite_is_fault(exc) if lite else store.is_fault(exc)):
-            raise exc  # not the store's fault: a bug, and a 500
         kind = sqlite_fault_kind(exc) if lite else store.fault_kind(exc)
+        if kind == "software" or not (sqlite_is_fault(exc) if lite else store.is_fault(exc)):
+            raise exc  # not the store's fault: a bug, and a 500
         logging.getLogger("signalweave.api").error("a request failed: the store is %s (%s)", kind, type(exc).__name__)
-        return JSONResponse({"detail": STORAGE_FAULT[kind]}, status_code=503, headers=HEADERS)
+        detail = STORAGE_FAULT[kind] if getattr(request.state, "signed_in", False) else NOT_NOW
+        if detail != NOT_NOW and request.method not in ("GET", "HEAD"):
+            detail += OUTCOME_UNKNOWN
+        return JSONResponse({"detail": detail}, status_code=503, headers=HEADERS)
 
     for error in {sqlite3.DatabaseError, *store.transient_errors} - {MemoryError}:
         app.add_exception_handler(error, storage_fault)
@@ -180,6 +188,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             who = auth.session(request.cookies.get(COOKIE, ""))
             if not who:
                 raise HTTPException(401, "not signed in")
+            request.state.signed_in = True
             name, have = who
             if ROLES.index(have) < ROLES.index(role):
                 raise HTTPException(403, f"requires {role}")

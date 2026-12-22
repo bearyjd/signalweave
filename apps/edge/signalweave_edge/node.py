@@ -41,6 +41,7 @@ class EdgeNode:
                              "or events would be delivered at most once")
         self.node_id, self.adapters = node_id, adapters
         self.instance = instance  # this install's number (ADR-0016); 0: none
+        spool.losses.bind(instance)
         self._id_instance = instance if salt_ids else 0  # in event ids only if it survives a restart
         # A command's expiry is judged on the wall clock, not on a simulated tick clock.
         self.command_clock = command_clock or (lambda: datetime.now(timezone.utc))

@@ -184,7 +184,7 @@ the broker until it expires (7 days) and the edges re-send anything unacknowledg
 Each install keeps a random number in `/data/spool.db.instance` (`SW_INSTANCE_FILE`) to tell them apart. If you
 clone a node's disk, delete that file on the copy. If the edge log says it cannot keep the number, fix the
 permissions: until then its event ids are made without it. Deleting it, or the `edge-data` volume, just makes a new
-number. Upgrading changes the simulated sensors' event ids once, so a simulated node restarted right after the
+number. The node's count of lost events belongs to the number and starts again with it. Upgrading changes the simulated sensors' event ids once, so a simulated node restarted right after the
 upgrade stores the current simulated day a second time.
 
 ## First run on simulated sensors
@@ -698,9 +698,13 @@ admins only.
 | This node cannot write to its own disk | `node_storage` | From the node's latest report, so up to 5 minutes old. The node goes on, with new events in memory |
 
 - `events_lost` can count too much: an event that arrived but whose confirmation was lost. It leaves out what was only in
-  memory when the node lost power or was killed, and what a damaged spool still held (that number is not known).
+  memory when the node lost power or was killed, what a damaged spool still held (that number is not known), and what was
+  in a journal (`-wal`) that is damaged while the spool itself is not: SQLite passes over that without a word.
+- The 7 days are corrected when the server's clock is set while core runs. If core was restarted between a loss and the
+  correction, a loss noted by a clock that was behind can go early, and one noted by a clock that was ahead stays for 7
+  days from the restart.
 - The node keeps its totals in `<spool>.losses`. If that file is deleted or unreadable, the node counts from zero, and the
-  server shows new losses only once they pass the old total.
+  server shows new losses only once they pass the old total. A count that cannot be written is tried again every 5 seconds.
 - `SW_SPOOL_PATH`'s directory must let the edge create files: damaged spools are kept there, at most ten.
 - Upgrade core before the edges: an older core rejects `node.status` with the new fields, and records each in its audit
   log. An older edge works with a newer core, and shows none of the three node rows.
@@ -710,7 +714,7 @@ admins only.
 nothing is lost. `SW_DB_WARN_MB` (default 2048) makes the dashboard and the core log warn when the
 database holds more. The space that deletions freed is not counted, so lowering the retention clears the warning,
 although the file keeps its size. `SW_DISK_WARN_MB` (default 1024, for core and the API) is the free space under which
-both warn.
+both warn. Both limits are whole numbers of MB; core and the API do not start with anything else.
 
 `SW_PUBLISH_WINDOW` (on the node; default 16, kept within 1 to 20) is how many events may be on their way to the
 broker without its acknowledgement (ADR-0012). The node narrows the window by itself when acknowledgements stop

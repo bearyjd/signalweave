@@ -134,7 +134,8 @@ deletion), core exits. With `restart: unless-stopped` (as in `compose.secure.yml
 again and again. That, with `database or disk is full` or `disk I/O error` in the log, points to the full disk and not
 to a damaged database.
 
-**Nobody can sign in** while `auth.db` is on the full disk: a sign-in is written there. The page says so. A browser that
+**Nobody can sign in** while `auth.db` is on the full disk: a sign-in is written there. The page says only that this
+is not available now, because it does not tell people who are not signed in what is wrong with the server. A browser that
 is signed in already still shows the dashboard, as long as the server can open the database at all. Otherwise work on
 the server itself, with the steps below. Signing in works again as soon as there is space, without a restart.
 
@@ -153,6 +154,8 @@ the server itself, with the steps below. Signing in works again as soon as there
 
    At `INCOMPLETE` or `Refused` go on as for a damaged database. Otherwise point `SW_DB_PATH` and `SW_AUTH_DB` at the new
    files and start again. Keep the old files until the new ones have run for a while.
+   If the dashboard refused a request meanwhile, it may have been done all the same: look before you repeat it. After a
+   deletion, the deleted rows can stay in the `-wal` file until core's next sweep that succeeds (at most an hour later).
 5. When core stores again, watch the backlog of every node in the dashboard until it is zero. A backlog of zero does
    not mean that nothing was lost: a node that had to drop events is listed under "Worth a look" with the number, for
    7 days.
@@ -165,10 +168,11 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
   arrive the oldest are dropped and counted as lost. Free space on the node; the edge tries again every 5 seconds and
   writes the held events to the spool. Do not restart it before that: events that are only in memory are lost with the
   process. A normal stop counts them, a power cut does not.
-- **Damaged.** The edge moves the file aside as `<spool>.damaged-1`, `-2` and so on (mode 0600, with its `-wal` and
-  `-shm`), starts a new spool and goes on. It deletes and overwrites none of them. Undelivered events in the old file are
-  not sent; `sqlite3 <file> .recover` on a copy may show them. The file holds readings: delete it when nobody needs it,
-  under your disposal policy. After ten such files the edge holds events in memory only, until some are removed: replace
+- **Damaged.** At its start the edge looks at the whole spool. If the file or one waiting row is
+  damaged, it moves the file aside as `<spool>.damaged-1`, `-2` and so on (mode 0600, with its `-wal` and `-shm`), starts a new spool and goes on. It deletes and overwrites none of them. Undelivered events in the old file are
+  not sent; `sqlite3 <file> .recover` on a copy may show them. The file holds readings, possibly with
+  presence and location, which no retention or withdrawal reaches: delete it when nobody needs it, under your disposal
+  policy. After ten such files the edge holds events in memory only, until some are removed: replace
   the disk or memory card.
 
 ### After a restore

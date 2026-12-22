@@ -11,6 +11,7 @@ evaluations is a gap to the list, and its rules for a gap apply unchanged (atten
 Core notes what they rose by and when it heard so, on its receipt clock, in one row of `settings` per node. A loss is
 shown for `LOSS_SHOWN` after the last rise; a quiet network, an empty backlog or a restart of the node does not end it.
 A total that is lower than one already seen from the same install is an old report that came late, and changes nothing.
+When core's clock is set right while core runs, `LossClock` moves the times noted by the wrong one along.
 """
 from __future__ import annotations
 
@@ -50,15 +51,17 @@ class StorageWatch:
         self._row = True  # an earlier process may have left one
 
     def failed(self, exc: BaseException) -> bool:
-        """An operation on the store failed. False if that was not the store's fault. Rolls back."""
+        """An operation on the store failed. False if that was not the store's fault, else it is rolled back here."""
         storage = self.core.storage
         if not (isinstance(exc, StoredStateUnreadable) or storage.is_fault(exc)):
+            return False
+        if (kind := storage.fault_kind(exc)) == "software":
             return False
         try:
             self.core.db.rollback()
         except Exception as again:  # noqa: BLE001 - the first error is the one that counts
             log.warning("could not roll back: %s", type(again).__name__)
-        now, kind = self._clock(), storage.fault_kind(exc)
+        now = self._clock()
         if kind == "busy":
             if self._busy_since is None or now - self._busy_last > self.BUSY_S:  # else one lock, not two
                 self._busy_since = now
@@ -124,10 +127,9 @@ def attention(core: Any, now: datetime) -> tuple[dict[str, Any], str | None]:
         try:
             return att.report(now), None
         except Exception as exc:  # noqa: BLE001 - only a fault of the store is dealt with
-            if not core.storage.is_fault(exc):
+            if not core.storage.is_fault(exc) or (kind := core.storage.fault_kind(exc)) == "software":
                 raise
             core.db.rollback()
-            kind = core.storage.fault_kind(exc)
             fault = kind if kind in LASTING else None
     return att.report(now, evaluate=False), fault
 
@@ -145,6 +147,60 @@ def _state(value: str | None) -> dict[str, Any]:
 def _standing(rise: tuple[int, datetime] | None, now: datetime) -> int:
     """The count of a loss that is still shown. A time ahead of `now` (core's clock stepped back) counts as now."""
     return rise[0] if rise and now - rise[1] <= LOSS_SHOWN else 0
+
+
+def _stored(state: dict[str, Any]) -> str:
+    return json.dumps({"seen": state["seen"],
+                       **{k: [state[k][0], format_ts(state[k][1])] if state[k] else None for k in ("lost", "damaged")}})
+
+
+def _loss_rows(core: Any) -> list[tuple[str, dict[str, Any]]]:
+    return [(key, _state(value)) for key, value in core.db.execute(
+        "SELECT key, value FROM settings WHERE substr(key, 1, ?)=? ORDER BY key", (len(LOSS_KEY), LOSS_KEY)).fetchall()]
+
+
+def _since_boot() -> float:
+    """Seconds that no setting of the clock changes, and that go on while the machine sleeps where that is known."""
+    return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+
+
+class LossClock:
+    """Keeps the times of the losses right when core's clock is set, as on a server without a battery clock that starts
+    in the past. The clock was set if it moved by more than `STEP_S` more or less than the time since the machine
+    started. Then the times noted since core started move with it. A time that is still ahead becomes now."""
+    STEP_S = 60.0
+
+    def __init__(self, core: Any, clock: Callable[[], float] = _since_boot):
+        self.core, self._clock = core, clock
+        self._from: datetime | None = None  # when core started, by the clock as it is now
+        self._at: datetime | None = None  # the last look, by both clocks
+        self._ticks = 0.0
+
+    def check(self, now: datetime) -> None:
+        """Call often, and before an event is taken. If it raises, the next call tries the same again."""
+        ticks, step = self._clock(), timedelta(0)
+        if self._from is not None:
+            step = (now - self._at) - timedelta(seconds=ticks - self._ticks)
+            if abs(step.total_seconds()) <= self.STEP_S:
+                self._at, self._ticks = now, ticks
+                return
+        self._move(step, now)
+        self._from = now if self._from is None else self._from + step
+        self._at, self._ticks = now, ticks
+
+    def _move(self, step: timedelta, now: datetime) -> None:
+        for key, state in _loss_rows(self.core):
+            before = _stored(state)
+            for what in ("lost", "damaged"):
+                if state[what]:
+                    n, at = state[what]
+                    if step and self._from <= at <= self._at:
+                        at += step
+                    state[what] = (n, min(at, now))
+            if (value := _stored(state)) != before:
+                with self.core.db:
+                    self.core.storage.begin_write("audit")
+                    self.core.db.execute(self.core.storage.upsert_setting_sql, (key, value))
 
 
 def note_losses(core: Any, event: dict[str, Any], now: datetime) -> None:
@@ -165,19 +221,17 @@ def note_losses(core: Any, event: dict[str, Any], now: datetime) -> None:
         if n > 0:
             state[what] = (_standing(state[what], now) + n, now)
     seen = [s for s in state["seen"] if s[0] != install] + [[install, max(lost, before[1]), max(damaged, before[2])]]
-    value = json.dumps({"seen": seen[-INSTALLS_KEPT:],
-                        **{k: [state[k][0], format_ts(state[k][1])] if state[k] else None for k in rises}})
+    state["seen"] = seen[-INSTALLS_KEPT:]
     with core.db:
         core.storage.begin_write("audit")
-        core.db.execute(core.storage.upsert_setting_sql, (key, value))
+        core.db.execute(core.storage.upsert_setting_sql, (key, _stored(state)))
 
 
 def recent_losses(core: Any, now: datetime) -> list[dict[str, Any]]:
     """Per node that is not forgotten: events lost and spools damaged, while that is to be shown."""
     out, forgotten = [], core.forgotten_nodes()
-    for key, value in core.db.execute("SELECT key, value FROM settings WHERE substr(key, 1, ?)=? ORDER BY key",
-                                      (len(LOSS_KEY), LOSS_KEY)).fetchall():
-        node, state = key[len(LOSS_KEY):], _state(value)
+    for key, state in _loss_rows(core):
+        node = key[len(LOSS_KEY):]
         lost, damaged = _standing(state["lost"], now), _standing(state["damaged"], now)
         if (lost or damaged) and node not in forgotten:
             out.append({"node": node, "lost": lost, "damaged": damaged})

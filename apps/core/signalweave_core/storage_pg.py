@@ -286,6 +286,8 @@ class PgStorage:
         state = getattr(exc, "sqlstate", None) or ""
         if isinstance(exc, StoredStateUnreadable) or state in ("XX001", "XX002"):
             return "damaged"
+        if state == "42P01":  # no such table
+            return "software"
         return "busy" if state in ("55P03", "40P01", "40001") else "unwritable"
 
     def reusable_bytes(self) -> int | None:

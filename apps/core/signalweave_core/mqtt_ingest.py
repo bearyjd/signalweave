@@ -28,7 +28,7 @@ from .advisories import disk_warn_bytes
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import MAX_PAYLOAD, CoreService
-from .storagewatch import StorageWatch
+from .storagewatch import LossClock, StorageWatch
 
 SESSION_EXPIRY_S = 7 * 24 * 3600
 SWEEP_EVERY_S = 3600
@@ -88,7 +88,7 @@ def publish_commands(core: CoreService, keys_dir: Path | None, publish: Callable
     return sent
 
 
-def sweep(core: CoreService, now: datetime, warn_bytes: int, failures: int) -> int:
+def sweep(core: CoreService, now: datetime, warn_bytes: int, failures: int, free_warn: int) -> int:
     """Automatic deletion; returns how many sweeps in a row have now failed. A passing fault (say, the
     database stayed locked) is logged and must not stop ingest. A lasting one is raised."""
     try:
@@ -97,7 +97,7 @@ def sweep(core: CoreService, now: datetime, warn_bytes: int, failures: int) -> i
         if (size := stats["used_bytes"]) > warn_bytes:  # not the size of the file, which never shrinks
             log.warning("database is %d MB, over SW_DB_WARN_MB", size // 1_000_000)
         free = stats["free_disk_bytes"]
-        if free is not None and free < disk_warn_bytes(os.environ):
+        if free is not None and free < free_warn:
             log.warning("the disk of the database has %d MB left, under SW_DISK_WARN_MB", free // 1_000_000)
     except Exception:  # noqa: BLE001 - tried again soon
         log.exception("retention sweep failed")
@@ -122,11 +122,11 @@ def run() -> None:
 
     env = os.environ
     READY_FILE.unlink(missing_ok=True)  # before the database, which may be what fails
+    warn_bytes, free_warn = int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000, disk_warn_bytes(env)
     core = CoreService(env.get("SW_DB_PATH", "/data/core.db"), profile=env.get("SW_PROFILE", "production"),
                        max_future_s=float(env.get("SW_MAX_FUTURE_S", "3600")),
                        node_rate=float(env.get("SW_NODE_RATE", "50")))
-    warn_bytes = int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000
-    watch, subscribed = StorageWatch(core), []
+    watch, loss_clock, subscribed = StorageWatch(core), LossClock(core), []
     keys_dir = Path(env["SW_COMMAND_KEYS_DIR"]) if env.get("SW_COMMAND_KEYS_DIR") else None
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="sw-core", protocol=mqtt.MQTTv5)
     if env.get("SW_MQTT_USER"):
@@ -157,6 +157,14 @@ def run() -> None:
         show_ready()
         return mine
 
+    def check_clock() -> None:
+        if watch.fault:
+            return
+        try:
+            loss_clock.check(datetime.now(timezone.utc))
+        except Exception:  # noqa: BLE001 - tried again at the next call
+            failed("could not correct the times of the losses")
+
     def on_connect(client, *_a):
         client.subscribe("signalweave/v1/+/events", qos=1)
 
@@ -170,6 +178,7 @@ def run() -> None:
 
     def on_message(client, _u, msg):
         # Runs on the loop thread, as does the sweep below, so the SQLite connection stays on one thread.
+        check_clock()
         before = core.counters["accepted"]
         try:
             ack = handle(core, msg.topic, msg.payload, datetime.now(timezone.utc))
@@ -196,9 +205,10 @@ def run() -> None:
     sweep_failures = 0
     while not stop:
         if time.monotonic() >= next_sweep:
-            sweep_failures = sweep(core, datetime.now(timezone.utc), warn_bytes, sweep_failures)
+            sweep_failures = sweep(core, datetime.now(timezone.utc), warn_bytes, sweep_failures, free_warn)
             next_sweep = time.monotonic() + (SWEEP_RETRY_S if sweep_failures else SWEEP_EVERY_S)
         watch.check()
+        check_clock()
         show_ready()
         # so that debounce runs whether or not anyone has the dashboard open; not while nothing can be stored, when
         # the silence of the nodes is core's own doing (storagewatch.py)

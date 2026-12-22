@@ -17,6 +17,7 @@ before the capability is enabled.
 | Sensor description and property-zone outlines (adapter name, version, zone polygons) | Dashboard map and adapter list | operational | 7d, operators only | Privacy masks are never reported. |
 | Settings commands (which adapters were switched, zone names, who sent them, result) | Accountability and delivery | operational | 90d; also in the audit log | Admin only to send; operators can read them. Carry no sensor data. |
 | Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |
+| Damaged spool set aside on a node (the undelivered events in it, of any kind) | Only copy of undelivered readings | sensitive | **none: until a person deletes it** | At most ten files, mode 0600, on the node only; see Limits (ADR-0025). |
 | Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 
@@ -25,7 +26,8 @@ before the capability is enabled.
 - Camera masks applied to pixels before detection and preview; events in masked zones are dropped at the
   edge and only counted, so no record says when masked activity happened.
 - The privacy card says so when a preview file is configured: it then does not claim that faces are not stored.
-- The edge erases an event's content once core confirms it; the preview file is removed when the camera closes.
+- The edge erases an event's content once core confirms it, except in a damaged spool that was set aside (see Limits);
+  the preview file is removed when the camera closes.
 - Track ids are random per visit: a returning vehicle is not recognised.
 - Presence discards unknown addresses immediately. Withdrawal applies on the next poll, and core then
   deletes that person's stored presence history (backups excepted). Core keeps the label and the time
@@ -55,6 +57,11 @@ event, by retention or by request, and remove the row with its last one, so it l
 was computed from. It is not exported: the events are.
 
 ## Limits
+- **A damaged spool on a node is kept** (`<spool>.damaged-<n>`, with its `-wal` and `-shm`, mode 0600, at most ten; ADR-0025),
+  because it may be the only copy of undelivered readings. It can hold any event of that node, with presence, location and
+  camera events, also ones that core confirmed afterwards. It has no time limit: retention, deletion, forgetting a node and
+  withdrawal of consent do not reach it. The dashboard says that there is one (`spool_damaged`, for 7 days); a person has to
+  delete it on the node, and should when a consent is withdrawn. An age limit is an open decision of the owner.
 - Forgetting deletes events, not the camera's preview frame or its sidecar file (boxes, and coarse start/stop/stand-still
   counts of up to 72 hours); the Forget result says so. The login throttle keeps a hash of a typed user name, never the name.
 - A value pattern cannot catch every identifier (for example a MAC written without separators). The allowlist is the main control; short labels (zone, band and enrollment names) are the residual risk, so do not name them after people.

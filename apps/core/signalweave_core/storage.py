@@ -28,7 +28,7 @@ class StoredStateUnreadable(Exception):
 
 
 # what a fault of the store means for the person who has to act (`fault_kind`)
-FAULT_KINDS = ("busy", "damaged", "unwritable")
+FAULT_KINDS = ("busy", "damaged", "unwritable", "software")
 
 
 def sqlite_is_fault(exc: BaseException) -> bool:
@@ -38,13 +38,17 @@ def sqlite_is_fault(exc: BaseException) -> bool:
 
 
 def sqlite_fault_kind(exc: BaseException) -> str:
-    """Which of FAULT_KINDS an error of SQLite is, by its result code. "busy" is another writer and passes by itself."""
-    if isinstance(exc, StoredStateUnreadable):
+    """Which of FAULT_KINDS an error of SQLite is, by its result code. "busy" is another writer and passes by itself.
+    "software" is a statement that does not fit the database (SQLITE_ERROR: no such table or column): the event is not
+    to blame, so `sqlite_is_fault` holds, but nobody should be sent to look at the disk for it."""
+    if isinstance(exc, StoredStateUnreadable) or "decode to UTF-8" in str(exc):  # Python's own error, without a code
         return "damaged"
     code = getattr(exc, "sqlite_errorcode", None)
     code = None if code is None else code & 0xFF
     if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
         return "busy"
+    if code == sqlite3.SQLITE_ERROR:
+        return "software"
     return "damaged" if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) else "unwritable"
 
 
