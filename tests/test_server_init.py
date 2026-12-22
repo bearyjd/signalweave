@@ -764,3 +764,31 @@ def test_lan_address_warns_when_an_existing_certificate_has_expired_or_is_about_
             return super().run(cmd, **kw)
     r = one(Ends(tmp_path), cfg(tmp_path), "lan_address")
     assert r.status == "warn" and r.data["certificate_expiring"] and "certificate_expired" not in r.data
+
+
+@needs_openssl
+def test_the_image_of_an_upgraded_server_is_kept_also_by_a_reissue(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    init_cli(h, tmp_path, "--timezone", "Europe/Berlin")
+    assert si.set_env_value(env, "SW_IMAGE", "signalweave:1-abc")
+    before = env.read_bytes()
+    code, text = init_cli(h, tmp_path)
+    assert code == 0 and env.read_bytes() == before and "differs" not in text
+    assert "signalweave:1-abc; kept. After a source update, run scripts/server_upkeep.py upgrade" in text
+    init_cli(h, tmp_path, "--reissue-certs")
+    assert si.read_env(env)["SW_IMAGE"] == "signalweave:1-abc" and si.read_env(env)["SW_TIMEZONE"] == "Europe/Berlin"
+    assert {e["SW_IMAGE"] for e in h.envs[-1:]} == {"signalweave:1-abc"}
+    assert si.set_env_value(env, "SW_IMAGE", None) and "SW_IMAGE" not in env.read_text()
+
+
+@needs_openssl
+def test_an_upgraded_server_whose_image_is_gone_is_not_built_from_another_source(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    init_cli(h, tmp_path)
+    si.set_env_value(env, "SW_IMAGE", "signalweave:1-abc")
+    run, before = h.run, env.read_bytes()
+    h.run = lambda cmd, *a, **kw: (1, "") if cmd[1:3] == ["image", "inspect"] else run(cmd, *a, **kw)
+    h.argv = []
+    code, text = init_cli(h, tmp_path)
+    assert code == 1 and "signalweave:1-abc" in text and "is gone; nothing was changed" in text
+    assert env.read_bytes() == before and not any("build" in a or "up" in a for a in h.argv)

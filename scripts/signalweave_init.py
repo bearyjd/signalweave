@@ -10,6 +10,9 @@
     python scripts/signalweave_init.py --save-profile setup.toml --api-port 9443 --host sw.lan   # keep the choices
     python scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
 
+Back up, restore, upgrade and roll back a server: scripts/server_upkeep.py. Running this script again keeps the image
+that is there, so it does not start the code of a newer source tree.
+
 It reuses scripts/init_secrets.py (same files, same layout, same compose file) and the account store of the API
 (`python -m signalweave_api.users`). Running it again changes nothing that works: an existing secret, certificate or
 account is never replaced or rotated unless you say so (`--reissue-certs`, `--reset-admin`). A half-finished earlier
@@ -574,21 +577,47 @@ def timezone_known(name: str) -> bool:
     return name in available_timezones() - {"localtime", "posixrules", "Factory"}  # names of files, not of places
 
 
-def image_knows_timezone(host: Host, engine: str, name: str) -> bool:
+def image_of(env: dict[str, str]) -> str:
+    """The image the settings file names (`server_upkeep.py upgrade` writes it), else the one init builds."""
+    return env.get("SW_IMAGE") or IMAGE
+
+
+def source_version(host: Host, root: Path = ROOT) -> str:
+    """What the image built from this source tree calls itself: the version in pyproject.toml with the commit. A tree
+    with changes that are not committed, or without git, gets the time, so that no two such builds share a name."""
+    got = re.search(r'^version = "([0-9A-Za-z.]{1,20})"$', (root / "pyproject.toml").read_text(), re.M)
+    base = got.group(1) if got else "0"
+    head = host.run(["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"])
+    dirty = host.run(["git", "-C", str(root), "status", "--porcelain", "--", "packages", "apps", "adapters",
+                      "simulations", "infrastructure/docker", "scripts/core_snapshot.py", ".dockerignore",
+                      "pyproject.toml"])
+    commit = head[1].strip() if head and head[0] == 0 else ""
+    if not re.fullmatch(r"[0-9a-f]{12,40}", commit):
+        commit = "nogit"
+    elif dirty and dirty[0] == 0 and not dirty[1].strip():
+        return f"{base}-{commit}"
+    return f"{base}-{commit}-{host.now():%Y%m%dT%H%M%S}"
+
+
+def image_knows_timezone(host: Host, engine: str, name: str, image: str = IMAGE) -> bool:
     """Ask the image itself: core and the API stop at their start with a zone that their own files lack, and the lists
     of two systems differ (Debian moved old names such as US/Eastern to a package that the image does not have)."""
-    got = host.run([engine, "run", "--rm", "--network", "none", IMAGE, "python", "-c",
+    got = host.run([engine, "run", "--rm", "--network", "none", image, "python", "-c",
                     "import sys,zoneinfo;zoneinfo.ZoneInfo(sys.argv[1]);print('known')", name], timeout=60)
     return bool(got and got[0] == 0 and got[1].strip().endswith("known"))
 
 
 def set_env_timezone(path: Path, name: str) -> bool:
     """Change only the time zone in an existing settings file. True if the file changed."""
-    lines = path.read_text().splitlines()
-    kept = [ln for ln in lines if not ln.startswith("SW_TIMEZONE=")]
-    new = "\n".join([*kept, f"SW_TIMEZONE={name}"]) + "\n"
-    if read_env(path).get("SW_TIMEZONE") == name:
+    return set_env_value(path, "SW_TIMEZONE", name)
+
+
+def set_env_value(path: Path, key: str, value: str | None) -> bool:
+    """Change only this setting in an existing settings file (None takes it out). True if the file changed."""
+    if read_env(path).get(key) == value:
         return False
+    lines = [ln for ln in path.read_text().splitlines() if not ln.startswith(f"{key}=")]
+    new = "\n".join(lines + ([f"{key}={value}"] if value is not None else [])) + "\n"
     tmp = path.with_name(path.name + ".tmp")
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -607,9 +636,13 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     lines = {"SW_SECRETS": str(cfg.secrets_dir.absolute()), "SW_MQTT_BIND": bind, "SW_API_BIND": bind,
              "SW_MQTT_PORT": str(cfg.mqtt_port), "SW_API_PORT": str(cfg.api_port),
              "SW_HOSTNAME": ",".join(names) if names else "localhost"}
-    zone = cfg.timezone or (read_env(path).get("SW_TIMEZONE") if path.exists() else None)
-    if zone:  # last, and only when one was chosen: without the line the compose file says UTC
-        lines["SW_TIMEZONE"] = zone
+    kept = read_env(path) if path.exists() else {}
+    # last, in the order they have, and only when they were chosen: without the lines the compose file says UTC and
+    # signalweave:local. An upgraded server must not fall back to its old image here.
+    optional = {k: kept[k] for k in kept if k in ("SW_TIMEZONE", "SW_IMAGE")}
+    if cfg.timezone:
+        optional["SW_TIMEZONE"] = cfg.timezone
+    lines |= optional
     text = "# Written by scripts/signalweave_init.py. Holds no secret. Use: podman-compose --env-file <this file> ...\n"
     text += "".join(f"{k}={v}\n" for k, v in lines.items())
     if path.exists():
@@ -713,8 +746,14 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
 
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
     before = secrets_state(cfg.secrets_dir)
-    if cfg.timezone and start and eng and image_exists(host, eng[0]) \
-            and not image_knows_timezone(host, eng[0], cfg.timezone):
+    image = image_of(read_env(cfg.env_path) if cfg.env_path.exists() else {})
+    if start and eng and image != IMAGE and not image_exists(host, eng[0], image):
+        out.write(f"  the image {image}, which {cfg.env_path} names, is gone; nothing was changed. To build "
+                  f"{IMAGE} from this source tree instead, take the SW_IMAGE line out of that file and run this "
+                  "again.\n")
+        return 1
+    if cfg.timezone and start and eng and image_exists(host, eng[0], image) \
+            and not image_knows_timezone(host, eng[0], cfg.timezone, image):
         out.write(f"  the server image does not know the time zone {cfg.timezone}; nothing was changed. "
                   "Use its current name, such as America/New_York for US/Eastern.\n")
         return 1
@@ -751,17 +790,20 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             names.append(bind)
     else:
         api_port = str(cfg.api_port)
-    if not image_exists(host, eng[0]):
+    if not image_exists(host, eng[0], image):
         out.write("  building the image: this downloads the python base image and its packages from the network, "
                   "and takes a while on a first run...\n")
-        built = compose(host, eng, cfg, "build", env=env)
+        built = compose(host, eng, cfg, "build", env={**env, "SW_BUILD_VERSION": source_version(host, cfg.root)})
         if not built or built[0] != 0:
             out.write("The image build failed. Run it by hand to see why: podman-compose -f compose.secure.yml build\n")
             return 1
-        if cfg.timezone and not image_knows_timezone(host, eng[0], cfg.timezone):
+        if cfg.timezone and not image_knows_timezone(host, eng[0], cfg.timezone, image):
             out.write(f"The server image does not know the time zone {cfg.timezone}, so the stack was not started. "
                       "Run this again with its current name, such as America/New_York for US/Eastern.\n")
             return 1
+    else:
+        out.write(f"  server image:             {image}; kept. After a source update, run "
+                  "scripts/server_upkeep.py upgrade\n")
     done = compose(host, eng, cfg, "up", "-d", env=env)
     if not done or done[0] != 0:
         out.write("The stack did not start. Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n")
@@ -820,8 +862,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     return 0
 
 
-def image_exists(host: Host, engine: str) -> bool:
-    got = host.run([engine, "image", "inspect", IMAGE])
+def image_exists(host: Host, engine: str, image: str = IMAGE) -> bool:
+    got = host.run([engine, "image", "inspect", image])
     return bool(got and got[0] == 0)
 
 
