@@ -540,11 +540,39 @@ async function drawProgress() {
 }
 // ---- end of first run and simulated data -------------------------------------------------------------------------
 
+// One strip per sensor: the state is in the class (colour and pattern) and in each cell's title; the row's label says
+// the same in words for a screen reader.
+function drawTimeline(t) {
+  const box = $("#timeline");
+  box.replaceChildren();
+  if (!t.sensors.length) { box.append(el("p", "No data yet.", "muted")); return; }
+  const start = Date.parse(t.start), step = t.cell_minutes * 60000;
+  const at = (i) => new Date(start + i * step).toISOString().slice(11, 16) + "Z";
+  for (const s of t.sensors) {
+    const row = el("div", null, "striprow"), name = el("span", `${s.node_id} / ${s.sensor_id}`, "stripname");
+    if (s.synthetic) name.append(simBadge());
+    const strip = el("div", null, "strip"), count = {};
+    s.cells.forEach((state, i) => {
+      count[state] = (count[state] || 0) + 1;
+      const c = el("span", null, `cell ${state}`);
+      c.title = `${at(i)} ${state}`;
+      strip.append(c);
+    });
+    strip.setAttribute("role", "img");
+    strip.setAttribute("aria-label", `${s.node_id} ${s.sensor_id}, last 24 hours: ` + Object.entries(count)
+      .map(([k, n]) => `${k} ${n * t.cell_minutes} minutes`).join(", "));
+    row.append(name, strip);
+    box.append(row);
+  }
+}
+
 async function overview() {
-  const [sensors, vision, health, audits, firstSummary, attention] = await Promise.all([
+  const [sensors, vision, health, audits, firstSummary, attention, strips] = await Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300&skip_states=ok,disabled&keep=50"),
     api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1"),
-    api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; })]);
+    api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; }),
+    api("/api/sensors/timeline").catch((e) => { rethrowSignedOut(e); return null; })]);  // a side card: may fail alone
+  if (strips) drawTimeline(strips);
   api("/api/privacy").then(drawPrivacy).catch(() => {});  // a side card: its failure must not stop the page
   if (attention) await drawAttention(attention);
   else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
@@ -779,6 +807,7 @@ async function admin() {
     $("#storage").replaceChildren(el("caption", "Requires the operator role."));
     ["#nodes", "#forgotten", "#adapters", "#commands", "#pushresults"].forEach((s) => $(s).replaceChildren());  // left by an earlier sign-in
     $("#forgottenbox").hidden = true;
+    $("#diagnostic").replaceChildren();
     return;
   }
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
@@ -808,6 +837,10 @@ async function admin() {
       }
       row.push(td);
     }
+    const why = el("button", "What can I see", "quiet"); why.type = "button";
+    why.setAttribute("aria-label", `What can I see about ${n.node_id}`);
+    why.onclick = () => showDiagnostic(n.node_id);
+    row[0].append(document.createTextNode(" "), why);
     return row;
   }));
   drawForgotten(forgotten);
@@ -853,6 +886,16 @@ async function admin() {
 async function forgetNode(node) {
   if (!confirm(`Forget ${node}? It leaves the node lists until it sends something again. Stored events are kept, and its broker login still works: to revoke that, run scripts/init_secrets.py <secrets> --revoke ${node}.`)) return;
   await changeForgotten("/api/nodes/forget", node);
+}
+async function showDiagnostic(node) {
+  const box = $("#diagnostic");
+  $("#nodemsg").textContent = "";
+  try {
+    const d = await api(`/api/nodes/${encodeURIComponent(node)}/diagnostic`);
+    const ul = el("ul");
+    d.lines.forEach((l) => ul.append(el("li", l.text)));
+    box.replaceChildren(el("h3", `What core can see about ${d.node}`), ul);
+  } catch (e) { rethrowSignedOut(e); $("#nodemsg").textContent = `Could not look: ${e.message}`; }
 }
 async function changeForgotten(path, node) {
   const msg = $("#nodemsg");

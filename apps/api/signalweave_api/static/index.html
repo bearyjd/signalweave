@@ -48,6 +48,8 @@
         <p id="maintmsg" class="error" role="alert"></p>
         <p class="muted">While in maintenance a node or sensor is listed above, not as a problem. It is checked normally again when the time ends. Server-wide items, clock problems and a second install of the same node are never held back.</p>
       </div></div>
+    <div class="card"><h2>Sensors, last 24 hours</h2><div id="timeline"></div>
+      <p class="muted">15-minute cells, by when this server received. Green ok, amber degraded, red failed, grey disabled or unknown, striped: nothing heard from the node.</p></div>
     <div id="stats" class="stats"></div>
     <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
       <ul id="privacy" aria-labelledby="privacytitle"></ul>
@@ -123,6 +125,7 @@
     <div class="card"><h2>Storage</h2><table id="storage"></table></div>
     <div class="card"><h2>Nodes</h2><div class="scroll"><table id="nodes"></table></div>
       <p id="nodemsg" class="error" role="alert"></p>
+      <div id="diagnostic" role="region" aria-live="polite"></div>
       <div id="forgottenbox" hidden><h3>Forgotten nodes</h3><div class="scroll"><table id="forgotten"></table></div>
         <p class="muted">Listed again as soon as they send anything. Their stored events were kept.</p></div></div>
     <div class="card"><h2>Adapters</h2><div class="scroll"><table id="adapters"></table></div>

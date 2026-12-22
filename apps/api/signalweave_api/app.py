@@ -40,7 +40,7 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
-from signalweave_core import CoreService, advisories, opsmetrics, privacy_surface
+from signalweave_core import CoreService, advisories, nodecare, opsmetrics, privacy_surface
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.service import TooManyCommands, Unrevertable
@@ -364,6 +364,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def sensors(who=Depends(viewer), c: CoreService = Depends(core)):
         return c.sensor_status(reference(c))
 
+    @app.get("/api/sensors/timeline")
+    def sensor_timeline(who=Depends(viewer), c: CoreService = Depends(core)):
+        """The last 24 hours of each sensor in 15-minute cells, by when core received (ADR-0024)."""
+        return nodecare.timeline(c, reference(c))
+
     @app.get("/api/presence")
     def presence(who=Depends(operator), c: CoreService = Depends(core)):
         """Latest known state of each enrolled device. Withdrawn enrollments are not listed."""
@@ -550,6 +555,16 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.post("/api/nodes/restore")
     def nodes_restore(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         return {"restored": Attention(c).restore(node_body(body), now(), who["name"])}
+
+    @app.get("/api/nodes/{node}/diagnostic")
+    def node_diagnostic(node: str, who=Depends(operator), c: CoreService = Depends(core)):
+        """What core has on record about a node, in fixed lines."""
+        if not NODE_ID.fullmatch(node):
+            raise HTTPException(422, "node must be a node id")
+        try:
+            return nodecare.diagnostic(c, node, reference(c), now())
+        except KeyError:
+            raise HTTPException(404, "no such node") from None
 
     @app.get("/api/attention/maintenance")
     def attention_maintenance(who=Depends(viewer), c: CoreService = Depends(core)):

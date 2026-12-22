@@ -51,6 +51,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/attention/maintenance"): "admin",
     ("POST", "/api/attention/maintenance/end"): "admin",
     ("GET", "/api/nodes/forgotten"): "operator",
+    ("GET", "/api/nodes/{node}/diagnostic"): "operator",
+    ("GET", "/api/sensors/timeline"): "viewer",
     ("POST", "/api/nodes/forget"): "admin",
     ("POST", "/api/nodes/restore"): "admin",
     ("GET", "/api/commands"): "operator",
