@@ -191,12 +191,13 @@ server_dc $A up -d >/dev/null 2>&1; wait_until 120 healthy || die "not healthy a
 ok "with all containers exited, the documented command starts the server again"
 all_there "after all containers had stopped"
 
+# the edge stops first: what core confirms after a backup is not in it, and the edge no longer has it
+podman stop -t 20 "$(cid $EDG edge)" >/dev/null
 upkeep 0 last backup "${common[@]}" --to "$tmp/backups"
 last=$(ls -d "$tmp/backups/$A-"* | tail -n 1)
 private "$tmp/backups" || die "backup permissions: $(find "$tmp/backups" -printf '%m %p\n')"
 no_secret_in "$tmp"/out.* "$tmp"/backups/*/backup.json "$tmp"/backups/*/replaced-*/*.log
 ok "no secret in any output, manifest or saved log"
-podman stop -t 20 "$(cid $EDG edge)" >/dev/null
 server_dc $A down >/dev/null 2>&1
 P=$B
 upkeep 0 restore restore "$last" --project $B --env-file "$tmp/$B.env" --secrets "$tmp/$B.secrets" --wait 150

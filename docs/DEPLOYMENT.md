@@ -800,7 +800,9 @@ A restore goes into a project, secrets directory and settings file that do not e
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep port 8883 closed
    in the firewall until it is done.
 
-Events that core confirmed after the backup are lost: the nodes no longer have them.
+Events that core confirmed after the backup are lost: the nodes no longer have them. For a planned move, stop the server
+first (step 2 with `stop` instead of `down`) and then make the backup, which leaves a stopped server stopped. Nothing is confirmed after it,
+so nothing is lost.
 
 ### Upgrade and roll back
 `signalweave_init.py` builds an image only if there is none, so running it after a source update keeps the old code. It says so.
