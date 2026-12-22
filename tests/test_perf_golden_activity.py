@@ -79,7 +79,7 @@ def seed(tmp_path):
                   node="node-s", synthetic=True)
     core.close()
     store = AuthStore(str(tmp_path / "auth.db"))
-    store.set_user("op", PW, "operator")
+    store.set_user("op", PW, "admin")  # the record has the detector command, which only an admin is given
     return db, str(tmp_path / "auth.db")
 
 

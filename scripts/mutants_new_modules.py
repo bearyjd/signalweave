@@ -104,6 +104,8 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "checklist:checklist:const:1#1":
+        "only the last part of the key is used, however many times it is split",
     "history:<module>:const:1000#1":
         "the batch size of an export: a tuning value, any size gives the same rows",
     "history:Position:const:1#1":

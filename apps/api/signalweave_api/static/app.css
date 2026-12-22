@@ -95,6 +95,9 @@ section.unloaded > :not(.ownstate) { display:none; }
   main { padding:.6rem; } .card { padding:.8rem; }
   .stats { display:grid; grid-template-columns:1fr 1fr; gap:.6rem; margin-bottom:1rem; } .stats .card { min-width:0; margin:0; }
   .striprow { flex-direction:column; align-items:stretch; gap:.15rem; margin:.5rem 0; } .stripname { flex:none; } .strip { flex:none; }
+  .stripaxis .stripname { display:none; }
+  /* the map is drawn at about half its size here, its names with it */
+  .zonemap text { font-size:24px; transform:translateY(8px); } .zonemap .detlabel, .zonemap .suggestlabel { font-size:22px; transform:none; }
   .swipe { display:block; } .heat th:first-child { position:sticky; left:0; background:var(--card); }
   .tall { max-height:70vh; }
   button, select { min-height:2.4rem; } td button, #zonelist button, .loadstate button { padding:.3rem .7rem; }

@@ -159,8 +159,8 @@ def test_every_real_camera_needs_its_zones_and_its_walk(core):
 
 
 def test_zones_a_camera_no_longer_reports_do_not_count(core):
-    camera(core, at=NOW - timedelta(hours=5))
-    zones(core, at=NOW - timedelta(hours=5))
+    camera(core, at=NOW - timedelta(minutes=90))
+    zones(core, at=NOW - timedelta(minutes=90))
     assert got(core)[0]["zones"]
     camera(core)  # described again, now without zones
     assert not got(core)[0]["zones"]

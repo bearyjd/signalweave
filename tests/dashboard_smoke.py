@@ -1100,6 +1100,9 @@ def overtaken_loads(page, tab) -> None:
 
     for name, path in (("Activity", "**/api/digest?**"), ("Radio", "**/api/rf?**")):
         tab(name)
+        # the time of an earlier visit is shown at once, while the load that this click starts is still running: wait
+        # for that load, or its end would look like the overtaken one's
+        page.wait_for_function("() => { const v = loadState(tab); return v.started === v.done; }")
         expect(at).to_contain_text("Updated ")
         before = at.inner_text()
         page.wait_for_timeout(1100)  # the time is shown to the second
