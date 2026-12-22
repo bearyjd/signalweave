@@ -1,5 +1,6 @@
 import ast
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -242,3 +243,99 @@ def test_the_audit_event_for_a_drop_keeps_a_benign_sensor_id():
     out = PrivacyFilter(PrivacyPolicy(), "n1").apply([bad], T0)
     assert [e.event_type for e in out] == ["audit.privacy_drop"]
     assert out[0].sensor_id == "door-1"
+
+
+# -- stop and restart on one spool file ------------------------------------
+def start_up_ids(n):
+    """Ids of what the first tick of this process reports about itself: one health event per sensor and one status."""
+    rows = [(i, json.loads(p)) for i, p in n.spool.db.execute("SELECT event_id, payload FROM spool WHERE sent=0")]
+    ids = [i for i, d in rows if d["event_type"] in ("sensor.health", "node.status") and d["metadata"].get("started")
+           and d["timestamp"] == n.started_at]
+    assert len(ids) == len(n.adapters) + 1
+    return set(ids)
+
+
+def restarted_node(path, transport, now):
+    cfg = load(None, {"SW_NODE_ID": "n"})
+    privacy = PrivacyFilter(PrivacyPolicy(masked_zones=frozenset(cfg.masked_zones)), "n")
+    n = EdgeNode("n", build_adapters(cfg, 7), privacy,
+                 Spool(str(path)), transport, require_ack=True, retry_after=0, status_s=300, instance=7)
+    n.start()
+    n.tick(now)
+    n.started_at = make_event(sensor_id="s", node_id="n", event_type="node.status", when=now, adapter="t",
+                              metadata={}).to_dict()["timestamp"]
+    return n
+
+
+def test_start_up_events_survive_restarts_and_wait_for_cores_answer(tmp_path):
+    """Every start spools its health and node.status events once, and they stay unsent, across more stops and starts,
+    until core answers: neither the broker's acceptance nor a clean stop finishes them."""
+    spool, t, core = tmp_path / "spool.db", MemoryTransport(), CoreService()  # nobody listens: accepted, no answer
+    wanted, now = set(), T0
+    for k in range(4):
+        now = T0 + timedelta(seconds=30 * k)  # restarts within one hour and one minute
+        n = restarted_node(spool, t, now)
+        ids = start_up_ids(n)
+        assert not ids & wanted  # no start reuses an id: INSERT OR IGNORE would drop it silently
+        wanted |= ids
+        n.flush()
+        n.stop(now)  # as main() does on SIGTERM
+        n.spool.db.close()
+    assert len(wanted) == 4 * 5
+
+    def held(sent):
+        return [i for i, in n.spool.db.execute("SELECT event_id FROM spool WHERE sent=?", (sent,)) if i in wanted]
+
+    n = restarted_node(spool, t, now + timedelta(seconds=30))
+    wanted |= start_up_ids(n)
+    assert sorted(held(0)) == sorted(wanted) and held(1) == []  # each once, none finished
+
+    def answer(topic, payload):
+        ack = json.loads(handle(core, topic, payload, now)[1])
+        t.acks.append((ack["event_id"], ack["outcome"]))
+
+    t.subscribers.append(answer)
+    n.flush()
+    assert n.spool.backlog() == 0 and sorted(held(1)) == sorted(wanted)
+    assert wanted <= {i for i, in core.db.execute("SELECT event_id FROM events")}
+    assert {o for o, in n.spool.db.execute("SELECT outcome FROM spool")} == {"accepted"}
+
+
+def test_an_answer_that_arrives_as_the_edge_stops_is_kept(tmp_path):
+    t = MemoryTransport()
+    n = restarted_node(tmp_path / "spool.db", t, T0)
+    first, second = sorted(start_up_ids(n))[:2]
+    t.acks.append((first, "accepted"))
+    n.stop(T0)
+    n.spool.db.close()
+    again = Spool(str(tmp_path / "spool.db"))
+    rows = dict(again.db.execute("SELECT event_id, sent FROM spool"))
+    assert rows[first] == 1 and rows[second] == 0
+
+
+def test_the_spool_keeps_cores_first_answer_and_no_free_text():
+    s = Spool()
+    for k in range(5):
+        s.enqueue(ev(event_id=f"event-{k}-xx"))
+    s.confirm([("event-0-xx", "accepted"), ("event-1-xx", "rejected"), ("event-2-xx", "aa:bb:cc:dd:ee:ff"),
+               "event-3-xx"])
+    s.confirm([("event-0-xx", "duplicate")])  # a second answer changes nothing
+    assert s.db.execute("SELECT sent, outcome, payload='' FROM spool ORDER BY seq").fetchall() == [
+        (1, "accepted", 1), (1, "rejected", 1), (1, "other", 1), (1, None, 1), (0, None, 0)]
+
+
+def test_a_spool_of_an_earlier_version_gains_the_outcome_and_keeps_its_rows(tmp_path):
+    path = str(tmp_path / "spool.db")
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE spool (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL,"
+                " payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0, published_at REAL)")
+    old.execute("INSERT INTO spool(event_id, payload) VALUES ('event-0-xx', '{}')")
+    old.commit()
+    old.close()
+    for _ in range(2):  # opening it again must not add the column again
+        s = Spool(path)
+        assert s.backlog() == 1
+        s.db.close()
+    s = Spool(path)
+    s.confirm([("event-0-xx", "duplicate")])
+    assert s.db.execute("SELECT sent, outcome FROM spool").fetchall() == [(1, "duplicate")]
