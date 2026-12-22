@@ -1,6 +1,7 @@
 """A full or damaged disk (ADR-0025): the edge goes on without its spool, what a node lost is shown to operators, and
 the server says that its own storage is the trouble instead of blaming the nodes. Synthetic data only."""
 import json
+import os
 import signal
 import sqlite3
 import sys
@@ -295,7 +296,8 @@ def test_the_totals_outlive_a_restart_and_a_damaged_spool(tmp_path):
 
 @pytest.mark.parametrize("content", [
     b"", b"garbage", b"[]", b"\xff\xfe" * 90, b'{"lost": -1, "damaged": 0}', b'{"lost": 1.5, "damaged": 0}',
-    b'{"lost": true, "damaged": 0}', b'{"lost": 1}', b'{"lost": 1e400, "damaged": 0}'])
+    b'{"lost": true, "damaged": 0}', b'{"lost": 1}', b'{"lost": 1e400, "damaged": 0}',
+    b'{"lost": 1000000000001, "damaged": 0}'])
 def test_an_unreadable_count_starts_again_and_never_stops_the_node(tmp_path, content):
     path = tmp_path / "losses"
     path.write_bytes(content)
@@ -312,9 +314,25 @@ def test_the_count_is_written_over_itself_so_that_a_full_disk_takes_it(tmp_path)
     record.add(lost=123_456, damaged=2)
     after = path.stat()
     assert (after.st_ino, after.st_size, after.st_blocks) == (before.st_ino, before.st_size, before.st_blocks)
-    missing = LossRecord(str(tmp_path / "no" / "losses"))
-    missing.add(lost=1)
-    assert missing.lost == 1
+
+
+def test_a_count_that_cannot_be_kept_is_in_memory_and_said_once(tmp_path, caplog):
+    for path in (str(tmp_path / "no" / "losses"), None):
+        record = LossRecord(path)
+        record.add(lost=1)
+        record.add(lost=1)
+        assert record.lost == 2
+    assert caplog.text.count("cannot be kept") == 1
+
+
+def test_the_largest_count_is_read_back_and_no_file_is_left_open(tmp_path):
+    path = tmp_path / "losses"
+    path.write_text('{"lost": 1000000000000, "damaged": 0}')
+    before = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else 0
+    records = [LossRecord(str(path)) for _ in range(20)]
+    assert records[-1].lost == 10**12
+    if before:
+        assert len(os.listdir("/proc/self/fd")) < before + 20
 
 
 @SQLITE_FILE
@@ -426,6 +444,38 @@ def test_a_loss_ends_seven_days_after_the_last_one(core):
     new = later + timedelta(days=30)
     report(core, new, events_lost=47, spool_damaged=1)
     assert lost(core, new) == {"n1": (2, 0)}  # only what is new; the old loss is over
+
+
+def test_the_two_kinds_of_loss_end_apart(core):
+    assert LOSS_SHOWN == timedelta(days=7)  # as docs/DEPLOYMENT.md and the fix texts say
+    report(core, T0, spool_damaged=1)
+    assert lost(core, T0) == {"n1": (0, 1)}  # damage alone is reported too
+    report(core, T0 + timedelta(days=5), events_lost=4, spool_damaged=1)
+    assert lost(core, T0 + timedelta(days=8)) == {"n1": (4, 0)}
+
+
+def test_a_total_that_fell_while_the_other_rose_is_not_a_new_loss(core):
+    report(core, T0, events_lost=30, spool_damaged=0)
+    report(core, T0, events_lost=10, spool_damaged=1)
+    report(core, T0, events_lost=30, spool_damaged=1)
+    assert lost(core, T0) == {"n1": (30, 1)}
+
+
+def test_the_same_totals_again_write_nothing_and_few_installs_are_remembered(core):
+    def note(install):
+        note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": install}}, T0)
+
+    note(1)
+    before = core.db.execute("SELECT value FROM settings WHERE key='node_losses:n1'").fetchone()
+    if core.storage.name == "sqlite":
+        writes = core.db.total_changes
+        note(1)
+        assert core.db.total_changes == writes
+    assert core.db.execute("SELECT value FROM settings WHERE key='node_losses:n1'").fetchone() == before
+    for install in range(2, 12):
+        note(install)
+    (value,) = core.db.execute("SELECT value FROM settings WHERE key='node_losses:n1'").fetchone()
+    assert [s[0] for s in json.loads(value)["seen"]] == list(range(4, 12))
 
 
 def test_the_nodes_own_clock_plays_no_part(core):
@@ -570,6 +620,46 @@ def test_a_lock_is_a_fault_only_when_it_lasts(core):
     assert watch.fault == "unwritable"
 
 
+def test_failures_a_minute_apart_are_one_lock(core):
+    clock = Clock()
+    watch = StorageWatch(core, clock)
+    watch.failed(error(sqlite3.SQLITE_BUSY))
+    clock.now += 60
+    watch.failed(error(sqlite3.SQLITE_BUSY))
+    assert watch.fault == "unwritable"
+
+
+@SQLITE_FILE
+def test_a_failed_write_is_rolled_back_and_the_store_is_tried_every_ten_seconds(core, caplog):
+    clock = Clock()
+    watch = StorageWatch(core, clock)
+    core.db.execute("INSERT INTO settings VALUES ('half', 'done')")
+    watch.failed(error(sqlite3.SQLITE_FULL))
+    assert not core.db.in_transaction
+    watch.check()
+    core.db.execute("DELETE FROM settings WHERE key='storage_fault'")
+    core.db.commit()
+    clock.now += 9
+    watch.check()
+    assert stored_fault(core) is None
+    clock.now += 1
+    watch.check()
+    assert stored_fault(core) == "unwritable"
+    core.db.execute("PRAGMA query_only=ON")
+    clock.now += 10
+    watch.check()
+    assert "the storage check failed" not in caplog.text  # it is the fault that is known already
+
+
+def test_a_bug_in_the_check_is_logged_and_does_not_stop_core(core, monkeypatch, caplog):
+    def bug(lock):
+        raise KeyError("x")
+
+    monkeypatch.setattr(core.storage, "begin_write", bug)
+    StorageWatch(core, Clock()).check()
+    assert "the storage check failed" in caplog.text
+
+
 def test_two_locks_far_apart_are_not_one_long_one(core):
     clock = Clock()
     watch = StorageWatch(core, clock)
@@ -634,11 +724,12 @@ def test_a_busy_store_gives_the_last_list_and_blames_nothing(core, monkeypatch):
     heartbeats(core, T0)
 
     def busy(self, *a):
+        self.db.execute("UPDATE settings SET value='x' WHERE key='none'")  # a transaction is open
         raise error(sqlite3.SQLITE_BUSY)
 
     monkeypatch.setattr(Attention, "evaluate", busy)
     out, fault = storagewatch.attention(core, T0)
-    assert fault is None and out["nodes_seen"] == 2
+    assert fault is None and out["nodes_seen"] == 2 and not core.db.in_transaction
 
     def bug(self, *a):
         raise KeyError("x")

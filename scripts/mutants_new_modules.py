@@ -98,6 +98,8 @@ TARGETS: dict[str, Target] = {
                            "tests/test_gaps_node_care.py"),
                           ("forgotten_nodes", "forgotten_since", "_heard_again", "_clear_forgotten",
                            "turned_away_since")),
+    "storagewatch": Target("apps/core/signalweave_core/storagewatch.py", ("tests/test_storage_faults.py",)),
+    "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -229,6 +231,24 @@ EQUIVALENT: dict[str, str] = {
         "the insert and the audit lock are in one transaction: the row is not visible before the commit either way",
     "forget_core:CoreService._heard_again:guard:if not self.db.execute('SELECT 1 FROM attention_forgotten WHERE "
     "node_i#1": "without it an empty transaction looks again and finds nothing: only slower",
+    "storagewatch:StorageWatch.__init__:const:0.0#1":
+        "1.0 is as long ago as 0.0 on a clock that counts from the start of the machine",
+    "storagewatch:StorageWatch.failed:const:0.0#1":
+        "1.0 is as long ago as 0.0 on a clock that counts from the start of the machine",
+    "storagewatch:StorageWatch._recovered:const:0.0#1":
+        "1.0 is as long ago as 0.0 on a clock that counts from the start of the machine",
+    "storagewatch:StorageWatch.failed:ret:return False#1":
+        "None is as false as False to both callers",
+    "storagewatch:StorageWatch.check:drop:self.core.storage.begin_write('attention')#1":
+        "one statement: SQLite takes the write lock with it, and only core writes this row",
+    "storagewatch:note_losses:drop:core.storage.begin_write('audit')#1":
+        "one statement: SQLite takes the write lock with it, and only core writes this row",
+    "storagewatch:note_losses:swap:core.storage.begin_write('audit')#1":
+        "one statement: SQLite takes the write lock with it, and only core writes this row",
+    "storagewatch:note_losses:guard:if not lost and (not damaged):     return#1":
+        "without it the totals of 0 are looked up and no rise is found: only slower",
+    "losses:<module>:const:128#1":
+        "the fixed size of the file: any size that holds both numbers does",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported
