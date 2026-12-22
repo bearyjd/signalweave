@@ -16,7 +16,7 @@ from signalweave_events.commands import PUSH_RESULTS, REVERT_REFUSALS, validate_
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
 from signalweave_sdk import seconds_since
 
-from .storage import open_storage
+from .storage import StoredStateUnreadable, open_storage
 
 MAX_PAYLOAD = 64 * 1024
 # a node whose clock is far ahead is noted this often (other deferrals once an hour): the needs-attention list takes a
@@ -277,15 +277,16 @@ class CoreService:
         """Returns 'accepted' | 'duplicate' | 'rejected' | 'deferred'. Never raises on bad input.
 
         'deferred' (timestamp too far ahead, usually a wrong clock) must not be acknowledged, so
-        that the sender keeps the event and offers it again.
+        that the sender keeps the event and offers it again. For the same reason a fault of the store (full,
+        locked, damaged) is raised: the event was not stored, and the sender may hold the only copy.
 
         source_node: the node identity vouched for by the transport (topic ACL), if any.
         """
         try:
             return self._ingest(payload, now, source_node)
-        except self.storage.transient_errors:
-            raise  # transient (disk full, locked): do not acknowledge, the edge will retry
         except Exception as exc:  # noqa: BLE001 - no input may stop core
+            if isinstance(exc, StoredStateUnreadable) or self.storage.is_fault(exc):
+                raise  # not the event's fault: do not acknowledge, the edge will retry
             log.warning("rejected an event that raised %s", type(exc).__name__)
             self.db.rollback()
             return self._reject(now, "invalid", {"error": type(exc).__name__})
@@ -422,16 +423,19 @@ class CoreService:
                                     "'consent_cand')").fetchall())
         if "consents" not in rows:
             return False
-        rec = json.loads(rows["consents"]).get(f"{d['node_id']}/{d['sensor_id']}")
-        if rec is None:
-            return False
-        if rec["state"] == "expired":
-            return True
-        latest = now
-        for key in ("consent_seen", "consent_cand"):  # an unconfirmed reading ahead also counts: the safe side
-            if rows.get(key) and json.loads(rows[key]):
-                latest = max(latest, parse_ts(json.loads(rows[key])))
-        return latest >= parse_ts(rec["deadline"])
+        try:
+            rec = json.loads(rows["consents"]).get(f"{d['node_id']}/{d['sensor_id']}")
+            if rec is None:
+                return False
+            if rec["state"] == "expired":
+                return True
+            latest = now
+            for key in ("consent_seen", "consent_cand"):  # an unconfirmed reading ahead also counts: the safe side
+                if rows.get(key) and json.loads(rows[key]):
+                    latest = max(latest, parse_ts(json.loads(rows[key])))
+            return latest >= parse_ts(rec["deadline"])
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:  # core's own records, not the event
+            raise StoredStateUnreadable("the consent records cannot be read") from exc
 
     def _consent_refused(self, now: datetime, node: str, sensor: str, kind: str) -> str:
         """Refused, not deferred: the sender must drop it, not keep offering it. One audit note per hour for each

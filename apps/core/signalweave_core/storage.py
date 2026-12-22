@@ -1,9 +1,10 @@
 """The storage seam of core (ADR-0017, experimental).
 
 Everything that is specific to one database engine and not to a query lives here: opening, pragmas, schema
-creation, the error class that means "try again later", the size of the store, and scrubbing deleted data from
-the engine's journal. The queries in `service.py` are written in SQLite's dialect; the few places where
-PostgreSQL differs (JSON access, the write lock, upserts, the rain rollup) are methods and attributes of the storage.
+creation, the errors that are the store's fault and not the event's ("do not acknowledge, the sender keeps it"),
+the size of the store, and scrubbing deleted data from the engine's journal. The queries in `service.py` are written
+in SQLite's dialect; the few places where PostgreSQL differs (JSON access, the write lock, upserts, the rain rollup)
+are methods and attributes of the storage.
 SQLite is the default and the only backend that is `proven`; `storage_pg.py` is an EXPERIMENTAL PostgreSQL backend
 that is chosen only by a `postgres://` address and needs the optional `pg` extra (ADR-0017).
 """
@@ -20,6 +21,10 @@ class StorageNotSupported(ValueError):
     """The requested backend does not exist in this build."""
 
 
+class StoredStateUnreadable(Exception):
+    """A record core itself wrote cannot be read back: the store is damaged, whatever event was being handled."""
+
+
 _PATH = re.compile(r"[a-z_]+(\.[a-z_]+)*")
 
 
@@ -33,12 +38,13 @@ def _checked(path: str) -> str:
 class Storage(Protocol):
     name: str  # "sqlite" | "postgres"
     connection: Any  # DB-API-like connection; the dialect is the backend's. Supports `with`, commit, rollback.
-    transient_errors: tuple[type[BaseException], ...]  # raised for "disk full, locked": do not acknowledge, retry
+    transient_errors: tuple[type[BaseException], ...]  # always the store's fault: disk full, locked, unreachable
     insert_event_sql: str  # insert one event row, ignoring one that exists already
     upsert_setting_sql: str  # (key, value) into `settings`, replacing
     greatest: str  # two-argument "larger of"
     like_op: str  # case-insensitive LIKE
 
+    def is_fault(self, exc: BaseException) -> bool: ...  # the store failed, not the event: do not acknowledge it
     def size_bytes(self) -> int: ...
     def scrub_journal(self) -> None: ...  # deleted row images must not linger in the write-ahead log
     def close(self) -> None: ...
@@ -51,7 +57,8 @@ class Storage(Protocol):
 
 class SqliteStorage:
     name = "sqlite"
-    transient_errors: tuple[type[BaseException], ...] = (sqlite3.OperationalError,)
+    # MemoryError is what sqlite3 raises for SQLITE_NOMEM; an event is at most 64 KB and cannot cause it
+    transient_errors: tuple[type[BaseException], ...] = (sqlite3.OperationalError, sqlite3.InternalError, MemoryError)
     insert_event_sql = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
     upsert_setting_sql = "INSERT OR REPLACE INTO settings VALUES (?, ?)"
     greatest = "max"
@@ -62,6 +69,11 @@ class SqliteStorage:
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not just unlinked
         self.connection.executescript(schema)
+
+    def is_fault(self, exc: BaseException) -> bool:
+        """Damage (SQLITE_CORRUPT, SQLITE_NOTADB) is raised as DatabaseError itself. Its other subclasses can be the
+        event's doing (a value that cannot be bound, too large, breaks a constraint) and must end in a rejection."""
+        return isinstance(exc, self.transient_errors) or type(exc) is sqlite3.DatabaseError
 
     def size_bytes(self) -> int:
         (pages,) = self.connection.execute("PRAGMA page_count").fetchone()

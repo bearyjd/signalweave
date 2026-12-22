@@ -525,7 +525,7 @@ the API, the scripts and about 90 lines of tests.
 
 **Decision.**
 1. `signalweave_core/storage.py` owns what is engine-specific and not a query: opening, journal pragmas, schema creation,
-   the error class meaning "retry later" (`transient_errors`), the size of the store, scrubbing deleted rows from the
+   which errors are the store's fault and not the event's (`transient_errors`, `is_fault`), the size of the store, scrubbing deleted rows from the
    journal, and a few SQL fragments (JSON access, the write lock, upserts). `CoreService` keeps `db` for the queries.
    The SQLite path keeps its statements; the only changes are `SUM(node_id=?)` written as `SUM(CASE WHEN ...)`, `INSERT OR
    REPLACE INTO settings` and `INSERT OR IGNORE INTO events` taken from the storage, and `max(ts, ...)` qualified. They
@@ -553,7 +553,12 @@ the API, the scripts and about 90 lines of tests.
    hash chain cannot fork across processes (tested with four connections writing at once). `verify_rollups` reads both sides
    in one `REPEATABLE READ` snapshot.
 8. *Retry.* `transient_errors` is `psycopg.OperationalError`: lost connection, disk full, lock wait, deadlock, serialization
-   failure. Ingest does not acknowledge those, as with SQLite. A connection the server drops is replaced at the
+   failure. Ingest does not acknowledge those, as with SQLite. *Amended 2026-12-22:* damage is not acknowledged either.
+   `is_fault` adds `psycopg.InternalError` (damaged table or index, read-only standby), a missing table and a
+   refused permission; for SQLite, `DatabaseError` itself (`SQLITE_CORRUPT`, `SQLITE_NOTADB`) and out of memory. Before
+   that core rejected and acknowledged a valid event it could not store, and the edge erased the only copy. Errors that
+   an event can cause (a value that cannot be bound, breaks a constraint or is over a size limit) are still
+   rejected and acknowledged. A connection the server drops is replaced at the
    next statement outside a transaction (2026-12-16 audit; before that every call raised until core was restarted); the
    transaction that was open on it fails and is not acknowledged. A malformed address is reported without the address
    (libpq echoed it whole, password included).
