@@ -8,12 +8,13 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.privacy import conforming, redact
+from signalweave_events.privacy import conforming
 
 from .attention import Attention
 
 CELL_MIN = 15
 CELLS = 96
+HEARD_LATELY = timedelta(minutes=10)  # two heartbeats
 STATES = ("ok", "degraded", "failed", "disabled", "silent", "unknown")
 _WORSE = {"unknown": 0, "ok": 1, "disabled": 2, "degraded": 3, "failed": 4}
 
@@ -37,21 +38,27 @@ def timeline(core: Any, now: datetime) -> dict[str, Any]:
     mark, top = format_ts(start)[:19], format_ts(now)[:19]
     db = core.db
     heard: dict[str, set[int]] = {}  # node -> cells core received anything from it in
+    recent = format_ts(now - HEARD_LATELY)[:16]
     for node, minute in db.execute(
             "SELECT DISTINCT node_id, substr(received_at, 1, 16) FROM events WHERE substr(received_at, 1, 19) >= ? "
             "AND substr(received_at, 1, 19) <= ?", (mark, top)):
-        heard.setdefault(node, set()).add(_cell_of(minute + ":00", start))
+        cells_heard = heard.setdefault(node, set())
+        cells_heard.add(_cell_of(minute + ":00", start))
+        if minute >= recent:
+            cells_heard.add(CELLS - 1)  # a heartbeat every 5 minutes: the new cell is not silence yet
     reports: dict[tuple[str, str], dict[int, list[str]]] = {}
     for node, sensor, at, body in db.execute(
-            "SELECT node_id, sensor_id, substr(received_at, 1, 19), body FROM events WHERE event_type='sensor.health' "
+            "SELECT node_id, sensor_id, substr(received_at, 1, 19), body FROM events "
+            "WHERE event_type || '' = 'sensor.health' "  # not the type index: it holds every report ever kept
             "AND substr(received_at, 1, 19) >= ? AND substr(received_at, 1, 19) <= ? ORDER BY rowid", (mark, top)):
         reports.setdefault((node, sensor), {}).setdefault(_cell_of(at, start), []).append(_state(body))
     sensors = []
     for key, info in core.sensor_status(now).items():
         node, sensor = info["node_id"], key.rsplit("/", 1)[-1]
         before = db.execute(
-            "SELECT body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? AND "
-            "substr(received_at, 1, 19) < ? ORDER BY rowid DESC LIMIT 1", (node, sensor, mark)).fetchone()
+            "SELECT body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id>=? AND "
+            "sensor_id<=? AND substr(received_at, 1, 19) < ? ORDER BY rowid DESC LIMIT 1",
+            (node, sensor, sensor, mark)).fetchone()
         current = _state(before[0]) if before else "unknown"
         cells = []
         for i in range(CELLS):
@@ -73,8 +80,7 @@ def _ago(now: datetime, then: datetime) -> str:
     return f"{minutes // 60} hours ago" if minutes < 2880 else f"{minutes // 1440} days ago"
 
 
-# audit kinds that name a node, with the fixed sentence for each. Core writes at most one of each per node per 5
-# minutes to an hour, so they say "at least once", never a count.
+# the fixed sentence for each audit kind of `turned_away_since`; no counts, since core does not record every refusal
 _REFUSALS = {
     "defer.future_timestamp": "Core put off events stamped too far ahead: check the node's clock.",
     "defer.rate_limit": "Core put off messages that came faster than the set rate.",
@@ -88,15 +94,7 @@ def diagnostic(core: Any, node: str, now: datetime, wall: datetime) -> dict[str,
     db = core.db
     last = db.execute("SELECT received_at FROM events WHERE rowid=(SELECT MAX(rowid) FROM events WHERE node_id=?)",
                       (node,)).fetchone()
-    name = redact(node)[:64]
-    since = format_ts(wall - timedelta(hours=24))
-    seen: dict[str, str] = {}
-    for kind, at, detail in db.execute(
-            f"SELECT kind, at, detail FROM audit WHERE kind IN ({','.join('?' * len(_REFUSALS))}) "
-            "ORDER BY id DESC LIMIT 500", tuple(_REFUSALS)):
-        d = json.loads(detail)
-        if at >= since and kind not in seen and name in (d.get("node"), d.get("source")):
-            seen[kind] = at
+    seen = core.turned_away_since(node, wall - timedelta(hours=24))
     if not last and not seen:
         raise KeyError(node)
     lines: list[tuple[str, str]] = []

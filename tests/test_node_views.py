@@ -78,3 +78,19 @@ def test_the_diagnostic_names_a_wrong_clock_even_with_nothing_stored(core):
 def test_an_unknown_node_has_no_diagnostic(core):
     with pytest.raises(KeyError):
         diagnostic(core, "nobody", at(0), at(0))
+
+
+def test_the_cell_in_progress_is_not_silent_for_a_node_just_heard(core):
+    reading(core, 0)
+    health(core, "n1", "cam", 0)
+    status(core, "n1", 1700)
+    assert cells(timeline(core, at(1860)))[-1] == "ok"
+    assert cells(timeline(core, at(3600)))[-1] == "silent"
+
+
+def test_other_nodes_refusals_do_not_push_this_ones_out(core):
+    core.ingest(b"x", at(0))
+    core.audit(at(1), "reject.node_mismatch", {"source": "n1"})
+    for _ in range(600):
+        core.audit(at(2), "reject.node_mismatch", {"source": "other"})
+    assert "reject_node_mismatch" in codes(diagnostic(core, "n1", at(60), at(60)))

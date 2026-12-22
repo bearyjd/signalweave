@@ -47,8 +47,8 @@ def drift_for(core: CoreService, now: datetime, tz: ZoneInfo) -> dict:
         since = format_ts(now - timedelta(days=120))
         evs = core.events(prefix="vision.", since=since, synthetic=False) + core.camera_health_brief(since,
                                                                                                     synthetic=False)
-        value = baseline_drift(arrivals_by_day(evs, tz), incomplete_days(evs, tz, now=now),
-                               today=now.astimezone(tz).date())
+        skip = incomplete_days(evs, tz, now=now, retired=core.forgotten_nodes())
+        value = baseline_drift(arrivals_by_day(evs, tz), skip, today=now.astimezone(tz).date())
     except Exception:  # noqa: BLE001 - an extra check must never stop the other states
         logging.getLogger("signalweave.core").exception("the baseline drift check failed")
         value = {"status": "not_enough_data"}
@@ -100,7 +100,8 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
     standing = values["attention_errors"] or values["attention_warnings"] or values["advisories"]
     out.append((f"{PREFIX}/{ATTENTION_PROBLEM}", "ON" if standing else "OFF"))
     latest: dict[str, dict] = {}
-    for e in core.events("presence.enrolled_device", synthetic=False):
+    forgotten = core.forgotten_nodes()
+    for e in (e for e in core.events("presence.enrolled_device", synthetic=False) if e["node_id"] not in forgotten):
         latest[e["metadata"]["enrollment_ref"]] = e["metadata"]
     for ref, meta in latest.items():
         uid = f"signalweave_presence_{ref}"

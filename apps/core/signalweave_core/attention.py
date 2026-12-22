@@ -863,6 +863,7 @@ class Attention:
             return
         with self.db:
             self.core.storage.begin_write("attention")
+            wanted = self._without_forgotten(wanted)  # a forget may have landed since the conditions were read
             raise_, touch, reset, drop, expired = self._plan(now, wanted)
             for c in raise_:
                 self.db.execute("INSERT INTO attention_issues VALUES (?,?,?,?,?,?,NULL)",
@@ -884,6 +885,21 @@ class Attention:
                 witnesses.pop(iid, None)
             witnesses.update(changed)
             self._put_witnesses({k: v for k, v in witnesses.items() if k not in drop})
+
+    def _without_forgotten(self, wanted: dict[str, Condition]) -> dict[str, Condition]:
+        forgotten = self.core.forgotten_nodes()
+        out = {}
+        for iid, c in wanted.items():
+            if c.node in forgotten:
+                continue
+            if c.cause == "ingest_silent" and c.witness:
+                left = [n for n in c.witness["nodes"] if n not in forgotten]
+                if not left:
+                    continue
+                marks = {n: m for n, m in c.witness["marks"].items() if n not in forgotten}
+                c = Condition(c.node, c.sensor, c.cause, c.since, c.bad_s, witness={"nodes": left, "marks": marks})
+            out[iid] = c
+        return out
 
     def _witness_changes(self, wanted: dict[str, Condition], raising: set[str] = frozenset()) -> dict[str, dict]:
         """The witnesses to store: for an item that is wanted now on its own evidence (rule 2), what had arrived."""
@@ -1091,7 +1107,8 @@ class Attention:
             if not node or not (last or self.db.execute(
                     "SELECT 1 FROM attention_issues WHERE node_id=?", (node,)).fetchone()):
                 raise KeyError(node)
-            if last and _age(now, last.at) <= self.th.stale_after_s:
+            if last and _age(now, last.at) <= self.th.stale_after_s \
+                    or self.core.turned_away_since(node, (wall or now) - timedelta(seconds=self.th.stale_after_s)):
                 raise StillReporting(node)
             gone = [r[0] for r in self.db.execute("SELECT issue_id FROM attention_issues WHERE node_id=?", (node,))]
             witnesses = self._witnesses()
@@ -1111,6 +1128,7 @@ class Attention:
             self.db.execute("DELETE FROM attention_maintenance WHERE node_id=?", (node,))
             self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,))
             self.db.execute("INSERT INTO attention_forgotten VALUES (?,?,?)", (node, actor, format_ts(now)))
+            self.core.storage.begin_write("audit")
             self.core._audit_row(wall or now, "node.forgotten", {"by": actor, "node": redact(node)[:64]})
 
     def restore(self, node: str, now: datetime, actor: str) -> bool:
@@ -1119,6 +1137,7 @@ class Attention:
             self.core.storage.begin_write("attention")
             removed = self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,)).rowcount
             if removed:
+                self.core.storage.begin_write("audit")
                 self.core._audit_row(now, "node.restored", {"by": actor, "node": redact(node)[:64]})
         return bool(removed)
 

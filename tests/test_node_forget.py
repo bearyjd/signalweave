@@ -3,10 +3,11 @@ sends brings it back. Every event here is synthetic."""
 import json
 
 import pytest
+from signalweave_analytics import incomplete_days, outages
 from signalweave_core import CoreService
 from signalweave_core.attention import Attention, StillReporting
 from signalweave_events import format_ts, make_event
-from test_attention_maintenance import at, causes, health, report, status, world
+from test_attention_maintenance import at, causes, health, put, report, status, world
 
 
 @pytest.fixture
@@ -143,3 +144,59 @@ def test_a_server_item_no_longer_counts_a_forgotten_node(core):
         att.forget(n, at(3600), "admin")
     out = report(att, 3660)
     assert out["nodes"] == [] and out["nodes_seen"] == 0, format_ts(at(3660))
+
+
+def test_an_evaluation_that_overlaps_a_forget_does_not_bring_the_node_back(core, monkeypatch):
+    att = gone(core)
+    real = Attention.conditions
+
+    def then_forget(self, *a, **k):
+        found = real(self, *a, **k)
+        monkeypatch.setattr(Attention, "conditions", real)
+        Attention(core).forget("n2", at(3600), "admin")
+        return found
+
+    monkeypatch.setattr(Attention, "conditions", then_forget)
+    att.evaluate(at(3630))
+    assert core.db.execute("SELECT COUNT(*) FROM attention_issues WHERE node_id='n2'").fetchone()[0] == 0
+    assert "n2" not in nodes_of(report(att, 5400))
+
+
+def test_a_forget_that_lands_while_an_event_is_stored_is_undone(core, monkeypatch):
+    att = gone(core)
+    real = core._consent_ended
+
+    def then_forget(d, now):
+        monkeypatch.setattr(core, "_consent_ended", real)
+        att.forget("n2", at(3600), "admin")
+        return real(d, now)
+
+    monkeypatch.setattr(core, "_consent_ended", then_forget)
+    status(core, "n2", 3700)
+    assert att.forgotten() == []
+
+
+def test_a_node_core_is_putting_off_or_refusing_is_not_silent(core):
+    att = gone(core)
+    core.ingest(event("n2", at(90_000), "nf-ahead"), at(3590))
+    with pytest.raises(StillReporting):
+        att.forget("n2", at(3600), "admin", wall=at(3600))
+
+
+def test_a_forgotten_cameras_open_outage_ends_at_its_last_report():
+    beats = [{"event_type": "sensor.health", "node_id": n, "sensor_id": f"{n}-cam", "metadata": {"state": "ok"},
+              "timestamp": "2026-03-01T12:00:00Z"} for n in ("n1", "n2")]
+    later = at(3 * 86400)
+    assert len(incomplete_days(beats, now=later)) == 5
+    assert incomplete_days(beats, now=later, retired={"n1", "n2"}) == {"2026-03-01", "2026-03-05"}  # its day, today
+    kept = outages(beats, now=later, retired={"n1", "n2"})
+    assert [(a, b) for _, _, a, b in kept] == [(a, a) for _, _, a, _ in kept]
+
+
+def test_a_forgotten_nodes_presence_and_vehicles_are_not_current(core):
+    att = gone(core)
+    put(core, "n2", "cam", "vision.vehicle.entered", at(10),
+        {"track_id": "t1", "direction": "left", "category": "car", "color": "red", "dwell_s": 0})
+    assert core.vehicles_present(at(3600)) == 1
+    att.forget("n2", at(3600), "admin")
+    assert core.vehicles_present(at(3600)) == 0

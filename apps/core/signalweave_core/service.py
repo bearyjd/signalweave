@@ -351,6 +351,7 @@ class CoreService:
                  int(d["provenance"]["synthetic"]), format_ts(now), json.dumps(d)))
             if presence and d["metadata"].get("withdrawn") is True:  # also on redelivery
                 removed = self._erase_presence(d)
+        self._heard_again(d["node_id"], now)  # again: a forget may have landed since the first look
         if removed:
             self.audit(now, "presence.withdrawn", {"node": d["node_id"], "removed": removed})
             self._truncate_wal()
@@ -376,6 +377,20 @@ class CoreService:
             self.storage.begin_write("audit")
             if self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,)).rowcount:
                 self._audit_row(now, "node.returned", {"node": redact(node)[:64]})
+
+    def turned_away_since(self, node: str, since: datetime) -> dict[str, str]:
+        """Audit kinds by which core put off or refused something from the node since `since`, newest time of each."""
+        name, out = redact(node)[:64], {}
+        kinds = ("defer.future_timestamp", "defer.rate_limit", "reject.node_mismatch", "reject.consent_ended")
+        quoted = json.dumps(name)
+        for kind, at, detail in self.db.execute(
+                f"SELECT kind, at, detail FROM audit WHERE at >= ? AND kind IN ({','.join('?' * len(kinds))}) "
+                "AND (detail LIKE ? OR detail LIKE ?) ORDER BY id",
+                (format_ts(since), *kinds, f'%"node": {quoted}%', f'%"source": {quoted}%')):
+            d = json.loads(detail)
+            if name in (d.get("node"), d.get("source")):
+                out[kind] = at
+        return out
 
     def _consent_ended(self, d: dict, now: datetime) -> bool:
         """True when the sensor's consent deadline has passed (ADR-0022). Judged at the later of the receipt time and
@@ -934,7 +949,10 @@ class CoreService:
             "ELSE 2 END", (sort_key(format_ts(now - max_age)),))
         inside: dict[tuple[str, str], set[str]] = {}  # (node, camera) -> tracks present
         failed: set[tuple[str, str]] = set()
+        forgotten = self.forgotten_nodes()
         for node, sensor, kind, track, state, started in rows:
+            if node in forgotten:
+                continue
             camera = (node, sensor)
             if kind == "vision.vehicle.entered":
                 inside.setdefault(camera, set()).add(track)

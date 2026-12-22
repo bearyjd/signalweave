@@ -235,7 +235,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if rain is None:
             rain = rain_totals(c.rain_observations(since, synthetic), z)
         now_ = reference(c)
-        found = outages(evs, now=now_)
+        found = outages(evs, now=now_, retired=c.forgotten_nodes())
         skip = incomplete_days_from_outages(found, z, now=now_)
         # the hour-of-week baseline leaves out the hours a camera was down, not whole days: only today is skipped
         return {"since": since, "evs": evs, "daily": daily, "skip": skip, "rain": rain, "outages": found,
@@ -251,8 +251,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
         """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
         as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
-        cams = [e["metadata"] for e in c.latest_sensor_adapters(synthetic).values()
-                if e["metadata"].get("vision_events") is True]
+        forgotten = c.forgotten_nodes()
+        cams = [e["metadata"] for (node, _), e in c.latest_sensor_adapters(synthetic).items()
+                if node not in forgotten and e["metadata"].get("vision_events") is True]
         return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
 
     @app.get("/api/summary")
@@ -364,10 +365,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def sensors(who=Depends(viewer), c: CoreService = Depends(core)):
         return c.sensor_status(reference(c))
 
+    STRIPS_S = 60.0
+    strips: dict = {"at": None, "key": None, "value": None}
+
     @app.get("/api/sensors/timeline")
     def sensor_timeline(who=Depends(viewer), c: CoreService = Depends(core)):
         """The last 24 hours of each sensor in 15-minute cells, by when core received (ADR-0024)."""
-        return nodecare.timeline(c, reference(c))
+        ref = reference(c)
+        # read once a minute however many viewers refresh; a new cell or a forgotten node reads again at once
+        key = (ref.hour, ref.minute // nodecare.CELL_MIN, frozenset(c.forgotten_nodes()))
+        held = strips["at"]
+        if held is None or strips["key"] != key or not 0 <= time.monotonic() - held < STRIPS_S:
+            strips.update(at=time.monotonic(), key=key, value=nodecare.timeline(c, ref))
+        return strips["value"]
 
     @app.get("/api/presence")
     def presence(who=Depends(operator), c: CoreService = Depends(core)):
@@ -376,7 +386,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         for e in c.events("presence.enrolled_device"):
             latest[e["node_id"], e["metadata"]["enrollment_ref"]] = e
         return [{"ref": ref, "node_id": node, "present": e["metadata"]["present"], "since": e["timestamp"]}
-                for (node, ref), e in sorted(latest.items()) if not e["metadata"].get("withdrawn")]
+                for (node, ref), e in sorted(latest.items())
+                if not e["metadata"].get("withdrawn") and node not in c.forgotten_nodes()]
 
     @app.get("/api/adapters")
     def adapters(who=Depends(operator), c: CoreService = Depends(core)):

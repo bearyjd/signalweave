@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Container
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from statistics import median
 from typing import Any, Iterable
@@ -40,7 +41,8 @@ def arrivals_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc,
 
 
 def outages(events: Iterable[Ev], *, now: datetime, sensor_suffix: str = "-cam",
-            max_gap: timedelta = timedelta(minutes=30)) -> list[tuple[str | None, str, datetime, datetime]]:
+            max_gap: timedelta = timedelta(minutes=30),
+            retired: Container[str] = ()) -> list[tuple[str | None, str, datetime, datetime]]:
     """Where a camera could not be counting: (node, sensor, start, end) for each stretch in which it reported
     failure, or its heartbeats stopped for longer than `max_gap` (the end is the next report, or `now` if there
     is none). A failure report alone is a stretch of zero length. Times are the events' own, never the local clock
@@ -67,19 +69,20 @@ def outages(events: Iterable[Ev], *, now: datetime, sensor_suffix: str = "-cam",
             down.setdefault(sid, t)
             out.append((*sid, t, t))
     for sid, start in down.items():  # still failing
-        out.append((*sid, start, now))
+        out.append((*sid, start, start if sid[0] in retired else now))
     for sid in beats:  # went quiet and has not come back
-        if now - seen[sid] > max_gap:
-            out.append((*sid, seen[sid], now))
+        if now - seen[sid] > max_gap:  # a node in `retired` was taken away: nothing is missing after its last word
+            out.append((*sid, seen[sid], seen[sid] if sid[0] in retired else now))
     return out
 
 
 def incomplete_days(events: Iterable[Ev], tz: tzinfo = timezone.utc, *, now: datetime | None = None,
-                    sensor_suffix: str = "-cam", max_gap: timedelta = timedelta(minutes=30)) -> set[str]:
+                    sensor_suffix: str = "-cam", max_gap: timedelta = timedelta(minutes=30),
+                    retired: Container[str] = ()) -> set[str]:
     """Days whose counts cannot be trusted: a camera reported failure, its heartbeats stopped for
     longer than `max_gap`, or the day is not over."""
     now = now or datetime.now(timezone.utc)
-    found = outages(events, now=now, sensor_suffix=sensor_suffix, max_gap=max_gap)
+    found = outages(events, now=now, sensor_suffix=sensor_suffix, max_gap=max_gap, retired=retired)
     return incomplete_days_from_outages(found, tz, now=now)
 
 
