@@ -44,6 +44,8 @@
   storage error classes, the spool or `core_snapshot.py`; exit 1 if an acknowledged event is missing. A `KNOWN` line is a failure not fixed yet.
 - Partial delete timing against an older core, and equal results: `python scripts/bench_delete.py` (synthetic, at most 90 days, needs git; `--costs`
   adds the cost per index and trigger). Run it after changing `delete_events`, `apply_retention`, the rollup triggers or an index on `events`.
+- Saved alerts timing: `python scripts/bench_alerts.py --db <a throwaway simulated database>` (it replaces the rules while it runs). Run it
+  after changing `alertrules.py`, `problems.py` or what the Overview loads.
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
 - SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
   `PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py`.

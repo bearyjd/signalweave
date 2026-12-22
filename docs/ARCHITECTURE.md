@@ -910,3 +910,65 @@ stay incomplete, and the days after are not held against the counts.
 (`scripts/init_secrets.py <secrets> --revoke <node>`), because the API holds no broker secrets.
 
 **Cost of reversing.** Low: drop the table and the three routes.
+
+### ADR-0025: Saved alert rules are a setting, and an alert is computed, not stored
+
+Accepted (2026-12-22, experimental). (Two records above share the number 0022; this one took the next free number.)
+
+**Context.** Alerts were one threshold for system problems, kept in a browser tab and lost at every reload, and they
+worked only on the Overview. Operators asked for rules that stay, that cover activity ("vehicle entered, Porch, 22:00 to
+06:00, weekdays"), and for a list of what matched while nobody was looking. A log of matches would be a second store of
+who moved where, with a retention, a deletion and an export of its own.
+
+**Decision.**
+1. *The rules are one row of `settings`* (`alert_rules`, JSON: at most 20 rules and the quiet hours), not a table. They
+   are small, are read whole, and are then in every backup and on both backends with no migration. A change is read,
+   checked and written under the audit lock with its audit record in the same commit (`alert.rule_added`, `_changed`,
+   `_removed`, `alert.quiet_changed`), as retention is.
+2. *A rule has no free text.* It holds members of fixed lists, numbers, and the name of a zone that a sensor reports. It
+   covers system problems at a level, or one registered type of activity (`vision.`, `contact.`, `presence.`: the
+   others are sent all the time and would always match). Its id is random: a gap in running numbers would tell a viewer
+   that there is a rule they cannot see.
+3. *Nothing is stored about a match.* `GET /api/alerts` and `/api/alerts/history` apply the rules as they are now to the
+   events, the needs-attention list and the audit log. Deleting, forgetting or expiring an event therefore removes its
+   alert with no code for it. The price: changing a rule changes its history, and the history covers time before the rule.
+4. *Times.* An event matches by its own time on a clock in the site's zone; hours after midnight belong to the day the
+   range began; the start is inside, the end is not. An hour that comes twice matches twice, one that is skipped never.
+   What is NEW is decided by receipt (within the rule's cooldown), so an event that was held by the edge still raises a
+   banner, up to 24 hours after it happened; an older one is only in the history. A receipt ahead of core's clock is
+   not new, so setting that clock back repeats nothing.
+5. *The page decides when a banner is due*: one per rule and cooldown, by a clock that only runs forward. It remembers what
+   it has shown in memory only, so a reload shows again what is inside the cooldown. It asks every 10 seconds on every view.
+6. *System problems* come from the needs-attention list with its ignores and maintenance applied. The poll reads what
+   core's evaluation stored and evaluates by itself only when that is over a minute old, so that a dead core still
+   raises an alert and a poll normally writes nothing. The list forgets a problem once it is over, so the history reads
+   earlier sensor faults and silences back from the stored reports, with the list's thresholds and wording
+   (`signalweave_core/problems.py`). A stretch without reports from any node is one item that says the server may have
+   been off; a gap inside a deleted range is not called silence; what maintenance covered is left out.
+7. *Viewers* are not told of a rule about an operator-only type. The server never learns which zones are masked, only what
+   cameras report, so a rule about a zone that is missing from the newest report (masked, renamed or removed) is hidden
+   from viewers with its matches, and operators see that it cannot match. A sensor that does not report zones (a door
+   contact) keeps its zone for 7 days after its last event, so masking one takes that long to hide.
+
+**Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
+owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or
+a refused settings change is listed while it stands.
+
+**Cost.** `scripts/bench_alerts.py --runs 20` on 2026-12-22, SQLite, a simulated 90-day database of 659,615 events, on a
+20-core workstation that was busy with other work (load average about 55), so these are not Raspberry Pi figures:
+
+| Request | Median | Middle half |
+|---|---|---|
+| `/api/alerts`, no rules | 9 ms | 6 to 15 ms |
+| `/api/alerts`, 20 rules (the most) | 19 ms | 13 to 25 ms |
+| `/api/alerts/history`, 7 days, 20 rules | 165 ms | 112 to 202 ms |
+| `/api/alerts/history`, 90 days, 20 rules | 1,983 ms | 1,780 to 2,480 ms |
+| Overview's requests, no alert poll | 358 ms | 300 to 435 ms |
+| the same with the poll beside them, no rules | 448 ms | 315 to 675 ms |
+| the same with the poll beside them, 20 rules | 349 ms | 273 to 493 ms |
+
+The poll's effect on the Overview is smaller than the spread of this machine: the case with 20 rules came out faster than
+the one with none. An effect below that spread is not ruled out. The 90-day history is read only on request; most of
+its time goes into reading the health reports back.
+
+**Cost of reversing.** Low: drop the routes and the settings row. No other data refers to it.

@@ -4,9 +4,9 @@
     python scripts/bench_alerts.py --db /tmp/sim90.db [--runs 15]
 
 Starts the API on a free local port and loads what the Overview loads, the same requests at the same time, with the
-poll of the open dashboard beside them. The two cases take turns, so that a busy machine slows both. The rules are the
-widest: any zone, all day, the longest cooldown. The rules of the database are REPLACED while it runs and put back at
-the end: use a throwaway copy.
+poll of the open dashboard beside them and, to compare, without it. The cases take turns, so that a busy machine
+slows them all. The rules are the widest: any zone, all day, the longest cooldown. The rules of the database are
+REPLACED while it runs and put back at the end: use a throwaway copy.
 """
 from __future__ import annotations
 
@@ -95,9 +95,13 @@ def main() -> None:
                     list(pool.map(get, OVERVIEW))
                     refresh = (time.perf_counter() - t) * 1000
                     poll.result()
+                    t = time.perf_counter()
+                    list(pool.map(get, OVERVIEW))
+                    without = (time.perf_counter() - t) * 1000
                     if n:  # the first round fills caches
                         took.setdefault((name, "poll alone"), []).append(alone)
                         took.setdefault((name, "Overview refresh with a poll beside it"), []).append(refresh)
+                        took.setdefault(("no poll", "Overview refresh alone"), []).append(without)
                         for days in (7, 90):
                             took.setdefault((name, f"history of {days} days"), []).append(
                                 get(f"/api/alerts/history?days={days}"))
