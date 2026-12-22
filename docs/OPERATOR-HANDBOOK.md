@@ -31,6 +31,41 @@ Use an admin account. Record the approved scope and UTC interval without copying
 
 During deletion, let active readers finish. SQLite journal cleanup can wait for readers. If a request times out, check the audit record and remaining count before retrying. Check the audit chain after the operation. A passing chain check alone cannot detect a missing tail. Escalate a failed check and preserve the database for review. Do not edit the audit table.
 
+## Recover the database
+
+The full steps with the commands are in [Pi operations](PI-OPERATIONS.md#back-up-and-restore-the-sqlite-core). In all three cases leave the edge nodes
+running: they keep the events that the server has not confirmed (up to 100,000 each). Never delete a `-wal`, `-shm` or `-journal` file.
+
+**Damaged database** (core logs `could not store an event` with `malformed`, or does not start)
+
+1. Stop core and the API. Copy the whole data directory to a private place before anything else.
+2. Run `core_snapshot.py recover COPY NEW_FILE`. It includes the journal. If it ends without `INCOMPLETE`, use the new file.
+   `INCOMPLETE` means that confirmed events are lost and that later deletions or withdrawals may be missing: record it and
+   follow the full steps before you use that file.
+3. If it is refused, verify the newest snapshot and restore it to a new path. Never over the original.
+4. Continue with the restore steps below.
+
+**Full disk** (core logs `database or disk is full` or `disk I/O error`, and may restart again and again; sign-in may fail)
+
+1. Free space outside the data directory: logs, unused images, superseded snapshots. Do not start with deletions in the
+   dashboard. They need free space first and do not shrink the file.
+2. If nothing can be freed, stop core and the API and write a copy to a larger disk with
+   `core_snapshot.py recover`. A plain backup is refused, because the journal still holds stored events. Do not delete it.
+3. Watch the backlog of each node fall to zero.
+
+**After a restore**
+
+1. Run `core_snapshot.py changes SNAPSHOT REPLACED_DATABASE`. It lists the deletions, consent withdrawals and retention
+   changes that the restored database does not know about. Treat `INCOMPLETE` as an open question, not as a pass. An admin adds
+   `--full` to see the sensor, zone and user of each. A type prefix is not in the audit log: ask the user who deleted.
+2. Start only the API. Review the accounts, then repeat the retention, deletion and consent changes on the list.
+3. Check the audit chain, start core and wait for the backlogs to reach zero.
+4. Count the deleted ranges again and take a new snapshot.
+
+Record that events confirmed between the snapshot and the failure are lost. The edge no longer has them.
+
+Rehearse with `python scripts/recovery_drills.py` (temporary files, synthetic data).
+
 ## Rehearse offline
 
 Run from the source root with the project virtual environment active. These commands use a fresh temporary directory and synthetic data. They do not connect to an edge node or start a listener.

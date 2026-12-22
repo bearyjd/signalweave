@@ -250,7 +250,8 @@ class PgConnection:
 
 class PgStorage:
     name = "postgres"
-    transient_errors: tuple[type[BaseException], ...] = (psycopg.OperationalError,)  # lost link, disk full, lock wait
+    # lost link, disk full, lock wait; InternalError is a damaged table or index (XX001, XX002) or a read-only standby
+    transient_errors: tuple[type[BaseException], ...] = (psycopg.OperationalError, psycopg.InternalError, MemoryError)
     insert_event_sql = "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING"
     upsert_setting_sql = "INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
     greatest = "GREATEST"
@@ -269,6 +270,16 @@ class PgStorage:
         except BaseException:
             self.connection.close()
             raise
+
+    def is_fault(self, exc: BaseException) -> bool:
+        """As SqliteStorage.is_fault. Two exceptions to the class of the error: a value over a limit of the server
+        (SQLSTATE class 54, an OperationalError) is the event's fault, and a table that is gone or not readable by
+        this account (ProgrammingError) is not. SQLite reports a missing table as an OperationalError."""
+        state = getattr(exc, "sqlstate", None) or ""
+        if state.startswith("54"):
+            return False
+        return (isinstance(exc, self.transient_errors) or type(exc) is psycopg.DatabaseError
+                or state in ("42P01", "42501"))
 
     def size_bytes(self) -> int:
         return self.connection.execute("SELECT pg_database_size(current_database())").fetchone()[0]
