@@ -33,7 +33,16 @@ before the capability is enabled.
 - Core caps retention per event type, so a node cannot ask for data to be kept longer.
 - Presence history and current presence are shown to operators and admins only, not viewers.
   (Home Assistant, if enabled, receives current presence.)
+- The event history (any role) follows the same rules: a viewer's list, counts and filter choices leave out the event
+  types only operators may see, and coordinates; asking for one by name answers as for a type that does not exist. The
+  mark that continues a list is encrypted, because a plain position would tell how many hidden events lie between.
 - Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).
+- An export (JSON lines or CSV, of all events or of a filtered selection) writes two audit records:
+  `data.export_started` before the first event leaves, and `data.exported` at its end with the number of rows and
+  `complete` (false if it broke or the receiver went away; the count is then what was read for it, at most one batch
+  more than what arrived). A typed event type that is not a known one is recorded as `true`, not repeated.
+- The browser's address bar holds the day and filters of the history. Signing out clears it, and entries of an earlier
+  sign-in are not followed; the browser's own history list may still name them, as for any site.
 - Settings pushed from the dashboard are limited to switching adapters the node already has and replacing
   camera zones. The node checks each command (key, node, expiry, order) and refuses the rest; masks,
   `masked_zones`, the profile and retention cannot be changed this way, and a zone cannot reuse a masked name.

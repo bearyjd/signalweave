@@ -49,6 +49,22 @@ name to the certificates (repeatable; the LAN address is always included); `--no
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
   Not run: Docker, arm64, a machine without a LAN address, a Pi.
 
+- **Site time zone**: `--timezone Europe/Berlin` (default UTC). It decides where a day starts on the dashboard, and the times it
+  shows. An unknown name is refused before anything is written. On an existing install the option changes only this line of the settings
+  file, and the restart that follows recreates the containers that use it (not run here on a real stack). A setup profile keeps it.
+
+### Event history, times and exports
+- **History** lists the events of one day, oldest or newest first, filtered by event, zone, node, sensor and real or simulated; a click on
+  a bar of *Vehicle arrivals per day* opens that day. Days are site days: 23 or 25 hours when the clocks change, and the page says so.
+  "Times in" at the top switches everything, days included, to UTC.
+- Paging lists each event once, also while events keep arriving: those that arrive late are listed at the end under their own heading. A
+  list left open across a restart of the server, or for which events were deleted meanwhile, should be refreshed.
+- **Export** (admin) as JSON lines or CSV, from History (the selection) or Admin (a range of days). It is streamed, so its size is not
+  limited by the server's memory; the browser holds the file until it is complete, so an export that breaks leaves no half file. For very
+  large ranges use the API directly: `GET /api/export?since=...&until=...&format=csv`. A CSV cell that a spreadsheet could run as a formula
+  starts with an apostrophe.
+- Every view shows when it was last loaded. If a load fails, it says why, marks what it still shows as out of date, and offers a retry.
+
 ### Saved setup profile (experimental)
 
 A setup profile is one plain TOML file with the choices of a setup, so that a reinstall or a second server or node repeats them
@@ -70,6 +86,7 @@ mqtt_port = 8883
 stack = "server"
 hosts = ["sw.lan"]
 nodes = ["porch"]
+timezone = "Europe/Berlin"  # optional
 [retention]               # days per category (ephemeral, short, standard, long, audit); 1..3650, audit at least 30
 standard = 90
 [edge]
