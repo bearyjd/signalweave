@@ -910,3 +910,25 @@ stay incomplete, and the days after are not held against the counts.
 (`scripts/init_secrets.py <secrets> --revoke <node>`), because the API holds no broker secrets.
 
 **Cost of reversing.** Low: drop the table and the three routes.
+
+### ADR-0025: A schema marker in core's database, and going back without losing confirmed events
+
+Accepted (2026-12-22, experimental). Core's database carries `schema_version` in its `settings` table (both backends). Code
+reads it before it changes anything and refuses a higher or unreadable number. No marker means version 1, the schema of 78a4267, and
+the first open writes it. The number goes up only with a change after which older code must not open the database; a table
+or index that older code can ignore does not raise it. The accounts database has no marker: the snapshot tool checks its columns.
+
+**An upgrade** (`scripts/server_upkeep.py`) stops core and the API, takes a snapshot, and starts another image. A node erases an
+event once core confirms it, so from the first confirmation by the new version the snapshot alone is not a way back. Rejected: holding
+back confirmations until the new version is judged healthy, because it needs the cooperation of the version that may be broken.
+Instead the version that is left behind is not trusted, and the old version's own snapshot tool decides: if it accepts the live
+database, that stays. If not, the snapshot is restored and every event that only the replaced database has goes through the old core's
+ingest with its first receipt time. Ingest and not a copy of rows, so that a consent withdrawal among them erases again and the
+privacy rules of the old version hold. Four columns of `events` are read (`node_id`, `event_id`, `received_at`, `body`), so they must
+keep their names and meaning in every schema, or going back across that change does not work. Settings, commands and
+audit records of the replaced database are not merged; its deletions and consent changes are listed for a person.
+
+**The tool in the image.** The snapshot tool knows the tables of its version, so each image carries its own; an image from before
+that gets the source tree's.
+
+**Cost of reversing.** Low: the marker is one row that older code ignores.

@@ -44,7 +44,7 @@ name to the certificates (repeatable; the LAN address is always included); `--no
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then copy `secrets/ca.crt` and
   `secrets/porch.password` to the Pi as in "Server plus Pi" below.
 - Ports 8443 (dashboard) and 8883 (broker) bind the LAN address found; change with `--api-port`, `--mqtt-port`. The compose project is
-  `signalweave` (`--project`). Restart later with `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d`.
+  `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
   Not run: Docker, arm64, a machine without a LAN address, a Pi.
@@ -402,7 +402,7 @@ nodes". A command that is not answered within an hour expires.
   sends a new command with the value the node reported before (never a repeat of the old command), and shows its own
   result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
   sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
-- **Upgrading an existing deployment:** run `scripts/init_secrets.py secrets` again on the server (it only adds
+- **Upgrading a deployment from before the command keys:** `scripts/server_upkeep.py upgrade` does this step. By hand: run `scripts/init_secrets.py secrets` again on the server (it only adds
   the new keys and ACL lines), then restart the broker and recreate core and the API. Core now mounts
   `secrets/commands`, so it will not start until that directory exists.
 - **Turn it on for a node:** copy `secrets/commands/<node>.key` to that node and start it with
@@ -492,7 +492,8 @@ discovery, retained), as before; nothing is sent to a cloud. Checked against the
 `ignored` while an advisory stands, so `clear` is never 1 beside `signalweave_advisories`),
 `signalweave_attention_items{node,cause}` (what a person sees, ignored items left out; the server's own items are
 `node="server"`), `signalweave_attention_ignored`, `_suppressed`, `_held`, `signalweave_maintenance_active`,
-`signalweave_maintenance_targets{node}`, `signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
+`signalweave_maintenance_targets{node}`, `signalweave_build_info{version}` (always 1; the version the running image was built with),
+`signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
 (real data, 0 or 1), `signalweave_advisories{node,cause}`, and, only when a baseline exists,
 `signalweave_rf_unusual_bands{node}` (experimental). There is no digest metric: a digest needs notification delivery,
 which is still an owner decision. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
@@ -533,7 +534,7 @@ never samples or payloads, and names no transmitter. Real readings only, last 21
 claim; it stays experimental until a real run is recorded in research/HARDWARE-BENCHMARKS.md.
 
 ## When a node does not report
-- The edge log (`journalctl -u signalweave-edge`, or `podman logs`) says why it cannot use the broker, once, and
+- The edge log (`journalctl --user -u signalweave-edge-<node>`, or `podman logs`) says why it cannot use the broker, once, and
   again when the reason changes: the name does not resolve, the connection is refused or times out, the broker's
   certificate is not accepted (wrong CA file, or an address the certificate does not list: the reason is quoted),
   or the TLS handshake works and the broker then refuses the login. When it recovers it says "the broker
@@ -667,10 +668,10 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 
 | Item says | Cause | What to do |
 |---|---|---|
-| The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl status signalweave-edge`, or `podman ps`); with only one node known, check the broker and core on the server first. |
+| The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl --user status signalweave-edge-<node>`, or `podman ps`); with only one node known, check the broker and core on the server first. |
 | Several nodes stopped reporting at about the same time | `ingest_silent` | On the server, check that the broker and core run (`podman ps`, `podman logs` on each) and restart what does not; see "When a node does not report". |
 | Two installs seem to be using this node name | `node_conflict` | Give each install its own node id in its `edge.toml`; see ADR-0016. |
-| The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl -u signalweave-edge`). |
+| The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl --user -u signalweave-edge-<node>`). |
 | The sensor's adapter reported an error | `adapter_error` | The same. |
 | The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), or that the file the sensor reads exists, then restart the edge service. |
 | The sensor cannot reach its device or source | `device_unreachable` | Check the device's cable and power, or that its network address (a camera stream, gpsd) can be reached from the node. A restart does not help until that is so. |
@@ -750,9 +751,112 @@ Zone names (letters, digits, space, `_`, `-`, starting with a letter) and band n
 checked at startup. When zones overlap, the first one listed wins, so list inner zones first. A camera
 that cannot be reached is retried with a delay that grows to one minute.
 
-## Backups
-Back up the `core-data` volume (events, accounts). Backups are copies that retention and deletion
-cannot reach: encrypt them and expire them on the same schedule.
+## Back up, restore, upgrade and roll back a server
+
+`scripts/server_upkeep.py` does each with one command, on a server that `signalweave_init.py` set up. **Tested only with
+rootless podman on amd64** (`tests/server_upkeep_smoke.sh`, a simulated edge); not with Docker, on arm64 or on a Pi, and not with a
+large database. It needs podman, podman-compose and the Python standard library. A server on PostgreSQL (experimental) is refused.
+Every command takes `--dry-run`: it prints the steps and changes nothing. If the install uses another project name or
+settings file, add `--project` and `--env-file`.
+
+Exit status 0: done. 1: refused or failed, and the server is as it was. 3: the server needs a person; the last lines say why.
+
+### Back up
+1. `python3 scripts/server_upkeep.py backup --dry-run`, then the same without `--dry-run`.
+2. Read the last lines: the directory, the number of events and accounts. `--to DIR` chooses another place than `./backups`.
+3. Copy the directory to an encrypted place on another disk. Remove old ones on schedule: retention and deletion do not reach them.
+
+Core and the dashboard stop while the files are copied (seconds for a small database); the broker keeps running, and the nodes keep
+what core has not confirmed. If a step fails, or you press Ctrl-C, the unfinished copy is removed and the server started again. If
+the script itself is killed (`kill -9`, power loss) nothing starts the server again: use the command under "After a host reboot". The
+directory that is left has no `backup.json`; `restore` refuses it and the next backup names it.
+
+| In the backup | Not in it |
+|---|---|
+| events, audit log, settings, zones pushed from the dashboard (`core.db`) | sign-in sessions (everyone signs in again) |
+| accounts (`auth.db`) | what waits in the broker (the nodes send it again) |
+| all of `secrets/`: CA key, certificates, node passwords, command keys | the spool, `edge.toml` and masks of the nodes |
+| `signalweave.env` | the image and the source tree |
+
+**It holds personal data and every key of the server.** Directories are 0700 and files 0600; nothing is encrypted. An existing
+backup is never written over.
+
+### Restore
+A restore goes into a project, secrets directory and settings file that do not exist yet. It never writes over one.
+
+1. On the machine for the server, get the source tree of the version that made the backup, or a newer one. An older one refuses the
+   database if its schema is too new.
+2. If the old server still runs, stop it: `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server down`
+   (without `-v`, which would delete the data).
+3. On a new machine:
+   `python3 scripts/server_upkeep.py restore <backup>`. Beside an existing install add `--project second --env-file second.env
+   --secrets second-secrets`. If the address or the ports differ, add `--bind <address>`, `--mqtt-port`, `--api-port`. The image that made
+   the backup is used if it is there, otherwise one is built from the source tree.
+4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
+   name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
+   with the same `--project`, `--env-file` and `--secrets`) and change the address on each node.
+5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
+   nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
+   from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep port 8883 closed
+   in the firewall until it is done.
+
+Events that core confirmed after the backup are lost: the nodes no longer have them.
+
+### Upgrade and roll back
+`signalweave_init.py` builds an image only if there is none, so running it after a source update keeps the old code. It says so.
+
+1. Update the source tree (`git pull` or a checkout of the version). Do not run `podman-compose build`.
+2. `python3 scripts/server_upkeep.py upgrade --dry-run`, then without `--dry-run`. It builds `signalweave:<version>-<commit>` while the
+   server runs, stops core and the dashboard, makes a backup as above, adds missing secret files, writes `SW_IMAGE` to
+   `signalweave.env`, starts the new image and waits (`--wait`, 180 seconds) until core and the dashboard are healthy **and** the
+   running dashboard service reports the new version. The first start after a schema change can take longer on a large database.
+3. Check the version on the dashboard (Admin, Storage, "Software version") and that the nodes report.
+4. Later, remove images you no longer need with `podman rmi signalweave:<old>`. Nothing is removed for you.
+
+Always start the stack with `--env-file signalweave.env` from then on: without it compose uses `signalweave:local`, the old code.
+
+**If the new version is not healthy** the command goes back to the image that ran before by itself and ends with status 1. By then core
+of the new version may have confirmed events, and the nodes have erased them. **None of these is dropped:**
+
+- If the old version can use the database as it is, the database stays. Nothing is replaced.
+- If it cannot (a newer schema, or damage), the backup from before the switch takes its place, and each event that is only in the
+  replaced database goes through the old version's ingest with its first receipt time. What was changed on the dashboard in between
+  is not carried over; deletions and consent changes are listed so that you can repeat them. If the old core refuses an event, the
+  command says how many. The replaced database stays in the backup directory (`replaced-<time>/`), with the logs of the new version.
+
+**To go back later**, after an upgrade that looked good: `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the
+upgrade made (it printed the command). It works the same way. Before a schema change this keeps everything; after one, the settings
+and pushed zones are those of the backup, and accounts stay as they are.
+
+**Schema version.** Core's database says which schema it has (ADR-0025). Older code refuses a newer one with one message and
+changes nothing: core and the dashboard then restart again and again with that message in `podman logs`. Use `rollback`, or start the
+newer version. Code from before the marker (2026-12-22 and earlier) does not know it and would open such a database.
+
+### After a host reboot
+**The stack does not start by itself** with rootless podman. Its containers have the restart policy `unless-stopped`, which podman
+applies only while it is running; the unit that podman ships for boot, `podman-restart.service`, starts only containers with the
+policy `always` (checked in podman 5.7.0's unit file and with the same filter; the reboot itself was not tried).
+
+1. Sign in as the user who owns the containers.
+2. `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d` in the source tree (or run
+   `python3 scripts/signalweave_init.py` again). Add `-p <project>` if the install has another name.
+3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
+
+To have it done at boot, a systemd user unit can run the command of step 2; the user also needs `loginctl enable-linger`, or
+its containers end when it signs out. This example has **not been tested**:
+
+```ini
+# ~/.config/systemd/user/signalweave-server.service, then: systemctl --user enable signalweave-server
+[Unit]
+Description=SignalWeave server
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/path/to/signalweave
+ExecStart=/usr/bin/podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d
+[Install]
+WantedBy=default.target
+```
 
 ## Ubuntu hosts: AppArmor confines the containerised broker
 Ubuntu ships a profile attached to `/usr/sbin/mosquitto`, and it also applies inside rootless
