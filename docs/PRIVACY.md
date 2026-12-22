@@ -18,7 +18,7 @@ before the capability is enabled.
 | Settings commands (which adapters were switched, zone names, who sent them, result) | Accountability and delivery | operational | 90d; also in the audit log | Admin only to send; operators can read them. Carry no sensor data. |
 | Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |
 | Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
-| Saved alert rules (event type, zone name, weekdays, hours, cooldown) and quiet hours | Banners in the open dashboard | operational | until deleted; changes also in the audit log | No free text. What matched is not stored: banners and the alert history are computed from the events on each request (ADR-0025). |
+| Saved alert rules (event type, zone name, weekdays, hours, cooldown) and quiet hours | Banners in the open dashboard | operational | until deleted; changes also in the audit log | No free text. What matched is not stored: banners and the alert history are computed from the events on each request (ADR-0027). |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 
 ## Enforced in code (tested)
@@ -37,7 +37,7 @@ before the capability is enabled.
 - The event history (any role) follows the same rules: a viewer's list, counts and filter choices leave out the event
   types only operators may see, and coordinates; asking for one by name answers as for a type that does not exist. The
   mark that continues a list is encrypted, because a plain position would tell how many hidden events lie between.
-- Saved alerts (ADR-0025) keep no record of a match, so an alert is gone with its event. A viewer is not told of a rule, a
+- Saved alerts (ADR-0027) keep no record of a match, so an alert is gone with its event. A viewer is not told of a rule, a
   match or a count about an event type only operators may see, nor about a zone that no camera reports now (it may have
   been masked). The server is never told which zones are masked.
 - Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).

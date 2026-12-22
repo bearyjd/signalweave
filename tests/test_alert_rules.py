@@ -1,4 +1,4 @@
-"""Saved alert rules (ADR-0025): what may be saved, what matches, what the history lists and who sees what.
+"""Saved alert rules (ADR-0027): what may be saved, what matches, what the history lists and who sees what.
 
 `NOW` is given to core and to the rules; only the API tests at the end use the wall clock, with data of a moment ago."""
 import json

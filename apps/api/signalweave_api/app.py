@@ -627,7 +627,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except KeyError:
             raise HTTPException(404, "no such issue") from None
 
-    # -- saved alerts (ADR-0025) -------------------------------------------
+    # -- saved alerts (ADR-0027) -------------------------------------------
     def alert_view(who: dict) -> dict:
         """What a role may know of: never an operator-only type, nor a zone that no sensor reports."""
         viewer_ = who["role"] == "viewer"

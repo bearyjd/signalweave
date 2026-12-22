@@ -1,4 +1,4 @@
-"""Time the saved alerts on a database, with no rules and with the most there can be (ADR-0025).
+"""Time the saved alerts on a database, with no rules and with the most there can be (ADR-0027).
 
     python -m signalweave_sim --days 90 --db /tmp/sim90.db
     python scripts/bench_alerts.py --db /tmp/sim90.db [--runs 15]

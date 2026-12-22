@@ -53,7 +53,7 @@ def past(core, now=NOW):
 
 # -- limits --------------------------------------------------------------------------------------------------------
 def test_the_limits_are_those_of_the_decision_record(core):
-    """ADR-0025 and the guides name these."""
+    """ADR-0027 and the guides name these."""
     assert (alertrules.LATE_H, alertrules.ENTRIES, alertrules.KEYS) == (24, 200, 20)
     for minutes in (5, 15, 30, 60, 240, 1440):
         check({**SYSTEM, "cooldown": minutes}, ())

@@ -1,4 +1,4 @@
-"""Saved alert rules, what they match now, and what they matched (ADR-0025).
+"""Saved alert rules, what they match now, and what they matched (ADR-0027).
 
 A rule covers either system problems (the needs-attention list) at a level, or activity: one registered event type,
 in a zone or anywhere, on chosen weekdays and hours of the site. It holds only members of fixed lists, numbers and

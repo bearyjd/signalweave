@@ -1,4 +1,4 @@
-"""System problems that are over, read back from the stored reports (for the alert history, ADR-0025).
+"""System problems that are over, read back from the stored reports (for the alert history, ADR-0027).
 
 The needs-attention list keeps a problem only while it stands. What is left of an earlier one is in the events: the bad
 reports a sensor sent, and the stretches in which nothing came. This replays them with the list's own thresholds and

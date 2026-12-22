@@ -911,9 +911,9 @@ stay incomplete, and the days after are not held against the counts.
 
 **Cost of reversing.** Low: drop the table and the three routes.
 
-### ADR-0025: Saved alert rules are a setting, and an alert is computed, not stored
+### ADR-0027: Saved alert rules are a setting, and an alert is computed, not stored
 
-Accepted (2026-12-22, experimental). (Two records above share the number 0022; this one took the next free number.)
+Accepted (2026-12-22, experimental). The numbers 0025 and 0026 were left for work done at the same time.
 
 **Context.** Alerts were one threshold for system problems, kept in a browser tab and lost at every reload, and they
 worked only on the Overview. Operators asked for rules that stay, that cover activity ("vehicle entered, Porch, 22:00 to
