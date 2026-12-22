@@ -6,9 +6,11 @@ Stop all writers and readers first. See docs/PI-OPERATIONS.md.
     core_snapshot.py restore SNAPSHOT NEW_FILE [--accounts]
     core_snapshot.py recover SOURCE NEW_FILE [--accounts]   as backup, for a database with a journal beside it
     core_snapshot.py changes SNAPSHOT AUDIT_SOURCE [--full] deletions, consent and retention changes made since
+    core_snapshot.py carry REPLACED RESTORED                add to RESTORED the events that only REPLACED has
 
 AUDIT_SOURCE is the replaced core database (damaged is fine, as far as its audit table can be read) or a saved
 /api/audit answer. --full adds each whole record, which names people, sensors and zones: for an admin only.
+RESTORED (a core database restored from a snapshot, not in use) is the only existing file any of these changes.
 Exit status 1: refused, failed, or something may be missing (INCOMPLETE; `recover` has then still written the file).
 """
 from __future__ import annotations
@@ -23,11 +25,13 @@ import struct
 import sys
 import tempfile
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("apps/api", "apps/core", "packages/event-schema", "packages/plugin-sdk")]
 from signalweave_api.auth import ROLES  # noqa: E402
+from signalweave_core import CoreService, storage  # noqa: E402
 from signalweave_core.service import DEFAULT_RETENTION, ROLLUP_FROM_EVENTS, sort_key  # noqa: E402
 from signalweave_events import format_ts, parse_ts  # noqa: E402
 from signalweave_events.privacy import EVENT_TYPES  # noqa: E402
@@ -37,6 +41,7 @@ TABLES = {"events", "audit", "settings", "node_commands", "node_command_meta", "
 ACCOUNT_TABLES = {"users": ["name", "role", "salt", "hash"], "sessions": ["token_hash", "name", "expires"],
                   "failures": ["key", "at"]}
 SIDECARS = ("-wal", "-shm", "-journal")
+SCHEMA_VERSION = getattr(storage, "SCHEMA_VERSION", 1)  # code from before the marker is version 1 (ADR-0026)
 STAGING = ".sw-copy-"  # a killed run leaves one of these, with a copy of the data in it
 
 
@@ -58,6 +63,10 @@ def verify_db(db):
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise Refused("integrity check failed")
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "settings" in tables:
+        row = db.execute("SELECT value FROM settings WHERE key='schema_version'").fetchone()
+        if row and not (str(row[0]).isdigit() and int(row[0]) <= SCHEMA_VERSION):
+            raise Refused("a newer version of SignalWeave wrote this database")
     if not TABLES <= tables or not db.execute(
             "SELECT 1 FROM settings WHERE key='rollup_weather' AND value='1'").fetchone():
         raise Refused("requires a current, fully initialized core")
@@ -418,6 +427,38 @@ def changes(taken: Path, source: Path, *, full: bool = False) -> tuple[list[str]
     return lines, list(dict.fromkeys(doubts)), notes
 
 
+def carry(source: Path, target: Path) -> tuple[dict[str, int], list[str], tuple]:
+    """Add to `target`, a restored snapshot that nothing uses, the events that `source`, the database it stands in
+    for, has and it lacks. The nodes no longer have them. Each goes through core's own ingest with the time it was
+    first received, as if its node had sent it again: a consent withdrawal among them erases again, and what the
+    privacy rules refuse stays out. `source` may be of a newer schema: only four columns are read.
+    (counts, doubts, what the verification of the result found)"""
+    snapshot(target)
+    counts = {"accepted": 0, "duplicate": 0, "rejected": 0, "deferred": 0}
+    with readable(source, target.parent) as (db, doubts, _):
+        core = CoreService(str(target), node_rate=0)
+        try:
+            core.throwaway_data()  # flushed once, below
+            try:
+                for node, event, received, body in db.execute(
+                        "SELECT node_id, event_id, received_at, body FROM events ORDER BY rowid"):
+                    if not core.db.execute("SELECT 1 FROM events WHERE node_id=? AND event_id=?",
+                                           (node, event)).fetchone():
+                        counts[core.ingest(body, parse_ts(received))] += 1
+            except sqlite3.DatabaseError:
+                doubts.append("part of the events of the replaced database cannot be read")
+            left_out = counts["rejected"] + counts["deferred"]
+            if left_out:
+                doubts.append(f"core refused {left_out} of the events")
+            core.audit(datetime.now(timezone.utc), "restore.carried", {"events": counts["accepted"],
+                                                                       "refused": left_out})
+        finally:
+            core.close()
+    with target.open("rb") as f:
+        os.fsync(f.fileno())
+    return counts, doubts, snapshot(target)
+
+
 def _is_time(value) -> bool:
     try:
         return bool(parse_ts(value))
@@ -434,14 +475,17 @@ def _before(when, limit) -> bool:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=["backup", "verify", "restore", "recover", "changes"])
+    parser.add_argument("action", choices=["backup", "verify", "restore", "recover", "changes", "carry"])
     parser.add_argument("source", type=Path)
-    parser.add_argument("target", type=Path, nargs="?", help="new file, or for `changes` the audit source")
+    parser.add_argument("target", type=Path, nargs="?",
+                        help="new file; for `changes` the audit source, for `carry` the restored one")
     parser.add_argument("--accounts", action="store_true", help="the file is the accounts database (auth.db)")
     parser.add_argument("--full", action="store_true", help="changes: also print the records, with the names in them")
     args = parser.parse_args()
     if (args.action == "verify") != (args.target is None):
         parser.error("backup, restore and recover need a new file, changes an audit source, verify only the file")
+    if args.action == "carry" and args.accounts:
+        parser.error("carry is for the core database")
     if args.action == "changes" and args.accounts:
         parser.error("account changes are not audited: compare the account list by hand")
     if args.full and args.action != "changes":
@@ -453,6 +497,9 @@ def main():
     try:
         if args.action == "changes":
             lines, doubts, notes = changes(args.source, args.target, full=args.full)
+        elif args.action == "carry":
+            counts, doubts, result = carry(args.source, args.target)
+            print(f"{counts['accepted']} events carried over")
         elif args.action == "recover":
             result, doubts, notes = recover(args.source, args.target, accounts=args.accounts)
         else:

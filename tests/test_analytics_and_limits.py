@@ -1,5 +1,8 @@
 """Analytics added for the brief (weekly, weather, zones, presence), plus audit pruning and rate limits."""
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -97,6 +100,7 @@ def test_viewers_cannot_see_who_is_home(tmp_path):
     assert len(operator.get("/api/events?prefix=presence.").json()) == 2
     storage = operator.get("/api/storage").json()
     assert storage["database_bytes"] > storage["warn_bytes"] == 1
+    assert storage["version"] == "unknown"  # not built as an image
     assert {"arrivals_by_week", "weather", "zones"} <= viewer.get("/api/summary").json().keys()
 
 
@@ -315,3 +319,12 @@ def test_baseline_with_no_required_history_does_not_crash():
     from signalweave_analytics.baseline import detect_anomalies
     out = detect_anomalies({"2026-01-01": 1, "2026-01-08": 1, "2026-01-15": 5}, min_history=0)
     assert [r["status"] for r in out][0] == "insufficient_data" and out[-1]["baseline"] == 1
+
+
+@pytest.mark.parametrize("given, shown", [("0.0.1-0123456789ab", "0.0.1-0123456789ab"), ("", "unknown"),
+                                          ('x"} 1\nevil 2', "unknown"), ("a" * 65, "unknown")])
+def test_the_version_of_the_image_is_reported_only_in_a_plain_form(given, shown):
+    done = subprocess.run([sys.executable, "-c", "from signalweave_api.app import VERSION; print(VERSION)"], text=True,
+                          capture_output=True, timeout=60, env={**os.environ, "SW_VERSION": given,
+                                                                "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert done.stdout.strip() == shown, done.stderr

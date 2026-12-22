@@ -65,6 +65,9 @@
   (`gcc -O2 -o ~/overnight/bin/rxbench rxbench.c -lbladeRF`) and a venv at `~/sw-venv`; see docs/PI-CHECKLIST.md.
 - Container backend for plugins: `tests/container_backend_smoke.sh` (podman; builds `signalweave:plugincont`, needs the
   Dockerfile's base layers cached; run with PYTHONPATH set to the packages) after changing the container code in `isolated.py`.
+- Server backup, upgrade, rollback and restore: `tests/server_upkeep_smoke.sh` (podman, about 10 minutes, ports 28701/28702, builds and
+  removes `signalweave:upkeep-smoke-*`). Run it after changing `scripts/server_upkeep.py`, `core_snapshot.py`, `storage.py`, the image or the
+  compose file. Never test `scripts/server_upkeep.py` on a real install: it stops the server.
 - Isolated plugins: `tests/container_plugin_smoke.sh` and, for the full TLS stack, `tests/compose_plugin_smoke.sh`
   (podman, ports 28401/28402). Run them after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 

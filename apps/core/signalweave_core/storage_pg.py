@@ -26,7 +26,7 @@ from typing import Any
 import psycopg
 import psycopg.conninfo
 
-from .storage import StoredStateUnreadable, _checked
+from .storage import SCHEMA_KEY, SCHEMA_VERSION, StoredStateUnreadable, _checked, check_schema
 
 log = logging.getLogger("signalweave.core")
 
@@ -266,10 +266,19 @@ class PgStorage:
             with self.connection:  # concurrent openers (core, API) take turns creating the schema
                 self.connection.begin()
                 self.connection.execute("SELECT pg_advisory_xact_lock(?)", (LOCKS["schema"],))
+                mark = check_schema(self._marker())  # before anything is changed
                 self.connection.execute(PG_SCHEMA)
+                if mark:
+                    self.connection.execute(self.upsert_setting_sql, (SCHEMA_KEY, str(SCHEMA_VERSION)))
         except BaseException:
             self.connection.close()
             raise
+
+    def _marker(self) -> str | None:
+        if self.connection.execute("SELECT to_regclass('settings')").fetchone()[0] is None:
+            return None
+        row = self.connection.execute("SELECT value FROM settings WHERE key=?", (SCHEMA_KEY,)).fetchone()
+        return row[0] if row else None
 
     def is_fault(self, exc: BaseException) -> bool:
         """As SqliteStorage.is_fault. Two exceptions to the class of the error: a value over a limit of the server

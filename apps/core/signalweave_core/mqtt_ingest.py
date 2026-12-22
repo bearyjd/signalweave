@@ -28,6 +28,7 @@ from .advisories import disk_warn_bytes
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import MAX_PAYLOAD, CoreService
+from .storage import SchemaTooNew
 from .storagewatch import LossClock, StorageWatch
 
 SESSION_EXPIRY_S = 7 * 24 * 3600
@@ -123,9 +124,12 @@ def run() -> None:
     env = os.environ
     READY_FILE.unlink(missing_ok=True)  # before the database, which may be what fails
     warn_bytes, free_warn = int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000, disk_warn_bytes(env)
-    core = CoreService(env.get("SW_DB_PATH", "/data/core.db"), profile=env.get("SW_PROFILE", "production"),
-                       max_future_s=float(env.get("SW_MAX_FUTURE_S", "3600")),
-                       node_rate=float(env.get("SW_NODE_RATE", "50")))
+    try:
+        core = CoreService(env.get("SW_DB_PATH", "/data/core.db"), profile=env.get("SW_PROFILE", "production"),
+                           max_future_s=float(env.get("SW_MAX_FUTURE_S", "3600")),
+                           node_rate=float(env.get("SW_NODE_RATE", "50")))
+    except SchemaTooNew as exc:
+        sys.exit(f"core did not start: {exc}")
     watch, loss_clock, subscribed = StorageWatch(core), LossClock(core), []
     keys_dir = Path(env["SW_COMMAND_KEYS_DIR"]) if env.get("SW_COMMAND_KEYS_DIR") else None
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="sw-core", protocol=mqtt.MQTTv5)

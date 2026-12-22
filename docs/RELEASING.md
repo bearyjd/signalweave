@@ -5,9 +5,11 @@ the first run on `main` passed all four jobs (dependencies, test, stack, image; 
 
 1. Set `version` in `pyproject.toml` and note user-visible changes (event schema changes need a new
    schema version and a migration, see EVENT-SCHEMA.md).
+   If older code must not open a database that this version wrote, raise `SCHEMA_VERSION` in
+   `apps/core/signalweave_core/storage.py` (ADR-0026): `server_upkeep.py` then goes back through the backup.
 2. `ruff check .` and `pytest tests`.
 3. `tests/compose_smoke.sh` (with `BROKER_RESTART=1`), `tests/compose_secure_smoke.sh`,
-   `tests/compose_profiles_smoke.sh`, and `tests/dashboard_smoke.py` against a running API
+   `tests/compose_profiles_smoke.sh`, `tests/server_upkeep_smoke.sh` (upgrade, failed upgrade, rollback, restore), and `tests/dashboard_smoke.py` against a running API
    whose data includes vehicle arrivals (without any, it fails).
 4. Check for known vulnerabilities:
    `uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip`.
@@ -38,6 +40,13 @@ tests/compose_profiles_smoke.sh
 tests/container_plugin_smoke.sh
 tests/compose_plugin_smoke.sh
 ```
+
+### The version of an image
+The build argument `SW_VERSION` becomes the version that the API reports. `server_upkeep.py upgrade` and `signalweave_init.py` pass
+`<version in pyproject.toml>-<commit>`, with the time added for a tree with changes that are not committed. Other builds say `unknown`.
+In the Dockerfile a `RUN` stands between the `ARG` and the `ENV`: with podman 5.7.0 the `ENV` alone came from the build cache with the
+version of an earlier build. The image also has `scripts/core_snapshot.py`, so that a backup is made and checked by the tool
+that belongs to the database.
 
 ## arm64
 **The arm64 image is only partly verified**: it builds in GitHub CI under QEMU (2026-12-16); it has not been built or run here or on a Pi.

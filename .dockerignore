@@ -6,5 +6,6 @@
 !apps
 !adapters
 !simulations
+!scripts/core_snapshot.py
 **/__pycache__
 !infrastructure/docker/requirements-*.txt

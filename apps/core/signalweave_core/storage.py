@@ -23,6 +23,30 @@ class StorageNotSupported(ValueError):
     """The requested backend does not exist in this build."""
 
 
+# The form of core's database (ADR-0026). Raise it with a change after which older code must not open the database: a
+# column that changes, or a table or trigger that older code would leave wrong. A new table or index that older code
+# can ignore does not need it. A database without a marker was written before there was one, and is version 1.
+SCHEMA_VERSION = 1
+SCHEMA_KEY = "schema_version"  # in the `settings` table
+
+
+class SchemaTooNew(ValueError):
+    """The database was written by newer code. The message is a fixed text with whole numbers, safe to print."""
+
+
+def check_schema(stored: str | None) -> bool:
+    """`stored`: the marker, or None if there is none. True if it has to be written. Raises SchemaTooNew."""
+    if stored is None:
+        return True
+    version = int(stored) if stored.isascii() and stored.isdigit() and len(stored) < 10 else None
+    if version is None or version > SCHEMA_VERSION:
+        raise SchemaTooNew(
+            f"this database has schema version {'unknown' if version is None else version} and this version of "
+            f"SignalWeave reads up to {SCHEMA_VERSION}: a newer version wrote it. Nothing was changed. Start the newer "
+            "version again, or go back with scripts/server_upkeep.py rollback (docs/DEPLOYMENT.md)")
+    return version < SCHEMA_VERSION
+
+
 class StoredStateUnreadable(Exception):
     """A record core itself wrote cannot be read back: the store is damaged, whatever event was being handled."""
 
@@ -97,9 +121,27 @@ class SqliteStorage:
     def __init__(self, path: str, schema: str, *, check_same_thread: bool = True):
         self.path = path
         self.connection = sqlite3.connect(path, timeout=10, check_same_thread=check_same_thread)
-        self.connection.execute("PRAGMA journal_mode=WAL")
-        self.connection.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not just unlinked
-        self.connection.executescript(schema)
+        try:
+            mark = check_schema(self._marker())  # before anything is changed
+            self.connection.execute("PRAGMA journal_mode=WAL")
+            self.connection.execute("PRAGMA secure_delete=ON")  # deleted rows are overwritten, not just unlinked
+            self.connection.executescript(schema)
+            if mark and self._has_settings():
+                with self.connection:
+                    self.connection.execute(self.upsert_setting_sql, (SCHEMA_KEY, str(SCHEMA_VERSION)))
+        except BaseException:
+            self.connection.close()
+            raise
+
+    def _has_settings(self) -> bool:
+        return bool(self.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone())
+
+    def _marker(self) -> str | None:
+        if not self._has_settings():
+            return None
+        row = self.connection.execute("SELECT value FROM settings WHERE key=?", (SCHEMA_KEY,)).fetchone()
+        return str(row[0]) if row else None
 
     def is_fault(self, exc: BaseException) -> bool:
         return sqlite_is_fault(exc)

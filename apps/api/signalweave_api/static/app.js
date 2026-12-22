@@ -946,7 +946,7 @@ async function admin() {
   if (commands.some((c) => c.state === "pending")) poll = setTimeout(pollPending, 3000);
   const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
   const low = storage.free_disk_bytes !== null && storage.free_disk_bytes < storage.free_warn_bytes;
-  table($("#storage"), ["Item", "Value"], [["Database, in use", mb(storage.used_bytes)],
+  table($("#storage"), ["Item", "Value"], [["Software version", storage.version ?? "unknown"], ["Database, in use", mb(storage.used_bytes)],
     ...(storage.reusable_bytes === null ? [] : [["Freed by deletions, for new events", mb(storage.reusable_bytes)], ["Database file", mb(storage.database_bytes)]]),
     ...(storage.free_disk_bytes === null ? [] : [["Free on the server's disk", el("td", `${mb(storage.free_disk_bytes)}${low ? " (low)" : ""}`, low ? "bad" : "")]]),
     ...Object.entries(storage.events_by_type)]);

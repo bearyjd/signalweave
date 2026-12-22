@@ -63,6 +63,9 @@ the broker. Follow the site's deletion and withdrawal policy for remaining data 
 
 ## Back up and restore the SQLite core
 
+On a server in containers, use [`scripts/server_upkeep.py`](DEPLOYMENT.md#back-up-restore-upgrade-and-roll-back-a-server): it does
+these steps, for the accounts, secrets and settings too. This section is for single files and for repair.
+
 Stop **all** core, API and maintenance processes. Use a cleanly closed SQLite database on a trusted
 local filesystem. `backup` refuses a `-wal`, `-shm` or `-journal` file beside it. Never delete these to get past the
 check: they can hold stored events. Use `recover` instead of `backup`. It reads both and writes one new, verified file.

@@ -35,6 +35,48 @@ Use an admin account. Record the approved scope and UTC interval without copying
 
 During deletion, let active readers finish. SQLite journal cleanup can wait for readers. If a request times out, check the audit record and remaining count before retrying. Check the audit chain after the operation. A passing chain check alone cannot detect a missing tail. Escalate a failed check and preserve the database for review. Do not edit the audit table.
 
+## Back up, upgrade and restart the server
+
+Tested only with rootless podman on amd64. Details, and what a backup leaves out: [Deployment](DEPLOYMENT.md#back-up-restore-upgrade-and-roll-back-a-server).
+Run the commands in the source tree, as the user who owns the containers. Leave the nodes running: they keep what is not confirmed. Try each
+with `--dry-run` first.
+
+**Backup** (weekly, and before any change to the host)
+
+1. `python3 scripts/server_upkeep.py backup`. The dashboard is away while it copies.
+2. Check that it ends with `Backup complete` and that the number of events looks right.
+3. Move the directory to the encrypted backup disk. It holds personal data and all keys. Dispose of backups older than the site's rules allow.
+
+**Restore on a new or repaired machine**
+
+1. Stop the old server if it still runs.
+2. `python3 scripts/server_upkeep.py restore <backup>`. It refuses to write over an existing install.
+3. Sign in and check the audit chain. Repeat the deletions, withdrawals, and account and retention changes made since the backup.
+4. Check that every node reports. Record that events confirmed after the backup are lost.
+
+**Upgrade**
+
+1. Update the source tree, then run `python3 scripts/server_upkeep.py upgrade`. It makes its own backup.
+2. `Upgrade complete`: check the software version under Admin, Storage, and that every node reports. Keep the backup until you are sure.
+3. `The upgrade failed, and the server runs ... again`: nothing is lost. Repeat any deletion or consent change that the output lists.
+   Send the logs named there to whoever maintains the software, after reading them.
+
+**Rollback** (the new version runs, but you do not want it)
+
+1. `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the upgrade made.
+2. Read the output: it says whether the database stayed as it was. If it was replaced, repeat the changes that it lists.
+   `The rollback was not done, and the server runs as before`: mend the reason it gives (often a full disk) and run it again.
+3. Check the software version and the nodes.
+
+**After a host reboot** the server does not start by itself.
+
+1. `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d`
+2. `podman ps`: three containers, all `healthy` after about a minute. Then check that the nodes report and their backlogs fall.
+
+**Do not press Ctrl-C twice or close the window** while a command runs: it first brings the server back, which can take some minutes.
+
+**If a command ends with `THE SERVER NEEDS ATTENTION`**: leave the nodes running, delete nothing, and follow the lines below that text.
+
 ## Recover the database
 
 The full steps with the commands are in [Pi operations](PI-OPERATIONS.md#back-up-and-restore-the-sqlite-core). In all three cases leave the edge nodes

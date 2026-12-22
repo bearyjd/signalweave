@@ -18,8 +18,16 @@ COPY packages packages
 COPY apps apps
 COPY adapters adapters
 COPY simulations simulations
+# the snapshot tool of this very version, for scripts/server_upkeep.py
+COPY scripts/core_snapshot.py scripts/core_snapshot.py
 ENV PYTHONPATH=/app/packages/event-schema:/app/packages/plugin-sdk:/app/packages/analytics:/app/apps/edge:/app/apps/core:/app/apps/api:/app/apps/lab:/app/adapters/gps:/app/adapters/sdr:/app/adapters/vision:/app/adapters/environment:/app/simulations
 # The presence adapter additionally needs `iproute2` and host networking; run it on bare metal.
 RUN useradd -r -u 10001 signalweave && mkdir /data && chown signalweave /data
+# last, so that a new version number alone rebuilds nothing above; the API reports it
+# The RUN is needed: podman's build cache compares build arguments only for RUN, so an ENV alone kept the version of an
+# earlier build.
+ARG SW_VERSION=unknown
+RUN test -n "${SW_VERSION}"
+ENV SW_VERSION=${SW_VERSION}
 USER signalweave
 VOLUME /data
