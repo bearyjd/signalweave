@@ -314,7 +314,9 @@ def test_a_forgotten_node_is_not_a_connected_one(core):
     steps, step, out = got(core)
     assert not steps["node"] and step["step"] == "node" and out["cameras"] == []
     put(core, "yard-gps", "gps.fix", {"fix": "3d"}, node="yard", synthetic=True)
-    assert not got(core)[0]["real_sensor"]  # what the forgotten node delivered does not count for another one
+    steps, step, _ = got(core)
+    assert not steps["real_sensor"]  # what the forgotten node delivered does not count for another one
+    assert "Every sensor is simulated" in step["text"] and "yard" in step["text"]
 
 
 def test_the_commands_are_ones_the_edge_accepts(tmp_path, monkeypatch, capsys):

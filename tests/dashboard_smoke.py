@@ -1109,6 +1109,7 @@ def overtaken_loads(page, tab) -> None:
         held.clear()
         page.route(path, held.append)
         page.click("#reload")
+        wait_for(1)  # each load asks for the summary first: begun together, the second can get here before the first
         page.click("#reload")
         wait_for(2)
         answer_first(path)
