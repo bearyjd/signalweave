@@ -916,7 +916,7 @@ stay incomplete, and the days after are not held against the counts.
 Accepted (2026-12-22, experimental). The numbers 0025 and 0026 were left for work done at the same time.
 
 **Context.** Alerts were one threshold for system problems, kept in a browser tab and lost at every reload, and they
-worked only on the Overview. Operators asked for rules that stay, that cover activity ("vehicle entered, Porch, 22:00 to
+worked only on the Overview. The work plan asks for rules that stay, that cover activity ("vehicle entered, Porch, 22:00 to
 06:00, weekdays"), and for a list of what matched while nobody was looking. A log of matches would be a second store of
 who moved where, with a retention, a deletion and an export of its own.
 
