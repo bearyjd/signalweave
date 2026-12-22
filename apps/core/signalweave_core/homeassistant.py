@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -14,7 +15,7 @@ from zoneinfo import ZoneInfo
 from signalweave_analytics import arrivals_by_day, baseline_drift, incomplete_days, local_time
 from signalweave_events import format_ts
 
-from .advisories import drift_item, restart_loops
+from .advisories import cert_items, drift_item, restart_loops
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import CoreService
@@ -84,7 +85,7 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
     values |= {"attention_errors": report["counts"]["error"], "attention_warnings": report["counts"]["warning"],
                "in_maintenance": report["counts"]["maintenance"],
                "restart_loops": len(loops)}
-    values["advisories"] = len(loops) + len(drift_item(drift_for(core, now, tz)))
+    values["advisories"] = len(loops) + len(drift_item(drift_for(core, now, tz))) + len(cert_items(os.environ, now))
     out = []
     for key, name in {**SENSORS, **ATTENTION_SENSORS}.items():
         uid = f"signalweave_{key}"

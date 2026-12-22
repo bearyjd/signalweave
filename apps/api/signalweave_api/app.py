@@ -498,7 +498,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         out = att.report(ref)
         quiet = att.silent_nodes() | {m["node"] for m in out["maintenance"] if m["node"] and m["sensor"] is None}
         out["advisories"] = (advisories.restart_loops(c.node_status(ref), quiet)
-                             + advisories.drift_item(slow_checks(c)["drift"]))
+                             + advisories.drift_item(slow_checks(c)["drift"])
+                             + advisories.cert_items(os.environ, now()))
         return out
 
     @app.get("/api/attention")

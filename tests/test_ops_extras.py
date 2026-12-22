@@ -144,7 +144,8 @@ def test_a_bool_or_text_is_not_a_count():
 
 
 def test_the_causes_are_closed_and_documented():
-    assert ADVISORY_CAUSES == {"baseline_drift", "restart_loop"} and not ADVISORY_CAUSES & ATTENTION_CAUSES
+    assert ADVISORY_CAUSES == {"baseline_drift", "restart_loop", "cert_expiring"}
+    assert not ADVISORY_CAUSES & ATTENTION_CAUSES
     doc = (ROOT / "docs/EVENT-SCHEMA.md").read_text()
     for cause in ADVISORY_CAUSES:
         assert f"`{cause}`" in doc

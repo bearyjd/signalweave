@@ -10,11 +10,18 @@ node wrote reaches it.
 * `restart_loop`: the node's own latest status says that it was started again after an unclean stop at least
   `RESTART_LOOP_AT` times in the last 30 minutes (the edge's loop guard, apps/edge/signalweave_edge/restart_guard.py).
   Left out for a node that is silent (its `node_offline` item says so; the last report is not news) or in maintenance.
+* `cert_expiring`: one of the public certificates named by `SW_WATCH_CERT_CA`, `_API` or `_BROKER` ends within
+  `CERT_WARN_DAYS` days, or has ended. A file that cannot be read says nothing here (`signalweave_init.py --check`
+  and the TLS handshake both report it).
 * `baseline_drift`: see signalweave_analytics.drift; computed by the API from the daily arrivals.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
+import ssl
+from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 from signalweave_events.privacy import ADVISORY_CAUSES
@@ -59,3 +66,36 @@ def drift_item(drift: dict[str, Any]) -> list[dict[str, Any]]:
         return []
     return [_item(None, "baseline_drift", drift["text"], drift["fix"], experimental=True,
                   direction=drift["direction"])]
+
+
+CERT_WARN_DAYS = 30
+_REISSUE = "On the server, run scripts/signalweave_init.py --reissue-certs, which restarts the stack with new ones."
+# env name -> (what it is, the one thing to do)
+_CERTS = {
+    "SW_WATCH_CERT_CA": ("CA", "Plan a new CA: every node and browser needs the new one (docs/DEPLOYMENT.md, "
+                               "Certificate expiry)."),
+    "SW_WATCH_CERT_API": ("dashboard", _REISSUE),
+    "SW_WATCH_CERT_BROKER": ("broker", _REISSUE),
+}
+
+
+def _ends(path: str) -> datetime | None:
+    try:  # the standard library's own reader of a PEM file; it has no public name
+        text = ssl._ssl._test_decode_cert(path)["notAfter"]
+        return datetime.fromtimestamp(ssl.cert_time_to_seconds(text), timezone.utc)
+    except Exception as exc:  # noqa: BLE001 - an extra check must never take the list down with it
+        logging.getLogger("signalweave.core").warning("cannot read a watched certificate: %s", type(exc).__name__)
+        return None
+
+
+def cert_items(env: Mapping[str, str], wall: datetime) -> list[dict[str, Any]]:
+    """`wall`: the real clock, which is what a TLS handshake judges a certificate by."""
+    out = []
+    for key, (name, fix) in _CERTS.items():
+        ends = _ends(env[key]) if env.get(key) else None
+        if ends is None or (ends - wall).total_seconds() > CERT_WARN_DAYS * 86400:
+            continue
+        verb = "expired" if ends <= wall else "expires"
+        item = _item(None, "cert_expiring", f"The {name} certificate {verb} on {ends:%Y-%m-%d}.", fix)
+        out.append(item | {"id": advisory_id(name, "cert_expiring")})
+    return out

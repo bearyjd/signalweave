@@ -773,3 +773,17 @@ are stored, and when each consent ends. Admins get "Privacy controls" on the Adm
 - *Forget* deletes events for a time range, a sensor or a zone. Press Count first (nothing is changed or logged), then
   Forget; the deletion is refused if the count changed in between and is recorded in the audit log as `privacy.forgotten`.
   Backups made earlier still hold the data.
+
+## Certificate expiry
+
+The dashboard warns ("Worth a look") 30 days before the CA, dashboard or broker certificate ends. The dashboard and
+broker certificates last 825 days: `python3 scripts/signalweave_init.py --reissue-certs` replaces them and keeps the CA.
+The CA lasts 1825 days and nothing renews it: a new CA means a new secrets directory's `ca.crt` on every node and in
+every browser that trusts it. Plan it before the warning.
+
+## Looking after nodes
+
+- **Forget** (Admin, Nodes table): hides an offline node until it sends anything again. Events are kept. Its broker
+  login still works; to revoke it run `python3 scripts/init_secrets.py secrets --revoke <node>` and restart the broker.
+- **What can I see**: what core has on record about a node. It cannot see the node or the network.
+- **Sensors, last 24 hours** (Overview): by when core received, so a backlog delivered late shows the outage as silent.

@@ -57,9 +57,14 @@ services:
       SW_TIMEZONE: "${SW_TIMEZONE:-UTC}"
       SW_NODE_RATE: "${SW_NODE_RATE:-50}"     # messages per second accepted from one node; 0 = no limit
       SW_DB_WARN_MB: "${SW_DB_WARN_MB:-2048}"
+      SW_WATCH_CERT_CA: /run/sw/ca.crt     # public certificates only: warn before they expire
+      SW_WATCH_CERT_API: /run/sw/api.crt
+      SW_WATCH_CERT_BROKER: /run/sw/broker.crt
     volumes:
       - core-data:/data
       - ${SW_SECRETS:-./secrets}/ca.crt:/run/sw/ca.crt:ro
+      - ${SW_SECRETS:-./secrets}/api.crt:/run/sw/api.crt:ro
+      - ${SW_SECRETS:-./secrets}/broker.crt:/run/sw/broker.crt:ro
       - ${SW_SECRETS:-./secrets}/core.password:/run/sw/password:ro
       - ${SW_SECRETS:-./secrets}/commands:/run/sw/commands:ro
     healthcheck:
@@ -83,6 +88,9 @@ services:
       SW_ALLOWED_HOSTS: "localhost,127.0.0.1,api,${SW_HOSTNAME:-localhost}"
       SW_TIMEZONE: "${SW_TIMEZONE:-UTC}"
       SW_METRICS_TOKEN_FILE: /run/sw/metrics-token
+      SW_WATCH_CERT_CA: /run/sw/ca.crt
+      SW_WATCH_CERT_API: /run/sw/api.crt
+      SW_WATCH_CERT_BROKER: /run/sw/broker.crt
       SW_DB_WARN_MB: "${SW_DB_WARN_MB:-2048}"
     volumes:
       - core-data:/data
@@ -90,6 +98,7 @@ services:
       - ${SW_SECRETS:-./secrets}/api.key:/run/sw/api.key:ro
       - ${SW_SECRETS:-./secrets}/ca.crt:/run/sw/ca.crt:ro
       - ${SW_SECRETS:-./secrets}/metrics-token:/run/sw/metrics-token:ro
+      - ${SW_SECRETS:-./secrets}/broker.crt:/run/sw/broker.crt:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import ssl,urllib.request as u; u.urlopen('https://127.0.0.1:8080/api/health', context=ssl.create_default_context(cafile='/run/sw/ca.crt'), timeout=3)"]
       interval: 10s
