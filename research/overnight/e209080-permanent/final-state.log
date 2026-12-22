@@ -1,0 +1,4 @@
+throttled=0x0
+  libbladeRF version:         2.6.0-0.2025.10-2
+  Firmware version:           2.6.0-git-09c82087
+  FPGA version:               0.16.0 (configured by USB host)

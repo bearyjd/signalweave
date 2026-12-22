@@ -1,0 +1,5 @@
+frame (480, 640, 3), first frame after 1.1 s, frames detected 474 = 7.9/s
+detect ms median 44.1 p95 72.5; poll ms max 1
+brightness 0-255: min 22 median 83 max 87
+detections {'person': 9, 'package': 1}; events {'vision.person.entered': 1}; errors {}
+CPU 111% of one core, peak RSS 118 MB, health stopped

@@ -1,0 +1,103 @@
+{
+  "finished": "2026-12-20T23:50:25Z",
+  "host": "user@192.168.1.184",
+  "pi_start": {
+    "arm_hz": 1500019456,
+    "epoch": 1797810411,
+    "ext5v_v": 5.1389,
+    "load1": 0.07,
+    "temp_c": 47.7,
+    "throttled": 0
+  },
+  "quick": true,
+  "run_id": "20261220T234640Z-quick",
+  "stages": {
+    "b8_b10": {
+      "events_produced": 89,
+      "finished": "2026-12-20T23:50:23Z",
+      "not_run": "pulling the network cable (needs a person at the cable or sudo for `ip link`)",
+      "seconds": 207,
+      "status": "PASS",
+      "steps": [
+        {
+          "acked_missing": 0,
+          "examples": [],
+          "in_core": 52,
+          "ok": true,
+          "produced": 52,
+          "produced_missing": 0,
+          "step": "baseline"
+        },
+        {
+          "backlog_before": 0,
+          "backlog_during": 8,
+          "delivery": {
+            "acked_missing": 0,
+            "examples": [],
+            "in_core": 64,
+            "ok": true,
+            "produced": 64,
+            "produced_missing": 0
+          },
+          "drained_after_s": 5,
+          "kill_edge": false,
+          "label": "outage 1",
+          "ok": true,
+          "reasons": []
+        },
+        {
+          "backlog_before": 0,
+          "backlog_during": 15,
+          "delivery": {
+            "acked_missing": 0,
+            "examples": [],
+            "in_core": 80,
+            "ok": true,
+            "produced": 80,
+            "produced_missing": 0
+          },
+          "drained_after_s": 5,
+          "kill_edge": true,
+          "label": "outage 2 + edge SIGKILL",
+          "ok": true,
+          "reasons": []
+        },
+        {
+          "acked_missing": 0,
+          "examples": [],
+          "in_core": 89,
+          "ok": true,
+          "produced": 89,
+          "produced_missing": 0,
+          "step": "final"
+        }
+      ],
+      "title": "B8/B10 broker outages and edge kill"
+    },
+    "preflight": {
+      "finished": "2026-12-20T23:46:56Z",
+      "first_sample": {
+        "arm_hz": 1500019456,
+        "epoch": 1797810411,
+        "ext5v_v": 5.1389,
+        "load1": 0.07,
+        "temp_c": 47.7,
+        "throttled": 0
+      },
+      "pi": [
+        "pico",
+        "up 4 days, 20 hours, 1 minute",
+        "throttled=0x0",
+        "temp=47.7'C",
+        "/dev/mmcblk0p2  117G  6.8G  106G   7% /",
+        "rxbench-ok",
+        "venv-ok",
+        "1"
+      ],
+      "seconds": 16,
+      "status": "PASS",
+      "title": "preflight checks"
+    }
+  },
+  "started": "2026-12-20T23:46:40Z"
+}
