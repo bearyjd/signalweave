@@ -90,6 +90,7 @@ ROUTES = [
     ("GET", "/api/summary", ("days", "tz", "source"), (), (), "viewer"),
     ("GET", "/api/digest", ("tz", "hours", "source"), (), (), "viewer"),
     ("GET", "/api/progress", ("days", "tz", "source"), (), (), "viewer"),
+    ("GET", "/api/setup", ("tz",), (), (), "admin"),
     ("GET", "/api/rf", ("hours", "source"), (), (), "viewer"),
     ("GET", "/api/audit", ("limit",), (), (), "admin"),
     ("GET", "/api/history", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "order",

@@ -43,9 +43,11 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
+from signalweave_analytics.progress import DETECTOR_ASK, DETECTOR_COMMAND
 from signalweave_core import CoreService, advisories, history, nodecare, opsmetrics, privacy_surface
 from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
 from signalweave_core.attention import reference as attention_reference
+from signalweave_core.checklist import checklist
 from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
 from signalweave_core.suggest import NOTE as SUGGEST_NOTE
@@ -303,6 +305,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
         return history.choices(c, history.Selection(when[0], when[1], exclude=hidden))
 
+    def said_to(role: str, text: str) -> str:
+        """A fixed sentence without the command only an admin could run."""
+        return text if role == "admin" else text.replace(DETECTOR_COMMAND, DETECTOR_ASK)
+
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
 
@@ -399,6 +405,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         nd = needs_detector(c, syn)
         out = (not_measured_digest(z, now=reference(c), hours=hours) if nd else
                build_digest(a["evs"], z, now=reference(c), outage_list=a["outages"], first_day=first, hours=hours))
+        out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
         counts = c.synthetic_counts(a["since"])
         return {"source": source, "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
                 "experimental": True, "needs_detector": nd, **out}
@@ -423,6 +430,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone(tz_override), SOURCES[source]
         a = analysis(c, days, z, syn)
         out = progress_of(c, a, z, syn)
+        out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
         counts = c.synthetic_counts(a["since"])
         weather_counts = c.synthetic_counts(a["since"], "weather.")
         total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary: rain of the other kind skews
@@ -444,6 +452,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         counts = c.synthetic_counts(window(c, 24), "")
         return {"state": state, "next_step": step, "sensors": {"simulated": simulated, "real": len(live) - simulated},
                 "events_24h": counts}
+
+    @app.get("/api/setup")
+    def setup(tz_override: str | None = Query(None, alias="tz"), who=Depends(admin), c: CoreService = Depends(core)):
+        """What is left to set up, from stored data, with the exact next step. Reads only: it pairs and grants nothing.
+        For admins, because its steps are commands on a node and admin forms."""
+        return checklist(c, reference(c), zone(tz_override))
 
     @app.get("/api/sensors")
     def sensors(who=Depends(viewer), c: CoreService = Depends(core)):

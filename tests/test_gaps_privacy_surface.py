@@ -495,7 +495,8 @@ def aged_events(c, days, n=4):
 def test_a_preview_counts_only_what_the_new_level_would_delete_beyond_the_current_one(core):
     aged_events(core, 60)  # between 30 and 90 days: the standard level keeps it, the minimal one drops it
     pre = ps.level_preview(core, "minimal", T0)
-    assert pre == {"level": "minimal", "days": ps.LEVELS["minimal"], "lowers": True, "shorter": ["long", "short", "standard"],
+    assert pre == {"level": "minimal", "days": ps.LEVELS["minimal"], "lowers": True,
+                   "shorter": ["long", "short", "standard"],
                    "count": 4, "by_category": {"standard": 4}, "as_of": "2026-03-02T12:00:00Z"}
     assert ps.level_preview(core, "extended", T0)["count"] == 0
     aged_events(core, 100)  # the current setting deletes these at the next sweep anyway
