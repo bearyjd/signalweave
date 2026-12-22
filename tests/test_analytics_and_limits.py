@@ -158,6 +158,29 @@ def test_the_sensor_description_says_whether_it_sees_images_and_vehicles():
     assert _kinds_flags(SimWeather("wx", "n", {"seed": 1})) == (False, False)
 
 
+def test_zones_masked_by_a_restart_are_gone_from_core_at_once():
+    """Within the hour in which the camera already described itself, and also if the mask is then taken off again."""
+    from signalweave_adapter_vision import SimVision
+    from signalweave_core.alertrules import AlertRules
+    from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
+
+    class Two(SimVision):
+        def describe_zones(self):
+            return [("gate", [0, 0, 1, 0, 1, 1]), ("yard", [0, 0, 1, 0, 1, 1])]
+    core = CoreService()
+    for minute, masked, left in ((0, (), {"gate", "yard"}), (5, ("yard",), {"gate"}), (10, (), {"gate", "yard"}),
+                                 (15, ("yard",), {"gate"}), (20, ("gate", "yard"), set())):
+        t, now = MemoryTransport(), T0 + timedelta(minutes=minute)
+        node = EdgeNode("n", [Two("cam", "n", {"seed": 1})], PrivacyFilter(PrivacyPolicy(masked_zones=masked), "n"),
+                        Spool(), t, heartbeat_s=0)
+        node.start()
+        node.tick(now)
+        for _, payload in t.log:
+            core.ingest(payload, now)
+        assert AlertRules(core).zones_in_use(now) == {("n", zone) for zone in left}, minute
+    core.close()
+
+
 def test_a_sensor_that_cannot_describe_itself_still_polls(caplog):
     from signalweave_sdk import SensorAdapter
 

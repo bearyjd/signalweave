@@ -211,7 +211,9 @@ and are the same for everyone who may see them. While a signed-in dashboard is o
 one banner, at most once per cooldown. Quiet hours hold the banners back, not the matches.
 
 **Alert history** lists what the rules match in the stored data, also from when no dashboard was open. An entry goes when its
-events are deleted or expire. Ignored issues and planned maintenance raise no banner. An event that arrives more than 24
+events are deleted or expire. System problems that are over are listed only for as long as healthy reports are kept (the
+standard retention): without them a short fault cannot be told from a long one, and the page says from when on it can tell.
+Ignored issues and planned maintenance raise no banner. An event that arrives more than 24
 hours late is in the history only. A reload shows the banners of the current cooldown again.
 
 No notification leaves the dashboard: with no page open, nobody is told. Check the time of the last check if the banner area

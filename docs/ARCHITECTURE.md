@@ -944,11 +944,18 @@ who moved where, with a retention, a deletion and an export of its own.
    raises an alert and a poll normally writes nothing. The list forgets a problem once it is over, so the history reads
    earlier sensor faults and silences back from the stored reports, with the list's thresholds and wording
    (`signalweave_core/problems.py`). A stretch without reports from any node is one item that says the server may have
-   been off; a gap inside a deleted range is not called silence; what maintenance covered is left out.
+   been off; a gap inside a deleted range is not called silence; what maintenance covered is left out. Healthy reports
+   expire long before reports of a fault, and what is left would read as long faults and outages. So reading back stops
+   where the first of the two, or the audit log, may have expired, and the page says from when on it can tell. After a
+   change of the retention settings only what follows the oldest healthy report still stored is trusted.
 7. *Viewers* are not told of a rule about an operator-only type. The server never learns which zones are masked, only what
    cameras report, so a rule about a zone that is missing from the newest report (masked, renamed or removed) is hidden
-   from viewers with its matches, and operators see that it cannot match. A sensor that does not report zones (a door
-   contact) keeps its zone for 7 days after its last event, so masking one takes that long to hide.
+   from viewers with its matches, and operators see that it cannot match. A camera with every zone masked reports none,
+   which its hourly description (`sensor.adapter`, sent with the zones at the same time) shows. What a camera saw is
+   never taken as a sign that it has a zone: after its reports expire, that would bring a masked zone back. So a camera
+   plugin has to implement `describe_zones` for its zones to be used in rules. A sensor that has no zones to report (a
+   door contact) keeps its zone for 7 days after its last event, or for as long as short-term data is kept if that is
+   less, so masking one takes that long to hide.
 
 **Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
 owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or
@@ -970,5 +977,9 @@ a refused settings change is listed while it stands.
 The poll's effect on the Overview is smaller than the spread of this machine: the case with 20 rules came out faster than
 the one with none. An effect below that spread is not ruled out. The 90-day history is read only on request; most of
 its time goes into reading the health reports back.
+
+The table was measured before reading back was made to stop at expired reports. After that change, on a simulated 30-day
+database with 20 rules (11 runs, twice, calls into core without the API), the poll took 6 to 7 ms instead of 2 to 3 ms and
+the 30-day history 1,100 to 1,140 ms instead of 933 to 996 ms. The 90-day figures were not measured again.
 
 **Cost of reversing.** Low: drop the routes and the settings row. No other data refers to it.

@@ -313,6 +313,79 @@ def test_zones_in_use(core):
     assert names(NOW + timedelta(days=5, hours=2)) == {("pi", "Drive")}
 
 
+def description(core, at, *names, sensor="pi-cam"):
+    """What the edge sends once an hour and at a start: one event for the sensor, one for each zone not masked."""
+    e = make_event(event_type="sensor.adapter", when=at, sensor_id=sensor, node_id="pi", adapter="edge-supervisor",
+                   synthetic=False, retention_category="standard", metadata={"adapter": "motion", "synthetic": False})
+    assert core.ingest(json.dumps(e.to_dict()), at) == "accepted"
+    zones(core, at, *names, sensor=sensor)
+
+
+def seen_by_viewer(core, now):
+    out, history = current(core, now=now, viewer=True), past(core, now=now, viewer=True)
+    return len(out["rules"]), len(out["alerts"]), len(history["rules"]), len(history["entries"])
+
+
+@pytest.mark.parametrize("others", [(), ("Drive",)])
+@pytest.mark.parametrize("days", [None, {"short": 1}, {"short": 3, "standard": 30}, {"short": 14, "standard": 180}])
+def test_a_masked_zone_stays_hidden_from_viewers_when_its_last_report_expires(core, days, others):
+    """Also when the camera watches no other zone, so that nothing says that it ever reported any."""
+    if days:
+        core.set_retention(days, ago(minutes=1), "admin")
+    description(core, NOW, "Porch", *others)
+    save(core, now=NOW)
+    save(core, now=NOW, zone=None)
+    entered(core, NOW + timedelta(minutes=30))
+    assert seen_by_viewer(core, NOW + timedelta(minutes=31)) == (2, 2, 2, 2)
+    for hour in range(1, 24 * 9):  # masked from here on
+        now = NOW + timedelta(hours=hour)
+        description(core, now, *others)
+        if hour % 6 == 1:
+            core.apply_retention(now)
+            assert seen_by_viewer(core, now) == (1, 0, 1, 0), hour
+            assert "Porch" not in {zone for _, zone in AlertRules(core).zones_in_use(now)}
+    assert past(core, now=now, days=10)["entries"], "an operator still sees what is stored"
+
+
+@pytest.mark.parametrize("later", [timedelta(seconds=1), timedelta(hours=24), timedelta(days=5)])
+def test_masking_the_only_zone_hides_it_at_the_next_description_even_if_the_node_then_goes_off(core, later):
+    description(core, NOW, "Porch")
+    save(core, now=NOW)
+    entered(core, NOW + timedelta(minutes=1))
+    assert seen_by_viewer(core, NOW + timedelta(minutes=5)) == (1, 1, 1, 1)
+    description(core, NOW + timedelta(minutes=5))
+    assert seen_by_viewer(core, NOW + timedelta(minutes=5) + later) == (0, 0, 0, 0)
+
+
+def test_what_a_camera_saw_does_not_say_which_zones_it_has(core):
+    """Its reports may be gone, by a deletion or because the setting was changed twice."""
+    entered(core, ago(hours=1))
+    assert AlertRules(core).zones_in_use(NOW) == set()
+
+
+def test_a_sensor_without_zone_reports_counts_for_as_long_as_its_reports_would_be_stored(core):
+    core.set_retention({"short": 3}, ago(days=9), "admin")
+    description(core, ago(hours=1), sensor="door")
+    store(core, "contact.state", ago(days=2, hours=22), sensor="door", zone="Hall", name="front", open=True)
+    store(core, "contact.state", ago(days=2, hours=22, seconds=1), sensor="door", zone="Attic", name="top", open=True)
+    assert AlertRules(core).zones_in_use(NOW) == {("pi", "Hall")}
+
+
+def test_a_sensor_without_zone_reports_counts_for_a_week_less_the_two_hours_a_report_may_be_older(core):
+    core.set_retention({"short": 14}, ago(days=9), "admin")
+    store(core, "contact.state", ago(days=6, hours=22), sensor="door", zone="Hall", name="front", open=True)
+    store(core, "contact.state", ago(days=6, hours=22, seconds=1), sensor="door", zone="Attic", name="top", open=True)
+    assert AlertRules(core).zones_in_use(NOW) == {("pi", "Hall")}
+
+
+def test_a_sensor_that_is_no_camera_but_reports_zones_is_judged_by_its_reports(core):
+    description(core, ago(hours=3), "Hall", sensor="door")
+    store(core, "contact.state", ago(hours=2), sensor="door", zone="Hall", name="front", open=True)
+    assert AlertRules(core).zones_in_use(NOW) == {("pi", "Hall")}
+    description(core, ago(hours=1), sensor="door")
+    assert AlertRules(core).zones_in_use(NOW) == set()
+
+
 def test_quiet_hours_are_read_on_the_site_clock(core):
     rules = AlertRules(core)
     rules.save(SYSTEM, NOW, NOW, "op")

@@ -1,13 +1,14 @@
 """Gaps in tests/test_alert_rules.py that `scripts/mutants_new_modules.py alertrules problems` found: the exact edges of
 every limit, and what is left out of the problems read back from the reports."""
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from signalweave_core import CoreService, alertrules
+from signalweave_core import CoreService, alertrules, privacy_surface
 from signalweave_core.alertrules import AlertRules, TooManyRules, check
-from signalweave_core.attention import Attention, issue_id
-from signalweave_core.problems import past_problems
+from signalweave_core.attention import Attention, Thresholds, issue_id
+from signalweave_core.problems import past_problems, readable_from
 from signalweave_events import format_ts, make_event, parse_ts
 
 UTC = timezone.utc
@@ -312,11 +313,189 @@ def test_silence_within_an_hour_of_a_deleted_range_is_not_concluded(since, until
     """A deleted range is in event time and a gap in receipt time."""
     def delete(core):
         core.delete_events(NOW, "admin", since=format_ts(ago(seconds=since)), until=format_ts(ago(seconds=until)),
-                           prefix="vision.")
-    assert (found(SILENT, steady(12000), also=delete) == []) is left_out
+                           prefix="sensor.")
+    # (no report is in the range itself: only the hour around it is asked for)
+    keep = [r for r in steady(12000) if not until < r[0] <= since]
+    assert (found(SILENT, keep, also=delete) == []) is left_out
 
 
 def test_a_silent_node_is_simulated_by_the_newest_reports_of_its_own_sensors():
     ended = series((3000, "ok"), synthetic=True)
     assert found(series((6000, "ok")), ended, steady(9000))[0][5] is True
     assert found(series((6000, "ok"), synthetic=True), series((3000, "ok")), steady(9000))[0][5] is False
+
+
+@pytest.mark.parametrize("prefix,left_out", [("vision.", False), ("vision.vehicle.entered", False), ("node.", True),
+                                             ("sensor.health", True), ("sensor.zones", False), ("sensor.h", True)])
+def test_only_a_deletion_that_could_reach_the_reports_hides_a_silence(prefix, left_out):
+    """The range is a time in which no report was stored, so that the reports are the same in every case."""
+    def delete(core):
+        core.delete_events(NOW, "admin", since=format_ts(ago(seconds=4900)), until=format_ts(ago(seconds=4850)),
+                           prefix=prefix)
+        assert ("reports" in core.audit_log()[-1][2]) is not left_out
+    others = [r for r in steady(9000) if not 4850 < r[0] <= 4900]
+    assert (found(SILENT, others, also=delete) == []) is left_out
+
+
+@pytest.mark.parametrize("prefix,left_out", [(False, True), (True, True), ("sensor.health", True), ("vision.x", False)])
+def test_deletions_recorded_before_the_record_said_what_it_could_reach(prefix, left_out):
+    def record(core):
+        core.audit(NOW, "data.deleted", {"by": "a", "since": format_ts(ago(seconds=4900)),
+                                         "until": format_ts(ago(seconds=4850)), "prefix": prefix, "removed": 1})
+    assert (found(SILENT, steady(9000), also=record) == []) is left_out
+
+
+# -- reports that have expired -------------------------------------------------------------------------------------
+def edge_reports(core, days, faults=(), *, every=60, node="pi", sensor="pi-cam", status=True):
+    """What an edge stores: ok reports and status reports expire early, reports of a fault late, and a sensor says that
+    it failed once and is then not heard until it recovered. `faults`: (minutes before NOW, for how many minutes)."""
+    rows = []
+
+    def put(kind, m, category, sensor_id, **metadata):
+        rows.append((m, kind, category, sensor_id, metadata))
+    for start, length in faults:
+        put("sensor.health", start, "long", sensor, state="failed")
+        put("sensor.health", start - length, "long", sensor, state="recovered")
+    for m in range(days * 1440, -1, -every):
+        if status:
+            put("node.status", m, "short", f"{node}-supervisor", remote_settings=False, commands_refused=0)
+        if not any(start - length <= m <= start for start, length in faults):
+            put("sensor.health", m, "standard", sensor, state="ok")
+    for m, kind, category, sensor_id, metadata in sorted(rows, key=lambda r: -r[0]):  # in order of arrival
+        e = make_event(event_type=kind, when=ago(minutes=m), sensor_id=sensor_id, node_id=node, adapter="edge",
+                       synthetic=False, retention_category=category, metadata=metadata)
+        assert core.ingest(json.dumps(e.to_dict()), ago(minutes=m)) == "accepted"
+
+
+@pytest.fixture
+def slow(monkeypatch):
+    """Silence is more than 100 minutes here, so that a report an hour is enough for two months."""
+    real = Thresholds()
+    monkeypatch.setattr("signalweave_core.problems.Thresholds", lambda: replace(real, stale_after_s=6000))
+
+
+def listed(core, days=59, **kw):
+    """(cause, days before NOW, minutes it lasted)"""
+    return [(p["cause"], (NOW - parse_ts(p["first_seen"])).days,
+             (parse_ts(p["until"]) - parse_ts(p["first_seen"])).total_seconds() / 60)
+            for p in past_problems(core, ago(days=days), NOW, [])]
+
+
+TWO_FAULTS = [(50 * 1440, 20), (40 * 1440, 10), (20 * 1440, 30)]
+
+
+def test_no_fault_and_no_silence_is_made_up_from_reports_that_expired(core, slow):
+    edge_reports(core, 60, TWO_FAULTS)
+    before = [("failed", 50, 20), ("failed", 40, 10), ("failed", 20, 30)]
+    assert listed(core) == before
+    core.set_retention(privacy_surface.LEVELS["minimal"], ago(days=90), "admin")
+    core.apply_retention(NOW)
+    assert listed(core) == before[2:], "the older two cannot be told from long ones any more"
+    # and the setting is not what counts, but what it removed: a longer one brings nothing back
+    core.set_retention(privacy_surface.LEVELS["extended"], NOW, "admin")
+    assert listed(core) == before[2:]
+
+
+def test_the_history_says_from_when_on_it_can_list_problems(core, slow):
+    edge_reports(core, 60, TWO_FAULTS)
+    core.set_retention({"standard": 30}, ago(days=90), "admin")
+    rules = AlertRules(core)
+    rule = rules.save(SYSTEM, NOW, NOW, "op")
+
+    def answer(days):
+        return rules.past(ago(days=days), NOW, UTC, viewer=True, hidden=())
+    assert answer(59)["problems_since"] == format_ts(ago(days=30)) and answer(30)["problems_since"] is None
+    assert answer(29)["problems_since"] is None
+    rules.save({**SYSTEM, "enabled": False}, NOW, NOW, "op", rule["id"])
+    assert answer(59)["problems_since"] is None, "there is nothing to say without a rule about them"
+
+
+@pytest.mark.parametrize("category", ["standard", "long", "audit"])
+def test_reading_back_ends_with_the_first_of_the_reports_and_the_audit_log(core, category):
+    core.set_retention({"standard": 80, "long": 80, "audit": 80, "short": 20, category: 40}, ago(days=100), "admin")
+    assert readable_from(core, ago(days=90), NOW) == (ago(days=40), ago(days=20))
+    assert readable_from(core, ago(days=30), NOW) == (ago(days=30), ago(days=20))
+    assert readable_from(core, ago(days=5), NOW) == (ago(days=5), ago(days=5))
+
+
+def test_a_changed_setting_leaves_what_is_still_stored(core):
+    store(core, "sensor.health", ago(days=12, hours=3), state="ok")
+    store(core, "node.status", ago(days=3), sensor="pi-supervisor", remote_settings=False, commands_refused=0)
+    since = ago(days=60)
+    assert readable_from(core, since, NOW) == (since, ago(days=7))
+    core.set_retention({"standard": 90}, ago(days=60, seconds=1), "admin")
+    assert readable_from(core, since, NOW) == (since, ago(days=7)), "a change before the history does not matter"
+    core.set_retention({"standard": 90}, since, "admin")
+    assert readable_from(core, since, NOW)[0] == ago(days=12, hours=3)
+
+
+def test_a_changed_setting_with_no_report_left_or_a_pruned_log_leaves_nothing_older(core):
+    core.set_retention({"audit": 30}, ago(days=50), "admin")
+    assert readable_from(core, ago(days=60), NOW) == (NOW, NOW)
+    e = make_event(event_type="node.status", when=ago(days=5), sensor_id="s", node_id="pi", adapter="edge",
+                   synthetic=False, retention_category="short",
+                   metadata={"remote_settings": False, "commands_refused": 0})
+    assert core.ingest(json.dumps(e.to_dict()), ago(days=5)) == "accepted"
+    store(core, "sensor.health", ago(days=25), state="ok")
+    assert readable_from(core, ago(days=60), NOW) == (ago(days=25), ago(days=5))
+    core.audit(ago(days=22), "retention.changed", {"by": "a", "days": {}})
+    core._prune_audit(NOW)
+    assert readable_from(core, ago(days=60), NOW) == (ago(days=22), ago(days=5))
+
+
+def test_a_long_fault_is_not_taken_for_a_silent_node_once_its_status_reports_expired(core, slow):
+    """The default setting: for a week the status reports show that the node was there, after that nothing does."""
+    edge_reports(core, 20, [(15 * 1440, 600), (3 * 1440, 600)])
+    faults = [("failed", 15, 600), ("failed", 3, 600)]
+    assert listed(core, 19) == faults
+    core.apply_retention(NOW)
+    assert listed(core, 19) == faults
+
+
+def test_a_real_silence_is_still_listed_after_the_status_reports_expired(core, slow):
+    """The sensor was well when last heard, so a report was due."""
+    edge_reports(core, 20, status=False)
+    core.db.execute("DELETE FROM events WHERE ts>? AND ts<?", (format_ts(ago(days=15))[:19] + "z",
+                                                              format_ts(ago(days=14))[:19]))
+    core.db.commit()
+    assert [(c, d) for c, d, _ in listed(core, 19)] == [("ingest_silent", 14)]
+
+
+@pytest.mark.parametrize("seconds,listed", [(1, []), (0, ["ingest_silent"])])
+@pytest.mark.parametrize("other", [False, True])
+def test_from_when_on_the_status_reports_are_all_there(core, seconds, listed, other):
+    """The only sensor failed, so that only a status report was due: a week ago to the second it would be stored."""
+    store(core, "sensor.health", ago(days=7, seconds=seconds), state="failed")
+    store(core, "sensor.health", ago(days=6), state="recovered")
+    if other:  # the server was receiving, so the silence is the node's
+        listed = ["node_offline"] * len(listed)
+        for minutes in range(7 * 1440 + 60, 6 * 1440 - 60, -10):
+            store(core, "sensor.health", ago(minutes=minutes), node="po", sensor="po-cam", state="ok")
+    got = past_problems(core, ago(days=8), NOW, [])
+    assert [p["cause"] for p in got if p["cause"] != "failed"] == listed
+
+
+# -- forgotten nodes -----------------------------------------------------------------------------------------------
+def forget(core):
+    core.db.execute("INSERT INTO attention_forgotten(node_id, at, actor) VALUES ('old', ?, 'a')", (format_ts(NOW),))
+    core.db.commit()
+
+
+def test_a_forgotten_node_still_shows_that_the_server_was_receiving():
+    old = steady(9000, "old", "old-cam", stop=1000)
+    offline = [("pi", None, "node_offline", 5100, 3000, False)]
+    assert found(SILENT, old) == found(SILENT, old, also=forget) == offline
+
+
+def test_the_silence_of_a_forgotten_node_alone_is_not_listed():
+    """Nobody else was there yet: it goes with the node."""
+    old, new = series((9000, "ok"), (6000, "ok"), node="old", sensor="old-cam"), steady(5700)
+    assert [p[2] for p in found(old, new)] == ["ingest_silent"]
+    assert found(old, new, also=forget) == []
+
+
+def test_a_node_heard_only_by_its_status_reports_is_real_or_simulated_as_these_say(core):
+    for minutes, synthetic in ((100, False), (50, False)):
+        store(core, "node.status", ago(minutes=minutes), sensor="pi-supervisor", synthetic=synthetic,
+              remote_settings=False, commands_refused=0)
+    assert [p["simulated"] for p in past_problems(core, ago(days=1), NOW, [])] == [False]

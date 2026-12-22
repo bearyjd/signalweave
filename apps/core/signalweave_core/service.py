@@ -1189,6 +1189,9 @@ class CoreService:
                       prefix: str = "") -> int:
         where = "ts>=? AND ts<?"
         args = [sort_key(since), sort_key(until)]
+        # the record does not repeat a prefix, so it says if no health or status report can be among what was deleted:
+        # else the alert history could not tell a silence from a deletion (`problems.py`)
+        out_of_reach = {} if any(t.startswith(prefix) for t in ("sensor.health", "node.status")) else {"reports": False}
         if prefix:
             where += " AND substr(event_type,1,?)=?"
             args.extend((len(prefix), prefix))
@@ -1205,6 +1208,6 @@ class CoreService:
                                     (sort_key(since), sort_key(until)))
                 self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
                                                       "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
-                                                      "removed": removed})
+                                                      "removed": removed, **out_of_reach})
             self._truncate_wal_after_delete()
         return removed

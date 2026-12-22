@@ -27,7 +27,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES, ZONE, redact
 
 from .attention import Attention
-from .problems import past_problems
+from .problems import past_problems, readable_from
 from .service import CoreService, sort_key
 
 KEY = "alert_rules"  # row of `settings`: {"rules": [...], "quiet": [start, end] or null}
@@ -40,7 +40,7 @@ SOURCES = ("all", "real", "simulated")
 SYSTEM_KEYS = frozenset({"kind", "level", "cooldown", "enabled"})
 ACTIVITY_KEYS = frozenset({"kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled"})
 LATE_H = 24
-ZONES_DAYS = 7  # a zone of a sensor that does not report zones is in use for this long after its last event
+ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
 REPORT_LAG = timedelta(hours=2)  # a camera reports its zones every hour: this long without one, it has none
 KEYS = 20  # matches named to the dashboard, so that it can tell a new one
 ENTRIES = 200  # groups in one answer of the history
@@ -203,27 +203,40 @@ class AlertRules:
     def zones_in_use(self, now: datetime) -> set[tuple[str, str]]:
         """(node, zone) that a sensor watches now. The server is never told which zones are masked, only what a camera
         reports, so a zone that is missing from its newest report is treated as masked: it may have been masked,
-        renamed or removed. A camera that is offline keeps the zones it had."""
-        since = sort_key(format_ts(now - timedelta(days=ZONES_DAYS)))
+        renamed or removed. A camera that is offline keeps the zones it had.
+
+        A camera with every zone masked sends no zone report at all, only its hourly `sensor.adapter`, which is sent
+        with the zones and carries the same time: a newer one without zones says that there are none. What a camera
+        saw never counts as a report: once its last reports have expired it would bring a masked zone back. Only
+        sensors that have no zones to report (a door contact) are taken by their events, and only where a zone report
+        from before the event would still be stored."""
+        start = now - timedelta(days=min(ZONES_DAYS, self.core.retention.days["short"]))
+        since = sort_key(format_ts(start))
         reports: dict[tuple[str, str], tuple[str, set[str]]] = {}
+        zoned: set[tuple[str, str]] = set()
         for node, sensor, zone, ts in self.db.execute(
-                "SELECT node_id, sensor_id, zone, ts FROM events WHERE event_type='sensor.zones' AND ts>=?", (since,)):
+                "SELECT node_id, sensor_id, CASE WHEN event_type='sensor.zones' THEN zone END, ts FROM events "
+                "WHERE event_type IN ('sensor.zones', 'sensor.adapter') AND ts>=?", (since,)):
             newest, names = reports.get((node, sensor), ("", set()))
             if ts > newest:
                 newest, names = ts, set()
                 reports[node, sensor] = newest, names
-            if ts == newest:
-                names.add(zone)
+            if zone is not None:
+                zoned.add((node, sensor))
+                if ts == newest:
+                    names.add(zone)
         out: set[tuple[str, str]] = set()
         for (node, sensor), (newest, names) in reports.items():
             (last,) = self.db.execute("SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=?",
                                       (node, sensor)).fetchone()
             if last and parse_ts(last) - parse_ts(newest) <= REPORT_LAG:
                 out |= {(node, zone) for zone in names}
-        marks = ", ".join("?" * len(ACTIVITY_TYPES))
+        others = [t for t in ACTIVITY_TYPES if not t.startswith("vision.")]
+        marks = ", ".join("?" * len(others))
         out |= {(node, zone) for node, sensor, zone in self.db.execute(
             f"SELECT DISTINCT node_id, sensor_id, zone FROM events WHERE event_type IN ({marks}) AND ts>=? "
-            "AND zone IS NOT NULL", (*ACTIVITY_TYPES, since)).fetchall() if (node, sensor) not in reports}
+            "AND zone IS NOT NULL", (*others, sort_key(format_ts(start + REPORT_LAG)))).fetchall()
+            if (node, sensor) not in zoned}
         return out
 
     # -- matching --------------------------------------------------------------------------------------
@@ -335,7 +348,8 @@ class AlertRules:
     def past(self, since: datetime, now: datetime, tz: ZoneInfo, *, viewer: bool,
              hidden: tuple[str, ...]) -> dict[str, Any]:
         """What the rules that are switched on match in the events from `since` on, newest first. Matches of one rule
-        that begin within its cooldown of the first are one entry."""
+        that begin within its cooldown of the first are one entry. `problems_since`: from when on problems that are
+        over could be read back, if that is not the whole time (null)."""
         state = self.load()
         zones = self.zones_in_use(now)
         rules = [r for r in self._shown(state, zones, viewer, hidden) if r["enabled"]]
@@ -358,7 +372,10 @@ class AlertRules:
                     "simulated": sum(e.synthetic for e in group), "zones": sorted({e.zone for e in group if e.zone}),
                     "late": parse_ts(first.received) - parse_ts(first.ts) > timedelta(minutes=15),
                     "quiet": self.quiet_at(state, clock(first.ts)[1])})
+        problems_since = None
         if any(r["kind"] == "system" for r in rules):
+            readable, _ = readable_from(self.core, since, now)
+            problems_since = format_ts(readable) if readable > since else None
             issues = [{**i, "until": None} for i in self._issues(now)]
             problems = issues + past_problems(self.core, since, now, issues)
             for rule in rules:
@@ -370,5 +387,5 @@ class AlertRules:
                         "quiet": self.quiet_at(state, clock(p["first_seen"])[1])}
                         for p in problems if self._covers(rule, p["severity"])]
         entries.sort(key=lambda e: sort_key(e["first"]), reverse=True)
-        return {"timezone": str(tz), "since": format_ts(since), "rules": rules, "entries": entries[:ENTRIES],
-                "more": len(entries) > ENTRIES}
+        return {"timezone": str(tz), "since": format_ts(since), "problems_since": problems_since, "rules": rules,
+                "entries": entries[:ENTRIES], "more": len(entries) > ENTRIES}

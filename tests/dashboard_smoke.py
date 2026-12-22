@@ -925,6 +925,9 @@ def saved_alerts(page, tab, arrivals: int) -> None:
     expect(page.locator("#alertpast td").first).to_be_visible()
     past = [e for e in answers(page, "/api/alerts/history?days=7")["entries"] if e["rule"] == rule["id"]]
     listed = page.locator("#alertpast").inner_text()
+    since = answers(page, "/api/alerts/history?days=7")["problems_since"]
+    check("alerts: the history says if earlier system problems cannot be told, as the server answers",
+          ("no longer stored" in page.locator("#alertpastnote").inner_text()) == bool(since), since)
     check("alerts: the history lists every match in site time with its rule",
           past and all(shown(e["first"]) in listed for e in past) and "Vehicle entered, all day, every day" in listed,
           len(past))

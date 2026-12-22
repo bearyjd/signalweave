@@ -8,7 +8,7 @@ Source: `packages/plugin-sdk/signalweave_sdk/adapter.py`. `SDK_API_VERSION = "1"
 class SensorAdapter(abc.ABC):
     def capabilities(self) -> Capabilities      # event types, timestamp precision, needs hardware
     def start(self) / stop(self)                # lifecycle
-    def describe_zones(self) -> list[tuple[str, list[float]]]   # optional: property zones, never masks
+    def describe_zones(self) -> list[tuple[str, list[float]]]   # property zones, never masks (cameras: needed for alert rules)
     remote_settings = frozenset()               # names the server may change, e.g. {"zones"} (ADR-0010)
     def check_remote(self, key, value)          # raise ValueError if not acceptable; nothing is applied yet
     def apply_remote(self, key, value)          # apply what check_remote accepted; must not raise for it

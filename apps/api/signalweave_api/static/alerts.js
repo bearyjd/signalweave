@@ -296,6 +296,7 @@ async function loadAlertPast() {
   note.textContent = !past.rules.length ? "No rule is switched on, so there is nothing to look for."
     : past.more ? `The newest ${past.entries.length} are listed. Choose fewer days or a narrower rule to see the others.`
       : past.entries.length ? "" : `Nothing stored since ${when(past.since)} matches a rule.`;
+  if (past.problems_since) note.textContent += ` System problems that were over before ${when(past.problems_since)} cannot be listed: the reports needed to tell are no longer stored.`;
   if (!past.entries.length) { $("#alertpast").replaceChildren(); return; }
   table($("#alertpast"), ["Time", "Rule", "What matched", "Data"], past.entries.map((e) => {
     const rule = rules.get(e.rule), system = rule.kind === "system", what = el("td");

@@ -6,7 +6,11 @@ wording, by core's receipt clock. It is a reading of what is stored, not a log o
 
 * Only failed or degraded sensors and silence can be read back. Other problems are listed while they stand.
 * A stretch in which no node reported can also mean that core was off, so it is one item that says so.
-* Silence is not concluded from data that is gone: a gap that touches a deleted range is left out.
+* Silence is not concluded from data that is gone: a gap that touches a deleted range is left out, and nothing is read
+  from before the time from which on every report is still stored (`readable_from`). Healthy reports expire long before
+  reports of a fault, so what is left from earlier looks like one long fault or silence. A node's status reports expire
+  first of all: from then back a node counts as silent only if one of its sensors should have reported.
+* A forgotten node is not listed, but its reports still show that the server was receiving.
 * A problem that began before `since` counts from its first report after it.
 * What maintenance covered from the moment it would have been raised to its end is left out (from the audit log).
 """
@@ -23,7 +27,8 @@ from .attention import TEXT, Thresholds, _health_cause, issue_id
 from .service import DEFAULT_RETENTION, CoreService
 
 NOTHING_CAME = "No node's reports were received. Either the server was not receiving, or every node was silent."
-BAD = ("failed", "degraded")
+BAD = ("failed", "degraded")  # a sensor that fails says so once and is then not heard until it recovers
+REPORTS = ("sensor.health", "node.status")
 Span = tuple[datetime, datetime]
 EDGE = timedelta(hours=1)  # a deleted range is in event time, a gap in receipt time
 FIRST, LAST = datetime(1900, 1, 1, tzinfo=timezone.utc), datetime(9000, 1, 1, tzinfo=timezone.utc)
@@ -31,6 +36,26 @@ FIRST, LAST = datetime(1900, 1, 1, tzinfo=timezone.utc), datetime(9000, 1, 1, tz
 
 def _overlap(a: Span, spans: list[Span]) -> timedelta:
     return sum((max(timedelta(0), min(a[1], e) - max(a[0], s)) for s, e in spans), timedelta(0))
+
+
+def readable_from(core: CoreService, since: datetime, now: datetime) -> tuple[datetime, datetime]:
+    """From when on no health report, and no status report, can have expired: `since` or later. The audit log counts
+    too, because it tells which ranges were deleted."""
+    days = core.retention.days
+    health = max(since, now - timedelta(days=min(days["standard"], days["long"], days["audit"])))
+    status = max(health, now - timedelta(days=days["short"]))
+    if core.db.execute("SELECT 1 FROM audit WHERE kind='retention.changed' AND at>=? LIMIT 1",
+                       (format_ts(since)[:19],)).fetchone():
+        # a shorter setting may have been in force and removed more: trust only what follows the oldest one left
+        def oldest(category: str) -> datetime:
+            (at,) = core.db.execute("SELECT MIN(substr(received_at, 1, 19)) FROM events WHERE retention=? AND "
+                                    "event_type IN ('sensor.health', 'node.status')", (category,)).fetchone()
+            return parse_ts(f"{at}Z") if at else now
+        health = max(health, oldest("standard"))
+        if core._audit_anchor():  # records were pruned
+            health = max(health, parse_ts(core.db.execute("SELECT at FROM audit ORDER BY id LIMIT 1").fetchone()[0]))
+        status = max(health, status, oldest("short"))
+    return health, status
 
 
 def _audited(core: CoreService, since: datetime) -> tuple[dict[tuple[str, str], list[Span]], list[Span]]:
@@ -44,6 +69,9 @@ def _audited(core: CoreService, since: datetime) -> tuple[dict[tuple[str, str], 
             (format_ts(since - timedelta(days=1))[:19],)):
         d, when = json.loads(detail), parse_ts(at)
         if kind == "data.deleted":
+            # `reports`: whether it could reach them. Records without it: a prefix that is no whole type is not named
+            if not d.get("reports", isinstance(d["prefix"], bool) or d["prefix"] in REPORTS):
+                continue
             start, end = max(parse_ts(d["since"]), FIRST), min(parse_ts(d["until"]), LAST)
             gone.append((start - EDGE, end + EDGE))
             continue
@@ -61,6 +89,7 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
     th = Thresholds()
     stale, flap = timedelta(seconds=th.stale_after_s), th.flap_gap_s
     forgotten = core.forgotten_nodes()
+    since, statuses_from = readable_from(core, since, now)
     maint, gone = _audited(core, since)
     still = {i["id"]: parse_ts(i["first_seen"]) for i in standing}
     out: list[dict[str, Any]] = []
@@ -80,26 +109,34 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
 
     state, error = core.storage.jval("body", "metadata.state"), core.storage.jval("body", "metadata.error")
     kinds = ", ".join(f"'{k}'" for k in DEFAULT_RETENTION)  # names the index on receipt time
-    heard: dict[str, list[datetime]] = {}
+    # receipts, each with whether a silence after it means something: another report was due and would be stored
+    heard: dict[str, list[tuple[datetime, bool]]] = {}
+    everyone: list[tuple[datetime, bool]] = []
+    up: dict[str, set[str]] = {}  # sensors of the listed nodes that were not bad when last heard: these keep reporting
+    simulated: dict[str, bool] = {}
     reports: dict[tuple[str, str], list[tuple]] = {}
     for node, sensor, kind, received, st, err, synthetic in core.db.execute(
             f"SELECT node_id, sensor_id, event_type, received_at, {state}, {error}, synthetic FROM events "
             f"WHERE retention IN ({kinds}) AND substr(received_at, 1, 19)>=? "
             "AND event_type IN ('sensor.health', 'node.status') ORDER BY rowid", (format_ts(since)[:19],)):
-        if node in forgotten:
-            continue
         at = parse_ts(received)
-        heard.setdefault(node, []).append(at)
-        if kind == "sensor.health":
-            reports.setdefault((node, sensor), []).append((at, st, err, bool(synthetic)))
-    simulated = {n: all(r[-1][3] for (m, _), r in reports.items() if m == n) for n in heard}
+        if node not in forgotten:
+            mine = up.setdefault(node, set())
+            if kind == "sensor.health":
+                reports.setdefault((node, sensor), []).append((at, st, err, bool(synthetic)))
+                (mine.discard if st in BAD else mine.add)(sensor)
+            simulated[node] = bool(synthetic)
+            heard.setdefault(node, []).append((at, at >= statuses_from or bool(mine)))
+        everyone.append((at, bool(up) if at >= statuses_from else any(up.values())))
+    for node in heard:
+        if own := [r[-1][3] for (n, _), r in reports.items() if n == node]:
+            simulated[node] = all(own)
 
     # silence, of a node and of all of them
-    everyone = sorted(t for times in heard.values() for t in times)
-    nothing: list[Span] = [(a, b) for a, b in zip(everyone, everyone[1:], strict=False) if b - a > stale]
-    silent: dict[str, list[Span]] = {}
-    for node, times in heard.items():
-        silent[node] = [(a, b) for a, b in zip(times, times[1:], strict=False) if b - a > stale]
+    def gaps(times: list[tuple[datetime, bool]]) -> list[Span]:
+        return [(a, b) for (a, due), (b, _) in zip(times, times[1:], strict=False) if due and b - a > stale]
+    nothing = gaps(sorted(everyone, key=lambda r: r[0]))
+    silent = {node: gaps(times) for node, times in heard.items()}
     for a, b in nothing:
         if not _overlap((a, b), gone):
             add("", "", "ingest_silent", a + stale, (a + stale, b), all(simulated.values()), NOTHING_CAME)

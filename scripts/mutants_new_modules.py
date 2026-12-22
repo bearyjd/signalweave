@@ -141,6 +141,10 @@ EQUIVALENT: dict[str, str] = {
         "any time after all data",
     "problems:<module>:const:1#5":
         "any time after all data",
+    "problems:readable_from:const:19#1":
+        "a setting changed in the very second in which the history begins",
+    "problems:past_problems:swap:reports.setdefault((node, sensor), []).append((at, st, err, bool(synth#1":
+        "two notes about one report, neither read in between",
     "problems:_audited:const:1#1":
         "maintenance lasts a day at most: one that began earlier is over",
     "problems:_audited:const:19#1":
