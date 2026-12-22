@@ -11,6 +11,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import conforming
 
 from .attention import Attention
+from .storagewatch import stored_fault
 
 CELL_MIN = 15
 CELLS = 96
@@ -130,6 +131,15 @@ def diagnostic(core: Any, node: str, now: datetime, wall: datetime) -> dict[str,
         lines.append(("last_status", f"Its last status report arrived {_ago(now, core._heard(node, report))}."))
         if meta.get("spool_backlog"):
             lines.append(("backlog", f"At that report it held {int(meta['spool_backlog'])} events not yet delivered."))
+        if meta.get("spool_fault") in ("full", "unwritable"):
+            lines.append(("node_storage", "At that report it could not write to its own disk and held "
+                                          f"{int(meta['spool_held'] or 0)} events in memory only."))
+        if meta.get("events_lost"):
+            lines.append(("events_lost", f"It has lost {int(meta['events_lost'])} events since it was installed: they "
+                                         "never reached core."))
+        if meta.get("spool_damaged"):
+            lines.append(("spool_damaged", f"It has set aside {int(meta['spool_damaged'])} damaged spool file(s) since "
+                                           "it was installed."))
         if meta.get("remote_settings") is False:
             lines.append(("pushes_off", "At that report it had settings pushes switched off."))
         if meta.get("restarts_recent"):
@@ -147,6 +157,8 @@ def diagnostic(core: Any, node: str, now: datetime, wall: datetime) -> dict[str,
         lines.append(("conflict", "Two installs seem to be using this node id."))
     if any(m["node"] == node for m in Attention(core).maintenance(now)):
         lines.append(("maintenance", "It, or one of its sensors, is in maintenance."))
+    if stored_fault(core):
+        lines.append(("server_storage", "Core itself cannot store new events now, so its record ends before that."))
     lines.append(("limit", "Core cannot see the node or the network. If nothing arrives, check the node's power, "
                            "its network and the broker."))
     return {"node": node, "lines": [{"code": c, "text": t} for c, t in lines]}

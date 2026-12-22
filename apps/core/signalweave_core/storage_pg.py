@@ -26,7 +26,7 @@ from typing import Any
 import psycopg
 import psycopg.conninfo
 
-from .storage import _checked
+from .storage import StoredStateUnreadable, _checked
 
 log = logging.getLogger("signalweave.core")
 
@@ -280,6 +280,19 @@ class PgStorage:
             return False
         return (isinstance(exc, self.transient_errors) or type(exc) is psycopg.DatabaseError
                 or state in ("42P01", "42501"))
+
+    def fault_kind(self, exc: BaseException) -> str:
+        """As sqlite_fault_kind, by SQLSTATE: a lock wait or a deadlock is "busy", a damaged table or index is not."""
+        state = getattr(exc, "sqlstate", None) or ""
+        if isinstance(exc, StoredStateUnreadable) or state in ("XX001", "XX002"):
+            return "damaged"
+        return "busy" if state in ("55P03", "40P01", "40001") else "unwritable"
+
+    def reusable_bytes(self) -> int | None:
+        return None  # it needs an extension (pgstattuple) to tell
+
+    def free_bytes(self) -> int | None:
+        return None  # the server may be on another host, and does not say
 
     def size_bytes(self) -> int:
         return self.connection.execute("SELECT pg_database_size(current_database())").fetchone()[0]

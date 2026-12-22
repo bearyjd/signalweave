@@ -913,8 +913,11 @@ class Attention:
                 if c.witness is not None and iid in stored and witnesses.get(iid) != c.witness}
 
     # -- what the API returns ----------------------------------------------------------------------------
-    def report(self, now: datetime, arrived_by: datetime | None = None) -> dict[str, Any]:
-        self.evaluate(now, arrived_by)
+    def report(self, now: datetime, arrived_by: datetime | None = None, *, evaluate: bool = True) -> dict[str, Any]:
+        """`evaluate=False`: the list as it was last stored, for a store that takes no writes (ADR-0025). Core stores
+        nothing then, so the silence of a node is not evidence about the node, and nothing new is raised from it."""
+        if evaluate:
+            self.evaluate(now, arrived_by)
         ignored = {r[0]: r[1:] for r in self.db.execute("SELECT issue_id, actor, expires FROM attention_ignored")}
         rows = self.db.execute("SELECT issue_id, node_id, sensor_id, cause, severity, first_seen FROM attention_issues "
                                "ORDER BY node_id, sensor_id, cause").fetchall()

@@ -14,6 +14,14 @@ node wrote reaches it.
   `CERT_WARN_DAYS` days, or has ended. A file that cannot be read says nothing here (`signalweave_init.py --check`
   and the TLS handshake both report it).
 * `baseline_drift`: see signalweave_analytics.drift; computed by the API from the daily arrivals.
+* `events_lost`, `spool_damaged`: a node's totals of lost events or damaged spools rose in the last 7 days. Shown for a
+  silent node and one in maintenance too: neither undoes a loss (storagewatch.py keeps the count and the time).
+* `node_storage`: a node's latest status says that its spool takes no writes. Left out as `restart_loop` is.
+* `server_storage`: core, or the API itself, cannot write to the database (storagewatch.py).
+* `disk_low`: less than `SW_DISK_WARN_MB` is free where the SQLite database is.
+
+`OPERATOR_ONLY` names the ones a viewer is not given: they come from `node.status` or from the size of the store, which
+the other routes keep from viewers as well.
 """
 from __future__ import annotations
 
@@ -25,6 +33,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from signalweave_events.privacy import ADVISORY_CAUSES
+
+from .storagewatch import recent_losses
 
 RESTART_LOOP_AT = 2  # the same as the edge guard's FREE: from here on it waits before starting (tested)
 RESTART_TEXT = ("This node has been started again after a crash {count} times in the last 30 minutes and now waits "
@@ -66,6 +76,87 @@ def drift_item(drift: dict[str, Any]) -> list[dict[str, Any]]:
         return []
     return [_item(None, "baseline_drift", drift["text"], drift["fix"], experimental=True,
                   direction=drift["direction"])]
+
+
+OPERATOR_ONLY = frozenset({"events_lost", "spool_damaged", "node_storage", "disk_low"})
+LOST_TEXT = ("This node lost {count} event{s} that the server had not confirmed: it had no room left to keep {them}. "
+             "{They} cannot be recovered.")
+LOST_FIX = ("Look for the reason, or it will happen again: the network or the server was away for too long, or the "
+            "node's own disk is full (df -h on the node). Treat the time of the outage as incomplete. This note goes "
+            "7 days after the last loss.")
+DAMAGED_TEXT = ("This node's store of undelivered events was damaged {count} time{s} and replaced. Events that were "
+                "still in it are missing here.")
+DAMAGED_FIX = ("Check the node's disk or memory card. The damaged file is kept beside the spool, with .damaged- in its "
+               "name: delete it once nobody needs it. This note goes 7 days after the last damage.")
+NODE_STORAGE_TEXT = ("This node cannot write to its own disk. It keeps new events in memory ({count} now) and still "
+                     "sends them, but loses them if it stops.")
+NODE_STORAGE_FIX = ("On the node, free space (df -h) or check the disk. Do not restart its edge service before that: "
+                    "it goes on by itself.")
+SERVER_STORAGE = {  # by the kind of fault
+    "unwritable": ("The server cannot write to its database, so nothing new is being stored. The list above is from "
+                   "before that. The nodes keep their events and send them again.",
+                   "On the server, free space (df -h) or check the disk, as described in docs/PI-OPERATIONS.md, Disk "
+                   "full. Nothing has to be restarted at the nodes."),
+    "damaged": ("The server's database is damaged, so new events are not being stored. The list above is from before "
+                "that. The nodes keep their events and send them again.",
+                "Follow docs/PI-OPERATIONS.md, Database damaged, before you restart or delete anything."),
+}
+DISK_WARN_MB = 1024
+DISK_TEXT = "The server's disk has {free} MB left."
+DISK_FIX = ("Free space before it runs out: remove old logs, unused images and superseded snapshots. With a full disk "
+            "nothing is stored and nobody can sign in. Deleting events makes room for new events, but does not give "
+            "space back to the disk.")
+
+
+def disk_warn_bytes(env: Mapping[str, str]) -> int:
+    return int(env.get("SW_DISK_WARN_MB") or DISK_WARN_MB) * 1_000_000
+
+
+def loss_items(losses: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`losses` as `storagewatch.recent_losses` returns them."""
+    out = []
+    for i in losses:
+        if n := i["lost"]:
+            they = "it" if n == 1 else "they"
+            text = LOST_TEXT.format(count=n, s="" if n == 1 else "s", them="it" if n == 1 else "them",
+                                    They=they.capitalize())
+            out.append(_item(i["node"], "events_lost", text, LOST_FIX))
+        if n := i["damaged"]:
+            out.append(_item(i["node"], "spool_damaged", DAMAGED_TEXT.format(count=n, s="" if n == 1 else "s"),
+                             DAMAGED_FIX))
+    return out
+
+
+def node_storage(statuses: list[dict[str, Any]], quiet: set[str]) -> list[dict[str, Any]]:
+    out = []
+    for s in statuses:
+        held = int(s.get("spool_held") or 0)
+        # "damaged" alone is a spool that was replaced: `spool_damaged` says so. With events held it could not be
+        if s["node_id"] not in quiet and (s.get("spool_fault") in ("full", "unwritable")
+                                          or (s.get("spool_fault") == "damaged" and held > 0)):
+            out.append(_item(s["node_id"], "node_storage", NODE_STORAGE_TEXT.format(count=held), NODE_STORAGE_FIX))
+    return out
+
+
+def server_storage(fault: str | None) -> list[dict[str, Any]]:
+    return [_item(None, "server_storage", *SERVER_STORAGE[fault]) | {"severity": "error"}] if fault else []
+
+
+def disk_low(free: int | None, warn: int) -> list[dict[str, Any]]:
+    if free is None or free >= warn:
+        return []
+    return [_item(None, "disk_low", DISK_TEXT.format(free=free // 1_000_000), DISK_FIX)]
+
+
+def standing(core: Any, report: dict[str, Any], silent: set[str], fault: str | None, now: datetime,
+             disk_warn: int) -> list[dict[str, Any]]:
+    """What the dashboard, the metrics and Home Assistant all count, except the drift and the certificates. `report`
+    and `fault` from `storagewatch.attention`; `silent`: the nodes that stand as offline."""
+    quiet = silent | {m["node"] for m in report["maintenance"] if m["node"] and m["sensor"] is None}
+    # while nothing is stored, the latest report of every node is old: what it says about itself is not news
+    statuses = [] if fault else core.node_status(now)
+    return (server_storage(fault) + disk_low(core.storage.free_bytes(), disk_warn) + restart_loops(statuses, quiet)
+            + node_storage(statuses, quiet) + loss_items(recent_losses(core, now)))
 
 
 CERT_WARN_DAYS = 30
