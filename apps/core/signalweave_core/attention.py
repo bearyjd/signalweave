@@ -72,8 +72,12 @@ exactly one of two places, and only `_rebase` moves a stored time; only `_age` t
                                                                 reports arrive after a step back; a raised one stands
                                                                 (rule 2)
   audit stamps of attention.ignored etc.  wall clock             written only, never read
-  attention_forgotten.at                  list `now`, stored     written and shown only, never read for an age: a
-                                                                forgotten node returns when it sends something
+  attention_forgotten.at                  list `now`, stored     never read for an age here: a forgotten node returns
+                                                                when it sends something. Not moved: the outage count
+                                                                (`core.forgotten_since`, metrics.outages) ends a
+                                                                forgotten camera's outage there, capped at `now`, so a
+                                                                step back cannot extend it and a step forward ends it
+                                                                early by at most the step
 
 A new time fact must be added to this table, to `_rebase` (or be derived from a row that is), and to
 scripts/attention_mutants.py (a mutant that leaves it out), and tests/test_attention_fuzz.py (family 5) must move it.

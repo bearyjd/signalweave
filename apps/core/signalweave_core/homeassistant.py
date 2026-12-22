@@ -99,16 +99,20 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
     # an advisory is on the dashboard's "Worth a look" list: this signal is on while anything there or above it stands
     standing = values["attention_errors"] or values["attention_warnings"] or values["advisories"]
     out.append((f"{PREFIX}/{ATTENTION_PROBLEM}", "ON" if standing else "OFF"))
-    latest: dict[str, tuple[str, dict]] = {}
+    latest: dict[str, dict] = {}
+    refs: set[str] = set()
     forgotten = core.forgotten_nodes()
     for e in core.events("presence.enrolled_device", synthetic=False):
-        latest[e["metadata"]["enrollment_ref"]] = e["node_id"], e["metadata"]
-    for ref, (node, meta) in latest.items():
+        refs.add(e["metadata"]["enrollment_ref"])
+        if e["node_id"] not in forgotten:
+            latest[e["metadata"]["enrollment_ref"]] = e["metadata"]
+    for ref in sorted(refs):
+        meta = latest.get(ref)
         uid = f"signalweave_presence_{ref}"
         config_topic, state_topic = f"homeassistant/binary_sensor/{uid}/config", f"{PREFIX}/presence/{ref}"
-        # an empty retained message removes the entity and its last state: a withdrawn device, or one whose node an
-        # admin forgot (its last state is not current; it comes back when the node reports it again)
-        if meta.get("withdrawn") or node in forgotten:
+        # an empty retained message removes the entity and its last state: a withdrawn device, or one that only
+        # forgotten nodes reported (that state is not current; it comes back when a node reports it again)
+        if meta is None or meta.get("withdrawn"):
             out += [(config_topic, ""), (state_topic, "")]
             continue
         out.append((config_topic, json.dumps(

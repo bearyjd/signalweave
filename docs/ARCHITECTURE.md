@@ -885,6 +885,8 @@ redelivered, deferred, rate limited or rejected (where the transport vouches for
 number is involved, so a restart or a clock step cannot keep a live node hidden. After an event is stored core looks
 again; on PostgreSQL that second look waits for the attention lock, because a forget that began before the insert
 committed may not have seen it, and its own row is not visible until it commits (SQLite runs one writer at a time).
+The cost: on PostgreSQL every stored event waits for that lock, so ingest queues behind attention writes (not measured;
+the backend is experimental).
 
 **Counts.** A forgotten camera's open outage ends when it was forgotten, not at its last report: the days it was down
 stay incomplete, and the days after are not held against the counts.

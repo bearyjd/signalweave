@@ -325,3 +325,19 @@ def test_a_server_item_left_with_only_forgotten_nodes_is_dropped(core):
                                 witness={"nodes": ["n1", "n2"], "marks": {"n1": None, "n2": None}})}
     kept = att._without_forgotten(wanted)
     assert list(kept) == ["both"] and kept["both"].witness == {"nodes": ["n1"], "marks": {"n1": None}}
+
+
+def test_a_forgotten_node_does_not_clear_a_device_a_live_node_still_reports(core):
+    from zoneinfo import ZoneInfo
+
+    from signalweave_core import homeassistant
+    att = gone(core)
+    for node, when, present in (("n1", 0, True), ("n2", 100, False)):  # n2's word is newer, then n2 is forgotten
+        e = make_event(sensor_id="p1", node_id=node, event_type="presence.enrolled_device", when=at(when),
+                       adapter="ble", synthetic=False, event_id=f"nf-shared-{node}",
+                       metadata={"enrollment_ref": "phone", "present": present})
+        assert core.ingest(json.dumps(e.to_dict()), at(when)) == "accepted"
+    att.forget("n2", at(3600), "admin")
+    sent = dict(homeassistant.messages(core, at(3600), ZoneInfo("UTC")))
+    assert sent["signalweave/v1/state/presence/phone"] == "ON"
+    assert sent["homeassistant/binary_sensor/signalweave_presence_phone/config"] != ""
