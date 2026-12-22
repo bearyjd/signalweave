@@ -750,18 +750,34 @@
   hole (`InternalError`, XX001/XX002); its classification is tested without a server, not against a damaged one. Unreadable consent records and
   withdrawal notices no longer cause a rejection either. Bad events are still rejected and acknowledged. Tests: tests/test_storage.py.
 - [x] Recovery drills: `scripts/recovery_drills.py`, one line per drill with ids offered, acknowledged, stored and missing; exit 1 on a lost
-  event. Last run: 8 passed, 2 known failures, 0 failed. Synthetic data, temporary files, pipes instead of MQTT.
+  event. Last run (2026-12-22, all of wave 2 merged): 11 passed, 0 known failures, 0 failed. Synthetic data, temporary files, pipes instead of MQTT.
 - [x] Database with a journal beside it: `core_snapshot.py recover` writes one verified file that includes the `-wal`, after a kill or a full disk
   (where even a clean stop leaves it). SQLite drops a damaged journal without a word; the tool checks it and reports INCOMPLETE with exit status 1.
 - [x] Accounts snapshot (`core_snapshot.py --accounts`, without sessions and failed sign-ins), report of changes after a snapshot
   (`core_snapshot.py changes`, with `--full` for an admin), and a notice about leftover `.sw-copy-*` directories.
-- [ ] The edge process ends when its spool is full (`OperationalError`) or damaged (`DatabaseError`). When this is fixed, the two `edge-spool-*`
-  drills turn from KNOWN to PASS by themselves.
+- [x] The edge keeps running when its spool is full, unwritable, unreadable or damaged (ADR-0025, experimental). New events are held in memory (at
+  most 5,000 or 16 MB, drops counted), published from there and written back when the file can be used again. The whole file is checked when it is
+  opened; one bad row counts as damage. A damaged spool is kept with its journal as `<spool>.damaged-<n>`, mode 0600. Tests:
+  `tests/test_storage_faults.py`; drills `edge-spool-full`, `edge-disk-full`, `edge-spool-damaged`.
 - [ ] A deletion by type prefix is audited as `prefix: true`, so it cannot be repeated exactly after a restore. Decide whether the audit record may
   keep the prefix.
 - [ ] Account changes (add, delete, role, password) are not audited, so a restore can bring back old access unnoticed. Compare the account list by
   hand until then.
-- [ ] `spool_evicted` is reported in `node.status` but not shown on the dashboard.
+- [x] Losses at a node are shown to operators and admins as the advisory `events_lost` (and `spool_damaged`), with the number, until 7 days after the
+  last loss. The total belongs to the install number, survives an edge restart and starts again on a cloned disk with a new number. Setting core's
+  clock while core runs does not change the 7 days. Also in the node diagnostic, the metrics and the Home Assistant count.
+- [x] Server storage: the advisory `server_storage` when core or the API cannot write, core not ready meanwhile, no node blamed (nor by the poll of
+  saved alerts), recovery without a manual restart; `disk_low` under `SW_DISK_WARN_MB` (default 1024, read at startup); used size, reusable space and
+  file size reported apart, so the size warning clears after deleting. A request that fails for the store does not claim that nothing was done, and
+  people who are not signed in are not told about the storage.
+- [ ] Owner decision: should damaged spools kept on a node be deleted after some time? They hold readable events, with presence and location, that
+  retention, deletion and withdrawal do not reach (PRIVACY.md, Limits; THREAT-MODEL.md, T9).
+- [ ] Owner decision: may people who are not signed in be told that the server's storage has failed? Today they read only that this is not available
+  now.
+- [ ] A damaged spool journal (`-wal`) beside an intact spool is not noticed: SQLite drops the newest events in it without an error.
+- [ ] On Python 3.11 a damaged spool that cannot be renamed can still lose its journal when it is closed. The image uses 3.12, where it does not.
+- [ ] Storage faults not tried: PostgreSQL (at most the error classification is tested), a full file system, a containerised server, a Pi.
+- [ ] Neither the banners of saved alerts nor their history count advisories, so `server_storage` raises no banner. It shows on the Overview only.
 - [ ] Not rehearsed: a full file system (the drill uses a file size limit), killing a core process (the drill copies an open core's files), the
   repeated container restart on a full disk, a containerised server, a Pi.
 - Limit: events acknowledged between the last snapshot and the damage cannot be recovered, because the edge erases its copy on the
@@ -784,8 +800,9 @@
 - [x] Forget: a change of time zone cancels a counted or still running count, and the confirmation names the period, sensor and zone.
 - [x] `signalweave_init.py --timezone` and the setup profile key `server.timezone`.
 - [ ] Run `--timezone` on a real stack: do the containers restart with the new zone?
-- [ ] `GET /api/privacy/consents` writes the consent clock, so a read can answer 500 "database is locked" when another writer holds the database for
-  over 10 s (seen once on a heavily loaded host; the cause of that one answer was not established). A failed reading could be skipped instead.
+- [ ] `GET /api/privacy/consents` writes the consent clock, so a read can fail with "database is locked" when another writer holds the database for
+  over 10 s (seen once as a 500 on a heavily loaded host; the cause of that one answer was not established). Since storage faults were merged such an
+  error is answered with 503 and "try again in a moment". A failed reading could be skipped instead.
 - [ ] `/api/first-run` gives viewers `events_24h` counted over all event types, operator-only ones included. It was there before this work and was
   left alone.
 - [ ] A list left open while the newest events are deleted can miss later arrivals (SQLite reuses row numbers); a refresh fixes it.
@@ -793,3 +810,73 @@
 - [ ] `tests/test_isolated_plugins.py::test_the_lifetime_cpu_cap_kills_a_process` failed once in each of two full runs on a heavily loaded host
   (2026-12-22): the poll reported "the plugin process is not accepting requests" instead of "exited (-9)". It passed 6 times after each. Probably
   a race in how the exit is reported.
+
+### Server upkeep (2026-12-22, branch `fix/server-upkeep`)
+- [x] Server backup, restore, upgrade and rollback with one command each (`scripts/server_upkeep.py`, experimental). Tested only with rootless podman
+  on amd64 and a simulated edge: `tests/server_upkeep_smoke.sh` (24 checks) and `tests/test_server_upkeep.py`. An earlier version of the script and of
+  the smoke test (20 checks) also passed starting from an image of 78a4267. PostgreSQL servers and Docker are refused. The container smoke test ran on
+  the branch, not on the merged tree.
+- [x] Schema marker in core's database (`schema_version`, ADR-0026), SQLite and PostgreSQL. Older code refuses a newer database with one message; an
+  unmarked database opens as version 1. The columns `node_id`, `event_id`, `received_at` and `body` of `events` must keep their names and meaning, or
+  going back across a schema change stops working.
+- [x] The running API reports the version of its image: `/metrics` `signalweave_build_info`, `/api/storage`, and the dashboard under Admin, Storage.
+- [x] The restart advice names the unit the Pi installer creates (`signalweave-edge-<node>`, a user unit).
+- [x] Found and fixed in review: Ctrl-C, SIGTERM or a lost SSH session while a backup restarted the server left it down. Stopping and starting
+  containers is now finished before a signal counts (checked with real signals on podman).
+- [x] Found and fixed in review: a check that could not run was taken for an unusable database, and the snapshot replaced good data. Now only a refusal
+  by the old version's snapshot tool, or a malformed file, leads to a replacement. The snapshot tool's output is therefore an interface: `Refused:`,
+  `INCOMPLETE:` and `Snapshot failed (DatabaseError)` must keep their meaning.
+- [x] Found and fixed in review: a rollback that failed before it changed data left the server stopped. It now checks for space first, replaces both
+  files in one step, and starts the running version again.
+- [x] Found and fixed: podman 5.7.0's build cache ignores a changed build argument for `ENV`, so an image could carry the version of an earlier build. A
+  `RUN` between `ARG` and `ENV` prevents it, and `upgrade` checks the result.
+- Limit: events that core confirms after a backup are not in it, and the nodes no longer have them. For a planned move, stop the server first.
+- Limit: after a rollback across a schema change, settings and pushed zones are those of the backup. Deletions and consent changes made since are
+  listed, not repeated.
+- Limit: if the old version cannot check the database after a failed upgrade, the server stays stopped (exit status 3) until a person runs the
+  `rollback` command it prints.
+- [ ] Close the gap of a few instructions between the backup and the switch of an upgrade, in which a signal would leave the server stopped (seen in
+  the code, not reproduced).
+- [ ] Owner decision: the rootless stack does not start after a host reboot. podman's `podman-restart.service` starts only the policy `always`, and
+  compose uses `unless-stopped`. Documented. The example user unit is untested.
+- [ ] Run a backup, upgrade and restore on a real server with a real Pi edge and a large database, and time the stop. Docker and arm64 are untried too.
+- [ ] Run `tests/server_upkeep_smoke.sh` in CI (needs podman and podman-compose on the runner).
+- [ ] Two cases of `test_an_event_that_is_itself_bad_is_still_rejected_and_acknowledged` ("a withdrawal that cannot be bound", "an integer over 64
+  bits") fail on PostgreSQL 16 with `SW_TEST_DB`; seen on f4926ef too.
+
+### Saved alerts (2026-12-22, branch `fix/saved-alerts`)
+- [x] Saved alerts and alert history (ADR-0027, experimental). Rules for activity (event type, zone, weekdays, hours in site time, real or simulated)
+  and for system problems are kept on the server, at most 20, with a cooldown, an on/off switch and quiet hours, and are audited. A matching rule shows
+  one banner per cooldown on every view of an open, signed-in dashboard. The history is computed from stored events and keeps nothing of its own.
+  Masked zones stay hidden from viewers after their last reports expire, and past system problems are listed only as far back as healthy reports are
+  kept; the page says from when on. Tested on SQLite with simulated data only. On a simulated 90-day database on a busy workstation, the poll with 20
+  rules had a median of 19 ms and the 90-day history 1,983 ms; a later fix made the 30-day history about 10 to 20 percent slower, and the 90-day
+  figures were not measured again.
+- [ ] Run the saved alert tests on PostgreSQL.
+- [ ] Measure the alert poll and the 90-day history on a Raspberry Pi, and repeat the 90-day timing on an idle workstation.
+- [ ] Past system problems other than sensor faults and silence are not in the alert history.
+- [ ] Masking the zone of a sensor that does not report zones (a door contact) takes up to 7 days to hide it from viewers.
+- [ ] Two patterns in `scripts/attention_mutants.py` match nothing in the code (`retention_counts_health_from_the_node_stamp`,
+  `F1_silence_before_a_gap_is_never_grouped`); this predates saved alerts.
+- [ ] Owner decisions: delivery outside the open dashboard, browser push, stored feedback on alerts, the attention gap clock.
+
+### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)
+- [x] Retention: shortening any category, by level or by days (form or `PUT /api/retention`), needs a dry-run count and a confirmation with that count
+  and its time (`as_of`, 15 minutes); a changed count is refused (409). Lengthening does not ask. Audit kind `retention.shortened` added.
+- [x] Plain names for event types, retention categories, preset bands, states and audit actions in `static/names.js`, also used by saved alerts. A test
+  fails when a registered name has none; unknown names are shown as they are. "Motion seen" says how much of the picture moved.
+- [x] Phone layout at 390 px: tables as blocks, readable chart labels, full-width 24-hour strips.
+- [x] Setup checklist on the Overview from stored data (`GET /api/setup`, admin, read-only). It grants nothing and hides itself when complete. "A real
+  sensor has reported" counts a stored real reading or working report from any time, so an outage or switching the sensor off does not reopen it; one
+  failed poll or the first "ok" after a start does not count. The command for a simulated sensor follows what the sensor is, not its id.
+- [x] Viewers have no Admin view; viewers and operators see no admin controls or shell commands.
+- [x] Empty states tell apart nothing stored, not ready yet and nothing unusual. The Overview shows attention, figures and recent events first.
+- [x] An answer of `/api/attention` that a newer load of the Overview overtook is no longer drawn over it. This was the suspected, never confirmed, cause
+  of `tests/dashboard_smoke.py` stopping now and then at the advisories step ("Worth a look" not found) on a busy machine.
+- [x] Tests: the dashboard smoke covers all three roles and the phone size; `tests/dashboard_states.py` seeds an empty, a simulated and a real-marked
+  install. The smoke script needs data that ends at about the current time.
+- [ ] Run the retention and checklist changes on PostgreSQL.
+- [ ] Tests for the SQLite-only branch of `privacy_surface.forget_count` (4 surviving mutants, older code).
+- [ ] Remove shell commands from `/api/attention` for non-admins on the server, as the digest and progress routes do. Today only the page hides them.
+- [ ] The checklist step "a real sensor has reported" opens again once every real reading and working report has expired or was deleted.
+- [ ] Owner decision: typed display names for nodes, sensors and zones.
