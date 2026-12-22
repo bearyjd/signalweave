@@ -40,6 +40,8 @@
 - Mutation check of the W4-W11 modules: `.venv/bin/python scripts/mutants_new_modules.py [target ...]` (about 10 min for all on a busy
   machine; `--list`, `--show KEY`, `--original-tests`). Exit 1 if a mutant survives that the script does not explain; a new module goes in
   `TARGETS`, a survivor that is behaviour gets a test (`tests/test_gaps_*.py`), one that is not goes in `EQUIVALENT` with the reason.
+- Recovery drills (temporary files, no containers): `.venv/bin/python scripts/recovery_drills.py`. Run after changing core ingest, the
+  storage error classes, the spool or `core_snapshot.py`; exit 1 if an acknowledged event is missing. A `KNOWN` line is a failure not fixed yet.
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
 - SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
   `PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py`.
