@@ -103,7 +103,7 @@ function alertsRezoned() {  // the times on the page are shown in another zone n
 
 function alertCount(n, simulated) {  // "3 matches", with what of it is simulated
   const span = el("span", `${n} match${n === 1 ? "" : "es"}`);
-  if (simulated) span.append(simBadge(), simulated < n ? ` (${simulated} of ${n})` : "");
+  if (simulated) span.append(" ", simBadge(), simulated < n ? ` (${simulated} of ${n})` : "");
   return span;
 }
 function bannerText(rule, match) {

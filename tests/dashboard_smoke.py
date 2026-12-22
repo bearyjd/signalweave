@@ -9,7 +9,8 @@ and add a check that nothing of the admin's is left for a viewer who signs in ne
 SW_MASKED_ZONE names a zone that the one camera offering the preview masks (the editor checks that it never shows).
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
-exported day, so use it on a throwaway copy of the database only. SW_SHOTS names a directory for screenshots of the
+exported day, and replaces the saved alert rules, so use it on a throwaway copy of the database only.
+SW_SHOTS names a directory for screenshots of the
 History view and of views that could not load.
 """
 from __future__ import annotations
@@ -811,6 +812,188 @@ print(seq)
           and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
 
 
+ALERTS_LEFT = """() => ["alertbanners", "alertsummary", "alertlist", "alertmsg", "alertquietnow", "alertpast",
+  "alertpastnote", "alertsite", "alertzone", "alerttype"].filter((id) => document.getElementById(id).textContent)"""
+
+
+def banner_texts(page) -> list[str]:
+    return [" ".join(t.split()) for t in page.locator("#alertbanners p").all_inner_texts()]
+
+
+def add_rule(page, **fields) -> None:
+    """Add a rule with the form. `days`: the numbers of the days to tick."""
+    page.click("#alertadd")
+    expect(page.locator("#alertform")).to_be_visible()
+    days = fields.pop("days", None)
+    if days is not None:
+        for n in range(7):
+            page.locator(f"#alertdays input[value='{n}']").set_checked(n in days)
+    for name, value in fields.items():
+        field = page.locator(f"#alert{name}")
+        if field.evaluate("n => n.tagName") == "SELECT":
+            field.select_option(value)
+        else:
+            field.fill(value)
+    page.click("#alertsave")
+    expect(page.locator("#alertform")).to_be_hidden()
+
+
+def saved_alerts(page, tab, arrivals: int) -> None:
+    """Rules made in the page, matched by the server against its own data. Writes: the last ones stay for the handover
+    check, which sees them cleared at sign-out, and `alert_cleanup` deletes them."""
+    tab("Overview")
+    check("alerts: the page asked the server and says how many rules there are",
+          page.text_content("#alertsummary").startswith("("), page.text_content("#alertsummary"))
+    page.click("#alertbox > summary")
+    expect(page.locator("#alertpastnote")).not_to_have_text("Loading…")
+    for rule in answers(page, "/api/alerts")["rules"]:
+        page.request.delete(f"{URL}/api/alerts/rules/{rule['id']}", headers={"x-signalweave": "1"})
+    tab("Radio")
+    tab("Overview")
+    expect(page.locator("#alertlist")).to_contain_text("No rules yet", timeout=15000)
+    check("alerts: with no rules it says so, shows no banner and has nothing in the history",
+          not banner_texts(page) and page.locator("#alertpast tr").count() == 0)
+    zone = answers(page, "/api/alerts/choices")["zones"][0]
+    day = date.fromisoformat(shown(answers(page, "/api/alerts")["generated"])[:10]).weekday()
+    add_rule(page, type="vision.vehicle.entered", zone=f"={zone}", start="22:00", end="06:00", days=[0, 1, 2, 3, 4])
+    expect(page.locator("#alertlist")).to_contain_text(f"Vehicle entered in {zone}, 22:00 to 06:00, weekdays.")
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+    expect(page.locator("#alertlist li")).to_contain_text(f"Vehicle entered in {zone}, 22:00 to 06:00, weekdays.")
+    check("alerts: a rule is still there after a reload", page.locator("#alertlist li").count() == 1)
+    page.click("#alertbox > summary")
+    page.click("#alertlist button:text-is('Edit')")
+    expect(page.locator("#alertform")).to_be_visible()
+    check("alerts: the form shows the rule that is changed",
+          (page.input_value("#alertzone"), page.input_value("#alertstart"), page.input_value("#alertend"),
+           page.locator("#alertdays input:checked").count()) == (f"={zone}", "22:00", "06:00", 5))
+    for n in range(7):
+        page.locator(f"#alertdays input[value='{n}']").set_checked(False)
+    page.click("#alertsave")
+    check("alerts: a rule without a day is not sent", "at least one day" in page.inner_text("#alertmsg"))
+    page.click("#alertcancel")
+    page.click("#alertlist button:text-is('Switch off')")
+    expect(page.locator("#alertlist li")).to_contain_text("Switched off")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#alertlist button:text-is('Delete')")
+    expect(page.locator("#alertlist")).to_contain_text("No rules yet")
+
+    if not arrivals:
+        for name in ("a matching rule shows one banner on every view", "the history lists what matched"):
+            not_run("alerts: " + name)
+        return
+    # the last day of the data, whatever its hours: these rules match what the server has stored
+    add_rule(page, type="vision.vehicle.entered", start="00:00", end="00:00", cooldown="1440")
+    expect(page.locator("#alertbanners .alertbanner")).to_have_count(1)
+    [rule] = answers(page, "/api/alerts")["rules"]
+    match = answers(page, "/api/alerts")["alerts"][0]
+    text = banner_texts(page)[0]
+    check("alerts: one banner for all matches, with the count and time of the server's answer",
+          f"{match['count']} match" in text and shown(match["latest"]) in text, text)
+    check("alerts: a banner of simulated events says SIMULATED",
+          ("SIMULATED" in text) == bool(match["simulated"]), text)
+    add_rule(page, type="vision.vehicle.entered", start="00:00", end="00:00", cooldown="1440",
+             source="real" if match["simulated"] == match["count"] else "simulated")
+    add_rule(page, type="vision.vehicle.entered", start="00:00", end="00:00", cooldown="1440", days=[(day + 3) % 7])
+    page.wait_for_timeout(500)
+    check("alerts: a rule for the other kind of data, or for another day, shows none", len(banner_texts(page)) == 1,
+          banner_texts(page))
+    for name in TABS:
+        tab(name)
+        check(f"alerts: the banner is on {name}", banner_texts(page) and page.locator("#alertbanners").is_visible()
+              and page.locator("#alertbanners").bounding_box()["y"] >= 0)
+        snapshot(page, f"alerts-{name.lower()}")
+    page.set_viewport_size({"width": 390, "height": 800})
+    over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+    check("alerts: the banner fits 390px", over <= 0, over)
+    snapshot(page, "alerts-banner-390")
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.click("#tabs button:text-is('Overview')")
+    page.wait_for_selector(TABS["Overview"])
+    page.locator("#alertbanners button:text-is('Show events')").click()
+    page.wait_for_selector("#histrows td")
+    check("alerts: a banner leads to its events", page.input_value("#histtype") == "vision.vehicle.entered"
+          and shown(match["latest"]) in page.inner_text("#histrows"))
+    page.locator("#alertbanners button:text-is('Dismiss')").click()
+    with page.expect_response("**/api/alerts", timeout=15000):
+        pass
+    page.wait_for_timeout(200)
+    check("alerts: a dismissed banner stays away at the next refresh", not banner_texts(page), banner_texts(page))
+
+    tab("Overview")
+    page.click("#alertpastrange button")
+    expect(page.locator("#alertpast td").first).to_be_visible()
+    past = [e for e in answers(page, "/api/alerts/history?days=7")["entries"] if e["rule"] == rule["id"]]
+    listed = page.locator("#alertpast").inner_text()
+    check("alerts: the history lists every match in site time with its rule",
+          past and all(shown(e["first"]) in listed for e in past) and "Vehicle entered, all day, every day" in listed,
+          len(past))
+    if past[0]["simulated"]:
+        check("alerts: simulated matches in the history say SIMULATED",
+              page.locator("#alertpast .simbadge").count() >= len(past))
+    for width in (1100, 390):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.click("#alertadd")
+        expect(page.locator("#alertform")).to_be_visible()
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"alerts: rules, form and history fit {width}px", over <= 0, over)
+        snapshot(page, f"alerts-rules-{width}")
+        page.click("#alertcancel")
+    page.set_viewport_size({"width": 1100, "height": 900})
+
+    failing = [500]
+    page.route("**/api/alerts", lambda route: route.fulfill(status=failing[0], content_type="application/json",
+                                                            body='{"detail": "broken"}'))
+    try:
+        expect(page.locator("#alertbanners .error")).to_contain_text("Alerts could not be checked", timeout=15000)
+    except AssertionError:
+        pass
+    said = " ".join(banner_texts(page))
+    check("alerts: a failed check says so, and since when", "They were last checked at" in said, said)
+    page.unroute("**/api/alerts")
+    expect(page.locator("#alertbanners .error")).to_have_count(0, timeout=15000)
+    new_match(page, tab)
+    page.click("#alertbox > summary")
+
+
+def new_match(page, tab) -> None:
+    """An event is stored (straight into core's database, SW_CORE_DB) while another view is open."""
+    db, py = os.environ.get("SW_CORE_DB"), os.environ.get("SW_CORE_PYTHON")
+    name = "alerts: a banner appears on another view within a refresh period of the event"
+    if not (db and py):
+        not_run(name, "SW_CORE_DB and SW_CORE_PYTHON are not set")
+        return
+    import subprocess
+
+    tab("Overview")
+    add_rule(page, type="vision.animal.entered", start="00:00", end="00:00", source="simulated")
+    tab("Radio")
+    page.wait_for_timeout(300)
+    before = banner_texts(page)
+    subprocess.run([py, "-c", """
+import json, sys
+from datetime import datetime, timezone
+from signalweave_core import CoreService
+from signalweave_events import make_event
+when = datetime.now(timezone.utc)
+e = make_event(sensor_id="smoke-animal", node_id=sys.argv[2], event_type="vision.animal.entered", when=when,
+               adapter="synthetic", synthetic=True, metadata={"track_id": "smoke", "category": "cat"})
+assert CoreService(sys.argv[1]).ingest(json.dumps(e.to_dict()), when) == "accepted"
+""", db, answers(page, "/api/nodes")[0]["node_id"]], check=True)
+    try:
+        expect(page.locator("#alertbanners")).to_contain_text("Animal entered", timeout=12000)
+    except AssertionError:
+        pass
+    got = [t for t in banner_texts(page) if "Animal entered" in t]
+    check(name, not any("Animal" in t for t in before) and len(got) == 1 and "1 match SIMULATED" in got[0], got)
+    tab("Overview")
+
+
+def alert_cleanup(page) -> None:
+    for rule in answers(page, "/api/alerts")["rules"]:
+        page.request.delete(f"{URL}/api/alerts/rules/{rule['id']}", headers={"x-signalweave": "1"})
+
+
 def answers(page, path: str) -> dict:
     return page.request.get(URL + path).json()
 
@@ -1268,13 +1451,21 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.click("#zoneadd")  # no name yet, so this leaves a message
     for box in ("cmdmsg", "retentionmsg", "datamsg"):
         page.evaluate("id => document.getElementById(id).textContent = 'left'", box)
-    page.evaluate("""() => {
-      document.querySelector('#alertlevel').value = 'all';
-      document.querySelector('#alertstart').value = '07:00';
-      alertReport = {nodes: [{node:'sample', issues:[{id:'sample', severity:'error'}]}]};
-      refreshAlerts();
-    }""")
-    check("handover: local alerts are on", page.inner_text("#alertbanner") == "Active alerts — sample (1)")
+    # the rules that `saved_alerts` left on the server, and one that only operators may know of
+    alerts_on = WRITE and bool(answers(page, "/api/alerts")["alerts"])
+    if alerts_on:
+        page.click("#alertbox > summary")
+        add_rule(page, type="presence.enrolled_device")
+        expect(page.locator("#alertpast td").first).to_be_visible()
+        expect(page.locator("#alertlist")).to_contain_text("Enrolled device")
+        page.click("#alertadd")
+        expect(page.locator("#alertform")).to_be_visible()
+        expect(page.locator("#alertbanners .alertbanner").first).to_be_visible(timeout=15000)
+        check("handover: the admin's banners, rules, form and alert history are filled from the server",
+              {"alertbanners", "alertlist", "alertpast", "alertzone"} <= set(page.evaluate(ALERTS_LEFT)),
+              page.evaluate(ALERTS_LEFT))
+    else:
+        not_run("handover: alerts are cleared", "needs SW_WRITE_TESTS=1 and arrivals in the last day")
     before = page.evaluate(LEFTOVERS)
     check("handover: the admin's page is filled before signing out",
           {"presence", "zones-map", "zonemsg", "storage", "audit", "preview image"} <= set(before), len(before))
@@ -1290,12 +1481,12 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     signed_out[0] = True
     page.click("#logout")
     expect(page.locator("#login")).to_be_visible()
+    left = page.evaluate(ALERTS_LEFT)
+    check("handover: signing out clears banners, rules and alert history", not left
+          and page.locator("#alertform").is_hidden() and page.locator("#alertbox").get_attribute("open") is None, left)
     hold[0] = False
     sign_in(page, VIEWER, VIEWER_PASSWORD)
     signed_out[0] = False
-    check("handover: alert rules and content reset",
-          page.input_value("#alertlevel") == "off" and not page.text_content("#alertbanner")
-          and page.input_value("#alertstart") == "22:00")
     check("handover: the second user is a viewer", page.inner_text("#whoname") == f"{VIEWER} (viewer)")
 
     left = page.evaluate(LEFTOVERS)
@@ -1307,6 +1498,16 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     check("handover: the admin's late answers are not drawn", not left, left or "")
     # the two held refreshes had not reached their preview request: they must not send it once answered after sign-out
     check("handover: the admin's late answers start no further request", previews[0] == 2, previews[0])
+    if alerts_on:
+        expect(page.locator("#alertlist li").first).to_be_attached()
+        page.click("#alertbox > summary")
+        expect(page.locator("#alertpast td").first).to_be_visible()
+        seen = page.inner_text("#alertbox") + page.inner_text("#alertbanners")
+        check("handover: a viewer sees the shared rules and matches, no way to change them, no operator-only rule",
+              "Vehicle entered" in seen and "Enrolled device" not in seen and "presence" not in seen
+              and page.locator("#alertlist button, #alertadd:visible, #alertquiet:visible").count() == 0, seen[:200])
+        snapshot(page, "alerts-viewer")
+        page.click("#alertbox > summary")
     attention_panel(page, tab, "viewer")
     maintenance_panel(page, tab, "viewer")
     privacy_panel(page, tab, "viewer")
@@ -1320,6 +1521,11 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     check("handover: no refresh timer survives sign-out", len(requests) == count, requests[count:] or "")
     page.unroute("**/api/presence")
     page.unroute("**/api/preview")
+    if alerts_on:
+        sign_in(page, USER, PASSWORD)
+        alert_cleanup(page)
+        page.click("#logout")
+        expect(page.locator("#login")).to_be_visible()
 
 
 def settle(page, condition: str) -> None:
@@ -2229,12 +2435,15 @@ def main() -> None:
         page.set_viewport_size({"width": 1100, "height": 900})
 
         if WRITE:
+            saved_alerts(page, tab, arrivals)
             tab("Admin")
             page.fill("#retention input[name=short]", "5")
             page.click("#retention button")
             expect(page.locator("#retentionmsg")).to_have_text("Saved.")
             check("write: retention is saved", page.request.get(URL + "/api/retention").json()["short"] == 5)
             if day:  # never press delete without a chosen day
+                page.fill("input[name=since]", day)  # saved_alerts reloaded the page, which emptied the form
+                page.fill("input[name=until]", until)
                 page.once("dialog", lambda d: d.dismiss())
                 page.click("#delete")
                 page.wait_for_timeout(1000)
@@ -2305,6 +2514,7 @@ def main() -> None:
         # (the two 500s of the attention panel are made up by attention_panel to see its failure messages)
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
+                    (500, "/api/alerts"),  # made up by saved_alerts
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),
                     (404, "/api/preview/detections")}  # made up by the boxes check; a slow machine sees a late repeat
         unexpected = sorted(set(bad_responses) - expected)
