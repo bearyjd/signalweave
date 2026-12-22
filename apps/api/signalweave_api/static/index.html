@@ -13,6 +13,7 @@
   <div id="who" hidden><label id="tzbox" hidden>Times in <select id="tzpick"></select></label> <span id="whoname"></span> <button id="logout" class="quiet">Sign out</button></div>
 </header>
 <div id="simbanner" class="simbanner" role="status" hidden></div>
+<div id="alertbanners" role="status"></div>
 <main>
   <form id="login" class="card narrow" hidden>
     <h2>Sign in</h2>
@@ -29,20 +30,49 @@
     <p id="overview-source" class="sourceline" hidden></p>
     <div class="card ownstate" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>
       <p id="attentionstatus" class="muted" aria-live="polite"></p>
-      <form id="alertrules" autocomplete="off">
-        <details><summary>Overview alerts</summary>
-          <p class="muted">Active while Overview refreshes in this tab. Settings reset at sign-out.
-            Quiet hours use this device’s clock. Equal times disable quiet hours.</p>
-          <label>Show <select id="alertlevel"><option value="off">No alerts</option>
-            <option value="error">Problems</option><option value="all">Problems and warnings</option></select></label>
-          <label>Quiet from <input id="alertstart" type="time" value="22:00" required></label>
-          <label>until <input id="alertend" type="time" value="07:00" required></label>
-          <label>Repeat after <select id="alertcooldown"><option value="5">5 minutes</option>
-            <option value="30" selected>30 minutes</option><option value="60">1 hour</option></select></label>
-        </details>
-      </form>
-      <p id="alertbanner" class="error" role="status" hidden></p>
       <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div>
+      <details id="alertbox"><summary>Saved alerts <span id="alertsummary" class="muted"></span></summary>
+        <p class="muted">While this page is open and someone is signed in, a rule that matches shows a banner on every view.
+          Nothing is sent anywhere. Hours and days are those of the site (<span id="alertsite"></span>).</p>
+        <ul id="alertlist"></ul>
+        <p id="alertquietnow" class="muted"></p>
+        <p><button id="alertadd" type="button" hidden>Add a rule</button></p>
+        <form id="alertform" class="row" autocomplete="off" hidden>
+          <h3 id="alertformtitle"></h3>
+          <label>Alert on <select id="alertkind"><option value="activity">Activity</option><option value="system">System problems</option></select></label>
+          <fieldset data-kind="activity" class="row">
+            <label>Event <select id="alerttype"></select></label>
+            <label>Zone <select id="alertzone"></select></label>
+            <label>From <input id="alertstart" type="time" value="22:00" required></label>
+            <label>until <input id="alertend" type="time" value="06:00" required></label>
+            <div id="alertdays" class="row" role="group" aria-label="Days"></div>
+            <label>Data <select id="alertsource"><option value="all">Real and simulated</option><option value="real">Real only</option>
+              <option value="simulated">Simulated only</option></select></label>
+            <p class="muted">Hours after midnight belong to the day the range began. The same time twice is 24 hours.</p>
+          </fieldset>
+          <fieldset data-kind="system" class="row" hidden disabled>
+            <label>Level <select id="alertlevel"><option value="error">Problems</option><option value="all">Problems and warnings</option></select></label>
+          </fieldset>
+          <label>At most one banner every <select id="alertcooldown"></select></label>
+          <button id="alertsave">Save rule</button> <button id="alertcancel" type="button" class="quiet">Cancel</button>
+        </form>
+        <p id="alertmsg" class="error" role="alert"></p>
+        <form id="alertquiet" class="row" autocomplete="off" hidden>
+          <label><input id="alertquieton" type="checkbox"> Quiet hours for all rules</label>
+          <label>from <input id="alertquietstart" type="time" value="22:00" required></label>
+          <label>until <input id="alertquietend" type="time" value="07:00" required></label>
+          <button id="alertquietsave" class="quiet">Save quiet hours</button>
+        </form>
+        <h3>Alert history</h3>
+        <p class="muted">What the rules, as they are now, match in the stored data, also from when nobody was looking and from before a rule
+          was saved. Nothing extra is kept: an entry goes when its events are deleted or expire. For system problems that are over, sensor
+          faults and silence are listed.</p>
+        <form id="alertpastrange" class="row"><label>Show <select id="alertpastdays"><option value="1">Today</option>
+          <option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label>
+          <button class="quiet">Refresh</button></form>
+        <p id="alertpastnote" role="status"></p>
+        <div class="scroll tall"><table id="alertpast"></table></div>
+      </details>
       <div id="maintenancetools" hidden>
         <p><label>Taking offline on purpose: <select id="maintnode"></select></label>
           <label>for <select id="maintminutes"><option value="60">1 hour</option><option value="240" selected>4 hours</option>
