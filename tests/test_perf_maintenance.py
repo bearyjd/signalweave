@@ -27,7 +27,8 @@ def test_maintenance_golden():
 
     def stats():
         data = core.storage_stats()
-        del data["database_bytes"]
+        for size in ("database_bytes", "used_bytes", "reusable_bytes", "free_disk_bytes"):
+            del data[size]
         return data
 
     days = dict.fromkeys(core.retention.days, 1)

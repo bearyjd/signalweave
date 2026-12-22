@@ -478,7 +478,7 @@ first run are not read as a quiet street.
 ### More states for Home Assistant
 Besides the four above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
 needing attention`), warnings, nodes and sensors in maintenance, nodes restarting in a loop, `Advisories (worth a
-look)` (the count on the dashboard's "Worth a look" list: restart loops and the baseline-drift advisory), and a
+look)` (the count on the dashboard's "Worth a look" list, as an operator sees it), and a
 `Needs attention` binary sensor (device class `problem`, on while any problem, warning or advisory stands, so it
 never says "all clear" while the dashboard shows an advisory; use the number sensors to tell them apart). Ignored items and what maintenance holds
 back are not counted. No text, node or sensor name reaches Home Assistant. Discovery is on the local broker only (MQTT
@@ -494,7 +494,10 @@ discovery, retained), as before; nothing is sent to a cloud. Checked against the
 `node="server"`), `signalweave_attention_ignored`, `_suppressed`, `_held`, `signalweave_maintenance_active`,
 `signalweave_maintenance_targets{node}`, `signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
 (real data, 0 or 1), `signalweave_advisories{node,cause}`, and, only when a baseline exists,
-`signalweave_rf_unusual_bands{node}` (experimental). There is no digest metric: a digest needs notification delivery,
+`signalweave_rf_unusual_bands{node}` (experimental).
+Storage: `signalweave_database_used_bytes` (what `SW_DB_WARN_MB` is about), `signalweave_database_bytes` (the file, which
+never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands), `signalweave_storage_free_warn_bytes`
+and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric: a digest needs notification delivery,
 which is still an owner decision. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
 
 ## When the edge keeps crashing (the loop guard)
@@ -682,10 +685,32 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | The node holds events it cannot deliver | `delivery_backlog` | Check the network between node and server and that the broker runs. |
 | The node did not accept the last settings change | `push_refused` | By the reason the node or core gave: the change is not one the node supports (send a supported one); the node's clock is wrong (set it); the node failed to apply it (read its log); core has no key for the node; or, when it ran out of time with remote settings off, check that the node was started with `SW_COMMAND_KEY`. Then send the change again. |
 
+## Storage trouble
+Shown under "Worth a look" and counted by the metrics and Home Assistant (ADR-0025). Except for the first, operators and
+admins only.
+
+| Shown | `cause` | What it means and when it ends |
+|---|---|---|
+| Problem: the server cannot write to its database, or it is damaged | `server_storage` | Nothing new is stored and the nodes keep their events. The list of problems stays as it was, because the silence of the nodes is then the server's doing. Core's container reads unhealthy: its ready file is there only while core is subscribed and can store. It ends by itself when core stores an event, or when writing works and nothing has failed for two minutes; the list then says "checking" until the nodes have been heard again |
+| The server's disk has N MB left | `disk_low` | Less than `SW_DISK_WARN_MB` (default 1024) is free where the database is. Core logs it too, once an hour. Not available with PostgreSQL |
+| This node lost N events | `events_lost` | They were dropped before the server confirmed them: from a full spool, or from the node's memory while its disk took no writes. Goes 7 days after the last loss the server heard of. An empty backlog or a restart of the node does not end it |
+| This node's store was damaged and replaced | `spool_damaged` | See [Pi operations](PI-OPERATIONS.md#a-nodes-own-disk). Goes 7 days after the last one |
+| This node cannot write to its own disk | `node_storage` | From the node's latest report, so up to 5 minutes old. The node goes on, with new events in memory |
+
+- `events_lost` can count too much: an event that arrived but whose confirmation was lost. It leaves out what was only in
+  memory when the node lost power or was killed, and what a damaged spool still held (that number is not known).
+- The node keeps its totals in `<spool>.losses`. If that file is deleted or unreadable, the node counts from zero, and the
+  server shows new losses only once they pass the old total.
+- `SW_SPOOL_PATH`'s directory must let the edge create files: damaged spools are kept there, at most ten.
+- Upgrade core before the edges: an older core rejects `node.status` with the new fields, and records each in its audit
+  log. An older edge works with a newer core, and shows none of the three node rows.
+
 ## Limits
 `SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;
 nothing is lost. `SW_DB_WARN_MB` (default 2048) makes the dashboard and the core log warn when the
-database is larger.
+database holds more. The space that deletions freed is not counted, so lowering the retention clears the warning,
+although the file keeps its size. `SW_DISK_WARN_MB` (default 1024, for core and the API) is the free space under which
+both warn.
 
 `SW_PUBLISH_WINDOW` (on the node; default 16, kept within 1 to 20) is how many events may be on their way to the
 broker without its acknowledgement (ADR-0012). The node narrows the window by itself when acknowledgements stop

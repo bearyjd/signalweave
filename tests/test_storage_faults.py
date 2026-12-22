@@ -1,0 +1,923 @@
+"""A full or damaged disk (ADR-0025): the edge goes on without its spool, what a node lost is shown to operators, and
+the server says that its own storage is the trouble instead of blaming the nodes. Synthetic data only."""
+import json
+import signal
+import sqlite3
+import sys
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from signalweave_core import CoreService, advisories, homeassistant, mqtt_ingest, nodecare, storagewatch
+from signalweave_core.attention import Attention
+from signalweave_core.mqtt_ingest import handle
+from signalweave_core.storage import SqliteStorage, StoredStateUnreadable, sqlite_fault_kind
+from signalweave_core.storagewatch import LOSS_SHOWN, StorageWatch, note_losses, recent_losses, stored_fault
+from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
+from signalweave_edge import main as edge_main
+from signalweave_edge.losses import LossRecord
+from signalweave_events import make_event
+from signalweave_events.privacy import EVENT_TYPES, violation
+from signalweave_sdk import AdapterHealth, SensorAdapter
+
+T0 = datetime(2026, 12, 22, 12, tzinfo=timezone.utc)
+SQLITE_FILE = pytest.mark.sqlite_only(reason="damages or limits a SQLite file")
+PW = "correct horse battery"
+H = {"x-signalweave": "1"}
+
+
+def event(n, node="n1", *, sensor="wx", kind="weather.observation", when=T0, **meta):
+    return make_event(sensor_id=sensor, node_id=node, event_type=kind, when=when, adapter="test", synthetic=False,
+                      event_id=f"fault-event-{n:06d}", metadata=meta or {"temp_c": 2, "raining": True})
+
+
+# -- the edge --------------------------------------------------------------------------------------------
+class Probe(SensorAdapter):
+    """One reading per poll, in a zone if one is given."""
+    adapter_name = "probe"
+
+    def __init__(self, sensor_id, node_id="n1", zone=None):
+        self.sensor_id, self.node_id, self.zone, self.polls = sensor_id, node_id, zone, 0
+        self.config, self.health = {}, AdapterHealth()
+
+    def capabilities(self):
+        raise RuntimeError("not described here")
+
+    def start(self): ...
+
+    def stop(self): ...
+
+    def poll(self, now):
+        self.polls += 1
+        return [make_event(sensor_id=self.sensor_id, node_id=self.node_id, event_type="weather.observation", when=now,
+                           adapter="probe", synthetic=True, zone=self.zone,
+                           event_id=f"{self.sensor_id}-reading-{self.polls:06d}", metadata={"temp_c": self.polls})]
+
+
+def edge(path, *adapters, transport=None, masked=(), up=False, **limits):
+    transport = transport or MemoryTransport()
+    transport.up = up
+    spool = Spool(str(path), **limits)
+    spool.RETRY_S = 0.0  # try the file again at every write
+    return EdgeNode("n1", list(adapters), PrivacyFilter(PrivacyPolicy("production", frozenset(masked)), "n1"), spool,
+                    transport, require_ack=True, heartbeat_s=0, status_s=0)
+
+
+def fill_up(spool):
+    spool.db.execute(f"PRAGMA max_page_count={spool.db.execute('PRAGMA page_count').fetchone()[0]}")
+
+
+def make_room(spool):
+    spool.db.execute("PRAGMA max_page_count=1000000")
+
+
+def ticks(node, first, count):
+    for s in range(first, first + count):
+        node.tick(T0 + timedelta(seconds=s))
+
+
+def in_file(spool):
+    return spool.db.execute("SELECT COUNT(*) FROM spool WHERE sent=0").fetchone()[0]
+
+
+def sent_ids(transport):
+    return [json.loads(p)["event_id"] for _, p in transport.log]
+
+
+@SQLITE_FILE
+def test_a_full_disk_stops_neither_the_node_nor_its_adapters(tmp_path):
+    a, b = Probe("a"), Probe("b")
+    node = edge(tmp_path / "spool.db", a, b)
+    ticks(node, 0, 3)
+    assert in_file(node.spool) == 6
+    fill_up(node.spool)
+    ticks(node, 3, 200)
+    assert (a.polls, b.polls) == (203, 203)
+    stored, held = in_file(node.spool), node.spool.held
+    assert node.spool.fault == "full" and stored + held == 406 and held > 300
+    assert node.spool.backlog() == 406 and node.spool.dropped == 0
+    make_room(node.spool)
+    ticks(node, 203, 1)
+    assert node.spool.fault is None and node.spool.held == 0 and in_file(node.spool) == 408
+    node.transport.up = True
+    core = CoreService(profile="production", node_rate=0)
+    while node.spool.backlog():
+        node.flush()
+        for topic, payload in node.transport.log:
+            node.transport.acks.append(json.loads(handle(core, topic, payload, T0 + timedelta(hours=1))[1])["event_id"])
+        node.transport.log.clear()
+    rows = {r[0] for r in core.db.execute("SELECT event_id FROM events")}
+    assert rows == {f"{s}-reading-{n:06d}" for s in "ab" for n in range(1, 205)}  # each one, and nothing else
+    assert core.counters["accepted"] == 408 and core.counters["duplicate"] == 0
+    assert node.spool.losses.lost == 0
+
+
+@SQLITE_FILE
+def test_a_node_with_a_full_disk_still_delivers_from_memory_and_sends_nothing_twice(tmp_path):
+    node = edge(tmp_path / "spool.db", Probe("a"), up=True)
+    ticks(node, 0, 1)
+    fill_up(node.spool)
+    node.spool.RETRY_S = 1e9
+    ticks(node, 1, 100)
+    assert node.spool.fault == "full"
+    ids = sent_ids(node.transport)
+    assert len(ids) == len(set(ids)) == 101  # published once each, though the file could not record it
+    node.transport.acks = [(i, "accepted") for i in ids]
+    node.flush()
+    assert node.spool.backlog() == 0 and node.spool.held == 0
+    node.spool._retry_at = 0.0
+    make_room(node.spool)
+    node.flush()
+    assert node.spool.fault is None and in_file(node.spool) == 0  # what core confirmed meanwhile is recorded
+    assert len(node.transport.log) == 101
+    for payload, sent in node.spool.db.execute("SELECT payload, sent FROM spool"):
+        assert (payload, sent) == ("", 1)
+
+
+@SQLITE_FILE
+def test_rows_finished_while_the_disk_was_full_do_not_hide_the_ones_behind_them(tmp_path):
+    spool = Spool(str(tmp_path / "s.db"))
+    spool.RETRY_S = 1e9
+    for n in range(10):
+        spool.enqueue(event(n))
+    spool.db.execute("PRAGMA query_only=ON")  # no write at all succeeds
+    rows = spool.pending(limit=3)
+    spool.mark_published_many([seq for seq, _ in rows])
+    assert spool.fault == "unwritable"
+    assert spool.confirm(["fault-event-000000", "fault-event-000005", "not-one-of-ours"]) == 2
+    spool.mark_sent(rows[1][0])
+    assert spool.backlog() == 7
+    ids = [json.loads(p)["event_id"][-1] for _, p in spool.pending(limit=4, retry_after=30)]
+    assert ids == ["3", "4", "6", "7"]  # 2 was just published
+    assert [json.loads(p)["event_id"][-1] for _, p in spool.pending(limit=2)] == ["2", "3"]  # and is due again
+    spool.db.execute("PRAGMA query_only=OFF")
+    spool._retry_at = 0.0
+    spool.enqueue(event(10))
+    assert spool.fault is None and spool.backlog() == 8
+    assert spool.db.execute("SELECT COUNT(*) FROM spool WHERE sent=1").fetchone() == (3,)
+
+
+@SQLITE_FILE
+def test_memory_is_bounded_and_every_drop_is_counted(tmp_path):
+    node = edge(tmp_path / "spool.db", Probe("a"), hold_max=50)
+    ticks(node, 0, 1)
+    node.spool.db.execute("PRAGMA query_only=ON")
+    ticks(node, 1, 120)
+    assert (node.spool.held, node.spool.dropped, node.spool.losses.lost) == (50, 70, 70)
+    assert (node.status()["spool_held"], node.status()["spool_dropped"], node.status()["events_lost"]) == (50, 70, 70)
+    node.spool.db.execute("PRAGMA query_only=OFF")
+    ticks(node, 121, 1)
+    kept = [i for i, in node.spool.db.execute("SELECT event_id FROM spool ORDER BY seq")]
+    assert kept == ["a-reading-000001"] + [f"a-reading-{n:06d}" for n in range(72, 123)]  # the oldest went first
+    assert node.spool.losses.lost == 70 and node.spool.held == 0
+
+
+@SQLITE_FILE
+def test_memory_is_bounded_in_bytes_too(tmp_path):
+    spool = Spool(str(tmp_path / "s.db"), hold_bytes=5_000)
+    spool.db.execute("PRAGMA query_only=ON")
+    for n in range(100):
+        spool.enqueue(event(n))
+    size = sum(len(p) for _, p in spool.pending())
+    assert 4_000 < size <= 5_000 and spool.held + spool.dropped == 100 and spool.dropped > 80
+
+
+@SQLITE_FILE
+@pytest.mark.parametrize("restarts", [1, 2])
+def test_a_garbage_spool_is_set_aside_and_the_edge_starts(tmp_path, restarts):
+    path = tmp_path / "spool.db"
+    for n in range(1, restarts + 1):
+        garbage = f"garbage {n} ".encode() * 1000
+        path.write_bytes(garbage)
+        path.chmod(0o644)
+        node = edge(path, Probe("a"), up=True)
+        aside = tmp_path / f"spool.db.damaged-{n}"
+        assert aside.read_bytes() == garbage and aside.stat().st_mode & 0o777 == 0o600
+        assert node.spool.fault is None and node.spool.state() == "damaged"
+        ticks(node, 10 * n, 2)
+        assert sent_ids(node.transport) == ["a-reading-000001", "a-reading-000002"]
+        assert node.spool.losses.damaged == n
+        node.spool.db.close()
+    assert (tmp_path / "spool.db.damaged-1").read_bytes().startswith(b"garbage 1 ")  # not overwritten by the second
+
+
+@SQLITE_FILE
+def test_a_spool_damaged_while_the_node_runs_is_replaced_without_losing_the_reading(tmp_path):
+    path = tmp_path / "spool.db"
+    node = edge(path, Probe("a"))
+    ticks(node, 0, 2)
+    node.spool.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    (page,) = node.spool.db.execute("SELECT rootpage FROM sqlite_master WHERE name='spool'").fetchone()
+    with path.open("r+b") as f:
+        f.seek((page - 1) * 4096)
+        f.write(b"\xff" * 4096)
+    node.spool.db.execute("PRAGMA shrink_memory")
+    other = sqlite3.connect(path)  # a write by another connection makes this one read its pages again
+    other.execute("PRAGMA user_version=1")
+    other.commit()
+    other.close()
+    ticks(node, 2, 1)
+    assert node.spool.set_aside == 1 and node.spool.held == 0
+    assert [i for i, in node.spool.db.execute("SELECT event_id FROM spool")] == ["a-reading-000003"]
+    assert (tmp_path / "spool.db.damaged-1").exists()
+
+
+@SQLITE_FILE
+def test_a_disk_that_damages_every_file_does_not_get_files_without_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(Spool, "MAX_ASIDE", 2)
+    path = tmp_path / "spool.db"
+    for n in range(3):
+        path.write_bytes(b"garbage" * 1000)
+        spool = Spool(str(path))
+        spool.enqueue(event(1))
+        if n < 2:
+            spool.db.close()  # or its journal repairs the file
+    assert spool.fault == "damaged" and spool.held == 1 and spool.pending()  # it goes on in memory
+    assert path.read_bytes() == b"garbage" * 1000
+    assert sorted(p.name for p in tmp_path.glob("*damaged*")) == ["spool.db.damaged-1", "spool.db.damaged-2"]
+
+
+@SQLITE_FILE
+def test_a_directory_that_is_not_there_yet_holds_events_until_it_is(tmp_path):
+    spool = Spool(str(tmp_path / "late" / "spool.db"))
+    spool.RETRY_S = 0.0
+    spool.enqueue(event(1))
+    assert spool.fault == "unwritable" and spool.held == 1 and spool.backlog() == 1
+    (tmp_path / "late").mkdir()
+    spool._retry_at = 0.0
+    spool.enqueue(event(2))
+    assert spool.fault is None and spool.held == 0 and in_file(spool) == 2
+
+
+def test_an_error_that_is_not_the_disk_is_still_raised():
+    spool = Spool()
+    spool.db.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        spool.enqueue(event(1))
+
+
+@SQLITE_FILE
+def test_what_is_only_in_memory_when_the_process_ends_is_counted_as_lost(tmp_path):
+    node = edge(tmp_path / "spool.db", Probe("a"))
+    ticks(node, 0, 1)
+    node.spool.db.execute("PRAGMA query_only=ON")
+    ticks(node, 1, 7)
+    node.stop(T0)
+    assert node.spool.losses.lost == 7
+    assert LossRecord(str(tmp_path / "spool.db.losses")).lost == 7
+
+
+@SQLITE_FILE
+def test_a_stop_saves_what_is_in_memory_if_there_is_room_again(tmp_path):
+    node = edge(tmp_path / "spool.db", Probe("a"))
+    ticks(node, 0, 1)
+    node.spool.db.execute("PRAGMA query_only=ON")
+    ticks(node, 1, 7)
+    node.spool.db.execute("PRAGMA query_only=OFF")
+    node.spool._retry_at = float("inf")  # not due yet: a stop does not wait for that
+    node.stop(T0)
+    assert node.spool.losses.lost == 0 and in_file(node.spool) == 8
+
+
+@SQLITE_FILE
+def test_the_totals_outlive_a_restart_and_a_damaged_spool(tmp_path):
+    path = tmp_path / "spool.db"
+    spool = Spool(str(path), max_rows=10)
+    for n in range(25):
+        spool.enqueue(event(n))
+    assert spool.evicted == 15 and spool.losses.lost == 15
+    spool.db.close()
+    path.write_bytes(b"garbage" * 1000)
+    again = Spool(str(path))
+    assert (again.evicted, again.losses.lost, again.losses.damaged) == (0, 15, 1)
+    assert (tmp_path / "spool.db.losses").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("content", [
+    b"", b"garbage", b"[]", b"\xff\xfe" * 90, b'{"lost": -1, "damaged": 0}', b'{"lost": 1.5, "damaged": 0}',
+    b'{"lost": true, "damaged": 0}', b'{"lost": 1}', b'{"lost": 1e400, "damaged": 0}'])
+def test_an_unreadable_count_starts_again_and_never_stops_the_node(tmp_path, content):
+    path = tmp_path / "losses"
+    path.write_bytes(content)
+    record = LossRecord(str(path))
+    assert (record.lost, record.damaged) == (0, 0)
+    record.add(lost=3)
+    assert LossRecord(str(path)).lost == 3
+
+
+def test_the_count_is_written_over_itself_so_that_a_full_disk_takes_it(tmp_path):
+    path = tmp_path / "losses"
+    record = LossRecord(str(path))
+    before = path.stat()
+    record.add(lost=123_456, damaged=2)
+    after = path.stat()
+    assert (after.st_ino, after.st_size, after.st_blocks) == (before.st_ino, before.st_size, before.st_blocks)
+    missing = LossRecord(str(tmp_path / "no" / "losses"))
+    missing.add(lost=1)
+    assert missing.lost == 1
+
+
+@SQLITE_FILE
+def test_masked_activity_changes_none_of_the_new_numbers(tmp_path):
+    seen = []
+    for name, zone in (("quiet", None), ("busy", "neighbor_masked")):
+        (tmp_path / name).mkdir()
+        extra = [Probe("m", zone=zone)] if zone else []
+        node = edge(tmp_path / name / "spool.db", Probe("a"), *extra, masked=("neighbor_masked",), hold_max=20)
+        node.spool.db.execute("PRAGMA query_only=ON")
+        ticks(node, 0, 50)
+        meta = node._status_event(T0, started=False, backlog=node.spool.backlog()).metadata
+        seen.append({k: meta[k] for k in ("spool_held", "spool_fault", "events_lost", "spool_damaged", "spool_backlog",
+                                          "spool_evicted", "privacy_dropped")})
+    assert seen[0] == seen[1] and seen[0]["spool_held"] == 20 and seen[0]["events_lost"] == 30
+
+
+def test_the_new_keys_are_closed():
+    kinds = EVENT_TYPES["node.status"]
+    assert kinds["spool_fault"] == {"ok", "full", "unwritable", "damaged"}
+    assert {kinds[k] for k in ("spool_held", "events_lost", "spool_damaged")} == {"number"}
+    good = {"remote_settings": False, "commands_refused": 0}
+    assert violation(event(1, kind="node.status", **good, spool_fault="full").to_dict()) is None
+    assert violation(event(1, kind="node.status", **good, spool_fault="/data/spool.db").to_dict())
+    assert violation(event(1, kind="node.status", **good, events_lost="many").to_dict())
+
+
+@SQLITE_FILE
+def test_the_edge_process_starts_on_a_damaged_spool_and_reports_it(tmp_path, monkeypatch):
+    path = tmp_path / "spool.db"
+    path.write_bytes(b"garbage" * 1000)
+    seen = []
+
+    class Transport(MemoryTransport):
+        def __init__(self, *a, **kw):
+            super().__init__()
+
+        def publish(self, topic, payload, token=None):
+            seen.append(json.loads(payload))
+            if len(seen) == 5:
+                signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(edge_main, "MqttTransport", Transport)
+    monkeypatch.setattr(edge_main, "FLUSH_EVERY_S", 0.001)
+    monkeypatch.setattr(sys, "argv", ["edge"])
+    monkeypatch.setenv("SW_SPOOL_PATH", str(path))
+    monkeypatch.setenv("SW_SIM_SPEED", "100000")
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        edge_main.main()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    (status, *_) = [e["metadata"] for e in seen if e["event_type"] == "node.status"]
+    assert status["spool_fault"] == "damaged" and status["spool_damaged"] == 1 and status["spool_held"] == 0
+    assert (tmp_path / "spool.db.damaged-1").read_bytes() == b"garbage" * 1000
+
+
+def test_a_restart_record_that_cannot_be_written_leaves_no_file_behind(tmp_path, monkeypatch):
+    from signalweave_edge import restart_guard
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(restart_guard.json, "dump", full)
+    guard = restart_guard.RestartGuard(str(tmp_path / "r"))
+    guard.begin(T0)
+    guard.mark_started(T0)
+    assert list(tmp_path.iterdir()) == []
+
+
+# -- what a node lost, at core ---------------------------------------------------------------------------
+_n = [0]
+
+
+def report(core, received, node="n1", stamp=None, **meta):
+    _n[0] += 1
+    e = event(_n[0], node, sensor=f"{node}-supervisor", kind="node.status", when=stamp or received,
+              **{"remote_settings": False, "commands_refused": 0, "instance": 7, "boot": 1, "seq": _n[0], **meta})
+    assert core.ingest(json.dumps(e.to_dict()), received) == "accepted"
+
+
+@pytest.fixture
+def core():
+    c = CoreService(profile="production")
+    yield c
+    c.close()
+
+
+def lost(core, now):
+    return {i["node"]: (i["lost"], i["damaged"]) for i in recent_losses(core, now)}
+
+
+def test_a_loss_stays_when_the_backlog_clears_and_the_node_restarts(core):
+    report(core, T0, spool_backlog=100_000, events_lost=0, spool_damaged=0)
+    assert lost(core, T0) == {}
+    report(core, T0 + timedelta(minutes=5), spool_backlog=100_000, events_lost=40, spool_damaged=0)
+    report(core, T0 + timedelta(minutes=10), spool_backlog=0, events_lost=40, spool_damaged=0)
+    report(core, T0 + timedelta(minutes=15), boot=2, seq=1, started=True, spool_backlog=0, events_lost=40)
+    assert lost(core, T0 + timedelta(minutes=15)) == {"n1": (40, 0)}
+
+
+def test_a_loss_ends_seven_days_after_the_last_one(core):
+    report(core, T0, events_lost=40)
+    later = T0 + timedelta(days=5)
+    report(core, later, events_lost=45, spool_damaged=1)
+    assert lost(core, later) == {"n1": (45, 1)}
+    assert lost(core, later + LOSS_SHOWN) == {"n1": (45, 1)}
+    assert lost(core, later + LOSS_SHOWN + timedelta(seconds=1)) == {}
+    new = later + timedelta(days=30)
+    report(core, new, events_lost=47, spool_damaged=1)
+    assert lost(core, new) == {"n1": (2, 0)}  # only what is new; the old loss is over
+
+
+def test_the_nodes_own_clock_plays_no_part(core):
+    report(core, T0, stamp=datetime(1970, 1, 1, tzinfo=timezone.utc), events_lost=3)
+    assert lost(core, T0 + timedelta(days=6)) == {"n1": (3, 0)}
+
+
+def test_core_clock_set_back_does_not_hide_a_loss(core):
+    report(core, T0, events_lost=3)
+    assert lost(core, T0 - timedelta(days=20)) == {"n1": (3, 0)}
+
+
+def test_an_old_report_that_comes_late_is_not_a_second_loss(core):
+    report(core, T0, events_lost=30)
+    report(core, T0 + timedelta(minutes=1), events_lost=10)
+    report(core, T0 + timedelta(minutes=2), events_lost=30)
+    assert lost(core, T0 + timedelta(minutes=2)) == {"n1": (30, 0)}
+
+
+def test_a_new_install_starts_from_zero_and_two_installs_are_not_mixed(core):
+    for m, (install, total) in enumerate([(7, 5), (8, 2), (7, 5), (8, 2), (7, 5), (8, 3)]):
+        report(core, T0 + timedelta(minutes=m), instance=install, events_lost=total)
+    assert lost(core, T0 + timedelta(minutes=9)) == {"n1": (8, 0)}
+
+
+def test_a_report_without_the_totals_or_from_another_sensor_changes_nothing(core):
+    report(core, T0)
+    e = event(1, sensor="cam", kind="node.status", remote_settings=False, commands_refused=0, events_lost=9)
+    assert core.ingest(json.dumps(e.to_dict()), T0) == "accepted"
+    assert lost(core, T0) == {}
+    core.db.execute(core.storage.upsert_setting_sql, ("node_losses:n1", "not json"))
+    core.db.commit()
+    assert lost(core, T0) == {}
+    note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": 1}}, T0)
+    assert lost(core, T0) == {"n1": (4, 0)}
+
+
+def test_a_forgotten_node_is_left_out_until_it_returns(core):
+    report(core, T0, events_lost=3)
+    now = T0 + timedelta(hours=2)
+    Attention(core).forget("n1", now, "admin")
+    assert lost(core, now) == {}
+    report(core, now, events_lost=3)
+    assert lost(core, now) == {"n1": (3, 0)}
+
+
+def test_the_texts_are_fixed_with_one_and_many():
+    one, many, broken = advisories.loss_items([{"node": "a", "lost": 1, "damaged": 0},
+                                               {"node": "b", "lost": 12, "damaged": 2}])
+    assert "lost 1 event that" in one["text"] and "It cannot be recovered" in one["text"]
+    assert "lost 12 events that" in many["text"] and "They cannot be recovered" in many["text"]
+    assert "damaged 2 times" in broken["text"] and broken["cause"] == "spool_damaged"
+    assert "{" not in one["text"] + many["text"] + broken["text"]
+
+
+def test_a_node_that_cannot_write_is_named_unless_it_is_silent():
+    say = [{"node_id": n, "spool_fault": f, "spool_held": h} for n, f, h in (
+        ("a", "full", 4), ("b", "unwritable", None), ("c", "ok", 0), ("d", "damaged", 0), ("e", "damaged", 3),
+        ("f", None, None), ("g", "full", 1))]
+    got = advisories.node_storage(say, {"g"})
+    assert [i["node"] for i in got] == ["a", "b", "e"] and "(4 now)" in got[0]["text"]
+
+
+def test_the_diagnostic_says_what_was_lost(core):
+    report(core, T0, events_lost=3, spool_damaged=1, spool_fault="full", spool_held=12)
+    lines = {i["code"]: i["text"] for i in nodecare.diagnostic(core, "n1", T0, T0)["lines"]}
+    assert "lost 3 events" in lines["events_lost"] and "held 12 events" in lines["node_storage"]
+    assert "1 damaged spool" in lines["spool_damaged"] and "server_storage" not in lines
+
+
+# -- the server's own store ------------------------------------------------------------------------------
+class Clock:
+    now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def error(code, kind=sqlite3.OperationalError):
+    exc = kind("x")
+    exc.sqlite_errorcode = code
+    return exc
+
+
+@pytest.mark.parametrize("exc, kind", [
+    (error(sqlite3.SQLITE_FULL), "unwritable"), (error(sqlite3.SQLITE_IOERR_WRITE), "unwritable"),
+    (error(sqlite3.SQLITE_READONLY), "unwritable"), (sqlite3.OperationalError("?"), "unwritable"),
+    (error(sqlite3.SQLITE_BUSY), "busy"), (error(sqlite3.SQLITE_BUSY_SNAPSHOT), "busy"),
+    (error(sqlite3.SQLITE_LOCKED), "busy"), (error(sqlite3.SQLITE_CORRUPT, sqlite3.DatabaseError), "damaged"),
+    (error(sqlite3.SQLITE_NOTADB, sqlite3.DatabaseError), "damaged"), (StoredStateUnreadable("x"), "damaged")])
+def test_what_an_error_of_the_store_means(exc, kind):
+    assert sqlite_fault_kind(exc) == kind
+
+
+def test_the_watch_tells_the_api_and_ends_when_an_event_is_stored(core):
+    clock = Clock()
+    watch = StorageWatch(core, clock)
+    assert not watch.failed(ValueError("the event's fault")) and watch.fault is None
+    assert watch.failed(error(sqlite3.SQLITE_FULL)) and watch.fault == "unwritable"
+    watch.check()
+    assert stored_fault(core) == "unwritable"
+    watch.stored()
+    watch.check()
+    assert watch.fault is None and stored_fault(core) is None
+
+
+def test_the_watch_recovers_without_an_event_when_writing_works_for_two_minutes(core):
+    clock = Clock()
+    watch = StorageWatch(core, clock)
+    watch.failed(error(sqlite3.SQLITE_IOERR))
+    for _ in range(11):
+        watch.check()
+        clock.now += 10
+    assert watch.fault == "unwritable"  # 110 s
+    clock.now += 10
+    watch.check()
+    watch.check()
+    assert watch.fault is None and stored_fault(core) is None
+
+
+def test_a_damaged_database_that_takes_one_event_is_still_damaged(core):
+    clock = Clock()
+    watch = StorageWatch(core, clock)
+    watch.failed(error(sqlite3.SQLITE_CORRUPT, sqlite3.DatabaseError))
+    watch.stored()
+    watch.failed(error(sqlite3.SQLITE_FULL))
+    assert watch.fault == "damaged"
+
+
+def test_a_lock_is_a_fault_only_when_it_lasts(core):
+    clock = Clock()
+    watch = StorageWatch(core, clock)
+    assert watch.failed(error(sqlite3.SQLITE_BUSY)) and watch.fault is None
+    watch.stored()
+    clock.now += 100
+    watch.failed(error(sqlite3.SQLITE_BUSY))
+    clock.now += 59
+    watch.failed(error(sqlite3.SQLITE_BUSY))
+    assert watch.fault is None
+    clock.now += 1
+    watch.failed(error(sqlite3.SQLITE_BUSY))
+    assert watch.fault == "unwritable"
+
+
+def test_two_locks_far_apart_are_not_one_long_one(core):
+    clock = Clock()
+    watch = StorageWatch(core, clock)
+    watch.failed(error(sqlite3.SQLITE_BUSY))
+    clock.now += 7200
+    watch.failed(error(sqlite3.SQLITE_BUSY))
+    assert watch.fault is None
+
+
+@SQLITE_FILE
+def test_a_row_left_by_an_earlier_core_is_cleared_and_one_that_cannot_be_written_is_tried_again(core):
+    core.db.execute(core.storage.upsert_setting_sql, ("storage_fault", "damaged"))
+    core.db.commit()
+    clock = Clock()
+    watch = StorageWatch(core, clock)
+    watch.check()
+    assert stored_fault(core) is None
+    core.db.execute("PRAGMA query_only=ON")
+    watch.failed(error(sqlite3.SQLITE_FULL))
+    watch.check()
+    assert watch.fault == "unwritable" and stored_fault(core) is None
+    core.db.execute("PRAGMA query_only=OFF")
+    clock.now += watch.PROBE_S
+    watch.check()
+    assert stored_fault(core) == "unwritable"
+
+
+def heartbeats(core, at, nodes=("n1", "n2")):
+    for node in nodes:
+        report(core, at, node)
+
+
+def causes(out):
+    return {(g["node"], i["cause"]) for g in out["nodes"] for i in g["issues"]}
+
+
+@SQLITE_FILE
+def test_no_node_is_blamed_for_a_store_that_fails_nor_after_it(core):
+    heartbeats(core, T0)
+    out, fault = storagewatch.attention(core, T0 + timedelta(minutes=1))
+    assert fault is None and causes(out) == set()
+    core.db.execute("PRAGMA query_only=ON")
+    out, fault = storagewatch.attention(core, T0 + timedelta(hours=1))
+    assert fault == "unwritable" and causes(out) == set()
+    core.db.execute("PRAGMA query_only=OFF")
+    watch = StorageWatch(core, Clock())  # only the events cannot be stored: core says so in the settings
+    watch.failed(error(sqlite3.SQLITE_CORRUPT, sqlite3.DatabaseError))
+    watch.check()
+    out, fault = storagewatch.attention(core, T0 + timedelta(hours=2))
+    assert fault == "damaged" and causes(out) == set()
+    core.db.execute("DELETE FROM settings WHERE key='storage_fault'")
+    core.db.commit()
+    now = T0 + timedelta(hours=2, minutes=1)
+    out, fault = storagewatch.attention(core, now)
+    assert fault is None and causes(out) == set() and out["status"] == "checking"
+    heartbeats(core, now)
+    assert storagewatch.attention(core, now + timedelta(seconds=30))[0]["status"] == "clear"
+
+
+@SQLITE_FILE
+def test_a_busy_store_gives_the_last_list_and_blames_nothing(core, monkeypatch):
+    heartbeats(core, T0)
+
+    def busy(self, *a):
+        raise error(sqlite3.SQLITE_BUSY)
+
+    monkeypatch.setattr(Attention, "evaluate", busy)
+    out, fault = storagewatch.attention(core, T0)
+    assert fault is None and out["nodes_seen"] == 2
+
+    def bug(self, *a):
+        raise KeyError("x")
+
+    monkeypatch.setattr(Attention, "evaluate", bug)
+    with pytest.raises(KeyError):
+        storagewatch.attention(core, T0)
+
+
+def test_low_space_is_said_before_writes_fail():
+    assert advisories.disk_low(None, 100) == [] and advisories.disk_low(100, 100) == []
+    (item,) = advisories.disk_low(99_900_000, 1_000_000_000)
+    assert item["cause"] == "disk_low" and "99 MB left" in item["text"] and item["severity"] == "warning"
+    assert advisories.disk_warn_bytes({}) == 1_024_000_000
+    assert advisories.disk_warn_bytes({"SW_DISK_WARN_MB": "50"}) == 50_000_000
+
+
+def test_home_assistant_counts_the_new_advisories(core, monkeypatch):
+    from zoneinfo import ZoneInfo
+    now = datetime.now(timezone.utc)
+    report(core, now, events_lost=3)
+    monkeypatch.setattr(type(core.storage), "free_bytes", lambda self: 5_000_000)
+    states = dict(homeassistant.messages(core, now, ZoneInfo("UTC")))
+    assert states["signalweave/v1/state/advisories"] == "2"
+    assert states["signalweave/v1/state/needs_attention"] == "ON"
+    assert not any("n1" in t + p for t, p in states.items())
+
+
+@SQLITE_FILE
+def test_deleting_lowers_the_size_in_use_and_not_the_size_of_the_file(tmp_path):
+    core = CoreService(str(tmp_path / "core.db"))
+    core.throwaway_data()
+    for n in range(2000):
+        core.ingest(json.dumps(event(n, when=T0 + timedelta(seconds=n)).to_dict()), T0 + timedelta(hours=1))
+    before = core.storage_stats()
+    core.delete_events(T0, "admin", since="2026-01-01T00:00:00Z", until="2027-01-01T00:00:00Z")
+    after = core.storage_stats()
+    assert after["database_bytes"] >= before["database_bytes"] > 1_000_000
+    assert after["used_bytes"] < before["used_bytes"] / 4
+    assert after["used_bytes"] + after["reusable_bytes"] == after["database_bytes"]
+    assert after["free_disk_bytes"] > 0
+    core.close()
+
+
+def test_a_store_that_cannot_tell_free_pages_reports_its_whole_size(core, monkeypatch):
+    monkeypatch.setattr(type(core.storage), "reusable_bytes", lambda self: None)  # as PostgreSQL
+    monkeypatch.setattr(type(core.storage), "free_bytes", lambda self: None)
+    stats = core.storage_stats()
+    assert stats["used_bytes"] == stats["database_bytes"] > 0
+    assert stats["reusable_bytes"] is None and stats["free_disk_bytes"] is None
+
+
+def test_postgresql_errors_are_told_apart():
+    psycopg = pytest.importorskip("psycopg")
+    from signalweave_core.storage_pg import PgStorage
+    store = object.__new__(PgStorage)
+    errors = psycopg.errors
+    assert store.fault_kind(errors.DiskFull()) == "unwritable"
+    assert store.fault_kind(errors.ReadOnlySqlTransaction()) == "unwritable"
+    assert store.fault_kind(errors.DataCorrupted()) == "damaged"
+    assert store.fault_kind(errors.IndexCorrupted()) == "damaged"
+    assert store.fault_kind(errors.LockNotAvailable()) == store.fault_kind(errors.DeadlockDetected()) == "busy"
+    assert store.reusable_bytes() is None and store.free_bytes() is None
+
+
+# -- core's process --------------------------------------------------------------------------------------
+@SQLITE_FILE
+def test_core_is_ready_only_while_it_can_store_and_comes_back_by_itself(tmp_path, monkeypatch):
+    mqtt = pytest.importorskip("paho.mqtt.client")
+    ready, seen, now = tmp_path / "ready", {}, datetime.now(timezone.utc)
+    published = []
+
+    def message(n):
+        e = event(n, when=now)
+        return SimpleNamespace(topic="signalweave/v1/n1/events", payload=json.dumps(e.to_dict()).encode())
+
+    class Client:
+        turn = 0
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+        def publish(self, topic, payload, **kw):
+            published.append(json.loads(payload)["event_id"])
+
+        def is_connected(self):
+            return True
+
+        def loop(self, timeout):
+            self.turn += 1
+            core = seen["core"]
+            if self.turn == 1:
+                self.on_connect(self)
+                self.on_subscribe(self)
+                self.on_message(self, None, message(1))
+            elif self.turn == 2:
+                seen["at first"] = ready.exists()
+                core.db.execute("PRAGMA query_only=ON")
+                self.on_message(self, None, message(2))
+                seen["at once"] = ready.exists()
+            elif self.turn == 3:
+                seen["in the fault"] = ready.exists()
+                core.db.execute("PRAGMA query_only=OFF")
+                self.on_message(self, None, message(2))  # offered again, as an edge does
+                seen["after"] = ready.exists()
+            elif self.turn == 5:
+                seen["row"] = stored_fault(core)
+                signal.raise_signal(signal.SIGTERM)
+            return mqtt.MQTT_ERR_SUCCESS
+
+    class Core(CoreService):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            seen["core"] = self
+
+    monkeypatch.setattr(mqtt, "Client", Client)
+    monkeypatch.setattr(mqtt_ingest, "CoreService", Core)
+    monkeypatch.setattr(mqtt_ingest, "READY_FILE", ready)
+    monkeypatch.setenv("SW_DB_PATH", str(tmp_path / "core.db"))
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit):
+            mqtt_ingest.main()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    del seen["core"]
+    assert seen == {"at first": True, "at once": False, "in the fault": False, "after": True, "row": None}
+    assert published == ["fault-event-000001", "fault-event-000002"]  # the failed try was not confirmed
+    assert not ready.exists()
+
+
+# -- the API ---------------------------------------------------------------------------------------------
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from signalweave_api.app import create_app
+    from signalweave_api.auth import AuthStore
+
+    now = datetime.now(timezone.utc)
+    core = CoreService(str(tmp_path / "core.db"), profile="production")
+    report(core, now - timedelta(minutes=1), events_lost=40, spool_damaged=1, spool_fault="full", spool_held=9)
+    store = AuthStore(str(tmp_path / "auth.db"))
+    for role in ("viewer", "operator", "admin"):
+        store.set_user(role, PW, role)
+    app = create_app(str(tmp_path / "core.db"), str(tmp_path / "auth.db"), secure_cookie=False, metrics_token="tok",
+                     db_warn_bytes=1_000_000)
+
+    def login(role):
+        c = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+        assert c.post("/api/login", json={"username": role, "password": PW}, headers=H).status_code == 200
+        return c
+
+    yield SimpleNamespace(app=app, login=login, core=core, now=now, new=lambda: TestClient(
+        app, base_url="http://localhost", raise_server_exceptions=False))
+    core.close()
+
+
+def shown(client):
+    r = client.get("/api/attention")
+    assert r.status_code == 200, r.text
+    return {a["cause"]: a for a in r.json()["advisories"]}
+
+
+def test_operators_see_a_loss_and_viewers_see_what_they_saw_before(api):
+    seen = shown(api.login("operator"))
+    assert set(seen) == {"events_lost", "spool_damaged", "node_storage"}
+    assert "lost 40 events" in seen["events_lost"]["text"] and seen["events_lost"]["node"] == "n1"
+    viewer = api.login("viewer")
+    assert shown(viewer) == {}
+    text = viewer.get("/api/attention").text
+    assert "40" not in json.dumps(viewer.get("/api/attention").json()["advisories"]) and "spool" not in text
+    assert viewer.get("/api/storage").status_code == 403
+
+
+def read_only(monkeypatch, on):
+    """Every connection opened from now on is refused its writes by SQLite, or none is."""
+    real = SqliteStorage.__init__ if not hasattr(read_only, "real") else read_only.real
+    read_only.real = real
+
+    def init(self, *a, **kw):
+        real(self, *a, **kw)
+        if on:
+            self.connection.execute("PRAGMA query_only=ON")
+
+    monkeypatch.setattr(SqliteStorage, "__init__", init)
+
+
+@SQLITE_FILE
+def test_the_dashboard_names_the_servers_storage_and_recovers(api, monkeypatch):
+    admin, viewer = api.login("admin"), api.login("viewer")
+    read_only(monkeypatch, True)
+    for client in (admin, viewer):
+        out = client.get("/api/attention").json()
+        (first, *_) = out["advisories"]
+        assert first["cause"] == "server_storage" and first["severity"] == "error" and first["node"] is None
+        assert out["nodes"] == []
+    assert "node_storage" not in shown(admin)  # the last report of a node is old by now
+    for path in ("/", "/static/app.js", "/api/me", "/api/sensors", "/api/events", "/api/summary",
+                 "/api/sensors/timeline", "/api/privacy", "/api/nodes", "/api/storage", "/api/first-run",
+                 "/api/history?day=2026-12-22"):
+        assert admin.get(path).status_code == 200, path
+    metrics = admin.get("/metrics", headers={"authorization": "Bearer tok"}).text
+    assert "signalweave_storage_writable 0" in metrics
+    assert 'signalweave_advisories{node="server",cause="server_storage"} 1' in metrics
+    r = admin.put("/api/retention", json={"short": 3}, headers=H)
+    assert r.status_code == 503 and "cannot use its storage" in r.json()["detail"]
+    r = api.new().post("/api/login", json={"username": "admin", "password": PW}, headers=H)
+    assert r.status_code == 503 and "nobody can sign in" in r.json()["detail"] and "set-cookie" not in r.headers
+    read_only(monkeypatch, False)
+    assert "server_storage" not in shown(admin)
+    metrics = admin.get("/metrics", headers={"authorization": "Bearer tok"}).text
+    assert "signalweave_storage_writable 1" in metrics
+    assert api.login("admin")
+
+
+@SQLITE_FILE
+@pytest.mark.parametrize("limit", ["no file may grow", "no file may be written"])
+def test_the_dashboard_on_a_disk_that_takes_no_writes(api, tmp_path, limit):
+    """The operating system refuses the writes, as on a full disk. No SQLite setting is involved."""
+    resource = pytest.importorskip("resource")
+    admin = api.login("admin")
+    assert "server_storage" not in shown(admin)
+    sizes = [p.stat().st_size for p in tmp_path.glob("core.db*") if not p.name.endswith("-shm")]
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0 if limit == "no file may be written" else min(sizes), hard))
+    try:
+        out = admin.get("/api/attention")
+        again = admin.get("/api/me").status_code, admin.get("/").status_code, admin.get("/api/summary").status_code
+        signed_in = api.new().post("/api/login", json={"username": "admin", "password": PW}, headers=H)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    assert out.status_code == 200 and out.json()["advisories"][0]["cause"] == "server_storage", out.text
+    assert again == (200, 200, 200)
+    assert signed_in.status_code == 503 and "nobody can sign in" in signed_in.json()["detail"]
+    assert "server_storage" not in shown(admin) and api.login("viewer")
+
+
+@SQLITE_FILE
+def test_a_fault_that_only_core_sees_reaches_the_dashboard(api):
+    admin = api.login("admin")
+    watch = StorageWatch(api.core, Clock())
+    watch.failed(error(sqlite3.SQLITE_CORRUPT, sqlite3.DatabaseError))
+    watch.check()
+    assert "damaged" in shown(admin)["server_storage"]["text"]
+
+
+@SQLITE_FILE
+def test_a_database_error_that_is_a_bug_stays_a_500(api, monkeypatch):
+    admin = api.login("admin")
+
+    def bug(self):
+        raise sqlite3.IntegrityError("UNIQUE constraint failed")
+
+    monkeypatch.setattr(CoreService, "storage_stats", bug)
+    assert admin.get("/api/storage").status_code == 500
+
+
+def test_low_space_shows_for_operators_and_in_the_metrics(api, monkeypatch):
+    operator, viewer = api.login("operator"), api.login("viewer")
+    monkeypatch.setattr(type(api.core.storage), "free_bytes", lambda self: 700_000_000)
+    assert "700 MB left" in shown(operator)["disk_low"]["text"] and shown(viewer) == {}
+    s = operator.get("/api/storage").json()
+    assert (s["free_disk_bytes"], s["free_warn_bytes"]) == (700_000_000, 1_024_000_000)
+    lines = operator.get("/metrics", headers={"authorization": "Bearer tok"}).text.splitlines()
+    assert "signalweave_storage_free_bytes 700000000" in lines and "signalweave_storage_writable 1" in lines
+    assert "signalweave_storage_free_warn_bytes 1024000000" in lines
+    assert 'signalweave_advisories{node="server",cause="disk_low"} 1' in lines
+
+
+def test_the_schema_and_the_guide_name_what_is_new():
+    from pathlib import Path
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    guide = (docs / "DEPLOYMENT.md").read_text()
+    for word in ("SW_DISK_WARN_MB", "signalweave_storage_free_bytes", "signalweave_storage_writable",
+                 "signalweave_database_used_bytes", "signalweave_database_reusable_bytes", "7 days after"):
+        assert word in guide, word
+    steps = (docs / "PI-OPERATIONS.md").read_text().split("### Disk full", 1)[1].split("\n### ", 1)[0]
+    assert "Nobody can sign in" in steps and "a known gap" not in steps

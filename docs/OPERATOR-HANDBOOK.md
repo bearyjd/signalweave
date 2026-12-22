@@ -17,6 +17,10 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 | One node offline | Check power and network, then the edge service. The offline item groups sensor issues. | Wait for a new node report, then inspect any remaining sensor issues. |
 | One sensor degraded or failed | Follow the displayed fix and check its adapter and input. | Look for a fresh healthy report and allow time for the alert to clear. |
 | Clock warning or duplicate node | Compare clocks or check whether two installations share a node name. | Verify fresh reports after correcting the cause. Maintenance leaves these warnings visible. |
+| The server cannot write to its database | Follow **Full disk** or **Damaged database** below. Leave the nodes alone. | The note goes by itself; then check the backlogs. |
+| The server's disk is low | Free space outside the data directory now. | The note goes when enough is free. |
+| A node lost events | Find out why: a long outage, or the node's own disk. Treat that period as incomplete. | The note goes 7 days after the last loss. |
+| A node cannot write to its own disk | Free space on the node before you restart anything there. | Wait for a new node report. |
 | Settings push partly applied | Check each node's result before retrying. | If reverting, verify the new command's result on each affected node. |
 
 For planned work, an admin selects the node or sensor and duration, then **Put in maintenance**. End it when work finishes. Outstanding issues return immediately. **Ignore for 24 hours** acknowledges one issue and expires earlier if the cause clears. Neither action stops collection.
@@ -45,13 +49,14 @@ running: they keep the events that the server has not confirmed (up to 100,000 e
 3. If it is refused, verify the newest snapshot and restore it to a new path. Never over the original.
 4. Continue with the restore steps below.
 
-**Full disk** (core logs `database or disk is full` or `disk I/O error`, and may restart again and again; sign-in may fail)
+**Full disk** (core logs `database or disk is full` or `disk I/O error`, and may restart again and again; the dashboard says that the
+server cannot write; nobody can sign in, so a browser that is signed in already is worth keeping open)
 
 1. Free space outside the data directory: logs, unused images, superseded snapshots. Do not start with deletions in the
    dashboard. They need free space first and do not shrink the file.
 2. If nothing can be freed, stop core and the API and write a copy to a larger disk with
    `core_snapshot.py recover`. A plain backup is refused, because the journal still holds stored events. Do not delete it.
-3. Watch the backlog of each node fall to zero.
+3. Watch the backlog of each node fall to zero, and look for "lost events" under **Worth a look**.
 
 **After a restore**
 
