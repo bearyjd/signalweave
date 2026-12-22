@@ -227,6 +227,8 @@ const SAY = {
   "rf.spectrum": (m) => joined(plainName("band", m.band), `${m.bins_dbm.length} points`),
   "weather.observation": (m) => joined(`${m.temp_c} °C`, m.raining && "rain",
     typeof m.humidity_pct === "number" && `humidity ${m.humidity_pct} %`),
+  "vision.motion.detected": (m) => joined(typeof m.area_fraction === "number"
+    && `${m.area_fraction < 0.01 ? "under 1" : Math.round(m.area_fraction * 100)} % of the picture`),
   "contact.state": (m) => `${m.name}: ${m.open ? "open" : "closed"}`,
   "presence.enrolled_device": (m) => `${m.enrollment_ref}: ${m.withdrawn ? "withdrawn" : m.present ? "home" : "away"}`,
   "sensor.health": (m) => joined(plainName("state", m.state), m.started && "just started", m.error && `error ${m.error}`),

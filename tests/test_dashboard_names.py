@@ -94,6 +94,10 @@ assert.equal(ev("rf.band_power", { band: "my_band", power_dbm: -80.4, occupancy:
 assert.equal(ev("vision.vehicle.exited", { track_id: "t9", category: "suv", color: "red", dwell_s: 600 }),
   "red suv, stayed 10 min");
 assert.equal(ev("vision.vehicle.entered", { track_id: "t9", category: "unknown", color: "unknown" }), "");
+assert.equal(ev("vision.motion.detected", { area_fraction: 0.12 }), "12 % of the picture");
+assert.equal(ev("vision.motion.detected", { area_fraction: 0.01 }), "1 % of the picture");
+assert.equal(ev("vision.motion.detected", { area_fraction: 0.0042 }), "under 1 % of the picture");
+assert.equal(ev("vision.motion.detected", {}), "");
 assert.equal(ev("sensor.health", { state: "failed", error: "OSError" }), "failed, error OSError");
 assert.equal(ev("gps.fix", { fix: "3d", lat: 1.5, lon: 2.5 }), "position: 3d, latitude: 1.5, longitude: 2.5");
 // an event no one has described: its data by key, without the random visit id or lists of numbers

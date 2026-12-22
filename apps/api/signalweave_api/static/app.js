@@ -585,7 +585,7 @@ function drawSetup() {
   $("#setupnext").replaceChildren(...(next ? [el("p", `Next: ${next.text}`)] : []));
   if (next?.command) $("#setupnext").append(el("pre", next.command));
   if (Object.hasOwn(TABS, next?.view || "")) {
-    const place = { zones: "#zonecard", walk_test: "#zonecard", retention: "#privacycontrols", simulated_data: "#data" }[next.step];
+    const place = { real_sensor: "#adapters", zones: "#zonecard", walk_test: "#zonecard", retention: "#privacycontrols", simulated_data: "#data" }[next.step];
     const b = el("button", "Take me there", "quiet"); b.type = "button";
     b.onclick = async () => {
       if (tab !== next.view) await go(next.view);

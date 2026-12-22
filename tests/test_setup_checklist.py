@@ -47,6 +47,17 @@ def camera(core, node="porch", at=NOW, synthetic=False, state="ok"):
     put(core, f"{node}-cam", "sensor.health", {"state": state}, node=node, at=at, synthetic=synthetic)
 
 
+def describe(core, sensor, adapter, *, at=NOW, synthetic=False, **more):
+    put(core, f"porch-{sensor}", "sensor.adapter", {"adapter": adapter, "synthetic": synthetic, **more}, at=at,
+        synthetic=synthetic)
+
+
+READINGS = {"sim-vision": ("vision.motion.detected", {"area_fraction": 0.1}), "sim-gps": ("gps.fix", {"fix": "3d"}),
+            "sim-sdr": ("rf.band_power", {"band": "ism_433", "power_dbm": -80, "noise_floor_dbm": -90,
+                                          "occupancy": 0.1}),
+            "sim-weather": ("weather.observation", {"temp_c": 1.0})}
+
+
 def zones(core, node="porch", at=NOW):
     put(core, f"{node}-cam", "sensor.zones", {"polygon": SQUARE}, node=node, at=at, zone="Drive")
 
@@ -105,7 +116,7 @@ def test_each_step_of_a_real_install_in_turn_until_it_is_complete(core):
     ps.set_retention_level(core, "standard", done, "ann")  # the default, but now chosen
     steps, step, _ = got(core, done)
     assert steps["retention"] and step["step"] == "simulated_data"
-    assert "1 simulated event " in step["text"] and "from 2026-02-27 until 2026-02-28" in step["text"]
+    assert "Still stored: 1 simulated event." in step["text"] and "from 2026-02-27 until 2026-02-28" in step["text"]
     assert "also deletes" not in step["text"]
     core.delete_events(done, "ann", since="2026-02-27T00:00:00Z", until="2026-02-28T00:00:00Z")
     steps, step, out = got(core, done)
@@ -138,11 +149,125 @@ def test_a_live_simulated_sensor_is_switched_or_removed_first(core):
     assert got(core)[1]["command"] == "python -m signalweave_edge.firstrun use sdr sdr --config ~/sw-edge/edge.toml"
 
 
-@pytest.mark.parametrize("state", ["failed", "disabled"])
-def test_a_real_sensor_that_never_worked_is_not_done(core, state):
-    camera(core, state=state)
+def health(core, state, at=NOW, **more):
+    put(core, "porch-cam", "sensor.health", {"state": state, **more}, at=at)
+
+
+@pytest.mark.parametrize("state, said, view", [
+    ("degraded", "see Needs attention", None), ("failed", "see Needs attention", None),
+    ("disabled", "is switched off and has not delivered anything yet", "Admin")])
+def test_a_real_sensor_that_never_worked_is_not_done(core, state, said, view):
+    """`ok` with `started` is what a camera sends on its first poll, before it has a picture. `degraded` is what a node
+    sends after one failed poll."""
+    camera(core, at=NOW - timedelta(minutes=20), synthetic=True)  # what the simulated one before it sent proves nothing
+    put(core, "porch-cam", "vision.motion.detected", {"area_fraction": 0.1}, at=NOW - timedelta(minutes=19),
+        synthetic=True)
+    describe(core, "cam", "camera", vision_events=True)
+    health(core, "ok", at=NOW - timedelta(minutes=10), started=True)
+    health(core, state)
+    zones(core)  # reported from its settings, also by a camera that is dead
     steps, step, _ = got(core)
-    assert not steps["real_sensor"] and step["command"] is None and "Needs attention" in step["text"]
+    assert not steps["real_sensor"] and step["step"] == "real_sensor" and step["command"] is None
+    assert "The real sensor cam on porch" in step["text"] and said in step["text"] and step["view"] == view
+
+
+def test_a_privacy_drop_is_no_reading(core):
+    camera(core, state="failed")
+    e = make_event(sensor_id="porch-cam", node_id="porch", event_type="audit.privacy_drop", when=NOW, stage="audit",
+                   adapter="a", synthetic=False, event_id="setup-drop-0001", metadata={"reason": "invalid_label"})
+    assert core.ingest(json.dumps(e.to_dict()), NOW) == "accepted"
+    assert not got(core)[0]["real_sensor"]
+
+
+@pytest.mark.parametrize("before", ["reading", "ok", "recovered"])
+@pytest.mark.parametrize("state", ["degraded", "failed", "disabled"])
+def test_an_outage_or_switching_it_off_does_not_reopen_a_finished_checklist(core, before, state):
+    then = NOW - timedelta(days=30)
+    put(core, "porch-cam", "sensor.adapter", {"adapter": "camera", "synthetic": False, "vision_events": True}, at=then)
+    health(core, "ok", at=then, started=True)
+    if before == "reading":
+        put(core, "porch-cam", "vision.motion.detected", {"area_fraction": 0.1}, at=then)
+    else:
+        health(core, before, at=then + timedelta(minutes=5))
+    zones(core, at=then)
+    done = walk(core, at=then)
+    ps.set_retention_level(core, "standard", done, "ann")
+    assert got(core, done)[2]["complete"]
+    describe(core, "cam", "camera", vision_events=True)  # it still describes itself, with its zones
+    zones(core)
+    health(core, state)
+    steps, step, out = got(core)
+    assert out["complete"] and step is None and steps["real_sensor"]
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_a_real_sensor_that_was_just_switched_on_is_given_time(core, started):
+    """The newest description decides what is real: the readings stored so far are still the simulated ones."""
+    put(core, "porch-gps", "gps.fix", {"fix": "3d"}, at=NOW - timedelta(minutes=2), synthetic=True)
+    describe(core, "gps", "gpsd")
+    if started:
+        put(core, "porch-gps", "sensor.health", {"state": "ok", "started": True})
+    step = got(core)[1]
+    assert step["step"] == "real_sensor" and step["command"] is None and "several minutes" in step["text"]
+    assert "gps on porch" in step["text"]
+    # nothing more came: its silence is now something the attention list explains
+    if started:
+        assert "see Needs attention" in got(core, NOW + timedelta(minutes=16))[1]["text"]
+    put(core, "porch-gps", "gps.fix", {"fix": "none"}, at=NOW + timedelta(minutes=1))
+    assert got(core, NOW + timedelta(minutes=1))[0]["real_sensor"]
+
+
+def test_a_real_sensor_that_has_only_described_itself_has_not_reported(core):
+    describe(core, "gps", "gpsd")
+    steps, step, _ = got(core)
+    assert steps["node"] and not steps["real_sensor"] and "The real sensor gps on porch" in step["text"]
+
+
+@pytest.mark.parametrize("sensor, adapter, more, command", [
+    ("back-cam", "sim-vision", {"vision_events": True}, "use back-cam camera"),
+    ("antenna", "sim-sdr", {}, "use antenna sdr"), ("position", "sim-gps", {}, "use position gpsd"),
+    ("gps", "sim-weather", {}, "remove gps")])
+def test_a_simulated_sensor_is_judged_by_what_it_is_and_not_by_its_id(core, sensor, adapter, more, command):
+    kind, reading = READINGS[adapter]
+    describe(core, sensor, adapter, synthetic=True, **more)
+    put(core, f"porch-{sensor}", kind, reading, synthetic=True)
+    wanted = f"python -m signalweave_edge.firstrun {command} --config ~/sw-edge/edge.toml"
+    if command.startswith("use"):  # as the first real sensor
+        assert got(core)[1]["command"] == wanted
+    else:
+        assert got(core)[1]["command"].startswith("python -m signalweave_edge.firstrun status ")
+    ps.set_retention_level(core, "standard", NOW, "ann")
+    put(core, "porch-contact", "contact.state", {"name": "gate", "open": True})
+    step = got(core)[1]
+    assert step["step"] == "simulated_data" and step["command"] == wanted and "--set" not in step["text"]
+
+
+def test_a_second_camera_is_told_to_use_its_own_device(core):
+    camera(core)
+    zones(core)
+    at = walk(core)
+    ps.set_retention_level(core, "standard", at, "ann")
+    describe(core, "back-cam", "sim-vision", synthetic=True, vision_events=True)
+    put(core, "porch-back-cam", "vision.motion.detected", {"area_fraction": 0.1}, synthetic=True)
+    step = got(core, at)[1]
+    assert step["step"] == "simulated_data" and "add --set source=1" in step["text"]
+    assert " use back-cam camera " in step["command"]
+
+
+def test_a_sensor_that_was_switched_is_no_longer_called_simulated(core):
+    ps.set_retention_level(core, "standard", NOW, "ann")
+    put(core, "porch-sdr", "contact.state", {"name": "gate", "open": True}, at=NOW - timedelta(hours=1))
+    put(core, "porch-gps", "gps.fix", {"fix": "3d"}, at=NOW - timedelta(minutes=2), synthetic=True)
+    assert " use gps gpsd " in got(core)[1]["command"]
+    describe(core, "gps", "gpsd")
+    assert "Still stored: 1 simulated event." in got(core)[1]["text"]
+
+
+def test_the_simulated_adapters_have_the_names_the_checklist_knows():
+    from signalweave_edge.config import _registry
+    names = {kind: _registry()[kind](sid, "n", dict(more)).adapter_name for kind, sid, more in firstrun.SIMULATED}
+    assert set(names.values()) == {*cl.REAL_FOR, names["sim-weather"]}
+    assert set(cl.REAL_FOR.values()) == set(cl.REAL_TYPE.values())
 
 
 def test_every_real_camera_needs_its_zones_and_its_walk(core):
@@ -184,9 +309,12 @@ def test_a_walk_with_a_simulated_camera_does_not_count_for_the_real_one(core):
 def test_a_forgotten_node_is_not_a_connected_one(core):
     from signalweave_core.attention import Attention
     camera(core, at=NOW - timedelta(days=1))
+    put(core, "porch-cam", "vision.motion.detected", {"area_fraction": 0.1}, at=NOW - timedelta(days=1))
     Attention(core).forget("porch", NOW, "ann", NOW)
     steps, step, out = got(core)
     assert not steps["node"] and step["step"] == "node" and out["cameras"] == []
+    put(core, "yard-gps", "gps.fix", {"fix": "3d"}, node="yard", synthetic=True)
+    assert not got(core)[0]["real_sensor"]  # what the forgotten node delivered does not count for another one
 
 
 def test_the_commands_are_ones_the_edge_accepts(tmp_path, monkeypatch, capsys):

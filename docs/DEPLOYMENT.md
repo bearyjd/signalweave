@@ -210,7 +210,8 @@ Admins also get a checklist on the Overview, "Finish setting up" (`GET /api/setu
 connected, a real sensor has reported, zones are drawn and a walk test was run for every real camera, retention was
 chosen, no simulated data is left. Each step is worked out from stored data on every request, and the next open one comes
 with its exact command (with the `--config` path used below) or the place in the dashboard. It grants nothing and pairs
-nothing. "Chosen" means that an admin saved a level or days once; applying the level that is already set counts. That
+nothing. "Has reported" means that core holds a reading or a working report of a real sensor from any time, so a later
+fault or switching the sensor off does not reopen the step. "Chosen" means that an admin saved a level or days once; applying the level that is already set counts. That
 a real camera was walked through is remembered as the time of its last test (the test's result is still dropped after a day).
 
 ### Switching a sensor to a real one

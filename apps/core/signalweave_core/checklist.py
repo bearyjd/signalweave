@@ -14,15 +14,19 @@ from typing import Any
 
 from signalweave_analytics import local_midnight
 from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import EVENT_TYPES
 
-from .service import sort_key
+from .service import OPERATING_TYPES, sort_key
 from .walktest import WalkTests
 
 CONFIG = "~/sw-edge/edge.toml"  # the path docs/DEPLOYMENT.md uses
 # first-run sensor id -> the real adapter type, in the order they are offered; the same as REAL_TYPE in
 # signalweave_edge.firstrun (a test compares them: core does not import the edge). Weather has no real adapter.
 REAL_TYPE = {"cam": "camera", "gps": "gpsd", "sdr": "sdr"}
-WORKING = ("ok", "recovered", "degraded")  # a sensor that has delivered something; not failed, not switched off
+# what a simulated sensor calls its adapter -> the real type that replaces it, whatever the sensor's id is
+REAL_FOR = {"sim-vision": "camera", "sim-gps": "gpsd", "sim-sdr": "sdr"}
+# what a sensor observed, as opposed to what the node says about the sensor or about itself
+READINGS = tuple(sorted(t for t in EVENT_TYPES if t not in OPERATING_TYPES and not t.startswith("audit.")))
 STEPS = {
     "node": "A node has connected",
     "real_sensor": "A real sensor has reported",
@@ -37,9 +41,46 @@ def _firstrun(rest: str) -> str:
     return f"python -m signalweave_edge.firstrun {rest} --config {CONFIG}"
 
 
+def _use(s: dict[str, Any]) -> str:
+    return _firstrun(f"use {s['id']} {s['type']}")
+
+
 def _config_id(node: str, sensor: str) -> str:
     """The id of a sensor in the node's own settings file: the node id is put in front of it when the node starts."""
     return sensor.removeprefix(f"{node}-")
+
+
+def _sensors(c, now: datetime) -> list[dict[str, Any]]:
+    """Every sensor that has reported or described itself, by node and id. `real` and `type` (the real adapter type for
+    it, or None) go by its newest description: a sensor that was just switched has not sent anything else yet."""
+    forgotten = c.forgotten_nodes()
+    said = {key: e["metadata"] for key, e in c.latest_sensor_adapters().items() if key[0] not in forgotten}
+    status = {(v["node_id"], key.rsplit("/", 1)[-1]): v for key, v in c.sensor_status(now).items()}
+    out = []
+    for node, sensor in sorted({*said, *status}):
+        v, meta = status.get((node, sensor)), said.get((node, sensor))
+        sid = _config_id(node, sensor)
+        if meta is None:  # its description was deleted, or has reached its age limit: its id is all there is
+            real, kind = not v["synthetic"], REAL_TYPE.get(sid)
+        else:
+            real = meta.get("synthetic") is not True
+            kind = "camera" if meta.get("vision_events") is True else REAL_FOR.get(meta.get("adapter"))
+        out.append({"node": node, "sensor": sensor, "id": sid, "real": real, "type": kind,
+                    "state": v and v["reported_state"], "stale": v is not None and v["stale"]})
+    return out
+
+
+def _delivered(c) -> bool:
+    """Some real sensor has worked at some time: a reading is stored, or a report that it works. Not the first "ok"
+    after a start: a camera sends that before it has a picture. Asked by event type, which an index answers without
+    reading the simulated events."""
+    apart = [*c.forgotten_nodes(), ""]
+    known = f"synthetic=0 AND node_id NOT IN ({','.join('?' * len(apart))}) "
+    state, started = (c.storage.jtext("body", f"metadata.{key}") for key in ("state", "started"))
+    return any(c.db.execute(f"SELECT 1 FROM events WHERE {where} LIMIT 1", args).fetchone() for where, args in (
+        (f"event_type IN ({','.join('?' * len(READINGS))}) AND {known}", (*READINGS, *apart)),
+        (f"event_type='sensor.health' AND {known} AND {state} IN ('ok', 'recovered') "
+         f"AND COALESCE(CAST({started} AS TEXT), '') NOT IN ('1', 'true')", apart)))
 
 
 def _cameras(c) -> dict[tuple[str, str], str]:
@@ -70,15 +111,16 @@ def _plural(n: int, what: str) -> str:
 
 
 def _next_simulated(c, sensors: list[dict], n: int, first: str, last: str, tz: tzinfo) -> dict[str, Any]:
-    live = [s for s in sensors if s["synthetic"] and not s["stale"]]
+    live = [s for s in sensors if not s["real"] and s["state"] and not s["stale"]]
     if live:
-        s = min(live, key=lambda s: (s["id"] not in REAL_TYPE, s["node"], s["id"]))
-        if s["id"] in REAL_TYPE:
-            command = _firstrun(f"use {s['id']} {REAL_TYPE[s['id']]}")
-            how = "Switch it to the real one"
+        s = min(live, key=lambda s: s["type"] is None)
+        if s["type"]:
+            command, how = _use(s), "Switch it to the real one"
+            if s["type"] == "camera" and any(o["real"] and o["node"] == s["node"] and o["type"] == "camera"
+                                             for o in sensors):  # `use` takes the first camera of the computer
+                how += " (another camera there is real already, so add --set source=1, or the number of this one)"
         else:
-            command = _firstrun(f"remove {s['id']}")
-            how = "It has no real type, so remove it"
+            command, how = _firstrun(f"remove {s['id']}"), "It has no real type, so remove it"
         return {"text": f"The sensor {s['id']} on {s['node']} is still simulated. {how}: run this on that node, then "
                         "restart the node.", "command": command}
     start = parse_ts(first).astimezone(tz).date()
@@ -88,7 +130,7 @@ def _next_simulated(c, sensors: list[dict], n: int, first: str, last: str, tz: t
         return sort_key(format_ts(local_midnight(day, tz)))
     (real,) = c.db.execute("SELECT COUNT(*) FROM events WHERE synthetic=0 AND ts>=? AND ts<?",
                            (at(start), at(end))).fetchone()
-    text = (f"{_plural(n, 'simulated event')} are still stored. They go by themselves when they reach their age limit. "
+    text = (f"Still stored: {_plural(n, 'simulated event')}. Simulated data goes by itself at its age limit. "
             f"To remove them now: Admin, Export or delete, from {start} until {end}.")
     if real:
         text += f" That also deletes the {_plural(real, 'real event')} of those days."
@@ -96,26 +138,30 @@ def _next_simulated(c, sensors: list[dict], n: int, first: str, last: str, tz: t
 
 
 def _next_real_sensor(sensors: list[dict]) -> dict[str, Any]:
-    broken = [s for s in sensors if not s["synthetic"]]
-    if broken:
-        return {"text": f"The real sensor {broken[0]['id']} on {broken[0]['node']} has not delivered anything yet: see "
-                        "Needs attention for what to do."}
-    ready = [s for s in sensors if s["id"] in REAL_TYPE]
+    waiting = next((s for s in sensors if s["real"]), None)  # none has delivered: this step is not done
+    if waiting:
+        name = f"The real sensor {waiting['id']} on {waiting['node']}"
+        if waiting["state"] == "disabled":
+            return {"text": f"{name} is switched off and has not delivered anything yet. Switch it on in Admin, under "
+                            "Sensors and their adapters.", "view": "Admin"}
+        if waiting["state"] in (None, "ok") and not waiting["stale"]:
+            return {"text": f"{name} has not delivered anything yet. After a start that can take several minutes. If "
+                            "it stays like this, check that the device is connected to the node."}
+        return {"text": f"{name} has not delivered anything yet: see Needs attention for what to do."}
+    ready = [s for s in sensors if s["type"]]
     if not ready:
-        return {"text": "Every sensor is simulated and none has a real type of the same name. List what the node has:",
+        return {"text": "Every sensor is simulated and none of them has a real type. List what the node has:",
                 "command": _firstrun("status")}
-    s = min(ready, key=lambda s: (s["stale"], list(REAL_TYPE).index(s["id"]), s["node"]))
+    s = min(ready, key=lambda s: (s["stale"], list(REAL_TYPE.values()).index(s["type"]), s["node"]))
     return {"text": f"Every sensor is simulated. Connect the device to {s['node']}, run this on that node, then "
-                    "restart the node (docs/DEPLOYMENT.md, Switching a sensor to a real one):",
-            "command": _firstrun(f"use {s['id']} {REAL_TYPE[s['id']]}")}
+                    "restart the node (docs/DEPLOYMENT.md, Switching a sensor to a real one):", "command": _use(s)}
 
 
 def checklist(c, now: datetime, tz: tzinfo) -> dict[str, Any]:
     """`steps`: each with `done`; `next`: what to do for the first that is not, with the command to run or the `view`
     of the dashboard to open; `cameras`: the real cameras, for the zone editor. The camera steps are left out once
     there is a real sensor and no real camera: that install has nothing to draw zones for."""
-    sensors = [{"node": v["node_id"], "id": _config_id(v["node_id"], key.rsplit("/", 1)[-1]), **v}
-               for key, v in sorted(c.sensor_status(now).items())]
+    sensors = _sensors(c, now)
     nodes = c.node_status(now)
     cameras = _cameras(c)
     bare = [key for key, at in sorted(cameras.items()) if not _has_zones(c, *key, at)]
@@ -124,7 +170,7 @@ def checklist(c, now: datetime, tz: tzinfo) -> dict[str, Any]:
     simulated, first, last = _simulated(c)
     done = {
         "node": bool(nodes),
-        "real_sensor": any(not s["synthetic"] and s["reported_state"] in WORKING for s in sensors),
+        "real_sensor": _delivered(c),
         "zones": bool(cameras) and not bare,
         "walk_test": bool(cameras) and not unwalked,
         "retention": c.db.execute("SELECT 1 FROM settings WHERE key='retention_days'").fetchone() is not None,
