@@ -64,8 +64,8 @@ the broker. Follow the site's deletion and withdrawal policy for remaining data 
 ## Back up and restore the SQLite core
 
 Stop **all** core, API and maintenance processes. Use a cleanly closed SQLite database on a trusted
-local filesystem. The tool refuses journal, WAL and shared-memory sidecars. Never delete these to get
-past the check. Reopen the database normally to recover pending writes, then shut down cleanly.
+local filesystem. `backup` refuses a `-wal`, `-shm` or `-journal` file beside it. Never delete these to get past the
+check: they can hold stored events. Use `recover` instead of `backup`. It reads both and writes one new, verified file.
 Use private directories, enough space for the full copy and the installed project interpreter.
 
 ```sh
@@ -102,14 +102,23 @@ oldest are dropped and counted as evicted).
 1. Leave the edges running. Stop core, the API and any maintenance process.
 2. Copy the whole data directory, including `core.db-wal` and `core.db-shm`, to a private place. Do not repair, vacuum,
    delete or replace the original. Check the disk itself before writing to it again.
-3. See if the database is really damaged. Work on a second copy of `core.db` and `core.db-wal`, let SQLite bring
-   the journal in, then verify it. If it verifies, that file is complete: use it in step 5 and skip step 6.
+3. See if the database is really damaged. This brings the journal (`-wal`) in and verifies the result in a new file. It
+   does not change the copy it reads:
 
    ```sh
-   python -c "import sqlite3,sys; d=sqlite3.connect(sys.argv[1]); d.execute('PRAGMA user_version').fetchone(); d.close()" /private/work/core.db
-   python scripts/core_snapshot.py verify /private/work/core.db
+   python scripts/core_snapshot.py recover /private/copy/core.db /private/recovery/core.db
    ```
-4. Otherwise verify the newest snapshots of the core and of the accounts. Go back to an older one if one is refused.
+
+   - Exit status 0: the file has everything that the database and its journal held. Point `SW_DB_PATH` at it, start
+     the API and core, and stop here. Read the `Note` lines first. If there is no journal and core was not stopped
+     cleanly, the journal was lost and the newest events with it.
+   - `INCOMPLETE`: the file was written and is sound, but the journal is damaged. Events that core had acknowledged, and
+     possibly deletions, withdrawals or retention changes, are missing, and the edges no longer have the events.
+     It is usually still newer than the last snapshot. If you use it, write down the loss, ask the people who handle data
+     requests what was deleted or withdrawn since the last snapshot, and do steps 3 to 8 of
+     [After a restore](#after-a-restore).
+   - `Refused` or `failed`: no file was written. Go on with step 4.
+4. Verify the newest snapshots of the core and of the accounts. Go back to an older one if one is refused.
 5. Restore to a fresh path (next section). The tool never replaces a file.
 6. Work through [After a restore](#after-a-restore) before any edge can reach the restored core.
 
@@ -118,15 +127,27 @@ on the acknowledgement. How often you take a snapshot sets how much that can be.
 
 ### Disk full
 
-Core and the edge keep running on SQLite's own error: core stores nothing, acknowledges nothing and goes on when
-there is space. Signing in can fail too, as it writes to `auth.db`.
+Core does not acknowledge what it cannot store, so the edges keep it, and it goes on when there is space. It
+does not run on for ever: when the retention sweep fails five times in a row (about five minutes, if events are due for
+deletion), core exits. With `restart: unless-stopped` (as in `compose.secure.yml`) the container then starts
+again and again. That, with `database or disk is full` or `disk I/O error` in the log, points to the full disk and not
+to a damaged database. Signing in can fail too, as it writes to `auth.db`.
 
 1. Do not delete `core.db`, `auth.db` or any `-wal`, `-shm` or `-journal` file. A `-wal` file holds stored events.
 2. Free space outside the data directory first: old logs, unused images, superseded snapshots and `.sw-copy-*`
    directories under your disposal policy.
 3. Lowering retention or deleting events does not help at this point: a delete needs space in the journal first, and
    the database file does not shrink afterwards (the space is used again for new events).
-4. If nothing can be freed, stop core and the API, take a snapshot to a larger disk, verify it, and start from there.
+4. If nothing can be freed, stop core and the API and write a complete copy to a larger disk. On a full disk even a
+   clean stop leaves `core.db-wal` behind with stored events in it, so `backup` refuses. `recover` includes them:
+
+   ```sh
+   python scripts/core_snapshot.py recover /data/core.db /larger/core.db
+   python scripts/core_snapshot.py recover /data/auth.db /larger/auth.db --accounts
+   ```
+
+   At `INCOMPLETE` or `Refused` go on as for a damaged database. Otherwise point `SW_DB_PATH` and `SW_AUTH_DB` at the new
+   files and start again. Keep the old files until the new ones have run for a while.
 5. When core stores again, watch the backlog of every node in the dashboard until it is zero. An edge that had to
    drop events says so as `spool_evicted` in its `node.status` reports (in an export, not on the dashboard).
 6. If the edge's own disk is full, its process stops and readings are lost from then on (a known gap). Free space
@@ -147,15 +168,25 @@ there is space. Signing in can fail too, as it writes to `auth.db`.
    python scripts/core_snapshot.py changes /private/snapshots/core-01.db /data/core.db
    ```
 
-   The list names no user, node, sensor or zone. The record number leads an admin to the full record in the
-   replaced database. `INCOMPLETE` and exit status 1 mean that something may be missing from the list: then ask the
-   people who handle data requests, and keep the restored core offline if that cannot be settled.
+   The list names no user, node, sensor or zone. `INCOMPLETE` and exit status 1 mean that something may be missing from
+   the list, for example because the journal is damaged: then ask the people who handle data requests, and keep the
+   restored core offline if that cannot be settled. Also read the last `Note`. It says how far the audit source
+   reaches. If core ran much longer than that, the journal or the end of the file is gone, which the tool cannot see.
+
+   To repeat a deletion you need its limits. `--full` adds each whole record, with the sensor, the zone, the user who
+   did it, and the withdrawn device. Only an admin may run or see it; do not keep its output.
+
+   ```sh
+   python scripts/core_snapshot.py changes /private/snapshots/core-01.db /data/core.db --full
+   ```
 3. Point `SW_DB_PATH` and `SW_AUTH_DB` at the restored files. Start **only the API**, with core stopped. Nothing
    can arrive yet.
 4. Compare the account list with the people who should have access. A restored account database brings back deleted
    accounts, old roles and old passwords, and the audit log does not record those changes.
 5. Set the retention days again first. Then repeat each listed deletion with the same range and limits, and set or clear
-   the consent deadlines. For a withdrawn device, forget the events of its presence sensor up to the time listed.
+   the consent deadlines. For `types with one prefix` the audit log does not keep the prefix, not even in the full record:
+   ask the user named there, or else delete every type in that range. For a withdrawn device,
+   forget the events of its presence sensor up to the time listed.
 6. Check the audit chain in the dashboard, then start core. The edges deliver what they kept, each event once.
 7. When every backlog is zero, count the deleted ranges again. An event that had waited at an edge can fall into one.
 8. Take a new snapshot. Dispose of the damaged original and superseded copies under your policy.
@@ -166,8 +197,8 @@ there is space. Signing in can fail too, as it writes to `auth.db`.
 python scripts/recovery_drills.py
 ```
 
-This plays a full and a damaged core database, an edge killed while it writes, a backup without enough space and a
-whole restore, on temporary files with synthetic data. It prints one line per drill with the number of events offered,
+This plays a full, a damaged and a killed core database, an edge killed while it writes, a backup without enough
+space and a whole restore, on temporary files with synthetic data. It prints one line per drill with the number of events offered,
 acknowledged, stored and missing, and exits 1 if an acknowledged event is missing. It needs the `api` and `dev`
 extras, takes under a minute on an idle machine and touches no installed service. `KNOWN` marks a failure that is
 not fixed yet: an edge whose own spool is full or damaged stops. A power cut, containers and a Pi are not covered.

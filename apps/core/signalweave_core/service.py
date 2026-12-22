@@ -338,7 +338,11 @@ class CoreService:
         if presence and d["metadata"].get("withdrawn") is not True:
             row = self.db.execute("SELECT ts FROM presence_withdrawals WHERE node_id=? AND ref=?",
                                   (d["node_id"], d["metadata"]["enrollment_ref"])).fetchone()
-            if row and sort_key(d["timestamp"]) <= row[0]:  # sent late, from before consent ended
+            try:
+                until = parse_ts(row[0]) if row else None
+            except (ValueError, TypeError, AttributeError) as exc:  # core's own record, not the event
+                raise StoredStateUnreadable("a withdrawal notice cannot be read") from exc
+            if until is not None and sort_key(d["timestamp"]) <= row[0]:  # sent late, from before consent ended
                 return self._reject(now, "withdrawn", {"event_type": kind}, d["event_id"])
         if self._consent_ended(d, now):
             return self._consent_refused(now, d["node_id"], d["sensor_id"], kind)

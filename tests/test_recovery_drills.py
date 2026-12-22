@@ -39,7 +39,7 @@ def test_the_documented_command_runs_every_drill(tmp_path, drills):
     assert not list(tmp_path.iterdir())  # the fixtures are gone
 
 
-@pytest.mark.parametrize("name", ["core-full", "damaged-index", "damaged-table", "restore"])
+@pytest.mark.parametrize("name", ["core-full", "core-disk-full", "damaged-index", "damaged-table", "restore"])
 def test_a_core_that_acknowledges_what_it_did_not_store_fails_the_drills(name, tmp_path, drills, monkeypatch, capsys):
     monkeypatch.setattr(SqliteStorage, "is_fault", lambda self, exc: False)  # every error is the event's fault
     assert drills.main(["--only", name, "--dir", str(tmp_path)]) == 1

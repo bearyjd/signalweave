@@ -39,21 +39,25 @@ running: they keep the events that the server has not confirmed (up to 100,000 e
 **Damaged database** (core logs `could not store an event` with `malformed`, or does not start)
 
 1. Stop core and the API. Copy the whole data directory to a private place before anything else.
-2. Verify a copy with its journal brought in. If it passes, use that copy.
-3. If not, verify the newest snapshot and restore it to a new path. Never over the original.
+2. Run `core_snapshot.py recover COPY NEW_FILE`. It includes the journal. If it ends without `INCOMPLETE`, use the new file.
+   `INCOMPLETE` means that confirmed events are lost and that later deletions or withdrawals may be missing: record it and
+   follow the full steps before you use that file.
+3. If it is refused, verify the newest snapshot and restore it to a new path. Never over the original.
 4. Continue with the restore steps below.
 
-**Full disk** (core logs `database or disk is full`; sign-in may fail)
+**Full disk** (core logs `database or disk is full` or `disk I/O error`, and may restart again and again; sign-in may fail)
 
 1. Free space outside the data directory: logs, unused images, superseded snapshots. Do not start with deletions in the
    dashboard. They need free space first and do not shrink the file.
-2. If nothing can be freed, stop core and the API and move to a larger disk with a snapshot and a restore.
+2. If nothing can be freed, stop core and the API and write a copy to a larger disk with
+   `core_snapshot.py recover`. A plain backup is refused, because the journal still holds stored events. Do not delete it.
 3. Watch the backlog of each node fall to zero.
 
 **After a restore**
 
 1. Run `core_snapshot.py changes SNAPSHOT REPLACED_DATABASE`. It lists the deletions, consent withdrawals and retention
-   changes that the restored database does not know about. Treat `INCOMPLETE` as an open question, not as a pass.
+   changes that the restored database does not know about. Treat `INCOMPLETE` as an open question, not as a pass. An admin adds
+   `--full` to see the sensor, zone and user of each. A type prefix is not in the audit log: ask the user who deleted.
 2. Start only the API. Review the accounts, then repeat the retention, deletion and consent changes on the list.
 3. Check the audit chain, start core and wait for the backlogs to reach zero.
 4. Count the deleted ranges again and take a new snapshot.

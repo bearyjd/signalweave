@@ -4,10 +4,12 @@ Stop all writers and readers first. See docs/PI-OPERATIONS.md.
     core_snapshot.py backup SOURCE NEW_FILE [--accounts]    a verified copy, never over an existing file
     core_snapshot.py verify FILE [--accounts]
     core_snapshot.py restore SNAPSHOT NEW_FILE [--accounts]
-    core_snapshot.py changes SNAPSHOT AUDIT_SOURCE          deletions, consent and retention changes made since
+    core_snapshot.py recover SOURCE NEW_FILE [--accounts]   as backup, for a database with a journal beside it
+    core_snapshot.py changes SNAPSHOT AUDIT_SOURCE [--full] deletions, consent and retention changes made since
 
 AUDIT_SOURCE is the replaced core database (damaged is fine, as far as its audit table can be read) or a saved
-/api/audit answer. Exit status 1: refused, failed, or (changes) the list may be incomplete.
+/api/audit answer. --full adds each whole record, which names people, sensors and zones: for an admin only.
+Exit status 1: refused, failed, or something may be missing (INCOMPLETE; `recover` has then still written the file).
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import json
 import os
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 from contextlib import closing, contextmanager
@@ -44,8 +47,11 @@ class Refused(ValueError):
 def offline(path: Path):
     if path.name.endswith(SIDECARS):
         raise Refused("reserved SQLite sidecar name")
-    if path.is_symlink() or any(os.path.lexists(str(path) + suffix) for suffix in SIDECARS):
-        raise Refused("linked path or database sidecars present")
+    if path.is_symlink():
+        raise Refused("linked path")
+    if any(os.path.lexists(str(path) + suffix) for suffix in SIDECARS):
+        raise Refused("a -wal, -shm or -journal file is beside the database. Do not delete it, it can hold stored "
+                      "events: use `recover`, which writes a copy that includes them")
 
 
 def verify_db(db):
@@ -128,36 +134,130 @@ def snapshot(source: Path, target: Path | None = None, *, accounts: bool = False
                 if check(dest) != result:
                     raise Refused("copy mismatch")
             offline(staged)
-            with staged.open("rb") as f:
-                os.fsync(f.fileno())
             offline(source)
-            offline(target)
-            os.link(staged, target)  # never replaces an existing file, even if another copy won the race
-            fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            publish(staged, target)
     return result
+
+
+def publish(staged: Path, target: Path):
+    with staged.open("rb") as f:
+        os.fsync(f.fileno())
+    offline(target)
+    os.link(staged, target)  # never replaces an existing file, even if another copy won the race
+    fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+# -- a database with its journal beside it --------------------------------------------------------------
+def _wal_sum(data: bytes, order: str, a: int, b: int) -> tuple[int, int]:
+    words = struct.unpack(f"{order}{len(data) // 4}I", data)
+    for x, y in zip(words[::2], words[1::2], strict=True):
+        a = (a + x + b) & 0xFFFFFFFF
+        b = (b + y + a) & 0xFFFFFFFF
+    return a, b
+
+
+def read_wal(path: Path) -> tuple[int, int | None, bool]:
+    """(transactions SQLite will bring in, finished ones it will leave out or None if it cannot tell, whether an
+    unfinished one is at the end). SQLite drops everything from the first bad checksum on and says nothing
+    (https://www.sqlite.org/fileformat2.html#the_write_ahead_log)."""
+    with path.open("rb") as f:
+        head = f.read(32)
+        if not head:
+            return 0, 0, False
+        if len(head) < 32:
+            return 0, None, False
+        magic, _, size, _, salt1, salt2, *stated = struct.unpack(">8I", head)
+        order = ">" if magic & 1 else "<"
+        total = _wal_sum(head[:24], order, 0, 0)
+        if magic & ~1 != 0x377F0682 or total != tuple(stated) or not 512 <= size <= 65536 or size & (size - 1):
+            return 0, None, False
+        good, kept, lost, unfinished = True, 0, 0, False
+        while frame := f.read(24 + size):
+            if len(frame) < 24 + size:
+                unfinished = True
+                break
+            page, commit, s1, s2, *stated = struct.unpack(">6I", frame[:24])
+            if good:
+                total = _wal_sum(frame[:8] + frame[24:], order, *total)
+                good = page > 0 and (s1, s2) == (salt1, salt2) and total == tuple(stated)
+            if good:
+                kept, unfinished = kept + (commit > 0), commit == 0
+            elif s1 == salt1 or s2 == salt2:  # else it is left from before the journal was last started over
+                lost, unfinished = lost + (commit > 0), unfinished or commit == 0
+    return kept, lost, unfinished
+
+
+def work_copy(path: Path, tmp: Path) -> tuple[Path, list[str], list[str]]:
+    """A private copy of a database and its journal, for SQLite to bring the journal in: (copy, doubts, notes)."""
+    copy, doubts, notes = tmp / "core.db", [], []
+    present = [s for s in SIDECARS if os.path.lexists(str(path) + s)]
+    if path.is_symlink() or any(os.path.islink(str(path) + s) for s in present):
+        raise Refused("linked path")
+    for suffix in ["", *(s for s in present if s != "-shm")]:
+        part = Path(str(copy) + suffix)
+        part.touch(mode=0o600)
+        shutil.copyfile(str(path) + suffix, part)
+    if "-wal" in present:
+        _, lost, unfinished = read_wal(Path(str(copy) + "-wal"))
+        if lost is None:
+            doubts.append("the journal (-wal) cannot be read: what was stored last may be missing")
+        elif lost:
+            doubts.append(f"the journal (-wal) is damaged: {lost} transactions that were stored in it are missing")
+        elif unfinished:
+            notes.append("the journal ends in a transaction that was not finished. That is normal after a full disk or "
+                         "a killed core; otherwise the end of the journal is missing")
+    elif "-shm" in present:
+        doubts.append("there is a -shm file but no journal (-wal): what was stored last may be missing")
+    if "-journal" in present:
+        with open(str(copy) + "-journal", "rb") as f:
+            if f.read(8) not in (b"", b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"):
+                doubts.append("the rollback journal (-journal) cannot be read: the last change may be half done")
+    return copy, doubts, notes
+
+
+def recover(source: Path, target: Path, *, accounts: bool = False):
+    """A verified single file made of `source` and the journal beside it, neither of which is touched. The way out
+    after a kill, and after a full disk, where even a clean stop leaves the journal. (result, doubts, notes)"""
+    check = verify_accounts if accounts else verify_db
+    if not source.is_file() or not source.stat().st_size:
+        raise Refused("missing or empty source")
+    offline(target)
+    if target.exists():
+        raise FileExistsError(target)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=STAGING) as tmp:
+        staged, doubts, notes = work_copy(source, Path(tmp))
+        with closing(sqlite3.connect(staged)) as db:
+            db.execute("PRAGMA journal_mode=DELETE")  # brings the journal in
+            if accounts:
+                drop_sign_ins(db)
+            result = check(db)
+        offline(staged)
+        publish(staged, target)
+    if not any(os.path.lexists(str(source) + s) for s in SIDECARS):
+        notes.append("there is no journal beside the source. That is normal after a clean stop; a journal that was "
+                     "lost leaves no trace")
+    return result, doubts, notes
 
 
 # -- what a restored snapshot does not know ------------------------------------------------------------
 @contextmanager
 def readable(path: Path, workdir: Path):
-    """The database as its last writer left it, without touching it. With a journal beside it (core was killed),
-    a private copy is opened, so that SQLite can bring the journal in."""
+    """(the database as its last writer left it, doubts, notes), without touching it. With a journal beside it (core
+    was killed), a private copy is opened, so that SQLite can bring the journal in."""
     if path.is_symlink():
         raise Refused("linked path")
-    present = [suffix for suffix in SIDECARS if os.path.lexists(str(path) + suffix)]
-    if not present:
+    if not any(os.path.lexists(str(path) + suffix) for suffix in SIDECARS):
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-            yield db
+            yield db, [], []
         return
     with tempfile.TemporaryDirectory(dir=workdir, prefix=STAGING) as tmp:  # mode 0700
-        for suffix in ["", *(s for s in present if s != "-shm")]:
-            shutil.copyfile(str(path) + suffix, os.path.join(tmp, "core.db" + suffix))
-        with closing(sqlite3.connect(os.path.join(tmp, "core.db"))) as db:
-            yield db
+        copy, doubts, notes = work_copy(path, Path(tmp))
+        with closing(sqlite3.connect(copy)) as db:
+            yield db, doubts, notes
 
 
 def _count(value) -> str:
@@ -177,7 +277,8 @@ def describe(kind: str, d: dict) -> str | None:
     sensor, zone or enrolment name: the record itself, which only an admin can read, has them."""
     if kind == "data.deleted":
         prefix = d.get("prefix")
-        what = f"type {prefix}" if prefix in EVENT_TYPES else "types with one prefix" if prefix else "all types"
+        what = (f"type {prefix}" if prefix in EVENT_TYPES
+                else "types with one prefix (the audit log does not keep which)" if prefix else "all types")
         return f"deletion: {_span(d)}, {what}, {_count(d.get('removed'))} events"
     if kind == "privacy.forgotten":
         limits = "".join(f", one {k} only" for k in ("sensor", "zone") if d.get(k))
@@ -222,30 +323,45 @@ def _exported(path: Path) -> tuple[list[tuple], bool]:
         raise Refused("the audit source is neither a core database nor a saved /api/audit answer") from None
 
 
-def changes(taken: Path, source: Path) -> tuple[list[str], list[str]]:
-    """What `source` records after the snapshot `taken`: (lines to print, reasons why that may be incomplete)."""
+def _sequence(db) -> int:
+    """The highest number an audit record ever had: SQLite keeps it apart from the table (AUTOINCREMENT)."""
+    row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='audit'").fetchone()
+    return row[0] if row else 0
+
+
+def changes(taken: Path, source: Path, *, full: bool = False) -> tuple[list[str], list[str], list[str]]:
+    """What `source` records after the snapshot `taken`: (lines to print, reasons why that may be incomplete, notes).
+    `full` adds the records themselves, with the names in them."""
     _, tail = snapshot(taken)
     with closing(sqlite3.connect(taken.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         last = db.execute("SELECT at, kind, detail FROM audit ORDER BY id DESC LIMIT 1").fetchone()
         known = set(db.execute("SELECT node_id, ref, ts FROM presence_withdrawals"))
+        numbered = _sequence(db)
     doubts: list[str] = []
-    notices: list[str] = []
+    notes: list[str] = []
+    notices: list[tuple] = []
     with source.open("rb") as f:
         is_db = f.read(16) == b"SQLite format 3\0"
     if is_db:
-        with readable(source, taken.parent) as db:
+        with readable(source, taken.parent) as (db, doubts, notes):
             rows, whole = _audit_rows(db)
             if not whole:
                 doubts.append("part of the audit table cannot be read")
             try:
                 row = db.execute("SELECT value FROM settings WHERE key='audit_anchor'").fetchone()
                 anchor = row[0] if row else ""
-                notices = [ts for *ref, ts in db.execute("SELECT node_id, ref, ts FROM presence_withdrawals")
-                           if (*ref, ts) not in known]
+                notices = [n for n in db.execute("SELECT node_id, ref, ts FROM presence_withdrawals ORDER BY ts")
+                           if n not in known]
+                if not all(_is_time(n[2]) for n in notices):
+                    doubts.append("a consent withdrawal notice cannot be read")
+                    notices = [n for n in notices if _is_time(n[2])]
+                if _sequence(db) != (rows[-1][0] if rows else numbered):
+                    doubts.append("the end of the audit table is missing")
             except sqlite3.DatabaseError:
                 anchor = None
                 doubts.append("the withdrawal notices cannot be read")
         at = next((n for n, row in enumerate(rows) if row[4] == tail), None)
+        proven = bool(tail)
         if at is None and anchor == tail:
             at = -1  # nothing older is left, and nothing newer is missing
     else:
@@ -254,6 +370,11 @@ def changes(taken: Path, source: Path) -> tuple[list[str], list[str]]:
             doubts.append("core did not find its audit chain intact")
         at = next((n for n, row in enumerate(rows) if last and (row[1], row[2], json.loads(row[3])) ==
                    (last[0], last[1], json.loads(last[2]))), None if last else -1)
+        proven = bool(last)
+    newest = rows[-1][1] if rows else None
+    if not proven:
+        doubts.append("the snapshot holds no audit record, so nothing shows that the audit source is from the same "
+                      "install or reaches back to the snapshot")
     if at is not None:
         rows, prev = rows[at + 1:], tail
         for _, when, kind, detail, digest in rows if is_db else ():
@@ -278,16 +399,30 @@ def changes(taken: Path, source: Path) -> tuple[list[str], list[str]]:
             doubts.append("a record cannot be read")
             continue
         if text:
-            lines.append(when + (f" record {number}" if number is not None else "") + f" {text}")
+            lines.append(when + (f" record {number}" if number is not None else "") + f" {text}"
+                         + (f"\n    {json.dumps(d, sort_keys=True)}" if full else ""))
     if sweeps:
         lines.append(f"{sweeps} retention sweeps removed {swept} events (a restored core with the same retention "
                      "days removes them again by itself)")
     if notices:
         lines.append(f"{len(notices)} consent withdrawal notices are not in the snapshot; the newest covers events "
-                     f"up to {max(notices)}")
-    elif not is_db:
-        lines.append("Note: a saved audit answer does not show a withdrawal that had nothing to erase")
-    return lines, list(dict.fromkeys(doubts))
+                     f"up to {notices[-1][2]}")
+        if full:
+            lines += ["    " + json.dumps(dict(zip(("node", "enrollment_ref", "up_to"), n, strict=True)), default=repr)
+                      for n in notices]
+    if not is_db:
+        notes.append("a saved audit answer does not show a withdrawal that had nothing to erase")
+    reach = _when(newest, "no record at all") if newest is None or _is_time(newest) else "an unreadable time"
+    notes.append(f"the audit source reaches up to {reach}. A journal (-wal) that is gone, or an end that was cut off, "
+                 "can leave no trace: compare that time with when core last ran")
+    return lines, list(dict.fromkeys(doubts)), notes
+
+
+def _is_time(value) -> bool:
+    try:
+        return bool(parse_ts(value))
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 def _before(when, limit) -> bool:
@@ -299,21 +434,27 @@ def _before(when, limit) -> bool:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=["backup", "verify", "restore", "changes"])
+    parser.add_argument("action", choices=["backup", "verify", "restore", "recover", "changes"])
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path, nargs="?", help="new file, or for `changes` the audit source")
     parser.add_argument("--accounts", action="store_true", help="the file is the accounts database (auth.db)")
+    parser.add_argument("--full", action="store_true", help="changes: also print the records, with the names in them")
     args = parser.parse_args()
     if (args.action == "verify") != (args.target is None):
-        parser.error("backup and restore require a fresh target, changes an audit source, verify only the file")
+        parser.error("backup, restore and recover need a new file, changes an audit source, verify only the file")
     if args.action == "changes" and args.accounts:
         parser.error("account changes are not audited: compare the account list by hand")
+    if args.full and args.action != "changes":
+        parser.error("--full is for changes")
+    doubts, notes = [], []
     for path in leftovers(*(p.parent for p in (args.source, args.target) if p)):
         print(f"Left by an interrupted run, not deleted: {path} (holds a copy of the data; remove it once no other "
               "copy is running)", file=sys.stderr)
     try:
         if args.action == "changes":
-            lines, doubts = changes(args.source, args.target)
+            lines, doubts, notes = changes(args.source, args.target, full=args.full)
+        elif args.action == "recover":
+            result, doubts, notes = recover(args.source, args.target, accounts=args.accounts)
         else:
             result = snapshot(args.source, args.target, accounts=args.accounts)
     except Refused as exc:
@@ -321,14 +462,16 @@ def main():
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
         parser.exit(1, f"Snapshot failed ({type(exc).__name__}). Check offline status, integrity and disk space.\n")
     if args.action == "changes":
-        print("\n".join(lines or ["No deletion, consent or retention change is recorded after the snapshot"]))
-        for doubt in doubts:
-            print(f"INCOMPLETE: {doubt}")
-        sys.exit(1 if doubts else 0)
-    if args.accounts:
+        print("\n".join(lines or ["No deletion, consent or retention change was found after the snapshot"]))
+    elif args.accounts:
         print(f"{result[0]} accounts, {result[1]} admin. Not included: sessions (everyone signs in again)")
     else:
         print(f"{result[0]} events, audit tail {result[1] or 'empty'}")
+    for note in notes:
+        print(f"Note: {note}")
+    for doubt in doubts:
+        print(f"INCOMPLETE: {doubt}")
+    sys.exit(1 if doubts else 0)
 
 
 if __name__ == "__main__":

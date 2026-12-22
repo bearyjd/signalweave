@@ -5,7 +5,7 @@ is killed while it writes, and through a snapshot and a restore. Every event is 
 
 Needs the `api` and `dev` extras (the restore drill signs in to the API). Synthetic data only, in a new directory that
 is removed at the end; no container, network, broker, device or real disk is involved. A full disk is played by
-SQLite's page limit and by a file size limit on one child process. One line per drill:
+SQLite's page limit and by a file size limit on one child process or on core's writes. One line per drill:
 
     PASS name  offered=N acknowledged=N stored=N missing=N  what was checked
 
@@ -27,7 +27,7 @@ import sys
 import tempfile
 import threading
 import tomllib
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -162,6 +162,85 @@ def core_full(tmp: Path, c: Count) -> None:
     c.note = f"{first} fitted, {400 - first} waited at the edge until there was space"
 
 
+@contextmanager
+def file_limit(size: int):
+    """No file of this process can grow past `size` meanwhile. Python ignores SIGXFSZ, so the write fails."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+
+def core_disk_full(tmp: Path, c: Count) -> None:
+    """The file system is full: core.db cannot grow, so what core still stores stays in its journal, even after a clean
+    stop. The way out is `recover` to a larger disk."""
+    live, moved = tmp / "core.db", tmp / "larger-disk.db"
+    core, spool = open_core(live), open_spool(tmp)
+    fill(spool, c, 0, 400)
+    deliver(core, spool, c)
+    core.close()
+    core = open_core(live)
+    fill(spool, c, 400, 100)
+    waits = [payload.encode() for _, payload in spool.pending(limit=100_000)]
+    with file_limit(live.stat().st_size + 4096):
+        acks = [i for payload in waits if (i := receive(core, payload))]
+        core.close()
+    spool.confirm(acks)
+    c.acknowledged.update(acks)
+    check(0 < len(acks) < 100, "the disk never became full")
+    wal = Path(f"{live}-wal")
+    check(wal.exists() and wal.stat().st_size > 0, "no journal was left, so the drill proved nothing")
+    before = live.read_bytes(), wal.read_bytes()
+    try:
+        core_snapshot.snapshot(live, moved)
+        raise DrillFailed("a backup left the journal out without a word")
+    except core_snapshot.Refused as exc:
+        check("recover" in str(exc), "the refusal does not name the way out")
+    _, doubts, _ = core_snapshot.recover(live, moved)
+    check(not doubts, "an intact journal was called incomplete")
+    check((live.read_bytes(), wal.read_bytes()) == before, "the original was changed")
+    core = open_core(moved)
+    c.stored = stored(core)
+    check(c.stored == c.acknowledged, "the recovered database does not hold what core had acknowledged")
+    deliver(core, spool, c)
+    c.stored = stored(core)
+    check(c.stored == c.offered and not spool.backlog(), "the recovered core does not hold every event")
+    check_core(core)
+    core.close()
+    c.note = f"{len(acks)} stored in the journal only, recovered to a new file; {100 - len(acks)} waited at the edge"
+
+
+def core_killed(tmp: Path, c: Count) -> None:
+    """The files as a killed core leaves them. A damaged journal loses events that nobody has any more: the tool must
+    say so, as SQLite itself drops them without a word."""
+    live, left = tmp / "core.db", tmp / "left.db"
+    core, spool = open_core(live), open_spool(tmp)
+    fill(spool, c, 0, 60)
+    deliver(core, spool, c)
+    core.close()
+    core = open_core(live)
+    fill(spool, c, 60, 40)
+    deliver(core, spool, c)
+    for suffix in ("", "-wal"):
+        shutil.copyfile(f"{live}{suffix}", f"{left}{suffix}")
+    core.close()
+    _, doubts, _ = core_snapshot.recover(left, tmp / "recovered.db")
+    check(not doubts, "an intact journal was called incomplete")
+    core = open_core(tmp / "recovered.db")
+    c.stored = stored(core)
+    check_core(core)
+    core.close()
+    check(c.stored == c.offered, "the recovered database does not hold every event")
+    wal = bytearray(Path(f"{left}-wal").read_bytes())
+    wal[32 + 24 + 100] ^= 1  # one bit of the first page in it
+    Path(f"{left}-wal").write_bytes(wal)
+    (kept, _), doubts, _ = core_snapshot.recover(left, tmp / "partial.db")
+    check(kept < 100 and bool(doubts), "the loss of a damaged journal was not reported")
+    c.note = f"journal brought in; with one damaged bit in it, the loss of {100 - kept} events is reported"
+
+
 def core_damaged(tmp: Path, c: Count, part: str) -> None:
     live, snap, fresh = tmp / "core.db", tmp / "snapshot.db", tmp / "restored.db"
     core, spool = open_core(live), open_spool(tmp)
@@ -253,7 +332,7 @@ def restore(tmp: Path, c: Count) -> None:
             pass
     core_snapshot.snapshot(safe / "core.db", fresh / "core.db")
     core_snapshot.snapshot(safe / "auth.db", fresh / "auth.db", accounts=True)
-    lines, doubts = core_snapshot.changes(safe / "core.db", live)
+    lines, doubts, _ = core_snapshot.changes(safe / "core.db", live)
     check(len(lines) == 1 and "deletion" in lines[0] and not doubts, "the later deletion is not reported")
 
     core = open_core(fresh / "core.db")
@@ -403,6 +482,8 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
 
 DRILLS = {
     "core-full": core_full,
+    "core-disk-full": core_disk_full,
+    "core-killed": core_killed,
     "damaged-index": lambda tmp, c: core_damaged(tmp, c, "ix_events_type_ts"),
     "damaged-table": lambda tmp, c: core_damaged(tmp, c, "events"),
     "edge-killed": edge_killed,

@@ -119,6 +119,24 @@ def test_unreadable_consent_records_do_not_reject_events():
     core.close()
 
 
+@SQLITE_FILE
+@pytest.mark.parametrize("ts", [b"2026-01-05T23:00:00.000000Z", "2026-01-0\x15T23:00:00.000000Z", 7])
+def test_an_unreadable_withdrawal_notice_does_not_reject_events(ts):
+    def seen(n, **metadata):
+        return event(n, event_type="presence.enrolled_device", metadata={"enrollment_ref": "enr-0001", **metadata})
+    core, spool = CoreService(), Spool()
+    spool.enqueue(seen(1, withdrawn=True, present=False))
+    assert deliver(core, spool) == 1 and core.counters["accepted"] == 1
+    with core.db:
+        core.db.execute("UPDATE presence_withdrawals SET ts=?", (ts,))
+    late = seen(2, present=True)
+    spool.enqueue(late)
+    with pytest.raises(StoredStateUnreadable):
+        handle(core, TOPIC, json.dumps(late.to_dict()).encode(), NOW)
+    assert deliver(core, spool) == 0 and spool.backlog() == 1 and core.counters["rejected"] == 0
+    core.close()
+
+
 HOSTILE = {  # each gets past the schema in the lab profile and makes core raise something
     "a value that cannot be bound": event(1, event_type="presence.enrolled_device",
                                          metadata={"enrollment_ref": {"a": 1}, "present": True}),

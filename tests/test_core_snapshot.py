@@ -268,13 +268,14 @@ def test_the_report_lists_what_a_restored_core_does_not_know(later):
     done = run("changes", snap, source)
     assert done.returncode == 0, done.stdout + done.stderr
     out = done.stdout.splitlines()
-    assert len(out) == 5 and source.read_bytes() == before
+    assert len(out) == 6 and source.read_bytes() == before
     assert out[0].startswith("2026-01-06T01:00:00Z record ") and out[0].endswith(
         "deletion: 2026-01-06T00:00:00Z to 2026-01-06T00:02:00Z, type weather.observation, 3 events")
     assert out[1].endswith("deletion (forget): the beginning to the end, one sensor only, 2 events")
     assert out[2].endswith("consent withdrawal: one enrolled device, 1 events erased")
     assert "retention change: ephemeral 1 days, short 7 days, standard 30 days" in out[3]
     assert out[4].startswith("1 consent withdrawal notices are not in the snapshot")
+    assert out[5].startswith("Note: the audit source reaches up to 2026-01-06T01:00:00Z")
     assert not any(secret in done.stdout for secret in SECRETS)
 
 
@@ -285,10 +286,10 @@ def test_the_report_works_from_a_saved_audit_answer(later, tmp_path):
     core.close()
     saved = tmp_path / "audit.json"
     saved.write_text(json.dumps({"chain_intact": True, "records": log}))
-    lines, doubts = mod.changes(snap, saved)
+    lines, doubts, _ = mod.changes(snap, saved)
     assert doubts == [] and [("deletion" in x, "withdrawal:" in x, "retention" in x) for x in lines[:4]] == [
         (True, False, False), (True, False, False), (False, True, False), (False, False, True)]
-    assert "nothing to erase" in lines[4]
+    assert len(lines) == 4 and any("nothing to erase" in n for n in mod.changes(snap, saved)[2])
     saved.write_text(json.dumps({"chain_intact": True, "records": log[:3]}))  # asked for too few records
     assert any("not in the audit source" in d for d in mod.changes(snap, saved)[1])
     saved.write_text("[]")
@@ -299,7 +300,7 @@ def test_the_report_works_from_a_saved_audit_answer(later, tmp_path):
 def test_no_change_after_the_snapshot(files):
     mod, source, target = files
     mod.snapshot(source, target)
-    assert mod.changes(target, source) == ([], [])
+    assert mod.changes(target, source)[:2] == ([], [])
     assert run("changes", target, source).stdout.startswith("No deletion")
 
 
@@ -314,7 +315,7 @@ def test_the_report_reads_the_journal_of_a_core_that_was_killed(later, tmp_path)
     core.close()
     before = {p.name: p.read_bytes() for p in tmp_path.glob("crashed.db*")}
     assert len(before) == 2 and before["crashed.db-wal"]
-    lines, doubts = mod.changes(snap, crashed)
+    lines, doubts, _ = mod.changes(snap, crashed)
     assert doubts == [] and any("2026-01-07T00:00:00Z to 2026-01-08T00:00:00Z, all types" in x for x in lines)
     assert {p.name: p.read_bytes() for p in tmp_path.glob("crashed.db*")} == before
     assert not list(tmp_path.glob(".sw-copy-*"))
@@ -325,14 +326,14 @@ def test_the_report_says_when_it_may_be_incomplete(later):
     with closing(sqlite3.connect(source)) as db:
         db.execute("DELETE FROM audit WHERE kind='privacy.forgotten'")
         db.commit()
-    lines, doubts = mod.changes(snap, source)
+    lines, doubts, _ = mod.changes(snap, source)
     assert len(lines) == 4 and any("chain is broken" in d for d in doubts)
     done = run("changes", snap, source)
     assert done.returncode == 1 and "INCOMPLETE: the audit chain is broken" in done.stdout
     with closing(sqlite3.connect(source)) as db:
         db.execute("DELETE FROM audit WHERE id<=(SELECT id FROM audit WHERE kind='data.deleted' LIMIT 1)")
         db.commit()
-    lines, doubts = mod.changes(snap, source)  # the record to start from is gone: by time instead
+    lines, doubts, _ = mod.changes(snap, source)  # the record to start from is gone: by time instead
     assert len(lines) == 4 and any("not in the audit source" in d for d in doubts)
 
 
@@ -349,7 +350,7 @@ def test_the_report_reads_around_a_damaged_audit_page(later):
     assert len(hits) > 10
     raw[hits[5]:hits[5] + pages] = b"\xff" * pages
     source.write_bytes(raw)
-    lines, doubts = mod.changes(snap, source)
+    lines, doubts, _ = mod.changes(snap, source)
     assert sum("deletion" in x for x in lines) == 3  # both ends of the table
     assert "part of the audit table cannot be read" in doubts
 
@@ -361,7 +362,167 @@ def test_a_retention_sweep_is_counted_and_damaged_values_are_not_echoed(later):
     core.audit(NOW, "data.deleted", {"since": "ann", "until": "x", "removed": 1})
     core.audit(NOW, "data.deleted", {"since": None, "until": None, "prefix": "ann", "removed": "ann"})
     core.close()
-    lines, doubts = mod.changes(snap, source)
+    lines, doubts, _ = mod.changes(snap, source)
     assert any(x.startswith("1 retention sweeps removed") for x in lines) and doubts == ["a record cannot be read"]
-    assert any("types with one prefix, an unreadable number of events" in x for x in lines)
+    assert any("with one prefix (the audit log does not keep which), an unreadable number of events" in x
+               for x in lines)
     assert not any(secret in "\n".join(lines) for secret in SECRETS)
+
+
+@pytest.mark.parametrize("kind", ["export", "database"])
+def test_a_snapshot_without_audit_records_cannot_vouch_for_the_audit_source(files, tmp_path, kind):
+    mod, _, _ = files
+    fresh, snap = tmp_path / "fresh.db", tmp_path / "fresh-snap.db"
+    CoreService(str(fresh), profile="lab").close()
+    mod.snapshot(fresh, snap)
+    core = CoreService(str(fresh), profile="lab")
+    core.delete_events(NOW, "ann", since="2026-01-01T00:00:00Z", until="2026-01-02T00:00:00Z")
+    core.set_retention({"standard": 30}, NOW, "ann")
+    newest = list(core.audit_log()[-1])
+    core.close()
+    if kind == "export":  # cut off by its limit: the deletion is not in it
+        saved = tmp_path / "audit.json"
+        saved.write_text(json.dumps({"chain_intact": True, "records": [newest]}))
+    else:  # another install, with nothing in it
+        saved = tmp_path / "other.db"
+        CoreService(str(saved), profile="lab").close()
+    done = run("changes", snap, saved)
+    assert done.returncode == 1 and "INCOMPLETE: the snapshot holds no audit record" in done.stdout
+
+
+def test_the_report_notices_a_cut_audit_table(later):
+    mod, snap, source = later
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("DELETE FROM audit WHERE id>=(SELECT id FROM audit WHERE kind='retention.changed')")
+        db.commit()
+    lines, doubts, _ = mod.changes(snap, source)
+    assert not any("retention" in x for x in lines) and doubts == ["the end of the audit table is missing"]
+
+
+def test_an_unreadable_withdrawal_notice_is_a_doubt(later):
+    _, snap, source = later
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE presence_withdrawals SET ts=CAST(ts AS BLOB)")
+        db.commit()
+    done = run("changes", snap, source, "--full")
+    assert done.returncode == 1 and "INCOMPLETE: a consent withdrawal notice cannot be read" in done.stdout
+    assert "retention change:" in done.stdout  # the rest is still listed
+
+
+def test_the_full_report_has_what_a_deletion_must_be_repeated_with(later):
+    _, snap, source = later
+    core = CoreService(str(source), profile="lab")
+    core.delete_events(NOW + timedelta(hours=2), "ann", since="2026-01-07T00:00:00Z", until="2026-01-08T00:00:00Z",
+                       prefix="weather.")
+    core.close()
+    done = run("changes", snap, source, "--full")
+    assert done.returncode == 0 and '"sensor": "hall-wx"' in done.stdout
+    assert '{"node": "hall-node", "enrollment_ref": "phone-ann", "up_to": "2026-01-06T01:02:00.000000Z"}' in done.stdout
+    assert "types with one prefix (the audit log does not keep which)" in done.stdout  # nor does the full record
+    assert run("verify", snap, "--full").returncode == 2
+
+
+# -- a database with its journal beside it --------------------------------------------------------------
+@pytest.fixture
+def killed(files, tmp_path):
+    """What a killed core leaves: one event in the snapshot and the file, 30 more and the retention in the journal."""
+    mod, source, snap = files
+    mod.snapshot(source, snap)
+    core, left = CoreService(str(source), profile="lab"), tmp_path / "left.db"
+    for n in range(30):
+        assert core.ingest(weather(n), NOW + timedelta(minutes=n)) == "accepted"
+    core.set_retention({"standard": 30}, NOW + timedelta(hours=1), "ann")
+    for suffix in ("", "-wal"):
+        Path(f"{left}{suffix}").write_bytes(Path(f"{source}{suffix}").read_bytes())
+    core.close()
+    return mod, snap, left, Path(f"{left}-wal"), tmp_path / "recovered.db"
+
+
+def test_recover_brings_the_journal_in(killed):
+    mod, snap, left, wal, target = killed
+    before = left.read_bytes(), wal.read_bytes()
+    refused = run("backup", left, target)
+    assert refused.returncode == 1 and "Do not delete it" in refused.stderr and "`recover`" in refused.stderr
+    done = run("recover", left, target)
+    assert (done.returncode, done.stderr) == (0, "") and done.stdout.startswith("31 events, audit tail ")
+    assert (left.read_bytes(), wal.read_bytes()) == before and target.stat().st_mode & 0o777 == 0o600
+    assert mod.snapshot(target)[0] == 31  # a single file that verifies
+    assert mod.changes(snap, left)[1] == []
+    with pytest.raises(FileExistsError):
+        mod.recover(left, target)
+
+
+@pytest.mark.parametrize("where", ["first page", "last page", "salt", "header", "short header", "gone, -shm left"])
+def test_a_damaged_journal_is_never_a_clean_result(killed, where):
+    mod, snap, left, wal, target = killed
+    raw = bytearray(wal.read_bytes())
+    frame = 24 + 4096
+    assert (len(raw) - 32) % frame == 0
+    at = {"first page": 32 + 24 + 100, "last page": len(raw) - 9, "salt": len(raw) - frame + 9, "header": 17}.get(where)
+    if at:
+        raw[at] ^= 1
+    wal.write_bytes(raw[:20] if where == "short header" else raw)
+    if where.startswith("gone"):
+        wal.unlink()
+        Path(f"{left}-shm").touch()
+    changes = run("changes", snap, left)
+    assert changes.returncode == 1 and "INCOMPLETE: " in changes.stdout and "retention change:" not in changes.stdout
+    done = run("recover", left, target)
+    assert done.returncode == 1 and "INCOMPLETE: " in done.stdout
+    assert mod.snapshot(target)[0] < 32 and mod.recover(left, target.with_name("again.db"))[1]
+
+
+def test_a_journal_that_is_gone_without_a_trace_is_mentioned(killed):
+    _, snap, left, wal, target = killed
+    wal.unlink()
+    assert "leaves no trace" in run("recover", left, target).stdout
+    changes = run("changes", snap, left)
+    assert "Note: the audit source reaches up to 2026-01-06T00:00:00Z" in changes.stdout
+    assert "can leave no trace" in changes.stdout
+
+
+def test_the_journal_is_read_as_sqlite_reads_it(tmp_path, monkeypatch):
+    """Old pages behind a journal that was started over, and a transaction that was rolled back, are not a loss."""
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import core_snapshot as mod
+    path, wal = tmp_path / "x.db", tmp_path / "x.db-wal"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA cache_size=5")
+        db.execute("CREATE TABLE t (v)")
+        db.commit()
+        assert mod.read_wal(wal) == (1, 0, False)
+        for _ in range(20):
+            db.execute("INSERT INTO t VALUES (?)", ("a" * 3000,))
+            db.commit()
+        assert mod.read_wal(wal) == (21, 0, False)
+        db.execute("PRAGMA wal_checkpoint(RESTART)")
+        db.execute("INSERT INTO t VALUES (1)")
+        db.commit()
+        assert mod.read_wal(wal) == (1, 0, False)  # 20 older ones lie behind it
+        db.executemany("INSERT INTO t VALUES (?)", [("b" * 3000,)] * 60)  # more than the cache: written before commit
+        db.rollback()
+        db.execute("INSERT INTO t VALUES (2)")
+        db.commit()
+        kept, lost, unfinished = mod.read_wal(wal)
+        assert (kept, lost, unfinished) == (2, 0, True)
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert mod.read_wal(wal) == (0, 0, False)
+
+
+def test_accounts_are_recovered_from_an_unfinished_change(accounts, tmp_path):
+    mod, source, target = accounts
+    left, db = tmp_path / "auth-left.db", sqlite3.connect(source, isolation_level=None)
+    db.execute("PRAGMA cache_size=1")
+    db.execute("BEGIN IMMEDIATE")
+    db.executemany("INSERT INTO failures VALUES (?, ?)", [("k" * 500, n) for n in range(200)])
+    db.execute("DELETE FROM users")
+    for suffix in ("", "-journal"):
+        Path(f"{left}{suffix}").write_bytes(Path(f"{source}{suffix}").read_bytes())
+    db.execute("ROLLBACK")
+    db.close()
+    done = run("recover", left, target, "--accounts")
+    assert done.returncode == 0 and done.stdout.startswith("2 accounts, 1 admin"), done.stdout + done.stderr
+    assert mod.snapshot(target, accounts=True)[:2] == (2, 1)
+    Path(f"{left}-journal").write_bytes(b"\xff" * 600)
+    assert run("recover", left, tmp_path / "bad.db", "--accounts").returncode == 1
