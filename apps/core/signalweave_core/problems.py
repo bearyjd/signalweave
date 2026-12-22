@@ -1,0 +1,144 @@
+"""System problems that are over, read back from the stored reports (for the alert history, ADR-0025).
+
+The needs-attention list keeps a problem only while it stands. What is left of an earlier one is in the events: the bad
+reports a sensor sent, and the stretches in which nothing came. This replays them with the list's own thresholds and
+wording, by core's receipt clock. It is a reading of what is stored, not a log of what the list showed:
+
+* Only failed or degraded sensors and silence can be read back. Other problems are listed while they stand.
+* A stretch in which no node reported can also mean that core was off, so it is one item that says so.
+* Silence is not concluded from data that is gone: a gap that touches a deleted range is left out.
+* What maintenance covered from the moment it would have been raised to its end is left out (from the audit log).
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import redact
+
+from .attention import TEXT, Thresholds, _health_cause, issue_id
+from .service import DEFAULT_RETENTION, CoreService, sort_key
+
+NOTHING_CAME = "No node's reports were received. Either the server was not receiving, or every node was silent."
+BAD = ("failed", "degraded")
+Span = tuple[datetime, datetime]
+EDGE = timedelta(hours=1)  # a deleted range is in event time, a gap in receipt time
+FIRST, LAST = datetime(1900, 1, 1, tzinfo=timezone.utc), datetime(9000, 1, 1, tzinfo=timezone.utc)
+
+
+def _overlap(a: Span, spans: list[Span]) -> timedelta:
+    return sum((max(timedelta(0), min(a[1], e) - max(a[0], s)) for s, e in spans), timedelta(0))
+
+
+def _audited(core: CoreService, since: datetime) -> tuple[dict[tuple[str, str], list[Span]], list[Span]]:
+    """(maintenance of each node or sensor, ranges of deleted events) as the audit log has them. Maintenance lasts a
+    day at most, so one that began earlier is over."""
+    maint: dict[tuple[str, str], list[Span]] = {}
+    gone: list[Span] = []
+    for at, kind, detail in core.db.execute(
+            "SELECT at, kind, detail FROM audit WHERE kind IN ('attention.maintenance_started', "
+            "'attention.maintenance_ended', 'data.deleted') AND at>=? ORDER BY id",
+            (format_ts(since - timedelta(days=1))[:19],)):
+        d, when = json.loads(detail), parse_ts(at)
+        if kind == "data.deleted":
+            start, end = max(parse_ts(d["since"]), FIRST), min(parse_ts(d["until"]), LAST)
+            gone.append((start - EDGE, end + EDGE))
+            continue
+        spans = maint.setdefault((d["node"], d["sensor"] or ""), [])
+        if spans and spans[-1][1] > when:  # ended early, or set again
+            spans[-1] = (spans[-1][0], when)
+        if kind == "attention.maintenance_started":
+            spans.append((when, when + timedelta(minutes=d["minutes"])))
+    return maint, gone
+
+
+def past_problems(core: CoreService, since: datetime, now: datetime, standing: list[dict]) -> list[dict[str, Any]]:
+    """Problems raised from `since` on that are over, in the shape of the list's issues, with `until`. `standing`: the
+    issues on the list, which are not repeated."""
+    th = Thresholds()
+    stale, flap = timedelta(seconds=th.stale_after_s), th.flap_gap_s
+    forgotten = core.forgotten_nodes()
+    maint, gone = _audited(core, since)
+    still = {i["id"]: parse_ts(i["first_seen"]) for i in standing}
+    out: list[dict[str, Any]] = []
+
+    def add(node: str, sensor: str, cause: str, raised: datetime, span: Span, synthetic: bool,
+            text: str | None = None) -> None:
+        iid = issue_id(node, sensor, cause)
+        if iid in still and still[iid] <= span[1]:
+            return
+        if any(s <= raised and span[1] <= e for scope in ((node, ""), (node, sensor))
+               for s, e in maint.get((redact(scope[0])[:64], scope[1]), [])):
+            return
+        severity, fixed, _ = TEXT[cause]
+        out.append({"node": node or None, "sensor": sensor or None, "cause": cause, "severity": severity,
+                    "first_seen": format_ts(span[0]), "until": format_ts(span[1]), "text": text or fixed,
+                    "ignored": False, "simulated": synthetic})
+
+    state, error = core.storage.jval("body", "metadata.state"), core.storage.jval("body", "metadata.error")
+    kinds = ", ".join(f"'{k}'" for k in DEFAULT_RETENTION)  # names the index on receipt time
+    heard: dict[str, list[datetime]] = {}
+    reports: dict[tuple[str, str], list[tuple]] = {}
+    for node, sensor, kind, received, st, err, synthetic in core.db.execute(
+            f"SELECT node_id, sensor_id, event_type, received_at, {state}, {error}, synthetic FROM events "
+            f"WHERE retention IN ({kinds}) AND substr(received_at, 1, 19)>=? "
+            "AND event_type IN ('sensor.health', 'node.status') ORDER BY rowid", (format_ts(since)[:19],)):
+        if node in forgotten:
+            continue
+        at = parse_ts(received)
+        heard.setdefault(node, []).append(at)
+        if kind == "sensor.health":
+            reports.setdefault((node, sensor), []).append((at, st, err, bool(synthetic)))
+    simulated = {n: all(r[-1][3] for (m, _), r in reports.items() if m == n) for n in heard}
+
+    # silence, of a node and of all of them
+    everyone = sorted(t for times in heard.values() for t in times)
+    nothing: list[Span] = [(a, b) for a, b in zip(everyone, everyone[1:], strict=False) if b - a > stale]
+    silent: dict[str, list[Span]] = {}
+    for node, times in heard.items():
+        silent[node] = [(a, b) for a, b in zip(times, times[1:], strict=False) if b - a > stale]
+    for a, b in nothing:
+        if not _overlap((a, b), gone):
+            add("", "", "ingest_silent", a + stale, (a + stale, b), all(simulated.values()), NOTHING_CAME)
+    for node, spans in silent.items():
+        for a, b in spans:
+            if (b - a) - _overlap((a, b), nothing) > stale and not _overlap((a, b), gone):
+                add(node, "", "node_offline", a + stale, (a + stale, b), simulated[node])
+
+    for (node, sensor), rows in reports.items():
+        episode: dict[str, Any] | None = None
+
+        def close(ep: dict[str, Any] | None, node: str = node, sensor: str = sensor) -> None:
+            if ep and ep["raised"]:
+                add(node, sensor, ep["cause"], ep["raised"], (ep["since"], ep["end"]), ep["synthetic"])
+
+        before = None
+        for at, st, err, synthetic in rows:
+            if before:
+                was, bad = before[0], before[1] in BAD
+                span = max(0.0, (at - was).total_seconds())
+                if episode and bad:
+                    need = th.raise_after_s.get(episode["cause"], 0.0)
+                    if not episode["raised"] and episode["bad_s"] + span >= need:
+                        episode["raised"] = was + timedelta(seconds=max(0.0, need - episode["bad_s"]))
+                    episode["bad_s"] += span
+                    episode["end"] = max(at, was)
+                elif episode:
+                    episode["ok_s"] += span
+                    if episode["ok_s"] >= flap:
+                        close(episode)
+                        episode = None
+                quiet = timedelta(seconds=span)
+                if (not bad and before[1] != "disabled" and quiet > stale and not _overlap((was, at), gone)
+                        and quiet - _overlap((was, at), silent[node]) > stale):
+                    add(node, sensor, "no_data", was + stale, (was + stale, at), synthetic)
+            if st in BAD:
+                if episode is None:
+                    episode = {"since": at, "bad_s": 0.0, "raised": None, "end": at}
+                episode.update(ok_s=0.0, cause=_health_cause(st, err), synthetic=synthetic)
+            before = (at, st)
+        if before and before[1] not in BAD:  # else it still stands, and the list speaks for it
+            close(episode)
+    return [p for p in out if sort_key(p["first_seen"]) >= sort_key(format_ts(since))]

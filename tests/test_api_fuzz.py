@@ -84,6 +84,7 @@ def body_of(rng: random.Random, keys: tuple[str, ...]) -> object:
     return out
 
 
+RULE_KEYS = ("kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled", "level")
 # route -> (method, path template, query names, body keys, path params, role)
 ROUTES = [
     ("GET", "/api/events", ("type", "prefix", "limit"), (), (), "viewer"),
@@ -96,6 +97,11 @@ ROUTES = [
                              "limit", "cursor"), (), (), "viewer"),
     ("GET", "/api/history/choices", ("day", "since", "until", "tz"), (), (), "viewer"),
     ("GET", "/api/range", ("since", "until", "tz"), (), (), "viewer"),
+    ("GET", "/api/alerts/history", ("days",), (), (), "viewer"),
+    ("POST", "/api/alerts/rules", (), RULE_KEYS, (), "operator"),
+    ("PUT", "/api/alerts/rules/{rule}", (), RULE_KEYS, ("rule",), "operator"),
+    ("DELETE", "/api/alerts/rules/{rule}", (), (), ("rule",), "operator"),
+    ("PUT", "/api/alerts/quiet", (), ("quiet",), (), "operator"),
     ("GET", "/api/export", ("since", "until"), (), (), "admin"),
     ("GET", "/api/export", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "format"),
      (), (), "admin"),
@@ -276,6 +282,11 @@ SEEDS = [
     ("POST", "/api/nodes/node-a/settings", {"adapters": {"node-a-sdr": {"enabled": False}}}),
     ("POST", "/api/nodes/node-a/settings", {"zones": {"node-a-cam": [{"name": "driveway", "polygon": SQUARE}]}}),
     ("POST", "/api/nodes/node-a/settings/revert", {"seq": 1}),
+    ("POST", "/api/alerts/rules", {"kind": "activity", "type": "vision.vehicle.entered", "zone": "driveway",
+                                   "days": [0, 4], "start": 1320, "end": 360, "source": "all", "cooldown": 30,
+                                   "enabled": True}),
+    ("POST", "/api/alerts/rules", {"kind": "system", "level": "error", "cooldown": 5, "enabled": True}),
+    ("PUT", "/api/alerts/quiet", {"quiet": {"start": 1320, "end": 420}}),
     ("POST", "/api/attention/ignore", {"id": "x", "hours": 24}),
     ("POST", "/api/attention/unignore", {"id": "x"}),
     ("POST", "/api/attention/maintenance", {"node": "node-a", "sensor": "node-a-cam", "minutes": 30}),
