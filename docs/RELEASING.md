@@ -135,8 +135,15 @@ restarts the log, committed transactions can be lost or the file damaged. Checke
   backported the fix: neither the package changelog nor its 15 patches mention it, and `walCheckpoint()` in the 3.46.1
   source lacks the salt check that 3.51.3 added.
 - `scripts/sqlite_wal_race.py` (one process commits, one checkpoints without pause; far harsher than core and the API)
-  is the test. Before it was tidied into that script it damaged the database or lost committed rows in 8 of 12 runs of
-  25 s with 3.46.1 and in none of 12 with 3.54.1 (one busy amd64 machine).
+  is the test. On 3.46.1 the script as committed damaged the database in 2 of 12 runs of 25 s, with a memory-backed
+  `/tmp` as below, on one amd64 machine under heavy load (load average about 80 on 20 cores). Two reviewers got 4 of 12
+  and 3 of 8 that way, and 0 of 12 and 0 of 6 without the memory-backed directory. An earlier version of the script,
+  not kept, hit it in 8 of 12. On 3.54.1 it was hit in none of 12 (this script) and none of 12 (the earlier one).
+
+So one clean run says little about a build of unknown state, for example a distribution's own backport: a run that hits
+the bug a sixth of the time needs about 17 clean repeats before a miss is under 5 % likely. The script fails every
+version without the upstream fix, whatever the run shows. Nothing links this bug to the restart entry in BACKLOG.md
+(events missing from core once, on 3.46.1): that failure was never reproduced, on either version.
 
 So the image installs Debian forky's `libsqlite3-0` 3.54.1-2 over it, fetched from snapshot.debian.org and checked by
 sha256 for amd64 and arm64 (`infrastructure/docker/fetch_sqlite.py`; the build fails on another hash or version, and

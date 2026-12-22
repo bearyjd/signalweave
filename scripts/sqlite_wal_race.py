@@ -6,7 +6,10 @@ committed transactions or corrupt the file (https://sqlite.org/wal.html); fixed 
 Exit 1 when that is seen, or when the version is an affected one: this is a race, so not hitting it proves nothing
 (docs/RELEASING.md has the measured rates).
 Usage: python scripts/sqlite_wal_race.py [seconds]
-In the image: podman run --rm --network none -v ./scripts:/s:ro signalweave:local python /s/sqlite_wal_race.py 60
+In the image: podman run --rm --network none --tmpfs /tmp -v ./scripts:/s:ro signalweave:local \\
+                python /s/sqlite_wal_race.py 60
+The database goes to the temporary directory (TMPDIR). Use a memory-backed one, as above: on a disk the race is
+rarely hit. One clean run says little about a build of unknown state: repeat it.
 """
 from __future__ import annotations
 

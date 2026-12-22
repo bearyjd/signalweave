@@ -9,8 +9,12 @@
 # Unexplained, and a failure: an id core acknowledged as stored that core does not hold, one it "rejected" without an
 # audit row, an answer without a known outcome, an id still unanswered after 120 s, an id core holds that the spool
 # never had, and a start without exactly one start-up health event per sensor and one node.status that says "started".
+# Halfway the edge's network is cut, a settings push switches the weather sensor off and the network comes back, so the
+# second half restarts an edge with a saved remote.json, as commands_over_split.sh does: its start-up health events are
+# three "ok" and one "disabled".
 # Every second restart follows a stop and start of core with its broker session wiped, which is the state
 # commands_over_split.sh leaves behind just before its own restart step.
+# Clean runs show how often a loss was not seen, not that none can happen.
 # Usage: [RESTARTS=20] tests/two_host/edge_restart.sh
 # Touches only containers, networks and volumes named sw2h-rst-srv* / sw2h-rst-edge*. Ports: MQTT 28106, API 28116.
 set -euo pipefail
@@ -25,9 +29,10 @@ NAME_RE="^($SRV|$EDG)(_|\$)"   # every resource this script creates matches this
 MQTT_PORT=28106
 API_PORT=28116
 NODE=node-a
+SENSOR=node-a-wx
 IMAGE=signalweave:local
 PY=python3; [ -x .venv/bin/python ] && PY=.venv/bin/python
-[[ $RESTARTS =~ ^[1-9][0-9]*$ ]] || { echo "FAIL: RESTARTS must be a number above 0"; exit 1; }
+[[ $RESTARTS =~ ^[1-9][0-9]*$ ]] && [ "$RESTARTS" -ge 2 ] || { echo "FAIL: RESTARTS must be a number above 1"; exit 1; }
 
 tmp=$(mktemp -d)
 LOG=$(mktemp "/tmp/$PREFIX-log.XXXXXX")   # unpredictable name; kept only when the run fails
@@ -44,7 +49,7 @@ LAN_IP=${SW_LAN_IP:-}
 srv() { SW_SECRETS=$SRV_SECRETS SW_MQTT_BIND=$LAN_IP SW_MQTT_PORT=$MQTT_PORT SW_API_PORT=$API_PORT \
         SW_API_BIND=127.0.0.1 $COMPOSE -p $SRV -f compose.secure.yml --profile server "$@"; }
 edge_dc() { SW_SECRETS=$EDGE_SECRETS SW_NODE_ID=$NODE SW_MQTT_HOST=$LAN_IP SW_MQTT_REMOTE_PORT=$MQTT_PORT \
-            SW_COMMAND_KEY=/dev/null $COMPOSE -p $EDG -f compose.secure.yml --profile edge "$@"; }
+            SW_COMMAND_KEY=$EDGE_SECRETS/command.key $COMPOSE -p $EDG -f compose.secure.yml --profile edge "$@"; }
 cid() { $ENGINE ps -aq --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$2"; }
 scid() { cid $SRV "$1"; }
 ecid() { cid $EDG edge; }
@@ -78,6 +83,20 @@ wait_until() {  # <seconds> <cmd...>: poll every 2 s until the command succeeds;
   return 1
 }
 core_ready() { $ENGINE exec "$(scid core)" test -f /tmp/sw-core-ready; }
+api() { curl -sS -f --cacert "$SRV_SECRETS/ca.crt" -b "$tmp/jar" -c "$tmp/jar" -H 'x-signalweave: 1' "$@"; }
+URL=https://localhost:$API_PORT/api
+sensor_off() {  # the edge has saved the push
+  $ENGINE exec "$(ecid)" cat /data/remote.json | $PY -c "import json,sys; sys.exit(json.load(sys.stdin)['adapters'].get('$SENSOR') is not False)"
+}
+push_off_during_a_cut() {
+  $ENGINE network disconnect ${EDG}_default "$(ecid)" || die "network disconnect"
+  api -o /dev/null -H 'content-type: application/json' -d "{\"adapters\":{\"$SENSOR\":{\"enabled\":false}}}" "$URL/nodes/$NODE/settings" \
+    || die "settings push"
+  sleep 20
+  ! sensor_off 2>/dev/null || die "the push reached the edge while its network was cut"
+  $ENGINE network connect ${EDG}_default "$(ecid)" || die "network connect"
+  wait_until 120 sensor_off || die "the edge did not apply the push"
+}
 
 # --- what each side holds, as JSON ----------------------------------------------------------------------------
 cat > "$tmp/edge_dump.py" <<'EOF'
@@ -89,18 +108,20 @@ cat > "$tmp/core_dump.py" <<'EOF'
 import json, sqlite3, sys
 db = sqlite3.connect("/data/core.db", timeout=10)
 db.execute("begin")  # one state for all three reads
-stored = [[i, t, s, bool(json.loads(b)["metadata"].get("started"))] for i, t, s, b in db.execute(
+def start(m):  # what a start-up report says; a sensor that is switched off reports "disabled", without `started`
+    return bool(m.get("started")) or m.get("state") == "disabled"
+stored = [[i, t, s, start(json.loads(b)["metadata"])] for i, t, s, b in db.execute(
     "select event_id, event_type, sensor_id, body from events where node_id=?", (sys.argv[1],))]
 rejected = [json.loads(d).get("event_id") for (d,) in db.execute("select detail from audit where kind like 'reject.%'")]
 print(json.dumps({"stored": stored, "rejected": rejected, "check": db.execute("pragma integrity_check").fetchone()[0]}))
 EOF
-# <edge.json> <core.json> <after seq> <up to seq> <starts expected>: prints the counts, then one line per unexplained
-# id; exit 1 if there is any.
+# <edge.json> <core.json> <after seq> <up to seq> <starts expected> <pushes that switched $SENSOR off>: prints the
+# counts, then one line per unexplained id; exit 1 if there is any.
 cat > "$tmp/reconcile.py" <<'EOF'
 import collections, hashlib, json, sys
 def refused(i):  # as core's audit names it: an id that is not a generated one appears only as a hash
     return i in rejected or "sha256:" + hashlib.sha256(i.encode()).hexdigest()[:16] in rejected
-after, upto, starts = map(int, sys.argv[3:6])
+after, upto, starts, pushes = map(int, sys.argv[3:7])
 rows = [r for r in json.load(open(sys.argv[1])) if after < r[0] <= upto]
 core = json.load(open(sys.argv[2]))
 stored = {r[0]: r for r in core["stored"]}
@@ -124,6 +145,7 @@ ids = {r[1] for r in rows}
 first = collections.Counter((t, s) for i, t, s, started in stored.values() if started and i in ids)
 health = {s: n for (t, s), n in first.items() if t == "sensor.health"}
 status = sum(n for (t, _), n in first.items() if t == "node.status")
+health["node-a-wx"] = health.get("node-a-wx", 0) - pushes  # the push itself is answered with one "disabled" too
 if len(health) != 4 or set(health.values()) != {starts} or status != starts:
     bad.append(f"start-up events in core for {starts} start(s): node.status {status}, health {health}")
 if core["check"] != "ok":
@@ -144,8 +166,8 @@ import json, sys
 rows = [r for r in json.load(open(sys.argv[1])) if r[0] > int(sys.argv[2])]
 sys.exit(not (len(rows) >= 5 and all(r[2] for r in rows)))" "$tmp/edge.json" "$1"
 }
-settle_and_check() {  # <after seq> <starts> <label> [last seq before the start]
-  wait_until 120 started_since "${4:-$1}" || true   # then the reconciliation names what is missing
+settle_and_check() {  # <after seq> <starts> <pushes> <label> [last seq before the start]
+  wait_until 120 started_since "${5:-$1}" || true   # then the reconciliation names what is missing
   edge_dump || die "the spool cannot be read"
   UPTO=$(last_seq)
   # a row spooled just now may not be answered yet: wait for exactly the rows of this look
@@ -156,8 +178,8 @@ settle_and_check() {  # <after seq> <starts> <label> [last seq before the start]
   done
   core_dump || die "core cannot be read"
   edge_dump || die "the spool cannot be read"   # after core: whatever core holds is in this copy
-  $PY "$tmp/reconcile.py" "$tmp/edge.json" "$tmp/core.json" "$1" "$UPTO" "$2" > "$tmp/out" || { echo "$3: $(cat "$tmp/out")"; return 1; }
-  echo "$3: $(cat "$tmp/out")"
+  $PY "$tmp/reconcile.py" "$tmp/edge.json" "$tmp/core.json" "$1" "$UPTO" "$2" "$3" > "$tmp/out" || { echo "$4: $(cat "$tmp/out")"; return 1; }
+  echo "$4: $(cat "$tmp/out")"
 }
 wipe_core_session() {  # connect once as core with a clean start: the broker forgets core's queue and subscription
   $ENGINE run --rm -i --name ${SRV}_wipe --network ${SRV}_default --read-only --cap-drop ALL \
@@ -184,17 +206,28 @@ $ENGINE image exists "$IMAGE" || die "image $IMAGE is not present (this script n
 $PY scripts/init_secrets.py "$SRV_SECRETS" --node $NODE --host "$LAN_IP" >/dev/null
 mkdir -p "$EDGE_SECRETS" "$tmp/probe"
 cp "$SRV_SECRETS/ca.crt" "$SRV_SECRETS/$NODE.password" "$EDGE_SECRETS/"
+cp "$SRV_SECRETS/commands/$NODE.key" "$EDGE_SECRETS/command.key"
 cp "$SRV_SECRETS/ca.crt" "$SRV_SECRETS/core.password" "$tmp/probe/"
 chmod 755 "$tmp/probe"; chmod 644 "$EDGE_SECRETS"/* "$tmp/probe"/*
 srv up -d >"$tmp/dc.out" 2>&1 || { tail -n 15 "$tmp/dc.out"; die "server compose up"; }
 wait_until 90 core_ready || die "core not subscribed"
 edge_dc up -d >"$tmp/dc.out" 2>&1 || { tail -n 15 "$tmp/dc.out"; die "edge compose up"; }
 echo "SQLite in the image: $($ENGINE exec "$(scid core)" python -c 'import sqlite3; print(sqlite3.sqlite_version)')"
-settle_and_check 0 1 "first start" || die "unexplained events before any restart"
+settle_and_check 0 1 0 "first start" || die "unexplained events before any restart"
+
+PW=$($PY -c "import secrets; print(secrets.token_urlsafe(18))")
+printf '%s\n' "$PW" | $ENGINE exec -i "$(scid api)" python -m signalweave_api.users add smoke --role admin >/dev/null || die "could not add the API user"
+( umask 077; printf '{"username":"smoke","password":"%s"}' "$PW" > "$tmp/login.json" )
+wait_until 60 api -o /dev/null "$URL/health" || die "api not up"
+api -o /dev/null -H 'content-type: application/json' --data-binary @"$tmp/login.json" "$URL/login" || die "login"
 
 SEEN=$UPTO
 for i in $(seq 1 "$RESTARTS"); do
-  how="edge restarted"
+  how="edge restarted" pushes=0
+  if [ "$i" = $((RESTARTS / 2 + 1)) ]; then
+    push_off_during_a_cut; pushes=1
+    echo "$SENSOR switched off by a push sent while the edge's network was cut"
+  fi
   if [ $((i % 2)) = 0 ]; then
     how="edge restarted after core was, session wiped"
     $ENGINE stop -t 10 "$(scid core)" >/dev/null || die "core stop"
@@ -204,10 +237,10 @@ for i in $(seq 1 "$RESTARTS"); do
   edge_dump || die "the spool cannot be read"
   BEFORE=$(last_seq)
   $ENGINE restart -t 5 "$(ecid)" >/dev/null || die "edge restart"
-  settle_and_check "$SEEN" 1 "restart $i ($how)" "$BEFORE" || die "unexplained events after restart $i"
+  settle_and_check "$SEEN" 1 $pushes "restart $i ($how)" "$BEFORE" || die "unexplained events after restart $i"
   SEEN=$UPTO
 done
-settle_and_check 0 $((RESTARTS + 1)) "total, $RESTARTS restarts" || die "unexplained events over the whole run"
+settle_and_check 0 $((RESTARTS + 1)) 1 "total, $RESTARTS restarts" || die "unexplained events over the whole run"
 
 # --- control: the reconciliation must notice one event that core acknowledged and does not hold ----------------------
 $PY - "$tmp/core.json" <<'EOF'
@@ -216,7 +249,7 @@ d = json.load(open(sys.argv[1]))
 d["stored"].remove(next(r for r in d["stored"] if r[1] == "node.status"))
 json.dump(d, open(sys.argv[1], "w"))
 EOF
-if out=$($PY "$tmp/reconcile.py" "$tmp/edge.json" "$tmp/core.json" 0 "$UPTO" $((RESTARTS + 1))); then
+if out=$($PY "$tmp/reconcile.py" "$tmp/edge.json" "$tmp/core.json" 0 "$UPTO" $((RESTARTS + 1)) 1); then
   die "control: a stored event was taken out of core's copy and the reconciliation did not notice"
 fi
 grep -q '^LOST: ' <<<"$out" || die "control: the missing event was not named: $out"
