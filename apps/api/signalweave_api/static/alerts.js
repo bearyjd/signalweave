@@ -122,7 +122,7 @@ function drawBanners() {
     if (!node) {
       node = el("div", null, "alertbanner");
       node.dataset.rule = rule.id;
-      const say = el("p"), open = el("button", rule.kind === "system" ? "Show problems" : "Show events", "quiet"),
+      const say = el("p"), open = el("button", null, "quiet"),
         dismiss = el("button", "Dismiss", "quiet");
       open.type = dismiss.type = "button";
       open.onclick = () => openAlert(rule.id);
@@ -133,6 +133,7 @@ function drawBanners() {
     node.dataset.shows = text;
     const what = alertRuleText(rule), [say, open, dismiss] = node.children;
     say.replaceChildren(el("b", `Alert: ${what}`), " — ", alertCount(match.count, match.simulated), bannerText(rule, match));
+    open.textContent = rule.kind === "system" ? "Show problems" : "Show events";  // the rule may have changed its kind
     open.setAttribute("aria-label", `${open.textContent}: ${what}`);
     dismiss.setAttribute("aria-label", `Dismiss: ${what}`);
   }
@@ -199,11 +200,12 @@ function fillQuiet(quiet) {
 }
 
 // ---- changing rules (operators) ----------------------------------------------------------------------------------
-async function alertChange(path, options, button) {
+async function alertChange(path, options, button, done) {
   $("#alertmsg").textContent = "";
   if (button) button.disabled = true;
   try {
     await api(path, options);
+    done?.();
     await pollAlerts();
     if ($("#alertbox").open) loadAlertPast().catch(unlessSignedOut);
     return true;
@@ -213,9 +215,13 @@ async function alertChange(path, options, button) {
     return false;
   } finally { if (button) button.disabled = false; }
 }
+let ruleSent = null;  // the latest change of a rule, until the list that follows it is here
 function sendRule({ id, zone_reported: _, ...rule }, button) {
-  return alertChange(`/api/alerts/rules${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", body: JSON.stringify(rule) }, button)
-    .catch(unlessSignedOut);
+  const sent = ruleSent = alertChange(`/api/alerts/rules${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", body: JSON.stringify(rule) }, button, () => {
+    const known = alertState?.rules.find((r) => r.id === id);
+    if (known) known.enabled = rule.enabled;  // also if the list cannot be loaded now
+  }).catch(unlessSignedOut);
+  return sent;
 }
 function deleteRule(rule, button) {
   if (!confirm(`Delete this rule? ${alertRuleText(rule)}`)) return;
@@ -269,12 +275,15 @@ async function saveRule(ev) {
   ev.preventDefault();
   const days = [...document.querySelectorAll("#alertdays input:checked")].map((box) => Number(box.value));
   const editing = alertEditing, kind = $("#alertkind").value, cooldown = Number($("#alertcooldown").value);
-  // the form does not show the switch: it may have been used in the list since
-  const enabled = (alertState?.rules.find((r) => r.id === editing.id) ?? editing).enabled ?? true;
   if (kind === "activity" && !days.length) { $("#alertmsg").textContent = "Choose at least one day."; return; }
-  const rule = kind === "system" ? { kind, level: $("#alertlevel").value, cooldown, enabled }
+  const rule = kind === "system" ? { kind, level: $("#alertlevel").value, cooldown }
     : { kind, type: $("#alerttype").value, zone: $("#alertzone").value.slice(1) || null, days, start: alertMinute("#alertstart"),
-      end: alertMinute("#alertend"), source: $("#alertsource").value, cooldown, enabled };
+      end: alertMinute("#alertend"), source: $("#alertsource").value, cooldown };
+  // the form does not show the switch: it may have been used in the list since, even just now
+  $("#alertsave").disabled = true;
+  try { await ruleSent; } finally { $("#alertsave").disabled = false; }
+  if (!alertEditing) return;  // signed out, or the rule was deleted meanwhile
+  rule.enabled = (alertState?.rules.find((r) => r.id === editing.id) ?? editing).enabled ?? true;
   if (await sendRule({ ...rule, id: editing.id }, $("#alertsave")) && editing === alertEditing) { closeRule(); $("#alertadd").focus(); }
 }
 async function saveQuiet(ev) {

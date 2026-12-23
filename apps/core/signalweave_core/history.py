@@ -120,7 +120,7 @@ def page(c: CoreService, sel: Selection, limit: int, *, newest_first: bool = Fal
 
 
 def _mix(row: int) -> int:
-    return row * row % 1_000_003  # as in SQL below: small enough that no sum of them overflows
+    return (row % 1_000_003) ** 2 % 1_000_003  # as in SQL below: neither a square nor a sum of them overflows
 
 
 def batches(c: CoreService, sel: Selection, size: int = BATCH) -> Iterator[list[dict[str, Any]]]:
@@ -136,8 +136,9 @@ def batches(c: CoreService, sel: Selection, size: int = BATCH) -> Iterator[list[
     q, args = sel.where()
     with c.db:  # one state for both, and closed again before the first event leaves
         c.storage.begin_snapshot()
-        *want, high = c.db.execute("SELECT COUNT(*), COALESCE(SUM(rowid), 0), COALESCE(SUM(rowid * rowid % 1000003), 0)"
-                                   f", MAX(rowid) FROM events WHERE {q}", args).fetchone()
+        *want, high = c.db.execute("SELECT COUNT(*), COALESCE(SUM(rowid), 0), COALESCE(SUM("
+                                   "(rowid % 1000003) * (rowid % 1000003) % 1000003), 0), MAX(rowid) "
+                                   f"FROM events WHERE {q}", args).fetchone()
         newest = high and c.db.execute(f"SELECT node_id, event_id, rowid, received_at FROM events WHERE {q} "
                                        "AND rowid=?", (*args, high)).fetchone()
     if not newest:

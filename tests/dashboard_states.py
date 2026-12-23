@@ -282,6 +282,23 @@ def alert_form(page) -> None:
     save()
     check("alert form: Save does not switch a rule on again that was switched off in the list",
           [r["enabled"] for r in get(page, "api/alerts")["rules"] if r["kind"] == "activity"] == [False])
+
+    first.locator("button:text-is('Switch on')").click()
+    first.locator("button:text-is('Switch off')").wait_for()
+    edit(first)
+    page.wait_for_function("() => document.querySelector('#alertform').checkVisibility()")
+    lists = hold(page, "**/api/alerts")
+    first.locator("button:text-is('Switch off')").click()
+    page.wait_for_timeout(300)
+    n = len(sent)
+    page.click("#alertsave")
+    page.wait_for_timeout(300)
+    for r in lists:
+        r.continue_()
+    page.unroute("**/api/alerts")
+    page.wait_for_function("() => !document.querySelector('#alertform').checkVisibility()")
+    check("alert form: nor when the list that shows the switch is still on its way", len(sent) == n + 1
+          and [r["enabled"] for r in get(page, "api/alerts")["rules"] if r["kind"] == "activity"] == [False], sent[n:])
     for rule in get(page, "api/alerts")["rules"]:
         page.request.delete(f"{api}/{rule['id']}", headers=own)
     page.evaluate("() => pollAlerts()")
@@ -312,6 +329,15 @@ def old_report(page) -> None:
     page.evaluate("() => pollAlerts()")
     check("alerts: a check that works shows the problem again when it still stands",
           page.locator(error).count() == 0 and page.locator(".alertbanner").count() == 1)
+    page.unroute("**/api/alerts")
+    changed = {**rule, "kind": "activity", "type": "vision.person.entered", "zone": None, "days": [0], "start": 0,
+               "end": 0, "source": "all"}
+    event = {**match, "keys": ["e"], "zones": [], "latest": "2026-01-01T00:00:00Z"}
+    page.route("**/api/alerts", lambda r: answer(r, {**body, "rules": [changed], "alerts": [event]}))
+    page.evaluate("() => pollAlerts()")
+    button = page.locator(".alertbanner button").first
+    check("alerts: the button of a banner follows a rule that changed its kind", button.inner_text() == "Show events"
+          and button.get_attribute("aria-label").startswith("Show events"), button.get_attribute("aria-label"))
     page.unroute("**/api/alerts")
     page.evaluate("() => pollAlerts()")
 
