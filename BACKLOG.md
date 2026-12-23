@@ -854,6 +854,10 @@
   settings file) and not from what a step reported; the two databases are replaced together or not at all; secret and settings files are replaced in one
   step and put back after a failed upgrade; every command can be repeated after a failure or names the next one, also when the settings file cannot be
   written after the snapshot was put in place. Tested for each injected signal, refused write and podman or compose failure, with a faked podman only.
+- [x] Found and fixed in the seventh outside review: a restore claims a volume only with a random mark of its own run, stands once its settings file is
+  written, and points every path that lay in the old secrets directory (such as `SW_COMMAND_KEY`) into the new one; other paths are named in the output.
+  Containers of the project that do not run are named with the command to start them. Init keeps a settings file that another run made meanwhile.
+- Limit: a secrets directory reached through a symbolic link is not recognised when a restore moves paths, only named.
 - [ ] Run `tests/server_upkeep_smoke.sh` with a rollback that needs the snapshot (hard link in the volume) and a restore (volume label).
 - [ ] A kill in the instant between moving the journal aside and replacing the database leaves the full copy only in `replaced-<time>` of the backup, which a
   repeated rollback does not use.
