@@ -907,6 +907,7 @@
   waits is no longer moved by it.
 - [x] Third outside review: finishing an interrupted set-aside never replaces another damaged spool, also after an older version ran in between; a node's
   loss report and the loss are stored in one commit, so a last report cannot be confirmed without its loss.
+- [x] Fourth outside review: a damaged spool that has its final name counts as set aside even if the empty marker that reserved the number cannot be removed.
 - [ ] A set-aside interrupted in an older edge version right after one interrupted in this version can pair a journal with the wrong damaged file (nothing
   is overwritten). Checking that the journal fits the file would show it.
 - Limit: an export breaks off, though nothing is missing, when the newest matching event is deleted after it was read. Export again.
