@@ -863,6 +863,15 @@
 - [x] The whole suite runs on PostgreSQL 16 without failures (`SUITE=1 tests/postgres_run.sh`). Two cases of
   `test_an_event_that_is_itself_bad_is_still_rejected_and_acknowledged` had failed because PostgreSQL can store those lab events; they are accepted there.
 
+### Outside review, what a viewer may learn (2026-12-23)
+- [x] Every route gives a viewer lists, totals and times made without events in zones that a camera may be masking now; `limited` says so by role. Alerts
+  and their history follow the same rule, per camera. Node and server problems have no start time for viewers. A deletion that may have taken a zone
+  report hides that camera's zones until the next one. The operators' map uses the same newest-report rule.
+- Limit: a camera that is off for over 7 days shows viewers none of its zones, because "off" cannot be told from "masked".
+- Limit: a viewer who keeps polling can see when a node problem appears in the list.
+- [ ] Run the viewer rules on PostgreSQL.
+- [ ] The Overview and Activity figures of a viewer do not say that masked zones are left out; History does.
+
 ### Outside review, dashboard (2026-12-23)
 - [x] A form sends what it showed when its button was pressed, and confirmations name it: alert rules, retention days, zones (the camera is named and
   locked while its zones are edited), deletion of simulated events, consent deadlines, sign-in.

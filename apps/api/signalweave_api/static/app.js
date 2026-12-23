@@ -351,7 +351,7 @@ function attentionItem(i) {
   const head = el("p");
   head.append(el("span", i.severity === "error" ? "Problem" : "Warning", `sev ${i.severity}`),
     el("span", i.sensor ? `${i.sensor}: ${i.text}` : i.text));
-  li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", `Since ${when(i.first_seen)} (${i.cause})`, "muted"));
+  li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", i.first_seen ? `Since ${when(i.first_seen)} (${i.cause})` : `Cause: ${i.cause}`, "muted"));
   if (me.role === "admin") {
     const b = el("button", i.ignored ? "Stop ignoring" : "Ignore for 24 hours", "quiet");
     b.type = "button";
@@ -449,7 +449,7 @@ function renderAttention(a) {
       const head = el("p");
       const bad = i.severity === "error";
       head.append(el("span", bad ? "Problem" : "Advisory", bad ? "sev error" : "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
-      li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
+      li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `Cause: ${i.cause}`, "muted"));
       ul.append(li);
     }
     box.append(ul);
@@ -1419,7 +1419,7 @@ async function eventHistory() {
   $("#histtitle").textContent = `${dayName(day)} (${page.timezone})`;
   const hours = (Date.parse(page.until) - Date.parse(page.since)) / 3600000;
   $("#histnote").textContent = [hours === 24 ? "" : `The clocks changed: this day has ${hours} hours.`,
-    me.role === "viewer" ? "Some kinds of events are listed for operators only." : ""].filter(Boolean).join(" ");
+    me.role === "viewer" ? "Some kinds of events are listed for operators only, and nothing is shown of a zone that a camera may be masking." : ""].filter(Boolean).join(" ");
   addPage(page);
 }
 function drawChoices(c) {
@@ -1457,7 +1457,8 @@ function addPage(page) {
   $("#histexport").hidden = me.role !== "admin" || !list.listed;
   const stored = list.choices.types.length > 0;
   $("#histstatus").textContent = page.more && list.listed === list.total ? `${many(list.listed)} listed, and there are more.`
-    : list.listed ? `${many(list.total)}, ${list.listed === list.total ? "all listed" : `${list.listed} listed`}.`
+    : list.listed ? `${many(list.total)}, ${list.listed === list.total ? (page.limited ? "all that your account may see are listed" : "all listed") : `${list.listed} listed`}.`
+    : page.limited ? (stored ? "No events of this day that your account may see match the filters." : "Nothing that your account may see is stored for this day.")
     : stored ? "No events of this day match the filters." : "Nothing is stored for this day: nothing was recorded, or it is older than the data that is kept.";
   $("#histmore").hidden = false;
   $("#histmore").textContent = page.more ? "Load more" : "Check for events that arrived since";

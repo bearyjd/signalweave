@@ -526,6 +526,23 @@ def said_right(page) -> None:
     page.unroute("**/api/history?**")
 
 
+def what_a_viewer_reads(page) -> None:
+    """The server leaves things out for a viewer, and gives node problems no start time: the page says so."""
+    said = page.evaluate("""() => attentionItem({ id: "x", severity: "error", sensor: null, node: "porch",
+        cause: "node_offline", text: "Quiet.", fix: "Look at it.", first_seen: null, ignored: false }).textContent""")
+    check("viewer: a problem without a start time shows its cause and no time", "Cause: node_offline" in said
+          and "Since" not in said and "null" not in said and "NaN" not in said, said)
+    page.evaluate("() => { location.hash = '#/history'; }")
+    page.wait_for_function("() => document.querySelector('#histstatus').textContent")
+    status, note = text(page, "#histstatus"), text(page, "#histnote")
+    check("viewer: History claims no more than this account may see", "all listed" not in status
+          and "match the filters" not in status and "a camera may be masking" in note, (status, note))
+    empty = page.evaluate("""() => { list.listed = 0; list.total = 0; list.choices = { types: [] };
+        addPage({ events: [], more: false, next: null, limited: true }); return $("#histstatus").textContent; }""")
+    check("viewer: an empty day is not called empty for everyone", empty
+          == "Nothing that your account may see is stored for this day.", empty)
+
+
 def one_sign_in(browser, url: str) -> None:
     page = browser.new_context().new_page()
     held = hold(page, "**/api/login", "POST")
@@ -770,6 +787,8 @@ def main() -> int:
                         sign_in(other, url, role)
                         check(f"{role}: no checklist, and it is not asked for", other.locator("#setupcard").is_hidden()
                               and not any("/api/setup" in a for a in asked))
+                        if role == "viewer":
+                            what_a_viewer_reads(other)
                 check(f"{kind}: no script errors", not errors, errors or "")
             finally:
                 server.terminate()

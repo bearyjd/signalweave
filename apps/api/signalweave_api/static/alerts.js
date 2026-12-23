@@ -316,7 +316,7 @@ async function loadAlertPast() {
     if (notes) what.append(el("span", ` (${notes})`, "muted"));
     const data = dataCell(e.simulated > 0);
     if (e.simulated && e.simulated < e.count) data.append(` ${e.simulated} of ${e.count}`);
-    return [when(e.first), alertRuleText(rule), what, data];
+    return [e.first ? when(e.first) : "Now", alertRuleText(rule), what, data];
   }));
 }
 function setUpAlerts() {  // called once by app.js
