@@ -112,7 +112,7 @@ edge_dc up -d >/dev/null 2>&1 || die "edge start"
 wait_until 120 more_than 5 || die "no events from the edge"
 echo smoke-test-password | podman exec -i "$(cid $A api)" python -m signalweave_api.users add smoke --role admin
 login || die "login"
-api -o /dev/null -X PUT -H 'content-type: application/json' -d '{"standard": 77}' "$URL/retention" || die "retention"
+api -o /dev/null -X PUT -H 'content-type: application/json' -d '{"standard": 177}' "$URL/retention" || die "retention"
 wait_until 60 sh -c "podman exec $(cid $A core) python -c \"import sqlite3,sys;sys.exit(not sqlite3.connect('/data/core.db').execute(\\\"select 1 from events where event_type='sensor.adapter' and sensor_id='$NODE-cam'\\\").fetchone())\"" || die "camera not described"
 api -o /dev/null -H 'content-type: application/json' -d "{\"zones\":{\"$NODE-cam\":[{\"name\":\"gate\",\"polygon\":[[0,0],[1,0],[1,1]]}]}}" "$URL/nodes/$NODE/settings" || die "zones"
 applied() { [ "$(core_sql "select state from node_commands")" = '[["applied"]]' ]; }
