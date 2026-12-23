@@ -916,6 +916,13 @@
   without `as_of` is refused; a day whose midnight falls in a clock change holds no instant of another date.
 - [x] Second round: an edge killed while it sets a damaged spool aside finishes the same pair at the next start; a loss noted while a clock correction
   waits is no longer moved by it.
+- [x] Third outside review: which zones a camera has. For viewers only the order of arrival counts: after a report without a zone, 2 hours of reports must
+  name it before it is shown. Zone reports expire by receipt, and a deletion records whether it took any. For operators a push of zones or a walk test is
+  refused (409), and the editor stays closed, while it is not certain which zones the camera has. Hidden events no longer change a viewer's `simulated`
+  count, and deleting a status report no longer removes an outage from a viewer's history.
+- [ ] A zone report cut off half way (the connection drops between its events) looks like removed zones, also to the zone editor.
+- [ ] A zone draft is not compared with a newer zone set of the camera when it is sent.
+- Limit: deleting simulated events can hide real cameras' zones from viewers for up to 2 hours.
 - [x] Third outside review: finishing an interrupted set-aside never replaces another damaged spool, also after an older version ran in between; a node's
   loss report and the loss are stored in one commit, so a last report cannot be confirmed without its loss.
 - [x] Fourth outside review: a damaged spool that has its final name counts as set aside even if the empty marker that reserved the number cannot be removed.
