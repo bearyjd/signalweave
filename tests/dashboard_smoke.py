@@ -1158,7 +1158,7 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
               and not any(o.startswith(hidden) for o in offered),
               offered)
         page.evaluate("(d) => { location.hash = `#/history?day=${d}&type=node.status`; }", day)
-        expect(page.locator("#histstatus")).to_contain_text("No events of this day match")
+        expect(page.locator("#histstatus")).to_contain_text("match the filters.")
         check(f"{role} history: asking for an operator-only kind by address lists nothing",
               page.locator("#histrows td").count() == 0 and page.locator("#histexport").is_hidden())
         tab("Overview")
