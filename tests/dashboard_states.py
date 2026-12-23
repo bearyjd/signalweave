@@ -299,6 +299,26 @@ def alert_form(page) -> None:
     page.wait_for_function("() => !document.querySelector('#alertform').checkVisibility()")
     check("alert form: nor when the list that shows the switch is still on its way", len(sent) == n + 1
           and [r["enabled"] for r in get(page, "api/alerts")["rules"] if r["kind"] == "activity"] == [False], sent[n:])
+
+    first.locator("button:text-is('Switch on')").click()
+    first.locator("button:text-is('Switch off')").wait_for()
+    edit(first)
+    page.wait_for_function("() => document.querySelector('#alertform').checkVisibility()")
+    slow = hold(page, f"**/api/alerts/rules/{ids['activity']}", "PUT")
+    first.locator("button:text-is('Switch off')").click()
+    came(page, slow)
+    second.locator("button:text-is('Switch off')").click()
+    second.locator("text=Switched off").wait_for()
+    page.click("#alertsave")
+    page.wait_for_timeout(300)
+    early = len(slow) > 1  # sent before the switch was answered
+    slow[0].continue_()
+    came(page, slow, 2)
+    slow[1].continue_()
+    page.unroute(f"**/api/alerts/rules/{ids['activity']}")
+    page.wait_for_function("() => !document.querySelector('#alertform').checkVisibility()")
+    check("alert form: nor when another rule was changed since", not early
+          and [r["enabled"] for r in get(page, "api/alerts")["rules"] if r["kind"] == "activity"] == [False], early)
     for rule in get(page, "api/alerts")["rules"]:
         page.request.delete(f"{api}/{rule['id']}", headers=own)
     page.evaluate("() => pollAlerts()")
