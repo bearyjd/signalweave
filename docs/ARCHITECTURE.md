@@ -1103,3 +1103,86 @@ database with 20 rules (11 runs, twice, calls into core without the API), the po
 the 30-day history 1,100 to 1,140 ms instead of 933 to 996 ms. The 90-day figures were not measured again.
 
 **Cost of reversing.** Low: drop the routes and the settings row. No other data refers to it.
+
+### ADR-0028: Alerts are sent to one address on the site's network, by core, and only what a viewer may see
+
+**Accepted** (2026-12-23), built, experimental: `signalweave_core/delivery.py`, [guide](ALERTS.md). The owner decided that alerts may
+leave the dashboard, only to the site's own network and off by default, by HTTP first and mail later, that operators choose the
+rules, and that only admins set the address.
+
+**Context.** A saved alert (ADR-0027) is seen only while a dashboard is open. What is sent cannot be recalled: no
+retention, deletion or mask reaches a message that has left. And a server that connects to an address somebody typed
+can be made to connect to other things.
+
+**Decision.**
+1. *One channel: an HTTP POST to one address.* It fits a Home Assistant webhook, Node-RED or a self-hosted ntfy. Two
+   formats: `json`, and `text` for a receiver that shows the body as it is (ntfy). An optional token is sent as
+   `Authorization: Bearer`. Mail through a server on the network can follow with the same rules.
+2. *Core sends, on one worker thread with a database connection of its own.* The dashboard's process never connects to the address;
+   its "Send a test" leaves a request in the database that core picks up. The main loop never waits for the thread, so
+   a receiver that hangs delays no event.
+3. *Only what a viewer may see.* The thread asks `AlertRules.current` as a viewer, so nothing of a masked zone and no
+   enrolled device is in it, and it asks again once the connection to the receiver stands, in one database snapshot. No text is kept for a retry: an event
+   that is deleted, or a zone that is masked, before the message leaves is not in it. The price is the viewer's wait: activity of a new or
+   renamed zone is not sent in its first 2 hours of reports, and may never be, which the guide says.
+4. *What a message holds:* for activity the type, the zone names, the count and the time of the latest; for system
+   problems how many stand and whether one is an error; whether it is simulated. No node or sensor name (as for Home Assistant),
+   no event, track or device id. A message id, the same for an unchanged repeat, lets a receiver drop it.
+   ```json
+   {"id": "5f0c…", "test": false, "alerts": [
+     {"kind": "activity", "type": "vision.vehicle.entered", "zones": ["Porch"], "count": 2,
+      "latest": "2026-12-23T21:14:05Z", "simulated": 0},
+     {"kind": "system", "count": 1, "error": true, "simulated": 0}]}
+   ```
+5. *Who may do what.* An admin sets or removes the address, the token and the on/off switch. An operator chooses which
+   saved rules are sent. All rules start as not sent. A rule about an enrolled device cannot be chosen. Each change is audited with the host
+   and port only.
+6. *When.* A chosen rule is due if something arrived since it was last sent and its cooldown is over. A system problem
+   is sent when a new one appears, not again while it stands. Everything due goes in one message, at most one in
+   30 seconds. Quiet hours hold as for banners; a problem that still stands is sent when they end, activity in them
+   stays in the history only. Turning delivery on sends nothing from before.
+7. *What is stored,* in rows of `settings` of their own: the address, token, format, switch and chosen rule ids; and, per
+   rule, when it was last sent and hashes of the problems that were told, with the result of the last attempt. The
+   rules themselves do not change, so going back to an older version loses nothing. The time also marks from where on events are
+   unsent; before the first message it is when sending began. "Last sent" is a trace of when a rule matched: one
+   time per rule, overwritten, gone with the rule.
+8. *Which addresses.* `http` or `https`; no user name in it, no fragment; port 80, 443 or from 1024. The name is resolved
+   for every attempt, and every address it gives must be in 10/8, 172.16/12, 192.168/16 or fc00::/7. Loopback, link-local
+   and shared (100.64/10, which some VPNs use) addresses are refused, and so are those of the server's own services
+   (looked up by their names in the stack; their ports on the host come from the compose file, and are not known if they are bound to 0.0.0.0).
+   The connection goes to the address that was checked, while TLS is still verified for the name (public authorities and
+   the site's own `ca.crt`; no switch to skip it). Proxy settings are ignored. A redirect is a failure. The answer's body
+   is not read. After 10 seconds the socket is closed, however slowly the receiver answers. A private address is a sign
+   of the site's network, not a proof: a VPN or a provider may route such ranges.
+9. *The path is a secret* (whoever knows a webhook's path can call it), like the token. Neither is shown again, logged or audited;
+   both are in the database and its backups. Over `http` they and the message can be read on the network, which the page says.
+10. *Failure.* Tried again after 30 seconds, then with growing pauses up to 10 minutes, each time with what is true then.
+    After three failures operators and admins see it under "Worth a look", with a fixed reason (name not found, address
+    not allowed, no connection, certificate, refused with status). A lost answer can cause a repeat.
+11. *After a restore delivery is paused* until an admin turns it on again, because a copy of a server must not send as if
+    it were the server (`server_upkeep.py restore`; by hand `core_snapshot.py restore --pause-alerts`). Upgrade and rollback leave it as it was.
+
+12. *An event is looked at 12 seconds after its receipt,* because it is stamped before it is stored and storing can wait 10 seconds for
+    the lock. One that takes longer than that is not sent.
+
+**What it cannot do.** A server that is off sends nothing, so silence is not good news: something else has to watch the
+server. While the store fails, core sends one message that says so, from memory, and nothing else. A `200` from Home
+Assistant proves only that it was reached: it answers the same for a webhook id that does not exist. Whether a phone rings is up
+to the receiver, and phone push usually passes through its maker's service: Home Assistant and ntfy do that by their own settings,
+SignalWeave does not know of it. The guide has to say so. Names ending in `.local` are not expected to resolve inside a container.
+
+**Rejected.** *A cloud push service:* not approved. *Sending from the dashboard's process:* it is the one that browsers reach.
+*A container of its own:* the best separation, since core also holds the keys that sign settings, but backup, upgrade and
+rollback have to stop everything that writes to the database and would have to learn it; the thread can move there later. *MQTT only:* needs no new
+connection at all, but helps only those who run a subscriber, and the subscriber's account is one more to manage. *Several addresses:* a
+receiver can fan out.
+
+**Tried.** A throwaway script on 2026-12-23 with Python's standard library: a connection pinned to a checked address with TLS
+verified by name, an unknown and a wrong certificate refused, a redirect not followed, an answer of one byte per second cut
+off at the limit, an oversized header refused. Not tried: from inside a container, and against Home Assistant or ntfy.
+
+**Tests it needs.** A receiver that hangs, redirects, drips or changes its name to a public address; a mask, a deletion and a sweep
+between match and send; two threads and a restart in a cooldown; a clock set back; quiet hours; a restore; and that events are
+stored at the same rate while a receiver hangs.
+
+**Cost of reversing.** Low: drop the thread, the routes and the rows. Messages that were sent stay where they went.

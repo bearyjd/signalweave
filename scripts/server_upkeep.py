@@ -73,6 +73,18 @@ size = lambda p: os.path.getsize(p) if os.path.exists(p) else 0
 print(json.dumps({"tool": os.path.exists("/app/scripts/core_snapshot.py"), "schema": schema,
                   "core": size("/data/core.db"), "all": sum(size("/data/" + n) for n in
                   ("core.db", "core.db-wal", "auth.db", "auth.db-wal"))}))"""
+# a copy of a server must not send alerts as if it were the server: an admin switches that on again (ADR-0028)
+PAUSE_ALERTS = """import json, sqlite3
+db = sqlite3.connect("/data/core.db")
+with db:
+    row = db.execute("SELECT value FROM settings WHERE key='alert_delivery'").fetchone()
+    held = json.loads(row[0]) if row else {}
+    if held.get("enabled"):
+        held.update(enabled=False, paused=True)
+        db.execute("UPDATE settings SET value=? WHERE key='alert_delivery'", (json.dumps(held, sort_keys=True),))
+        print("paused")
+    db.execute("DELETE FROM settings WHERE key='alert_delivery_test'")
+db.close()"""
 RAW_COPY = """import os, shutil, sys
 name, to = sys.argv[1:]
 for end in ("", "-wal", "-shm", "-journal"):
@@ -1424,6 +1436,12 @@ class Upkeep:
                                            mounts=[volume, (source, "/backup", "ro")], has_tool=has_tool)
                 if code:
                     raise Stop(f"The data could not be restored: {self.reason(text)}")
+            if name == CORE:
+                code, text = self.box(image, "python", "-c", PAUSE_ALERTS, mounts=[volume])
+                if code:
+                    raise Stop(f"Sending alerts could not be paused in the restored data: {self.reason(text)}")
+                if text.strip() == "paused":
+                    self.say("  Sending alerts is paused in this copy until an admin switches it on again.")
             code, text = self.tool(image, "verify", f"/data/{name}", *extra, has_tool=has_tool,
                                    mounts=[(self.volume, "/data", "ro")])
             if any(manifest[k] != v for k, v in self.counts(name, code, text).items()):

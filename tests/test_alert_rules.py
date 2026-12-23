@@ -131,7 +131,7 @@ def test_rules_and_quiet_hours_survive_a_restart_and_are_audited_with_the_change
     rules = AlertRules(c)
     a = save(c, days=[4, 0])
     b = rules.save(SYSTEM, NOW, NOW, "op")
-    rules.set_quiet({"start": 60, "end": 120}, NOW, "op")
+    rules.set_quiet({"start": 60, "end": 120}, NOW, "op", ZoneInfo("UTC"))
     changed = rules.save({**RULE, "enabled": False}, NOW, NOW, "ed", a["id"])
     c.close()
     c = CoreService(path)
@@ -152,7 +152,7 @@ def test_saving_what_is_there_already_writes_no_record(core):
     rule = save(core)
     n = len(core.audit_log())
     AlertRules(core).save(RULE, NOW, NOW, "op", rule["id"])
-    AlertRules(core).set_quiet(None, NOW, "op")
+    AlertRules(core).set_quiet(None, NOW, "op", ZoneInfo("UTC"))
     assert len(core.audit_log()) == n
 
 
@@ -390,7 +390,7 @@ def test_a_sensor_that_is_no_camera_but_reports_zones_is_judged_by_its_reports(c
 def test_quiet_hours_are_read_on_the_site_clock(core):
     rules = AlertRules(core)
     rules.save(SYSTEM, NOW, NOW, "op")
-    rules.set_quiet({"start": 13 * 60, "end": 7 * 60}, NOW, "op")  # noon UTC is 13:00 in Berlin
+    rules.set_quiet({"start": 13 * 60, "end": 7 * 60}, NOW, "op", ZoneInfo("UTC"))  # noon UTC is 13:00 in Berlin
     assert current(core, tz=BERLIN)["quiet_now"] is True and current(core)["quiet_now"] is False
     assert current(core, now=NOW - timedelta(seconds=1), tz=BERLIN)["quiet_now"] is False
     zones(core, ago(minutes=10), "Porch")
@@ -399,7 +399,7 @@ def test_quiet_hours_are_read_on_the_site_clock(core):
     entered(core, ago(hours=2))
     assert [e["quiet"] for e in past(core, tz=ZoneInfo("Etc/GMT-2"))["entries"]] == [True, False]
     assert [e["quiet"] for e in past(core, tz=BERLIN)["entries"]] == [False, False]
-    rules.set_quiet(None, NOW, "op")
+    rules.set_quiet(None, NOW, "op", ZoneInfo("UTC"))
     assert current(core, tz=BERLIN)["quiet"] is None
 
 

@@ -112,6 +112,7 @@ touched. The text is a sentence with whole numbers filled in; nothing a node wro
 | `node_storage` | warning | the node's latest `node.status` says `spool_fault` is full or unwritable, or it is damaged and events are held in memory; not shown for a silent node, one in maintenance or while `server_storage` stands. Operators and admins only |
 | `server_storage` | error | core failed to store an event or the list for a reason that is the database's (full disk, I/O error, damage; a lock only after 60 s), or the API could not write to it. Has no node. While it stands the list is not updated, so no node is called silent for it. Ends when core stores an event, or writes again and nothing failed for 2 minutes |
 | `disk_low` | warning | less than `SW_DISK_WARN_MB` (default 1024) is free on the disk of the SQLite database. Not known for PostgreSQL. Operators and admins only |
+| `alert_delivery` | warning | alerts are to be sent to an address (ADR-0028) and the last 3 or more attempts failed; says why in fixed words. Ends with the next message or test that is accepted, or when sending is switched off. Operators and admins only |
 | `cert_expiring` | warning | the CA, dashboard or broker certificate ends within 30 days or has ended, by the server's clock. Nodes sign in with passwords and have no certificate |
 
 Prometheus (`/metrics`, token) and the Home Assistant states count these and the list in fixed names (docs/DEPLOYMENT.md,

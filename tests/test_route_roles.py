@@ -42,6 +42,11 @@ ROUTES: dict[tuple[str, str], str] = {
     ("PUT", "/api/alerts/rules/{rule_id}"): "operator",
     ("DELETE", "/api/alerts/rules/{rule_id}"): "operator",
     ("PUT", "/api/alerts/quiet"): "operator",
+    ("GET", "/api/alerts/delivery"): "operator",
+    ("PUT", "/api/alerts/delivery"): "admin",
+    ("DELETE", "/api/alerts/delivery"): "admin",
+    ("POST", "/api/alerts/delivery/test"): "admin",
+    ("PUT", "/api/alerts/delivery/rules/{rule_id}"): "operator",
     ("GET", "/api/summary"): "viewer",
     ("GET", "/api/digest"): "viewer",
     ("GET", "/api/progress"): "viewer",
@@ -94,13 +99,15 @@ STATE_CHANGING = {k for k in ROUTES if k[0] not in ("GET", "HEAD")}
 URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert",
         "/api/nodes/{node}/settings": "/api/nodes/node-a/settings", "/api/export": f"/api/export?{RANGE}",
         "/api/history": f"/api/history?{RANGE}", "/api/history/choices": f"/api/history/choices?{RANGE}",
-        "/api/alerts/rules/{rule_id}": "/api/alerts/rules/0123456789abcdef"}
+        "/api/alerts/rules/{rule_id}": "/api/alerts/rules/0123456789abcdef",
+        "/api/alerts/delivery/rules/{rule_id}": "/api/alerts/delivery/rules/0123456789abcdef"}
 # a body the route cannot accept, so a call that gets past the role check never changes anything
 BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/privacy/consent": {},
           "/api/privacy/consent/clear": {}, "/api/privacy/level": {}, "/api/retention": {"standard": 0},
           "/api/walktests": {}, "/api/walktests/stop": {}, "/api/attention/ignore": {},
           "/api/attention/unignore": {}, "/api/attention/maintenance": {}, "/api/attention/maintenance/end": {},
           "/api/alerts/rules": {}, "/api/alerts/rules/{rule_id}": {}, "/api/alerts/quiet": {},
+          "/api/alerts/delivery": {}, "/api/alerts/delivery/rules/{rule_id}": {},
           "/api/nodes/forget": {}, "/api/nodes/restore": {},
           "/api/nodes/{node}/settings": {}, "/api/nodes/{node}/settings/revert": {}}
 LEAKS = re.compile(r"Traceback|File \"|\.py\b|/home/|/tmp/|/data/|sqlite|Error:|node-a", re.I)

@@ -270,8 +270,8 @@ behind it ("still learning, 1 of 3 days" in its `aria-label`), `*` when days wer
 one tab stop; arrow keys, Home and End move between cells. "Last 24 hours" is `GET /api/digest?hours=24&source=&tz=`
 (any signed-in role): the last 24 complete local hours (24 real hours, so 23 or 25 local labels on a clock-change day),
 arrivals, typical stay, the unusual hours with an expected range, the hours not judged, and the sensors with gaps, in fixed
-sentences. It is computed on each request and stored nowhere; **nothing is sent** (no email, push, webhook or MQTT). Delivery
-of alerts on the site's own network is planned (ROADMAP.md, item 1).
+sentences. It is computed on each request and stored nowhere; **it is not sent** (no email, push, webhook or MQTT). Saved
+alerts can be sent to one address on the site's own network, if an admin sets that up: [guide](ALERTS.md).
 A motion-only camera (its own `sensor.adapter` description says `vehicle_events` false) counts no arrivals, so a zero from it is
 not data. For a source whose cameras are all like that, `/api/digest` returns `needs_detector: true`, `arrivals` and
 `dwell_median_s` null, every hour `not_measured` and one sentence that says "not measured" with the command to switch
@@ -631,6 +631,7 @@ admins only.
 |---|---|---|
 | Problem: the server cannot write to its database, or it is damaged | `server_storage` | Nothing new is stored and the nodes keep their events. The list of problems stays as it was, because the silence of the nodes is then the server's doing. Core's container reads unhealthy: its ready file is there only while core is subscribed and can store. It ends by itself when core stores an event, or when writing works and nothing has failed for two minutes; the list then says "checking" until the nodes have been heard again |
 | The server's disk has N MB left | `disk_low` | Less than `SW_DISK_WARN_MB` (default 1024) is free where the database is. Core logs it too, once an hour. Not available with PostgreSQL |
+| Alerts are not being delivered | `alert_delivery` | The last 3 or more attempts to send alerts failed; the text says why. See [Alerts](ALERTS.md#if-it-does-not-work). Ends with the next message or test that is accepted |
 | This node lost N events | `events_lost` | They were dropped before the server confirmed them: from a full spool, or from the node's memory while its disk took no writes. Goes 7 days after the last loss the server heard of. An empty backlog or a restart of the node does not end it |
 | This node's store was damaged and replaced | `spool_damaged` | See [Pi operations](PI-OPERATIONS.md#a-nodes-own-disk). Goes 7 days after the last one |
 | This node cannot write to its own disk | `node_storage` | From the node's latest report, so up to 5 minutes old. The node goes on, with new events in memory |

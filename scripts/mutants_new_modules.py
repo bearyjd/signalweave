@@ -48,6 +48,7 @@ TARGETS: dict[str, Target] = {
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
                          ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
+    "delivery": Target("apps/core/signalweave_core/delivery.py", ("tests/test_alert_delivery.py",)),
     "problems": Target("apps/core/signalweave_core/problems.py",
                        ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),

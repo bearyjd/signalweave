@@ -18,6 +18,7 @@ node wrote reaches it.
   silent node and one in maintenance too: neither undoes a loss (storagewatch.py keeps the count and the time).
 * `node_storage`: a node's latest status says that its spool takes no writes. Left out as `restart_loop` is.
 * `server_storage`: core, or the API itself, cannot write to the database (storagewatch.py).
+* `alert_delivery`: alerts are to be sent to an address (delivery.py), and the last attempts failed.
 * `disk_low`: less than `SW_DISK_WARN_MB` is free where the SQLite database is.
 
 `OPERATOR_ONLY` names the ones a viewer is not given: they come from `node.status` or from the size of the store, which
@@ -34,6 +35,7 @@ from typing import Any
 
 from signalweave_events.privacy import ADVISORY_CAUSES
 
+from .delivery import failing
 from .storagewatch import recent_losses
 
 RESTART_LOOP_AT = 2  # the same as the edge guard's FREE: from here on it waits before starting (tested)
@@ -78,7 +80,7 @@ def drift_item(drift: dict[str, Any]) -> list[dict[str, Any]]:
                   direction=drift["direction"])]
 
 
-OPERATOR_ONLY = frozenset({"events_lost", "spool_damaged", "node_storage", "disk_low"})
+OPERATOR_ONLY = frozenset({"events_lost", "spool_damaged", "node_storage", "disk_low", "alert_delivery"})
 LOST_TEXT = ("This node lost {count} event{s} that the server had not confirmed: it had no room left to keep {them}. "
              "{They} cannot be recovered.")
 LOST_FIX = ("Look for the reason, or it will happen again: the network or the server was away for too long, or the "
@@ -148,6 +150,18 @@ def disk_low(free: int | None, warn: int) -> list[dict[str, Any]]:
     return [_item(None, "disk_low", DISK_TEXT.format(free=free // 1_000_000), DISK_FIX)]
 
 
+DELIVERY_TEXT = "Alerts are not being delivered: the last {count} attempts failed, because {reason}."
+DELIVERY_FIX = ("Check that the receiver runs and that its address still holds. An admin can send a test under Saved "
+                "alerts. Until it works, alerts are only on this dashboard.")
+
+
+def alert_delivery(failed: tuple[int, str] | None) -> list[dict[str, Any]]:
+    """`failed` as `delivery.failing` returns it."""
+    if failed is None:
+        return []
+    return [_item(None, "alert_delivery", DELIVERY_TEXT.format(count=failed[0], reason=failed[1]), DELIVERY_FIX)]
+
+
 def standing(core: Any, report: dict[str, Any], silent: set[str], fault: str | None, now: datetime,
              disk_warn: int) -> list[dict[str, Any]]:
     """What the dashboard, the metrics and Home Assistant all count, except the drift and the certificates. `report`
@@ -156,7 +170,7 @@ def standing(core: Any, report: dict[str, Any], silent: set[str], fault: str | N
     # while nothing is stored, the latest report of every node is old: what it says about itself is not news
     statuses = [] if fault else core.node_status(now)
     return (server_storage(fault) + disk_low(core.storage.free_bytes(), disk_warn) + restart_loops(statuses, quiet)
-            + node_storage(statuses, quiet) + loss_items(recent_losses(core, now)))
+            + alert_delivery(failing(core)) + node_storage(statuses, quiet) + loss_items(recent_losses(core, now)))
 
 
 CERT_WARN_DAYS = 30

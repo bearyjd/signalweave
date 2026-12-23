@@ -1,0 +1,111 @@
+# Send alerts to a phone or another system
+
+SignalWeave shows [saved alerts](PI-OPERATIONS.md#saved-alerts) as banners in an open dashboard. The server can also send them to
+**one address on your own network**, also when no page is open. That is off until an admin sets it up.
+
+**Status: experimental.** What was tried, and what was not, is at the [end](#what-was-tried).
+
+## What you need
+- A receiver on your network that takes an HTTP POST: Home Assistant, a self-hosted [ntfy](https://docs.ntfy.sh/install/), Node-RED or
+  something of your own.
+- Its address must be private (10.x, 172.16 to 172.31, 192.168.x or fc00::/7), or a name that leads to one. Addresses on the
+  internet are refused, and so are `localhost` and the server's own dashboard and broker. Names ending in `.local` usually do not
+  work, because the server runs in a container: use the IP address.
+
+## Set it up
+1. As an **admin**, open **Needs attention → Saved alerts → Send alerts** on the Overview.
+2. Enter the address, the token if the receiver wants one, and the format (below). Leave **Send alerts** off for now and save.
+3. Press **Send a test**, and look at the receiver, not only at the page. The page can say only that the receiver answered.
+4. Tick the rules that are to be sent. An **operator** can do this too.
+5. Switch **Send alerts** on and save. Nothing from before that moment is sent.
+
+### Home Assistant
+Make an automation with a webhook trigger, and choose a long random webhook id: whoever knows it can call it.
+
+```yaml
+alias: SignalWeave alert
+triggers:
+  - trigger: webhook
+    webhook_id: a-long-random-id
+    allowed_methods: [POST]
+    local_only: true
+actions:
+  - action: notify.notify
+    data:
+      title: SignalWeave
+      message: >-
+        {% if trigger.json.test %}This is a test.{% endif %}
+        {% for a in trigger.json.alerts %}{{ a.type | default(a.kind) }}
+        {{ a.zones | default([]) | join(', ') }}: {{ a.count }}{{ ' (simulated)' if a.simulated else '' }}.
+        {% endfor %}
+```
+
+Address: `http://<home-assistant>:8123/api/webhook/a-long-random-id`, format **JSON**, no token. Home Assistant answers "OK" also for a webhook
+id that does not exist, so a wrong id looks like success here.
+
+### ntfy
+Address: `http://<ntfy>:<port>/<topic>`, format **Text**, and the access token if the topic is protected. On iPhones, a self-hosted ntfy
+wakes the app only if it is set up to pass a notice through ntfy.sh ([ntfy's documentation](https://docs.ntfy.sh/config/#ios-instant-notifications)).
+
+Phone notifications normally pass through Apple's or Google's service. That is between your receiver and them: SignalWeave does
+not contact either.
+
+## What a message holds
+For activity: the type, the zone names, how many and when the latest was. For system problems: how many stand, and whether one is an
+error. It says what is simulated. It never holds a sensor or node name, an id of an event or a track, anything of a masked zone, or
+anything about an enrolled device.
+
+```json
+{"id": "5f0c…", "test": false, "alerts": [
+  {"kind": "activity", "type": "vision.vehicle.entered", "zones": ["Porch"], "count": 2,
+   "latest": "2026-12-23T21:14:05Z", "simulated": 0},
+  {"kind": "system", "count": 1, "error": true, "simulated": 0}]}
+```
+
+`kind` is `activity`, `system`, or `storage` (the server cannot store events). A test has `"test": true` and no alerts. A message can arrive
+twice, for example if the answer to the first was lost or the server's clock was corrected. If nothing changed meanwhile, the second has the same `id`.
+
+**What was sent cannot be taken back.** The message is made when the receiver answers the connection, from what is stored then. After that,
+deleting events, ending a consent or masking a zone does not reach a message that has left.
+
+## When something is sent
+- About 15 to 20 seconds after the event reached the server, at most one message in 30 seconds (a test does not wait), and per rule at most one per cooldown. The
+  next message then counts everything since the last one, up to 24 hours back.
+- A system problem is sent when it appears, not again while it stands.
+- Quiet hours hold back both. A problem that still stands is sent when they end; activity that happened or arrived in them is only in
+  the alert history.
+- Activity in a new or renamed zone is not sent until the camera has reported the zone for about 2 hours, because until then it could
+  be masked. What happened in that time may never be sent; it is in the alert history.
+- If the receiver fails, core tries again after 30 seconds and then with longer pauses, up to 10 minutes. After 3 failures
+  operators see it under **Worth a look**.
+
+**A server that is off sends nothing. Silence does not mean that all is well.** Let something else watch the server, for example a
+ping from Home Assistant.
+
+## If it does not work
+
+| The page says | Look at |
+|---|---|
+| the name of the address was not found | Use the IP address |
+| the address is not one on the site's own network, or it is this server's | See [What you need](#what-you-need). A name must lead to private addresses only |
+| no connection could be made | Is the receiver on? Is the port right? Does a firewall block the server? |
+| the receiver did not answer in time | It has 10 seconds in all |
+| the receiver's certificate was not accepted | Use a certificate from a public authority or from this server's `ca.crt`, made out to the name in the address |
+| the receiver refused the message | By status: 401 or 403 the token, 404 the path, 3xx it wants another address (redirects are not followed) |
+| accepted, but nothing arrived | The webhook id or topic is wrong, or the receiver passes nothing on |
+
+## Security
+- The path of the address and the token are secrets. They are not shown again, logged or audited, but they are in the
+  database and in its backups. A new address does not get the old token.
+- Over `http://` others on the network could read them and the messages. Use `https://` where you can.
+- A server restored from a backup with `server_upkeep.py restore` does not send until an admin switches it on again. By hand, use `--pause-alerts`
+  ([Pi operations](PI-OPERATIONS.md)).
+
+## What was tried
+On 2026-12-23, with the server in containers on one Linux computer and simulated vehicle events from a real Raspberry Pi: tests to a
+self-hosted ntfy (in the server's container network, and on a port of the same computer) and to a small receiver on another
+machine arrived. A chosen rule arrived at ntfy with no dashboard open, about 30 seconds after sending was switched on. The dashboard's own address, the
+broker, an address on the internet and an unknown name were refused.
+
+Not tried: Home Assistant (the example above follows its [documentation](https://www.home-assistant.io/triggers/webhook/)), a phone,
+`https` outside the automated tests, and PostgreSQL outside them.

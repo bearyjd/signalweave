@@ -1,0 +1,814 @@
+"""Alerts sent to one address on the site's network (ADR-0028): which addresses, what a message holds, when it is sent.
+
+The receivers here are on loopback, which is refused in earnest: `loopback` lets it through. Data is synthetic or made
+up; `Clock` stands in for the wall clock and the steady one."""
+import json
+import re
+import socket
+import sqlite3
+import ssl
+import subprocess
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from ipaddress import ip_network
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from signalweave_core import CoreService, advisories, delivery
+from signalweave_core.alertrules import ACTIVITY_TYPES, AlertRules
+from signalweave_core.attention import Attention
+from signalweave_core.delivery import Sender, Settings, on_site, post, split
+from signalweave_events import format_ts, make_event
+
+UTC = timezone.utc
+NOW = datetime(2026, 3, 11, 12, 0, tzinfo=UTC)
+ROOT = Path(__file__).resolve().parents[1]
+RULE = {"kind": "activity", "type": "vision.vehicle.entered", "zone": None, "days": [0, 1, 2, 3, 4, 5, 6],
+        "start": 0, "end": 0, "source": "all", "cooldown": 30, "enabled": True}
+SYSTEM = {"kind": "system", "level": "all", "cooldown": 5, "enabled": True}
+SECRET = "http://192.168.1.20:8123/api/webhook/verysecretpath"
+OK = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+
+
+# -- which addresses -----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("ip, good", [
+    ("192.168.1.5", True), ("10.1.2.3", True), ("172.16.0.1", True), ("172.31.255.255", True), ("fd00::1", True),
+    ("172.32.0.1", False), ("127.0.0.1", False), ("169.254.169.254", False), ("100.100.1.1", False), ("8.8.8.8", False),
+    ("0.0.0.0", False), ("fe80::1", False), ("fe80::1%eth0", False), ("::1", False), ("::ffff:192.168.1.5", False),
+    ("2001:4860::1", False), ("name", False)])
+def test_only_the_private_ranges_are_the_site(ip, good):
+    assert on_site(ip) is good
+
+
+@pytest.mark.parametrize("address", [
+    "", "ftp://192.168.1.5/", "192.168.1.5/x", "http://", "http://user@192.168.1.5/", "http://u:p@192.168.1.5/",
+    "http://192.168.1.5/#x", "http://192.168.1.5:22/", "http://192.168.1.5:1023/", "http://192.168.1.5:99999/",
+    "http://127.0.0.1/", "http://8.8.8.8/", "http://[::1]/", "http://[fe80::1%25eth0]/", "http://a b/",
+    "http://a/\r\nX: y", "http://ä.local/", "http://a\\b/", "http://-a/", "http://a/" + "x" * 500, None, 5])
+def test_an_address_that_cannot_be_used_is_refused_without_repeating_it(address):
+    with pytest.raises(ValueError) as said:
+        split(address)
+    assert not isinstance(address, str) or not address or address not in str(said.value)
+
+
+def test_an_address_is_split_and_its_path_is_not_shown():
+    assert split("https://ha.lan/api/x?y=1") == (True, "ha.lan", 443, "/api/x?y=1")
+    assert split("http://[fd00::5]:8123") == (False, "fd00::5", 8123, "/")
+    assert delivery.shown(SECRET) == "http://192.168.1.20:8123" and delivery.shown("https://[fd00::5]/x") == "https://[fd00::5]:443"
+
+
+# -- one message to a receiver ---------------------------------------------------------------------------------------
+@pytest.fixture
+def loopback(monkeypatch):
+    monkeypatch.setattr(delivery, "NETS", (*delivery.NETS, ip_network("127.0.0.0/8")))
+    monkeypatch.setattr(delivery, "DEADLINE_S", 1.5)
+
+
+def receiver(answer=OK, *, drip=0.0, cert=None, hang=False):
+    server, got = socket.create_server(("127.0.0.1", 0)), []
+
+    def run():
+        while True:
+            try:
+                c, _ = server.accept()
+                if cert:
+                    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    context.load_cert_chain(*cert)
+                    c = context.wrap_socket(c, server_side=True)
+                c.settimeout(5)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += c.recv(65536)
+                head, _, body = data.partition(b"\r\n\r\n")
+                size = int(re.search(rb"content-length: (\d+)", head, re.I)[1])
+                while len(body) < size:
+                    body += c.recv(65536)
+                got.append((head.decode(), body))
+                if hang:
+                    c.recv(1)
+                for part in [bytes([b]) for b in answer] if drip else [answer]:
+                    c.sendall(part)
+                    time.sleep(drip)
+                c.close()
+            except OSError:
+                if server.fileno() < 0:
+                    return
+    threading.Thread(target=run, daemon=True).start()
+    return server.getsockname()[1], got
+
+
+def conf(port, *, host="127.0.0.1", tls=False, form="json", token=""):
+    return {"address": f"http{'s' if tls else ''}://{host}:{port}/hook/secret", "format": form, "token": token}
+
+
+def test_a_message_is_posted_with_the_token_and_the_name_of_the_receiver(loopback):
+    port, got = receiver()
+    assert post(conf(port, token="t0k"), lambda: b'{"a": 1}') == (None, 200)
+    [(head, body)] = got
+    assert head.startswith("POST /hook/secret HTTP/1.1") and body == b'{"a": 1}'
+    assert f"Host: 127.0.0.1:{port}" in head and "Authorization: Bearer t0k" in head and "application/json" in head
+    assert post(conf(port, form="text"), lambda: "Tür".encode()) == (None, 200)
+    assert "text/plain; charset=utf-8" in got[1][0] and "Authorization" not in got[1][0]
+
+
+def test_an_answer_that_is_cut_off_is_no_success(loopback):
+    port, _ = receiver(b"HTTP/1.1 200 OK\r\nX: y\r\n", drip=0.12)
+    assert post(conf(port), lambda: b"{}") == ("timeout", None)
+
+
+def test_a_redirect_is_a_failure_and_is_not_followed(loopback):
+    target, followed = receiver()
+    port, _ = receiver(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/\r\nContent-Length: 0\r\n\r\n" % target)
+    assert post(conf(port), lambda: b"{}") == ("status", 302) and followed == []
+
+
+@pytest.mark.parametrize("kind", [{"drip": 0.4}, {"hang": True},
+                                  {"answer": b"HTTP/1.1 100 Continue\r\n\r\n" * 50, "drip": 0.01}])
+def test_a_receiver_that_hangs_or_drips_is_cut_off(loopback, kind):
+    port, _ = receiver(**kind)
+    began = time.monotonic()
+    assert post(conf(port), lambda: b"{}")[0] == "timeout" and time.monotonic() - began < 4
+
+
+def test_answers_that_cannot_be_read_and_closed_ports_have_reasons(loopback, monkeypatch):
+    for answer in (b"HTTP/1.1 200 OK\r\nX: " + b"a" * 200000 + b"\r\n\r\n", b"hello\r\n\r\n"):
+        assert post(conf(receiver(answer)[0]), lambda: b"{}")[0] in ("answer", "connection")
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+    assert post(conf(port), lambda: b"{}") == ("connection", None)
+
+    def gone(*_a, **_k):
+        raise socket.gaierror("x")
+    monkeypatch.setattr(delivery.socket, "getaddrinfo", gone)
+    assert post(conf(port, host="ha.lan"), lambda: b"{}") == ("name", None)
+
+
+def test_a_name_that_leads_elsewhere_is_refused_and_the_checked_address_is_used(loopback, monkeypatch):
+    port, got = receiver()
+    monkeypatch.setattr(delivery, "resolve", lambda host, port: ["127.0.0.1", "8.8.8.8"])
+    assert post(conf(port, host="ha.lan"), lambda: b"{}") == ("address", None)
+    answers = [["127.0.0.1"], ["8.8.8.8"]]  # changes its mind right after the check: nobody asks it again
+    monkeypatch.setattr(delivery, "resolve", lambda host, port: answers.pop(0))
+    assert post(conf(port, host="ha.lan"), lambda: b"{}") == (None, 200) and len(answers) == 1
+    assert f"Host: ha.lan:{port}" in got[0][0]
+
+
+def test_the_servers_own_services_are_refused(loopback, monkeypatch):
+    port, got = receiver()
+    assert post(conf(port), lambda: b"{}", own=lambda: ({"127.0.0.1"}, set())) == ("address", None)
+    assert post(conf(port), lambda: b"{}", own=lambda: (set(), {("127.0.0.1", port)})) == ("address", None) and not got
+
+    def lookup(name, _port):
+        if name != "mqtt":
+            raise socket.gaierror("x")
+        return ["10.89.0.5"]
+    monkeypatch.setattr(delivery, "resolve", lookup)
+    assert delivery.own_places(["mqtt", "api"], "192.168.1.5:8883,[fd00:0:0::0001]:8443,") == (
+        {"10.89.0.5"}, {("192.168.1.5", 8883), ("fd00::1", 8443)})
+
+
+def test_tls_is_verified_for_the_name(loopback, monkeypatch, tmp_path):
+    cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-days", "2", "-subj", "/CN=ha.lan", "-addext", "subjectAltName=DNS:ha.lan", "-keyout", key,
+                    "-out", cert],
+                   check=True, capture_output=True)
+    monkeypatch.setattr(delivery, "resolve", lambda host, port: ["127.0.0.1"])
+    port, got = receiver(cert=(cert, key))
+    assert post(conf(port, host="ha.lan", tls=True), lambda: b"{}", cafile=str(cert)) == (None, 200)
+    assert post(conf(port, host="other.lan", tls=True), lambda: b"{}", cafile=str(cert)) == ("certificate", None)
+    assert post(conf(port, host="ha.lan", tls=True), lambda: b"{}") == ("certificate", None) and len(got) == 1
+    slow, _ = receiver(cert=(cert, key), drip=0.4)
+    began = time.monotonic()
+    assert post(conf(slow, host="ha.lan", tls=True), lambda: b"{}", cafile=str(cert))[0] == "timeout"
+    assert time.monotonic() - began < 4
+
+
+# -- settings ----------------------------------------------------------------------------------------------------------
+@pytest.fixture
+def core():
+    c = CoreService()
+    yield c
+    c.close()
+
+
+def given(**kw):
+    return {"address": None, "token": None, "format": "json", "enabled": True, "version": None} | kw
+
+
+def save(settings, wall=NOW, **kw):
+    settings.save(given(version=settings.report(wall).get("version"), **kw), wall, "root")
+
+
+def audit(core):
+    return [(k, json.loads(d)) for k, d in core.db.execute(
+        "SELECT kind, detail FROM audit WHERE kind LIKE 'alert.del%' ORDER BY id")]
+
+
+def test_the_path_and_the_token_are_never_told_and_never_audited(core):
+    s = Settings(core)
+    assert s.report(NOW) == {"configured": False}
+    save(s, NOW, address=SECRET, token="t0ken")
+    s.test(NOW, "root")
+    said = s.report(NOW)
+    assert said["receiver"] == "http://192.168.1.20:8123" and said["token"] is True and said["testing"] is True
+    s.remove(NOW, "root")
+    everything = json.dumps([said, audit(core)])
+    assert "verysecret" not in everything and "t0ken" not in everything
+    assert [k for k, _ in audit(core)] == ["alert.delivery_changed", "alert.delivery_test", "alert.delivery_removed"]
+    assert not core.db.execute("SELECT 1 FROM settings WHERE key LIKE 'alert_delivery%'").fetchone()
+
+
+def test_a_token_does_not_follow_to_a_new_address(core):
+    s = Settings(core)
+    save(s, NOW, address=SECRET, token="t0ken")
+    save(s, NOW, format="text")
+    assert s.report(NOW)["token"] is True and s.report(NOW)["format"] == "text"
+    save(s, NOW, address="http://192.168.1.21/x")
+    assert s.report(NOW)["token"] is False
+    save(s, NOW, token="again")
+    save(s, NOW, token="")
+    assert s.report(NOW)["token"] is False
+    before = len(audit(core))
+    save(s, NOW)  # nothing changed, nothing recorded
+    assert len(audit(core)) == before
+
+
+@pytest.mark.parametrize("bad", [{}, None, given(format="xml"), given(format=[]), given(enabled=1), given(token="a b"),
+                                 given(token="x\r\ny"), given(token=5), given(address="http://8.8.8.8/"),
+                                 {**given(), "x": 1}])
+def test_settings_that_are_not_right_are_refused(core, bad):
+    with pytest.raises(ValueError):
+        Settings(core).save(bad, NOW, "root")
+    with pytest.raises(delivery.NoAddress):
+        Settings(core).save(given(), NOW, "root")
+
+
+def test_a_form_that_shows_another_address_is_refused(core):
+    s = Settings(core)
+    save(s, address=SECRET)
+    seen = s.report(NOW)["version"]
+    save(s, address="http://192.168.1.21/x")
+    with pytest.raises(delivery.Changed):  # else the token would go to a place it was not meant for
+        s.save(given(token="t0ken", version=seen), NOW, "root")
+    assert s.report(NOW)["token"] is False
+
+
+def test_which_rules_can_be_chosen_and_that_a_deleted_rule_takes_its_traces_along(core):
+    rules, s = AlertRules(core), Settings(core)
+    car = rules.save(RULE, NOW, NOW, "op")["id"]
+    home = rules.save({**RULE, "type": "presence.enrolled_device"}, NOW, NOW, "op")["id"]
+    with pytest.raises(delivery.NoAddress):
+        s.choose(car, True, NOW, "op")
+    save(s, NOW, address=SECRET)
+    for args, error in (((home, True), ValueError), (("nope", True), KeyError), ((car, 1), ValueError)):
+        with pytest.raises(error):
+            s.choose(*args, NOW, "op")
+    s.choose(car, True, NOW, "op")
+    assert s.report(NOW)["rules"] == [car] and s.report(NOW)["cannot"] == [home]
+    delivery._store(core, delivery.DELIVERY_STATE_KEY, {"rules": {car: {}, "other": {}}})
+    core.db.commit()
+    rules.remove(car, NOW, "op")
+    assert s.report(NOW)["rules"] == []
+    assert delivery._load(core, delivery.DELIVERY_STATE_KEY) == {"rules": {"other": {}}}
+
+
+# -- what is sent, and when --------------------------------------------------------------------------------------------
+class Site:
+    """A core on a file, a sender with a connection of its own, and a clock."""
+
+    def __init__(self, path, tz="UTC"):
+        self.path, self.now, self.tz, self.fault = str(path / "core.db"), NOW, ZoneInfo(tz), None
+        self.core, self.sent, self.answer = CoreService(self.path), [], (None, 200)
+        self.rules, self.settings = AlertRules(self.core), Settings(self.core)
+        self.meanwhile = lambda: None  # what happens while the connection is made
+        self.restart()
+
+    def restart(self):
+        self.sender = Sender(lambda: CoreService(self.path, backfill=False), self.tz, fault=lambda: self.fault,
+                             send=self.send,
+                             wall=lambda: self.now, clock=lambda: (self.now - NOW).total_seconds() + 1000)
+
+    def send(self, conf, make):
+        self.meanwhile()
+        if (body := make()) is None:
+            return "nothing", None
+        self.sent.append(json.loads(body) if conf["format"] == "json" else body.decode())
+        return self.answer
+
+    def after(self, **by):
+        """Time passes; what was sent at the end of it."""
+        self.now += timedelta(**by)
+        count = len(self.sent)
+        self.sender.tick()
+        return self.sent[count:]
+
+    def use(self, *rules, **kw):
+        ids = [self.rules.save(r, self.now, self.now, "op")["id"] for r in rules]
+        save(self.settings, self.now, address=SECRET, **kw)
+        for i in ids:
+            self.settings.choose(i, True, self.now, "op")
+        assert self.after() == []
+        return ids
+
+    def store(self, kind="vision.vehicle.entered", *, zone=None, at=None, synthetic=False, sensor="pi-cam", **metadata):
+        e = make_event(event_type=kind, when=at or self.now, sensor_id=sensor, node_id="pi", adapter="test", zone=zone,
+                       synthetic=synthetic, retention_category="standard", metadata=metadata)
+        assert self.core.ingest(json.dumps(e.to_dict()), self.now) == "accepted"
+        return e.event_id
+
+    def problem(self, *sensors):
+        """These sensors stand as failed, and no other."""
+        listed = [{"id": f"id-{s}", "node": "pi", "sensor": s, "severity": "error", "ignored": False,
+                   "first_seen": self.began.setdefault(s, format_ts(self.now)), "simulated": False} for s in sensors]
+        self.began = {s: self.began[s] for s in sensors}
+        self.listed[:] = listed
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    s = Site(tmp_path)
+    s.listed, s.began = [], {}
+    s.hidden = []
+    monkeypatch.setattr(AlertRules, "_issues", lambda *_a, **_k: list(s.listed))
+    monkeypatch.setattr(AlertRules, "problems_stored",
+                        lambda _self: {i["id"]: i["id"] + i["first_seen"] for i in s.listed + s.hidden})
+    yield s
+    s.sender._drop()
+    s.core.close()
+
+
+CAR = {"track_id": "t1", "category": "car", "direction": "unknown"}
+
+
+def test_a_match_is_sent_once_with_no_name_or_id(site):
+    site.store(**CAR)  # before it was switched on
+    site.now += timedelta(milliseconds=1)
+    site.use(RULE)
+    assert site.after(minutes=1) == []
+    event = site.store(**CAR)
+    site.store(synthetic=True, **CAR)
+    assert site.after(seconds=5) == []  # may still be on its way into the store
+    [message] = site.after(seconds=10)
+    assert message["test"] is False and re.fullmatch("[0-9a-f]{32}", message["id"])
+    assert message["alerts"] == [{"kind": "activity", "type": "vision.vehicle.entered", "zones": [], "count": 2,
+                                  "latest": message["alerts"][0]["latest"], "simulated": 1}]
+    text = json.dumps(message)
+    assert event not in text and "pi" not in text.replace("simulated", "") and "t1" not in text
+    assert site.after(minutes=1) == [] and site.after(hours=2) == []
+
+
+def test_the_cooldown_holds_through_a_restart_and_nothing_in_it_is_lost(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    assert len(site.after(seconds=15)) == 1
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.sender._drop()
+    site.restart()
+    assert site.after(minutes=5) == []
+    [message] = site.after(minutes=30)
+    assert message["alerts"][0]["count"] == 1  # the one in the cooldown, not the one that was told
+
+
+def test_an_event_deleted_before_the_retry_is_not_in_it(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("connection", None)
+    assert len(site.after(seconds=15)) == 1
+    site.core.delete_events(site.now, "root", since="2026-01-01T00:00:00Z", until="2027-01-01T00:00:00Z")
+    site.answer = (None, 200)
+    assert site.after(minutes=5) == []
+
+
+@pytest.mark.parametrize("change", ["delete", "off", "remove", "unchosen"])
+def test_what_changes_while_the_connection_is_made_still_counts(site, change):
+    [rule] = site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.meanwhile = {
+        "delete": lambda: site.core.delete_events(site.now, "root", since="2026-01-01T00:00:00Z",
+                                                  until="2027-01-01T00:00:00Z"),
+        "off": lambda: save(site.settings, site.now, enabled=False),
+        "remove": lambda: site.settings.remove(site.now, "root"),
+        "unchosen": lambda: site.settings.choose(rule, False, site.now, "op")}[change]
+    assert site.after(seconds=15) == []
+    site.meanwhile = lambda: None
+    assert site.after(minutes=5) == [] and delivery.failing(site.core) is None
+
+
+def test_what_comes_right_after_the_choice_counts(site):
+    save(site.settings, site.now, address=SECRET)
+    rule = site.rules.save(RULE, site.now, site.now, "op")["id"]
+    site.settings.choose(rule, True, site.now, "op")
+    site.now += timedelta(milliseconds=100)
+    site.store(**CAR)
+    system = site.rules.save(SYSTEM, NOW, NOW, "op")["id"]
+    site.settings.choose(system, True, NOW, "op")
+    site.problem("new")
+    [message] = site.after(seconds=20)  # the first look of core
+    assert [a["kind"] for a in message["alerts"]] == ["activity", "system"]
+    site.settings.choose(rule, False, site.now, "op")  # and what comes while it is not chosen does not
+    site.now += timedelta(minutes=40)
+    site.store(**CAR)
+    site.now += timedelta(seconds=2)
+    site.settings.choose(rule, True, site.now, "op")
+    assert site.after(minutes=1) == []
+
+
+def test_a_repeat_has_the_same_id_and_the_next_message_another(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("timeout", None)
+    [first] = site.after(seconds=15)
+    site.answer = (None, 200)
+    [again] = site.after(minutes=1)
+    assert again == first
+    site.store(**CAR)
+    [other] = site.after(hours=1)
+    assert other["id"] != first["id"]
+
+
+def test_the_wait_after_failures_holds_through_a_restart(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 503)
+    assert [len(site.after(minutes=m)) for m in (1, 1, 1)] == [1, 1, 1]
+    site.sender._drop()
+    site.restart()
+    assert site.after(seconds=60) == [] and len(site.after(seconds=60)) == 1
+
+
+def test_the_gap_between_messages_holds_through_a_restart(site):
+    site.use(RULE, {**RULE, "type": "vision.vehicle.exited"})
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    assert len(site.after(seconds=15)) == 1
+    site.now -= timedelta(seconds=13)
+    site.store("vision.vehicle.exited", **CAR)
+    site.now += timedelta(seconds=13)
+    site.sender._drop()
+    site.restart()
+    assert site.after(seconds=5) == [] and len(site.after(seconds=30)) == 1
+
+
+def test_failures_wait_longer_each_time_and_operators_are_told(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 404)
+    tries = [bool(site.after(seconds=15))] + [bool(site.after(seconds=5)) for _ in range(60)]
+    assert [i for i, t in enumerate(tries) if t] == [0, 6, 18, 42]  # after 30, 60 and 120 seconds
+    [item] = advisories.alert_delivery(delivery.failing(site.core))
+    assert "4 attempts" in item["text"] and "(status 404)" in item["text"]
+    assert "alert_delivery" in advisories.OPERATOR_ONLY
+    site.answer = (None, 200)
+    [message] = site.after(minutes=10)
+    assert message["alerts"][0]["count"] == 1 and delivery.failing(site.core) is None
+
+
+def test_a_problem_is_told_once_while_it_stands(site):
+    site.problem("old")
+    site.use(SYSTEM)
+    assert site.after(minutes=10) == []  # it stood when sending was switched on
+    site.problem("old", "new")
+    [message] = site.after(minutes=1)
+    assert message["alerts"] == [{"kind": "system", "count": 2, "error": True, "simulated": 0}]
+    assert site.after(hours=3) == []
+    site.problem("old")
+    site.after(minutes=1)
+    site.problem("old", "new")
+    assert len(site.after(minutes=1)) == 1  # it was over and came again
+    site.problem("old")
+    site.now += timedelta(minutes=1)
+    site.problem("old", "new")
+    assert len(site.after(minutes=5)) == 1  # also when core did not look in between
+    site.listed[1]["ignored"] = True
+    assert site.after(minutes=10) == []
+    site.listed[1]["ignored"] = False
+    assert site.after(minutes=10) == []  # told before it was ignored
+    site.hidden.append(site.listed.pop())  # maintenance, or its node is silent
+    assert site.after(minutes=10) == []
+    site.listed.append(site.hidden.pop())
+    assert site.after(minutes=10) == []
+
+
+def test_another_problem_is_another_message_though_it_looks_the_same(site):
+    site.use(SYSTEM)
+    site.problem("one")
+    site.answer = ("timeout", None)
+    [first] = site.after(minutes=1)
+    site.problem("two")
+    [second] = site.after(minutes=1)
+    assert first["alerts"] == second["alerts"] and first["id"] != second["id"]
+
+
+def test_quiet_hours_hold_activity_back_for_good_and_problems_until_they_end(site):
+    site.use(RULE, SYSTEM)
+    site.rules.set_quiet({"start": 12 * 60, "end": 13 * 60}, site.now, "op", ZoneInfo("UTC"))
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.problem("new")
+    assert site.after(minutes=5) == []
+    [message] = site.after(hours=1)
+    assert [a["kind"] for a in message["alerts"]] == ["system"]
+    site.store(at=site.now - timedelta(minutes=20), **CAR)  # happened in them and arrived late
+    assert site.after(minutes=1) == []
+    site.store(**CAR)
+    [message] = site.after(minutes=1)
+    assert message["alerts"][0]["count"] == 1
+
+
+def test_what_was_in_quiet_hours_stays_there_when_they_are_changed(site):
+    site.use(RULE)
+    site.rules.set_quiet({"start": 12 * 60, "end": 13 * 60}, site.now, "op", ZoneInfo("UTC"))
+    site.after(minutes=1)
+    site.store(**CAR)  # and core does not look before the change
+    site.sender._drop()
+    site.restart()
+    site.now += timedelta(milliseconds=1)
+    site.rules.set_quiet(None, site.now, "op", ZoneInfo("UTC"))
+    assert site.after(minutes=1) == []
+
+
+def test_a_masked_zone_is_not_sent(site, monkeypatch):
+    shown = {("pi", "pi-cam", "Porch")}
+    monkeypatch.setattr(AlertRules, "zones_shown", lambda self, now: shown)
+    monkeypatch.setattr(AlertRules, "zones_in_use", lambda self, now: {("pi", "Porch")})
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(zone="Porch", **CAR)
+    site.answer = ("timeout", None)
+    [message] = site.after(seconds=15)
+    assert message["alerts"][0]["zones"] == ["Porch"]
+    shown.clear()  # masked between the match and the next attempt
+    site.answer = (None, 200)
+    assert site.after(minutes=2) == []
+
+
+def test_changing_or_switching_begins_afresh(site):
+    [rule] = site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.now += timedelta(milliseconds=1)
+    site.rules.save({**RULE, "cooldown": 5}, site.now, site.now, "op", rule)
+    assert site.after(minutes=1) == []
+    site.store(**CAR)
+    site.now += timedelta(milliseconds=1)
+    save(site.settings, site.now, enabled=False)
+    assert site.after(minutes=1) == []
+    save(site.settings, site.now)
+    assert site.after(minutes=1) == [] and site.after(minutes=1) == []
+
+
+def test_a_clock_set_back_neither_floods_nor_silences(site):
+    site.use(RULE)
+    site.now += timedelta(hours=5)
+    site.store(**CAR)
+    assert len(site.after(seconds=15)) == 1
+    steady = site.sender._clock()
+    site.now -= timedelta(hours=4)
+    site.sender._clock = lambda: steady + 1000
+    assert site.after() == []
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    assert len(site.after(minutes=31)) == 1
+
+
+def test_a_test_is_sent_while_it_is_off_and_an_old_one_is_not(site):
+    save(site.settings, site.now, address=SECRET, enabled=False, format="text")
+    site.settings.test(site.now, "root")
+    assert site.after(seconds=5) == ["SignalWeave: this is a test."] and site.after(minutes=1) == []
+    said = site.settings.report(site.now)
+    assert said["testing"] is False and said["result"]["test"] is True and said["result"]["reason"] is None
+    site.settings.test(site.now, "root")
+    assert site.after(minutes=5) == []
+    site.settings.test(site.now, "root")
+    site.meanwhile = lambda: site.settings.remove(site.now, "root")
+    assert site.after(seconds=5) == []
+
+
+def test_a_store_that_fails_is_said_once_from_memory(site):
+    site.use(SYSTEM)
+    site.fault = "unwritable"
+    site.now += timedelta(minutes=1)
+    site.answer = ("connection", None)
+    assert [m["alerts"][0]["kind"] for m in site.after()] == ["storage"]
+    site.answer = (None, 200)
+    assert len(site.after(minutes=1)) == 1 and site.after(minutes=30) == []
+    site.fault = None
+    assert site.after(minutes=1) == []
+    save(site.settings, site.now, enabled=False)  # and core did not look since
+    site.fault = "damaged"
+    assert site.after(minutes=1) == []
+    save(site.settings, site.now)
+    site.sender._drop()
+    site.restart()  # it fails already when core starts
+    site.meanwhile = lambda: save(site.settings, site.now, enabled=False)
+    assert site.after(minutes=1) == []
+    site.meanwhile = lambda: None
+    save(site.settings, site.now)
+    assert len(site.after(minutes=1)) == 1
+
+
+def test_a_store_that_cannot_be_read_is_said_by_what_was_known(site, monkeypatch):
+    site.use(SYSTEM)
+    site.fault = "damaged"
+
+    def broken(*_a):
+        raise sqlite3.DatabaseError("malformed")
+    monkeypatch.setattr(delivery, "_load", broken)
+    assert [m["alerts"][0]["kind"] for m in site.after(minutes=1)] == ["storage"]
+
+
+def test_a_store_that_fails_while_the_message_is_made_is_not_the_receivers_fault(loopback):
+    def broken():
+        raise sqlite3.OperationalError("database is locked")
+    port, got = receiver()
+    with pytest.raises(sqlite3.OperationalError):
+        post(conf(port), broken)
+    assert not got
+
+
+def test_a_lookup_that_hangs_is_left_behind(loopback, monkeypatch):
+    monkeypatch.setattr(delivery, "DEADLINE_S", 0.2)
+    release = threading.Event()
+    monkeypatch.setattr(delivery, "resolve", lambda host, port: release.wait(10) and [])
+    began = time.monotonic()
+    assert post(conf(80, host="ha.lan"), lambda: b"{}") == ("name", None) and time.monotonic() - began < 2
+    release.set()
+
+
+def test_a_result_that_cannot_be_stored_does_not_send_again(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+
+    def broken(*_a, **_k):
+        raise sqlite3.OperationalError("database or disk is full")
+    with monkeypatch.context() as m:
+        m.setattr(Sender, "_record", broken)
+        site.now += timedelta(seconds=15)
+        with pytest.raises(sqlite3.OperationalError):
+            site.sender.tick()
+        assert len(site.sent) == 1
+    site.sender._drop()
+    assert site.after(minutes=5) == []
+
+
+def test_the_thread_goes_on_after_a_failure_and_logs_no_secret(site, monkeypatch, caplog):
+    monkeypatch.setattr(delivery, "TICK_S", 0.01)
+    calls = []
+
+    def tick(self):
+        calls.append(1)
+        raise RuntimeError(SECRET)
+    monkeypatch.setattr(Sender, "tick", tick)
+    stop = threading.Event()
+    thread = threading.Thread(target=site.sender.run, args=(stop,))
+    thread.start()
+    time.sleep(0.3)
+    stop.set()
+    thread.join(5)
+    assert not thread.is_alive() and len(calls) > 3
+    assert len(caplog.records) == 1 and "verysecret" not in caplog.text
+
+
+def test_core_stores_while_a_receiver_hangs(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    inside, release = threading.Event(), threading.Event()
+
+    def hang(conf, make):
+        inside.set()
+        release.wait(10)
+        return None, 200
+    site.sender._send = hang
+    site.sender._drop()  # its connection belongs to the thread that uses it
+    site.now += timedelta(seconds=15)
+
+    def work():
+        site.sender.tick()
+        site.sender._drop()
+    thread = threading.Thread(target=work)
+    thread.start()
+    assert inside.wait(10)
+    began = time.monotonic()
+    for _ in range(50):
+        site.store(**CAR)
+    assert time.monotonic() - began < 5
+    release.set()
+    thread.join(10)
+
+
+def test_the_real_list_is_read_without_writing(tmp_path):
+    """`unsent` runs in a snapshot that must not write: the list is the one that core stored."""
+    core = CoreService(str(tmp_path / "c.db"))
+    e = make_event(event_type="sensor.health", when=NOW, sensor_id="pi-cam", node_id="pi", adapter="t", synthetic=False,
+                   retention_category="standard", metadata={
+                       "state": "failed", "error": None, "consecutive_failures": 5})
+    core.ingest(json.dumps(e.to_dict()), NOW)
+    for minutes in range(0, 20):
+        Attention(core).evaluate(NOW + timedelta(minutes=minutes))
+    now = NOW + timedelta(minutes=19)
+    with core.db:
+        core.storage.begin_snapshot()
+        out = AlertRules(core).unsent([{**SYSTEM, "id": "s"}], {"s": now}, now, now, ZoneInfo("UTC"))
+    assert out["s"] and all(set(i) >= {"id", "severity", "ignored", "simulated"} for i in out["s"])
+    core.close()
+
+
+def test_the_text_of_a_message():
+    alerts = [{"kind": "activity", "type": "vision.vehicle.entered", "zones": ["Porch", "Yard"], "count": 2,
+               "latest": format_ts(NOW), "simulated": 1},
+              {"kind": "system", "count": 1, "error": False, "simulated": 0},
+              {"kind": "storage", "count": 1, "error": True, "simulated": 0}]
+    assert delivery.message({"format": "text"}, alerts, ZoneInfo("Europe/Berlin")).decode().splitlines() == [
+        "Vehicle arrived in Porch, Yard: 2 (1 simulated), latest at 13:00 on 2026-03-11",
+        "SignalWeave needs attention: 1 warning",
+        "The SignalWeave server cannot store events. Nothing else is sent until it can."]
+
+
+def test_the_words_are_those_of_the_dashboard():
+    text = (ROOT / "apps/api/signalweave_api/static/names.js").read_text()
+    names = json.loads(re.search(r"const NAMES = (\{.*?\n\});", text, re.S)[1])["event"]
+    assert {t: names[t] for t in ACTIVITY_TYPES if not t.startswith("presence.")} == delivery.SAYS
+    script = (ROOT / "apps/api/signalweave_api/static/alerts.js").read_text()
+    assert all(f'{key}: "{words}"' in script for key, words in delivery.REASONS.items())
+
+
+# -- a copy of a server ------------------------------------------------------------------------------------------------
+def test_a_restored_copy_is_paused(site):
+    import importlib.util
+    import sys
+    loaded = {}
+    for name in ("core_snapshot", "server_upkeep"):
+        spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
+        loaded[name] = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            spec.loader.exec_module(loaded[name])
+        finally:
+            sys.path.pop(0)
+    site.use(RULE)
+    site.settings.test(site.now, "root")
+    with sqlite3.connect(site.path) as db:
+        assert loaded["core_snapshot"].pause_alerts(db) is True
+    db.close()
+    said = site.settings.report(site.now)
+    assert (said["enabled"], said["paused"], said["testing"]) == (False, True, False)
+    save(site.settings, site.now)
+    assert site.settings.report(site.now)["paused"] is False
+    script = loaded["server_upkeep"].PAUSE_ALERTS.replace("/data/core.db", site.path)
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "paused" and site.settings.report(site.now)["paused"] is True
+    with sqlite3.connect(site.path) as db:
+        assert loaded["core_snapshot"].pause_alerts(db) is False
+    db.close()
+
+
+# -- the API -----------------------------------------------------------------------------------------------------------
+def test_api_who_may_do_what(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from signalweave_api.app import create_app
+    from signalweave_api.auth import AuthStore
+    db, auth, headers = str(tmp_path / "core.db"), str(tmp_path / "auth.db"), {"x-signalweave": "1"}
+    CoreService(db).close()
+    accounts, who = AuthStore(auth), {}
+    for role in ("viewer", "operator", "admin"):
+        accounts.set_user(role, "correct horse battery", role)
+        who[role] = TestClient(create_app(db, auth, secure_cookie=False), base_url="http://localhost")
+        assert who[role].post("/api/login", json={"username": role, "password": "correct horse battery"},
+                              headers=headers).status_code == 200
+    where = "/api/alerts/delivery"
+
+    def ask(role, method, path=where, **kw):
+        return who[role].request(method, path, headers=headers, **kw)
+    rule = ask("operator", "POST", "/api/alerts/rules", json=RULE).json()["id"]
+    assert ask("operator", "PUT", f"{where}/rules/{rule}", json={"send": True}).status_code == 409
+    assert ask("admin", "POST", f"{where}/test").status_code == 409
+    for role in ("viewer", "operator"):
+        assert ask(role, "PUT", json=given(address=SECRET)).status_code == 403
+        assert ask(role, "DELETE").status_code == ask(role, "POST", f"{where}/test").status_code == 403
+    assert ask("viewer", "GET").status_code == 403
+    assert ask("viewer", "PUT", f"{where}/rules/{rule}", json={"send": True}).status_code == 403
+    assert ask("admin", "PUT", json=given(address="http://8.8.8.8/x")).status_code == 422
+    saved = ask("admin", "PUT", json=given(address=SECRET, token="t0ken"))
+    assert saved.status_code == 200 and "verysecret" not in saved.text and "t0ken" not in saved.text
+    assert ask("operator", "PUT", f"{where}/rules/{rule}", json={"send": True}).status_code == 200
+    assert ask("operator", "PUT", f"{where}/rules/nope", json={"send": True}).status_code == 404
+    assert ask("operator", "PUT", f"{where}/rules/{rule}", json={"send": True, "x": 1}).status_code == 422
+    assert ask("admin", "POST", f"{where}/test").json() == {"testing": True}
+    said = ask("operator", "GET")
+    assert said.json()["rules"] == [rule] and said.json()["testing"] and "verysecret" not in said.text
+    trail = ask("admin", "GET", "/api/audit").text
+    assert "alert.delivery_changed" in trail and "verysecret" not in trail and "t0ken" not in trail
+    assert ask("admin", "DELETE").status_code == 200 and ask("operator", "GET").json() == {"configured": False}

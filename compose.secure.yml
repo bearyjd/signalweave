@@ -62,6 +62,8 @@ services:
       SW_NODE_RATE: "${SW_NODE_RATE:-50}"     # messages per second accepted from one node; 0 = no limit
       SW_DB_WARN_MB: "${SW_DB_WARN_MB:-2048}"
       SW_DISK_WARN_MB: "${SW_DISK_WARN_MB:-1024}"
+      # where the host offers this server's own ports: alerts are never sent there (ADR-0028)
+      SW_OWN_PORTS: "${SW_MQTT_BIND:-127.0.0.1}:${SW_MQTT_PORT:-8883},${SW_API_BIND:-127.0.0.1}:${SW_API_PORT:-8443}"
       SW_WATCH_CERT_CA: /run/sw/ca.crt     # public certificates only: warn before they expire
       SW_WATCH_CERT_API: /run/sw/api.crt
       SW_WATCH_CERT_BROKER: /run/sw/broker.crt

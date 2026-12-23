@@ -9,7 +9,8 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 3. Read **Learning progress** before interpreting an unusual hour or day. A gap in observations can mean missing coverage. Compare with sensor health and planned downtime.
 4. Open **Saved alerts** under Needs attention. Read the alert history for what matched since the last shift, and check that the
    rules you rely on are switched on, that their zones are still reported and when quiet hours apply. Banners show only
-   while a signed-in dashboard is open.
+   while a signed-in dashboard is open. **Send alerts** says whether rules are also sent elsewhere and whether the last message was
+   accepted. No message is no proof that all is well: a server that is off sends none.
 5. Review **What this install stores**. For a shared console, sign out at handover and have the next operator sign in with their own role.
 
 ## Read the dashboard
