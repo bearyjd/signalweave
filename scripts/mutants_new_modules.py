@@ -328,9 +328,9 @@ EQUIVALENT: dict[str, str] = {
     "storagewatch:StorageWatch.check:drop:self.core.storage.begin_write('attention')#1":
         "one statement: SQLite takes the write lock with it, and only core writes this row",
     "storagewatch:note_losses:drop:core.storage.begin_write('audit')#1":
-        "one statement: SQLite takes the write lock with it, and only core writes this row",
+        "storing the event before it has taken the write lock of SQLite, and only core writes this row",
     "storagewatch:note_losses:swap:core.storage.begin_write('audit')#1":
-        "one statement: SQLite takes the write lock with it, and only core writes this row",
+        "storing the event before it has taken the write lock of SQLite, and only core writes this row",
     "storagewatch:note_losses:guard:if not lost and (not damaged):     return#1":
         "without it the totals of 0 are looked up and no rise is found: only slower",
     "storagewatch:StorageWatch.failed:ret:return False#2":
