@@ -922,6 +922,14 @@ def test_git_ignores_the_secrets_and_settings_of_a_documented_second_project():
     assert set(done.stdout.split()) == set(paths)
 
 
+def test_the_documented_compose_commands_name_the_project():
+    """Init makes the project `signalweave`. Without -p compose takes the name of the directory: `down` would miss the
+    server that is meant, and `up` would start a second, empty one."""
+    found = [ln for doc in ("DEPLOYMENT", "OPERATOR-HANDBOOK") for ln in (
+        ROOT / f"docs/{doc}.md").read_text().splitlines() if "podman-compose --env-file" in ln]
+    assert len(found) >= 5 and not [ln for ln in found if f"-p {su.si.PROJECT} " not in ln]
+
+
 def test_a_timeout_ends_the_helpers_of_the_command_too(tmp_path):
     mark = tmp_path / "late"
     got = su.Host().run(["sh", "-c", f"(sleep 2; touch {mark}) & wait"], timeout=0.3)

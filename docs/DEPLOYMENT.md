@@ -44,7 +44,7 @@ name to the certificates (repeatable; the LAN address is always included); `--no
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then copy `secrets/ca.crt` and
   `secrets/porch.password` to the Pi as in "Server plus Pi" below.
 - Ports 8443 (dashboard) and 8883 (broker) bind the LAN address found; change with `--api-port`, `--mqtt-port`. The compose project is
-  `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d`.
+  `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
   Not run: Docker, arm64, a machine without a LAN address, a Pi.
@@ -807,7 +807,9 @@ Exit status 0: done. 1: refused, failed or interrupted, and the server is as it 
 3. Copy the directory to an encrypted place on another disk. Remove old ones on schedule: retention and deletion do not reach them.
 
 Core and the dashboard stop while the files are copied (seconds for a small database); the broker keeps running, and the nodes keep
-what core has not confirmed. If a step fails, or you press Ctrl-C or lose the SSH session, the unfinished copy is removed and the
+what core has not confirmed. After a kill or a full disk the journal of the database can end in the middle of an entry. If nothing shows
+that this entry was never confirmed, no backup is made and the reason starts with `INCOMPLETE`: follow
+[Database damaged](PI-OPERATIONS.md#database-damaged). If a step fails, or you press Ctrl-C or lose the SSH session, the unfinished copy is removed and the
 server started again. A step that stops or starts containers is finished first, so this can take until the server is healthy
 (`--wait`, 180 seconds at most by default); press Ctrl-C once and wait for the prompt. If
 the script itself is killed (`kill -9`, power loss) nothing starts the server again: use the command under "After a host reboot". The
@@ -828,8 +830,10 @@ A restore goes into a project, secrets directory and settings file that do not e
 
 1. On the machine for the server, get the source tree of the version that made the backup, or a newer one. An older one refuses the
    database if its schema is too new.
-2. If the old server still runs, stop it: `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server down`
-   (without `-v`, which would delete the data).
+2. If the old server still runs, stop it: `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server down`
+   (without `-v`, which would delete the data). `-p` is the project name: `signalweave`, or what you gave with `--project`. Without it
+   compose takes the name of the directory, and in a checkout with another name the old server keeps running and confirming events.
+   Check with `podman ps` that its containers are gone.
 3. On a new machine:
    `python3 scripts/server_upkeep.py restore <backup>`. Beside an existing install add `--project second --env-file second.env
    --secrets second-secrets`. If the address or the ports differ, add `--bind <address>`, `--mqtt-port`, `--api-port`. The image that made
@@ -838,7 +842,8 @@ A restore goes into a project, secrets directory and settings file that do not e
    `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
    name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
-   with the same `--project`, `--env-file` and `--secrets`) and change the address on each node.
+   with the same `--project`, `--env-file` and `--secrets`) and change the address on each node. This keeps the ports and the other lines
+   of the settings file; the broker and the dashboard then listen on this machine's LAN address, also if you gave another with `--bind`.
 5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
    nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep port 8883 closed
@@ -849,8 +854,8 @@ volume, secrets and settings file stay; the output names them and gives the comm
 everything this run made is removed.
 
 Events that core confirmed after the backup are lost: the nodes no longer have them. For a planned move, stop the server
-first (step 2 with `stop` instead of `down`) and then make the backup, which leaves a stopped server stopped. Nothing is confirmed after it,
-so nothing is lost.
+first (step 2 with `stop` instead of `down`, the same `-p`), check with `podman ps` that core has stopped, and then make the backup, which
+leaves a stopped server stopped. Nothing is confirmed after it, so nothing is lost.
 
 ### Upgrade and roll back
 `signalweave_init.py` builds an image only if there is none, so running it after a source update keeps the old code. It says so.
@@ -887,7 +892,8 @@ upgrade made (it printed the command). It works the same way. Before a schema ch
 and pushed zones are those of the backup, and accounts stay as they are.
 
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
-data, it starts the version that ran again and ends with status 1. Ctrl-C does not stop a rollback once it has begun to stop the server.
+data, it starts the version that ran again and ends with status 1. It reports success only when core and the dashboard are healthy **and**
+run the image it went back to; otherwise it ends with status 3. Ctrl-C does not stop a rollback once it has begun to stop the server.
 
 **Schema version.** Core's database says which schema it has (ADR-0026). Older code refuses a newer one with one message and
 changes nothing: core and the dashboard then restart again and again with that message in `podman logs`. Use `rollback`, or start the
@@ -899,8 +905,9 @@ applies only while it is running; the unit that podman ships for boot, `podman-r
 policy `always` (checked in podman 5.7.0's unit file and with the same filter; the reboot itself was not tried).
 
 1. Sign in as the user who owns the containers.
-2. `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d` in the source tree (or run
-   `python3 scripts/signalweave_init.py` again). Add `-p <project>` if the install has another name.
+2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d` in the source tree (or run
+   `python3 scripts/signalweave_init.py` again). Give your own name after `-p` if the install has another. Do not leave it out: in a
+   directory that is not called `signalweave` compose would make a second, empty server.
 3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
 
 To have it done at boot, a systemd user unit can run the command of step 2; the user also needs `loginctl enable-linger`, or
@@ -914,7 +921,7 @@ Description=SignalWeave server
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/path/to/signalweave
-ExecStart=/usr/bin/podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d
+ExecStart=/usr/bin/podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d
 [Install]
 WantedBy=default.target
 ```
