@@ -401,7 +401,7 @@ def outdated(root):
     """Whether the process was started with something else than what is there now, as after a command that was cut off.
     `run` keeps the mark; a version from before that keeps none, and is started once more."""
     try:
-        return (root / STARTED).read_text() != fingerprint(root)
+        return (root / STARTED).read_bytes() != fingerprint(root).encode()
     except OSError:
         return True
 
@@ -525,8 +525,8 @@ def change_sensor(root, node, service, words, settings):
             if not outdated(root):
                 raise
             # perhaps an earlier change that was cut off before its restart. Said, not guessed at
-            raise ValueError(f"{exc}. Also, the node has not read its newest settings yet. To apply them, on the Pi: "
-                             f"systemctl --user restart {service}") from None
+            raise ValueError(f"{exc}. Also, the node has not read its newest settings yet. To check and apply them, "
+                             "run the install command again") from None
         validate(root, current, node)
         tried = True
         restart(service)

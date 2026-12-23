@@ -451,9 +451,9 @@ def test_a_sensor_change_that_was_cut_off(installer, monkeypatch):
     assert (root / "edge.toml").read_bytes() == kept
     monkeypatch.setattr(pi, "validate", check)
     pi.install(args)
-    (root / pi.STARTED).write_text("something else")  # as if killed before the restart
+    (root / pi.STARTED).write_bytes(b"\xff\xfe")  # as if killed before the restart, and not even text
     calls.clear()
-    with pytest.raises(ValueError, match="no sensor 'wx'.*systemctl --user restart signalweave-edge-sample.service"):
+    with pytest.raises(ValueError, match="no sensor 'wx'.*run the install command again"):
         pi.install(args)
     assert not calls  # said, never guessed at
     calls.clear()
