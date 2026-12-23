@@ -888,6 +888,9 @@
 - [x] A damaged spool is never parted from its journal; a clock correction moves all loss times in one commit; an export that lost unread events to a
   deletion or sweep breaks off and is recorded as incomplete; audit records keep a typed filter only if it is a known name; shortening retention
   without `as_of` is refused; a day whose midnight falls in a clock change holds no instant of another date.
+- [x] Second round: an edge killed while it sets a damaged spool aside finishes the same pair at the next start; a loss noted while a clock correction
+  waits is no longer moved by it.
+- Limit: an export breaks off, though nothing is missing, when the newest matching event is deleted after it was read. Export again.
 - [ ] Run the export-with-deletion check on PostgreSQL (by design only so far).
 - [ ] `local_hour_span` for hour 0 where the clocks go back over midnight (analytics only, no current zone known).
 - [ ] Clock correction of losses on PostgreSQL when the connection is lost during COMMIT: the retry may move times twice.
