@@ -1018,7 +1018,8 @@ class CoreService:
         reports back to one before the period that proves the clock (`spans.proofs`), on to one after it that does and
         is no fault, and every other one stamped or received between the earliest and the latest time of those; also
         what shows within `LIVE` after that time that the clock was ahead. If no report on one side proves it, all on
-        that side. A simulated clock is not judged, so there any report will do. Call it within `snapshot`."""
+        that side; if some came live only by chance, those of some days. A simulated clock is not judged, so there any
+        report will do. Call it within `snapshot`."""
         columns = (f"rowid, ts, {self.storage.jval('body', 'metadata.state')}, "
                    f"{self.storage.jval('body', 'metadata.started')}, received_at")
         mine = f"SELECT {columns} FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? " \
@@ -1059,10 +1060,10 @@ class CoreService:
                 return reports
             arrived = sorted(reports, key=lambda r: r.received)
             sure = {None, *(r for r, proof in zip(arrived, proofs(arrived), strict=True) if proof)}
-            if before in sure and after in sure:
+            if before in sure and after in sure or step > timedelta(days=2):
                 return reports
-            # it came live by chance: look further away, and each time twice as far, or a clock that is ahead for a
-            # year would have that year read again for each such report
+            # it came live by chance: look further away, and each time twice as far. Not for ever: a clock that is wrong
+            # for days is not made right by what it said a month ago, and the whole store would be read
             since, until = (since if before in sure else before.stamp - step,
                             until if after in sure else after.stamp + step)
             step *= 2

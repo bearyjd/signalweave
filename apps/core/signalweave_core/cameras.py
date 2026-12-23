@@ -110,10 +110,11 @@ def _hour(came: datetime) -> datetime:
     return came.replace(minute=0, second=0, microsecond=0)
 
 
-def kind(core: Any, node: str, sensor: str, only: str = "", names: Sequence[str] = ()) -> str:
-    """"camera", "unknown", or "other" if it is certainly none. `only` and `names`: SQL that leaves out the vision
+def kind(core: Any, node: str, sensor: str, simulated: bool, only: str = "", names: Sequence[str] = ()) -> str:
+    """"camera", "unknown", or "other" if it is certainly none, by its own events and not those of a simulator under its
+    name. `only` and `names`: SQL that leaves out the vision
     events of which a viewer must not know."""
-    mine = "FROM events WHERE node_id=? AND sensor_id=?"
+    mine = f"FROM events WHERE node_id=? AND sensor_id=? AND synthetic={int(simulated)}"
     row = core.db.execute(f"SELECT body {mine} AND event_type='sensor.adapter' ORDER BY rowid DESC LIMIT 1",
                           (node, sensor)).fetchone()
     says = conforming("sensor.adapter", json.loads(row[0])["metadata"])["vision_events"] if row else None
@@ -258,7 +259,7 @@ def update(core: Any, now: datetime) -> None:
             key = named(node, sensor)
             entry = listed.get(key)
             if entry is None or entry["kind"] == "unknown":
-                what = kind(core, node, sensor)
+                what = kind(core, node, sensor, _simulated(core, node, sensor))
                 if what == "other":
                     listed.pop(key, None)
                     continue

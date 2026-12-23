@@ -291,8 +291,8 @@ def replay(reports: Iterable[Report], since: datetime, until: datetime, now: dat
     after it that does and is no fault, and hold every other report stamped or received between the earliest and the
     latest time (stamp or receipt) of those, and those received within `LIVE` after it that are ahead. Then the answer
     does not depend on where the period is cut, also with a wrong clock. If there is no such report on one side, it
-    needs all that were stamped or received there. Time before the first report is "not_heard". `judge_clock` is False
-    for simulated sensors, whose clock runs fast on purpose."""
+    needs all that were stamped or received there, or those of some days if some came live only by chance. Time before
+    the first report is "not_heard". `judge_clock` is False for simulated sensors, whose clock runs fast on purpose."""
     reports = list(reports)
     believed, doubt = unconfirmed(reports) if judge_clock else (reports, Spans())
     # of reports with one stamp (a node makes them in one pass) the one that claims the least has the last word

@@ -250,3 +250,16 @@ def test_an_event_that_was_not_refused_changes_no_state():
     site.look(72)
     assert json.dumps(answer(site, 0, 72)) == before
     site.core.close()
+
+
+def test_a_simulator_under_the_name_of_a_dead_camera_does_not_hide_it_from_a_viewer():
+    site = Site()
+    site.running(20, sensor="a-cam")
+    site.beats(0, 9, sensor="b-cam")
+    site.health(9.05, "failed", sensor="b-cam")  # it never said what it is
+    site.look(20)
+    site.describe(19, sensor="b-cam", vision=False, vehicles=False, synthetic=True)
+    site.look(20)
+    for zones in ((), None):
+        got = site.told(0, 20, synthetic=False, **({} if zones is None else {"viewer_zones": zones}))
+        assert got[-1][2] == "failed" and got[-1][1] == 20

@@ -414,7 +414,7 @@ class _Reader:
         """The list may know that it is a camera only from an event that the viewer is not shown."""
         if entry["setup"] or key not in self.names:
             return entry
-        kind = cameras.kind(self.core, *self.names[key], *_in_zones(self.scope.viewer_zones))
+        kind = cameras.kind(self.core, *self.names[key], entry["simulated"], *_in_zones(self.scope.viewer_zones))
         return None if kind == "other" else {**entry, "kind": kind}
 
     def _expected_in(self, entry: dict) -> Spans:

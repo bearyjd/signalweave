@@ -623,6 +623,18 @@ def test_simulated_cameras_count_only_for_simulated_data_or_while_there_is_no_re
     assert site.told(0, 20, synthetic=True) == [(0, 20, "watched")]
 
 
+def test_a_clock_that_is_wrong_for_months_does_not_have_everything_read(site):
+    """Eleven minutes fast, and sent every quarter of an hour: one report in each batch seems to come live."""
+    for quarter in range(30 * 96):
+        for k in range(3):
+            made = T0 + quarter * 15 * M + k * BEAT
+            site.put("sensor.health", made + 11 * M, {"state": "ok"}, came=T0 + quarter * 15 * M + 13 * M)
+    reports = site.core.health_reports("n1", "porch", at(15 * 24), at(15 * 24 + 1), synthetic=False)
+    assert 12 < len(reports) < 8 * 288
+    cov = site.ask(15 * 24, 15 * 24 + 1, 30 * 24, sensors=(("n1", "porch"),))
+    assert cov.times.state == "unknown"
+
+
 def test_a_dead_camera_stays_missing_when_a_simulator_takes_its_name(site):
     site.running(20, sensor="a")
     site.beats(0, 10, sensor="b")
