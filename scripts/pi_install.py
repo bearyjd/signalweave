@@ -491,6 +491,11 @@ def describe(s):
     return "\n".join(f"  {name:<16}{value}" for name, value in rows)
 
 
+def had(path, sensor):
+    """Whether this file has a block for the sensor, also if it is no valid TOML."""
+    return path.is_file() and re.search(rf'(?m)^id\s*=\s*"{re.escape(sensor)}"', path.read_text()) is not None
+
+
 def change_sensor(root, node, service, words, settings):
     """List the sensors, or switch or remove one with the node's own `firstrun`, and start the node with the result."""
     current = selected(root, "current")
@@ -519,7 +524,7 @@ def change_sensor(root, node, service, words, settings):
         return firstrun()
     # removed already by a command that was cut off before the restart: the copy from before still has the sensor
     done = words[0] == "remove" and outdated(root) and words[1] not in {a["id"] for a in configured(root)} and \
-        words[1] in {a["id"] for a in configured(root, "edge.toml.bak")}
+        had(root / "edge.toml.bak", words[1])
     before, since, tried = config.read_bytes(), time.time(), False
     try:
         if not done:
@@ -541,10 +546,13 @@ def change_sensor(root, node, service, words, settings):
 
 def remove(root, service, path, discard):
     """Stop the node and delete what the installer made. Refuses while events are waiting, unless `discard`."""
-    aside = len(list(root.glob("spool.db.damaged-*")))
     ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
 
+    def damaged():  # looked at each time: a start can set the queue aside
+        return len(list(root.glob("spool.db.damaged-*")))
+
     def left():
+        aside = damaged()
         try:
             waiting = waiting_events(root)
         except sqlite3.Error:
@@ -556,7 +564,7 @@ def remove(root, service, path, discard):
         if path.exists():
             with contextlib.suppress(subprocess.CalledProcessError):
                 systemctl("start", service)
-    if not discard and not ran and not aside and left():
+    if not discard and not ran and not damaged() and left():
         start()
     for _ in range(5):  # a running node often has an event or two on their way
         if discard or not left():
@@ -567,7 +575,7 @@ def remove(root, service, path, discard):
         if not why and path.exists():
             systemctl("stop", service)  # only now nothing can be added any more
             why = left()
-            if why and (ran or not aside):
+            if why and (ran or not damaged()):
                 start()
         if why:
             raise Undelivered(f"{why}. Bring the server back and try again, or add --discard to delete them")

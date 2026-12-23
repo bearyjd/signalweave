@@ -492,6 +492,37 @@ def test_remove_does_not_start_a_node_in_vain(installer):
     assert not calls
 
 
+def test_a_queue_that_a_start_sets_aside_is_not_removed(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    (root / "spool.db").write_bytes(b"damaged" * 99)
+    args.action = "remove"
+    calls.clear()  # it is stopped
+    real = pi.systemctl
+
+    def systemctl(*a):
+        real(*a)
+        if a[0] == "start" and not (root / "spool.db.damaged-1").exists():
+            (root / "spool.db").rename(root / "spool.db.damaged-1")
+            queue(root)
+    pi.systemctl = systemctl
+    with pytest.raises(pi.Undelivered, match="1 damaged"):
+        pi.install(args)
+    assert (root / "spool.db.damaged-1").exists()
+
+
+def test_a_repair_that_was_cut_off_is_finished(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    args.action, args.words = "sensor", ["remove", "wx"]
+    pi.install(args)
+    (root / "edge.toml.bak").write_text('[[adapter]]\ntype = "sim-weather"\nid = "wx"\nplace = "open\n')
+    (root / pi.STARTED).write_text("something else")  # killed before the restart
+    calls.clear()
+    pi.install(args)
+    assert ("restart", "signalweave-edge-sample.service") in calls
+
+
 def test_a_preparation_that_was_cut_off_is_done_again(installer):
     pi, args, root, calls = installer
     pi.install(args)
