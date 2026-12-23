@@ -948,6 +948,41 @@ def test_a_correction_that_fails_for_one_node_is_not_made_twice_for_the_others(c
     assert at == {json.dumps(format_ts(T0 + timedelta(seconds=90)))}
 
 
+@SQLITE_FILE
+def test_a_loss_noted_while_a_correction_waits_is_not_moved_by_it(core):
+    clock = TwoClocks(core, T0)
+    report(core, clock.now, events_lost=3)
+    clock.run(minutes=10)
+    core.db.execute("PRAGMA query_only=ON")
+    with pytest.raises(sqlite3.OperationalError):
+        clock.set(seconds=-90)
+    core.db.execute("PRAGMA query_only=OFF")
+    report(core, clock.now, "n2", events_lost=4)  # by the corrected clock, which reads a time from before the step
+    clock.run(seconds=1)
+    at = {k[-2:]: json.loads(v)["lost"][1] for k, v in core.db.execute(
+        "SELECT key, value FROM settings WHERE key LIKE 'node_losses:%'")}
+    assert at == {"n1": format_ts(T0 - timedelta(seconds=90)), "n2": format_ts(T0 + timedelta(seconds=510))}
+
+
+@SQLITE_FILE
+def test_a_loss_is_not_noted_by_a_clock_whose_correction_cannot_be_stored(core, monkeypatch):
+    clock = TwoClocks(core, T0)
+    report(core, clock.now, events_lost=3)
+    clock.run(minutes=10)
+
+    def fails(*_a):
+        raise error(sqlite3.SQLITE_IOERR_WRITE)
+    with monkeypatch.context() as m:
+        m.setattr(clock.watch, "_move", fails)
+        with pytest.raises(sqlite3.OperationalError):
+            clock.set(seconds=-90)
+        with pytest.raises(sqlite3.OperationalError):
+            report(core, clock.now, "n2", events_lost=4)
+    clock.run(minutes=1)
+    report(core, clock.now, "n2", events_lost=4)  # the node's next report has the same total
+    assert lost(core, clock.now) == {"n1": (3, 0), "n2": (4, 0)}
+
+
 def test_an_old_report_that_comes_late_is_not_a_second_loss(core):
     report(core, T0, events_lost=30)
     report(core, T0 + timedelta(minutes=1), events_lost=10)
