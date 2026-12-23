@@ -78,7 +78,8 @@ def retention_change_preview(c, days: dict[str, int], now: datetime) -> dict[str
 def counted_at(as_of: str | None, now: datetime) -> datetime:
     """The time a confirmed count is repeated for. Events pass their age limit all the time, so on a busy server a
     count for a later `now` differs from the one the person confirmed although nothing changed. The preview says
-    when it counted, and the confirmation counts for that time again: it then differs only if the data did."""
+    when it counted, and the confirmation counts for that time again: it then differs only if the data did.
+    None: no time was given, which `change_retention` refuses for a change that shortens."""
     if as_of is None:
         return now
     at = parse_ts(as_of)
@@ -91,8 +92,8 @@ def change_retention(c, days: dict[str, int], now: datetime, actor: str, *, conf
                      expect: int | None = None, as_of: str | None = None, level: str | None = None) -> dict[str, Any]:
     """The one way a person changes how long data is kept, by category or by `level`. Applies at the next sweep. Data
     the old setting already deleted is not brought back. Keeping any category for less time (data that is still there
-    will be deleted) needs `confirm` and `expect` equal to the previewed count; keeping it for longer does not. The
-    count is repeated under the write lock, and the setting and its audit records are one commit."""
+    will be deleted) needs `confirm`, `expect` equal to the previewed count and its `as_of`; keeping it for longer
+    does not. The count is repeated under the write lock, and the setting and its audit records are one commit."""
     counted = counted_at(as_of, now)
     prev: dict[str, Any] = {}
 
@@ -101,6 +102,8 @@ def change_retention(c, days: dict[str, int], now: datetime, actor: str, *, conf
         if prev["lowers"]:
             if not confirm:
                 raise LevelNeedsConfirm(prev, "this level" if level else "keeping data for less time")
+            if as_of is None:  # else a count of any age would do
+                raise ForgetChanged("as_of, the time of the count, is missing: count again")
             if expect != prev["count"]:
                 raise ForgetChanged(f"the data changed since the count: now {prev['count']}")
         who = {"by": redact(actor)[:64]}
@@ -455,6 +458,28 @@ def _where(since: str | None, until: str | None, sensor: str | None, zone: str |
     return " AND ".join(clauses), args
 
 
+def recorded_filters(c, *, since: str | None = None, until: str | None = None, node: str | None = None,
+                     sensor: str | None = None, zone: str | None = None) -> dict[str, str | bool]:
+    """The filters a person typed, as an audit record may keep them: a name only if it is one of this install, else
+    True. The box takes any text (a plate, a person's name), and the record outlives every deletion. A zone is known
+    if a camera reported it or an event of the range is in it."""
+    out: dict[str, str | bool] = {}
+    if node:
+        out["node"] = redact(node)[:64] if c.node_known(node) else True
+    if sensor:
+        out["sensor"] = redact(sensor)[:64] if sensor in {s for _, s in c._sensors()} else True
+    if zone:
+        q, args = "zone=?", [zone]
+        for op, at in ((">=", since), ("<", until)):
+            if at:
+                q += f" AND ts{op}?"
+                args.append(sort_key(at))
+        known = any(c.db.execute(f"SELECT 1 FROM events WHERE {where} LIMIT 1", given).fetchone() for where, given in (
+            ("event_type='sensor.zones' AND zone=?", (zone,)), (q, args)))
+        out["zone"] = redact(zone)[:64] if known else True
+    return out
+
+
 def forget_count(c, *, since: str | None = None, until: str | None = None, sensor: str | None = None,
                  zone: str | None = None) -> dict[str, Any]:
     """What a deletion would remove. Changes nothing, not even the audit log."""
@@ -474,13 +499,15 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
         (n,) = c.db.execute(f"SELECT COUNT(*) FROM events WHERE {where}", args).fetchone()
         if n != expect:
             raise ForgetChanged(f"the data changed since the count: now {n}")
+        # what matched is known: an event with that name was there
+        named = ({k: redact(v)[:64] for k, v in (("sensor", sensor), ("zone", zone)) if v} if n else
+                 recorded_filters(c, since=since, until=until, sensor=sensor, zone=zone))
         c.db.execute(f"DELETE FROM events WHERE {where}", args)
         # presence_withdrawals rows are kept: they hold only a node and an enrolment label, and they are what refuses
         # a late copy of a withdrawn person's events; retention sweeps them with the events they guard against
         # the record goes in before the one commit: a failed insert undoes the deletion, so nothing is deleted
         # without its record, and the caller is not left with an error for a deletion that happened
         c._audit_row(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
-                                                "sensor": redact(sensor)[:64] if sensor else None,
-                                                "zone": redact(zone)[:64] if zone else None, "removed": n})
+                                                "sensor": None, "zone": None, **named, "removed": n})
     c._truncate_wal()
     return n

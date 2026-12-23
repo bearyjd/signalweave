@@ -711,9 +711,9 @@ that could start collection (ADR-0010).
    A hand-edited table reads as `custom`.
    One rule covers the level and the days set directly (`PUT /api/retention`): a change that keeps any category for less
    time needs a dry run, then `confirm`, `expect` (its count) and `as_of` (when it was counted, at most 15 minutes ago).
-   The server counts again as of that moment, under the write lock, and refuses (409) a count that differs; without `as_of`
-   a busy database would refuse nearly always, because events cross the age limit all the time. The preview counts events
-   and audit records. `signalweave_init.py --retention` runs on the server's own host and applies its days without asking.
+   The server counts again as of that moment, under the write lock, and refuses (409) a count that differs, is older or comes
+   without `as_of`. Counting for the current time instead would refuse nearly always on a busy database, because events cross
+   the age limit all the time. The preview counts events and audit records. `signalweave_init.py --retention` runs on the server's own host and applies its days without asking.
 3. *Consent.* A deadline of 30, 90 or 365 days per (node, sensor), in the `settings` table under `consents`. Only a stop
    exists as a command: when the deadline passes, `consent_sweep` (in core's loop) marks it expired for good and queues the
    existing settings command that turns that adapter off, retried after 10 minutes, then 20, 40 and so on up to 6 hours, until the node reports it applied; after 8 failed
@@ -752,7 +752,7 @@ that could start collection (ADR-0010).
    with a wrong clock cannot escape it). Audit-stage events, `audit.*` events and the operating records
    (`sensor.health`, `node.status`, `sensor.adapter`, `sensor.zones`, `node.command`; no data about people, and
    monitoring and the sensor lists read them) are never deleted by it; the audit log records
-   `privacy.forgotten` with the filter and the count. The existing `/api/delete` stays.
+   `privacy.forgotten` with the filter (`true` for a name that is not one of this install) and the count. The existing `/api/delete` stays.
 
 **Not built.** The login-free notice page and first-run all-off screen (privacy-consent-5, -7: owner decision). Core
 does not know which sensors "need" consent; the dashboard suggests a deadline for gps, wifi, ble, presence and camera
@@ -924,7 +924,9 @@ file system or on a Pi).
 **Edge.** The spool is the promise that a reading is not lost, so its failure used to end the process, which lost every
 later reading and started a crash loop. Now the edge holds new events in memory, bounded by number and bytes, publishes
 them from there, and writes them to the file when it takes writes again. The oldest is dropped first, as in the file.
-A damaged file is renamed with its journal, never deleted: it may be the only copy of undelivered readings. The edge
+A damaged file is renamed with its journal, never deleted: it may be the only copy of undelivered readings. The two go together
+or not at all, because the file alone can look whole while events are only in the journal: the file goes first, a journal
+that cannot follow brings it back, and one that is found alone is damage, kept and counted like the rest. The edge
 does not try to read them out, because a half-readable database can also give wrong rows. It looks at the whole file at
 the start (about a second for 100,000 events), and a single row that is no event of this node any more counts as damage:
 it can never be confirmed, and the rows behind it would wait for ever. A file that cannot be read is given nothing new

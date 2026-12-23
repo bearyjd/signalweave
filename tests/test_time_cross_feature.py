@@ -252,7 +252,8 @@ def run_scenario(seed, tmp_path):
                     level = rng.choice(list(ps.LEVELS))
                     try:
                         prev = ps.level_preview(core, level, now)
-                        ps.set_retention_level(core, level, now, "ann", confirm=True, expect=prev["count"])
+                        ps.set_retention_level(core, level, now, "ann", confirm=True, expect=prev["count"],
+                                               as_of=prev["as_of"])
                     except ValueError:
                         pass
                 if rng.random() < 0.3:

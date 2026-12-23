@@ -113,11 +113,16 @@ def test_lowering_the_level_is_counted_first_and_needs_the_confirmation(setup):
     refused = c.put(url, json={"level": "minimal"}, headers=H)
     assert refused.status_code == 409 and "confirm" in refused.json()["detail"]
     assert c.get("/api/privacy").json()["level"] == "standard"
-    stale = c.put(url, json={"level": "minimal", "confirm": "level", "expect": dry["count"] + 1}, headers=H)
+    stale = c.put(url, json={"level": "minimal", "confirm": "level", "expect": dry["count"] + 1,
+                             "as_of": dry["as_of"]}, headers=H)
     assert stale.status_code == 409 and c.get("/api/privacy").json()["level"] == "standard"
-    wrong = c.put(url, json={"level": "minimal", "confirm": "yes", "expect": dry["count"]}, headers=H)
+    wrong = c.put(url, json={"level": "minimal", "confirm": "yes", "expect": dry["count"],
+                             "as_of": dry["as_of"]}, headers=H)
     assert wrong.status_code == 409
-    ok = c.put(url, json={"level": "minimal", "confirm": "level", "expect": dry["count"]}, headers=H).json()
+    given = {"level": "minimal", "confirm": "level", "expect": dry["count"]}
+    untimed = c.put(url, json=given, headers=H)
+    assert untimed.status_code == 409 and "as_of" in untimed.json()["detail"]
+    ok = c.put(url, json={**given, "as_of": dry["as_of"]}, headers=H).json()
     assert ok["lowers"] is True and ok["to_delete"] == dry["count"]
     assert c.get("/api/privacy").json()["level"] == "minimal"
     up = c.put(url, json={"level": "standard", "dry_run": True}, headers=H).json()
@@ -158,7 +163,7 @@ def test_shortening_any_category_needs_the_previewed_count(aged, category):
     assert dry["count"] == (3 if category == "standard" else 0)
     given = {"confirm": "retention", "expect": dry["count"], "as_of": dry["as_of"]}
     for wrong in ({"expect": dry["count"] + 1}, {"expect": None}, {"expect": bool(dry["count"])}, {"confirm": "level"},
-                  {"confirm": True}, {"as_of": "2026-01-01T00:00:00Z"}):
+                  {"confirm": True}, {"as_of": None}, {"as_of": "2026-01-01T00:00:00Z"}):
         assert c.put(url, json={**want, **given, **wrong}, headers=H).status_code == 409, wrong
     assert c.put(url, json={**want, **given, "as_of": "soon"}, headers=H).status_code == 422
     assert c.get(url).json() == before

@@ -20,6 +20,13 @@ from .service import CoreService, _only, sort_key
 BATCH = 1000  # events read at a time for an export
 
 
+class EventsDeleted(RuntimeError):
+    """Events were deleted while an export was reading them."""
+
+    def __init__(self) -> None:
+        super().__init__("events were deleted while they were being exported: export again")
+
+
 @dataclass(frozen=True)
 class Selection:
     """Events with since <= time < until (RFC 3339 UTC) that pass every filter given. `exclude`: event type prefixes
@@ -112,16 +119,42 @@ def page(c: CoreService, sel: Selection, limit: int, *, newest_first: bool = Fal
     return Page(events, after, _arrivals(c, sel, at.high)[0] > 0, total, late)
 
 
+def _mix(row: int) -> int:
+    return row * row % 1_000_003  # as in SQL below: small enough that no sum of them overflows
+
+
 def batches(c: CoreService, sel: Selection, size: int = BATCH) -> Iterator[list[dict[str, Any]]]:
-    """All matching events stored when this starts, oldest first, never more than `size` of them in memory."""
-    at = Position(high=_arrivals(c, sel, -1)[1])
+    """All matching events stored when this starts, oldest first, never more than `size` of them in memory. Raises
+    `EventsDeleted` at the end if a deletion or the retention sweep took one of them before it was read.
+
+    One read transaction for all of it would give every event, but a slow receiver would then hold up the clean-up of
+    the journal, and deleted events would stay readable in it and go out in the export for as long. So a loss is found
+    and not prevented: the arrival numbers read must add up to those there were at the start. The count alone would not
+    tell: SQLite gives the numbers of the newest rows out again once those are deleted (so the newest must still be the
+    same event at the end, also if it had been read), and in PostgreSQL an insert that began earlier can appear late
+    with a lower number."""
+    q, args = sel.where()
+    with c.db:  # one state for both, and closed again before the first event leaves
+        c.storage.begin_snapshot()
+        *want, high = c.db.execute("SELECT COUNT(*), COALESCE(SUM(rowid), 0), COALESCE(SUM(rowid * rowid % 1000003), 0)"
+                                   f", MAX(rowid) FROM events WHERE {q}", args).fetchone()
+        newest = high and c.db.execute(f"SELECT node_id, event_id, rowid, received_at FROM events WHERE {q} "
+                                       "AND rowid=?", (*args, high)).fetchone()
+    if not newest:
+        return
+    at, got = Position(high=high), [0, 0, 0]
     while True:
         rows = _read(c, sel, at, size, False)
+        for _, row, _ in rows:
+            got = [got[0] + 1, got[1] + row, got[2] + _mix(row)]
         if rows:
             at = at._replace(ts=rows[-1][0], row=rows[-1][1])
             yield [json.loads(body) for _, _, body in rows]
         if len(rows) < size:
-            return
+            break
+    if got != want or not c.db.execute("SELECT 1 FROM events WHERE node_id=? AND event_id=? AND rowid=? AND "
+                                       "received_at=?", tuple(newest)).fetchone():
+        raise EventsDeleted
 
 
 def choices(c: CoreService, sel: Selection) -> dict[str, list]:

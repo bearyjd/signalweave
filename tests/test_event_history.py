@@ -203,6 +203,8 @@ def test_every_filter_reads_in_order_from_an_index_that_ends_in_the_time():
         list(history.batches(core, sel))
         mine = [(q, index) for q in seen if q.startswith("SELECT")]
         assert len(mine) >= 8, kw
+        # one row by its number
+        mine = [(q, i) for q, i in mine if not re.search(r"AND rowid=\d+$", q) and " WHERE node_id=" not in q[:80]]
         queries += mine
     core.db.set_trace_callback(None)
     for q, index in queries:
@@ -333,6 +335,66 @@ def test_a_day_starts_at_local_midnight_not_at_midnight_utc(tmp_path, tz, since)
     assert utc["since"] == "2026-03-03T00:00:00Z" and utc["timezone"] == "UTC"
     same = c.get("/api/history", params={"since": since, "until": format_ts(start + timedelta(days=1))}).json()
     assert ids(same["events"]) == ["first-second", "last-minute"]
+
+
+@pytest.mark.parametrize("tz, first, days", [
+    ("America/St_Johns", "2009-10-30", 5),   # 00:01 back to 23:01 of the day before
+    ("America/St_Johns", "2009-03-06", 5),   # 00:01 on to 01:01
+    ("America/Toronto", "1919-03-29", 4),    # 23:30 on to 00:30: midnight is inside the gap
+    ("America/Santiago", "2026-04-03", 4),   # 24:00 back to 23:00
+    ("America/Santiago", "2026-09-04", 4),   # 00:00 on to 01:00
+    ("America/Havana", "2026-10-30", 4),     # 01:00 back to 00:00: midnight twice, on one date
+    ("Pacific/Apia", "2011-12-28", 5),       # the 30th does not exist
+    ("Pacific/Kwajalein", "1969-09-29", 4),  # the 30th comes twice
+    ("Europe/Berlin", "2026-10-24", 3), ("UTC", "2026-03-02", 3)])
+def test_a_day_holds_no_instant_of_another_date_and_leaves_out_only_what_no_range_can_hold(tz, first, days):
+    z, first = ZoneInfo(tz), date.fromisoformat(first)
+    start = datetime(first.year, first.month, first.day, tzinfo=UTC) - timedelta(days=1)
+    stamps = [start + timedelta(seconds=30 * i) for i in range(2880 * (days + 2))]
+    by_day = {}
+    for t in stamps:
+        by_day.setdefault(t.astimezone(z).date(), []).append(t)
+    left_out = 0
+    for day in (first + timedelta(i) for i in range(days)):
+        since, until = local_midnight(day, z), local_midnight(day + timedelta(1), z, until=True)
+        inside, of_day = [t for t in stamps if since <= t < until], by_day.get(day, [])
+        assert set(inside) <= set(of_day), day
+        # the longest run without another date in it
+        runs = [[]]
+        for t in of_day:
+            if runs[-1] and t - runs[-1][-1] > timedelta(seconds=30):
+                runs.append([])
+            runs[-1].append(t)
+        assert inside == max(runs, key=len), day
+        left_out += len(of_day) - len(inside)
+    # one minute of the 1st and 59 minutes of the 31st, in steps of 30 s
+    assert left_out == (120 if (tz, first.month) == ("America/St_Johns", 10) else 0)
+
+
+def test_deleting_a_day_whose_midnight_came_twice_takes_nothing_of_the_day_before(tmp_path):
+    """St. John's on 1 November 2009: at 00:01 the clocks went back to 23:01 of 31 October."""
+    db, tz = str(tmp_path / "core.db"), "America/St_Johns"
+    core = CoreService(db)
+    made = {"before": "02:00", "first-pass": "02:30", "day-before-again": "03:00", "second-pass": "03:30"}
+    store(core, *[ev(datetime.fromisoformat(f"2009-11-01T{at}:00+00:00"), eid=f"the-{name}")
+                  for name, at in made.items()], now=datetime(2009, 11, 2, tzinfo=UTC))
+    core.close()
+    a = client(db, tmp_path, "admin", tz=tz)
+    span = a.get("/api/range?since=2009-11-01&until=2009-11-02").json()
+    assert (span["since"], span["until"]) == ("2009-11-01T03:30:00Z", "2009-11-02T03:30:00Z")
+    assert a.get("/api/range?since=2009-10-31&until=2009-11-01").json()["until"] == "2009-11-01T02:30:00Z"
+    both = a.get("/api/range?since=2009-10-31&until=2009-11-02").json()  # a range over both holds the mixed hour
+    assert both == {"timezone": tz, "since": "2009-10-31T02:30:00Z", "until": "2009-11-02T03:30:00Z"}
+    for day, want in (("2009-10-31", ["the-before"]), ("2009-11-01", ["the-second-pass"])):
+        listed = a.get(f"/api/history?day={day}").json()
+        assert ids(listed["events"]) == want and listed["total"] == 1
+        assert ids(map(json.loads, a.get(f"/api/export?day={day}").text.splitlines())) == want
+    span = {k: span[k] for k in ("since", "until")}
+    # the events were received a day later, by which Forget would match them too: so only the deletion by event time
+    out = a.post("/api/delete", json={**span, "confirm": "delete"}, headers=H).json()
+    assert out == {"removed": 1}
+    left = a.get("/api/history", params={"since": both["since"], "until": both["until"]}).json()["events"]
+    assert ids(left) == ["the-before", "the-first-pass", "the-day-before-again"]
 
 
 def test_days_and_ranges_that_make_no_sense_are_refused(tmp_path):
@@ -487,7 +549,31 @@ def test_the_audit_log_does_not_repeat_what_was_typed_as_a_type_or_an_identifier
     a = client(db, tmp_path, "admin")
     assert a.get("/api/export?day=2026-03-03&type=secret-words&sensor=aa:bb:cc:dd:ee:ff").status_code == 200
     assert "secret-words" not in json.dumps(exports(db)) and "aa:bb" not in json.dumps(exports(db))
-    assert exports(db)[0][1]["type"] is True and exports(db)[0][1]["sensor"] == "[redacted]"
+    assert exports(db)[0][1]["type"] is True and exports(db)[0][1]["sensor"] is True
+
+
+def test_the_audit_log_keeps_a_filter_only_if_it_is_a_name_of_this_install(tmp_path):
+    """The boxes take any text, a number plate for one, and an audit record outlives every deletion."""
+    db = str(tmp_path / "core.db")
+    core = CoreService(db)
+    store(core, ev(DAY, zone="Drive"), ev(DAY - timedelta(days=9), "sensor.zones", sensor="cam", zone="Yard",
+                                          polygon=[0, 0, 1, 0, 1, 1]))
+    core.close()
+    a = client(db, tmp_path, "admin")
+
+    def recorded(**q):
+        assert a.get("/api/export", params={"day": "2026-03-03", **q}).status_code == 200
+        started, done = exports(db)[-2:]
+        assert {**started[1], "rows": 0, "complete": True} == {**done[1], "rows": 0}
+        return {k: done[1].get(k) for k in q}
+
+    known = {"node": "porch", "sensor": "porch-wx", "zone": "Drive"}
+    assert recorded(**known) == known
+    assert recorded(zone="Yard") == {"zone": "Yard"}  # a camera reported it, though nothing happened there that day
+    for name in known:
+        assert recorded(**{name: "SW-TEST-1"}) == {name: True}
+        assert recorded(**{**known, name: "SW-TEST-1"}) == {**known, name: True}
+    assert "SW-TEST" not in json.dumps(exports(db))
 
 
 @pytest.mark.parametrize("bad", ["=1+1", "+1", "-1", "@SUM(A1)", "\tplain", "\rplain", "\t=1",
@@ -526,7 +612,62 @@ def test_a_reader_between_pages_holds_nothing_open(tmp_path):
         assert core.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0  # not busy
     assert core.delete_events(DAY + timedelta(days=1), "me", since=format_ts(DAY + timedelta(minutes=10)),
                               until=ALL.until) == 10
-    assert [e["event_id"] for b in batches for e in b] == [f"event-{i:03d}" for i in range(5, 10)]
+    assert [e["event_id"] for e in next(batches)] == [f"event-{i:03d}" for i in range(5, 10)]
+    with pytest.raises(history.EventsDeleted):  # ten of them were never read
+        next(batches)
+
+
+@pytest.mark.parametrize("how", ["unread", "replaced", "swept", "read", "late"])
+def test_an_export_that_lost_unread_events_to_a_deletion_does_not_end_as_a_whole_one(tmp_path, how):
+    db = str(tmp_path / "core.db")
+    core, reader = CoreService(db), CoreService(db, backfill=False)
+    store(core, *[ev(DAY + timedelta(minutes=i), eid=f"event-{i:03d}") for i in range(6)])
+    batches = history.batches(reader, ALL, 2)
+    assert len(next(batches)) == 2
+    if how in ("unread", "replaced"):
+        assert core.delete_events(DAY, "me", since=format_ts(DAY + timedelta(minutes=2)), until=ALL.until) == 4
+    if how == "swept":
+        core.apply_retention(DAY + timedelta(days=90, minutes=4))
+    if how == "read":
+        assert core.delete_events(DAY, "me", since=ALL.since, until=format_ts(DAY + timedelta(minutes=2))) == 2
+    if how in ("replaced", "late"):  # SQLite gives these the numbers of the deleted ones: the count is right again
+        store(core, *[ev(DAY + timedelta(minutes=30 + i), eid=f"later-{i:03d}") for i in range(4)],
+              now=DAY + timedelta(hours=1))
+    if how in ("read", "late"):  # nothing was lost
+        assert [i for b in batches for i in ids(b)] == [f"event-{i:03d}" for i in range(2, 6)]
+    else:
+        with pytest.raises(history.EventsDeleted):
+            list(batches)
+    core.close()
+    reader.close()
+
+
+def test_an_export_with_a_deletion_in_it_breaks_off_and_is_recorded_as_incomplete(tmp_path, monkeypatch):
+    monkeypatch.setattr(history.batches, "__defaults__", (1,))
+    db = str(tmp_path / "core.db")
+    core = CoreService(db, check_same_thread=False)
+    store(core, *[ev(DAY + timedelta(minutes=i), eid=f"event-{i:03d}") for i in range(3)])
+    a, read, calls = client(db, tmp_path, "admin"), history._read, []
+
+    def delete_before(call):
+        def reading(*args):
+            calls.append(1)
+            if len(calls) == call:
+                core.delete_events(DAY, "me", since=ALL.since, until=ALL.until)
+            return read(*args)
+        calls.clear()
+        monkeypatch.setattr(history, "_read", reading)
+
+    delete_before(2)  # the first event has left
+    with pytest.raises(history.EventsDeleted):
+        a.get("/api/export?day=2026-03-03")
+    assert [(k, d.get("rows"), d.get("complete")) for k, d in exports(db)] == [
+        ("data.export_started", None, None), ("data.exported", 1, False)]
+    store(core, ev(DAY, eid="event-new"))
+    delete_before(1)
+    r = a.get("/api/export?day=2026-03-03")
+    assert r.status_code == 409 and "export again" in r.json()["detail"] and len(exports(db)) == 2
+    core.close()
 
 
 # -- the browser's half: times and addresses

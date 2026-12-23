@@ -59,7 +59,7 @@ from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import validate_settings
-from signalweave_events.privacy import EVENT_TYPES, redact
+from signalweave_events.privacy import EVENT_TYPES
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -290,18 +290,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     # -- event history: any past range, filtered, paged, exported ------------
     SOURCES = {"all": None, "real": False, "simulated": True}
 
-    def midnight(day: str, z: ZoneInfo, plus: int = 0) -> str:
+    def midnight(day: str, z: ZoneInfo, plus: int = 0, *, until: bool = False) -> str:
         try:
-            return format_ts(local_midnight(date.fromisoformat(day) + timedelta(plus), z))
+            return format_ts(local_midnight(date.fromisoformat(day) + timedelta(plus), z, until=until))
         except (ValueError, OverflowError):
             raise HTTPException(422, "no such day") from None
 
     def period(day: Day = None, since: Text = None, until: Text = None,
                tz_override: str | None = Query(None, alias="tz")) -> tuple[str, str, ZoneInfo]:
-        """`day`: a calendar day of the time zone (23 or 25 hours when the clocks change); or `since` and `until`."""
+        """`day`: a calendar day of the time zone (23 or 25 hours when the clocks change, never an instant of another
+        date, see `local_midnight`); or `since` and `until`."""
         z = zone(tz_override)
         if day is not None and since is None and until is None:
-            return midnight(day, z), midnight(day, z, 1), z
+            return midnight(day, z), midnight(day, z, 1, until=True), z
         if day is not None or since is None or until is None:
             raise HTTPException(422, "give a day, or since and until")
         return ts(since), ts(until), z
@@ -314,9 +315,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/range")
     def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
                   who=Depends(viewer)):
-        """The instants two calendar days start in the time zone, for the forms that take dates."""
+        """The instants a range starts and ends that begins with the day `since` and ends before the day `until`, for
+        the forms that take dates. It holds no instant of a day outside, also where midnight comes twice."""
         z = zone(tz_override)
-        return {"timezone": str(z), "since": since and midnight(since, z), "until": until and midnight(until, z)}
+        return {"timezone": str(z), "since": since and midnight(since, z),
+                "until": until and midnight(until, z, until=True)}
 
     @app.get("/api/history")
     def event_history(limit: int = Query(100, ge=1, le=1000), order: str = Query("asc", pattern="^(asc|desc)$"),
@@ -999,12 +1002,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                when=Depends(period), who=Depends(admin)):
         """The events of a day or range that pass the filters, streamed: a year does not have to fit in memory. The
         audit log gets a record before the first event leaves, and one with the row count when the export is over,
-        `complete` or not."""
-        given = {"node": sel.node, "sensor": sel.sensor, "zone": sel.zone}
-        what = {"by": who["name"], "since": sel.since, "until": sel.until, "format": format,
-                **{k: redact(v)[:64] for k, v in given.items() if v},
-                **({"type": sel.event_type if sel.event_type in EVENT_TYPES else True} if sel.event_type else {}),
-                **({"source": "simulated" if sel.synthetic else "real"} if sel.synthetic is not None else {})}
+        `complete` or not. If events are deleted before they were read, the answer breaks off (409 if none has left
+        yet), so what was received does not look whole."""
         # a connection of its own: it is used after this function has returned
         c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
         sent = {"rows": 0, "complete": False}
@@ -1022,9 +1021,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 c.close()
 
         try:
+            what = {"by": who["name"], "since": sel.since, "until": sel.until, "format": format,
+                    **privacy_surface.recorded_filters(c, since=sel.since, until=sel.until, node=sel.node,
+                                                       sensor=sel.sensor, zone=sel.zone),
+                    **({"type": sel.event_type if sel.event_type in EVENT_TYPES else True} if sel.event_type else {}),
+                    **({"source": "simulated" if sel.synthetic else "real"} if sel.synthetic is not None else {})}
             batches = history.batches(c, sel)
             head = next(batches, None)  # a store that cannot be read is an error answer, not a cut-off file
             c.audit(now(), "data.export_started", what)
+        except history.EventsDeleted as exc:
+            c.close()
+            raise HTTPException(409, str(exc)) from None
         except BaseException:
             c.close()
             raise
