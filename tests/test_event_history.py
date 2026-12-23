@@ -549,7 +549,31 @@ def test_the_audit_log_does_not_repeat_what_was_typed_as_a_type_or_an_identifier
     a = client(db, tmp_path, "admin")
     assert a.get("/api/export?day=2026-03-03&type=secret-words&sensor=aa:bb:cc:dd:ee:ff").status_code == 200
     assert "secret-words" not in json.dumps(exports(db)) and "aa:bb" not in json.dumps(exports(db))
-    assert exports(db)[0][1]["type"] is True and exports(db)[0][1]["sensor"] == "[redacted]"
+    assert exports(db)[0][1]["type"] is True and exports(db)[0][1]["sensor"] is True
+
+
+def test_the_audit_log_keeps_a_filter_only_if_it_is_a_name_of_this_install(tmp_path):
+    """The boxes take any text, a number plate for one, and an audit record outlives every deletion."""
+    db = str(tmp_path / "core.db")
+    core = CoreService(db)
+    store(core, ev(DAY, zone="Drive"), ev(DAY - timedelta(days=9), "sensor.zones", sensor="cam", zone="Yard",
+                                          polygon=[0, 0, 1, 0, 1, 1]))
+    core.close()
+    a = client(db, tmp_path, "admin")
+
+    def recorded(**q):
+        assert a.get("/api/export", params={"day": "2026-03-03", **q}).status_code == 200
+        started, done = exports(db)[-2:]
+        assert {**started[1], "rows": 0, "complete": True} == {**done[1], "rows": 0}
+        return {k: done[1].get(k) for k in q}
+
+    known = {"node": "porch", "sensor": "porch-wx", "zone": "Drive"}
+    assert recorded(**known) == known
+    assert recorded(zone="Yard") == {"zone": "Yard"}  # a camera reported it, though nothing happened there that day
+    for name in known:
+        assert recorded(**{name: "SW-TEST-1"}) == {name: True}
+        assert recorded(**{**known, name: "SW-TEST-1"}) == {**known, name: True}
+    assert "SW-TEST" not in json.dumps(exports(db))
 
 
 @pytest.mark.parametrize("bad", ["=1+1", "+1", "-1", "@SUM(A1)", "\tplain", "\rplain", "\t=1",

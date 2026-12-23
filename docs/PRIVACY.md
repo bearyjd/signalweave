@@ -52,7 +52,14 @@ before the capability is enabled.
 - An export (JSON lines or CSV, of all events or of a filtered selection) writes two audit records:
   `data.export_started` before the first event leaves, and `data.exported` at its end with the number of rows and
   `complete` (false if it broke or the receiver went away; the count is then what was read for it, at most one batch
-  more than what arrived). A typed event type that is not a known one is recorded as `true`, not repeated.
+  more than what arrived). If a deletion or the retention sweep takes events that the export had yet to read, the answer
+  breaks off and `complete` is false: export again. The export holds no lock and no read open, so it never delays a deletion.
+- A filter typed for an export or for Forget is recorded only if it is a name of this install (an event type of the schema, a
+  node or sensor with stored events, a zone that a camera reported or that an event of the range is in). Anything else is
+  recorded as `true`, because the box takes any text and an audit record outlives every deletion.
+- A day of the site never includes an event of another date. Where the clocks went back over midnight (St. John's until 2011),
+  no single range is exactly the day: the hour in which both dates occur then belongs to neither day in the history, an
+  export or a deletion, and is reached with a range over both days, or with `since` and `until`.
 - The browser's address bar holds the day and filters of the history. Signing out clears it, and entries of an earlier
   sign-in are not followed; the browser's own history list may still name them, as for any site.
 - Settings pushed from the dashboard are limited to switching adapters the node already has and replacing

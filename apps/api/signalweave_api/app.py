@@ -59,7 +59,7 @@ from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import validate_settings
-from signalweave_events.privacy import EVENT_TYPES, redact
+from signalweave_events.privacy import EVENT_TYPES
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -1002,12 +1002,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                when=Depends(period), who=Depends(admin)):
         """The events of a day or range that pass the filters, streamed: a year does not have to fit in memory. The
         audit log gets a record before the first event leaves, and one with the row count when the export is over,
-        `complete` or not."""
-        given = {"node": sel.node, "sensor": sel.sensor, "zone": sel.zone}
-        what = {"by": who["name"], "since": sel.since, "until": sel.until, "format": format,
-                **{k: redact(v)[:64] for k, v in given.items() if v},
-                **({"type": sel.event_type if sel.event_type in EVENT_TYPES else True} if sel.event_type else {}),
-                **({"source": "simulated" if sel.synthetic else "real"} if sel.synthetic is not None else {})}
+        `complete` or not. If events are deleted before they were read, the answer breaks off (409 if none has left
+        yet), so what was received does not look whole."""
         # a connection of its own: it is used after this function has returned
         c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
         sent = {"rows": 0, "complete": False}
@@ -1025,6 +1021,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 c.close()
 
         try:
+            what = {"by": who["name"], "since": sel.since, "until": sel.until, "format": format,
+                    **privacy_surface.recorded_filters(c, since=sel.since, until=sel.until, node=sel.node,
+                                                       sensor=sel.sensor, zone=sel.zone),
+                    **({"type": sel.event_type if sel.event_type in EVENT_TYPES else True} if sel.event_type else {}),
+                    **({"source": "simulated" if sel.synthetic else "real"} if sel.synthetic is not None else {})}
             batches = history.batches(c, sel)
             head = next(batches, None)  # a store that cannot be read is an error answer, not a cut-off file
             c.audit(now(), "data.export_started", what)

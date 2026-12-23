@@ -752,7 +752,7 @@ that could start collection (ADR-0010).
    with a wrong clock cannot escape it). Audit-stage events, `audit.*` events and the operating records
    (`sensor.health`, `node.status`, `sensor.adapter`, `sensor.zones`, `node.command`; no data about people, and
    monitoring and the sensor lists read them) are never deleted by it; the audit log records
-   `privacy.forgotten` with the filter and the count. The existing `/api/delete` stays.
+   `privacy.forgotten` with the filter (`true` for a name that is not one of this install) and the count. The existing `/api/delete` stays.
 
 **Not built.** The login-free notice page and first-run all-off screen (privacy-consent-5, -7: owner decision). Core
 does not know which sensors "need" consent; the dashboard suggests a deadline for gps, wifi, ble, presence and camera

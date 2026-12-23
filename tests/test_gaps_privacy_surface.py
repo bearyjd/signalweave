@@ -519,6 +519,15 @@ def test_a_level_that_is_the_current_one_lowers_nothing_and_a_bad_one_is_refused
     assert ps.level_preview(core, "minimal", T0)["lowers"] is False
 
 
+def test_a_forget_that_matches_nothing_does_not_record_what_was_typed(core):
+    put(core, "n1", "wx", "weather.observation", T0, {"temp_c": 1.0}, zone="yard")
+    ps.forget(core, d(5), "ann", expect=0, sensor="sw-test-1", zone="yard")
+    ps.forget(core, d(5), "ann", expect=0, sensor="wx", zone="SW TEST 1", since=format_ts(T0))
+    ps.forget(core, d(5), "ann", expect=0, sensor="wx", since=format_ts(d(4)))
+    got = [(x["sensor"], x["zone"]) for _, k, x in core.audit_log() if k == "privacy.forgotten"]
+    assert got == [(True, "yard"), ("wx", True), ("wx", None)]
+
+
 def test_a_level_change_records_who_with_a_cut_name_and_what_it_will_delete(core):
     aged_events(core, 60)
     out = ps.set_retention_level(core, "minimal", T0, "a" * 70, confirm=True, expect=4, as_of=format_ts(T0))
