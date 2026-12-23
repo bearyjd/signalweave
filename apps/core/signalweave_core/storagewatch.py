@@ -186,6 +186,7 @@ class LossClock:
 
     def __init__(self, core: Any, clock: Callable[[], float] = _since_boot):
         self.core, self._clock = core, clock
+        core.loss_clock = self  # for `note_losses`
         self._from: datetime | None = None  # when core started, by the clock as it is now
         self._at: datetime | None = None  # the last look, by both clocks
         self._ticks = 0.0
@@ -229,6 +230,10 @@ def note_losses(core: Any, event: dict[str, Any], now: datetime) -> None:
     lost, damaged, install = (max(0, int(meta[k] or 0)) for k in ("events_lost", "spool_damaged", "instance"))
     if not lost and not damaged:
         return
+    # The clock may have been set since the last check, or a correction may have failed. A time noted now would then be
+    # moved with the older ones. If it fails again nothing is noted, and the node's next report has the same totals.
+    if (loss_clock := getattr(core, "loss_clock", None)) is not None:
+        loss_clock.check(now)
     key = LOSS_KEY + event["node_id"]
     row = core.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     state = _state(row[0] if row else None)
