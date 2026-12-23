@@ -15,7 +15,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Iterator, NamedTuple
 
-from .service import CoreService, _only, sort_key
+from .service import CoreService, _only, _without, sort_key
 
 BATCH = 1000  # events read at a time for an export
 
@@ -30,7 +30,8 @@ class EventsDeleted(RuntimeError):
 @dataclass(frozen=True)
 class Selection:
     """Events with since <= time < until (RFC 3339 UTC) that pass every filter given. `exclude`: event type prefixes
-    that are left out whatever the filters say, so that asking for one gives the same as asking for nothing stored."""
+    that are left out whatever the filters say, so that asking for one gives the same as asking for nothing stored.
+    `zones`: the only (node, sensor, zone) whose events count, in order, beside those that name no zone; None: all."""
     since: str
     until: str
     event_type: str | None = None
@@ -39,6 +40,7 @@ class Selection:
     zone: str | None = None
     synthetic: bool | None = None
     exclude: tuple[str, ...] = ()
+    zones: tuple[tuple[str, str, str], ...] | None = None
 
     def where(self, after: tuple[str, int] | None = None, newest_first: bool = False) -> tuple[str, list[Any]]:
         """The condition, and what fills it in. `after`: only what follows this (ts, row) in the reading order. It takes
@@ -61,10 +63,8 @@ class Selection:
             if value is not None:
                 q += f" AND {column}=?"
                 args.append(value)
-        for hidden in self.exclude:
-            q += " AND substr(event_type, 1, ?)!=?"
-            args += [len(hidden), hidden]
-        return q + _only(self.synthetic), args
+        only, names = _without(self.exclude, self.zones)
+        return q + only + _only(self.synthetic), args + names
 
 
 class Position(NamedTuple):

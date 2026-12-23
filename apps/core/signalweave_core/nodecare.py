@@ -11,6 +11,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import conforming
 
 from .attention import Attention
+from .service import Zones, _in_zones
 from .storagewatch import stored_fault
 
 CELL_MIN = 15
@@ -31,22 +32,25 @@ def _state(body: str) -> str:
     return "ok" if state == "recovered" else state if state in _WORSE else "unknown"
 
 
-def timeline(core: Any, now: datetime) -> dict[str, Any]:
+def timeline(core: Any, now: datetime, *, exclude: tuple[str, ...] = (),
+             zones: Zones | None = None) -> dict[str, Any]:
     """96 cells of 15 minutes ending with the one `now` is in. An edge sends health when the state changes and a
     heartbeat for each working or disabled sensor every 5 minutes, so a cell shows the last state reported (the worst
     of those in it) while core heard the sensor itself, and "silent" when it did not. A failure is the exception: an
     edge stops sending for a failed sensor, so the failure stays shown while core hears the node. A backlog delivered
-    late counts when it arrived."""
+    late counts when it arrived. `exclude`, `zones`: as for `CoreService.events`; that core heard the node is told."""
     step = timedelta(minutes=CELL_MIN)
     aligned = now.replace(minute=now.minute - now.minute % CELL_MIN, second=0, microsecond=0)
     start = aligned - step * (CELLS - 1)
     mark, top = format_ts(start)[:19], format_ts(now)[:19]
-    db = core.db
+    db, (only, names) = core.db, _in_zones(zones)
     heard: dict[tuple[str, str | None], set[int]] = {}  # (node, sensor) and (node, None) -> cells core heard it in
     recent = format_ts(now - HEARD_LATELY)[:16]
     for node, sensor, kind, minute in db.execute(
             "SELECT DISTINCT node_id, sensor_id, event_type, substr(received_at, 1, 16) FROM events "
-            "WHERE substr(received_at, 1, 19) >= ? AND substr(received_at, 1, 19) <= ?", (mark, top)):
+            f"WHERE substr(received_at, 1, 19) >= ? AND substr(received_at, 1, 19) <= ?{only}", (mark, top, *names)):
+        if kind not in _NODE_ONLY and kind.startswith(exclude):
+            continue
         cell = _cell_of(minute + ":00", start)
         # a description, a zone list or a supervisor report is sent for a dead sensor too: it proves the node only
         keys = [(node, None)] if kind in _NODE_ONLY else [(node, None), (node, sensor)]
@@ -63,7 +67,7 @@ def timeline(core: Any, now: datetime) -> dict[str, Any]:
         reports.setdefault((node, sensor), {}).setdefault(_cell_of(at, start), []).append(_state(body))
     ids = _sensor_ids(core)
     sensors = []
-    for key, info in core.sensor_status(now).items():
+    for key, info in core.sensor_status(now, exclude=exclude, zones=zones).items():
         node = info["node_id"]
         sensor = ids.get((node, key), key)
         before = db.execute(
