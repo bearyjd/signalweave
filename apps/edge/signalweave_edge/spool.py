@@ -39,6 +39,7 @@ OUTCOMES = ("accepted", "duplicate", "rejected")  # what core's acknowledgement 
 FAULT_TEXT = {"full": "there is no space left for the spool", "unwritable": "the spool cannot be written",
               "damaged": "the spool is damaged and cannot be set aside"}
 SQLITE_ERROR, SQLITE_CORRUPT, SQLITE_FULL, SQLITE_NOTADB = 1, 11, 13, 26
+PART = "-part"  # at the end of the name of a damaged file whose journal has yet to follow it
 WAL_HEADER = 32  # bytes: a journal that is no longer than this holds no event
 
 
@@ -95,7 +96,6 @@ class Spool:
         self._done_to = 0  # every unfinished row up to this one is done in `_late`: `pending` starts after it
         self._rows = 0
         self._retry_at = 0.0
-        self._half: str | None = None  # the new name of a damaged file whose journal could not follow it
         self._unread = False  # reading failed: nothing is written until all that waits can be read again
         self._finished_since_trim = 0
         self._checkpointed = time.monotonic()
@@ -104,6 +104,8 @@ class Spool:
 
     # -- the file ----------------------------------------------------------------------------------------
     def _open(self) -> None:
+        if self.path != ":memory:" and self._unfinished():
+            raise Damaged("a damaged file was not completely set aside")  # `_rename_damaged` goes on with it
         if self.path != ":memory:" and not _size(self.path) and _size(f"{self.path}-wal") > WAL_HEADER:
             raise Damaged("the file is empty and its journal is not")  # SQLite would delete the journal
         self.db = sqlite3.connect(self.path)
@@ -120,7 +122,6 @@ class Spool:
                 self.db.execute(f"ALTER TABLE spool ADD COLUMN {column} {kind}")
         self.db.execute("CREATE INDEX IF NOT EXISTS ix_spool_sent ON spool(sent, seq)")
         (self._rows,) = self.db.execute("SELECT COUNT(*) FROM spool").fetchone()
-        self._half = None
 
     def _close(self, *, damaged: bool = False) -> None:
         db, self.db = self.db, None
@@ -180,44 +181,50 @@ class Spool:
             self._done_to = self._rows = 0
             self._unread = False
 
+    def _unfinished(self) -> str | None:
+        """The new name of a damaged file that was not completely set aside, by a rename that failed or a process that
+        was killed."""
+        return next((name for name in self._aside_names() if os.path.lexists(name + PART)), None)
+
+    def _aside_names(self) -> list[str]:
+        return [f"{self.path}.damaged-{n}" for n in range(1, self.MAX_ASIDE + 1)]
+
     def _rename_damaged(self) -> bool:
-        """The file and its journal go together or not at all. The file without its journal can look whole, and the
-        events that are only in the journal would be gone without a word. So the file goes first: a journal that is left
-        alone counts as damage (`_open`), whether a rename failed or the process ended between the two."""
+        """The file and its journal stay a pair. The file without its journal can look whole, and the events that are
+        only in the journal would be gone without a word. So the file goes first, under a name that says that its
+        journal is still to come (`PART`), and gets its last name when that is there. As long as that name exists no new
+        file is started (`_open`), so a journal without a file belongs to it for certain."""
         if self.path == ":memory:":
             return True
-        parts = ("", "-wal", "-shm")
-        there = [p for p in parts if os.path.lexists(self.path + p)]
-        half, self._half = self._half, None
-        if half and any(os.path.lexists(half + p) for p in there):  # not what is missing from that set
-            half = None
-        name = half or next((name for name in (f"{self.path}.damaged-{n}" for n in range(1, self.MAX_ASIDE + 1))
-                             if not any(os.path.lexists(name + p) for p in parts)), None)
+        there = [p for p in ("-wal", "-shm") if os.path.lexists(self.path + p)]
+        begun = name = self._unfinished()
+        if begun:  # a file that is there again was started by an older version, which does not know that name
+            there = [p for p in there if not os.path.lexists(self.path) and not os.path.lexists(name + p)]
+        else:
+            name = next((name for name in self._aside_names()
+                         if not any(os.path.lexists(name + p) for p in ("", "-wal", "-shm"))), None)
         if name is None:
             return False
-        counted, moved = bool(half), []
+        file, counted = not begun and os.path.lexists(self.path), False
         try:
-            for p in there:
+            for p in [""] * file + there:
                 os.chmod(self.path + p, 0o600)
-            if not counted:  # before the first rename: no file may be set aside that nobody hears of
+            if not begun:  # before the first rename: no file may be set aside that nobody hears of
                 self.losses.add(damaged=1)
                 counted = True
+            if file:
+                os.rename(self.path, name + PART)
             for p in there:
                 try:
                     os.rename(self.path + p, name + p)
-                    moved.append(p)
                 except OSError:
                     if p != "-shm":  # that one holds no events, and SQLite makes it again
                         raise
+            if begun or file:
+                os.rename(name + PART, name)
         except OSError as exc:
             log.warning("the damaged spool cannot be set aside: %s", type(exc).__name__)
-            try:
-                for p in moved:
-                    os.rename(name + p, self.path + p)
-            except OSError:  # the next try brings the journal to the file
-                half = name
-            self._half = half
-            if counted and not half:  # nothing was set aside
+            if counted and not os.path.lexists(name + PART):  # nothing has been moved
                 self.losses.add(damaged=-1)
             return False
         self.set_aside += 1

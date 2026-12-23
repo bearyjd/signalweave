@@ -511,49 +511,94 @@ def kept_events(folder):
 
 
 @SQLITE_FILE
-@pytest.mark.parametrize("undo", [True, False], ids=["put back", "not put back"])
-@pytest.mark.parametrize("part", ["", "-wal", "-shm"], ids=["file", "journal", "index"])
-def test_a_set_aside_that_fails_half_way_never_parts_the_file_from_its_journal(tmp_path, monkeypatch, part, undo):
+@pytest.mark.parametrize("fails", ["", "-wal", "-shm", "last"], ids=["file", "journal", "index", "last name"])
+def test_a_set_aside_that_fails_half_way_never_parts_the_file_from_its_journal(tmp_path, monkeypatch, fails):
     path = tmp_path / "spool.db"
     spool_with_a_bad_row(path)
     broken = [True]
-    calls = renames(monkeypatch, lambda a, b: broken[0] and (a == f"{path}{part}" or not undo and b == str(path)))
+    calls = renames(monkeypatch, lambda a, b: broken[0] and (
+        b == f"{path}.damaged-1" if fails == "last" else a == f"{path}{fails}"))
     spool = Spool(str(path))
-    spool.RETRY_S = 0.0
-    assert calls and spool.fault == (None if part == "-shm" else "damaged")
-    assert spool.losses.damaged == (0 if part == "" or part == "-wal" and undo else 1)
+    spool.RETRY_S = spool._retry_at = 0.0
+    assert calls and spool.fault == (None if fails == "-shm" else "damaged")
+    assert spool.losses.damaged == (0 if fails == "" else 1)
     for n in range(3, 6):  # tried again each time, and it fails again
         spool.enqueue(event(n))
     assert spool.backlog() == 3
-    broken[0] = False
-    spool._retry_at = 0.0
+    broken[0], tried = False, len(calls)
+    assert fails == "-shm" or tried >= 4
     spool.enqueue(event(6))
     assert (spool.fault, spool.held, in_file(spool)) == (None, 0, 4)
     assert (spool.set_aside, spool.losses.damaged, spool.state()) == (1, 1, "damaged")
     spool.db.close()
     assert kept_events(tmp_path) == ["fault-event-000001", "fault-event-000002"]
+    assert not list(tmp_path.glob("*-part"))
+
+
+def dying(real, left):
+    def change(*a):
+        if not left[0]:
+            os._exit(9)
+        left[0] -= 1
+        return real(*a)
+    return change
+
+
+def start_and_die(path, step):
+    """Start an edge's spool in a process of its own that is killed just before its change number `step` of the disk.
+    True if it was."""
+    pid = os.fork()
+    if pid:
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 9
+    try:
+        left = [step]
+        for name in ("rename", "chmod", "pwrite"):
+            setattr(os, name, dying(getattr(os, name), left))
+        Spool(str(path))
+    finally:
+        os._exit(0)
 
 
 @SQLITE_FILE
-def test_a_process_that_ends_between_the_two_renames_leaves_a_journal_that_is_kept_and_counted(tmp_path, monkeypatch):
-    path = tmp_path / "spool.db"
-    spool_with_a_bad_row(path)
-
-    class Killed(BaseException):
-        pass
-
-    def dies(a, b):
-        if a.endswith("-wal"):
-            raise Killed
-    with monkeypatch.context() as m:
-        renames(m, dies)
-        with pytest.raises(Killed):
-            Spool(str(path))
-    assert LossRecord(f"{path}.losses").damaged == 1
-    if hasattr(sqlite3.Connection, "setconfig"):  # else closing has written the journal into the file
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("then", [None, 0, 1, 2, 3, 4, 5])
+def test_an_edge_killed_at_any_step_of_a_set_aside_leaves_one_copy_that_can_be_read(tmp_path, then):
+    """`then`: the start after it is killed too, at that step."""
+    killed = 0
+    for step in range(30):
+        folder = tmp_path / str(step)
+        folder.mkdir()
+        path = folder / "spool.db"
+        spool_with_a_bad_row(path)
+        (folder / "spool.db-shm").write_bytes(b"\0" * 32768)
+        LossRecord(f"{path}.losses")
+        if not start_and_die(path, step):
+            break
+        killed += 1
+        if then is not None:
+            start_and_die(path, then)
         spool = Spool(str(path))
-        assert (spool.set_aside, spool.losses.damaged) == (1, 2)
-        assert b"fault-event-000001" in (tmp_path / "spool.db.damaged-2-wal").read_bytes()
+        spool.enqueue(event(3))
+        assert [json.loads(p)["event_id"] for _, p in spool.pending()] == ["fault-event-000003"], step
+        spool.db.close()
+        assert sorted(p.name for p in folder.glob("*.damaged-*") if not p.name.endswith("-shm")) == [
+            "spool.db.damaged-1", "spool.db.damaged-1-wal"], step
+        assert kept_events(folder) == ["fault-event-000001", "fault-event-000002"], step
+        # each start that was killed between the count and the first rename counts once more; never none
+        again = 0 if then is None else 1
+        assert 1 <= LossRecord(f"{path}.losses").damaged <= 2 + again, step
+    assert killed >= 8  # three modes, the counts and four names
+
+
+@SQLITE_FILE
+def test_a_copy_that_was_not_finished_does_not_take_the_journal_of_a_newer_spool(tmp_path):
+    """An older version that ran in between does not know the name, and has started a new file."""
+    path = tmp_path / "spool.db"
+    killed_edge(path)
+    (tmp_path / "spool.db.damaged-1-part").write_bytes(b"garbage" * 1000)
+    spool = Spool(str(path))
+    assert (spool.fault, spool.backlog(), spool.set_aside, spool.losses.damaged) == (None, 30, 1, 0)
+    assert sorted(p.name for p in tmp_path.glob("*.damaged-*")) == ["spool.db.damaged-1"]
 
 
 @SQLITE_FILE
