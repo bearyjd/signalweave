@@ -345,6 +345,28 @@ def test_json_stays_json_when_the_choices_cannot_be_used(tmp_path, extra):
     assert plain.getvalue() == doc["error"] + "\n"
 
 
+@pytest.mark.parametrize("extra", [["--reissue-certs", "--env-file", "{dir}"], ["--profile", "{dir}"],
+                                   ["--reissue-certs", "--env-file", "{binary}"], ["--env-file", "{dir}"],
+                                   ["--secrets", "{binary}"], ["--core-db", "{dir}", "--node", "porch"]])
+def test_json_is_a_document_whatever_file_is_given(tmp_path, extra):
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "binary").write_bytes(b"\xff\xfe\x00=")
+    extra = [x.format(dir=tmp_path / "dir", binary=tmp_path / "binary") for x in extra]
+    h, out = FakeHost(tmp_path), Tty(False)
+    code = si.main(["--check", "--json", "--secrets", str(tmp_path / "s"), *extra], host=h, out=out)
+    doc = json.loads(out.getvalue())
+    assert code == (not doc["ok"]) and str(tmp_path) not in out.getvalue()
+
+
+def test_json_is_a_document_when_a_check_breaks(tmp_path, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("/a/secret/path")
+    monkeypatch.setattr(si, "preflight", broken)
+    out = Tty(False)
+    assert si.main(["--check", "--json"], host=FakeHost(tmp_path), out=out) == 1
+    assert "could not be made" in json.loads(out.getvalue())["error"] and "/a/" not in out.getvalue()
+
+
 @needs_openssl
 def test_a_full_stack_whose_edge_does_not_run_is_not_a_success(tmp_path):
     h = FakeHost(tmp_path)
