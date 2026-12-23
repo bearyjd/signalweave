@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import subprocess
+import tempfile
 from pathlib import Path
 
 NODE_RE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
@@ -58,19 +59,34 @@ def write(path: Path, text: str, mode: int = 0o644) -> None:
     """Write a file; a file that already has this content and mode is left alone (not even its time changes)."""
     if path.exists() and path.read_text() == text and (path.stat().st_mode & 0o777) == mode:
         return
-    path.write_text(text)
-    path.chmod(mode)
+    replace(path, text.encode(), mode)
+
+
+def replace(path: Path, data: bytes, mode: int) -> None:
+    """In one step: a full disk or a kill leaves the file as it was, never half of the new one."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def make_ca(root: Path) -> None:
     if (root / "ca.crt").exists():
         return
     openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-            "-keyout", str(root / "ca.key"), "-out", str(root / "ca.crt"), "-days", "1825",
+            "-keyout", str(root / "ca.key"), "-out", str(root / "ca.crt.new"), "-days", "1825",
             "-subj", "/CN=SignalWeave local CA", "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign")
     (root / "ca.key").chmod(0o600)
-    (root / "ca.crt").chmod(0o644)
+    (root / "ca.crt.new").chmod(0o644)
+    os.replace(root / "ca.crt.new", root / "ca.crt")  # last: while it is missing, all of this is done again
 
 
 def make_cert(root: Path, name: str, hosts: list[str]) -> None:
@@ -91,13 +107,14 @@ def make_cert(root: Path, name: str, hosts: list[str]) -> None:
             "-keyout", str(root / f"{name}.key"), "-out", str(root / f"{name}.csr"), "-subj", f"/CN={hosts[0]}")
     openssl("x509", "-req", "-in", str(root / f"{name}.csr"), "-CA", str(root / "ca.crt"),
             "-CAkey", str(root / "ca.key"), "-CAcreateserial", "-days", "825", "-extfile", str(ext),
-            "-out", str(root / f"{name}.crt"))
+            "-out", str(root / f"{name}.crt.new"))
     for p in (ext, root / f"{name}.csr"):
         p.unlink()
     if (root / "ca.srl").exists():
         (root / "ca.srl").chmod(0o600)  # openssl makes it with the umask's mode
     (root / f"{name}.key").chmod(0o644)  # see module docstring
-    (root / f"{name}.crt").chmod(0o644)
+    (root / f"{name}.crt.new").chmod(0o644)
+    os.replace(root / f"{name}.crt.new", root / f"{name}.crt")
 
 
 def init(root: Path, nodes: list[str], hosts: list[str]) -> None:
