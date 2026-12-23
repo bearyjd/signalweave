@@ -174,6 +174,13 @@ Home Assistant and any tool of yours its own account, and do not run a second co
 id. On upgrade, core's MQTT session id changes from `sw-core` to `core`; the old persistent session stays on
 the broker until it expires (7 days) and the edges re-send anything unacknowledged, so nothing is lost.
 
+**An account for a tool of your own.** Add a line to `secrets/passwd` (made with `mosquitto_passwd`) and its rules to
+`secrets/acl` (`user <name>`, then `topic read ...`), and restart the broker. Choose a name that no node has. `init_secrets.py`,
+`signalweave_init.py` and an upgrade add to these two files only what is missing, and keep every other line. That includes the
+rules this version needs: one that you took out comes back. `--revoke <id>` takes out the account of that node and all rules below
+its name. The broker's configuration (`infrastructure/docker/mosquitto.secure.conf`) belongs to the source tree: no command writes to
+it, but it is not in a backup either, so keep a change of your own in git.
+
 **Two edges with one node id** (a copied configuration, or a stolen password). Both ends say so; neither is blocked:
 - The dashboard's Nodes table reads "two edges are using this node id" and the audit log records `node.conflict`
   (at most hourly). It needs each edge's report to get through a few times, about 15 minutes, and clears 30
@@ -417,7 +424,7 @@ nodes". A command that is not answered within an hour expires.
   result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
   sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
 - **Upgrading a deployment from before the command keys:** `scripts/server_upkeep.py upgrade` does this step. By hand: run `scripts/init_secrets.py secrets` again on the server (it only adds
-  the new keys and ACL lines), then restart the broker and recreate core and the API. Core now mounts
+  the new keys and ACL lines; a node password whose file you deleted here is made anew, which the upgrade command does not do), then restart the broker and recreate core and the API. Core now mounts
   `secrets/commands`, so it will not start until that directory exists.
 - **Turn it on for a node:** copy `secrets/commands/<node>.key` to that node and start it with
   `SW_COMMAND_KEY=<path to that file>`. Without it the node takes no settings from the server, which is the
@@ -483,7 +490,7 @@ during one walk.
   treat it as experimental until a real walk has been recorded in research/HARDWARE-BENCHMARKS.md.
 
 ## Home Assistant
-Start core with `SW_HOMEASSISTANT=1`. In Home Assistant add the MQTT integration: broker = the server,
+Start core with `SW_HOMEASSISTANT=1`, as a line in `signalweave.env`. In Home Assistant add the MQTT integration: broker = the server,
 port 8883, user `homeassistant`, password from `secrets/homeassistant.password`, and under advanced
 settings a custom CA certificate, `secrets/ca.crt`. Checked once against Home Assistant 2026.12.2 on
 the same container network: counts and a presence entity appeared, updated, and the presence entity
@@ -857,7 +864,7 @@ A restore goes into a project, secrets directory and settings file that do not e
    **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
    `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
    A path in the settings file that lay in the old secrets directory, such as `SW_COMMAND_KEY`, points into the new one afterwards. Any other
-   path is kept, and the output names it: that file is not in the backup. Paths are read as compose reads them (`~`, or below the source tree);
+   path is kept, and the output names it. The backup records which they are. Paths are read as compose reads them (`~`, or below the source tree);
    a link is not followed, so a path that reaches the directory through one counts as another path.
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
    name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
@@ -881,7 +888,7 @@ leaves a stopped server stopped. Nothing is confirmed after it, so nothing is lo
 
 1. Update the source tree (`git pull` or a checkout of the version). Do not run `podman-compose build`.
 2. `python3 scripts/server_upkeep.py upgrade --dry-run`, then without `--dry-run`. It builds `signalweave:<version>-<commit>` while the
-   server runs, stops core and the dashboard, makes a backup as above, adds missing secret files, writes `SW_IMAGE` to
+   server runs, stops core and the dashboard, makes a backup as above, adds missing secret files and broker rules (yours stay), writes `SW_IMAGE` to
    `signalweave.env`, starts the new image and waits (`--wait`, 180 seconds) until core and the dashboard are healthy **and** the
    running dashboard service reports the new version. The first start after a schema change can take longer on a large database.
 3. Check the version on the dashboard (Admin, Storage, "Software version") and that the nodes report.
@@ -892,6 +899,8 @@ leaves a stopped server stopped. Nothing is confirmed after it, so nothing is lo
 upgrade from such a version.
 
 Always start the stack with `--env-file signalweave.env` from then on: without it compose uses `signalweave:local`, the old code.
+`signalweave_init.py` and `server_upkeep.py` go by the settings file alone. A setting (`SW_...`) in the shell or in a file `.env` is not used,
+and they name it. When you type a compose command yourself, a variable of the shell wins over the file: `unset` it first.
 
 An image named after a version is used only if it says itself that it is that version, also with `--image`; one that does not is built anew
 (without `--image`, and without podman's cache). If the upgrade fails before the new version was started, for example because the disk is

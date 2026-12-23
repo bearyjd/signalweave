@@ -199,6 +199,12 @@ class Config:
         return self.env_file or self.root / "signalweave.env"
 
 
+def command_env(env: dict[str, str] | None) -> dict[str, str] | None:
+    """The environment of a command that gets settings: these, and no SW_ variable of the shell. To compose the shell
+    counts for as much as they do, and then it would act on another image or directory than was checked."""
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("SW_")}, **env} if env else None
+
+
 class Host:
     """Everything the preflight learns from the machine goes through here, so tests can fake it. All reads."""
 
@@ -213,7 +219,7 @@ class Host:
             return None
         try:
             done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input, check=False,
-                                  env={**os.environ, **env} if env else None, cwd=cwd)
+                                  env=command_env(env), cwd=cwd)
         except (OSError, subprocess.SubprocessError):
             return None
         return done.returncode, (done.stdout or "") + (done.stderr or "")
@@ -668,8 +674,20 @@ def kept_ports(path: Path) -> dict[str, int]:
             if re.fullmatch(r"[0-9]{1,5}", env.get(k, "")) and 1 <= int(env[k]) <= 65535}
 
 
+def not_used(root: Path, env: dict[str, str], path: Path) -> str:
+    """A line for settings of compose that the shell or a file .env has, and the settings file has not or otherwise."""
+    dotenv = root / ".env"
+    given = (read_env(dotenv) if dotenv.is_file() else {}) | os.environ
+    known = re.findall(r"\$\{(SW_\w+)", (root / "compose.secure.yml").read_text())
+    names = sorted({k for k in known if k in given and given[k] != env.get(k)})
+    return "" if not names else (f"  Not used: {', '.join(names)}, set in this shell or in {dotenv}. Only {path} "
+                                 "counts: what is meant has to be in it.\n")
+
+
 def compose(host: Host, eng: tuple[str, list[str]], cfg: Config, *args: str, env: dict[str, str]):
-    cmd = [*eng[1], "-p", cfg.project, "-f", str(cfg.root / "compose.secure.yml"), "--profile", cfg.profile, *args]
+    # with --env-file, the file .env in the source tree is not read
+    cmd = [*eng[1], "--env-file", os.devnull, "-p", cfg.project, "-f", str(cfg.root / "compose.secure.yml"),
+           "--profile", cfg.profile, *args]
     return host.run(cmd, timeout=1800, env=env, cwd=cfg.root)
 
 
@@ -783,6 +801,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     zone_now = read_env(cfg.env_path).get("SW_TIMEZONE")
     out.write(f"  site time zone:           {zone_now or 'UTC'}" + (" (changed)" if zone_changed else "")
               + ("\n" if zone_now else "; set it with --timezone, for example --timezone Europe/Berlin\n"))
+    out.write(not_used(cfg.root, read_env(cfg.env_path), cfg.env_path))
     if cfg.retention and (not start or not eng):
         out.write("  retention days:           not applied (the stack is not started); run this again once it runs\n")
     if not start or not eng:

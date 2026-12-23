@@ -689,6 +689,36 @@ def test_the_image_of_a_settings_file_made_meanwhile_counts(tmp_path, monkeypatc
     assert si.read_env(path)["SW_TIMEZONE"] == "Europe/Berlin"
 
 
+def compose_that_writes_down(tmp_path, monkeypatch):
+    """A real podman-compose on PATH, which notes its arguments and the settings that reach it."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "podman-compose").write_text(f"#!/bin/sh\n{{ echo \"$@\"; env | grep ^SW_; }} >> {tmp_path}/seen\n")
+    (tools / "podman-compose").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    return tmp_path / "seen"
+
+
+@needs_openssl
+def test_the_settings_of_the_shell_do_not_reach_compose_and_are_named(tmp_path, monkeypatch):
+    """Else the check would look at one image and the build would give another one its name."""
+    seen, h = compose_that_writes_down(tmp_path, monkeypatch), FakeHost(tmp_path)
+    monkeypatch.setenv("SW_IMAGE", "signalweave:1-abc")
+    monkeypatch.setenv("SW_HOMEASSISTANT", "1")
+    monkeypatch.setenv("SW_NOT_OF_COMPOSE", "1")
+    monkeypatch.setattr(si, "image_exists", lambda *_: False)
+    monkeypatch.setattr(h, "which", lambda name: None if name not in h.tools else str(tmp_path / "tools" / name))
+    fake = h.run
+    monkeypatch.setattr(h, "run", lambda cmd, *a, **k: fake(cmd, *a, **k) if cmd[0] != "podman-compose" else (
+        si.Host.run(h, cmd, *a, **k), fake(cmd, *a, **k))[1])
+    code, text = init_cli(h, tmp_path)
+    noted = seen.read_text()
+    assert code == 0 and " build" in noted and " up -d" in noted, text
+    assert "1-abc" not in noted and "SW_HOMEASSISTANT" not in noted and "SW_API_PORT=8443" in noted
+    assert all(ln.startswith("--env-file /dev/null ") for ln in noted.splitlines() if " -p " in ln)
+    assert "SW_HOMEASSISTANT, SW_IMAGE" in text and "SW_NOT_OF_COMPOSE" not in text
+
+
 @pytest.mark.parametrize("target", ["gone.env", "signalweave.env", "."])
 @pytest.mark.parametrize("extra", [(), ("--reissue-certs",)])
 def test_a_settings_path_that_is_no_file_is_said_before_anything_is_made(tmp_path, target, extra):
