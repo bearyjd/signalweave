@@ -835,8 +835,26 @@
   listed, not repeated.
 - Limit: if the old version cannot check the database after a failed upgrade, the server stays stopped (exit status 3) until a person runs the
   `rollback` command it prints.
-- [ ] Close the gap of a few instructions between the backup and the switch of an upgrade, in which a signal would leave the server stopped (seen in
-  the code, not reproduced).
+- [x] Close the gap of a few instructions between the backup and the switch of an upgrade. Signals are only noted by their handlers now and acted on
+  between commands, never on the way back. Tested with a signal at every step of backup, upgrade, rollback and restore (faked podman).
+- [x] Found and fixed in the third outside review: a signal while an upgrade said that it was going back left the failed version running, with "the server
+  is as it was". That sentence is printed only after the containers and the settings file were compared with before; otherwise exit status 3.
+- [x] Found and fixed in the third outside review: a restore, upgrade, rollback or `signalweave_init.py --stack full` did not notice an edge in the same
+  stack that did not start, and going back could leave that edge out.
+- [x] Found and fixed in the third outside review: a failed look at the containers left an empty backup directory; `--check --json` printed plain text for
+  an unusable time zone, retention or profile (now `error` in the document); the edge drills did not notice a spool that drops events without a word.
+- [x] Found and fixed in the fourth outside review: a journal frame is taken for an older journal's only if its salts can be older; a rollback of a stack that
+  was taken down follows the profile in the backup; an unhealthy server always means status 3, with every failure named; a restore uses the recorded image
+  under any name; the damaged-spool drill counts the events in the file that is set aside; `--check --json` answers with a document whatever fails first.
+  Combinations of containers, backup and arguments, and pairs of failures, are tested with a faked podman only.
+- [x] Found and fixed in the fifth outside review: an image named after a version is used only if it says itself that it is that version; a failure before
+  anything was changed, such as a settings file that cannot be written, starts the containers that ran again; nested secret directories are restored; logs
+  are said to be kept only if they are; the damaged-spool drill compares whole payloads. Each disk write of the script is refused in turn in the tests.
+- [ ] If the settings file cannot be written after a rollback put the snapshot in place, core stays stopped with status 3: say how to go on, and test it.
+- [ ] Run `tests/server_upkeep_smoke.sh` with a rollback after `down` of a full stack and a restore whose image name has moved.
+- [ ] A tool that brings the events of a damaged spool back into the queue.
+- Limit: a last journal frame damaged in its page and its salts so that it looks one generation older cannot be recognised without the `-shm` file.
+- Limit: whether the edge runs is read once. One that starts and crashes again right away can pass.
 - [ ] Owner decision: the rootless stack does not start after a host reboot. podman's `podman-restart.service` starts only the policy `always`, and
   compose uses `unless-stopped`. Documented. The example user unit is untested.
 - [x] Found and fixed in two outside reviews: `recover` passed a cut-off end of the `-wal` file as an ordinary unfinished write. Any frame after the last
@@ -891,6 +909,11 @@
   without `as_of` is refused; a day whose midnight falls in a clock change holds no instant of another date.
 - [x] Second round: an edge killed while it sets a damaged spool aside finishes the same pair at the next start; a loss noted while a clock correction
   waits is no longer moved by it.
+- [x] Third outside review: finishing an interrupted set-aside never replaces another damaged spool, also after an older version ran in between; a node's
+  loss report and the loss are stored in one commit, so a last report cannot be confirmed without its loss.
+- [x] Fourth outside review: a damaged spool that has its final name counts as set aside even if the empty marker that reserved the number cannot be removed.
+- [ ] A set-aside interrupted in an older edge version right after one interrupted in this version can pair a journal with the wrong damaged file (nothing
+  is overwritten). Checking that the journal fits the file would show it.
 - Limit: an export breaks off, though nothing is missing, when the newest matching event is deleted after it was read. Export again.
 - [ ] Run the export-with-deletion check on PostgreSQL (by design only so far).
 - [ ] `local_hour_span` for hour 0 where the clocks go back over midnight (analytics only, no current zone known).

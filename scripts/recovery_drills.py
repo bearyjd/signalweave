@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import queue
 import random
 import resource
@@ -99,6 +100,18 @@ def fill(spool: Spool, count: Count, first: int, n: int) -> None:
     for e in events(first, n):
         spool.enqueue(e)
         count.offered.add(e.event_id)
+
+
+def record(spool: Spool, note) -> Spool:
+    """Tell `note` the id of every event that the node hands to the spool. What is still in the spool later cannot
+    show what the spool lost."""
+    enqueue = spool.enqueue
+
+    def noted(e) -> None:
+        enqueue(e)
+        note(e.event_id)
+    spool.enqueue = noted
+    return spool
 
 
 def receive(core: CoreService, payload: bytes) -> str | None:
@@ -394,6 +407,7 @@ def edge_killed(tmp: Path, c: Count) -> None:
         check(code == (0 if last else -9), f"the edge process ended with status {code}")
         committed, unsent = spool_state(path, tmp / f"look-{round_no}")
         check(c.offered < committed, "an event left the spool, or this life of the edge wrote none")
+        check(set(Path(f"{path}.written").read_text().split()) <= committed, "the spool lost an event it had taken")
         c.offered |= committed
         with_backlog += not last and unsent > 0
     check(unsent == 0, f"{unsent} events still wait in the spool")
@@ -443,7 +457,9 @@ class PipeTransport(Transport):
 
 def edge_child(path: str, round_no: int, mode: str) -> None:
     instance, _ = load_instance(f"{path}.instance")
-    node = edge_node(Spool(path), PipeTransport(), instance)
+    written = os.open(f"{path}.written", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    spool = record(Spool(path), lambda event_id: os.write(written, f"{event_id}\n".encode()))
+    node = edge_node(spool, PipeTransport(), instance)
     node.start()
     at = NOW - timedelta(days=KILLS + 2 - round_no)  # each life has its own day, so it makes new events
     while mode == "write":
@@ -456,11 +472,18 @@ def edge_child(path: str, round_no: int, mode: str) -> None:
         pause.wait(0.05)
 
 
+def readable_events(path: Path, payloads: dict[str, str]) -> set[str]:
+    """Which of these events are whole in a damaged spool or its journal, as text: its tables cannot be asked any
+    more."""
+    raw = b"".join(p.read_bytes() for p in (path, Path(f"{path}-wal")) if p.exists())
+    return {event_id for event_id, payload in payloads.items() if payload.encode() in raw}
+
+
 def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
     """A spool that fails while the edge runs and the network is down: it goes on, and everything it still has reaches
     core once the fault is over."""
     path, core = tmp / "spool.db", open_core(tmp / "core.db")
-    spool, transport = Spool(str(path)), MemoryTransport()
+    spool, transport = record(Spool(str(path)), c.offered.add), MemoryTransport()
     spool.RETRY_S = 0.0
     transport.up = False
     node, minute = edge_node(spool, transport), iter(range(200))
@@ -470,7 +493,7 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
             node.tick(NOW - timedelta(hours=4) + timedelta(minutes=m))
 
     ticks(3)
-    before = waiting(spool)
+    before = {json.loads(payload)["event_id"]: payload for _, payload in spool.pending(limit=100_000)}
     if fault == "full":
         spool.db.execute(f"PRAGMA max_page_count={spool.db.execute('PRAGMA page_count').fetchone()[0]}")
         ticks(60)
@@ -481,15 +504,15 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
     else:
         spool.db.close()
         damage(path, "spool")  # what a restart finds
-        spool = node.spool = Spool(str(path))
+        left = readable_events(path, before)
+        check(bool(left), "the damage left no event, so the drill proves nothing")
+        spool = node.spool = record(Spool(str(path)), c.offered.add)
         ticks(60)
     held = spool.held
     check(spool.state() == {"full": "full", "disk": "unwritable"}.get(fault, "damaged"), "the fault was not noticed")
     check(held > 0 if fault != "damaged" else spool.set_aside == 1, "nothing was held, so the drill proved nothing")
-    c.offered = waiting(spool) | before
     check(len(c.offered) > len(before) + 60, "the edge stopped sensing")
     ticks(1)
-    c.offered |= waiting(spool)
     check(not spool.held and spool.losses.lost == 0, "events are still held, or were dropped")
     deliver(core, spool, c)
     c.stored = stored(core)
@@ -498,8 +521,10 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
     if fault == "damaged":
         kept = Path(f"{path}.damaged-1")
         check(kept.stat().st_mode & 0o777 == 0o600, "the damaged file is not private")
-        check(c.offered - c.stored <= before, "an event from after the damage is missing")
-        c.note = f"the edge kept running on a new file; {len(before)} events stay in the damaged one, which is kept"
+        check(c.offered - c.stored <= set(before), "an event from after the damage is missing")
+        check(readable_events(kept, before) == left, "events that the damaged file still held are gone")
+        c.note = (f"the edge kept running on a new file; the damaged one is kept, with {len(left)} of its "
+                  f"{len(before)} events still in it")
         return
     check(c.stored == c.offered, "core does not hold every event")
     c.note = f"the edge kept running; {held} events held in memory, all delivered"

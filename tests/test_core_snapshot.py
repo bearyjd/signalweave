@@ -519,6 +519,86 @@ def test_a_transaction_without_its_end_is_a_doubt_when_there_is_no_index(killed,
         assert "Copy the -shm file along" in done.stdout
 
 
+@pytest.mark.parametrize("at, value", [(4, bytes(4)), (4, b"\xff"), (0, bytes(4)), (16, b"\xff" * 8), (24, b"\xff"),
+                                       (2000, b"\xff"), (8, bytes(4)), (12, bytes(4)), (24, bytes(4096))])
+def test_a_damaged_last_frame_of_full_length_is_a_doubt(killed, at, value):
+    """The commit field, the page number, the checksum, the page, or one of the two salts."""
+    mod, snap, left, wal, target = killed
+    raw = bytearray(wal.read_bytes())
+    start = len(raw) - FRAME + at
+    assert raw[start:start + len(value)] != value
+    raw[start:start + len(value)] = value
+    wal.write_bytes(raw)
+    for args in (("recover", left, target), ("changes", snap, left)):
+        done = run(*args)
+        assert done.returncode == 1 and "INCOMPLETE: the journal (-wal)" in done.stdout
+
+
+@pytest.mark.parametrize("cut", [0, 1, 4096])
+def test_what_an_earlier_journal_left_behind_is_no_doubt(files, tmp_path, cut):
+    """SQLite starts the journal over from its beginning; older frames, with other salts, stay behind the new ones."""
+    mod, source, _ = files
+    core, left = CoreService(str(source), profile="lab"), tmp_path / "left.db"
+    for n in range(8):
+        core.ingest(weather(n), NOW + timedelta(minutes=n))
+    core.db.execute("PRAGMA wal_checkpoint(RESTART)").fetchall()
+    core.ingest(weather(9), NOW + timedelta(minutes=9))
+    for suffix in ("", "-wal"):
+        Path(f"{left}{suffix}").write_bytes(Path(f"{source}{suffix}").read_bytes())
+    core.close()
+    wal = Path(f"{left}-wal")
+    raw = wal.read_bytes()
+    assert raw[-FRAME + 8:-FRAME + 16] != raw[16:24]
+    wal.write_bytes(raw[:len(raw) - cut])
+    assert mod.recover(left, tmp_path / "out.db")[1:] == ([], [])
+
+
+@pytest.mark.parametrize("page", ["whole", "damaged"])
+@pytest.mark.parametrize("salts", ["zero", "ones", "one lower and zero", "higher", "one lower"])
+def test_a_last_frame_with_other_salts_is_not_taken_for_an_older_one(files, tmp_path, salts, page):
+    """The last of two settings, in a transaction of one frame and with no -shm. An older frame has a first salt a
+    little lower, a made-up second one, and a checksum that does not go on from the frame before it."""
+    if (salts, page) == ("one lower", "damaged"):
+        pytest.skip("nothing is left to tell it from an older frame by")
+    mod, source, _ = files
+    left = tmp_path / "left.db"
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("INSERT INTO settings VALUES ('x', '1')")
+        db.commit()
+        db.execute("UPDATE settings SET value='2' WHERE key='x'")
+        db.commit()
+        for suffix in ("", "-wal"):
+            Path(f"{left}{suffix}").write_bytes(Path(f"{source}{suffix}").read_bytes())
+    wal = Path(f"{left}-wal")
+    raw = bytearray(wal.read_bytes())
+    first = int.from_bytes(raw[16:20])
+    lower, higher = ((first + n & 0xFFFFFFFF).to_bytes(4) for n in (-1, 1))
+    raw[-FRAME + 8:-FRAME + 16] = {"zero": bytes(8), "ones": b"\xff" * 8, "one lower and zero": lower + bytes(4),
+                                   "higher": higher + b"abcd", "one lower": lower + b"abcd"}[salts]
+    if page == "damaged":
+        raw[-1000] ^= 1
+    wal.write_bytes(raw)
+    assert mod.read_wal(wal)[0] == 1
+    done = run("recover", left, tmp_path / "out.db")
+    assert done.returncode == 1 and "INCOMPLETE: the journal (-wal)" in done.stdout
+
+
+def test_leftovers_of_several_earlier_journals_are_no_doubt(files, tmp_path):
+    mod, source, _ = files
+    core = CoreService(str(source), profile="lab")
+    for size in (12, 6, 2, 1):
+        for n in range(size):
+            core.set_retention({"standard": 100 + size + n}, NOW, "ann")
+        core.db.execute("PRAGMA wal_checkpoint(RESTART)").fetchall()
+    core.set_retention({"standard": 50}, NOW, "ann")
+    wal = tmp_path / "copy-wal"
+    wal.write_bytes(Path(f"{source}-wal").read_bytes())
+    core.close()
+    raw = wal.read_bytes()
+    assert len({raw[n + 8:n + 16] for n in range(32, len(raw), FRAME)}) >= 4
+    assert mod.read_wal(wal) == (1, 0, False)
+
+
 def kill_in_a_transaction(path):
     """A process that is really killed (SIGKILL) after part of a transaction was written to the journal."""
     code = ("import sqlite3, sys, time; db = sqlite3.connect(sys.argv[1]); db.execute('PRAGMA cache_size=2')\n"

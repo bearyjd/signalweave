@@ -189,12 +189,24 @@ def _wal_index(path: Path | None, salts: bytes) -> int | None:
     return frames if head[32:40] == salts or not frames else None
 
 
+RESETS = 1 << 20  # more often than any journal here is started over in its life
+
+
+def _is_older(salts: tuple[int, int], frame: tuple[int, int]) -> bool:
+    """Whether the salts of a frame are those of an earlier journal in the same file. SQLite adds 1 to the first one
+    each time it starts the journal over, and makes up the second one. Zeros and ones are what damage looks like."""
+    return 1 <= (salts[0] - frame[0]) & 0xFFFFFFFF <= RESETS and frame[1] not in (salts[1], 0, 0xFFFFFFFF)
+
+
 def read_wal(path: Path, index: Path | None = None) -> tuple[int, int | None, bool]:
     """(transactions SQLite will bring in, finished ones it will leave out or None if it cannot tell, whether an
     unfinished one is at the end). SQLite drops everything from the first bad checksum on and says nothing
     (https://www.sqlite.org/fileformat2.html#the_write_ahead_log). Frames after the last commit belong either to a
     transaction that was never committed (a full disk, a kill, a change of mind), and then nobody was told that it is
-    stored, or to one whose end was cut off later. Only `index`, the -shm file, can tell the two apart."""
+    stored, or to one whose end was cut off later. Only `index`, the -shm file, can tell the two apart.
+
+    Behind them can be frames from before the journal was last started over. Once one is found, all that follows is as
+    old. A frame with neither these salts nor older ones is damaged, and counts as one of this journal."""
     with path.open("rb") as f:
         head = f.read(32)
         if not head:
@@ -207,21 +219,26 @@ def read_wal(path: Path, index: Path | None = None) -> tuple[int, int | None, bo
         if magic & ~1 != 0x377F0682 or total != tuple(stated) or not 512 <= size <= 65536 or size & (size - 1):
             return 0, None, False
         good, kept, lost, unfinished, number, last = True, 0, 0, False, 0, 0
+        mine, before = True, total  # whether the frame before this one is of this journal, and its checksum
         while frame := f.read(24 + size):
             number += 1
             if len(frame) < 24 + size:
-                old = len(frame) >= 16 and frame[8:12] != head[16:20] and frame[12:16] != head[20:24]
-                unfinished = unfinished or not old
+                old = len(frame) >= 16 and _is_older((salt1, salt2), struct.unpack_from(">2I", frame, 8))
+                unfinished = unfinished or mine and not old
                 break
             page, commit, s1, s2, *stated = struct.unpack(">6I", frame[:24])
-            if good:
-                total = _wal_sum(frame[:8] + frame[24:], order, *total)
-                good = page > 0 and (s1, s2) == (salt1, salt2) and total == tuple(stated)
+            follows = mine and _wal_sum(frame[:8] + frame[24:], order, *before) == tuple(stated)
+            before = tuple(stated)
+            good = good and follows and page > 0 and (s1, s2) == (salt1, salt2)
             if good:
                 kept, unfinished = kept + (commit > 0), commit == 0
                 last = number if commit else last
-            elif s1 == salt1 or s2 == salt2:  # else it is left from before the journal was last started over
+            elif follows or (s1, s2) == (salt1, salt2):
                 lost, unfinished = lost + (commit > 0), unfinished or commit == 0
+            elif mine and not _is_older((salt1, salt2), (s1, s2)):
+                unfinished = True  # damaged: not even its commit field can be trusted
+            else:
+                mine = False
     stored = _wal_index(index, head[16:24])
     if not lost and (unfinished and stored != last or stored is not None and stored > last):
         lost = None

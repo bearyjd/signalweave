@@ -137,7 +137,9 @@ only reports; it changes nothing about connecting (ADR-0016). Run it on the serv
 Pi it says not checked. `--json` (with `--check`) prints one document: `{"schema": 1, "ok": bool, "counts": {pass, warn, fail, not_checked},
 "checks": [{"id", "status", "text", "fix", "data"}]}`. `id` and `status` come from the closed sets above; `text` and `fix` are fixed
 wording from the script; `data` holds numbers, booleans and the validated LAN address only. No host name, device name or path is in it
-(the human output may show local paths in brackets).
+(the human output may show local paths in brackets). If a setup profile, a retention or a time zone cannot be used, no check is made:
+`ok` is false, `checks` is empty, and `error` holds a fixed sentence with the reason (the key is there only then). A command line that is
+itself wrong (an unknown option, a port out of range) ends with status 2 and a message on standard error, without a document.
 
 ## Manual setup (reference)
 What `signalweave_init.py` does, step by step. Use it to understand or repair an install.
@@ -805,6 +807,11 @@ Every command takes `--dry-run`: it prints the steps and changes nothing. If the
 settings file, add `--project` and `--env-file`.
 
 Exit status 0: done. 1: refused, failed or interrupted, and the server is as it was. 3: the server needs a person; the last lines say why.
+Ctrl-C, SIGTERM or a lost SSH session at any moment ends in one of these three: a signal is acted on only between two commands, and never
+cuts short a way back that has begun. "The server is as it was" is printed only after the containers and the settings file were compared
+with those from before, and core and the dashboard are healthy again if they were. If more than one thing goes wrong, the last lines
+name each of them, and a server that is not healthy after it was started again always means status 3. An edge or broker that ran in the same stack has to run again too; otherwise an upgrade goes back, and a restore or
+rollback ends with status 3.
 
 ### Back up
 1. `python3 scripts/server_upkeep.py backup --dry-run`, then the same without `--dry-run`.
@@ -842,7 +849,7 @@ A restore goes into a project, secrets directory and settings file that do not e
 3. On a new machine:
    `python3 scripts/server_upkeep.py restore <backup>`. Beside an existing install add `--project second --env-file second.env
    --secrets second-secrets`. If the address or the ports differ, add `--bind <address>`, `--mqtt-port`, `--api-port`. The image that made
-   the backup is used if it is there, otherwise one is built from the source tree.
+   the backup is used if it is there, also if its name was given to another one since; otherwise one is built from the source tree.
    **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
    `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
@@ -879,6 +886,10 @@ upgrade from such a version.
 
 Always start the stack with `--env-file signalweave.env` from then on: without it compose uses `signalweave:local`, the old code.
 
+An image named after a version is used only if it says itself that it is that version, also with `--image`; one that does not is built anew
+(without `--image`, and without podman's cache). If the upgrade fails before the new version was started, for example because the disk is
+full, the containers that ran are started again and it ends with status 1.
+
 **If the new version is not healthy** the command goes back to the image that ran before by itself and ends with status 1. By then core
 of the new version may have confirmed events, and the nodes have erased them. **None of these is dropped:**
 
@@ -894,7 +905,8 @@ of the new version may have confirmed events, and the nodes have erased them. **
 
 **To go back later**, after an upgrade that looked good: `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the
 upgrade made (it printed the command). It works the same way. Before a schema change this keeps everything; after one, the settings
-and pushed zones are those of the backup, and accounts stay as they are.
+and pushed zones are those of the backup, and accounts stay as they are. Whether an edge is started with it follows the containers that
+are there; if the stack was taken down (`down`, without `-v`), it follows the backup.
 
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. It reports success only when core and the dashboard are healthy **and**
