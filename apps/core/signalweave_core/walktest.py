@@ -31,9 +31,13 @@ from signalweave_events.privacy import EVENT_TYPES
 from .attention import TEXT, _age
 
 KEY = "walktests"  # row of `settings`: {"<node>/<sensor>": {...}}
+# row of `settings`: {"<node>/<sensor>": when the last test of this real camera started}. The result of a test is
+# dropped after a day; that one was run is kept, for the setup checklist. Nothing about what was seen.
+WALKED_KEY = "walktests_run"
 WALK_SECONDS = 300  # a walk through a yard: five minutes
 KEEP_SECONDS = 86400
 MAX_TESTS = 16
+MAX_WALKED = 64  # cameras remembered as walked, the latest ones
 COUNT_CAP = 999  # a count is a hint, not a statistic
 VISION = tuple(sorted(t for t in EVENT_TYPES if t.startswith("vision.")))
 NOTE = ("A setup aid, experimental: it shows whether the camera produced events in each zone during this one walk. "
@@ -53,18 +57,23 @@ class WalkTests:
         self.core, self.db = core, core.db
 
     # -- stored state --------------------------------------------------------------------------------
-    def _load(self) -> dict[str, dict]:
-        row = self.db.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
+    def _load(self, key: str = KEY) -> dict[str, Any]:
+        row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         try:
             d = json.loads(row[0]) if row else {}
         except ValueError:
             d = {}
         return d if isinstance(d, dict) else {}
 
-    def _save(self, d: dict[str, dict]) -> None:
+    def _save(self, d: dict[str, dict], run: tuple[str, str] | None = None) -> None:
+        """`run`: the real camera (its key) and the time of a test that starts now."""
         with self.db:
             self.core.storage.begin_write("walktest")
             self.db.execute(self.core.storage.upsert_setting_sql, (KEY, json.dumps(d, sort_keys=True)))
+            if run:
+                walked = {**self._load(WALKED_KEY), run[0]: run[1]}
+                kept = dict(sorted(walked.items(), key=lambda kv: kv[1])[-MAX_WALKED:])
+                self.db.execute(self.core.storage.upsert_setting_sql, (WALKED_KEY, json.dumps(kept, sort_keys=True)))
 
     def _top(self) -> int:
         return self.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
@@ -81,7 +90,9 @@ class WalkTests:
                                      "stopped": None}
         for old in sorted(tests, key=lambda k: tests[k]["started"])[:-MAX_TESTS]:
             del tests[old]
-        self._save(tests)
+        said = self.core.latest_sensor_adapters().get((node, sensor), {}).get("metadata", {})
+        run = [(f"{node}/{sensor}", format_ts(now))] if said.get("synthetic") is False else []
+        self._save(tests, *run)
         self.core.audit(wall or now, "walktest.started", {"by": actor, "node": node[:64], "sensor": sensor[:64],
                                                            "zones": len(zones)})
         return tests[f"{node}/{sensor}"]
@@ -97,6 +108,12 @@ class WalkTests:
         return True
 
     # -- reading ---------------------------------------------------------------------------------------
+    def walked(self, now: datetime) -> set[tuple[str, str]]:
+        """The real cameras a walk test was run for. One that is still running does not count yet."""
+        running = {k for k, t in self._load().items() if not self._over(t, now)}
+        return {(node, sensor) for k in self._load(WALKED_KEY) if k not in running
+                for node, _, sensor in [k.partition("/")]}
+
     @staticmethod
     def _age_of(t: dict, now: datetime) -> float:
         return _age(now, parse_ts(t["started"]), stored=True)

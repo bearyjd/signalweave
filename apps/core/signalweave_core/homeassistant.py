@@ -15,10 +15,11 @@ from zoneinfo import ZoneInfo
 from signalweave_analytics import arrivals_by_day, baseline_drift, incomplete_days, local_time
 from signalweave_events import format_ts
 
-from .advisories import cert_items, drift_item, restart_loops
+from .advisories import cert_items, disk_warn_bytes, drift_item, standing
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import CoreService
+from .storagewatch import attention
 
 DEVICE = {"identifiers": ["signalweave"], "name": "SignalWeave"}
 PREFIX = "signalweave/v1/state"
@@ -77,15 +78,13 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
         "silent_sensors": sum(s["stale"] for s in core.sensor_status(now).values() if not s["synthetic"]),
         "data_source": data_source(core, now),
     }
-    report = Attention(core).report(attention_reference(core, now))
-    # only a whole node in maintenance quiets its advisories, not one sensor of it
-    quiet = (Attention(core).silent_nodes()
-             | {m["node"] for m in report["maintenance"] if m["node"] and m["sensor"] is None})
-    loops = restart_loops(core.node_status(attention_reference(core, now)), quiet)
+    ref = attention_reference(core, now)
+    report, fault = attention(core, ref)
+    beside = standing(core, report, Attention(core).silent_nodes(), fault, ref, disk_warn_bytes(os.environ))
     values |= {"attention_errors": report["counts"]["error"], "attention_warnings": report["counts"]["warning"],
                "in_maintenance": report["counts"]["maintenance"],
-               "restart_loops": len(loops)}
-    values["advisories"] = len(loops) + len(drift_item(drift_for(core, now, tz))) + len(cert_items(os.environ, now))
+               "restart_loops": sum(a["cause"] == "restart_loop" for a in beside)}
+    values["advisories"] = len(beside) + len(drift_item(drift_for(core, now, tz))) + len(cert_items(os.environ, now))
     out = []
     for key, name in {**SENSORS, **ATTENTION_SENSORS}.items():
         uid = f"signalweave_{key}"
@@ -97,8 +96,8 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
         {"name": "Needs attention", "unique_id": uid, "device_class": "problem",
          "state_topic": f"{PREFIX}/{ATTENTION_PROBLEM}", "device": DEVICE})))
     # an advisory is on the dashboard's "Worth a look" list: this signal is on while anything there or above it stands
-    standing = values["attention_errors"] or values["attention_warnings"] or values["advisories"]
-    out.append((f"{PREFIX}/{ATTENTION_PROBLEM}", "ON" if standing else "OFF"))
+    problem = values["attention_errors"] or values["attention_warnings"] or values["advisories"]
+    out.append((f"{PREFIX}/{ATTENTION_PROBLEM}", "ON" if problem else "OFF"))
     latest: dict[str, dict] = {}
     newest: dict[str, dict] = {}  # from any node: a withdrawal is not undone by forgetting the node that sent it
     forgotten = core.forgotten_nodes()

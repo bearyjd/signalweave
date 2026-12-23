@@ -6,21 +6,30 @@ Needs an admin account and data from the last 90 days, vehicle arrivals included
 checks that need one are listed as "not run". SW_EXPECT_ARRIVALS=0, for a server where none are expected, lists those
 checks as "not run" without failing. SW_VIEWER_USER and SW_VIEWER_PASSWORD name a viewer account
 and add a check that nothing of the admin's is left for a viewer who signs in next in the same tab.
+SW_OPERATOR_USER and SW_OPERATOR_PASSWORD name an operator account and add what an operator is shown. The three
+states of a new, a simulated and a real install are in tests/dashboard_states.py, which needs no server.
 SW_MASKED_ZONE names a zone that the one camera offering the preview masks (the editor checks that it never shows).
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
-exported day, so use it on a throwaway copy of the database only.
+exported day, and replaces the saved alert rules, so use it on a throwaway copy of the database only.
+SW_SHOTS names a directory for screenshots of the
+History view and of views that could not load.
 """
 from __future__ import annotations
 
 import base64
 import contextlib
+import csv
 import json
 import os
+import re
 import struct
 import sys
 import zlib
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -30,10 +39,25 @@ USER, PASSWORD = os.environ.get("SW_USER", "me"), os.environ["SW_PASSWORD"]
 WRITE = os.environ.get("SW_WRITE_TESTS") == "1"
 EXPECT_ARRIVALS = os.environ.get("SW_EXPECT_ARRIVALS", "1") != "0"
 VIEWER, VIEWER_PASSWORD = os.environ.get("SW_VIEWER_USER"), os.environ.get("SW_VIEWER_PASSWORD")
+OPERATOR, OPERATOR_PASSWORD = os.environ.get("SW_OPERATOR_USER"), os.environ.get("SW_OPERATOR_PASSWORD")
 MASKED = os.environ.get("SW_MASKED_ZONE")  # a zone the camera masks: it must never be reported, listed, drawn or sent
 NOT_REMOVED = ["The latest camera preview frame and its detection boxes are not deleted.", "Backups keep the data."]
+SHOTS = os.environ.get("SW_SHOTS")
+SITE = ["UTC"]  # the server's time zone, from /api/me after the first sign-in: the page shows times in it
 PIXEL = base64.b64decode(  # a 1x1 PNG
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+
+
+def shown(ts: str) -> str:
+    """A server time as the page writes it."""
+    if SITE[0] == "UTC":
+        return ts[:19].replace("T", " ") + "Z"
+    return datetime.fromisoformat(ts).astimezone(ZoneInfo(SITE[0])).isoformat(" ", "seconds")
+
+
+def snapshot(page, name: str) -> None:
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/{name}.png", full_page=True)
 
 
 def png(width: int, height: int) -> bytes:
@@ -46,7 +70,8 @@ def png(width: int, height: int) -> bytes:
 
 
 # each tab and something that exists only once its data has been drawn
-TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "Radio": "#rf > *", "Admin": "#audit tr td"}
+TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "History": "#histstatus:not(:empty)",
+        "Radio": "#rf > *", "Admin": "#audit tr td"}
 
 results: list[tuple[str, bool, str]] = []
 skipped: list[str] = []
@@ -62,23 +87,29 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
     print(f"not run  {name}  ({why})")
 
 
-# what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates
+# what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates, a tick
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
-      "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten"]
+      "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
+      "setupcount", "setupsteps", "setupnext",
+      "histtitle", "histstatus", "histnote", "histrows", "histmsg", "histtype", "histzone", "histnode", "histsensor",
+      "loaderror"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
-                                   + "#maintenancetools, .admin")]
-      .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.querySelector("h2").textContent)),
+                                   + "#maintenancetools, #setupcard, .admin")]
+      .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.textContent.slice(0, 40))),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
       ? ["attention"] : []),
+  ...(!document.getElementById("login").hidden && (location.hash || document.getElementById("histday").value
+      || document.getElementById("loadedat").textContent) ? ["address, day or time of the last load"] : []),
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
-  ...[...document.querySelectorAll("#data input, #zonename")].filter((i) => i.value).map((i) => "typed " + i.name)]"""
+  ...[...document.querySelectorAll("#data input, #zonename")]
+      .filter((i) => (i.type === "checkbox" ? i.checked : i.value)).map((i) => "typed " + i.name)]"""
 
 
 LOADING: set = set()  # requests started and not yet finished or failed (filled by watch_loading)
@@ -146,7 +177,7 @@ def made_up(items: list[dict], suppressed: int = 0, empty: bool = False, checkin
         nodes[suppressed_on]["suppressed"] = suppressed
     live = [i for i in items if not i["ignored"]]
     return json.dumps({"status": ("attention" if live else "checking" if checking else "ignored" if items else "clear"),
-                       "checking": ({"nodes": 2, "until": "2026-01-01T00:15:00Z", "text": checking}
+                       "checking": ({"nodes": 2, "until": "2026-01-01T12:15:00Z", "text": checking}
                                     if checking else None),
                        "generated": "2026-01-01T00:00:00Z",
                        "nodes_seen": 0 if empty else 2,
@@ -198,7 +229,7 @@ def attention_panel(page, tab, role: str) -> None:
           and "No node has reported" not in box.inner_text(), box.inner_text()[:80])
     check(f"{role} attention: markup in the checking line stays text",
           box.locator("b").count() == 0 and "<b>Core was away</b>" in box.inner_text()
-          and "can say more by 12:15:00Z" in box.inner_text())
+          and f"can say more by {shown('2026-01-01T12:15:00Z')[11:]}" in box.inner_text(), box.inner_text()[-60:])
     answer[0] = made_up([{**ISSUE, "ignored": True}], checking=CHECKING)
     refresh()
     check(f"{role} attention: only ignored items while checking is not called nothing new",
@@ -207,7 +238,9 @@ def attention_panel(page, tab, role: str) -> None:
     answer[0] = made_up([ISSUE], checking=CHECKING)
     refresh()
     check(f"{role} attention: the items are listed and the checking line stands under them",
-          box.locator("li").count() == 1 and box.inner_text().rstrip().endswith("12:15:00Z."), box.inner_text()[-60:])
+          box.locator("li").count() == 1
+          and box.inner_text().rstrip().endswith(shown("2026-01-01T12:15:00Z")[11:] + "."),
+          box.inner_text()[-60:])
     answer[0] = made_up([SERVER, OFFLINE], suppressed=3, suppressed_on=None)
     refresh()
     check(f"{role} attention: the server item has its own heading and says what is hidden under it",
@@ -298,6 +331,9 @@ CONSENTS = {"days": [30, 90, 365], "consents": [
     "without_deadline": [{"node_id": "edge-2", "sensor_id": "cam"}]}
 
 
+COUNTED_AT = "2026-01-05T00:00:00Z"
+
+
 def privacy_panel(page, tab, role: str) -> None:
     """The privacy statement on the Overview and, for an admin, the controls. The server's answers are made up here."""
     posts, asked, outcome = [], [], ["ok"]
@@ -329,7 +365,7 @@ def privacy_panel(page, tab, role: str) -> None:
             if body.get("dry_run"):
                 route.fulfill(content_type="application/json", body=json.dumps(
                     {"dry_run": True, "level": body["level"], "lowers": lowers, "count": 7 if lowers else 0,
-                     "by_category": {"standard": 7} if lowers else {}}))
+                     "as_of": COUNTED_AT, "by_category": {"standard": 7} if lowers else {}}))
             else:
                 route.fulfill(content_type="application/json", body=json.dumps(
                     {"level": body["level"], "applies": "next sweep", "lowers": lowers,
@@ -353,9 +389,9 @@ def privacy_panel(page, tab, role: str) -> None:
           page.locator("#privacy img").count() == 0 and page.evaluate("window.pwned") is None)
     if role != "admin":
         asked.clear()
-        page.click("#tabs button:text-is('Admin')")  # a viewer's Admin tab has nothing to wait for
+        page.evaluate("() => { location.hash = '#/admin'; }")  # the view is not offered, so ask for it by address
         page.wait_for_timeout(400)
-        check("viewer privacy: no controls are shown and no operator-only route is asked",
+        check(f"{role} privacy: no controls are shown and no admin route is asked",
               not page.locator("#privacycontrols").is_visible() and not any("consents" in a for a in asked), asked)
         page.unroute("**/api/privacy")
         page.unroute("**/api/privacy/**")
@@ -368,8 +404,9 @@ def privacy_panel(page, tab, role: str) -> None:
           and page.locator("#levelpick option").count() == 3)
     texts = page.locator("#consents tr:has(td)").all_inner_texts()
     check("admin privacy: each consent says when it ends, or that it ended and the sensor is stopped",
-          len(texts) == 4 and "consent ends 2026-02-01 00:00:00Z" in texts[0]
-          and "consent ended 2026-01-01 00:00:00Z; stopped" in texts[1] and "no deadline" in texts[3], texts)
+          len(texts) == 4 and f"consent ends {shown('2026-02-01T00:00:00Z')}" in texts[0]
+          and f"consent ended {shown('2026-01-01T00:00:00Z')}; stopped" in texts[1]
+          and "no deadline" in texts[3], texts)
     check("admin privacy: a stop the node never accepted says what to do, not just waiting",
           "did not accept the stop" in texts[2] and "allow remote settings" in texts[2]
           and "waiting" not in texts[2], texts)
@@ -381,12 +418,13 @@ def privacy_panel(page, tab, role: str) -> None:
     page.wait_for_timeout(300)
     check("admin privacy: lowering the level first asks what it would delete, and cancelling changes nothing",
           len(posts) == n + 1 and posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal", "dry_run": True})
-          and "7 stored events would be deleted" in page.locator("#levelmsg").inner_text(), posts[n:])
+          and "7 stored records would be deleted" in page.locator("#levelmsg").inner_text(), posts[n:])
     page.once("dialog", lambda d: d.accept())
     page.click("#levelform button")
     expect(page.locator("#levelmsg")).to_contain_text("older data is deleted")
     check("admin privacy: a confirmed lower level repeats the counted number and says older data is deleted",
-          posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal", "confirm": "level", "expect": 7})
+          posts[-1][:3] == ("/api/privacy/level", "PUT", {"level": "minimal", "confirm": "level", "expect": 7,
+                                                             "as_of": COUNTED_AT})
           and posts[-1][3]["x-signalweave"] == "1", posts[-1][:3])
     page.select_option("#levelpick", "extended")
     n = len(posts)
@@ -408,6 +446,10 @@ def privacy_panel(page, tab, role: str) -> None:
           posts[-1][:3])
     check("admin privacy: an expired consent is renewed explicitly, and says it does not switch on",
           "does not switch on" in page.locator("#consents tr:has(td)").nth(1).inner_text())
+    asks: list = []
+    page.once("dialog", lambda d: (asks.append(d.message), d.dismiss()))
+    page.locator("#consents tr:has(td)").first.locator("button", has_text="Remove deadline").click()
+    check("admin privacy: removing a deadline names the sensor and its node", asks and "gps on edge-1" in asks[0], asks)
     # forget: count first, nothing deleted until a confirmed second request
     check("admin forget: the Forget button is off until a count has been made", page.locator("#forgetgo").is_disabled())
     page.fill("#forgetform input[name=sensor]", "cam1")
@@ -446,9 +488,57 @@ def privacy_panel(page, tab, role: str) -> None:
     page.click("#forgetcount")
     expect(page.locator("#forgetmsg")).to_contain_text("0 events match")
     check("admin forget: nothing to delete leaves Forget off", page.locator("#forgetgo").is_disabled())
+    forget_period(page, posts)
     page.unroute("**/api/privacy")
     page.unroute("**/api/privacy/**")
     tab("Overview")
+
+
+def forget_period(page, posts: list) -> None:
+    """Forget deletes the period the form shows: a count made in another time zone is not good for it."""
+    form, go, message = "#forgetform input[name=%s]", page.locator("#forgetgo"), page.locator("#forgetmsg")
+    page.fill(form % "sensor", "")
+    page.fill(form % "forget_since", "2026-01-10")
+    page.fill(form % "forget_until", "2026-01-11")
+
+    def count() -> dict:
+        page.click("#forgetcount")
+        expect(message).to_contain_text("5 events match")
+        return posts[-1][2]
+
+    def confirmation() -> str:
+        said = []
+        page.once("dialog", lambda d: (said.append(d.message), d.dismiss()))
+        go.click()
+        return said[0]
+
+    local, said = count(), confirmation()
+    check("admin forget: the confirmation names the period",
+          f"from {shown(local['since'])} up to {shown(local['until'])}" in said
+          and shown(local["since"]).startswith("2026-01-10 00:00"), said)
+    if page.locator("#tzbox").is_visible():
+        page.select_option("#tzpick", "UTC")
+        check("admin forget: another time zone switches Forget off and clears the count",
+              go.is_disabled() and message.inner_text() == "", message.inner_text())
+        asked = count()
+        check("admin forget: a new count is for the period in the zone now shown",
+              (asked["since"], asked["until"]) == ("2026-01-10T00:00:00Z", "2026-01-11T00:00:00Z") and asked != local
+              and "from 2026-01-10 00:00:00Z up to 2026-01-11 00:00:00Z" in confirmation(), asked)
+        held = []
+        page.route("**/api/range?**", held.append)
+        page.click("#forgetcount")
+        while not held:
+            page.wait_for_timeout(50)
+        page.select_option("#tzpick", "")
+        held[0].continue_()
+        page.wait_for_timeout(700)
+        page.unroute("**/api/range?**")
+        check("admin forget: a count still running when the time zone changes does not switch Forget on",
+              go.is_disabled() and message.inner_text() == "", message.inner_text())
+    else:
+        not_run("admin forget: another time zone switches Forget off", "the site's time zone is UTC")
+    page.fill(form % "forget_since", "")
+    page.fill(form % "forget_until", "")
 
 
 def maintenance_panel(page, tab, role: str) -> None:
@@ -475,8 +565,9 @@ def maintenance_panel(page, tab, role: str) -> None:
     expect(box.locator("h3", has_text="In maintenance")).to_have_count(1)
     rows = box.locator("h3", has_text="In maintenance").locator("xpath=following-sibling::ul[1]/li")
     texts = rows.all_inner_texts()
+    ends = "2026-01-01T04:00Z" if SITE[0] == "UTC" else shown("2026-01-01T04:00:00Z")
     check(f"{role} maintenance: each target is a row with its fixed end time and what it holds back",
-          len(texts) == 2 and "edge-1: In maintenance until 2026-01-01T04:00Z. (2 items held back)" in texts[0]
+          len(texts) == 2 and f"edge-1: In maintenance until {ends}. (2 items held back)" in texts[0]
           and "(1 item held back)" in texts[1], texts)
     check(f"{role} maintenance: markup in a node or sensor name stays text",
           "<b>edge-9</b> / <i>cam</i>" in texts[1] and box.locator("b, i").count() == 0, texts[-1:])
@@ -533,6 +624,42 @@ ADVISORIES = [
     {"id": "e" * 16, "node": None, "sensor": None, "cause": "baseline_drift", "severity": "warning",
      "experimental": True, "direction": "higher", "text": "The usual-hours baseline may be out of date: 12 against 3.",
      "fix": "Check that the camera still sees the same scene."}]
+
+
+SERVER_STORAGE = {
+    "id": "f" * 16, "node": None, "sensor": None, "cause": "server_storage", "severity": "error",
+    "text": "The server cannot write to its database, so nothing new is being stored. The list above is from before "
+            "that. The nodes keep their events and send them again.", "fix": "On the server, free space (df -h)."}
+
+
+def storage_table(page, tab) -> None:
+    """The sizes are made up here; the rest of the Admin view is the server's own."""
+    mb = 1_000_000
+    sizes = {"database_bytes": 3000 * mb, "used_bytes": 2500 * mb, "reusable_bytes": 500 * mb, "warn_bytes": 2048 * mb,
+             "free_disk_bytes": 700 * mb, "free_warn_bytes": 1024 * mb, "events_by_type": {"weather.observation": 7}}
+    page.route("**/api/storage", lambda route: route.fulfill(content_type="application/json", body=json.dumps(sizes)))
+
+    def load(first: str) -> str:
+        tab("Overview")
+        tab("Admin")
+        expect(page.locator("#storage")).to_contain_text(first)
+        return page.locator("#storage").inner_text()
+
+    text = load("in use2500.0 MB")
+    check("storage: use, freed space, file and free disk are apart, and both warnings show",
+          all(t in text for t in ("500.0 MB", "3000.0 MB", "700.0 MB (low)", "Over the 2048 MB warning size")), text)
+    for width in (390, 1100):
+        page.set_viewport_size({"width": width, "height": 900})
+        snapshot(page, f"admin-storage-{width}")
+    sizes.update(used_bytes=100 * mb, reusable_bytes=2900 * mb, free_disk_bytes=9000 * mb)
+    text = load("in use100.0 MB")
+    check("storage: the size warning goes after deleting, though the file is as large",
+          "3000.0 MB" in text and "warning size" not in text and "(low)" not in text, text)
+    sizes.update(reusable_bytes=None, free_disk_bytes=None, used_bytes=3000 * mb)
+    text = load("in use3000.0 MB")
+    check("storage: a store that cannot tell shows only its size",
+          "Freed" not in text and "Free on" not in text and "null" not in text and "NaN" not in text, text)
+    page.unroute("**/api/storage")
 
 
 def node_care(page, tab, role: str) -> None:
@@ -637,6 +764,18 @@ def advisory_panel(page, tab, role: str) -> None:
           and FLAGGED_NONE not in box.inner_text() and box.locator("p.ok").count() == 0
           and box.locator("button").count() == 0,
           box.inner_text()[:80])
+    answer[0] = json.dumps({**json.loads(made_up([])), "advisories": [SERVER_STORAGE, ADVISORIES[0]]})
+    refresh()
+    expect(rows.first).to_contain_text("(server_storage)")
+    check(f"{role} advisories: a server that cannot store is a problem, said first",
+          "The server has a problem" in box.locator("p").first.inner_text() and "Problem" in rows.first.inner_text()
+          and "No problem is flagged" not in box.inner_text() and FLAGGED_NONE not in box.inner_text(),
+          box.inner_text()[:120])
+    for width in (390, 1100):
+        page.set_viewport_size({"width": width, "height": 900})
+        check(f"{role} advisories: no sideways scrolling at {width} px", page.evaluate(
+            "() => document.documentElement.scrollWidth <= document.documentElement.clientWidth"))
+        snapshot(page, f"{role}-server-storage-{width}")
     answer[0] = made_up([])
     refresh()
     check(f"{role} advisories: gone with the data", box.locator("h3", has_text="Worth a look").count() == 0)
@@ -735,6 +874,632 @@ print(seq)
           and "No answer yet" in page.inner_text("#pushresults"), page.inner_text("#pushresults"))
 
 
+ALERTS_LEFT = """() => ["alertbanners", "alertsummary", "alertlist", "alertmsg", "alertquietnow", "alertpast",
+  "alertpastnote", "alertsite", "alertzone", "alerttype"].filter((id) => document.getElementById(id).textContent)"""
+
+
+def banner_texts(page) -> list[str]:
+    return [" ".join(t.split()) for t in page.locator("#alertbanners p").all_inner_texts()]
+
+
+def add_rule(page, **fields) -> None:
+    """Add a rule with the form. `days`: the numbers of the days to tick."""
+    page.click("#alertadd")
+    expect(page.locator("#alertform")).to_be_visible()
+    days = fields.pop("days", None)
+    if days is not None:
+        for n in range(7):
+            page.locator(f"#alertdays input[value='{n}']").set_checked(n in days)
+    for name, value in fields.items():
+        field = page.locator(f"#alert{name}")
+        if field.evaluate("n => n.tagName") == "SELECT":
+            field.select_option(value)
+        else:
+            field.fill(value)
+    page.click("#alertsave")
+    expect(page.locator("#alertform")).to_be_hidden()
+
+
+def saved_alerts(page, tab, arrivals: int) -> None:
+    """Rules made in the page, matched by the server against its own data. Writes: the last ones stay for the handover
+    check, which sees them cleared at sign-out, and `alert_cleanup` deletes them."""
+    tab("Overview")
+    check("alerts: the page asked the server and says how many rules there are",
+          page.text_content("#alertsummary").startswith("("), page.text_content("#alertsummary"))
+    page.click("#alertbox > summary")
+    expect(page.locator("#alertpastnote")).not_to_have_text("Loading…")
+    for rule in answers(page, "/api/alerts")["rules"]:
+        page.request.delete(f"{URL}/api/alerts/rules/{rule['id']}", headers={"x-signalweave": "1"})
+    tab("Radio")
+    tab("Overview")
+    expect(page.locator("#alertlist")).to_contain_text("No rules yet", timeout=15000)
+    check("alerts: with no rules it says so, shows no banner and has nothing in the history",
+          not banner_texts(page) and page.locator("#alertpast tr").count() == 0)
+    zone = answers(page, "/api/alerts/choices")["zones"][0]
+    day = date.fromisoformat(shown(answers(page, "/api/alerts")["generated"])[:10]).weekday()
+    add_rule(page, type="vision.vehicle.entered", zone=f"={zone}", start="22:00", end="06:00", days=[0, 1, 2, 3, 4])
+    expect(page.locator("#alertlist")).to_contain_text(f"Vehicle arrived in {zone}, 22:00 to 06:00, weekdays.")
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+    expect(page.locator("#alertlist li")).to_contain_text(f"Vehicle arrived in {zone}, 22:00 to 06:00, weekdays.")
+    check("alerts: a rule is still there after a reload", page.locator("#alertlist li").count() == 1)
+    page.click("#alertbox > summary")
+    page.click("#alertlist button:text-is('Edit')")
+    expect(page.locator("#alertform")).to_be_visible()
+    check("alerts: the form shows the rule that is changed",
+          (page.input_value("#alertzone"), page.input_value("#alertstart"), page.input_value("#alertend"),
+           page.locator("#alertdays input:checked").count()) == (f"={zone}", "22:00", "06:00", 5))
+    for n in range(7):
+        page.locator(f"#alertdays input[value='{n}']").set_checked(False)
+    page.click("#alertsave")
+    check("alerts: a rule without a day is not sent", "at least one day" in page.inner_text("#alertmsg"))
+    page.click("#alertcancel")
+    page.click("#alertlist button:text-is('Switch off')")
+    expect(page.locator("#alertlist li")).to_contain_text("Switched off")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#alertlist button:text-is('Delete')")
+    expect(page.locator("#alertlist")).to_contain_text("No rules yet")
+
+    if not arrivals:
+        for name in ("a matching rule shows one banner on every view", "the history lists what matched"):
+            not_run("alerts: " + name)
+        return
+    # the last day of the data, whatever its hours: these rules match what the server has stored
+    add_rule(page, type="vision.vehicle.entered", start="00:00", end="00:00", cooldown="1440")
+    expect(page.locator("#alertbanners .alertbanner")).to_have_count(1)
+    [rule] = answers(page, "/api/alerts")["rules"]
+    match = answers(page, "/api/alerts")["alerts"][0]
+    text = banner_texts(page)[0]
+    check("alerts: one banner for all matches, with the count and time of the server's answer",
+          f"{match['count']} match" in text and shown(match["latest"]) in text, text)
+    check("alerts: a banner of simulated events says SIMULATED",
+          ("SIMULATED" in text) == bool(match["simulated"]), text)
+    add_rule(page, type="vision.vehicle.entered", start="00:00", end="00:00", cooldown="1440",
+             source="real" if match["simulated"] == match["count"] else "simulated")
+    add_rule(page, type="vision.vehicle.entered", start="00:00", end="00:00", cooldown="1440", days=[(day + 3) % 7])
+    page.wait_for_timeout(500)
+    check("alerts: a rule for the other kind of data, or for another day, shows none", len(banner_texts(page)) == 1,
+          banner_texts(page))
+    for name in TABS:
+        tab(name)
+        check(f"alerts: the banner is on {name}", banner_texts(page) and page.locator("#alertbanners").is_visible()
+              and page.locator("#alertbanners").bounding_box()["y"] >= 0)
+        snapshot(page, f"alerts-{name.lower()}")
+    page.set_viewport_size({"width": 390, "height": 800})
+    over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+    check("alerts: the banner fits 390px", over <= 0, over)
+    snapshot(page, "alerts-banner-390")
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.click("#tabs button:text-is('Overview')")
+    page.wait_for_selector(TABS["Overview"])
+    page.locator("#alertbanners button:text-is('Show events')").click()
+    page.wait_for_selector("#histrows td")
+    check("alerts: a banner leads to its events", page.input_value("#histtype") == "vision.vehicle.entered"
+          and shown(match["latest"]) in page.inner_text("#histrows"))
+    page.locator("#alertbanners button:text-is('Dismiss')").click()
+    with page.expect_response("**/api/alerts", timeout=15000):
+        pass
+    page.wait_for_timeout(200)
+    check("alerts: a dismissed banner stays away at the next refresh", not banner_texts(page), banner_texts(page))
+
+    tab("Overview")
+    page.click("#alertpastrange button")
+    expect(page.locator("#alertpast td").first).to_be_visible()
+    past = [e for e in answers(page, "/api/alerts/history?days=7")["entries"] if e["rule"] == rule["id"]]
+    listed = page.locator("#alertpast").inner_text()
+    since = answers(page, "/api/alerts/history?days=7")["problems_since"]
+    check("alerts: the history says if earlier system problems cannot be told, as the server answers",
+          ("no longer stored" in page.locator("#alertpastnote").inner_text()) == bool(since), since)
+    check("alerts: the history lists every match in site time with its rule",
+          past and all(shown(e["first"]) in listed for e in past) and "Vehicle arrived, all day, every day" in listed,
+          len(past))
+    if past[0]["simulated"]:
+        check("alerts: simulated matches in the history say SIMULATED",
+              page.locator("#alertpast .simbadge").count() >= len(past))
+    for width in (1100, 390):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.click("#alertadd")
+        expect(page.locator("#alertform")).to_be_visible()
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"alerts: rules, form and history fit {width}px", over <= 0, over)
+        snapshot(page, f"alerts-rules-{width}")
+        page.click("#alertcancel")
+    page.set_viewport_size({"width": 1100, "height": 900})
+
+    failing = [500]
+    page.route("**/api/alerts", lambda route: route.fulfill(status=failing[0], content_type="application/json",
+                                                            body='{"detail": "broken"}'))
+    try:
+        expect(page.locator("#alertbanners .error")).to_contain_text("Alerts could not be checked", timeout=15000)
+    except AssertionError:
+        pass
+    said = " ".join(banner_texts(page))
+    check("alerts: a failed check says so, and since when", "They were last checked at" in said, said)
+    page.unroute("**/api/alerts")
+    expect(page.locator("#alertbanners .error")).to_have_count(0, timeout=15000)
+    new_match(page, tab)
+    page.click("#alertbox > summary")
+
+
+def new_match(page, tab) -> None:
+    """An event is stored (straight into core's database, SW_CORE_DB) while another view is open."""
+    db, py = os.environ.get("SW_CORE_DB"), os.environ.get("SW_CORE_PYTHON")
+    name = "alerts: a banner appears on another view within a refresh period of the event"
+    if not (db and py):
+        not_run(name, "SW_CORE_DB and SW_CORE_PYTHON are not set")
+        return
+    import subprocess
+
+    tab("Overview")
+    add_rule(page, type="vision.animal.entered", start="00:00", end="00:00", source="simulated")
+    tab("Radio")
+    page.wait_for_timeout(300)
+    before = banner_texts(page)
+    subprocess.run([py, "-c", """
+import json, sys
+from datetime import datetime, timezone
+from signalweave_core import CoreService
+from signalweave_events import make_event
+when = datetime.now(timezone.utc)
+e = make_event(sensor_id="smoke-animal", node_id=sys.argv[2], event_type="vision.animal.entered", when=when,
+               adapter="synthetic", synthetic=True, metadata={"track_id": "smoke", "category": "cat"})
+assert CoreService(sys.argv[1]).ingest(json.dumps(e.to_dict()), when) == "accepted"
+""", db, answers(page, "/api/nodes")[0]["node_id"]], check=True)
+    try:
+        expect(page.locator("#alertbanners")).to_contain_text("Animal arrived", timeout=12000)
+    except AssertionError:
+        pass
+    got = [t for t in banner_texts(page) if "Animal arrived" in t]
+    check(name, not any("Animal" in t for t in before) and len(got) == 1 and "1 match SIMULATED" in got[0], got)
+    tab("Overview")
+
+
+def alert_cleanup(page) -> None:
+    for rule in answers(page, "/api/alerts")["rules"]:
+        page.request.delete(f"{URL}/api/alerts/rules/{rule['id']}", headers={"x-signalweave": "1"})
+
+
+def answers(page, path: str) -> dict:
+    return page.request.get(URL + path).json()
+
+
+def listed_times(page) -> list[str]:
+    return page.locator("#histrows td[data-label=Time]").all_inner_texts()
+
+
+def all_of(page, query: str) -> list[dict]:
+    """Every event of a selection, by the API's own paging."""
+    out, cursor = [], ""
+    while True:
+        got = answers(page, f"/api/history?{query}&limit=1000{cursor}")
+        out += got["events"]
+        if not got["more"]:
+            return out
+        cursor = f"&cursor={got['next']}"
+
+
+def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
+    """History: a past day and a zone, paging, the clock choice, addresses, and (admin) the export."""
+    today = shown(datetime.now(timezone.utc).isoformat())[:10]
+    # the newest past day that has a zone to filter by
+    for back in range(1, 90):
+        day = (date.fromisoformat(today) - timedelta(back)).isoformat()
+        zones = answers(page, f"/api/history/choices?day={day}")["zones"]
+        if zones:
+            break
+    else:
+        not_run(f"{role} history", "no past day has an event with a zone")
+        return
+    tab("History")
+    check(f"{role} history: it opens on today", page.input_value("#histday") == today, page.input_value("#histday"))
+    for width in (1280, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.fill("#histday", day)
+        page.select_option("#histzone", "")
+        page.wait_for_function("(z) => [...document.querySelector('#histzone').options].some((o) => o.value === z)",
+                               arg=zones[0])
+        with page.expect_response("**/api/history?**"):
+            page.select_option("#histzone", zones[0])
+        want = all_of(page, urlencode({"day": day, "zone": zones[0]}))
+        expect(page.locator("#histstatus")).to_contain_text(f"{len(want)} event")
+        while page.inner_text("#histmore") == "Load more":
+            before = page.locator("#histrows td[data-label=Time]").count()
+            page.click("#histmore")
+            page.wait_for_function("(n) => document.querySelectorAll('#histrows td[data-label=Time]').length > n",
+                                   arg=before)
+        times = listed_times(page)
+        in_zone = page.locator("#histrows td[data-label=Zone]").all_inner_texts()
+        check(f"{role} history {width}px: a past day and a zone list only that day's events there, in site time",
+              times == [shown(e["timestamp"]) for e in want] and all(t.startswith(day) for t in times)
+              and set(in_zone) == {zones[0]} and len(want) > 0, f"{len(times)} events of {day} in {zones[0]}")
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"{role} history {width}px: the page does not scroll sideways", over <= 0, over)
+        snapshot(page, f"history-{role}-{width}")
+    page.set_viewport_size({"width": 1280, "height": 900})
+    listed = page.locator("#histrows tr").count()
+    page.click("#histmore")
+    expect(page.locator("#histmsg")).to_contain_text("Nothing new as of")
+    check(f"{role} history: asking for later arrivals keeps the list", page.locator("#histrows tr").count() == listed)
+
+    address = page.evaluate("location.hash")
+    check(f"{role} history: the address names the day and the zone", f"day={day}" in address and "zone=" in address,
+          address)
+    page.reload()
+    page.wait_for_selector(TABS["History"])
+    check(f"{role} history: a reload returns to the same selection",
+          page.evaluate("location.hash") == address and page.input_value("#histday") == day
+          and page.input_value("#histzone") == zones[0] and page.locator("#histrows tr").count() > 1)
+    page.click("#histprev")
+    page.wait_for_function("(d) => document.querySelector('#histday').value !== d", arg=day)
+    page.wait_for_selector(TABS["History"])
+    page.go_back()
+    page.wait_for_function("(d) => document.querySelector('#histday').value === d", arg=day)
+    page.wait_for_selector(TABS["History"])
+    check(f"{role} history: back returns to the day before the step", page.evaluate("location.hash") == address)
+
+    if page.locator("#tzbox").is_visible():
+        with page.expect_response("**/api/history?**tz=UTC**"):
+            page.select_option("#tzpick", "UTC")
+        expect(page.locator("#histtitle")).to_contain_text("(UTC)")
+        page.wait_for_selector(TABS["History"])
+        times = listed_times(page)
+        check(f"{role} history: in UTC the same date is the UTC day, in UTC times",
+              all(t.startswith(day) and t.endswith("Z") for t in times), times[:1])
+        page.select_option("#tzpick", "")
+        expect(page.locator("#histtitle")).not_to_contain_text("(UTC)")
+    else:
+        not_run(f"{role} history: times in UTC", "the site's time zone is UTC")
+
+    # the types a viewer may not see: not offered, and a made-up address for one lists nothing and offers nothing
+    hidden = ("presence.", "sensor.zones", "sensor.adapter", "node.")
+    offered = page.locator("#histtype option").evaluate_all("(o) => o.map((x) => x.value)")
+    if role != "admin":
+        check(f"{role} history: no operator-only kind is offered", len(offered) > 1
+              and not any(o.startswith(hidden) for o in offered),
+              offered)
+        page.evaluate("(d) => { location.hash = `#/history?day=${d}&type=node.status`; }", day)
+        expect(page.locator("#histstatus")).to_contain_text("match the filters.")
+        check(f"{role} history: asking for an operator-only kind by address lists nothing",
+              page.locator("#histrows td").count() == 0 and page.locator("#histexport").is_hidden())
+        tab("Overview")
+        return
+    # export: the selection, not only the page listed; a refusal stays on the page
+    page.click("#histclear")
+    expect(page.locator("#histzone")).to_have_value("")
+    page.wait_for_selector(TABS["History"])
+    want = all_of(page, f"day={day}")
+    if page.inner_text("#histmore") == "Load more":
+        first = page.locator("#histrows td[data-label=Time]").count()
+        page.click("#histmore")
+        page.wait_for_function("(n) => document.querySelectorAll('#histrows td[data-label=Time]').length > n",
+                               arg=first)
+        kinds = page.locator("#histrows td[data-label=Event] .code").all_inner_texts()
+        got = list(zip(listed_times(page), kinds, strict=True))
+        check("history: Load more adds the next events of the day after the first ones, none twice",
+              got == [(shown(e["timestamp"]), e["event_type"]) for e in want[:len(got)]] and len(got) > first,
+              f"{first}, then {len(got)} of {len(want)}")
+    else:
+        not_run("history: Load more", "the day fits on one page")
+    for fmt in ("csv", "jsonl"):
+        with page.expect_download() as info:
+            page.click(f"#hist{fmt}")
+        text = Path(info.value.path()).read_text()
+        rows = list(csv.reader(text.splitlines())) if fmt == "csv" else [json.loads(x) for x in text.splitlines()]
+        stamps = [r[0] for r in rows[1:]] if fmt == "csv" else [r["timestamp"] for r in rows]
+        check(f"history: {fmt} export holds every event of the selection, oldest first",
+              stamps == [e["timestamp"] for e in want] and info.value.suggested_filename == f"signalweave-{day}.{fmt}",
+              f"{len(stamps)} of {len(want)}, {info.value.suggested_filename}")
+        expect(page.locator("#histmsg")).to_contain_text("Exported to")
+    mark = len(bad_responses)
+    page.route("**/api/export**", lambda r: r.fulfill(status=500, content_type="application/json",
+                                                      body='{"detail": "disk trouble"}'))
+    page.click("#histcsv")
+    expect(page.locator("#histmsg")).to_contain_text("The export failed, no file was saved: disk trouble.")
+    check("history: a failed export says why and leaves the page in place",
+          page.locator("#histrows td").count() > 0 and page.evaluate("location.pathname") == "/"
+          and page.locator("#histcsv").is_enabled())
+    page.unroute("**/api/export**")
+    page.wait_for_timeout(100)
+    del bad_responses[mark:]
+    tab("Overview")
+
+
+def arrivals_open_a_day(page, tab, arrivals: int) -> None:
+    if not arrivals:
+        not_run("activity: a click on a day of the arrivals chart opens it")
+        return
+    tab("Activity")
+    days = page.locator("#arrivals .day")
+    index = page.evaluate("() => [...document.querySelectorAll('#arrivals .day rect title')]"
+                          ".findIndex((t) => Number(t.textContent.split(': ')[1]) > 0)")
+    day = days.nth(index).get_attribute("data-day")
+    days.nth(index).click()
+    expect(page.locator("#histday")).to_have_value(day)
+    expect(page.locator("#histtype")).to_have_value("vision.vehicle.entered")
+    page.wait_for_selector(TABS["History"])
+    times = listed_times(page)
+    check("activity: a click on a day of the arrivals chart opens that day's arrivals in History",
+          times and all(t.startswith(day) for t in times), f"{len(times)} listed for {day}")
+    page.go_back()
+    page.wait_for_selector(TABS["Activity"])
+    check("activity: back returns to the chart", page.locator("#arrivals").is_visible()
+          and page.evaluate("location.hash").startswith("#/activity"))
+    page.locator("#arrivals .day[tabindex='0']").focus()
+    page.keyboard.press("Home")
+    first = page.evaluate("document.activeElement.dataset.day")
+    page.keyboard.press("Enter")
+    expect(page.locator("#histday")).to_have_value(first)
+    check("activity: a day can be opened with the keyboard", first == days.first.get_attribute("data-day"), first)
+    tab("Overview")
+
+
+def failed_loads(page, tab, bad_responses: list[tuple[int, str]], page_errors: list[str]) -> None:
+    """No server, and a summary that answers 500: every view says so, with the time of its last good load and a retry,
+    and marks its old figures; one that never loaded shows no empty cards."""
+    state, retry = page.locator("#loaderror"), page.locator("#reload")
+    mark, errors = len(bad_responses), len(page_errors)
+    for name in TABS:
+        tab(name)
+        expect(page.locator("#loadedat")).to_contain_text("Updated ")
+
+    def old_marks(name: str) -> list[str]:
+        """What a reader sees after each card title: the words, not only the colour."""
+        return page.evaluate("""(n) => [...document.querySelectorAll(
+            `section[data-tab=${n}] .card:not(.ownstate) h2, section[data-tab=${n}] .stats .card > .muted`)]
+            .filter((h) => h.getClientRects().length).map((h) => getComputedStyle(h, "::after").content)""", name)
+
+    page.route("**/api/**", lambda r: r.abort())
+    for name in TABS:
+        page.click(f"#tabs button:text-is('{name}')")
+        expect(state).to_contain_text("Could not load this view: the server could not be reached.")
+        marks = old_marks(name)
+        check(f"no server: {name} says so, when it was last updated, and offers a retry",
+              "it was last updated 20" in state.inner_text() and retry.inner_text() == "Retry"
+              and page.locator("#loadedat").inner_text() == "", state.inner_text())
+        check(f"no server: {name} marks every old figure", marks and all("out of date" in m for m in marks), len(marks))
+        snapshot(page, f"no-server-{name}")
+    # another day of the history is not shown under the rows of the last one
+    tab_was = page.input_value("#histday")
+    page.click("#tabs button:text-is('History')")
+    page.click("#histprev")
+    expect(page.locator("#histday")).not_to_have_value(tab_was)
+    expect(state).to_contain_text("has not been loaded yet")
+    check("no server: a day that could not be loaded shows no rows of another day",
+          page.locator("#histrows td").count() == 0 and page.locator("#histcard").is_hidden())
+    page.unroute("**/api/**")
+    retry.click()
+    expect(state).to_be_empty()
+    expect(page.locator("#loadedat")).to_contain_text("Updated ")
+    check("a retry that works clears the message", page.locator("#histcard").is_visible())
+
+    page.route("**/api/summary**", lambda r: r.fulfill(status=500, content_type="application/json",
+                                                      body='{"detail": "broken"}'))
+    for name in ("Overview", "Activity"):
+        page.click(f"#tabs button:text-is('{name}')")
+        expect(state).to_contain_text("Could not load this view: broken.")
+        marks = old_marks(name)
+        check(f"summary 500: {name} says so, with the last good load, and marks old figures",
+              "it was last updated 20" in state.inner_text() and marks and all("out of date" in m for m in marks),
+              len(marks))
+    for name in ("History", "Radio", "Admin"):  # these do not use it
+        tab(name)
+        expect(page.locator("#loadedat")).to_contain_text("Updated ")
+    page.reload()  # nothing has ever loaded on this page now
+    page.wait_for_selector(TABS["Admin"])
+    page.click("#tabs button:text-is('Activity')")
+    expect(state).to_contain_text("has not been loaded yet")
+    check("summary 500: an Activity that never loaded shows the message and no blank cards",
+          page.locator("section[data-tab=Activity] .card:visible").count() == 0 and retry.is_visible())
+    snapshot(page, "never-loaded-Activity")
+    page.click("#tabs button:text-is('Overview')")
+    expect(state).to_contain_text("has not been loaded yet")
+    check("summary 500: an Overview that never loaded still shows what needs attention",
+          page.locator("#attentioncard").is_visible() and page.locator("#attention").inner_text() != ""
+          and page.locator("section[data-tab=Overview] .card:visible").count() == 1)
+    page.unroute("**/api/summary**")
+    retry.click()
+    expect(state).to_be_empty()
+    page.wait_for_timeout(200)
+    made_up = [b for b in bad_responses[mark:] if b[0] == 500 and b[1].startswith("/api/summary")]
+    bad_responses[mark:] = [b for b in bad_responses[mark:] if b not in made_up]  # the rest is judged at the end
+    check("failed loads: the summary was refused here", len(made_up) >= 3, len(made_up))
+    check("failed loads: no uncaught error in the console", len(page_errors) == errors, page_errors[errors:])
+    tab("Overview")
+
+
+def overtaken_loads(page, tab) -> None:
+    """A load that a newer one overtook draws nothing, so it must not count as the last good one."""
+    held, at, state = [], page.locator("#loadedat"), page.locator("#loaderror")
+
+    def wait_for(n: int) -> None:
+        for _ in range(200):
+            if len(held) >= n:
+                return
+            page.wait_for_timeout(50)
+        raise AssertionError(f"{len(held)} of {n} requests came")
+
+    def answer_first(path: str) -> None:
+        with page.expect_response(path):
+            held[0].continue_()
+        page.wait_for_timeout(500)
+
+    tab("History")
+    expect(at).to_contain_text("Updated ")
+    page.route("**/api/history?**", held.append)
+    page.click("#histprev")
+    page.click("#histprev")
+    wait_for(2)
+    answer_first("**/api/history?**")
+    check("overtaken: a History request for a day already left is not a good load of the next",
+          at.inner_text() == "Loading…" and page.locator("#histrows td").count() == 0, at.inner_text())
+    held[1].abort()
+    expect(state).to_contain_text("Could not load this view")
+    check("overtaken: when that day then fails, no earlier load is claimed",
+          "has not been loaded yet" in state.inner_text() and page.locator("#histcard").is_hidden(), state.inner_text())
+    page.unroute("**/api/history?**")
+    page.click("#reload")
+    expect(at).to_contain_text("Updated ")
+
+    for name, path in (("Activity", "**/api/digest?**"), ("Radio", "**/api/rf?**")):
+        tab(name)
+        # the time of an earlier visit is shown at once, while the load that this click starts is still running: wait
+        # for that load, or its end would look like the overtaken one's
+        page.wait_for_function("() => { const v = loadState(tab); return v.started === v.done; }")
+        expect(at).to_contain_text("Updated ")
+        before = at.inner_text()
+        page.wait_for_timeout(1100)  # the time is shown to the second
+        held.clear()
+        page.route(path, held.append)
+        page.click("#reload")
+        wait_for(1)  # each load asks for the summary first: begun together, the second can get here before the first
+        page.click("#reload")
+        wait_for(2)
+        answer_first(path)
+        if name == "Radio":  # it may ask twice, once per kind of data: answer those of the first load
+            for extra in held[2:]:
+                extra.continue_()
+            page.wait_for_timeout(500)
+        check(f"overtaken: {name} keeps the time of the figures it shows", at.inner_text() == before,
+              f"{before} / {at.inner_text()}")
+        held[1].abort()
+        expect(state).to_contain_text(f"it was last updated {before.removeprefix('Updated ')}")
+        page.unroute(path)
+        page.click("#reload")
+        expect(state).to_be_empty()
+        expect(at).to_contain_text("Updated ")
+
+    # the Overview draws its list of problems before the rest: the answer of an older load must not replace a newer one
+    tab("Overview")
+    expect(at).to_contain_text("Updated ")
+    held.clear()
+    page.route("**/api/attention", held.append)
+    page.click("#reload")
+    page.click("#reload")
+    wait_for(2)
+    said = {**json.loads(made_up([])), "advisories": ADVISORIES}
+    held[1].fulfill(content_type="application/json", body=json.dumps(said))
+    expect(page.locator("#attention h3", has_text="Worth a look")).to_have_count(1)
+    held[0].fulfill(content_type="application/json", body=made_up([]))
+    page.wait_for_timeout(500)
+    check("overtaken: the Overview keeps the newer list of problems when an older answer comes late",
+          page.locator("#attention h3", has_text="Worth a look").count() == 1)
+    page.unroute("**/api/attention")
+    page.click("#reload")
+    expect(page.locator("#attention h3", has_text="Worth a look")).to_have_count(0)
+
+    # and its figures: the time of the last update is the newer load's
+    real = {**answers(page, "/api/summary?days=1"), "source": "all"}
+    real["provenance"] = {**real["provenance"], "mixed": False}
+    held.clear()
+    page.route("**/api/summary?days=1", held.append)
+    page.click("#reload")
+    page.click("#reload")
+    wait_for(2)
+    held[1].fulfill(content_type="application/json", body=json.dumps({**real, "arrivals_by_day": {"2026-01-01": 2222}}))
+    expect(page.locator("#stats")).to_contain_text("2222")
+    held[0].fulfill(content_type="application/json", body=json.dumps({**real, "arrivals_by_day": {"2026-01-01": 1111}}))
+    page.wait_for_timeout(700)
+    check("overtaken: the Overview keeps the newer figures when an older answer comes late",
+          "2222" in page.inner_text("#stats"), " ".join(page.inner_text("#stats").split()))
+    page.unroute("**/api/summary?days=1")
+    for route in held[2:]:
+        route.continue_()
+    page.click("#reload")
+    expect(page.locator("#stats")).not_to_contain_text("2222")
+
+
+def reload_without_an_answer(page, tab, bad_responses: list[tuple[int, str]]) -> None:
+    """/api/me fails once while the page reloads: the user is still signed in, so the address is kept."""
+    mark, address = len(bad_responses), "#/history?day=2026-01-04"
+    tab("History")
+    page.evaluate("(a) => { location.hash = a; }", address)
+    page.wait_for_function("() => document.querySelector('#histday').value === '2026-01-04'")
+    page.wait_for_selector(TABS["History"])
+    page.route("**/api/me", lambda r: r.fulfill(status=500, content_type="application/json",
+                                                body='{"detail": "busy"}'))
+    page.reload()
+    expect(page.locator("#loginerror")).to_contain_text("Could not tell whether you are signed in: busy.")
+    check("address: a reload that could not ask who is signed in keeps the address",
+          page.evaluate("location.hash") == address and page.locator("#tabs").is_hidden(),
+          page.evaluate("location.hash"))
+    page.unroute("**/api/me")
+    page.reload()
+    page.wait_for_selector("#whoname:not(:empty)")
+    page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
+    check("address: the next reload returns to the view", page.input_value("#histday") == "2026-01-04"
+          and page.evaluate("location.hash") == address, page.evaluate("location.hash"))
+    bad_responses[mark:] = [b for b in bad_responses[mark:] if b != (500, "/api/me")]
+    tab("Overview")
+
+
+def addresses(page, tab) -> None:
+    """Reload and back on every view."""
+    for name in TABS:
+        tab(name)
+        page.reload()
+        page.wait_for_selector(TABS[name])
+        check(f"address: a reload on {name} returns to it",
+              page.locator(f"section[data-tab={name}]").is_visible()
+              and page.locator("#tabs button[aria-current=page]").inner_text() == name, page.evaluate("location.hash"))
+    names = list(TABS)
+    for name in names[-2::-1]:
+        page.go_back()
+        page.wait_for_selector(TABS[name])
+        check(f"address: back returns to {name}", page.locator(f"section[data-tab={name}]").is_visible())
+    tab("Overview")
+
+
+def another_user_goes_back(page, tab, signed_out: list[bool]) -> None:
+    """An admin looks at one day and zone and signs out; a viewer signs in and presses back."""
+    sign_in(page, USER, PASSWORD)
+    page.evaluate("() => { location.hash = '#/history?day=2026-01-02&zone=Secret+garden&node=first-user-node'; }")
+    page.wait_for_selector(TABS["History"])
+    tab("Admin")
+    page.click("#tabs button:text-is('History')")
+    page.wait_for_selector(TABS["History"])
+    check("handover: the first user's filter is in the address", "Secret" in page.evaluate("location.hash"))
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+    check("handover: signing out clears the address, the title and the list",
+          page.evaluate("location.hash") == "" and page.title() == "SignalWeave" and not page.evaluate(LEFTOVERS))
+    page.go_back()  # while nobody is signed in
+    page.wait_for_timeout(300)
+    check("handover: back with nobody signed in shows nothing of it",
+          page.evaluate("location.hash") == "" and page.locator("#login").is_visible())
+    sign_in(page, VIEWER, VIEWER_PASSWORD)
+    signed_out[0] = False
+    seen = []
+    for _ in range(3):
+        page.go_back()
+        page.wait_for_timeout(500)
+        seen.append(page.evaluate("() => location.hash + ' ' + document.querySelector('#histform').innerText "
+                                  "+ document.querySelector('#histday').value"))
+    check("handover: back after another user's sign-in shows none of the first user's choices",
+          not any("Secret" in s or "first-user" in s or "2026-01-02" in s for s in seen)
+          and page.locator("section[data-tab=Overview]").is_visible(), [s.split(" ")[0] for s in seen])
+    # the same when the page could not ask who is signed in, and someone else then uses the sign-in form
+    tab("History")
+    page.evaluate("() => { location.hash = '#/history?day=2026-01-02&zone=Secret+garden'; }")
+    page.wait_for_function("() => document.querySelector('#histday').value === '2026-01-02'")
+    page.wait_for_selector(TABS["History"])
+    page.route("**/api/me", lambda r: r.abort())
+    page.reload()
+    expect(page.locator("#loginerror")).to_contain_text("Could not tell whether you are signed in")
+    page.unroute("**/api/me")
+    sign_in(page, USER, PASSWORD)
+    check("handover: an address kept over a failed start is not followed for another user",
+          page.locator("section[data-tab=Overview]").is_visible() and "Secret" not in page.evaluate("location.hash"),
+          page.evaluate("location.hash"))
+    page.goto(URL + "/#/history?day=2026-01-03")  # typed, or a bookmark: followed
+    page.reload()
+    page.wait_for_selector(TABS["History"])
+    check("address: a bookmark is followed", page.input_value("#histday") == "2026-01-03")
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+
+
 def role_handover(page, tab, signed_out: list[bool]) -> None:
     """An admin signs out with a refresh still loading, then a viewer signs in without reloading the page."""
     requests: list[str] = []
@@ -772,6 +1537,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     signed_out[0] = False
     tab("Admin")
     page.fill("input[name=since]", "2026-01-01")
+    page.check("input[name=simulated]")
     tab("Overview")
     expect(page.locator("#preview")).to_be_visible()
     expect(page.locator("#presence")).to_contain_text("lab-device")
@@ -796,13 +1562,21 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     page.click("#zoneadd")  # no name yet, so this leaves a message
     for box in ("cmdmsg", "retentionmsg", "datamsg"):
         page.evaluate("id => document.getElementById(id).textContent = 'left'", box)
-    page.evaluate("""() => {
-      document.querySelector('#alertlevel').value = 'all';
-      document.querySelector('#alertstart').value = '07:00';
-      alertReport = {nodes: [{node:'sample', issues:[{id:'sample', severity:'error'}]}]};
-      refreshAlerts();
-    }""")
-    check("handover: local alerts are on", page.inner_text("#alertbanner") == "Active alerts — sample (1)")
+    # the rules that `saved_alerts` left on the server, and one that only operators may know of
+    alerts_on = WRITE and bool(answers(page, "/api/alerts")["alerts"])
+    if alerts_on:
+        page.click("#alertbox > summary")
+        add_rule(page, type="presence.enrolled_device")
+        expect(page.locator("#alertpast td").first).to_be_visible()
+        expect(page.locator("#alertlist")).to_contain_text("Household presence")
+        page.click("#alertadd")
+        expect(page.locator("#alertform")).to_be_visible()
+        expect(page.locator("#alertbanners .alertbanner").first).to_be_visible(timeout=15000)
+        check("handover: the admin's banners, rules, form and alert history are filled from the server",
+              {"alertbanners", "alertlist", "alertpast", "alertzone"} <= set(page.evaluate(ALERTS_LEFT)),
+              page.evaluate(ALERTS_LEFT))
+    else:
+        not_run("handover: alerts are cleared", "needs SW_WRITE_TESTS=1 and arrivals in the last day")
     before = page.evaluate(LEFTOVERS)
     check("handover: the admin's page is filled before signing out",
           {"presence", "zones-map", "zonemsg", "storage", "audit", "preview image"} <= set(before), len(before))
@@ -818,12 +1592,12 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     signed_out[0] = True
     page.click("#logout")
     expect(page.locator("#login")).to_be_visible()
+    left = page.evaluate(ALERTS_LEFT)
+    check("handover: signing out clears banners, rules and alert history", not left
+          and page.locator("#alertform").is_hidden() and page.locator("#alertbox").get_attribute("open") is None, left)
     hold[0] = False
     sign_in(page, VIEWER, VIEWER_PASSWORD)
     signed_out[0] = False
-    check("handover: alert rules and content reset",
-          page.input_value("#alertlevel") == "off" and not page.text_content("#alertbanner")
-          and page.input_value("#alertstart") == "22:00")
     check("handover: the second user is a viewer", page.inner_text("#whoname") == f"{VIEWER} (viewer)")
 
     left = page.evaluate(LEFTOVERS)
@@ -835,6 +1609,16 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     check("handover: the admin's late answers are not drawn", not left, left or "")
     # the two held refreshes had not reached their preview request: they must not send it once answered after sign-out
     check("handover: the admin's late answers start no further request", previews[0] == 2, previews[0])
+    if alerts_on:
+        expect(page.locator("#alertlist li").first).to_be_attached()
+        page.click("#alertbox > summary")
+        expect(page.locator("#alertpast td").first).to_be_visible()
+        seen = page.inner_text("#alertbox") + page.inner_text("#alertbanners")
+        check("handover: a viewer sees the shared rules and matches, no way to change them, no operator-only rule",
+              "Vehicle arrived" in seen and "Household presence" not in seen and "presence" not in seen
+              and page.locator("#alertlist button, #alertadd:visible, #alertquiet:visible").count() == 0, seen[:200])
+        snapshot(page, "alerts-viewer")
+        page.click("#alertbox > summary")
     attention_panel(page, tab, "viewer")
     maintenance_panel(page, tab, "viewer")
     privacy_panel(page, tab, "viewer")
@@ -848,6 +1632,11 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     check("handover: no refresh timer survives sign-out", len(requests) == count, requests[count:] or "")
     page.unroute("**/api/presence")
     page.unroute("**/api/preview")
+    if alerts_on:
+        sign_in(page, USER, PASSWORD)
+        alert_cleanup(page)
+        page.click("#logout")
+        expect(page.locator("#login")).to_be_visible()
 
 
 def settle(page, condition: str) -> None:
@@ -1458,8 +2247,10 @@ def first_run(page, tab, role: str) -> None:
     else:
         text = banner.inner_text()
         if fr["state"] == "simulated":
-            check(f"{role} first run: the banner says to enable real sensors",
-                  text.startswith("Showing simulated data: enable your real sensors.") and "Next step:" in text, text)
+            check(f"{role} first run: the banner says to enable real sensors, with the command only for an admin",
+                  text.startswith("Showing simulated data: enable your real sensors.") and "Next step:" in text
+                  and "firstrun use" in text if role == "admin"
+                  else text == "Showing simulated data. An admin can switch the sensors to real ones.", text)
         else:
             check(f"{role} first run: the banner says both kinds are shown",
                   "simulated and real data together" in text, text)
@@ -1566,6 +2357,158 @@ def first_run(page, tab, role: str) -> None:
     tab("Overview")
 
 
+def views(page) -> list[str]:
+    return page.locator("#tabs button").evaluate_all(
+        "(b) => b.filter((x) => x.checkVisibility()).map((x) => x.textContent)")
+
+
+# cards that are shown and have nothing in them but their heading
+EMPTY_CARDS = """() => [...document.querySelectorAll(".card")].filter((c) => c.checkVisibility()).filter((c) => {
+  const copy = c.innerText.trim(), heading = [...c.querySelectorAll("h2, h3")].map((h) => h.innerText.trim()).join("");
+  return copy.replace(/\\s+/g, "") === heading.replace(/\\s+/g, "")
+    && !c.querySelector("svg, img, canvas, input, button");
+}).map((c) => c.innerText)"""
+COMMAND = re.compile(r"firstrun|podman|journalctl|python -m|scripts/|--\w")
+# every control that changes something on the server or a node: an admin's
+ADMIN_CONTROLS = ("#maintenancetools, #zonetools, #setupcard, #attention button, #adapters button, #commands button, "
+                  "#retention input, #retention button, #nodes button[aria-label^=Forget], #forgotten button, "
+                  "#privacycontrols, #data, #audit, #histexport")
+
+
+def shown_to(page, tab, role: str) -> None:
+    """Each role is offered the views it has something in, and in them no empty card, no command and no control that
+    it cannot use."""
+    offered = views(page)
+    check(f"{role} shown: the Admin view is offered to those who have something in it",
+          offered == [t for t in TABS if t != "Admin" or role != "viewer"], offered)
+    for name in offered:
+        if name == "Admin" and role != "admin":
+            page.click("#tabs button:text-is('Admin')")
+            page.wait_for_selector("#storage tr td")
+            page.wait_for_selector("#retention p")
+        else:
+            tab(name)
+        page.wait_for_timeout(200)
+        empty = page.evaluate(EMPTY_CARDS)
+        check(f"{role} shown: no empty card on {name}", not empty, empty or "")
+        if role != "admin":
+            said = sorted(set(COMMAND.findall(page.inner_text("body"))))
+            controls = page.locator(ADMIN_CONTROLS).evaluate_all(
+                "(n) => n.filter((x) => x.checkVisibility()).map((x) => x.id || x.outerHTML.slice(0, 80))")
+            check(f"{role} shown: no command and no control for an admin on {name}", not said and not controls,
+                  (said, controls))
+    if role == "viewer":
+        page.evaluate("() => { location.hash = '#/admin'; }")
+        page.wait_for_timeout(300)
+        check("viewer shown: the address of the Admin view shows the Overview instead",
+              page.locator("section[data-tab=Overview]").is_visible()
+              and page.locator("section[data-tab=Admin]").is_hidden(), page.evaluate("location.hash"))
+    tab("Overview")
+
+
+def reading_order(page, tab) -> None:
+    """The Overview answers first and sets up later; the checklist says what the server says."""
+    tab("Overview")
+    order = page.evaluate("""() => ["attentioncard", "stats", "feed", "sensors", "setupcard", "maintenancetools",
+        "zonecard", "privacycard"].map((id) => document.getElementById(id))
+        .every((n, i, all) => !i || all[i - 1].compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)""")
+    check("overview: attention, figures and events come before setup, maintenance, zones and storage", order)
+    listed = page.request.get(URL + "/api/setup").json()
+    if listed["complete"]:
+        check("overview: a finished setup shows no checklist", page.locator("#setupcard").is_hidden())
+        return
+    rows = page.locator("#setupsteps li").all_inner_texts()
+    check("overview: the checklist says done or not done for each step, and the next command",
+          len(rows) == len(listed["steps"])
+          and all(r.startswith("Done" if s["done"] else "Not done") and s["title"] in r
+                  for r, s in zip(rows, listed["steps"], strict=True))
+          and page.locator("#setupnext pre").all_inner_texts() == [c for c in [listed["next"]["command"]] if c], rows)
+
+
+# On a phone: the buttons of every table that is shown, the ones that cannot be brought into view by scrolling down
+UNREACHABLE = """() => [...document.querySelectorAll("table button, table select")].filter((b) => b.checkVisibility())
+  .filter((b) => { b.scrollIntoView({ block: "center", inline: "nearest" });
+    for (let n = b.parentElement; n; n = n.parentElement) if (n.scrollLeft) return true;  // needed a sideways scroll
+    const r = b.getBoundingClientRect();
+    return r.left < 0 || r.right > innerWidth
+      || !b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })
+  .map((b) => b.getAttribute("aria-label") || b.textContent)"""
+# tables wider than their box without a word about it
+HIDDEN_SIDEWAYS = """() => [...document.querySelectorAll(".scroll")].filter((n) => n.checkVisibility())
+  .filter((n) => n.scrollWidth > n.clientWidth && !n.previousElementSibling?.matches(".swipe"))
+  .map((n) => n.firstElementChild.id)"""
+AXES = """(id) => [...document.querySelectorAll(id + " .axis span")].map((n) => ({
+  text: n.textContent, size: parseFloat(getComputedStyle(n).fontSize), high: n.getBoundingClientRect().height,
+  drawn: !!n.closest("svg") }))"""
+
+
+def phone(page, tab, role: str) -> None:
+    """390x844: nothing is wider than the page, no column or button is out of sight without a word about it, chart
+    labels can be read."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    buttons = 0
+    for name in views(page):
+        if name == "Admin" and role != "admin":
+            page.click("#tabs button:text-is('Admin')")
+            page.wait_for_selector("#storage tr td")
+        else:
+            tab(name)
+        page.wait_for_timeout(200)
+        over, cut = page.evaluate("document.documentElement.scrollWidth - innerWidth"), page.evaluate(HIDDEN_SIDEWAYS)
+        check(f"{role} phone: {name} fits, and what scrolls sideways says so", over <= 0 and not cut, (over, cut))
+        away = page.evaluate(UNREACHABLE)
+        buttons += page.locator("table button").count()
+        check(f"{role} phone: every button in a table on {name} is reached without scrolling sideways", not away, away)
+        chart = {"Activity": "#arrivals", "Radio": "#rf"}.get(name)
+        if chart and page.locator(f"{chart} svg").count():
+            axes = page.evaluate(AXES, chart)
+            check(f"{role} phone: the labels of the {name} charts are 11 px or larger and not squashed",
+                  len(axes) >= 3 and page.locator(f"{chart} svg text").count() == 0
+                  and all(a["size"] >= 11 and a["high"] >= 11 and not a["drawn"] for a in axes), axes[:4])
+        elif chart:
+            not_run(f"{role} phone: the labels of the {name} charts", "nothing to draw")
+        if name == "Overview":
+            wide = page.evaluate("""() => { const box = document.querySelector("#timeline").clientWidth;
+                return [...document.querySelectorAll("#timeline .strip")].map((s) => s.clientWidth / box); }""")
+            check(f"{role} phone: each 24-hour strip is as wide as its card", wide and min(wide) > 0.97, wide)
+        if role == "admin":
+            snapshot(page, f"phone-{name}")
+    if role == "admin":
+        check("admin phone: there were buttons in tables to reach", buttons >= 2, buttons)
+    page.set_viewport_size({"width": 1100, "height": 900})
+    tab("Overview")
+
+
+def shorten_retention(page) -> None:
+    """The form counts and asks before any data is kept for less time, and not when it is kept for longer."""
+    def stored() -> dict:
+        return page.request.get(URL + "/api/retention").json()
+
+    was, asked = stored(), []
+    page.fill("#retention input[name=short]", "5")
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    page.click("#retention button")
+    expect(page.locator("#retentionmsg")).to_contain_text("Nothing has changed yet", timeout=20000)
+    page.wait_for_timeout(300)
+    check("write: keeping data for less time asks first with a count, and cancelling changes nothing",
+          stored() == was and len(asked) == 1 and re.search(r"\d+ records now", asked[0]), asked)
+    page.once("dialog", lambda d: d.accept())
+    page.click("#retention button")
+    expect(page.locator("#retentionmsg")).to_contain_text("At the next sweep older data is deleted (", timeout=20000)
+    check("write: the confirmed change is saved, and only that", stored() == {**was, "short": 5}, stored())
+    expect(page.locator("#retention input[name=short]")).to_have_value("5")
+    check("write: the confirmation and the result name the days", "Short-term data: 5 days" in asked[0]
+          and "Short-term data: 5 days" in page.inner_text("#retentionmsg"), asked[0])
+    page.fill("#retention input[name=short]", "6")
+    page.click("#retention button")  # no dialog handler: a confirmation here would be dismissed and save nothing
+    expect(page.locator("#retentionmsg")).to_contain_text("Nothing is deleted by this", timeout=20000)
+    check("write: keeping data for longer needs no confirmation", stored()["short"] == 6)
+    refused = page.request.put(URL + "/api/retention", data=json.dumps({"short": 4}),
+                               headers={"x-signalweave": "1", "content-type": "application/json"})
+    check("write: the server refuses to shorten without the confirmed count", refused.status == 409
+          and stored()["short"] == 6, refused.status)
+
+
 def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
@@ -1591,8 +2534,8 @@ def main() -> None:
             page.click(f"#tabs button:text-is('{name}')")
             page.wait_for_selector(TABS[name])
 
-        def rows(selector: str) -> int:
-            return page.locator(f"{selector} tr:has(td)").count()
+        def rows(selector: str) -> int:  # not the row that says that there is nothing
+            return page.locator(f"{selector} tr:has(td:not(.empty))").count()
 
         for path in ("/api/summary", "/api/events", "/api/audit", "/api/export"):
             status = page.request.get(URL + path).status
@@ -1609,10 +2552,12 @@ def main() -> None:
         page.click("#login button")
         page.wait_for_selector(TABS["Overview"])
         check("sign in", page.inner_text("#whoname") == f"{USER} (admin)", page.inner_text("#whoname"))
+        SITE[0] = answers(page, "/api/me")["timezone"]
+        page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
         cookie = next(c for c in page.context.cookies() if c["httpOnly"])
         check("session cookie is HttpOnly and SameSite=Strict", cookie["sameSite"] == "Strict")
 
-        # nothing to draw, total or export without one: say so here instead of passing on "No data yet." rows
+        # nothing to draw, total or export without one: say so here instead of passing on the rows that say so
         arrivals = sum(page.request.get(URL + "/api/summary?days=90").json()["arrivals_by_day"].values())
         if not arrivals and EXPECT_ARRIVALS:
             check("arrivals: the server has some in the last 90 days", False,
@@ -1702,7 +2647,16 @@ def main() -> None:
             not_run("activity: visits by zone")
 
         first_run(page, tab, "admin")
+        reading_order(page, tab)
+        shown_to(page, tab, "admin")
+        phone(page, tab, "admin")
         analytics_cards(page, tab, "admin")
+        event_history(page, tab, "admin", bad_responses)
+        arrivals_open_a_day(page, tab, arrivals)
+        addresses(page, tab)
+        reload_without_an_answer(page, tab, bad_responses)
+        overtaken_loads(page, tab)
+        failed_loads(page, tab, bad_responses, page_errors)
 
         tab("Radio")
         paths = page.locator("#rf svg path").count()
@@ -1712,7 +2666,10 @@ def main() -> None:
 
         tab("Admin")
         check("admin: storage listed", rows("#storage") >= 2, rows("#storage"))
-        # an empty table still has a "No data yet." row, so look for the nodes the server names
+        storage_table(page, tab)
+        tab("Overview")
+        tab("Admin")
+        # an empty table still has a row that says so: look for the nodes the server names
         nodes = [n["node_id"] for n in page.request.get(URL + "/api/nodes").json()]
         listed = page.locator("#nodes tr td:first-child").all_inner_texts()
         check("admin: nodes listed", nodes and all(any(t.startswith(n) for t in listed) for n in nodes), listed)
@@ -1734,7 +2691,7 @@ def main() -> None:
             with page.expect_download() as info:
                 page.click("#export")
             lines = Path(info.value.path()).read_text().splitlines()
-            inside = all(day <= json.loads(x)["timestamp"] < until for x in lines)
+            inside = all(shown(json.loads(x)["timestamp"])[:10] == day for x in lines)
             check("admin: export gives JSON lines for the chosen day only", lines and inside,
                   f"{len(lines)} events from {day}")
         else:
@@ -1749,12 +2706,12 @@ def main() -> None:
         page.set_viewport_size({"width": 1100, "height": 900})
 
         if WRITE:
+            saved_alerts(page, tab, arrivals)
             tab("Admin")
-            page.fill("#retention input[name=short]", "5")
-            page.click("#retention button")
-            expect(page.locator("#retentionmsg")).to_have_text("Saved.")
-            check("write: retention is saved", page.request.get(URL + "/api/retention").json()["short"] == 5)
+            shorten_retention(page)
             if day:  # never press delete without a chosen day
+                page.fill("input[name=since]", day)  # saved_alerts reloaded the page, which emptied the form
+                page.fill("input[name=until]", until)
                 page.once("dialog", lambda d: d.dismiss())
                 page.click("#delete")
                 page.wait_for_timeout(1000)
@@ -1763,7 +2720,7 @@ def main() -> None:
                 page.click("#delete")
                 # a delete waits for readers of the database, up to its 10 s busy timeout: wait longer than that
                 expect(page.locator("#datamsg")).to_contain_text("Deleted", timeout=20000)
-                gone = page.request.get(f"{URL}/api/export?since={day}T00:00:00Z&until={until}T00:00:00Z").text()
+                gone = page.request.get(f"{URL}/api/export?day={day}").text()
                 check("write: confirmed delete removes that day", gone.strip() == "", page.inner_text("#datamsg"))
             else:
                 not_run("write: cancelling the delete keeps the data")
@@ -1801,21 +2758,37 @@ def main() -> None:
         signed_out[0] = True
         page.click("#logout")
         expect(page.locator("#login")).to_be_visible()
-        status = page.request.get(URL + "/api/me").status
+        status = page.evaluate("() => fetch('/api/me').then((r) => r.status)")
         check("sign out ends the session", status == 401, status)
 
         logout_failure(page, tab, bad_responses)
 
+        if OPERATOR and OPERATOR_PASSWORD:
+            sign_in(page, OPERATOR, OPERATOR_PASSWORD)
+            signed_out[0] = False
+            shown_to(page, tab, "operator")
+            phone(page, tab, "operator")
+            privacy_panel(page, tab, "operator")
+            signed_out[0] = True
+            page.click("#logout")
+            expect(page.locator("#login")).to_be_visible()
+        else:
+            not_run("operator: what an operator is shown", "SW_OPERATOR_USER and SW_OPERATOR_PASSWORD are not set")
+
         if VIEWER and VIEWER_PASSWORD:
             sign_in(page, VIEWER, VIEWER_PASSWORD)
+            shown_to(page, tab, "viewer")
+            phone(page, tab, "viewer")
             first_run(page, tab, "viewer")
             analytics_cards(page, tab, "viewer")
             zone_presets_and_walk_test(page, tab, "viewer")
             node_care(page, tab, "viewer")
+            event_history(page, tab, "viewer", bad_responses)
             signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
             page.click("#logout")
             expect(page.locator("#login")).to_be_visible()
             role_handover(page, tab, signed_out)
+            another_user_goes_back(page, tab, signed_out)
         else:
             print("skip handover to a viewer: SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")
 
@@ -1823,6 +2796,7 @@ def main() -> None:
         # (the two 500s of the attention panel are made up by attention_panel to see its failure messages)
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
+                    (500, "/api/alerts"),  # made up by saved_alerts
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),
                     (404, "/api/preview/detections")}  # made up by the boxes check; a slow machine sees a late repeat
         unexpected = sorted(set(bad_responses) - expected)

@@ -431,6 +431,11 @@ and is still there.
    subtract from the bucket, so no delete path (retention, range deletion, raw SQL, a process running older code)
    can leave it behind. **A rollup row exists only while at least one of its source events exists, and it is removed
    in the same transaction as the last one.** `secure_delete` and the WAL truncation cover it: it is the same database.
+   *Exception since 2026-12-22, SQLite only:* a range deletion and the retention sweep hold the write lock, drop the
+   delete trigger, subtract the doomed events from their buckets in one statement, delete them and create the trigger
+   again, all in one transaction. No other connection can write while the trigger is missing, and a failure at any
+   point rolls the trigger back with the rest. A new bulk delete must go through `CoreService._delete_matching` or
+   leave the trigger alone. PostgreSQL always uses its trigger.
 4. *Events are never updated or replaced.* The triggers rely on this. Code that did `UPDATE events` or
    `INSERT OR REPLACE` would need triggers of its own.
 5. *Backfill once, by core.* A database without the `rollup_weather` setting is rebuilt from its events when core
@@ -525,7 +530,7 @@ the API, the scripts and about 90 lines of tests.
 
 **Decision.**
 1. `signalweave_core/storage.py` owns what is engine-specific and not a query: opening, journal pragmas, schema creation,
-   the error class meaning "retry later" (`transient_errors`), the size of the store, scrubbing deleted rows from the
+   which errors are the store's fault and not the event's (`transient_errors`, `is_fault`), the size of the store, scrubbing deleted rows from the
    journal, and a few SQL fragments (JSON access, the write lock, upserts). `CoreService` keeps `db` for the queries.
    The SQLite path keeps its statements; the only changes are `SUM(node_id=?)` written as `SUM(CASE WHEN ...)`, `INSERT OR
    REPLACE INTO settings` and `INSERT OR IGNORE INTO events` taken from the storage, and `max(ts, ...)` qualified. They
@@ -553,13 +558,23 @@ the API, the scripts and about 90 lines of tests.
    hash chain cannot fork across processes (tested with four connections writing at once). `verify_rollups` reads both sides
    in one `REPEATABLE READ` snapshot.
 8. *Retry.* `transient_errors` is `psycopg.OperationalError`: lost connection, disk full, lock wait, deadlock, serialization
-   failure. Ingest does not acknowledge those, as with SQLite. A connection the server drops is replaced at the
+   failure. Ingest does not acknowledge those, as with SQLite. *Amended 2026-12-22:* damage is not acknowledged either.
+   `is_fault` adds `psycopg.InternalError` (damaged table or index, read-only standby), a missing table and a
+   refused permission; for SQLite, `DatabaseError` itself (`SQLITE_CORRUPT`, `SQLITE_NOTADB`) and out of memory. Before
+   that core rejected and acknowledged a valid event it could not store, and the edge erased the only copy. Errors that
+   an event can cause (a value that cannot be bound, breaks a constraint or is over a size limit) are still
+   rejected and acknowledged. A connection the server drops is replaced at the
    next statement outside a transaction (2026-12-16 audit; before that every call raised until core was restarted); the
    transaction that was open on it fails and is not acknowledged. A malformed address is reported without the address
    (libpq echoed it whole, password included).
 9. *Size.* `pg_database_size(current_database())`: the whole database, not only core's tables.
 10. *Deletion.* **Weaker than SQLite, and this is the main reason to keep SQLite for sites that make erasure promises.**
-    SQLite runs `secure_delete` and truncates the WAL, so a deleted row is overwritten. On PostgreSQL a delete leaves a dead
+    SQLite runs `secure_delete` and truncates the WAL, so a deleted row is overwritten, with two limits. *Index keys:* SQLite can
+    leave a copy of a key (event, node or sensor id, type, time) in unused space of an index page it has rearranged. Tests have
+    found such ids after a delete, before and after the change of 2026-12-22, and never an event body. *A WAL in use:* while another
+    process checkpoints or a reader stays open, the WAL cannot be truncated and holds the deleted rows. Range deletion and the
+    retention sweep then wait up to 10 s, log a warning, report the deletion as done, and try again in the background for about an
+    hour, as long as the process runs; the hourly sweep tries again too. On PostgreSQL a delete leaves a dead
     tuple until `VACUUM`, which core runs on its tables after retention sweeps, range deletions and consent withdrawals; VACUUM frees
     the space but does not overwrite it. Old row images also stay in write-ahead log segments, replicas, base backups and
     in the server's logs, where core cannot reach them. The retention, deletion and withdrawal answers are the same
@@ -694,6 +709,11 @@ that could start collection (ADR-0010).
    is the default table. Setting one calls `set_retention` (so it is audited as `retention.changed`, plus `retention.level`)
    and takes effect at the next sweep. Nothing is restored: a sweep deletes, a later longer level only keeps what remains.
    A hand-edited table reads as `custom`.
+   One rule covers the level and the days set directly (`PUT /api/retention`): a change that keeps any category for less
+   time needs a dry run, then `confirm`, `expect` (its count) and `as_of` (when it was counted, at most 15 minutes ago).
+   The server counts again as of that moment, under the write lock, and refuses (409) a count that differs, is older or comes
+   without `as_of`. Counting for the current time instead would refuse nearly always on a busy database, because events cross
+   the age limit all the time. The preview counts events and audit records. `signalweave_init.py --retention` runs on the server's own host and applies its days without asking.
 3. *Consent.* A deadline of 30, 90 or 365 days per (node, sensor), in the `settings` table under `consents`. Only a stop
    exists as a command: when the deadline passes, `consent_sweep` (in core's loop) marks it expired for good and queues the
    existing settings command that turns that adapter off, retried after 10 minutes, then 20, 40 and so on up to 6 hours, until the node reports it applied; after 8 failed
@@ -732,7 +752,7 @@ that could start collection (ADR-0010).
    with a wrong clock cannot escape it). Audit-stage events, `audit.*` events and the operating records
    (`sensor.health`, `node.status`, `sensor.adapter`, `sensor.zones`, `node.command`; no data about people, and
    monitoring and the sensor lists read them) are never deleted by it; the audit log records
-   `privacy.forgotten` with the filter and the count. The existing `/api/delete` stays.
+   `privacy.forgotten` with the filter (`true` for a name that is not one of this install) and the count. The existing `/api/delete` stays.
 
 **Not built.** The login-free notice page and first-run all-off screen (privacy-consent-5, -7: owner decision). Core
 does not know which sensors "need" consent; the dashboard suggests a deadline for gps, wifi, ble, presence and camera
@@ -895,3 +915,191 @@ stay incomplete, and the days after are not held against the counts.
 (`scripts/init_secrets.py <secrets> --revoke <node>`), because the API holds no broker secrets.
 
 **Cost of reversing.** Low: drop the table and the three routes.
+
+### ADR-0025: A store that fails is reported, and stops neither the edge nor the dashboard
+
+Accepted (2026-12-22, experimental: tested with limits on file size and pages and with damaged files, not on a full
+file system or on a Pi).
+
+**Edge.** The spool is the promise that a reading is not lost, so its failure used to end the process, which lost every
+later reading and started a crash loop. Now the edge holds new events in memory, bounded by number and bytes, publishes
+them from there, and writes them to the file when it takes writes again. The oldest is dropped first, as in the file.
+A damaged file is renamed with its journal, never deleted: it may be the only copy of undelivered readings. The two stay
+a pair, because the file alone can look whole while events are only in the journal: the file is first named
+`<spool>.damaged-<n>-part`, then its journal follows, then the file gets its last name. While a `-part` exists no new spool is
+started, so after a failed rename or a kill in between the edge knows which journal belongs to it and goes on. No rename replaces a file:
+if an older version has used the number meanwhile, the unfinished set gets a free one. The edge
+does not try to read them out, because a half-readable database can also give wrong rows. It looks at the whole file at
+the start (about a second for 100,000 events), and a single row that is no event of this node any more counts as damage:
+it can never be confirmed, and the rows behind it would wait for ever. A file that cannot be read is given nothing new
+until it can. The price of keeping the files is that they hold readings that no retention, sweep or withdrawal reaches
+(docs/PRIVACY.md). Whether they should be deleted after some time is left to the owner. Rejected: a second spool elsewhere (the same disk,
+usually), and waiting for space (the sensors would go unread).
+
+**The count of losses** is kept apart from the spool, in a small file of a fixed size that is written over itself: it has
+to outlive a damaged spool, and a full disk refuses new blocks. It is a total since the install, so that a lost or late
+report loses nothing: core shows what the total rose by. The file names the install (ADR-0016) it counts for, so a cloned
+disk with a new number starts from zero.
+
+**When the note ends.** 7 days after the last rise, on core's receipt clock. If that clock is set by more than a minute while core
+runs, the times core noted since it started move with it. It is not tied to the backlog, which clears
+exactly when the loss is final, or to a restart. There is no button to dismiss it: that would be a new state with a new
+right, and nothing asked for it.
+
+**Server.** Core tells the API through a row in `settings`; on a full disk, where that row cannot be written, the API's
+own write fails and says the same. While the fault stands the needs-attention list is not evaluated: the time then is a
+gap, for which the existing rules apply unchanged. `server_storage` is an advisory and not a cause of that list, because
+the list cannot store a new item when the store is what fails. It is the only advisory with severity `error`, and the
+only new one a viewer sees: it has no number and explains why everything else on the page is old.
+
+A request that fails for the store is answered with 503. It does not say that nothing was done, because a deletion can be
+stored and only its clean-up fail. Without a session the answer does not name the storage: a notice for people who are
+not signed in is an open question for the owner. An SQL error that is a fault of the software stays a 500.
+
+**Sizes.** `used_bytes` is the file less its free pages. The limit is about that: only it answers to retention. The
+file is not shrunk (no `VACUUM`: it needs as much free space again, and holds the write lock).
+
+**Cost of reversing.** Low. The keys in `node.status` are additions; an older core rejects them, so core goes first.
+
+### ADR-0026: A schema marker in core's database, and going back without losing confirmed events
+
+Accepted (2026-12-22, experimental). Core's database carries `schema_version` in its `settings` table (both backends). Code
+reads it before it changes anything and refuses a higher or unreadable number. No marker means version 1, the schema of 78a4267, and
+the first open writes it. The number goes up only with a change after which older code must not open the database; a table
+or index that older code can ignore does not raise it. The accounts database has no marker: the snapshot tool checks its columns.
+
+**An upgrade** (`scripts/server_upkeep.py`) stops core and the API, takes a snapshot, and starts another image. A node erases an
+event once core confirms it, so from the first confirmation by the new version the snapshot alone is not a way back. Rejected: holding
+back confirmations until the new version is judged healthy, because it needs the cooperation of the version that may be broken.
+Instead the version that is left behind is not trusted, and the old version's own snapshot tool decides: if it accepts the live
+database, that stays. If not, the snapshot is restored and every event that only the replaced database has goes through the old core's
+ingest with its first receipt time. Ingest and not a copy of rows, so that a consent withdrawal among them erases again and the
+privacy rules of the old version hold. Four columns of `events` are read (`node_id`, `event_id`, `received_at`, `body`), so they must
+keep their names and meaning in every schema, or going back across that change does not work. Settings, commands and
+audit records of the replaced database are not merged; its deletions and consent changes are listed for a person. One setting is the
+exception: `retention_days`, for each category the longer of the two. Core sweeps when it starts, so the snapshot's older, shorter
+setting would delete events that were just carried over before a person could change it. A shorter one is listed and not applied:
+going back never deletes by itself.
+
+**The tool in the image.** The snapshot tool knows the tables of its version, so each image carries its own; an image from before
+that gets the source tree's.
+
+**Cost of reversing.** Low: the marker is one row that older code ignores.
+
+### ADR-0027: Saved alert rules are a setting, and an alert is computed, not stored
+
+Accepted (2026-12-22, experimental).
+
+**Context.** Alerts were one threshold for system problems, kept in a browser tab and lost at every reload, and they
+worked only on the Overview. The work plan asks for rules that stay, that cover activity ("vehicle entered, Porch, 22:00 to
+06:00, weekdays"), and for a list of what matched while nobody was looking. A log of matches would be a second store of
+who moved where, with a retention, a deletion and an export of its own.
+
+**Decision.**
+1. *The rules are one row of `settings`* (`alert_rules`, JSON: at most 20 rules and the quiet hours), not a table. They
+   are small, are read whole, and are then in every backup and on both backends with no migration. A change is read,
+   checked and written under the audit lock with its audit record in the same commit (`alert.rule_added`, `_changed`,
+   `_removed`, `alert.quiet_changed`), as retention is.
+2. *A rule has no free text.* It holds members of fixed lists, numbers, and the name of a zone that a sensor reports. It
+   covers system problems at a level, or one registered type of activity (`vision.`, `contact.`, `presence.`: the
+   others are sent all the time and would always match). Its id is random: a gap in running numbers would tell a viewer
+   that there is a rule they cannot see.
+3. *Nothing is stored about a match.* `GET /api/alerts` and `/api/alerts/history` apply the rules as they are now to the
+   events, the needs-attention list and the audit log. Deleting, forgetting or expiring an event therefore removes its
+   alert with no code for it. The price: changing a rule changes its history, and the history covers time before the rule.
+4. *Times.* An event matches by its own time on a clock in the site's zone; hours after midnight belong to the day the
+   range began; the start is inside, the end is not. An hour that comes twice matches twice, one that is skipped never.
+   What is NEW is decided by receipt (within the rule's cooldown), so an event that was held by the edge still raises a
+   banner, up to 24 hours after it happened; an older one is only in the history. A receipt ahead of core's clock is
+   not new, so setting that clock back repeats nothing.
+5. *The page decides when a banner is due*: one per rule and cooldown, by a clock that only runs forward. It remembers what
+   it has shown in memory only, so a reload shows again what is inside the cooldown. It asks every 10 seconds on every view.
+6. *System problems* come from the needs-attention list with its ignores and maintenance applied. The poll reads what
+   core's evaluation stored and evaluates by itself only when that is over a minute old, so that a dead core still
+   raises an alert and a poll normally writes nothing. While the server's store fails it evaluates nothing (ADR-0025). The list forgets a problem once it is over, so the history reads
+   earlier sensor faults and silences back from the stored reports, with the list's thresholds and wording
+   (`signalweave_core/problems.py`). A stretch without reports from any node is one item that says the server may have
+   been off; a gap inside a deleted range is not called silence; what maintenance covered is left out. Healthy reports
+   expire long before reports of a fault, and what is left would read as long faults and outages. So reading back stops
+   where the first of the two, or the audit log, may have expired, and the page says from when on it can tell. After a
+   change of the retention settings only what follows the oldest healthy report still stored is trusted.
+7. *Viewers* are not told of a rule about an operator-only type. The server never learns which zones are masked, only what
+   cameras report, so a rule about a zone that is missing from the newest report (masked, renamed or removed) is hidden
+   from viewers with its matches, and operators see that it cannot match. A camera with every zone masked reports none,
+   which its hourly description (`sensor.adapter`, sent with the zones at the same time) shows. What a camera saw is
+   never taken as a sign that it has a zone: after its reports expire, that would bring a masked zone back. So a camera
+   plugin has to implement `describe_zones` for its zones to be used in rules. A sensor that has no zones to report (a
+   door contact) keeps its zone for 7 days after its last event, or for as long as short-term data is kept if that is
+   less, so masking one takes that long to hide.
+   For a viewer a zone belongs to one sensor of one node, so a second camera with the same zone name shows nothing of the
+   first. For viewers only the order in which core received the reports counts, not the edge's clock: every rule that
+   used the stamps failed for some order of a clock that was set and reports that came late. A zone is shown if every
+   stored report of the sensor names it. After one that does not name it, it stays hidden until later reports have named
+   it for 2 hours without a pause of over 2 hours and without another that lacks it (`_held`; between two reports at most
+   an hour counts, because core's own clock may be set too).
+   *Why that is safe.* When core has received a report from after a masking, that report lacks the zone. Whatever comes
+   later and names it was made before the masking and is late. For such reports to bring the zone back, they have to
+   arrive over 2 hours with no current one among them. But an edge that delivers anything is running, and makes a report
+   at every start and every hour, which lacks the zone. So the rule holds as long as a current report gets through within
+   2 hours while the edge is delivering. A randomised test (masks, starts, clock steps, outages, delays, any order,
+   deletions, expiry) checks it after every arrival. What is left: a connection that for 2 hours lets only old reports through.
+   *What is gone.* Zone reports expire by when core received them, not by their stamp, so a mask that was reported with a
+   clock at 1970 is not swept. A sensor of which core has every report that ever came is shown at once. Whether that is so
+   cannot be read from the events that are left, so every deletion and every sweep that takes a zone report notes, in its
+   own transaction, for that sensor the arrival number up to which some are missing (setting `zone_reports_gone`: node,
+   sensor, number; over 1000 sensors, one number for all). A report up to that number counts like one that names nothing,
+   and a sensor in the list never counts as new again: its zones wait for 2 hours of reports, also after everything was
+   deleted. The operators' map uses the same numbers. A store that an older version wrote does not have the list. Core
+   makes it at its first start: every sensor it knows, and after any deletion on record all reports up to that moment.
+   *Nothing hidden has a part in it.* Whether a report is overdue, or a sensor was there before its first one, is read from
+   health reports, which viewers may see, and never from other events: a queued event from a masked zone must not make
+   another zone vanish. A second randomised test compares every viewer route with and without the hidden events, which
+   arrive at any time, also after outages.
+   *Others.* Two installs with the same node and sensor id contradict each other all the time, and what either masks stays
+   hidden. A zone is hidden too if health reports show, by either clock, that a report was due and is
+   missing, and if the node is forgotten.
+   *The price.* A zone that is new, renamed or no longer masked appears to viewers after about 2 hours, with what
+   happened in it meanwhile. Operators are shown the newest report by the edge's clock.
+   Earlier system problems are read back for a viewer from `sensor.health` alone, as if every `node.status` had expired:
+   the times of those are for operators, and the end of a silence is one. The entry then says that no sensor of the node
+   was reporting, which is all that these reports show. What stands on the list about a node or the server has no beginning
+   for a viewer, for the same reason.
+   The same zones decide what a viewer reads on every other route (`allowed` in the API). They are part of the SQL of each
+   read, before any limit, and of what a list's cursor is bound to: a mask that comes while a list is open ends that list
+   (422, load it again) instead of leaving a gap in it.
+   The operators' map and zone editor need the whole set, and soon after a change. A push replaces every zone of a camera,
+   so it may only start from a set that is certain: a report settles it if it has the latest stamp, came within 5 minutes
+   of it, the node's clock was not ahead in the stored time (by its reports, or by events that core put off), and all that
+   came later say the same, shapes included. Else all have to have said the same for 2 hours. Otherwise `/api/zones` marks
+   the rows `uncertain`, and the API refuses a push of zones and a walk test for that camera (409), checked in the
+   transaction that queues the command. What a revert would put back is taken from the reading that was checked. The
+   next report settles it, or 2 hours of them after a wrong clock. What is left:
+   a report made with a fast clock while the edge was cut off, that arrives within 5 minutes of its stamp, counts until
+   the next one.
+
+**Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
+owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or
+a refused settings change is listed while it stands.
+
+**Cost.** `scripts/bench_alerts.py --runs 20` on 2026-12-22, SQLite, a simulated 90-day database of 659,615 events, on a
+20-core workstation that was busy with other work (load average about 55), so these are not Raspberry Pi figures:
+
+| Request | Median | Middle half |
+|---|---|---|
+| `/api/alerts`, no rules | 9 ms | 6 to 15 ms |
+| `/api/alerts`, 20 rules (the most) | 19 ms | 13 to 25 ms |
+| `/api/alerts/history`, 7 days, 20 rules | 165 ms | 112 to 202 ms |
+| `/api/alerts/history`, 90 days, 20 rules | 1,983 ms | 1,780 to 2,480 ms |
+| Overview's requests, no alert poll | 358 ms | 300 to 435 ms |
+| the same with the poll beside them, no rules | 448 ms | 315 to 675 ms |
+| the same with the poll beside them, 20 rules | 349 ms | 273 to 493 ms |
+
+The poll's effect on the Overview is smaller than the spread of this machine: the case with 20 rules came out faster than
+the one with none. An effect below that spread is not ruled out. The 90-day history is read only on request; most of
+its time goes into reading the health reports back.
+
+The table was measured before reading back was made to stop at expired reports. After that change, on a simulated 30-day
+database with 20 rules (11 runs, twice, calls into core without the API), the poll took 6 to 7 ms instead of 2 to 3 ms and
+the 30-day history 1,100 to 1,140 ms instead of 933 to 996 ms. The 90-day figures were not measured again.
+
+**Cost of reversing.** Low: drop the routes and the settings row. No other data refers to it.

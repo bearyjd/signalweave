@@ -218,6 +218,7 @@ def maintenance_text(until: datetime) -> str:
 # what taking a node down does not explain: never left off the list by maintenance
 NOT_MAINTAINABLE = frozenset({"node_conflict", "clock_suspect", "server_clock", "ingest_silent"})
 MAINTAINABLE = ATTENTION_CAUSES - NOT_MAINTAINABLE
+EVALUATED_S = 60.0  # `current` trusts what an evaluation stored this recently (core runs one every 30 s)
 _STEP_TOLERANCE_S = 1.0  # a stored time this far ahead of the list is not "now" any more (see `_age`)
 STATE_KEY = "attention_alive"  # row of `settings`: when the list last ran, and the last gap (see "Core's own gaps")
 STAMPS_KEY = "attention_stamps"  # row of `settings`: core's records and commands that the list reads a time from, as of
@@ -303,6 +304,13 @@ def _age(now: datetime, then: datetime, stored: bool = False) -> float:
 def issue_id(node: str, sensor: str, cause: str) -> str:
     """Stable: the same node, sensor and cause always give the same id."""
     return hashlib.sha256("\0".join((node, sensor, cause)).encode()).hexdigest()[:16]
+
+
+def without_node_times(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The groups of the list for a viewer: `first_seen` is null for what is about a node or the server. It comes from
+    when a `node.status` or a settings change arrived, which is for operators. That of a sensor's item comes from its
+    own health reports."""
+    return [{**g, "issues": [i if i["sensor"] else {**i, "first_seen": None} for i in g["issues"]]} for g in groups]
 
 
 def _health_cause(state: str, error: str | None) -> str:
@@ -913,8 +921,41 @@ class Attention:
                 if c.witness is not None and iid in stored and witnesses.get(iid) != c.witness}
 
     # -- what the API returns ----------------------------------------------------------------------------
-    def report(self, now: datetime, arrived_by: datetime | None = None) -> dict[str, Any]:
-        self.evaluate(now, arrived_by)
+    def current(self, now: datetime, *, evaluate: bool = True) -> list[dict[str, Any]]:
+        """The groups of `report`, for a reader that polls (saved alerts). Core evaluates the list twice a minute, so
+        this reads what it stored, and evaluates only when that has not happened lately (core is down: the silence of
+        every node must still show) or was at another reading of the clock. `evaluate`: as in `report`."""
+        alive = self._state()[0]
+        if evaluate and (alive is None or not 0 <= (now - alive).total_seconds() <= EVALUATED_S):
+            self.evaluate(now)
+        return self._listing(now)[0]
+
+    def report(self, now: datetime, arrived_by: datetime | None = None, *, evaluate: bool = True) -> dict[str, Any]:
+        """`evaluate=False`: the list as it was last stored, for a store that takes no writes (ADR-0025). Core stores
+        nothing then, so the silence of a node is not evidence about the node, and nothing new is raised from it."""
+        if evaluate:
+            self.evaluate(now, arrived_by)
+        groups, maint, held_by, nodes_seen = self._listing(now)
+        shown = [i for g in groups for i in g["issues"]]
+        active = [i for i in shown if not i["ignored"]]
+        checking = self._checking()
+        # `ignored`: nothing new, but an item that was ignored still stands. Never `clear` while one is listed.
+        status = "attention" if active else "checking" if checking else "ignored" if shown else "clear"
+        return {"status": status, "generated": format_ts(now),
+                "checking": checking,
+                "maintenance": [{"node": n, "sensor": sn or None, "until": format_ts(until), "by": by,
+                                 "held": held_by.get((n, sn), 0), "text": maintenance_text(until)}
+                                for (n, sn), (by, until) in sorted(maint.items())],
+                "counts": {"error": sum(i["severity"] == "error" for i in active),
+                           "warning": sum(i["severity"] == "warning" for i in active),
+                           "ignored": len(shown) - len(active),
+                           "suppressed": sum(g["suppressed"] for g in groups),
+                           "maintenance": len(maint)},
+                "nodes_seen": nodes_seen,
+                "nodes": groups}
+
+    def _listing(self, now: datetime) -> tuple[list[dict[str, Any]], dict, dict, int]:
+        """The stored issues as shown: (groups by node, what is in maintenance, what that holds back, nodes seen)."""
         ignored = {r[0]: r[1:] for r in self.db.execute("SELECT issue_id, actor, expires FROM attention_ignored")}
         rows = self.db.execute("SELECT issue_id, node_id, sensor_id, cause, severity, first_seen FROM attention_issues "
                                "ORDER BY node_id, sensor_id, cause").fetchall()
@@ -968,23 +1009,7 @@ class Attention:
             groups.append(g)
         groups.sort(key=lambda g: (min((_ORDER[i["severity"]] for i in g["issues"] if not i["ignored"]), default=2),
                                    g["node"] or ""))
-        shown = [i for g in groups for i in g["issues"]]
-        active = [i for i in shown if not i["ignored"]]
-        checking = self._checking()
-        # `ignored`: nothing new, but an item that was ignored still stands. Never `clear` while one is listed.
-        status = "attention" if active else "checking" if checking else "ignored" if shown else "clear"
-        return {"status": status, "generated": format_ts(now),
-                "checking": checking,
-                "maintenance": [{"node": n, "sensor": sn or None, "until": format_ts(until), "by": by,
-                                 "held": held_by.get((n, sn), 0), "text": maintenance_text(until)}
-                                for (n, sn), (by, until) in sorted(maint.items())],
-                "counts": {"error": sum(i["severity"] == "error" for i in active),
-                           "warning": sum(i["severity"] == "warning" for i in active),
-                           "ignored": len(shown) - len(active),
-                           "suppressed": sum(g["suppressed"] for g in groups),
-                           "maintenance": len(maint)},
-                "nodes_seen": nodes_seen,
-                "nodes": groups}
+        return groups, maint, held_by, nodes_seen
 
     def silent_nodes(self) -> set[str]:
         """Nodes that stand as `node_offline` now (not in a clear hold, so not reporting again): what a node's last

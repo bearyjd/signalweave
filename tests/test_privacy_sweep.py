@@ -295,7 +295,8 @@ def test_prometheus_lines_are_well_formed_and_labels_come_from_closed_sets():
     assert r.status_code == 200
     closed = {"event_type": set(P.EVENT_TYPES), "source": {"real", "simulated"},
               "cause": P.ATTENTION_CAUSES | P.ADVISORY_CAUSES,
-              "state": {"attention", "advisory", "checking", "ignored", "clear"}}
+              "state": {"attention", "advisory", "checking", "ignored", "clear"},
+              "version": {"unknown"}}  # fixed when the image is built; nothing a node or a person sends reaches it
     for line in r.text.splitlines():
         m = PROM.match(line)
         assert m, f"not a metric line: {line!r}"

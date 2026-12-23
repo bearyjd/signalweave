@@ -1,5 +1,8 @@
 """Analytics added for the brief (weekly, weather, zones, presence), plus audit pruning and rate limits."""
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -97,6 +100,7 @@ def test_viewers_cannot_see_who_is_home(tmp_path):
     assert len(operator.get("/api/events?prefix=presence.").json()) == 2
     storage = operator.get("/api/storage").json()
     assert storage["database_bytes"] > storage["warn_bytes"] == 1
+    assert storage["version"] == "unknown"  # not built as an image
     assert {"arrivals_by_week", "weather", "zones"} <= viewer.get("/api/summary").json().keys()
 
 
@@ -156,6 +160,29 @@ def test_the_sensor_description_says_whether_it_sees_images_and_vehicles():
     assert _kinds_flags(SimVision("cam", "n", {"seed": 1})) == (True, True)
     assert _kinds_flags(MotionOnly("m", "n")) == (True, False)  # a motion-only camera never sees vehicles
     assert _kinds_flags(SimWeather("wx", "n", {"seed": 1})) == (False, False)
+
+
+def test_zones_masked_by_a_restart_are_gone_from_core_at_once():
+    """Within the hour in which the camera already described itself, and also if the mask is then taken off again."""
+    from signalweave_adapter_vision import SimVision
+    from signalweave_core.alertrules import AlertRules
+    from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
+
+    class Two(SimVision):
+        def describe_zones(self):
+            return [("gate", [0, 0, 1, 0, 1, 1]), ("yard", [0, 0, 1, 0, 1, 1])]
+    core = CoreService()
+    for minute, masked, left in ((0, (), {"gate", "yard"}), (5, ("yard",), {"gate"}), (10, (), {"gate", "yard"}),
+                                 (15, ("yard",), {"gate"}), (20, ("gate", "yard"), set())):
+        t, now = MemoryTransport(), T0 + timedelta(minutes=minute)
+        node = EdgeNode("n", [Two("cam", "n", {"seed": 1})], PrivacyFilter(PrivacyPolicy(masked_zones=masked), "n"),
+                        Spool(), t, heartbeat_s=0)
+        node.start()
+        node.tick(now)
+        for _, payload in t.log:
+            core.ingest(payload, now)
+        assert AlertRules(core).zones_in_use(now) == {("n", zone) for zone in left}, minute
+    core.close()
 
 
 def test_a_sensor_that_cannot_describe_itself_still_polls(caplog):
@@ -270,7 +297,7 @@ def test_viewers_cannot_read_zones_through_the_events_route_and_old_zones_fade(t
     for role in ("viewer", "operator"):
         store.set_user(role, pw, role)
     core, now = CoreService(db), datetime.now(timezone.utc)
-    for name, age in (("fresh", 0), ("masked-since", 5)):
+    for name, age in (("masked-since", 5), ("fresh", 0)):
         e = doc("sensor.zones", {"polygon": [0, 0, 1, 0, 1, 1]}, now - timedelta(hours=age))
         e["zone"] = name
         core.ingest(json.dumps(e), now)
@@ -315,3 +342,12 @@ def test_baseline_with_no_required_history_does_not_crash():
     from signalweave_analytics.baseline import detect_anomalies
     out = detect_anomalies({"2026-01-01": 1, "2026-01-08": 1, "2026-01-15": 5}, min_history=0)
     assert [r["status"] for r in out][0] == "insufficient_data" and out[-1]["baseline"] == 1
+
+
+@pytest.mark.parametrize("given, shown", [("0.0.1-0123456789ab", "0.0.1-0123456789ab"), ("", "unknown"),
+                                          ('x"} 1\nevil 2', "unknown"), ("a" * 65, "unknown")])
+def test_the_version_of_the_image_is_reported_only_in_a_plain_form(given, shown):
+    done = subprocess.run([sys.executable, "-c", "from signalweave_api.app import VERSION; print(VERSION)"], text=True,
+                          capture_output=True, timeout=60, env={**os.environ, "SW_VERSION": given,
+                                                                "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert done.stdout.strip() == shown, done.stderr

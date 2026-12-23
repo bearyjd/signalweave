@@ -37,9 +37,12 @@ TEMPLATES = {
                      "it needs weather observations (the simulated weather sensor is the only one).",
     },
 }
+# how to give a camera a vehicle detector, and what is said instead to someone who cannot run it (the API chooses)
+DETECTOR_COMMAND = ("Switch it with: firstrun use <camera id> camera --set detector=yolox --set model=<model file> "
+                    "(docs/DEPLOYMENT.md, First run).")
+DETECTOR_ASK = "An admin can set up a vehicle detector."
 NEEDS_DETECTOR = ("{name}: needs a vehicle detector; the camera reports motion only, so no arrivals are counted. "
-                  "Switch it with: firstrun use <camera id> camera --set detector=yolox --set model=<model file> "
-                  "(docs/DEPLOYMENT.md, First run).")
+                  + DETECTOR_COMMAND)
 NAMES = {"anomaly_baseline": "Anomaly baseline", "hour_of_week": "Hour-of-week baseline",
          "rain_comparison": "Rain comparison"}
 

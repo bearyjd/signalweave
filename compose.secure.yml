@@ -11,8 +11,12 @@ x-hardening: &hardening
 
 x-app: &app
   <<: *hardening
-  build: { context: ., dockerfile: infrastructure/docker/Dockerfile.python }
-  image: signalweave:local
+  build:
+    context: .
+    dockerfile: infrastructure/docker/Dockerfile.python
+    args: { SW_VERSION: "${SW_BUILD_VERSION:-unknown}" }
+  # scripts/server_upkeep.py upgrade writes SW_IMAGE to the settings file (signalweave.env): use --env-file with it
+  image: ${SW_IMAGE:-signalweave:local}
 
 x-broker: &broker
   <<: *hardening
@@ -57,6 +61,7 @@ services:
       SW_TIMEZONE: "${SW_TIMEZONE:-UTC}"
       SW_NODE_RATE: "${SW_NODE_RATE:-50}"     # messages per second accepted from one node; 0 = no limit
       SW_DB_WARN_MB: "${SW_DB_WARN_MB:-2048}"
+      SW_DISK_WARN_MB: "${SW_DISK_WARN_MB:-1024}"
       SW_WATCH_CERT_CA: /run/sw/ca.crt     # public certificates only: warn before they expire
       SW_WATCH_CERT_API: /run/sw/api.crt
       SW_WATCH_CERT_BROKER: /run/sw/broker.crt
@@ -92,6 +97,7 @@ services:
       SW_WATCH_CERT_API: /run/sw/api.crt
       SW_WATCH_CERT_BROKER: /run/sw/broker.crt
       SW_DB_WARN_MB: "${SW_DB_WARN_MB:-2048}"
+      SW_DISK_WARN_MB: "${SW_DISK_WARN_MB:-1024}"
     volumes:
       - core-data:/data
       - ${SW_SECRETS:-./secrets}/api.crt:/run/sw/api.crt:ro

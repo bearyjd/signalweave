@@ -39,6 +39,28 @@ class Spans:
         return [(max(a, start), min(b, end)) for a, b in self.spans if a < end and b > start]
 
 
+def local_midnight(day: date, tz: tzinfo, *, until: bool = False) -> datetime:
+    """The UTC instant a local day starts, so that a day is [local_midnight(day), local_midnight(day + 1, until=True)):
+    23 or 25 hours when the clocks change. Where midnight itself is skipped, the day starts at the change.
+
+    The two differ only where the clocks go back over midnight into the day before (St. John's until 2011: from 00:01
+    to 23:01). Then the end of one day and the start of the next are mixed, and no single range is exactly either. The
+    start is the instant after which no earlier date comes back, and `until` the first instant that is not before the
+    day: a range from the one to the other never holds an instant of another date, and leaves out the mixed hour."""
+    midnight = datetime(day.year, day.month, day.day, tzinfo=tz)
+    low, high = sorted(midnight.replace(fold=fold).astimezone(timezone.utc) for fold in (0, 1))
+    if low == high:
+        return low
+    # midnight comes twice or never: a change of the clocks lies between the two readings of it
+    before = low.astimezone(tz).utcoffset()
+    change = low + timedelta(seconds=bisect_left(range(int((high - low).total_seconds())), True, key=lambda s: (
+        low + timedelta(seconds=s)).astimezone(tz).utcoffset() != before))
+    reached = [(at, at.astimezone(tz).date() >= day) for at in (low, change, high)]
+    if until:
+        return next(at for at, there in reached if there)
+    return next(at for i, (at, _) in enumerate(reached) if all(there for _, there in reached[i:]))
+
+
 def local_hour_span(day: date, hour: int, tz: tzinfo) -> tuple[datetime, datetime] | None:
     """The UTC instants an hour of a local day starts and ends (its first pass if it happens twice), or None if the
     hour does not exist (spring forward)."""

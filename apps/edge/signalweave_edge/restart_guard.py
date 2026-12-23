@@ -71,12 +71,15 @@ class RestartGuard:
     def _write(self) -> None:
         if not self.path:
             return
+        tmp = None
         try:
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or ".", prefix=".restarts-")
             with os.fdopen(fd, "w") as f:
                 json.dump({"starts": self._records[-KEEP:]}, f)
             os.replace(tmp, self.path)
         except OSError:
+            if tmp:  # a full disk: every start would leave one more empty file
+                Path(tmp).unlink(missing_ok=True)
             self._warn("the restart history cannot be written")
 
     def _unclean(self, records: list[dict], now: datetime) -> int:

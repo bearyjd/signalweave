@@ -17,7 +17,11 @@ before the capability is enabled.
 | Sensor description and property-zone outlines (adapter name, version, zone polygons) | Dashboard map and adapter list | operational | 7d, operators only | Privacy masks are never reported. |
 | Settings commands (which adapters were switched, zone names, who sent them, result) | Accountability and delivery | operational | 90d; also in the audit log | Admin only to send; operators can read them. Carry no sensor data. |
 | Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |
+| Damaged spool set aside on a node (the undelivered events in it, of any kind) | Only copy of undelivered readings | sensitive | **none: until a person deletes it** | At most ten files, mode 0600, on the node only; see Limits (ADR-0025). |
 | Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
+| Saved alert rules (event type, zone name, weekdays, hours, cooldown) and quiet hours | Banners in the open dashboard | operational | until deleted; changes also in the audit log | No free text. What matched is not stored: banners and the alert history are computed from the events on each request (ADR-0027). |
+| Which sensors have lost zone reports (node, sensor, an arrival number) | So that a late report cannot bring a masked zone back to viewers | operational | kept, also after the sensor's events are deleted | At most 1000 sensors. Not shown anywhere. No sensor data, no zone names. |
+| When the last walk test of each real camera started (node and sensor id, time) | Setup checklist | operational | the latest 64 cameras, no age limit | Nothing about what was seen: the result of a test is dropped after a day. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 
 ## Enforced in code (tested)
@@ -25,7 +29,8 @@ before the capability is enabled.
 - Camera masks applied to pixels before detection and preview; events in masked zones are dropped at the
   edge and only counted, so no record says when masked activity happened.
 - The privacy card says so when a preview file is configured: it then does not claim that faces are not stored.
-- The edge erases an event's content once core confirms it; the preview file is removed when the camera closes.
+- The edge erases an event's content once core confirms it, except in a damaged spool that was set aside (see Limits);
+  the preview file is removed when the camera closes.
 - Track ids are random per visit: a returning vehicle is not recognised.
 - Presence discards unknown addresses immediately. Withdrawal applies on the next poll, and core then
   deletes that person's stored presence history (backups excepted). Core keeps the label and the time
@@ -33,7 +38,55 @@ before the capability is enabled.
 - Core caps retention per event type, so a node cannot ask for data to be kept longer.
 - Presence history and current presence are shown to operators and admins only, not viewers.
   (Home Assistant, if enabled, receives current presence.)
+- The event history (any role) follows the same rules: a viewer's list, counts and filter choices leave out the event
+  types only operators may see, and coordinates; asking for one by name answers as for a type that does not exist. The
+  mark that continues a list is encrypted, because a plain position would tell how many hidden events lie between.
+- Everything a viewer reads is made without what a camera saw in a zone that it may be masking now, also from before the
+  mask: the event lists, their totals and filter choices, the summary, the digest, the learning progress, the counts of
+  real and simulated events, the drift note, "last seen" and the 24-hour strip. No total holds these events, because the
+  difference to the shown ones would tell of them; so a viewer's figures can be lower than an operator's. Asking for such
+  a zone by name answers as for one that does not exist. A viewer's answers say `limited`, always and with no count, because
+  "something is hidden here" would itself say when there was activity. Which zones may be shown is decided as for the saved
+  alerts (next item), at each request. A list that is open while that changes has to be loaded again.
+- A camera that has been off for over 7 days has no valid report of its zones, so a viewer sees none of its earlier events
+  in zones. The server cannot tell it from a camera that was masked and has not said so yet. They come back when it reports
+  its zones again; operators see them all the time.
+- Saved alerts (ADR-0027) keep no record of a match, so an alert is gone with its event. A viewer is not told of a rule, a
+  match or a count about an event type only operators may see, nor about a zone that no camera reports now (it may have
+  been masked). The server is never told which zones are masked. It learns that a zone is gone from what the camera says
+  about itself at every start and once an hour, so a mask hides the zone's rule and matches as soon as the edge that was
+  restarted with it has reached the server. An edge older than this release may take up to an hour more, and a node that
+  never comes back keeps the zones it last reported for 7 days (or as long as short-term data is kept, if that is less).
+  A sensor without zones of its own, such as a door contact, shows its zone for up to that long after its last event
+  there.
+  This is decided for each camera: another sensor that uses the same zone name keeps the name visible, but shows nothing of
+  what this camera saw there. In doubt the zone is hidden. Only the order in which the reports reached the server counts,
+  not the node's clock: after a report without the zone, it stays hidden until the reports have named it for 2 hours, so
+  that an older report that arrives late cannot bring it back. A zone that is new, renamed or no longer masked therefore
+  appears to viewers after about 2 hours. After zone reports of a camera were deleted or have expired, all its zones wait
+  as long, counted from the last report that is gone, also if nothing of the camera is left. Nothing of a forgotten node's zones is shown. In saved alerts, operators see the zones
+  of the newest report by the node's clock. Their map marks the zones as not certain while the reports contradict each
+  other.
+- A viewer's list of system problems that are over is read from the sensors' health reports only. The node's status
+  reports are for operators, and the end of a silence would tell when one came. So a viewer reads that no sensor of a node
+  was reporting, where an operator reads whether the node itself was silent. For a problem that stands and is about a node or
+  the server, a viewer is not told since when (`first_seen` is null in the list, `first` in the alert history, and a banner
+  about nothing else has no `latest`): that is the time of the last status report. That a node is silent is still told, so
+  a viewer who keeps watching sees when it is put on the list.
 - Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).
+- An export (JSON lines or CSV, of all events or of a filtered selection) writes two audit records:
+  `data.export_started` before the first event leaves, and `data.exported` at its end with the number of rows and
+  `complete` (false if it broke or the receiver went away; the count is then what was read for it, at most one batch
+  more than what arrived). If a deletion or the retention sweep takes events that the export had yet to read, the answer
+  breaks off and `complete` is false: export again. The export holds no lock and no read open, so it never delays a deletion.
+- A filter typed for an export or for Forget is recorded only if it is a name of this install (an event type of the schema, a
+  node or sensor with stored events, a zone that a camera reported or that an event of the range is in). Anything else is
+  recorded as `true`, because the box takes any text and an audit record outlives every deletion.
+- A day of the site never includes an event of another date. Where the clocks went back over midnight (St. John's until 2011),
+  no single range is exactly the day: the hour in which both dates occur then belongs to neither day in the history, an
+  export or a deletion, and is reached with a range over both days, or with `since` and `until`.
+- The browser's address bar holds the day and filters of the history. Signing out clears it, and entries of an earlier
+  sign-in are not followed; the browser's own history list may still name them, as for any site.
 - Settings pushed from the dashboard are limited to switching adapters the node already has and replacing
   camera zones. The node checks each command (key, node, expiry, order) and refuses the rest; masks,
   `masked_zones`, the profile and retention cannot be changed this way, and a zone cannot reuse a masked name.
@@ -46,6 +99,11 @@ event, by retention or by request, and remove the row with its last one, so it l
 was computed from. It is not exported: the events are.
 
 ## Limits
+- **A damaged spool on a node is kept** (`<spool>.damaged-<n>`, with its `-wal` and `-shm`, mode 0600, at most ten; ADR-0025),
+  because it may be the only copy of undelivered readings. It can hold any event of that node, with presence, location and
+  camera events, also ones that core confirmed afterwards. It has no time limit: retention, deletion, forgetting a node and
+  withdrawal of consent do not reach it. The dashboard says that there is one (`spool_damaged`, for 7 days); a person has to
+  delete it on the node, and should when a consent is withdrawn. An age limit is an open decision of the owner.
 - Forgetting deletes events, not the camera's preview frame or its sidecar file (boxes, and coarse start/stop/stand-still
   counts of up to 72 hours); the Forget result says so. The login throttle keeps a hash of a typed user name, never the name.
 - A value pattern cannot catch every identifier (for example a MAC written without separators). The allowlist is the main control; short labels (zone, band and enrollment names) are the residual risk, so do not name them after people.
@@ -53,6 +111,9 @@ was computed from. It is not exported: the events are.
 - Withdrawal notices reach core only while the presence adapter runs and can reach it.
 - Camera preview and any video source you configure can show people; keep preview off unless needed.
 - Deletion does not reach backups, filesystem snapshots or SSD remanence.
+- In the database file, SQLite can leave copies of deleted ids (never seen: event contents) in unused index space. If the
+  database is busy, deleted rows can stay in its write-ahead log for a while after a deletion is reported as done; core
+  logs a warning and keeps trying (ADR-0017, item 10).
 - Data about a household can identify its members even without identifiers.
 
 ## Prohibited by design

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -50,6 +51,7 @@ class FakeHost(si.Host):
         self.started = False
         self.admins = 0
         self.retention_calls = 0
+        self.image_zones = {"UTC", "Europe/Berlin", "America/New_York"}
         self.argv: list[list[str]] = []
         self.stdin: list[str] = []
         self.envs: list[dict] = []
@@ -76,6 +78,8 @@ class FakeHost(si.Host):
             return 0, self.rootless + "\n"
         if c.startswith("podman ps"):
             return 0, "cid-api\n" if self.started else ""
+        if c.startswith("podman run") and "zoneinfo" in c:
+            return (0, "known\n") if cmd[-1] in self.image_zones else (1, "")
         if c.startswith("podman image inspect"):
             return 0, "{}"
         if c.startswith("podman inspect"):
@@ -329,6 +333,51 @@ def test_json_has_a_closed_schema(tmp_path):
     assert doc["counts"] == {s: sum(c["status"] == s for c in doc["checks"]) for s in si.STATUSES}
 
 
+@pytest.mark.parametrize("extra", [["--timezone", "Invalid/Zone"], ["--retention", "standard=soon"],
+                                   ["--retention", "nothing=5"], ["--profile", "/nowhere/setup.toml"]])
+def test_json_stays_json_when_the_choices_cannot_be_used(tmp_path, extra):
+    h, out = FakeHost(tmp_path), Tty(False)
+    assert si.main(["--check", "--json", "--secrets", str(tmp_path / "s"), *extra], host=h, out=out) == 1
+    doc = json.loads(out.getvalue())
+    assert set(doc) == {"schema", "ok", "counts", "checks", "error"} and doc["ok"] is False and doc["checks"] == []
+    assert doc["counts"] == dict.fromkeys(si.STATUSES, 0) and not any(x in out.getvalue() for x in extra[1:])
+    plain = Tty(False)
+    assert si.main(["--check", "--secrets", str(tmp_path / "s"), *extra], host=h, out=plain) == 1
+    assert plain.getvalue() == doc["error"] + "\n"
+
+
+@pytest.mark.parametrize("extra", [["--reissue-certs", "--env-file", "{dir}"], ["--profile", "{dir}"],
+                                   ["--reissue-certs", "--env-file", "{binary}"], ["--env-file", "{dir}"],
+                                   ["--secrets", "{binary}"], ["--core-db", "{dir}", "--node", "porch"]])
+def test_json_is_a_document_whatever_file_is_given(tmp_path, extra):
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "binary").write_bytes(b"\xff\xfe\x00=")
+    extra = [x.format(dir=tmp_path / "dir", binary=tmp_path / "binary") for x in extra]
+    h, out = FakeHost(tmp_path), Tty(False)
+    code = si.main(["--check", "--json", "--secrets", str(tmp_path / "s"), *extra], host=h, out=out)
+    doc = json.loads(out.getvalue())
+    assert code == (not doc["ok"]) and str(tmp_path) not in out.getvalue()
+
+
+def test_json_is_a_document_when_a_check_breaks(tmp_path, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("/a/secret/path")
+    monkeypatch.setattr(si, "preflight", broken)
+    out = Tty(False)
+    assert si.main(["--check", "--json"], host=FakeHost(tmp_path), out=out) == 1
+    assert "could not be made" in json.loads(out.getvalue())["error"] and "/a/" not in out.getvalue()
+
+
+@needs_openssl
+def test_a_full_stack_whose_edge_does_not_run_is_not_a_success(tmp_path):
+    h = FakeHost(tmp_path)
+    run = h.run
+    h.run = lambda cmd, *a, **kw: (0, "") if any("service=edge" in x for x in cmd) else run(cmd, *a, **kw)
+    code, text = init_cli(h, tmp_path, "--stack", "full")
+    assert code == 1 and "the edge beside it does not" in text and "SignalWeave is running" not in text
+    assert init_cli(h, tmp_path)[0] == 0
+
+
 def test_every_failing_or_warning_wording_has_one_fix_step_and_no_placeholder():
     for cid, per in si.MESSAGES.items():
         assert set(per) <= set(si.STATUSES)
@@ -430,7 +479,7 @@ def init_cli(h, tmp_path, *extra, tty=True):
     ch = si.choices(c)
     conf = si.Config(secrets_dir=c.secrets, root=ROOT, env_file=tmp_path / "signalweave.env", hosts=ch.hosts,
                      nodes=ch.nodes, api_port=ch.api_port or 8443, mqtt_port=ch.mqtt_port or 8883,
-                     profile=ch.stack or "server", retention=ch.retention)
+                     profile=ch.stack or "server", retention=ch.retention, timezone=ch.timezone)
     code = si.init(h, conf, out, start=not c.no_start, reset_admin=c.reset_admin, reissue=c.reissue_certs)
     return code, out.getvalue()
 
@@ -608,6 +657,139 @@ def test_existing_env_file_is_kept_even_if_it_differs(tmp_path):
     assert "https://" in text and ":9999" in text and ":8443" not in text
 
 
+@pytest.mark.parametrize("other", ["SW_API_PORT=9999\n", None])
+def test_a_settings_file_that_another_init_made_meanwhile_is_kept(tmp_path, monkeypatch, other):
+    c, path = cfg(tmp_path), tmp_path / "signalweave.env"
+    if other is None:  # the same choices, so the same file
+        si.write_env(c, None)
+        other = path.read_text()
+        path.unlink()
+    real = si.init_secrets.replace
+    monkeypatch.setattr(si.init_secrets, "replace", lambda *a, **k: (path.write_text(other), real(*a, **k))[1])
+    assert si.write_env(c, None) == ("differs" if "9999" in other else "kept")
+    assert path.read_text() == other and [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+@needs_openssl
+@pytest.mark.parametrize("there", [True, False])
+def test_the_image_of_a_settings_file_made_meanwhile_counts(tmp_path, monkeypatch, there):
+    """It can name a release: that is what is started, and nothing is ever built over its name."""
+    h, path, real = FakeHost(tmp_path), tmp_path / "signalweave.env", si.write_env
+    monkeypatch.setattr(si, "image_exists", lambda _h, _e, image=si.IMAGE: there and image == "signalweave:1-abc")
+
+    def write(cfg, *a, **k):
+        path.write_text(f"SW_SECRETS={tmp_path}/of-the-restore\nSW_IMAGE=signalweave:1-abc\nSW_API_PORT=9443\n")
+        return real(cfg, *a, **k)
+    monkeypatch.setattr(si, "write_env", write)
+    code, text = init_cli(h, tmp_path, "--timezone", "Europe/Berlin")
+    assert not any("build" in a for a in h.argv), text
+    assert code == (0 if there else 1) and ("signalweave:1-abc, which" in text and "is gone" in text) != there, text
+    assert any("up" in a for a in h.argv) == there and (":9443" in text) == there
+    assert (f"{tmp_path}/of-the-restore/ca.crt" in text) == there
+    assert si.read_env(path)["SW_TIMEZONE"] == "Europe/Berlin"
+
+
+def compose_that_writes_down(tmp_path, monkeypatch):
+    """A real podman-compose on PATH, which notes its arguments and the settings that reach it."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "podman-compose").write_text(f"#!/bin/sh\n{{ echo \"$@\"; env | grep ^SW_; }} >> {tmp_path}/seen\n")
+    (tools / "podman-compose").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    return tmp_path / "seen"
+
+
+@needs_openssl
+def test_the_settings_of_the_shell_do_not_reach_compose_and_are_named(tmp_path, monkeypatch):
+    """Else the check would look at one image and the build would give another one its name."""
+    seen, h = compose_that_writes_down(tmp_path, monkeypatch), FakeHost(tmp_path)
+    monkeypatch.setenv("SW_IMAGE", "signalweave:1-abc")
+    monkeypatch.setenv("SW_HOMEASSISTANT", "1")
+    monkeypatch.setenv("SW_NOT_OF_COMPOSE", "1")
+    monkeypatch.setattr(si, "image_exists", lambda *_: False)
+    monkeypatch.setattr(h, "which", lambda name: None if name not in h.tools else str(tmp_path / "tools" / name))
+    fake = h.run
+    monkeypatch.setattr(h, "run", lambda cmd, *a, **k: fake(cmd, *a, **k) if cmd[0] != "podman-compose" else (
+        si.Host.run(h, cmd, *a, **k), fake(cmd, *a, **k))[1])
+    code, text = init_cli(h, tmp_path)
+    noted = seen.read_text()
+    assert code == 0 and " build" in noted and " up -d" in noted, text
+    assert "1-abc" not in noted and "SW_HOMEASSISTANT" not in noted and "SW_API_PORT=8443" in noted
+    assert all(ln.startswith("--env-file /dev/null ") for ln in noted.splitlines() if " -p " in ln)
+    assert "SW_HOMEASSISTANT, SW_IMAGE" in text and "SW_NOT_OF_COMPOSE" not in text
+
+
+@pytest.mark.parametrize("target", ["gone.env", "signalweave.env", "."])
+@pytest.mark.parametrize("extra", [(), ("--reissue-certs",)])
+def test_a_settings_path_that_is_no_file_is_said_before_anything_is_made(tmp_path, target, extra):
+    path = tmp_path / "signalweave.env"
+    path.symlink_to(target)
+    code, text = init_cli(FakeHost(tmp_path), tmp_path, *extra)
+    assert code == 1 and f"{path} is there, but" in text and "link" in text, text
+    assert not (tmp_path / "secrets").exists() and path.is_symlink()
+    with pytest.raises(OSError):
+        si.write_env(cfg(tmp_path), None)
+
+
+@needs_openssl
+def test_the_command_that_init_prints_can_be_pasted(tmp_path, monkeypatch):
+    place = tmp_path / "second site"
+    place.mkdir()
+    assert init_cli(FakeHost(place), place)[0] == 0
+    h, real = FakeHost(place), si.compose
+    monkeypatch.setattr(si, "compose", lambda *a, **k: (1, "") if "restart" in a else real(*a, **k))
+    code, text = init_cli(h, place, "--reissue-certs")
+    (line,) = re.findall(r"podman-compose --env-file .* restart$", text, re.M)
+    assert code == 1 and shlex.split(line)[2] == str(place / "signalweave.env")
+
+
+@needs_openssl
+def test_the_site_time_zone_is_set_kept_and_changed_alone(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    code, text = init_cli(h, tmp_path)
+    assert code == 0 and "UTC; set it with --timezone" in text and "SW_TIMEZONE" not in env.read_text()
+    env.write_text(env.read_text() + "# a note of the operator\n")
+    before = env.read_text()
+    code, text = init_cli(h, tmp_path, "--timezone", "Europe/Berlin")
+    assert code == 0 and "Europe/Berlin (changed)" in text
+    assert env.read_text() == before + "SW_TIMEZONE=Europe/Berlin\n"  # nothing else in the file moved
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    code, text = init_cli(h, tmp_path)                                  # a later run without the flag keeps it
+    assert code == 0 and "Europe/Berlin\n" in text and "changed" not in text.split("site time zone")[1].split("\n")[0]
+    init_cli(h, tmp_path, "--timezone", "America/New_York")
+    assert env.read_text().count("SW_TIMEZONE=") == 1 and "SW_TIMEZONE=America/New_York\n" in env.read_text()
+
+
+@needs_openssl
+def test_a_time_zone_given_at_the_first_run_is_in_the_file_and_a_second_run_changes_nothing(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    assert init_cli(h, tmp_path, "--timezone", "Europe/Berlin")[0] == 0
+    before = env.read_bytes()
+    assert b"SW_TIMEZONE=Europe/Berlin\n" in before
+    code, text = init_cli(h, tmp_path, "--timezone", "Europe/Berlin")
+    assert code == 0 and env.read_bytes() == before and "(changed)" not in text
+
+
+@pytest.mark.parametrize("bad", ["Mars/Olympus", "europe/berlin", "localtime", "../../etc/passwd", "",
+                                 "Europe/Berlin\nX=1"])
+def test_an_unknown_time_zone_is_refused_before_anything_is_written(tmp_path, bad):
+    h, out = FakeHost(tmp_path), Tty(True)
+    code = si.main(["--secrets", str(tmp_path / "secrets"), "--env-file", str(tmp_path / "x.env"), "--timezone", bad],
+                   host=h, out=out)
+    assert code == 1 and list(tmp_path.iterdir()) == [] and h.argv == []
+    assert len(out.getvalue().splitlines()) == 1
+
+
+@needs_openssl
+def test_a_zone_that_only_this_host_knows_stops_before_anything_changes(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    init_cli(h, tmp_path)
+    before, h.argv = env.read_bytes(), []
+    code, text = init_cli(h, tmp_path, "--timezone", "Asia/Tokyo")
+    assert code == 1 and "does not know the time zone Asia/Tokyo" in text and env.read_bytes() == before
+    assert not any("up" in a for a in h.argv)
+
+
 def test_init_secrets_write_leaves_identical_files_alone(tmp_path):
     p = tmp_path / "f"
     si.init_secrets.write(p, "x", 0o600)
@@ -697,6 +879,49 @@ def test_reissue_after_the_lan_address_changed_moves_the_binds_and_says_so(tmp_p
 
 
 @needs_openssl
+def test_a_reissue_keeps_the_ports_and_the_other_settings(tmp_path):
+    """The documented command after a restore to other ports beside the first install names only the files."""
+    h, env, out = FakeHost(tmp_path), tmp_path / "second.env", Tty(True)
+    args = ["--secrets", str(tmp_path / "secrets"), "--env-file", str(env), "--no-start"]
+    assert si.main([*args, "--api-port", "9443", "--mqtt-port", "9883"], host=h, out=out) == 0
+    env.write_text(env.read_text() + "SW_NODE_RATE=200\nSW_HOMEASSISTANT=1\n")
+    assert si.main([*args, "--reissue-certs", "--host", "new.lan"], host=h, out=out) == 0
+    now = si.read_env(env)
+    assert (now["SW_API_PORT"], now["SW_MQTT_PORT"]) == ("9443", "9883") and "new.lan" in now["SW_HOSTNAME"]
+    assert (now["SW_NODE_RATE"], now["SW_HOMEASSISTANT"]) == ("200", "1")
+    assert si.main([*args, "--reissue-certs", "--api-port", "9444"], host=h, out=out) == 0  # what is typed wins
+    now = si.read_env(env)
+    assert (now["SW_API_PORT"], now["SW_MQTT_PORT"]) == ("9444", "9883")
+    env.write_text("SW_API_PORT=${PORT}\nSW_MQTT_PORT=99999\n")
+    assert si.kept_ports(env) == {} == si.kept_ports(tmp_path / "none.env")
+
+
+@needs_openssl
+def test_a_reissue_whose_restart_failed_is_not_a_success(tmp_path):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path)
+    run = h.run
+    h.run = lambda cmd, *a, **kw: (1, "") if cmd[-1] == "restart" else run(cmd, *a, **kw)
+    code, text = init_cli(h, tmp_path, "--reissue-certs")
+    assert code == 1 and "did not restart" in text and "SignalWeave is running" not in text
+
+
+def test_changing_one_setting_leaves_the_files_of_others_alone(tmp_path, monkeypatch):
+    env, other = tmp_path / "signalweave.env", tmp_path / "signalweave.env.tmp"
+    env.write_text("A=1\n")
+    other.write_text("not ours")
+    assert si.set_env_value(env, "B", "2") and si.read_env(env) == {"A": "1", "B": "2"}
+    assert other.read_text() == "not ours" and stat.S_IMODE(env.stat().st_mode) == 0o600
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(si.os, "replace", full)
+    with pytest.raises(OSError):
+        si.set_env_value(env, "B", "3")
+    assert sorted(p.name for p in tmp_path.iterdir()) == [env.name, other.name] and si.read_env(env)["B"] == "2"
+
+
+@needs_openssl
 def test_lan_address_warns_when_an_existing_certificate_has_expired_or_is_about_to(tmp_path):
     """Init keeps a certificate that works; one past its end date does not work, and the check read only the names."""
     h = FakeHost(tmp_path)
@@ -714,3 +939,31 @@ def test_lan_address_warns_when_an_existing_certificate_has_expired_or_is_about_
             return super().run(cmd, **kw)
     r = one(Ends(tmp_path), cfg(tmp_path), "lan_address")
     assert r.status == "warn" and r.data["certificate_expiring"] and "certificate_expired" not in r.data
+
+
+@needs_openssl
+def test_the_image_of_an_upgraded_server_is_kept_also_by_a_reissue(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    init_cli(h, tmp_path, "--timezone", "Europe/Berlin")
+    assert si.set_env_value(env, "SW_IMAGE", "signalweave:1-abc")
+    before = env.read_bytes()
+    code, text = init_cli(h, tmp_path)
+    assert code == 0 and env.read_bytes() == before and "differs" not in text
+    assert "signalweave:1-abc; kept. After a source update, run scripts/server_upkeep.py upgrade" in text
+    init_cli(h, tmp_path, "--reissue-certs")
+    assert si.read_env(env)["SW_IMAGE"] == "signalweave:1-abc" and si.read_env(env)["SW_TIMEZONE"] == "Europe/Berlin"
+    assert {e["SW_IMAGE"] for e in h.envs[-1:]} == {"signalweave:1-abc"}
+    assert si.set_env_value(env, "SW_IMAGE", None) and "SW_IMAGE" not in env.read_text()
+
+
+@needs_openssl
+def test_an_upgraded_server_whose_image_is_gone_is_not_built_from_another_source(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    init_cli(h, tmp_path)
+    si.set_env_value(env, "SW_IMAGE", "signalweave:1-abc")
+    run, before = h.run, env.read_bytes()
+    h.run = lambda cmd, *a, **kw: (1, "") if cmd[1:3] == ["image", "inspect"] else run(cmd, *a, **kw)
+    h.argv = []
+    code, text = init_cli(h, tmp_path)
+    assert code == 1 and "signalweave:1-abc" in text and "is gone; nothing was changed" in text
+    assert env.read_bytes() == before and not any("build" in a or "up" in a for a in h.argv)

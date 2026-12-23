@@ -10,6 +10,9 @@
     python scripts/signalweave_init.py --save-profile setup.toml --api-port 9443 --host sw.lan   # keep the choices
     python scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
 
+Back up, restore, upgrade and roll back a server: scripts/server_upkeep.py. Running this script again keeps the image
+that is there, so it does not start the code of a newer source tree.
+
 It reuses scripts/init_secrets.py (same files, same layout, same compose file) and the account store of the API
 (`python -m signalweave_api.users`). Running it again changes nothing that works: an existing secret, certificate or
 account is never replaced or rotated unless you say so (`--reissue-certs`, `--reset-admin`). A half-finished earlier
@@ -28,6 +31,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import stat
@@ -37,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import available_timezones
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import init_secrets  # noqa: E402  (same directory)
@@ -187,10 +192,17 @@ class Config:
     check_only: bool = False
     allow_public_bind: bool = False
     retention: dict[str, int] = field(default_factory=dict)   # days per category, from a setup profile
+    timezone: str | None = None   # None: keep what the settings file says, or UTC
 
     @property
     def env_path(self) -> Path:
         return self.env_file or self.root / "signalweave.env"
+
+
+def command_env(env: dict[str, str] | None) -> dict[str, str] | None:
+    """The environment of a command that gets settings: these, and no SW_ variable of the shell. To compose the shell
+    counts for as much as they do, and then it would act on another image or directory than was checked."""
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("SW_")}, **env} if env is not None else None
 
 
 class Host:
@@ -207,7 +219,7 @@ class Host:
             return None
         try:
             done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input, check=False,
-                                  env={**os.environ, **env} if env else None, cwd=cwd)
+                                  env=command_env(env), cwd=cwd)
         except (OSError, subprocess.SubprocessError):
             return None
         return done.returncode, (done.stdout or "") + (done.stderr or "")
@@ -552,10 +564,11 @@ def render(results: list[Result], out, next_step: str) -> None:
     out.write(f"\nNext: {next_step}\n")
 
 
-def to_json(results: list[Result]) -> str:
+def to_json(results: list[Result], error: str | None = None) -> str:
+    """`error`: why no check was made, a fixed sentence. Only then is the key there."""
     counts = {s: sum(r.status == s for r in results) for s in STATUSES}
-    return json.dumps({"schema": SCHEMA, "ok": counts["fail"] == 0, "counts": counts,
-                       "checks": [r.as_json() for r in results]}, indent=1)
+    return json.dumps({"schema": SCHEMA, "ok": counts["fail"] == 0 and error is None, "counts": counts,
+                       "checks": [r.as_json() for r in results]} | ({"error": error} if error else {}), indent=1)
 
 
 def next_step_for(results: list[Result], check_only: bool) -> str:
@@ -568,30 +581,81 @@ def next_step_for(results: list[Result], check_only: bool) -> str:
 
 # ---------------------------------------------------------------- init (changes things)
 
+def timezone_known(name: str) -> bool:
+    return name in available_timezones() - {"localtime", "posixrules", "Factory"}  # names of files, not of places
+
+
+def image_of(env: dict[str, str]) -> str:
+    """The image the settings file names (`server_upkeep.py upgrade` writes it), else the one init builds."""
+    return env.get("SW_IMAGE") or IMAGE
+
+
+def source_version(host: Host, root: Path = ROOT) -> str:
+    """What the image built from this source tree calls itself: the version in pyproject.toml with the commit. A tree
+    with changes that are not committed, or without git, gets the time, so that no two such builds share a name."""
+    got = re.search(r'^version = "([0-9A-Za-z.]{1,20})"$', (root / "pyproject.toml").read_text(), re.M)
+    base = got.group(1) if got else "0"
+    head = host.run(["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"])
+    dirty = host.run(["git", "-C", str(root), "status", "--porcelain", "--", "packages", "apps", "adapters",
+                      "simulations", "infrastructure/docker", "scripts/core_snapshot.py", ".dockerignore",
+                      "pyproject.toml"])
+    commit = head[1].strip() if head and head[0] == 0 else ""
+    if not re.fullmatch(r"[0-9a-f]{12,40}", commit):
+        commit = "nogit"
+    elif dirty and dirty[0] == 0 and not dirty[1].strip():
+        return f"{base}-{commit}"
+    return f"{base}-{commit}-{host.now():%Y%m%dT%H%M%S}"
+
+
+def image_knows_timezone(host: Host, engine: str, name: str, image: str = IMAGE) -> bool:
+    """Ask the image itself: core and the API stop at their start with a zone that their own files lack, and the lists
+    of two systems differ (Debian moved old names such as US/Eastern to a package that the image does not have)."""
+    got = host.run([engine, "run", "--rm", "--network", "none", image, "python", "-c",
+                    "import sys,zoneinfo;zoneinfo.ZoneInfo(sys.argv[1]);print('known')", name], timeout=60)
+    return bool(got and got[0] == 0 and got[1].strip().endswith("known"))
+
+
+def set_env_timezone(path: Path, name: str) -> bool:
+    """Change only the time zone in an existing settings file. True if the file changed."""
+    return set_env_value(path, "SW_TIMEZONE", name)
+
+
+def set_env_value(path: Path, key: str, value: str | None) -> bool:
+    """Change only this setting in an existing settings file (None takes it out). True if the file changed."""
+    if read_env(path).get(key) == value:
+        return False
+    lines = [ln for ln in path.read_text().splitlines() if not ln.startswith(f"{key}=")]
+    new = "\n".join(lines + ([f"{key}={value}"] if value is not None else [])) + "\n"
+    init_secrets.replace(path, new.encode(), 0o600)
+    return True
+
+
 def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     """Non-secret compose settings. An existing file is kept as it is, unless `replace` (a certificate reissue, so the
     binds follow the new names). Returns created | kept | differs | rewritten."""
+    path = cfg.env_path
     names = wanted_names(cfg, lan)
     bind = lan or "127.0.0.1"
     lines = {"SW_SECRETS": str(cfg.secrets_dir.absolute()), "SW_MQTT_BIND": bind, "SW_API_BIND": bind,
              "SW_MQTT_PORT": str(cfg.mqtt_port), "SW_API_PORT": str(cfg.api_port),
              "SW_HOSTNAME": ",".join(names) if names else "localhost"}
+    kept = read_env(path) if path.exists() else {}
+    # last, in the order they have: without the lines the compose file says UTC, signalweave:local and its own limits.
+    # An upgraded server must not fall back to its old image here, nor lose a setting that a person added.
+    optional = {k: v for k, v in kept.items() if k not in lines}
+    if cfg.timezone:
+        optional["SW_TIMEZONE"] = cfg.timezone
+    lines |= optional
     text = "# Written by scripts/signalweave_init.py. Holds no secret. Use: podman-compose --env-file <this file> ...\n"
     text += "".join(f"{k}={v}\n" for k, v in lines.items())
-    path = cfg.env_path
-    if path.exists():
-        if path.read_text() == text:
-            return "kept"
-        if not replace:
-            return "differs"
-        path.unlink()
-        state = "rewritten"
-    else:
-        state = "created"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    return state
+    there = path.exists()
+    if not there or replace and path.read_text() != text:
+        try:
+            init_secrets.replace(path, text.encode(), 0o600, new=not replace)
+            return "rewritten" if there else "created"
+        except FileExistsError:  # another run made it meanwhile
+            pass
+    return "kept" if path.read_text() == text else "differs"
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -603,8 +667,30 @@ def read_env(path: Path) -> dict[str, str]:
     return env
 
 
+def kept_ports(path: Path) -> dict[str, int]:
+    """The usable ports in an existing settings file. A reissue writes that file anew and must not move the server."""
+    env = read_env(path) if path.exists() else {}
+    return {k: int(env[k]) for k in ("SW_API_PORT", "SW_MQTT_PORT")
+            if re.fullmatch(r"[0-9]{1,5}", env.get(k, "")) and 1 <= int(env[k]) <= 65535}
+
+
+def not_used(root: Path, env: dict[str, str], path: Path) -> str:
+    """A line for settings of compose that the shell or a file .env has, and the settings file has not or otherwise."""
+    dotenv = root / ".env"
+    try:
+        given = read_env(dotenv) | os.environ
+    except (OSError, UnicodeDecodeError):  # none, or not ours to read: it is not used in any case
+        given = dict(os.environ)
+    known = re.findall(r"\$\{(SW_\w+)", (root / "compose.secure.yml").read_text())
+    names = sorted({k for k in known if k in given and given[k] != env.get(k)})
+    return "" if not names else (f"  Not used: {', '.join(names)}, set in this shell or in {dotenv}. Only {path} "
+                                 "counts: what is meant has to be in it.\n")
+
+
 def compose(host: Host, eng: tuple[str, list[str]], cfg: Config, *args: str, env: dict[str, str]):
-    cmd = [*eng[1], "-p", cfg.project, "-f", str(cfg.root / "compose.secure.yml"), "--profile", cfg.profile, *args]
+    # with --env-file, the file .env in the source tree is not read
+    cmd = [*eng[1], "--env-file", os.devnull, "-p", cfg.project, "-f", str(cfg.root / "compose.secure.yml"),
+           "--profile", cfg.profile, *args]
     return host.run(cmd, timeout=1800, env=env, cwd=cfg.root)
 
 
@@ -653,7 +739,23 @@ def set_retention(host: Host, eng: str, cid: str, days: dict[str, int]) -> str:
     return last if last in ("unchanged", "changed") else "failed"
 
 
+def image_trouble(host: Host, engine: str, cfg: Config, image: str, outcome: str) -> str | None:
+    """Why this image cannot be started, if it is known. Only the one that init builds may be missing."""
+    if not image_exists(host, engine, image):
+        return None if image == IMAGE else (
+            f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. To build {IMAGE} from this source "
+            "tree instead, take the SW_IMAGE line out of that file and run this again.\n")
+    if cfg.timezone and not image_knows_timezone(host, engine, cfg.timezone, image):
+        return (f"  the server image does not know the time zone {cfg.timezone}; {outcome}. "
+                "Use its current name, such as America/New_York for US/Eastern.\n")
+    return None
+
+
 def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool) -> int:
+    if os.path.lexists(cfg.env_path) and not cfg.env_path.is_file():
+        out.write(f"{cfg.env_path} is there, but it is not a file, or it is a link to one that is gone. Remove it, or "
+                  "give another path with --env-file. Nothing was changed.\n")
+        return 1
     results = preflight(host, cfg, want=set(CHECK_IDS) - {"camera_device", "camera_fps", "node_conflict"}
                         | ({"camera_device", "camera_fps"} if cfg.camera else set()))
     blocking = [r for r in results if r.status == "fail" and not (r.id in ("runtime",) and not start)]
@@ -680,6 +782,10 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
 
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
     before = secrets_state(cfg.secrets_dir)
+    image = image_of(read_env(cfg.env_path) if cfg.env_path.exists() else {})
+    if start and eng and (trouble := image_trouble(host, eng[0], cfg, image, "nothing was changed")):
+        out.write(trouble)
+        return 1
     if reissue:
         for n in ("broker.crt", "broker.key", "api.crt", "api.key"):
             (cfg.secrets_dir / n).unlink(missing_ok=True)
@@ -688,10 +794,17 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if reissue and before != "none":
         did = "certificates reissued, secrets kept"
     out.write(f"  secrets and certificates: {did}\n")
+    zone_changed = bool(cfg.timezone and cfg.env_path.exists() and set_env_timezone(cfg.env_path, cfg.timezone))
     env_state = write_env(cfg, lan, replace=reissue)
+    if cfg.timezone and set_env_timezone(cfg.env_path, cfg.timezone):  # of a file that was made meanwhile
+        zone_changed = True
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
         out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
+    zone_now = read_env(cfg.env_path).get("SW_TIMEZONE")
+    out.write(f"  site time zone:           {zone_now or 'UTC'}" + (" (changed)" if zone_changed else "")
+              + ("\n" if zone_now else "; set it with --timezone, for example --timezone Europe/Berlin\n"))
+    out.write(not_used(cfg.root, read_env(cfg.env_path), cfg.env_path))
     if cfg.retention and (not start or not eng):
         out.write("  retention days:           not applied (the stack is not started); run this again once it runs\n")
     if not start or not eng:
@@ -700,7 +813,11 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                   "to make the first admin account.\n")
         return 0
 
-    env = read_env(cfg.env_path)
+    env = read_env(cfg.env_path)  # from here on this counts: it can be another file than the one looked at above
+    image = image_of(env)
+    if trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started"):
+        out.write(trouble)
+        return 1
     if env_state == "differs":  # the kept file decides what compose binds, so it decides the address shown too
         names = [n for n in env.get("SW_HOSTNAME", "").split(",") if n]
         api_port = env.get("SW_API_PORT", str(cfg.api_port))
@@ -709,23 +826,38 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             names.append(bind)
     else:
         api_port = str(cfg.api_port)
-    if not image_exists(host, eng[0]):
+    if image == IMAGE and not image_exists(host, eng[0], image):  # never over the name of a release
         out.write("  building the image: this downloads the python base image and its packages from the network, "
                   "and takes a while on a first run...\n")
-        built = compose(host, eng, cfg, "build", env=env)
+        built = compose(host, eng, cfg, "build", env={**env, "SW_BUILD_VERSION": source_version(host, cfg.root)})
         if not built or built[0] != 0:
             out.write("The image build failed. Run it by hand to see why: podman-compose -f compose.secure.yml build\n")
             return 1
+        if trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started"):
+            out.write(trouble)
+            return 1
+    else:
+        out.write(f"  server image:             {image}; kept. After a source update, run "
+                  "scripts/server_upkeep.py upgrade\n")
     done = compose(host, eng, cfg, "up", "-d", env=env)
     if not done or done[0] != 0:
         out.write("The stack did not start. Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n")
         return 1
     if reissue:
-        compose(host, eng, cfg, "restart", env=env)
+        again = compose(host, eng, cfg, "restart", env=env)
+        if not again or again[0] != 0:
+            out.write("The new certificates were made, but the stack did not restart, so the old ones may still be in "
+                      f"use. Restart it: podman-compose --env-file {shlex.quote(str(cfg.env_path.absolute()))} "
+                      f"-p {cfg.project} -f compose.secure.yml --profile {cfg.profile} restart\n")
+            return 1
     out.write("  stack:                    started (or already running)\n")
     cid = wait_api(host, eng[0], cfg.project)
     if not cid:
         out.write("The dashboard service did not become healthy in 2 minutes. Look at: podman logs <api container>\n")
+        return 1
+    if cfg.profile == "full" and not container_id(host, eng[0], "edge", cfg.project):
+        out.write("The server runs, but the edge beside it does not. Look at: podman ps -a, and podman logs of the "
+                  "edge container. Then run this again.\n")
         return 1
 
     if cfg.retention:
@@ -759,7 +891,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     out.write("\nSignalWeave is running.\n" if admin_ready else
               "\nSignalWeave is running, but there is no admin account to sign in with.\n")
     out.write(f"  Dashboard:       https://{scheme_host}:{api_port}\n")
-    ca = cfg.secrets_dir.absolute() / "ca.crt"
+    ca = Path(os.path.abspath(cfg.root / os.path.expanduser(env.get("SW_SECRETS") or "secrets"))) / "ca.crt"
     out.write(f"  CA certificate:  {ca}  (trust it in your browser; copy it to each edge)\n")
     if password:
         out.write(f"  First admin:     {ADMIN} / {password}\n")
@@ -774,8 +906,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     return 0
 
 
-def image_exists(host: Host, engine: str) -> bool:
-    got = host.run([engine, "image", "inspect", IMAGE])
+def image_exists(host: Host, engine: str, image: str = IMAGE) -> bool:
+    got = host.run([engine, "image", "inspect", image])
     return bool(got and got[0] == 0)
 
 
@@ -796,6 +928,9 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
                     help="write the choices of this run to a setup profile (no secret goes in it)")
     ap.add_argument("--retention", action="append", default=[], metavar="CATEGORY=DAYS",
                     help="keep events of a retention category this many days (repeatable; applied to a started stack)")
+    ap.add_argument("--timezone", metavar="AREA/CITY",
+                    help="the site's time zone, for days, hours and times on the dashboard (default UTC); on an "
+                    "existing install it changes only this setting")
     ap.add_argument("--project", default=PROJECT, help="compose project name (default signalweave)")
     ap.add_argument("--api-port", type=int, help="default 8443")
     ap.add_argument("--mqtt-port", type=int, help="default 8883")
@@ -825,7 +960,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
 def choices(a: argparse.Namespace):
     """The setup profile (if any) with the command line on top: what is typed wins, lists are joined."""
     given = sp.Profile(api_port=a.api_port, mqtt_port=a.mqtt_port, stack=a.stack, hosts=list(dict.fromkeys(a.host)),
-                       nodes=list(dict.fromkeys(a.node)))
+                       nodes=list(dict.fromkeys(a.node)), timezone=a.timezone)
     for item in a.retention:
         key, _, days = item.partition("=")
         try:
@@ -839,21 +974,44 @@ def choices(a: argparse.Namespace):
     return sp.merge(base, given)
 
 
+class UnknownZone(ValueError):
+    def __str__(self) -> str:
+        return ("Unknown time zone. Use a name of the time zone database, such as Europe/Berlin or America/New_York "
+                "(timedatectl list-timezones lists them). Nothing was changed.")
+
+
+def configure(a: argparse.Namespace) -> tuple[sp.Profile, Config]:
+    """What the command line, the setup profile and, for a reissue, the settings file ask for. ProfileError or
+    UnknownZone if it cannot be used."""
+    chosen = choices(a)
+    if chosen.timezone is not None and not timezone_known(chosen.timezone):
+        raise UnknownZone
+    kept = kept_ports(a.env_file or ROOT / "signalweave.env") if a.reissue_certs else {}
+    return chosen, Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=chosen.hosts, nodes=chosen.nodes,
+                          api_port=chosen.api_port or kept.get("SW_API_PORT", 8443),
+                          mqtt_port=chosen.mqtt_port or kept.get("SW_MQTT_PORT", 8883),
+                          profile=chosen.stack or "server", project=a.project, camera=a.camera, core_db=a.core_db,
+                          check_only=a.check, allow_public_bind=a.allow_public_bind, retention=chosen.retention,
+                          timezone=chosen.timezone)
+
+
 def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
     a = parse(argv)
     host = host or Host()
     out = out or sys.stdout
-    try:
-        chosen = choices(a)
-    except sp.ProfileError as exc:
-        out.write(f"{exc}\n")
+
+    def refuse(why: str) -> int:
+        out.write((to_json([], why) if a.json else why) + "\n")
         return 1
-    cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=chosen.hosts, nodes=chosen.nodes,
-                 api_port=chosen.api_port or 8443, mqtt_port=chosen.mqtt_port or 8883, profile=chosen.stack or "server",
-                 project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check,
-                 allow_public_bind=a.allow_public_bind, retention=chosen.retention)
+    try:
+        chosen, cfg = configure(a)
+        results = preflight(host, cfg) if a.check else []
+    except (sp.ProfileError, UnknownZone) as exc:
+        return refuse(str(exc))
+    except Exception:  # noqa: BLE001 - whatever it is, no check was made, and its text can hold a path
+        return refuse("The check could not be made, or a file that was given could not be read. Look at the paths "
+                      "given with --env-file, --secrets, --profile and --core-db. Nothing was changed.")
     if a.check:
-        results = preflight(host, cfg)
         if a.json:
             out.write(to_json(results) + "\n")
         else:
@@ -863,7 +1021,7 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         # the node ids and sensors of a profile read here pass through, so one file can serve server and edge
         keep = sp.Profile(api_port=cfg.api_port, mqtt_port=cfg.mqtt_port, stack=cfg.profile, hosts=chosen.hosts,
                           nodes=chosen.nodes, retention=chosen.retention, node_id=chosen.node_id,
-                          sensors=chosen.sensors)
+                          sensors=chosen.sensors, timezone=chosen.timezone)
         try:
             state = sp.write(a.save_profile, keep)
         except (sp.ProfileError, OSError) as exc:

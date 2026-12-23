@@ -63,9 +63,12 @@ the broker. Follow the site's deletion and withdrawal policy for remaining data 
 
 ## Back up and restore the SQLite core
 
+On a server in containers, use [`scripts/server_upkeep.py`](DEPLOYMENT.md#back-up-restore-upgrade-and-roll-back-a-server): it does
+these steps, for the accounts, secrets and settings too. This section is for single files and for repair.
+
 Stop **all** core, API and maintenance processes. Use a cleanly closed SQLite database on a trusted
-local filesystem. The tool refuses journal, WAL and shared-memory sidecars. Never delete these to get
-past the check. Reopen the database normally to recover pending writes, then shut down cleanly.
+local filesystem. `backup` refuses a `-wal`, `-shm` or `-journal` file beside it. Never delete these to get past the
+check: they can hold stored events. Use `recover` instead of `backup`. It reads both and writes one new, verified file.
 Use private directories, enough space for the full copy and the installed project interpreter.
 
 ```sh
@@ -76,21 +79,175 @@ python scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/r
 
 These commands validate SQLite integrity, the weather rollup and the retained audit chain. Compare the
 printed tail with a separately retained trusted value to detect truncation. This cannot authenticate a
-snapshot from an untrusted source. A snapshot only contains the core. Handle login data, secrets,
-configuration and pending edge spools separately. Restore into isolation with publishing disabled.
+snapshot from an untrusted source. A core snapshot only contains the core. The accounts are a second file, copied
+with the same commands and `--accounts`:
+
+```sh
+python scripts/core_snapshot.py backup /data/auth.db /private/snapshots/auth-01.db --accounts
+```
+
+The copy leaves out sessions and failed sign-ins, so everyone signs in again after a restore. It holds
+password hashes: protect it like the original. Handle secrets, configuration and pending edge spools
+separately. Restore into isolation with publishing disabled.
 Reconcile all subsequent deletions, consent withdrawals, policy and retention changes, pending commands
 and queued events before reconnecting anything. If this cannot be done, keep the restore offline.
 Apply deletion and expiry rules to every copy, including temporary files left by an abrupt shutdown.
 Use encrypted storage and dispose of superseded copies under the same policy as the original.
+A killed run leaves a `.sw-copy-*` directory with a copy of the data next to the new file. The next run names it and
+does not delete it. Remove it yourself once no other copy is running.
 
-## Overview alerts
+### Database damaged
 
-Open **Needs attention → Overview alerts** after signing in. Choose problems only or include warnings,
-set quiet hours in browser local time and select the interval for repeat announcements. Matching active
-issues appear together by node while Overview refreshes. The banner uses the same issue list and respects
-ignored items and maintenance. It hides on a refresh failure. Check the timestamp before acting.
-The rules are private to this tab and reset at sign-out or reload. No browser notification permission,
-background delivery or external service is involved.
+Signs: core logs `could not store an event` with `database disk image is malformed`, or core or the API does not start.
+Core does not acknowledge an event it could not store, so the edges keep it (up to 100,000 events each, then the
+oldest are dropped and counted as evicted).
+
+1. Leave the edges running. Stop core, the API and any maintenance process.
+2. Copy the whole data directory, including `core.db-wal` and `core.db-shm`, to a private place. Do not repair, vacuum,
+   delete or replace the original. Check the disk itself before writing to it again. The `-shm` file matters: only it shows
+   whether an unfinished end of the journal was ever confirmed. Without it `recover` has to say `INCOMPLETE`.
+3. See if the database is really damaged. This brings the journal (`-wal`) in and verifies the result in a new file. It
+   does not change the copy it reads:
+
+   ```sh
+   python scripts/core_snapshot.py recover /private/copy/core.db /private/recovery/core.db
+   ```
+
+   - Exit status 0: the file has everything that the database and its journal held. Point `SW_DB_PATH` at it, start
+     the API and core, and stop here. Read the `Note` lines first. If there is no journal and core was not stopped
+     cleanly, the journal was lost and the newest events with it.
+   - `INCOMPLETE`: the file was written and is sound, but the journal is damaged or its end cannot be read, so a loss cannot be ruled out. Events that core had acknowledged, and
+     deletions, withdrawals or retention changes, may be missing, and the edges no longer have the events.
+     It is usually still newer than the last snapshot. If you use it, write down the loss, ask the people who handle data
+     requests what was deleted or withdrawn since the last snapshot, and do steps 3 to 8 of
+     [After a restore](#after-a-restore).
+   - `Refused` or `failed`: no file was written. Go on with step 4.
+4. Verify the newest snapshots of the core and of the accounts. Go back to an older one if one is refused.
+5. Restore to a fresh path (next section). The tool never replaces a file.
+6. Work through [After a restore](#after-a-restore) before any edge can reach the restored core.
+
+Events that core had acknowledged after the snapshot was taken and before the damage are lost: the edge erases its copy
+on the acknowledgement. How often you take a snapshot sets how much that can be.
+
+### Disk full
+
+The dashboard warns ahead (`disk_low`, under 1 GB by default), and says "The server cannot write to its database" when
+it has happened, to anyone who is signed in. Core does not acknowledge what it cannot store, so the edges keep it. Core
+reads unhealthy meanwhile, and goes on by itself when there is space. It does not run on for ever: when the retention sweep fails five times in a row (about five minutes, if events are due for
+deletion), core exits. With `restart: unless-stopped` (as in `compose.secure.yml`) the container then starts
+again and again. That, with `database or disk is full` or `disk I/O error` in the log, points to the full disk and not
+to a damaged database.
+
+**Nobody can sign in** while `auth.db` is on the full disk: a sign-in is written there. The page says only that this
+is not available now, because it does not tell people who are not signed in what is wrong with the server. A browser that
+is signed in already still shows the dashboard, as long as the server can open the database at all. Otherwise work on
+the server itself, with the steps below. Signing in works again as soon as there is space, without a restart.
+
+1. Do not delete `core.db`, `auth.db` or any `-wal`, `-shm` or `-journal` file. A `-wal` file holds stored events.
+2. Free space outside the data directory first: old logs, unused images, superseded snapshots and `.sw-copy-*`
+   directories under your disposal policy.
+3. Lowering retention or deleting events does not help at this point: a delete needs space in the journal first, and
+   the database file does not shrink afterwards (the space is used again for new events).
+4. If nothing can be freed, stop core and the API and write a complete copy to a larger disk. On a full disk even a
+   clean stop leaves `core.db-wal` behind with stored events in it, so `backup` refuses. `recover` includes them:
+
+   ```sh
+   python scripts/core_snapshot.py recover /data/core.db /larger/core.db
+   python scripts/core_snapshot.py recover /data/auth.db /larger/auth.db --accounts
+   ```
+
+   At `INCOMPLETE` or `Refused` go on as for a damaged database. Otherwise point `SW_DB_PATH` and `SW_AUTH_DB` at the new
+   files and start again. Keep the old files until the new ones have run for a while.
+   If the dashboard refused a request meanwhile, it may have been done all the same: look before you repeat it. After a
+   deletion, the deleted rows can stay in the `-wal` file until core's next sweep that succeeds (at most an hour later).
+5. When core stores again, watch the backlog of every node in the dashboard until it is zero. A backlog of zero does
+   not mean that nothing was lost: a node that had to drop events is listed under "Worth a look" with the number, for
+   7 days.
+
+### A node's own disk
+
+The edge does not stop when its spool cannot be written or is damaged. The dashboard shows it to operators.
+
+- **Full, or not writable.** New events are held in memory, at most 5,000 or 16 MB, and sent from there. When more
+  arrive the oldest are dropped and counted as lost. Free space on the node; the edge tries again every 5 seconds and
+  writes the held events to the spool. Do not restart it before that: events that are only in memory are lost with the
+  process. A normal stop counts them, a power cut does not.
+- **Damaged.** At its start the edge looks at the whole spool. If the file or one waiting row is
+  damaged, it moves the file aside as `<spool>.damaged-1`, `-2` and so on (mode 0600, with its `-wal` and `-shm`), starts a new spool and goes on. It deletes and overwrites none of them. Undelivered events in the old file are
+  not sent. To look for them, copy the file together with its `-wal`, under matching names, because the newest events may
+  be only in there, and run `sqlite3 <copy> .recover`. A name that ends in `-part` is a file whose `-wal` has yet to
+  follow: let the edge start once before you copy it. The file holds readings, possibly with
+  presence and location, which no retention or withdrawal reaches: delete it when nobody needs it, under your disposal
+  policy. After ten such files the edge holds events in memory only, until some are removed: replace
+  the disk or memory card.
+
+### After a restore
+
+1. Restore the core and, if needed, the accounts, each to a new path. Leave the replaced files where they are.
+
+   ```sh
+   python scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/recovery/core.db
+   python scripts/core_snapshot.py restore /private/snapshots/auth-01.db /private/recovery/auth.db --accounts
+   ```
+2. List what was deleted, withdrawn or changed after the snapshot. The second file is the replaced database (damaged
+   or with its `-wal` file is fine, it is only read) or a saved answer of `/api/audit?limit=2000`.
+
+   ```sh
+   python scripts/core_snapshot.py changes /private/snapshots/core-01.db /data/core.db
+   ```
+
+   The list names no user, node, sensor or zone. `INCOMPLETE` and exit status 1 mean that something may be missing from
+   the list, for example because the journal is damaged: then ask the people who handle data requests, and keep the
+   restored core offline if that cannot be settled. Also read the last `Note`. It says how far the audit source
+   reaches. If core ran much longer than that, the journal or the end of the file is gone, which the tool cannot see.
+
+   To repeat a deletion you need its limits. `--full` adds each whole record, with the sensor, the zone, the user who
+   did it, and the withdrawn device. Only an admin may run or see it; do not keep its output.
+
+   ```sh
+   python scripts/core_snapshot.py changes /private/snapshots/core-01.db /data/core.db --full
+   ```
+3. Point `SW_DB_PATH` and `SW_AUTH_DB` at the restored files. Start **only the API**, with core stopped. Nothing
+   can arrive yet.
+4. Compare the account list with the people who should have access. A restored account database brings back deleted
+   accounts, old roles and old passwords, and the audit log does not record those changes.
+5. Set the retention days again first. Then repeat each listed deletion with the same range and limits, and set or clear
+   the consent deadlines. For `types with one prefix` the audit log does not keep the prefix, not even in the full record:
+   ask the user named there, or else delete every type in that range. For a withdrawn device,
+   forget the events of its presence sensor up to the time listed.
+6. Check the audit chain in the dashboard, then start core. The edges deliver what they kept, each event once.
+7. When every backlog is zero, count the deleted ranges again. An event that had waited at an edge can fall into one.
+8. Take a new snapshot. Dispose of the damaged original and superseded copies under your policy.
+
+### Rehearse it
+
+```sh
+python scripts/recovery_drills.py
+```
+
+This plays a full, a damaged and a killed core database, an edge killed while it writes, one whose spool is full,
+cannot be written or is damaged, a backup without enough
+space and a whole restore, on temporary files with synthetic data. It prints one line per drill with the number of events offered,
+acknowledged, stored and missing, and exits 1 if an acknowledged event is missing. It needs the `api` and `dev`
+extras, takes under a minute on an idle machine and touches no installed service. Events that stay in a damaged spool are not acknowledged, so they do not count as missing. A full
+disk is played with limits on the file size. A power cut, containers and a Pi are not covered.
+
+## Saved alerts
+
+Open **Needs attention → Saved alerts** on the Overview. An operator or admin adds a rule about an activity (an event in a
+zone or anywhere, on chosen days and hours of the site's time zone) or about system problems. Rules are kept on the server
+and are the same for everyone who may see them. While a signed-in dashboard is open on any view, a rule that matches shows
+one banner, at most once per cooldown. Quiet hours hold the banners back, not the matches.
+
+**Alert history** lists what the rules match in the stored data, also from when no dashboard was open. An entry goes when its
+events are deleted or expire. System problems that are over are listed only for as long as healthy reports are kept (the
+standard retention): without them a short fault cannot be told from a long one, and the page says from when on it can tell.
+Ignored issues and planned maintenance raise no banner. An event that arrives more than 24
+hours late is in the history only. A reload shows the banners of the current cooldown again.
+
+No notification leaves the dashboard: with no page open, nobody is told. Check the time of the last check if the banner area
+says that alerts could not be checked. A rule about a zone that no sensor reports any more says so and cannot match until it is
+edited.
 
 ## Commission the inputs (experimental)
 

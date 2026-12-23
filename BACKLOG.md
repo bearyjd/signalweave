@@ -169,12 +169,41 @@
     8 such events each). Diagnostic copies (baseline, then the acks-lost phase) failed it: edge never redelivers
     (8 of 8 not delivered again), core does not answer a redelivery (8 unconfirmed after 120 s), core stores it twice
     (8 readings twice).
-  - [ ] `commands_over_split.sh`, restart step: cause unknown, possibly lost events. It failed once (2026-12-16, one
-    machine: fewer than 4 events in core within 90 s of `restart`), and in one diagnostic run core held only the 3
-    whole-minute readings 100 s after the restart, none of the edge's start-up health or node.status events, while
-    the edge spool had nothing unsent. The next 7 captures had the health events (node.status was listed in one).
-    The earlier one-off failures of the other-key and keyless steps may be this too. When that wait fails the script
-    now prints the last spool row number before the restart, the edge spool, core's last events and audit rows.
+  - [ ] `commands_over_split.sh`, restart step: cause unknown, possibly lost events; not reproduced since, which is not the same as solved.
+    It failed once (2026-12-16: fewer than 4 events in core within 90 s of `restart`), and in one diagnostic run core lacked the edge's
+    start-up health and node.status events while the edge spool had nothing unsent. That was on SQLite 3.46.1.
+    On 2026-12-22 `tests/two_host/edge_restart.sh` repeated only the restart step and reconciled every event by id (one amd64 machine,
+    every second restart after a stop of core with its broker session wiped):
+    - SQLite 3.46.1, all sensors on, 24 restarts: 177 spooled, 177 accepted, 177 stored, 0 rejected, 0 unexplained.
+    - SQLite 3.54.1, all sensors on, 24 restarts: 188, 188, 188, 0, 0 unexplained.
+    - SQLite 3.54.1, 24 restarts, the last 12 with the weather sensor switched off by a push sent while the edge's network was cut:
+      182, 182, 182, 0, 0 unexplained.
+    - Each run had all 25 node.status and 100 health start-up events. The full script passed 3 times in a row, twice over.
+
+    Candidates:
+    - (a) core acknowledges an event it did not store: not seen in 72 restarts. Core at 78a4267 answered "rejected" when its database was
+      damaged, and the edge then dropped the event (fixed 2026-12-22, see the damaged database entry below). Not shown to be the cause.
+    - (b) start-up events never spooled, or lost at SIGTERM: not seen; covered without podman by `tests/test_delivery_and_privacy.py`.
+    - (c) repeated ids: possible for start-up health events only if the clock comes by the same second again (next entry); it cannot
+      explain missing node.status events, whose ids have a number per run. Not seen in the loops.
+    - (d) the script's comparison and its "more than 3 events" threshold: no fault found (a start sends 5 new events); left as they were.
+    - (e) SQLite WAL-reset bug: real in 3.46.1, not shown to be the cause and not ruled out. Clean loops on 3.54.1 say nothing about the
+      original failure on 3.46.1.
+
+    Not ruled out: a rare race; (e); the switched-off state on 3.46.1; the original run's exact history of cuts and probes. If the wait
+    fails again the script prints core's answer for each event id and what core holds; ABSENT after "accepted" or "duplicate" is a lost event.
+  - [ ] Start-up health ids repeat within one second: the id comes from sensor, state, whole second and install number (ADR-0016), so if
+    the clock comes by the same second again (set back, or the simulated clock, which starts at midnight on every start) the spool silently
+    drops the later start's health events; its node.status is kept. A test pins this. Adding the run number fixes it but changes ADR-0016's
+    rule that a restarted edge re-creates its own ids, and three tests in `tests/test_duplicate_nodes.py`: owner's decision.
+  - [x] SQLite WAL-reset bug in the image: the base image's 3.46.1 (Debian trixie, no backport) can lose committed events or damage core.db,
+    because core and the API are two processes on it. `scripts/sqlite_wal_race.py` damaged a database in 2 of 12 runs of 25 s on 3.46.1 and
+    in none of 12 on 3.54.1 (2026-12-22, one amd64 machine under load). The image now installs Debian forky's 3.54.1-2, pinned by sha256
+    (docs/RELEASING.md).
+  - [ ] SQLite pin: the arm64 package is hashed but not run; the build was not tried in GitHub CI or with Docker; the other two-host scenarios
+    and the compose and plugin smoke tests were not run on the new image; no tool updates the pin; servers without containers use the host's
+    SQLite and core does not warn about an affected version.
+  - [x] The edge spool records what core answered for each event (`outcome`: accepted, duplicate, rejected, other).
   - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
     due (seen: about 15, 16, 22 and 23 s); measured, not a defect.
   - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.
@@ -679,11 +708,301 @@
   running. Storage counts 185 to 39 ms, retention preview 830 to 2.9 ms, empty sweep 425 to 0.13 ms,
   count and forget 5,976 events 1045 to 154 ms, full expiry of 597,383 events 6969 to 1354 ms.
   Database size rose from 743,137,280 to 790,310,912 bytes.
-- [ ] Investigate large partial deletes and repeat cold HTTP calls. Deleting all types for the preceding seven
-  days (50,888 rows) slowed from 568 to 814 ms in the 90-day run, one sample per version. The earlier 655k-event
-  baseline measured storage at 579 ms (1.7 s cold), empty/full sweeps at 1/7.8 s, forget at 2 to 3 s,
-  delete at 1.6 s and level preview at 1.5 s. Also `/api/summary?days=90` 1.3 s and `/api/progress` 0.7 s (only
-  about 10 to 20% faster after H3, under the noise bar for summary). Ingest on a disk that fsyncs each event is about 430 to
-  550 events/s (CPU-bound about 4 to 5k/s). Measured against 30 and 90 days of simulated data on one machine, not on a Pi.
+- [x] Large partial deletes (2026-12-22, branch `fix/partial-delete`). `scripts/bench_delete.py` compares two versions of core on copies of one
+  seeded 90-day database (654,030 events, 800,092,160 bytes), alternating, with a competing writer. Deleting all types for the last seven
+  days (50,868 rows), 78a4267 against the branch, median [min-max]:
+  - 11 runs each at load about 75 on 20 cores: CPU 2.271 [2.059-2.393] to 1.678 [1.635-1.809] s, wall 6.889 [4.360-15.884] and
+    5.549 [3.063-20.046] s, ingest wait 6.256 [3.700-14.365] and 4.378 [2.857-19.796] s.
+  - 7 runs each on the final code at load 67: CPU 2.216 [2.002-2.286] to 1.713 [1.598-1.798] s, wall 5.934 [5.350-10.684] and
+    5.834 [2.792-8.696] s, ingest wait 5.208 [4.916-7.281] and 5.102 [2.574-8.231] s.
+
+  So about a quarter less CPU; wall time and ingest wait are inside the noise and no gain is claimed there. An independent review run at load
+  about 75 had CPU ranges that touched (2.233 [2.041-2.267] to 1.597 [1.514-2.122] s). Largest WAL about 96 MB in both, median file growth 0.
+  CPU that each part adds on the old code (5 runs, a few hundredths of a second are noise): remove trigger 0.28 s, `ix_events_type_ts_syn` 0.23,
+  `ix_events_sensor_ts` 0.20, `ix_events_report_expiry` 0.17, `ix_events_expiry` 0.13, `ix_events_sensor` 0.12, `ix_events_type_ts` 0.09,
+  `ix_events_received` 0.08, the others about 0. SQLite now corrects the rain rollup with one statement per delete, in the same transaction,
+  with a 64 MB page cache; PostgreSQL keeps its trigger. Results are identical (`tests/test_perf_partial_delete.py`, recorded on 78a4267).
+- [x] Deleted rows could stay in the WAL unnoticed (2026-12-22): SQLite refuses `wal_checkpoint(TRUNCATE)` at once while another process
+  checkpoints, and core ignored the result. Seen on 78a4267 in 1 of 5 benchmark runs (97 MB left), and in 1 of 5 review runs of the first fix,
+  whose retries ran out. Range delete and retention sweep now wait for locks and readers up to about 10 s in total, log a warning if the WAL is
+  still in use, and go on trying in the background for about an hour while the process runs.
+- [ ] Owner: after such a warning the delete is still reported as done. Should the API answer or the audit log say that the rows are still in the WAL?
+- [ ] The same ignored result in the other callers of `_truncate_wal` (forget in `privacy_surface.py`, and the consent withdrawal in ingest in
+  `service.py`).
+- [ ] Repeat `scripts/bench_delete.py` on an idle host for wall time and ingest wait. `ix_events_type_ts` and `ix_events_sensor` are prefixes of
+  other indexes; dropping them would make deletes cheaper, after checking the query plans that use them (the event history's plan test names
+  `ix_events_type_ts`).
+- [ ] Owner: SQLite's `secure_delete` can leave copies of deleted ids in rearranged index pages, never a body, before and after this change.
+  Counts differ by probe: 101 of 1,300 event ids with ids in sequence (same in both versions); 32 old and 70 new node or sensor keys over 16
+  sweeps of 6,000 events in a review; 11 and 11 node ids over 4 similar sweeps. Now stated in ADR-0017 item 10 and docs/PRIVACY.md. Removing
+  them would need a VACUUM.
+- [ ] Repeat cold HTTP calls. The earlier 655k-event baseline measured storage at 579 ms (1.7 s cold), empty/full sweeps at 1/7.8 s, forget at
+  2 to 3 s, delete at 1.6 s and level preview at 1.5 s. Also `/api/summary?days=90` 1.3 s and `/api/progress` 0.7 s (only about 10 to 20% faster
+  after H3, under the noise bar for summary). Ingest on a disk that fsyncs each event is about 430 to 550 events/s (CPU-bound about 4 to 5k/s).
+  Measured against 30 and 90 days of simulated data on one machine, not on a Pi.
 - [x] A reload of the Admin view put the default 30 days back on a consent deadline that was being chosen (2026-12-20; seen as an
   intermittent smoke failure). The chosen days of each row are now restored after the redraw; the smoke check fails without it.
+
+### Recovery (2026-12-22, branch `fix/recovery-drills`)
+- [x] A damaged core database lost events silently. A damaged index or table page raises `sqlite3.DatabaseError` itself, which core took for bad
+  input: it rejected and acknowledged a valid event it had not stored, and the edge erased the only copy (reproduced at 78a4267).
+  `Storage.is_fault` now separates faults of the store from faults of the event; faults are raised and not acknowledged. PostgreSQL had the same
+  hole (`InternalError`, XX001/XX002); its classification is tested without a server, not against a damaged one. Unreadable consent records and
+  withdrawal notices no longer cause a rejection either. Bad events are still rejected and acknowledged. Tests: tests/test_storage.py.
+- [x] Recovery drills: `scripts/recovery_drills.py`, one line per drill with ids offered, acknowledged, stored and missing; exit 1 on a lost
+  event. Last run (2026-12-22, all of wave 2 merged): 11 passed, 0 known failures, 0 failed. Synthetic data, temporary files, pipes instead of MQTT.
+- [x] Database with a journal beside it: `core_snapshot.py recover` writes one verified file that includes the `-wal`, after a kill or a full disk
+  (where even a clean stop leaves it). SQLite drops a damaged journal without a word; the tool checks it and reports INCOMPLETE with exit status 1.
+- [x] Accounts snapshot (`core_snapshot.py --accounts`, without sessions and failed sign-ins), report of changes after a snapshot
+  (`core_snapshot.py changes`, with `--full` for an admin), and a notice about leftover `.sw-copy-*` directories.
+- [x] The edge keeps running when its spool is full, unwritable, unreadable or damaged (ADR-0025, experimental). New events are held in memory (at
+  most 5,000 or 16 MB, drops counted), published from there and written back when the file can be used again. The whole file is checked when it is
+  opened; one bad row counts as damage. A damaged spool is kept with its journal as `<spool>.damaged-<n>`, mode 0600. Tests:
+  `tests/test_storage_faults.py`; drills `edge-spool-full`, `edge-disk-full`, `edge-spool-damaged`.
+- [ ] A deletion by type prefix is audited as `prefix: true`, so it cannot be repeated exactly after a restore. Decide whether the audit record may
+  keep the prefix.
+- [ ] Account changes (add, delete, role, password) are not audited, so a restore can bring back old access unnoticed. Compare the account list by
+  hand until then.
+- [x] Losses at a node are shown to operators and admins as the advisory `events_lost` (and `spool_damaged`), with the number, until 7 days after the
+  last loss. The total belongs to the install number, survives an edge restart and starts again on a cloned disk with a new number. Setting core's
+  clock while core runs does not change the 7 days. Also in the node diagnostic, the metrics and the Home Assistant count.
+- [x] Server storage: the advisory `server_storage` when core or the API cannot write, core not ready meanwhile, no node blamed (nor by the poll of
+  saved alerts), recovery without a manual restart; `disk_low` under `SW_DISK_WARN_MB` (default 1024, read at startup); used size, reusable space and
+  file size reported apart, so the size warning clears after deleting. A request that fails for the store does not claim that nothing was done, and
+  people who are not signed in are not told about the storage.
+- [ ] Owner decision: should damaged spools kept on a node be deleted after some time? They hold readable events, with presence and location, that
+  retention, deletion and withdrawal do not reach (PRIVACY.md, Limits; THREAT-MODEL.md, T9).
+- [ ] Owner decision: may people who are not signed in be told that the server's storage has failed? Today they read only that this is not available
+  now.
+- [ ] A damaged spool journal (`-wal`) beside an intact spool is not noticed: SQLite drops the newest events in it without an error.
+- [ ] On Python 3.11 a damaged spool that cannot be renamed can still lose its journal when it is closed. The image uses 3.12, where it does not.
+- [ ] Storage faults not tried: PostgreSQL (at most the error classification is tested), a full file system, a containerised server, a Pi.
+- [ ] Neither the banners of saved alerts nor their history count advisories, so `server_storage` raises no banner. It shows on the Overview only.
+- [ ] Not rehearsed: a full file system (the drill uses a file size limit), killing a core process (the drill copies an open core's files), the
+  repeated container restart on a full disk, a containerised server, a Pi.
+- Limit: events acknowledged between the last snapshot and the damage cannot be recovered, because the edge erases its copy on the
+  acknowledgement. The snapshot interval sets how much that can be.
+- Limit: a journal that is gone without a trace cannot be detected. `changes` prints how far the audit source reaches, to compare with when core
+  last ran.
+
+### Event history and export (2026-12-22, branch `fix/event-history`)
+- [x] Event history: any past day by zone, event, node, sensor and real/simulated, paged without loss or repeats, opened from the arrivals chart, in
+  site time or UTC (`/api/history`, `/api/history/choices`, `/api/range`). Viewers get no operator-only type, location, count or filter choice.
+  Same answers on SQLite and PostgreSQL (`tests/postgres_run.sh`, 11 passed).
+- [x] History queries read only their own time range: every filter combination uses an index that ends in the time, without sorting, and an export or
+  a deep page starts at its place in the list. 7, 14 and 28 days (120,960, 241,920 and 483,840 synthetic events, in memory) took 1.9, 3.9 and
+  8.1 CPU s. Tests check the query plans and count SQLite steps. Not measured on a Pi or from disk.
+- [x] Streamed export as JSONL or CSV of a filtered selection, audited at start (`data.export_started`) and end (`data.exported` with rows and
+  `complete`). Spreadsheet formulas neutralised. 100,000 events under a 12 MB Python memory cap in the test (allocations, not process RSS).
+- [x] A broken export no longer looks complete: the http middleware ended a failed stream normally; it is now plain ASGI.
+- [x] Views have addresses (reload, back, bookmarks), kept when a reload cannot ask who is signed in. Failed loads show the reason, the last good
+  load and a retry, and mark old figures; a load that a newer one overtook does not count as a good one.
+- [x] Forget: a change of time zone cancels a counted or still running count, and the confirmation names the period, sensor and zone.
+- [x] `signalweave_init.py --timezone` and the setup profile key `server.timezone`.
+- [ ] Run `--timezone` on a real stack: do the containers restart with the new zone?
+- [ ] `GET /api/privacy/consents` writes the consent clock, so a read can fail with "database is locked" when another writer holds the database for
+  over 10 s (seen once as a 500 on a heavily loaded host; the cause of that one answer was not established). Since storage faults were merged such an
+  error is answered with 503 and "try again in a moment". A failed reading could be skipped instead.
+- [ ] `/api/first-run` gives viewers `events_24h` counted over all event types, operator-only ones included. It was there before this work and was
+  left alone.
+- [ ] A list left open while the newest events are deleted can miss later arrivals (SQLite reuses row numbers); a refresh fixes it.
+- [ ] Phone layout of History: each event takes up to seven short lines; a denser row would help on busy days.
+- [x] `tests/test_isolated_plugins.py::test_the_lifetime_cpu_cap_kills_a_process` failed now and then on a heavily loaded host (2026-12-22): the poll
+  reported "the plugin process is not accepting requests" instead of "exited (-9)", when the process ended between the look at it and the request. The
+  next poll now reports the exit; a test does this on purpose. Not run with the container backend.
+
+### Server upkeep (2026-12-22, branch `fix/server-upkeep`)
+- [x] Server backup, restore, upgrade and rollback with one command each (`scripts/server_upkeep.py`, experimental). Tested only with rootless podman
+  on amd64 and a simulated edge: `tests/server_upkeep_smoke.sh` (24 checks) and `tests/test_server_upkeep.py`. An earlier version of the script and of
+  the smoke test (20 checks) also passed starting from an image of 78a4267. PostgreSQL servers and Docker are refused. The container smoke test ran on
+  the branch, not on the merged tree.
+- [x] Schema marker in core's database (`schema_version`, ADR-0026), SQLite and PostgreSQL. Older code refuses a newer database with one message; an
+  unmarked database opens as version 1. The columns `node_id`, `event_id`, `received_at` and `body` of `events` must keep their names and meaning, or
+  going back across a schema change stops working.
+- [x] The running API reports the version of its image: `/metrics` `signalweave_build_info`, `/api/storage`, and the dashboard under Admin, Storage.
+- [x] The restart advice names the unit the Pi installer creates (`signalweave-edge-<node>`, a user unit).
+- [x] Found and fixed in review: Ctrl-C, SIGTERM or a lost SSH session while a backup restarted the server left it down. Stopping and starting
+  containers is now finished before a signal counts (checked with real signals on podman).
+- [x] Found and fixed in review: a check that could not run was taken for an unusable database, and the snapshot replaced good data. Now only a refusal
+  by the old version's snapshot tool, or a malformed file, leads to a replacement. The snapshot tool's output is therefore an interface: `Refused:`,
+  `INCOMPLETE:` and `Snapshot failed (DatabaseError)` must keep their meaning.
+- [x] Found and fixed in review: a rollback that failed before it changed data left the server stopped. It now checks for space first, replaces both
+  files in one step, and starts the running version again.
+- [x] Found and fixed: podman 5.7.0's build cache ignores a changed build argument for `ENV`, so an image could carry the version of an earlier build. A
+  `RUN` between `ARG` and `ENV` prevents it, and `upgrade` checks the result.
+- Limit: events that core confirms after a backup are not in it, and the nodes no longer have them. For a planned move, stop the server first.
+- Limit: after a rollback across a schema change, settings and pushed zones are those of the backup. Deletions and consent changes made since are
+  listed, not repeated.
+- Limit: if the old version cannot check the database after a failed upgrade, the server stays stopped (exit status 3) until a person runs the
+  `rollback` command it prints.
+- [x] Close the gap of a few instructions between the backup and the switch of an upgrade. Signals are only noted by their handlers now and acted on
+  between commands, never on the way back. Tested with a signal at every step of backup, upgrade, rollback and restore (faked podman).
+- [x] Found and fixed in the third outside review: a signal while an upgrade said that it was going back left the failed version running, with "the server
+  is as it was". That sentence is printed only after the containers and the settings file were compared with before; otherwise exit status 3.
+- [x] Found and fixed in the third outside review: a restore, upgrade, rollback or `signalweave_init.py --stack full` did not notice an edge in the same
+  stack that did not start, and going back could leave that edge out.
+- [x] Found and fixed in the third outside review: a failed look at the containers left an empty backup directory; `--check --json` printed plain text for
+  an unusable time zone, retention or profile (now `error` in the document); the edge drills did not notice a spool that drops events without a word.
+- [x] Found and fixed in the fourth outside review: a journal frame is taken for an older journal's only if its salts can be older; a rollback of a stack that
+  was taken down follows the profile in the backup; an unhealthy server always means status 3, with every failure named; a restore uses the recorded image
+  under any name; the damaged-spool drill counts the events in the file that is set aside; `--check --json` answers with a document whatever fails first.
+  Combinations of containers, backup and arguments, and pairs of failures, are tested with a faked podman only.
+- [x] Found and fixed in the fifth outside review: an image named after a version is used only if it says itself that it is that version; a failure before
+  anything was changed, such as a settings file that cannot be written, starts the containers that ran again; nested secret directories are restored; logs
+  are said to be kept only if they are; the damaged-spool drill compares whole payloads. Each disk write of the script is refused in turn in the tests.
+- [x] Found and fixed in the sixth outside review: after a failure `server_upkeep.py` decides from what is there (containers and their images, database files,
+  settings file) and not from what a step reported; the two databases are replaced together or not at all; secret and settings files are replaced in one
+  step and put back after a failed upgrade; every command can be repeated after a failure or names the next one, also when the settings file cannot be
+  written after the snapshot was put in place. Tested for each injected signal, refused write and podman or compose failure, with a faked podman only.
+- [x] Found and fixed in the seventh outside review: a restore claims a volume only with a random mark of its own run, stands once its settings file is
+  written, and points every path that lay in the old secrets directory (such as `SW_COMMAND_KEY`) into the new one; other paths are named in the output.
+  Containers of the project that do not run are named with the command to start them. Init keeps a settings file that another run made meanwhile.
+- [x] Found and fixed in the eighth outside review: a rollback keeps what it replaces in a directory that it made itself; the way back compares files with
+  what the upgrade wrote, so an edit made meanwhile stays; a backup records which settings name something in the secrets directory, and a restore moves
+  only those; init reads a settings file that was made meanwhile again and never builds over the name of a release; a rollback journal that was never
+  synced is passed over as SQLite does; printed commands quote their paths; the documented stop includes an edge beside the server.
+- [x] Found and fixed in the ninth outside review: `init_secrets.py`, init and an upgrade add to the broker's `passwd` and `acl` only what is missing, so the
+  operator's own accounts and rules stay; an upgrade never changes the password of a node; a node cannot take over an account that was not made here; init
+  and upkeep go by the settings file alone and name settings of the shell or of `.env` that they do not use; a rollback journal is passed over only if its
+  fixed bytes and its count are all zero, as SQLite leaves them before the first sync; a restore moves only the paths that the backup records.
+- [ ] The broker's configuration is not in a backup. A client account of the operator that still connects after an upgrade is not in the smoke test.
+- Limit: a needed broker rule that the operator took out comes back with an upgrade.
+- [ ] First run of the upkeep commands on real containers, in this order on a throwaway project: backup, restore beside it, upgrade to a sick image, rollback
+  across a schema change. Least trusted until then: the swap of the databases in the volume, and what podman-compose leaves when `up` half fails.
+- Limit: settings that use `${VAR}` or a trailing comment are taken as plain text; there is a very short window for an edit between the last comparison of a
+  file and putting it back.
+- Limit: a secrets directory reached through a symbolic link is not recognised when a restore moves paths, only named.
+- [ ] Run `tests/server_upkeep_smoke.sh` with a rollback that needs the snapshot (hard link in the volume) and a restore (volume label).
+- [ ] A kill in the instant between moving the journal aside and replacing the database leaves the full copy only in `replaced-<time>` of the backup, which a
+  repeated rollback does not use.
+- [ ] `--reissue-certs` deletes the old certificates before it makes new ones. If that fails, run it again.
+- [ ] Run `tests/server_upkeep_smoke.sh` with a rollback after `down` of a full stack and a restore whose image name has moved.
+- [ ] A tool that brings the events of a damaged spool back into the queue.
+- Limit: a last journal frame damaged in its page and its salts so that it looks one generation older cannot be recognised without the `-shm` file.
+- Limit: whether the edge runs is read once. One that starts and crashes again right away can pass.
+- [ ] Owner decision: the rootless stack does not start after a host reboot. podman's `podman-restart.service` starts only the policy `always`, and
+  compose uses `unless-stopped`. Documented. The example user unit is untested.
+- [x] Found and fixed in two outside reviews: `recover` passed a cut-off end of the `-wal` file as an ordinary unfinished write. Any frame after the last
+  commit is `INCOMPLETE` now, unless the `-shm` file shows that it was never committed. That file also shows a transaction that is missing as a whole.
+  Without it, a rolled-back transaction that is still in the journal is called `INCOMPLETE` too: always copy the `-shm` file along.
+- [x] Found and fixed in an outside review: `carry` took a full target for damage of the source, and a rollback could install part of the events. Only
+  damage of the source is a doubt now; any other error ends the carry and the live database stays.
+- [x] Found and fixed in an outside review: a rollback, a failed upgrade and a restore could claim success with containers of another image, and
+  `restore --no-start` without any containers. The containers are checked now (exit status 3).
+- [x] Found and fixed in an outside review: a failed restore could delete a settings file that another process had made; a signal just after the switch
+  ended in "the server is as it was"; a list of later changes that could not be made was not said to be missing.
+- [x] Found and fixed in an outside review: `--reissue-certs` reset custom ports and dropped added settings, and the documented compose commands did not
+  name the project.
+- Limit: backup and rollback use the snapshot tool inside the image. Images built before these fixes keep its old behaviour, also on the first rollback
+  to one of them.
+- Limit: a `-wal` file cut to 0 bytes, or cut exactly between two transactions without a `-shm` file beside it, leaves no trace.
+- [ ] Run `tests/server_upkeep_smoke.sh` again: the fixes above were tested only with a faked podman.
+- [ ] Run a backup, upgrade and restore on a real server with a real Pi edge and a large database, and time the stop. Docker and arm64 are untried too.
+- [ ] Run `tests/server_upkeep_smoke.sh` in CI (needs podman and podman-compose on the runner).
+- [x] Found and fixed in the closing review: when the snapshot takes the database's place, its older, shorter retention made core's first sweep delete
+  events that had just been carried over. The longer of the two settings now applies per category; a shorter one is listed, not applied.
+- [x] Found and fixed in the closing review: a database made before the node list could forget a node (e209080) was refused, so such a server could not be
+  backed up or upgraded. Older versions than that are not tested.
+- [x] Found and fixed in the closing review: git did not ignore the documented `second-secrets/` and `second.env` of a restore beside an install.
+- [x] The whole suite runs on PostgreSQL 16 without failures (`SUITE=1 tests/postgres_run.sh`). Two cases of
+  `test_an_event_that_is_itself_bad_is_still_rejected_and_acknowledged` had failed because PostgreSQL can store those lab events; they are accepted there.
+
+### Outside review, what a viewer may learn (2026-12-23)
+- [x] Every route gives a viewer lists, totals and times made without events in zones that a camera may be masking now; `limited` says so by role. Alerts
+  and their history follow the same rule, per camera. Node and server problems have no start time for viewers. A deletion that may have taken a zone
+  report hides that camera's zones until the next one. The operators' map uses the same newest-report rule.
+- Limit: a camera that is off for over 7 days shows viewers none of its zones, because "off" cannot be told from "masked".
+- Limit: a viewer who keeps polling can see when a node problem appears in the list.
+- [ ] Run the viewer rules on PostgreSQL.
+- [ ] The Overview and Activity figures of a viewer do not say that masked zones are left out; History does.
+
+### Outside review, dashboard (2026-12-23)
+- [x] A form sends what it showed when its button was pressed, and confirmations name it: alert rules, retention days, zones (the camera is named and
+  locked while its zones are edited), deletion of simulated events, consent deadlines, sign-in.
+- [x] An older answer is no longer drawn over a newer one in any part of the Overview, in Admin, in the simulated-data line or in the node diagnostic.
+- [x] A failed alert check or another time zone no longer brings back a dismissed banner; banners stay as they were at the last check that worked.
+- [x] The page's idea of the server's time is not moved by a slow answer and follows a server clock that was set. It can be up to about 2 s off.
+- [x] Corrected: the busy share of a radio reading is of the band, not of the time; a chart without arrivals has 0 as its most in a day; History does
+  not say "all listed" while there are more events.
+- [x] The keyboard-focus check compares pictures and notices an indicator that is not drawn; empty tables no longer count as listed.
+- [ ] The overlap guards on the walk test, zones, presence, strips and the privacy card, and on the pending-command poll, have no browser check of their own.
+- [ ] After a failed Admin load the poll for a waiting command stops until the view is loaded again.
+
+### Outside review, storage and API (2026-12-23)
+- [x] A damaged spool is never parted from its journal; a clock correction moves all loss times in one commit; an export that lost unread events to a
+  deletion or sweep breaks off and is recorded as incomplete; audit records keep a typed filter only if it is a known name; shortening retention
+  without `as_of` is refused; a day whose midnight falls in a clock change holds no instant of another date.
+- [x] Second round: an edge killed while it sets a damaged spool aside finishes the same pair at the next start; a loss noted while a clock correction
+  waits is no longer moved by it.
+- [x] Third outside review: which zones a camera has. For viewers only the order of arrival counts: after a report without a zone, 2 hours of reports must
+  name it before it is shown. Zone reports expire by receipt, and a deletion records whether it took any. For operators a push of zones or a walk test is
+  refused (409), and the editor stays closed, while it is not certain which zones the camera has. Hidden events no longer change a viewer's `simulated`
+  count, and deleting a status report no longer removes an outage from a viewer's history.
+- [ ] A zone report cut off half way (the connection drops between its events) looks like removed zones, also to the zone editor.
+- [ ] A zone draft is not compared with a newer zone set of the camera when it is sent.
+- Limit: when simulated reports were deleted, a time in which the server received nothing is listed in the alert history as each real node's own silence.
+- [ ] An alert history that a viewer has open keeps what it listed of a zone that is masked since, until it is loaded again, if a rule for any zone matched it
+  (the server no longer sends it).
+- [ ] `tests/test_server_upkeep.py` forks the test process for its container steps; with threads left by other tests in the same run Python warns of a
+  possible deadlock (none seen).
+- Limit: a switch of an alert rule can undo an edit saved just before, if a poll from before the edit is answered after it and the refresh fails.
+- Limit: when answers overlap while the server's clock is corrected near midnight, History can open on yesterday until the next answer.
+- [x] Fourth outside review: after a deletion or a sweep that took zone reports, a late one no longer counts as a camera's first (list `zone_reports_gone`, per
+  sensor). Hidden events no longer affect what a viewer sees of other zones. The revert target of a push and the zones of a walk test come from the
+  reading that was checked. Deleting one camera's reports no longer affects another.
+- [ ] PostgreSQL: a zone report stored between the reading and the delete of one deletion is removed without being noted (from the code, not reproduced).
+- [ ] Any event from a forgotten node, also one hidden from viewers, lists the node again (from the code).
+- Limit: if an edge delivers only old reports for 2 hours, a masked zone can come back to viewers (ADR-0027).
+- [x] Third outside review: finishing an interrupted set-aside never replaces another damaged spool, also after an older version ran in between; a node's
+  loss report and the loss are stored in one commit, so a last report cannot be confirmed without its loss.
+- [x] Fourth outside review: a damaged spool that has its final name counts as set aside even if the empty marker that reserved the number cannot be removed.
+- [ ] A set-aside interrupted in an older edge version right after one interrupted in this version can pair a journal with the wrong damaged file (nothing
+  is overwritten). Checking that the journal fits the file would show it.
+- Limit: an export breaks off, though nothing is missing, when the newest matching event is deleted after it was read. Export again.
+- [ ] Run the export-with-deletion check on PostgreSQL (by design only so far).
+- [ ] `local_hour_span` for hour 0 where the clocks go back over midnight (analytics only, no current zone known).
+- [ ] Clock correction of losses on PostgreSQL when the connection is lost during COMMIT: the retry may move times twice.
+
+### Saved alerts (2026-12-22, branch `fix/saved-alerts`)
+- [x] Saved alerts and alert history (ADR-0027, experimental). Rules for activity (event type, zone, weekdays, hours in site time, real or simulated)
+  and for system problems are kept on the server, at most 20, with a cooldown, an on/off switch and quiet hours, and are audited. A matching rule shows
+  one banner per cooldown on every view of an open, signed-in dashboard. The history is computed from stored events and keeps nothing of its own.
+  Masked zones stay hidden from viewers after their last reports expire, and past system problems are listed only as far back as healthy reports are
+  kept; the page says from when on. Tested on SQLite with simulated data only. On a simulated 90-day database on a busy workstation, the poll with 20
+  rules had a median of 19 ms and the 90-day history 1,983 ms; a later fix made the 30-day history about 10 to 20 percent slower, and the 90-day
+  figures were not measured again.
+- [x] The saved alert tests pass on PostgreSQL 16.
+- [x] Found and fixed in the closing review: "Show problems" and "Take me there" scrolled their target under the banners, and the quiet-hours form kept
+  old hours after someone else had changed them.
+- [ ] Measure the alert poll and the 90-day history on a Raspberry Pi, and repeat the 90-day timing on an idle workstation.
+- [ ] Past system problems other than sensor faults and silence are not in the alert history.
+- [ ] Masking the zone of a sensor that does not report zones (a door contact) takes up to 7 days to hide it from viewers.
+- [ ] Two patterns in `scripts/attention_mutants.py` match nothing in the code (`retention_counts_health_from_the_node_stamp`,
+  `F1_silence_before_a_gap_is_never_grouped`); this predates saved alerts.
+- [ ] Owner decisions: delivery outside the open dashboard, browser push, stored feedback on alerts, the attention gap clock.
+
+### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)
+- [x] Retention: shortening any category, by level or by days (form or `PUT /api/retention`), needs a dry-run count and a confirmation with that count
+  and its time (`as_of`, 15 minutes); a changed count is refused (409). Lengthening does not ask. Audit kind `retention.shortened` added.
+- [x] Plain names for event types, retention categories, preset bands, states and audit actions in `static/names.js`, also used by saved alerts. A test
+  fails when a registered name has none; unknown names are shown as they are. "Motion seen" says how much of the picture moved.
+- [x] Phone layout at 390 px: tables as blocks, readable chart labels, full-width 24-hour strips.
+- [x] Setup checklist on the Overview from stored data (`GET /api/setup`, admin, read-only). It grants nothing and hides itself when complete. "A real
+  sensor has reported" counts a stored real reading or working report from any time, so an outage or switching the sensor off does not reopen it; one
+  failed poll or the first "ok" after a start does not count. The command for a simulated sensor follows what the sensor is, not its id.
+- [x] Viewers have no Admin view; viewers and operators see no admin controls or shell commands.
+- [x] Empty states tell apart nothing stored, not ready yet and nothing unusual. The Overview shows attention, figures and recent events first.
+- [x] An answer of `/api/attention` that a newer load of the Overview overtook is no longer drawn over it. This was the suspected, never confirmed, cause
+  of `tests/dashboard_smoke.py` stopping now and then at the advisories step ("Worth a look" not found) on a busy machine.
+- [x] Tests: the dashboard smoke covers all three roles and the phone size; `tests/dashboard_states.py` seeds an empty, a simulated and a real-marked
+  install. The smoke script needs data that ends at about the current time.
+- [x] The retention and checklist tests pass on PostgreSQL 16.
+- [x] Found and fixed in the closing review: on the day of the set-up, the last checklist step told the admin to delete all events of that day, which undid
+  the finished steps and emptied the sensor lists. A deletion can now be limited to simulated events (`simulated_only` in `/api/delete`, audited), and
+  the step says so. The audit log no longer calls a deletion of every kind "kind of event: no", and an empty sensor list says why.
+- [ ] Deleting all events of a range that includes today still empties the sensor lists and zones for up to an hour. The page does not warn of it (the
+  handbook does).
+- [ ] Tests for the SQLite-only branch of `privacy_surface.forget_count` (4 surviving mutants, older code).
+- [ ] Remove shell commands from `/api/attention` for non-admins on the server, as the digest and progress routes do. Today only the page hides them.
+- [ ] The checklist step "a real sensor has reported" opens again once every real reading and working report has expired or was deleted.
+- [ ] Owner decision: typed display names for nodes, sensors and zones.

@@ -24,9 +24,12 @@ from signalweave_events import parse_ts
 from signalweave_events.commands import COMMAND_VERSION, MIN_KEY_LENGTH, sign
 
 from . import homeassistant, privacy_surface
+from .advisories import disk_warn_bytes
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import MAX_PAYLOAD, CoreService
+from .storage import SchemaTooNew
+from .storagewatch import LossClock, StorageWatch
 
 SESSION_EXPIRY_S = 7 * 24 * 3600
 SWEEP_EVERY_S = 3600
@@ -86,13 +89,17 @@ def publish_commands(core: CoreService, keys_dir: Path | None, publish: Callable
     return sent
 
 
-def sweep(core: CoreService, now: datetime, warn_bytes: int, failures: int) -> int:
+def sweep(core: CoreService, now: datetime, warn_bytes: int, failures: int, free_warn: int) -> int:
     """Automatic deletion; returns how many sweeps in a row have now failed. A passing fault (say, the
     database stayed locked) is logged and must not stop ingest. A lasting one is raised."""
     try:
         core.apply_retention(now)
-        if (size := core.storage_stats()["database_bytes"]) > warn_bytes:
+        stats = core.storage_stats()
+        if (size := stats["used_bytes"]) > warn_bytes:  # not the size of the file, which never shrinks
             log.warning("database is %d MB, over SW_DB_WARN_MB", size // 1_000_000)
+        free = stats["free_disk_bytes"]
+        if free is not None and free < free_warn:
+            log.warning("the disk of the database has %d MB left, under SW_DISK_WARN_MB", free // 1_000_000)
     except Exception:  # noqa: BLE001 - tried again soon
         log.exception("retention sweep failed")
         core.db.rollback()  # a half-done delete must not stay open, holding the write lock
@@ -103,16 +110,27 @@ def sweep(core: CoreService, now: datetime, warn_bytes: int, failures: int) -> i
 
 
 def main() -> None:
+    try:
+        run()
+    finally:
+        READY_FILE.unlink(missing_ok=True)  # also when a lasting fault ends core
+
+
+def run() -> None:
     import paho.mqtt.client as mqtt
     from paho.mqtt.packettypes import PacketTypes
     from paho.mqtt.properties import Properties
 
     env = os.environ
-    core = CoreService(env.get("SW_DB_PATH", "/data/core.db"), profile=env.get("SW_PROFILE", "production"),
-                       max_future_s=float(env.get("SW_MAX_FUTURE_S", "3600")),
-                       node_rate=float(env.get("SW_NODE_RATE", "50")))
-    warn_bytes = int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000
-    READY_FILE.unlink(missing_ok=True)
+    READY_FILE.unlink(missing_ok=True)  # before the database, which may be what fails
+    warn_bytes, free_warn = int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000, disk_warn_bytes(env)
+    try:
+        core = CoreService(env.get("SW_DB_PATH", "/data/core.db"), profile=env.get("SW_PROFILE", "production"),
+                           max_future_s=float(env.get("SW_MAX_FUTURE_S", "3600")),
+                           node_rate=float(env.get("SW_NODE_RATE", "50")))
+    except SchemaTooNew as exc:
+        sys.exit(f"core did not start: {exc}")
+    watch, loss_clock, subscribed = StorageWatch(core), LossClock(core), []
     keys_dir = Path(env["SW_COMMAND_KEYS_DIR"]) if env.get("SW_COMMAND_KEYS_DIR") else None
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="sw-core", protocol=mqtt.MQTTv5)
     if env.get("SW_MQTT_USER"):
@@ -120,22 +138,60 @@ def main() -> None:
     if env.get("SW_MQTT_CAFILE"):
         c.tls_set(ca_certs=env["SW_MQTT_CAFILE"], tls_version=ssl.PROTOCOL_TLS_CLIENT)
 
+    def show_ready() -> None:
+        """Ready: subscribed, and what arrives can be stored."""
+        try:
+            if subscribed and not watch.fault:
+                READY_FILE.touch()
+            else:
+                READY_FILE.unlink(missing_ok=True)
+        except OSError:  # a full /tmp must not end core; without the file it is not ready
+            pass
+
+    def failed(what: str) -> bool:
+        """In an `except`: was it the store's fault? Logged unless the store was known to be failing already: the log
+        may be on the same full disk."""
+        known = watch.fault
+        exc = sys.exc_info()[1]
+        mine = watch.failed(exc)
+        if not (mine and known):
+            log.exception(what)
+        if not mine:
+            core.db.rollback()
+        show_ready()
+        return mine
+
+    def check_clock() -> None:
+        if watch.fault:
+            return
+        try:
+            loss_clock.check(datetime.now(timezone.utc))
+        except Exception:  # noqa: BLE001 - tried again at the next call
+            failed("could not correct the times of the losses")
+
     def on_connect(client, *_a):
         client.subscribe("signalweave/v1/+/events", qos=1)
 
     def on_subscribe(*_a):
-        READY_FILE.touch()
+        subscribed[:] = [True]
+        show_ready()
 
     def on_disconnect(*_a):
-        READY_FILE.unlink(missing_ok=True)
+        subscribed.clear()
+        show_ready()
 
     def on_message(client, _u, msg):
         # Runs on the loop thread, as does the sweep below, so the SQLite connection stays on one thread.
+        check_clock()
+        before = core.counters["accepted"]
         try:
             ack = handle(core, msg.topic, msg.payload, datetime.now(timezone.utc))
         except Exception:  # noqa: BLE001 - stay up; unacknowledged events are published again
-            log.exception("could not store an event")
+            failed("could not store an event")
             return
+        if core.counters["accepted"] > before:
+            watch.stored()
+            show_ready()
         if ack:
             client.publish(ack[0], ack[1], qos=1)
 
@@ -153,25 +209,28 @@ def main() -> None:
     sweep_failures = 0
     while not stop:
         if time.monotonic() >= next_sweep:
-            sweep_failures = sweep(core, datetime.now(timezone.utc), warn_bytes, sweep_failures)
+            sweep_failures = sweep(core, datetime.now(timezone.utc), warn_bytes, sweep_failures, free_warn)
             next_sweep = time.monotonic() + (SWEEP_RETRY_S if sweep_failures else SWEEP_EVERY_S)
-        if time.monotonic() >= next_attention:  # so that debounce runs whether or not anyone has the dashboard open
+        watch.check()
+        check_clock()
+        show_ready()
+        # so that debounce runs whether or not anyone has the dashboard open; not while nothing can be stored, when
+        # the silence of the nodes is core's own doing (storagewatch.py)
+        if time.monotonic() >= next_attention and not watch.fault:
             try:
                 Attention(core).evaluate(attention_reference(core, datetime.now(timezone.utc)))
             except Exception:  # noqa: BLE001 - a side list must not stop ingest
-                log.exception("could not update the needs-attention list")
-                core.db.rollback()
+                failed("could not update the needs-attention list")
             next_attention = time.monotonic() + ATTENTION_EVERY_S
         if c.is_connected() and time.monotonic() >= next_commands:
             try:
                 publish_commands(core, keys_dir, lambda t, p: c.publish(t, p, qos=1), datetime.now(timezone.utc))
             except Exception:  # noqa: BLE001 - a settings problem must not stop ingest
-                log.exception("could not publish commands")
+                failed("could not publish commands")
             try:  # ends the consent that has run out, and queues the command that stops the collection
                 privacy_surface.consent_sweep(core, datetime.now(timezone.utc))
             except Exception:  # noqa: BLE001 - tried again at the next tick
-                log.exception("consent sweep failed")
-                core.db.rollback()
+                failed("consent sweep failed")
             next_commands = time.monotonic() + COMMAND_EVERY_S
         if home_assistant and c.is_connected() and time.monotonic() >= next_publish:
             try:
@@ -182,7 +241,8 @@ def main() -> None:
                 log.exception("Home Assistant publish failed")
             next_publish = time.monotonic() + 60
         if c.loop(timeout=1.0) != mqtt.MQTT_ERR_SUCCESS and not stop:
-            READY_FILE.unlink(missing_ok=True)
+            subscribed.clear()
+            show_ready()
             time.sleep(1)
             try:
                 c.reconnect()

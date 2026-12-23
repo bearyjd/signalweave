@@ -7,6 +7,7 @@ account must be allowed to create databases. Tests that depend on SQLite itself 
 skipped on this run, each with its reason."""
 import hashlib
 import os
+import sqlite3
 import uuid
 from urllib.parse import urlsplit
 
@@ -63,6 +64,22 @@ if SW_TEST_DB:
         _orig_init(self, db_path, *args, **kw)
 
     _service.CoreService.__init__ = _init
+
+
+@pytest.fixture
+def store_error():
+    """store_error(kind): the error with which the backend of this run says that its store is "full", cannot be read or
+    written ("io"), is locked ("busy") or "damaged"."""
+    def make(kind: str) -> Exception:
+        if SW_TEST_DB:
+            from psycopg import errors
+            return {"full": errors.DiskFull, "io": errors.IoError, "busy": errors.LockNotAvailable,
+                    "damaged": errors.DataCorrupted}[kind]("x")
+        exc = (sqlite3.DatabaseError if kind == "damaged" else sqlite3.OperationalError)("x")
+        exc.sqlite_errorcode = {"full": sqlite3.SQLITE_FULL, "io": sqlite3.SQLITE_IOERR, "busy": sqlite3.SQLITE_BUSY,
+                                "damaged": sqlite3.SQLITE_CORRUPT}[kind]
+        return exc
+    return make
 
 
 def pytest_sessionfinish(session, exitstatus):

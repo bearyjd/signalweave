@@ -5,8 +5,11 @@ __pycache__/
 /graft/
 models/
 secrets/
+*-secrets/
+backups/
+*-backups/
 *.db
 *.db-*
 *.egg-info/
 *.db.bak
-signalweave.env
+*.env

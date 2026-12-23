@@ -11,7 +11,7 @@ concurrency:   # a newer push replaces the running one, except on main
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
@@ -20,6 +20,9 @@ jobs:
       - run: .venv/bin/ruff check .
       - run: .venv/bin/python -m pytest tests
       - run: node --check apps/api/signalweave_api/static/app.js
+      - run: node --check apps/api/signalweave_api/static/alerts.js
+      - run: node --check apps/api/signalweave_api/static/places.js
+      - run: node --check apps/api/signalweave_api/static/names.js
       - run: python3 scripts/check_hashes.py
   dependencies:
     runs-on: ubuntu-latest
@@ -40,6 +43,43 @@ jobs:
       - run: ENGINE=docker COMPOSE="docker compose" tests/compose_profiles_smoke.sh
       # These scripts have only been run with podman; Docker's seccomp profile may affect the plugin sandbox.
       - run: ENGINE=docker tests/container_plugin_smoke.sh
+  # Backup, upgrade, failed upgrades, rollback and restore of a real server stack with rootless podman.
+  upkeep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: sudo loginctl enable-linger "$USER"   # podman runs health checks from the user's systemd
+      - run: python3 -m venv ~/pc && ~/pc/bin/pip install -q podman-compose==1.5.0 && podman --version
+      # docs/DEPLOYMENT.md, "Ubuntu hosts": without this the broker cannot be stopped where the profile is installed
+      - run: |
+          if [ -e /etc/apparmor.d/mosquitto ]; then
+            printf 'signal (receive) peer=crun,\nsignal (receive) peer=podman,\n' | sudo tee -a /etc/apparmor.d/local/mosquitto
+            sudo apparmor_parser -r /etc/apparmor.d/mosquitto
+          fi
+      - run: PATH="$HOME/pc/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)" SW_SMOKE_LOG="$PWD/upkeep.log" tests/server_upkeep_smoke.sh
+      - if: failure()   # synthetic data and throwaway accounts only
+        run: tail -n 400 upkeep.log
+  postgres:   # four parts at once: as one it takes over half an hour here
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { part: [0, 1, 2, 3] }
+    services:
+      db:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: ci-throwaway }
+        ports: ["127.0.0.1:28501:5432"]
+        options: --health-cmd "pg_isready -U postgres -h 127.0.0.1" --health-interval 5s --health-retries 20
+    env:
+      DSN: postgresql://postgres:ci-throwaway@127.0.0.1:28501/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv venv .venv && uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev,pg]"
+      - run: SW_TEST_PG_DSN="$DSN" .venv/bin/python -m pytest tests/test_postgres.py -q
+      - run: SW_TEST_DB="$DSN" .venv/bin/python -m pytest -q --durations=5 $(ls tests/test_*.py | awk 'NR % 4 == ${{ matrix.part }}')
   image:
     runs-on: ubuntu-latest
     needs: test

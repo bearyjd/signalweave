@@ -7,7 +7,18 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 1. Check the server clock and the time of the latest report. Open **Needs attention**. After a server gap, wait for **checking** to resolve before treating a quiet panel as evidence of recovery.
 2. Check the source filter and the **SIMULATED** badges. Use real data for operational decisions. A simulated sensor can be healthy while the physical sensor is disconnected.
 3. Read **Learning progress** before interpreting an unusual hour or day. A gap in observations can mean missing coverage. Compare with sensor health and planned downtime.
-4. Review **What this install stores**. For a shared console, sign out at handover and have the next operator sign in with their own role.
+4. Open **Saved alerts** under Needs attention. Read the alert history for what matched since the last shift, and check that the
+   rules you rely on are switched on, that their zones are still reported and when quiet hours apply. Banners show only
+   while a signed-in dashboard is open.
+5. Review **What this install stores**. For a shared console, sign out at handover and have the next operator sign in with their own role.
+
+## Read the dashboard
+
+- **Names.** Events, radio bands, retention categories and audit actions are shown in plain words. History, Storage, Radio, the retention form and the audit log show the internal name small beside them: use that one for a type prefix, the API or a report. A name without plain words is shown as it is. In the audit log, **Show the records as they are stored** switches to the stored text.
+- **Finish setting up** (admins, Overview) lists each setup step as done or not done, computed from stored data, and gives the next command or a button to the right place. It pairs no node and changes no setting, and goes away once every step is done.
+- **Roles.** A viewer has no Admin view. An operator sees storage, nodes, sensors and retention there without the controls. Shell commands are shown to admins only.
+- **Radio.** "Busy" is the part of the band's frequencies that were above the noise in one reading. It is not a share of time.
+- **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
 
 ## Respond to an alert
 
@@ -17,7 +28,16 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 | One node offline | Check power and network, then the edge service. The offline item groups sensor issues. | Wait for a new node report, then inspect any remaining sensor issues. |
 | One sensor degraded or failed | Follow the displayed fix and check its adapter and input. | Look for a fresh healthy report and allow time for the alert to clear. |
 | Clock warning or duplicate node | Compare clocks or check whether two installations share a node name. | Verify fresh reports after correcting the cause. Maintenance leaves these warnings visible. |
+| The server cannot write to its database | Follow **Full disk** or **Damaged database** below. Leave the nodes alone. | The note goes by itself; then check the backlogs. |
+| The server's disk is low | Free space outside the data directory now. | The note goes when enough is free. |
+| A node lost events | Find out why: a long outage, or the node's own disk. Treat that period as incomplete. | The note goes 7 days after the last loss. |
+| A node cannot write to its own disk | Free space on the node before you restart anything there. | Wait for a new node report. |
 | Settings push partly applied | Check each node's result before retrying. | If reverting, verify the new command's result on each affected node. |
+
+A banner names a rule and how many events or problems match it. **Show events** opens the first place to look; **Dismiss** hides
+the banner on this page until the cooldown is over. A match says that a sensor reported something, not who or what it was.
+A **SIMULATED** badge means the event did not come from a real sensor. While alerts cannot be checked, the page says so and since when,
+and the banners stay as they were at the last check.
 
 For planned work, an admin selects the node or sensor and duration, then **Put in maintenance**. End it when work finishes. Outstanding issues return immediately. **Ignore for 24 hours** acknowledges one issue and expires earlier if the cause clears. Neither action stops collection.
 
@@ -25,11 +45,92 @@ For planned work, an admin selects the node or sensor and duration, then **Put i
 
 Use an admin account. Record the approved scope and UTC interval without copying event bodies. Check **Storage** and **Audit log** first.
 
-- **Retention level** changes future policy. Review the preview by category before confirming. Health and node status age from receipt time. Review consent deadlines separately.
+- **Retention level** and **How long data is kept, in days** change future policy. Both follow one rule: keeping any category for less time first counts what the next sweep would delete, and nothing changes until you confirm that count. The confirmation names the days or the level it is for: a number changed after **Save** is not part of it. If the data changed meanwhile, or 15 minutes passed, the server refuses and you count again. Keeping data for longer is saved at once and brings nothing back. Review the preview by category before confirming. Health and node status age from receipt time. Review consent deadlines separately.
 - **Forget** removes matching non-operational, non-audit events. Enter the narrowest applicable sensor, zone or time range, then **Count**. Either event time or receipt time can qualify. If the count changes, repeat the preview and review it again before confirming. A count alone cannot establish that the same rows still match.
-- **Delete** uses event time and a literal type prefix. The start is inclusive and the end exclusive. A blank prefix covers every type in range, including operational events. Check the interval and prefix before confirming.
+- **Delete** uses event time and a literal type prefix. The start is inclusive and the end exclusive. A blank prefix covers every type in range, including operational events. Check the interval and prefix before confirming. **Delete simulated events only** keeps every real event of the range. Without it, a range that includes today also removes what the sensors said about themselves: the sensor lists and zones are then empty until the nodes describe their sensors again, which takes up to an hour.
 
 During deletion, let active readers finish. SQLite journal cleanup can wait for readers. If a request times out, check the audit record and remaining count before retrying. Check the audit chain after the operation. A passing chain check alone cannot detect a missing tail. Escalate a failed check and preserve the database for review. Do not edit the audit table.
+
+## Back up, upgrade and restart the server
+
+Tested only with rootless podman on amd64. Details, and what a backup leaves out: [Deployment](DEPLOYMENT.md#back-up-restore-upgrade-and-roll-back-a-server).
+Run the commands in the source tree, as the user who owns the containers. Leave the nodes running: they keep what is not confirmed. Try each
+with `--dry-run` first.
+
+**Backup** (weekly, and before any change to the host)
+
+1. `python3 scripts/server_upkeep.py backup`. The dashboard is away while it copies.
+2. Check that it ends with `Backup complete` and that the number of events looks right.
+3. Move the directory to the encrypted backup disk. It holds personal data and all keys. Dispose of backups older than the site's rules allow.
+
+**Restore on a new or repaired machine**
+
+1. Stop the old server if it still runs, and check with `podman ps` that it has stopped
+   ([command](DEPLOYMENT.md#restore), with the project name after `-p`).
+2. `python3 scripts/server_upkeep.py restore <backup>`. It refuses to write over an existing install.
+3. Sign in and check the audit chain. Repeat the deletions, withdrawals, and account and retention changes made since the backup.
+4. Check that every node reports. Record that events confirmed after the backup are lost.
+
+**Upgrade**
+
+1. Update the source tree, then run `python3 scripts/server_upkeep.py upgrade`. It makes its own backup.
+2. `Upgrade complete`: check the software version under Admin, Storage, and that every node reports. Keep the backup until you are sure.
+3. `The upgrade failed, and the server runs ... again`: nothing is lost. Repeat any deletion or consent change that the output lists.
+   Send the logs named there to whoever maintains the software, after reading them.
+
+**Rollback** (the new version runs, but you do not want it)
+
+1. `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the upgrade made.
+2. Read the output: it says whether the database stayed as it was. If it was replaced, repeat the changes that it lists.
+   `The rollback was not done, and the server runs as before`: mend the reason it gives (often a full disk) and run it again.
+3. Check the software version and the nodes.
+
+**After a host reboot** the server does not start by itself.
+
+1. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d` (`--profile full` with an edge on the same machine), with your own
+   name after `-p` if the install was made with `--project`. Without `-p` a directory with another name would start a second, empty server.
+2. `podman ps`: three containers, all `healthy` after about a minute. Then check that the nodes report and their backlogs fall.
+
+**Do not press Ctrl-C twice or close the window** while a command runs: it first brings the server back, which can take some minutes.
+
+**If a command ends with `THE SERVER NEEDS ATTENTION`**: leave the nodes running, delete nothing, and follow the lines below that text.
+
+## Recover the database
+
+The full steps with the commands are in [Pi operations](PI-OPERATIONS.md#back-up-and-restore-the-sqlite-core). In all three cases leave the edge nodes
+running: they keep the events that the server has not confirmed (up to 100,000 each). Never delete a `-wal`, `-shm` or `-journal` file.
+
+**Damaged database** (core logs `could not store an event` with `malformed`, or does not start)
+
+1. Stop core and the API. Copy the whole data directory to a private place before anything else, with the `-wal` and
+   `-shm` files. Without the `-shm` file the tool cannot tell a write that was never finished from one that was lost.
+2. Run `core_snapshot.py recover COPY NEW_FILE`. It includes the journal. If it ends without `INCOMPLETE`, use the new file.
+   `INCOMPLETE` means that confirmed events are lost, or that the tool cannot rule it out, and that later deletions or withdrawals may be missing: record it and
+   follow the full steps before you use that file.
+3. If it is refused, verify the newest snapshot and restore it to a new path. Never over the original.
+4. Continue with the restore steps below.
+
+**Full disk** (core logs `database or disk is full` or `disk I/O error`, and may restart again and again; the dashboard says that the
+server cannot write; nobody can sign in, so a browser that is signed in already is worth keeping open)
+
+1. Free space outside the data directory: logs, unused images, superseded snapshots. Do not start with deletions in the
+   dashboard. They need free space first and do not shrink the file.
+2. If nothing can be freed, stop core and the API and write a copy to a larger disk with
+   `core_snapshot.py recover`. A plain backup is refused, because the journal still holds stored events. Do not delete it.
+3. Watch the backlog of each node fall to zero, and look for "lost events" under **Worth a look**.
+
+**After a restore**
+
+1. Run `core_snapshot.py changes SNAPSHOT REPLACED_DATABASE`. It lists the deletions, consent withdrawals and retention
+   changes that the restored database does not know about. Treat `INCOMPLETE` as an open question, not as a pass. An admin adds
+   `--full` to see the sensor, zone and user of each. A type prefix is not in the audit log: ask the user who deleted.
+2. Start only the API. Review the accounts, then repeat the retention, deletion and consent changes on the list.
+3. Check the audit chain, start core and wait for the backlogs to reach zero.
+4. Count the deleted ranges again and take a new snapshot.
+
+Record that events confirmed between the snapshot and the failure are lost. The edge no longer has them.
+
+Rehearse with `python scripts/recovery_drills.py` (temporary files, synthetic data).
 
 ## Rehearse offline
 

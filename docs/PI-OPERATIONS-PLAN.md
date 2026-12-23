@@ -41,6 +41,7 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
   copies, revoked credentials, duplicate identity, process death, invalid config exit 78 and restart backoff.
 - [ ] Test explicit upgrades and rollback on the Pi. Check that credentials, policy, zones, spool, instance
   and audit history survive. Verify the new version before removing any known-good release.
+  Only the server side was done (2026-12-22, `scripts/server_upkeep.py`), on amd64 with a simulated edge.
 
 ## 3. Validate real sensing
 
@@ -60,16 +61,31 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
 - [ ] Compare partial deletion, summary and progress against identical seeded snapshots. Include read
   and writer costs, sparse and dense ranges, mixed sources, timezone boundaries and storage growth.
   Verify byte-equivalent analytics, exact survivors, rollback, concurrent writers, rollups and audit chains.
-- [ ] Provide offline local backup, verification and restore to a fresh location. Check integrity, audit
+  Partial deletes and sweeps done 2026-12-22 (`scripts/bench_delete.py`, `tests/test_perf_partial_delete.py`): same
+  results, about a quarter less CPU, no gain claimed in wall time. Open: summary and progress, cold HTTP calls, an idle host.
+- [x] Provide offline local backup, verification and restore to a fresh location. Check integrity, audit
   continuity, rollups, access modes, corruption, insufficient disk space and interrupted restore. Prevent
   accidental replacement of live data. Document retention and consent reconciliation before reactivation.
+  Done 2026-12-22 for core and accounts (`scripts/core_snapshot.py`, `tests/test_core_snapshot.py`; steps in
+  [Pi operations](PI-OPERATIONS.md#back-up-and-restore-the-sqlite-core)), on a workstation. Too little space is tested
+  with a page limit, not on a full file system. Not rehearsed on a Pi. 2026-12-22: on a server in containers
+  `scripts/server_upkeep.py` does this in one command, with secrets and settings (experimental, rootless podman on amd64).
 - [ ] Exercise network loss, broker restarts, edge death, full disk and database recovery on disposable
   fixtures. Never fill the actual system disk or damage a live database.
+  Done 2026-12-22 at process level (`scripts/recovery_drills.py`): edge death, a full core database, a full disk under
+  core (file size limit), the files of a killed core, a damaged index and table, restore and redelivery. Repeated edge
+  restarts with every event reconciled by id: `tests/two_host/edge_restart.sh`. The edge's own full,
+  unwritable and damaged spool are covered too (2026-12-22): it keeps running and delivers every event it can still read;
+  events in a damaged spool stay in the file that is kept. Open: network loss and broker restarts were not part of these
+  drills, and nothing was run on a full file system, in containers or on a Pi.
 
 ## 5. Fleet operations
 
-- [ ] Build local dashboard alerts on the existing cause list. Verify thresholds, deduplication, quiet
+- [x] Build local dashboard alerts on the existing cause list. Verify thresholds, deduplication, quiet
   hours across midnight, maintenance, clock changes, recovery, role boundaries and sign-out cleanup.
+  Done 2026-12-22 (ADR-0027, experimental): saved rules for system problems and activity, cooldown, quiet hours,
+  banners on every view and a history computed from stored data. Works only while a signed-in dashboard is open. Past
+  system problems reach back as far as healthy reports are kept. Not measured on the Pi, not run on PostgreSQL.
 - [ ] Test admin provisioning, opt-in LAN discovery and manual addressing. Reject untrusted services and
   malformed records. No implicit trust in an advertised name or fingerprint. Show per-node health,
   source, stale state and per-node results without exposing secrets or identifiers.

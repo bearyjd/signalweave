@@ -1,9 +1,11 @@
 **
 !pyproject.toml
 !infrastructure/docker/constraints.txt
+!infrastructure/docker/fetch_sqlite.py
 !packages
 !apps
 !adapters
 !simulations
+!scripts/core_snapshot.py
 **/__pycache__
 !infrastructure/docker/requirements-*.txt

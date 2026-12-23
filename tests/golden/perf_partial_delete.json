@@ -1,0 +1,843 @@
+{
+ "before": {
+  "removed": 0,
+  "left": 1296,
+  "buckets": 287,
+  "summary": "dff432423b9a1e41954aac2a3c5bc8f0709c0d16c0d00ee80498b1f1c235712e",
+  "events": "f1ce007f14080e6e427d7035520ddfd98e2f7e31906a794f205fdc8873037fc9",
+  "rollup": "25cfb93d5928cb7920a162dc6f8b78346c3b6866b69ecbd624839e297714679b",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": []
+ },
+ "empty range": {
+  "removed": 0,
+  "left": 1296,
+  "buckets": 287,
+  "summary": "dff432423b9a1e41954aac2a3c5bc8f0709c0d16c0d00ee80498b1f1c235712e",
+  "events": "f1ce007f14080e6e427d7035520ddfd98e2f7e31906a794f205fdc8873037fc9",
+  "rollup": "25cfb93d5928cb7920a162dc6f8b78346c3b6866b69ecbd624839e297714679b",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ]
+  ]
+ },
+ "no width": {
+  "removed": 0,
+  "left": 1296,
+  "buckets": 287,
+  "summary": "dff432423b9a1e41954aac2a3c5bc8f0709c0d16c0d00ee80498b1f1c235712e",
+  "events": "f1ce007f14080e6e427d7035520ddfd98e2f7e31906a794f205fdc8873037fc9",
+  "rollup": "25cfb93d5928cb7920a162dc6f8b78346c3b6866b69ecbd624839e297714679b",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ]
+  ]
+ },
+ "no such type": {
+  "removed": 0,
+  "left": 1296,
+  "buckets": 287,
+  "summary": "dff432423b9a1e41954aac2a3c5bc8f0709c0d16c0d00ee80498b1f1c235712e",
+  "events": "f1ce007f14080e6e427d7035520ddfd98e2f7e31906a794f205fdc8873037fc9",
+  "rollup": "25cfb93d5928cb7920a162dc6f8b78346c3b6866b69ecbd624839e297714679b",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ]
+  ]
+ },
+ "prefix outside ASCII": {
+  "removed": 0,
+  "left": 1296,
+  "buckets": 287,
+  "summary": "dff432423b9a1e41954aac2a3c5bc8f0709c0d16c0d00ee80498b1f1c235712e",
+  "events": "f1ce007f14080e6e427d7035520ddfd98e2f7e31906a794f205fdc8873037fc9",
+  "rollup": "25cfb93d5928cb7920a162dc6f8b78346c3b6866b69ecbd624839e297714679b",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ]
+  ]
+ },
+ "sparse": {
+  "removed": 6,
+  "left": 1290,
+  "buckets": 287,
+  "summary": "78611e882fc591880da86722ec413c1419a04fbb7cfee104ab24b654c35531d5",
+  "events": "fdae9a793a7b2a88e1c8c1db17d994a2f845dea3a5f8218b08af4a5408896901",
+  "rollup": "25cfb93d5928cb7920a162dc6f8b78346c3b6866b69ecbd624839e297714679b",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 6,
+     "reports": false,
+     "since": "2026-01-05T03:00:00Z",
+     "until": "2026-01-05T09:00:00Z"
+    }
+   ]
+  ]
+ },
+ "cuts one bucket": {
+  "removed": 2,
+  "left": 1288,
+  "buckets": 287,
+  "summary": "78611e882fc591880da86722ec413c1419a04fbb7cfee104ab24b654c35531d5",
+  "events": "5cdcd78e075b2e543a0320b350be896c4c9af9c3181caa3c946e2c7dc05c0843",
+  "rollup": "a2ca3bd6a3aa1bb9018931c63c8a44594ff92a20fbea99fd2a24771906a652f4",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 6,
+     "reports": false,
+     "since": "2026-01-05T03:00:00Z",
+     "until": "2026-01-05T09:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 2,
+     "since": "2026-01-06T06:16:00Z",
+     "until": "2026-01-06T06:25:00Z"
+    }
+   ]
+  ]
+ },
+ "type prefix, cuts buckets": {
+  "removed": 95,
+  "left": 1193,
+  "buckets": 262,
+  "summary": "78611e882fc591880da86722ec413c1419a04fbb7cfee104ab24b654c35531d5",
+  "events": "de60f4696983a77dd46bd5cbfc99c385192099754f98bfab13625d92a7210854",
+  "rollup": "3a80a1bee39fb9aa0fbfbb6aa2fd6e05fa3ac7df349edc41b899a6e170ecb165",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 6,
+     "reports": false,
+     "since": "2026-01-05T03:00:00Z",
+     "until": "2026-01-05T09:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 2,
+     "since": "2026-01-06T06:16:00Z",
+     "until": "2026-01-06T06:25:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 95,
+     "reports": false,
+     "since": "2026-01-05T00:06:36Z",
+     "until": "2026-01-05T06:24:00Z"
+    }
+   ]
+  ]
+ },
+ "dense, cuts buckets": {
+  "removed": 299,
+  "left": 894,
+  "buckets": 196,
+  "summary": "3c90b17acbca1bf318a2086d7b2e8ae0f1c3c9e852174707e04b1b1ee8c0b3be",
+  "events": "d4010d4b52daed31c60fcc60f353a5c55d0497e2a39b7360839b3f9bdb0edaeb",
+  "rollup": "f1ba7b647330dcfa6faf1695d2823a393a1a4aaf881a8f83ddb496a1bf9385c2",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 6,
+     "reports": false,
+     "since": "2026-01-05T03:00:00Z",
+     "until": "2026-01-05T09:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 2,
+     "since": "2026-01-06T06:16:00Z",
+     "until": "2026-01-06T06:25:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 95,
+     "reports": false,
+     "since": "2026-01-05T00:06:36Z",
+     "until": "2026-01-05T06:24:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 299,
+     "since": "2026-01-05T10:07:48Z",
+     "until": "2026-01-06T02:54:00Z"
+    }
+   ]
+  ]
+ },
+ "sweep with nothing to do": {
+  "removed": 0,
+  "left": 894,
+  "buckets": 196,
+  "summary": "3c90b17acbca1bf318a2086d7b2e8ae0f1c3c9e852174707e04b1b1ee8c0b3be",
+  "events": "d4010d4b52daed31c60fcc60f353a5c55d0497e2a39b7360839b3f9bdb0edaeb",
+  "rollup": "f1ba7b647330dcfa6faf1695d2823a393a1a4aaf881a8f83ddb496a1bf9385c2",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 6,
+     "reports": false,
+     "since": "2026-01-05T03:00:00Z",
+     "until": "2026-01-05T09:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 2,
+     "since": "2026-01-06T06:16:00Z",
+     "until": "2026-01-06T06:25:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 95,
+     "reports": false,
+     "since": "2026-01-05T00:06:36Z",
+     "until": "2026-01-05T06:24:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 299,
+     "since": "2026-01-05T10:07:48Z",
+     "until": "2026-01-06T02:54:00Z"
+    }
+   ]
+  ]
+ },
+ "partial sweep": {
+  "removed": 255,
+  "left": 639,
+  "buckets": 171,
+  "summary": "94a65004d51a77901ec7c50740f0059a3c74113034c197e81e9171dbc3545e8a",
+  "events": "583569d4ee461fcc9ce2c1fcee8e9eb5599aac571abe8ae0eceb646c75a9986f",
+  "rollup": "82a3c50a6c07db2dc256e84f92cc5fb19f6327bf5cc0c3c862c164bf61157f74",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 6,
+     "reports": false,
+     "since": "2026-01-05T03:00:00Z",
+     "until": "2026-01-05T09:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 2,
+     "since": "2026-01-06T06:16:00Z",
+     "until": "2026-01-06T06:25:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 95,
+     "reports": false,
+     "since": "2026-01-05T00:06:36Z",
+     "until": "2026-01-05T06:24:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 299,
+     "since": "2026-01-05T10:07:48Z",
+     "until": "2026-01-06T02:54:00Z"
+    }
+   ],
+   [
+    "2026-01-13T00:00:00Z",
+    "retention.sweep",
+    {
+     "removed": 255
+    }
+   ]
+  ]
+ },
+ "later partial sweep": {
+  "removed": 257,
+  "left": 382,
+  "buckets": 120,
+  "summary": "2f0e4bea563bf8293c6d43af455d734084368d53674bb9db9fa349c7126d9369",
+  "events": "aa4ce988a337e2e4c4db93d0e56c1d3077b4836c0a0240d91f7553c16d10bf8a",
+  "rollup": "afed5e5783838af7e59c11282bed67a8f1aa14aa8d4e18b33d80946369d8035e",
+  "withdrawals": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "audit": [
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-04T15:00:00Z",
+     "until": "2026-01-04T23:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 0,
+     "since": "2026-01-05T01:00:00Z",
+     "until": "2026-01-05T01:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 0,
+     "reports": false,
+     "since": "2026-01-05T00:00:00Z",
+     "until": "2026-01-08T00:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 6,
+     "reports": false,
+     "since": "2026-01-05T03:00:00Z",
+     "until": "2026-01-05T09:00:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 2,
+     "since": "2026-01-06T06:16:00Z",
+     "until": "2026-01-06T06:25:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": true,
+     "removed": 95,
+     "reports": false,
+     "since": "2026-01-05T00:06:36Z",
+     "until": "2026-01-05T06:24:00Z"
+    }
+   ],
+   [
+    "2026-01-08T00:00:00Z",
+    "data.deleted",
+    {
+     "by": "ann",
+     "prefix": false,
+     "removed": 299,
+     "since": "2026-01-05T10:07:48Z",
+     "until": "2026-01-06T02:54:00Z"
+    }
+   ],
+   [
+    "2026-01-13T00:00:00Z",
+    "retention.sweep",
+    {
+     "removed": 255
+    }
+   ],
+   [
+    "2026-04-06T00:00:00Z",
+    "retention.sweep",
+    {
+     "removed": 257
+    }
+   ]
+  ]
+ }
+}

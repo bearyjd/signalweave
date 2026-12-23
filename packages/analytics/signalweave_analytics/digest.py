@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from signalweave_events import format_ts, parse_ts
 
 from .metrics import dwell_durations
+from .progress import DETECTOR_COMMAND
 from .spans import HOUR, RULE, Spans, local_hour_span
 
 Ev = dict[str, Any]
@@ -28,6 +29,14 @@ def hour_floor(now: datetime, tz: tzinfo) -> datetime:
     off = now.astimezone(tz).utcoffset() or timedelta(0)
     into = ((now - datetime(1970, 1, 1, tzinfo=timezone.utc) + off) // one) % (HOUR // one)  # exact integers
     return (now - timedelta(microseconds=into)).astimezone(timezone.utc)
+
+
+def moment(t: datetime, tz: tzinfo) -> str:
+    """A time for a sentence: in the zone, with its offset, so that a repeated hour is not ambiguous."""
+    local = t.astimezone(tz)
+    if str(tz) == "UTC":
+        return format_ts(t)
+    return local.isoformat(" ", "minutes")
 
 
 def hour_counts(events: Iterable[Ev], tz: tzinfo, event_type: str = ARRIVAL) -> Counter[tuple[str, int]]:
@@ -121,7 +130,7 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, outage_list: li
                 and e["metadata"].get("state") in ("ok", "recovered") and start <= parse_ts(e["timestamp"]) < end}
     unusual = [h for h in report if h["status"].startswith("unusual")]
     high = sum(h["status"] == "unusual_high" for h in unusual)
-    lines = [f"Arrivals: {arrivals} in the {hours} hours from {format_ts(start)} to {format_ts(end)}."]
+    lines = [f"Arrivals: {arrivals} in the {hours} hours from {moment(start, tz)} to {moment(end, tz)}."]
     lines.append(f"Typical stay: {round(median(dwell) / 60, 1)} minutes over {len(dwell)} visits." if dwell
                  else "Typical stay: no completed visit to time.")
     lines.append("Unusual hours: none." if not unusual else
@@ -144,8 +153,7 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, outage_list: li
 
 
 NOT_MEASURED = ("not measured: the camera reports motion only, so no arrivals are counted. "
-                "Switch it with: firstrun use <camera id> camera --set detector=yolox --set model=<model file> "
-                "(docs/DEPLOYMENT.md, First run).")
+                + DETECTOR_COMMAND)
 
 
 def not_measured_digest(tz: tzinfo, *, now: datetime, hours: int = 24) -> dict[str, Any]:

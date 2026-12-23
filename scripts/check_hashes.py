@@ -4,7 +4,8 @@
 Fails (exit 1) when:
 - a requirements-<flavour>.txt entry is not `name==version` with a sha256 hash, or there is an index/URL/editable line;
 - a version differs from infrastructure/docker/constraints.txt, or vision is not a superset of base;
-- the Dockerfile does not install with --require-hashes and --only-binary=:all:.
+- the Dockerfile does not install with --require-hashes and --only-binary=:all:, or does not install the pinned SQLite;
+- that SQLite has no sha256 for amd64 or arm64, or is a version with the WAL-reset bug;
 - a GitHub action in .github/workflows is referenced by a tag or branch instead of `owner/name@<40 hex>` (local `./`
   actions and `docker://` references are not checked).
 Usage: python scripts/check_hashes.py
@@ -76,6 +77,20 @@ def constraints() -> dict[str, str]:
     return out
 
 
+def sqlite_errors(source: str, dockerfile: str) -> list[str]:
+    """Problems with the pinned SQLite: `source` is the text of fetch_sqlite.py."""
+    errors = []
+    m = re.search(r'^VERSION = "(\d+)\.(\d+)\.(\d+)"$', source, re.M)
+    if not m or tuple(map(int, m.groups())) < (3, 51, 3):
+        errors.append("fetch_sqlite.py: SQLite must be 3.51.3 or later (WAL-reset bug)")
+    for arch in ("amd64", "arm64"):
+        if not re.search(rf'"{arch}": \("[0-9a-f]{{40}}",\s*"[0-9a-f]{{64}}"\)', source):
+            errors.append(f"fetch_sqlite.py: no pinned sha256 for {arch}")
+    if "fetch_sqlite.py" not in dockerfile or "dpkg -i" not in dockerfile:
+        errors.append("Dockerfile.python does not install the pinned SQLite")
+    return errors
+
+
 def check() -> tuple[list[str], list[str]]:
     errors: list[str] = []
     notices: list[str] = []
@@ -98,6 +113,7 @@ def check() -> tuple[list[str], list[str]]:
     for flag in ("--require-hashes", "--only-binary=:all:"):
         if flag not in dockerfile:
             errors.append(f"Dockerfile.python does not use {flag}")
+    errors.extend(sqlite_errors((DOCKER / "fetch_sqlite.py").read_text(), dockerfile))
     for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
         for n, line in enumerate(wf.read_text().splitlines(), 1):
             m = USES.match(line)

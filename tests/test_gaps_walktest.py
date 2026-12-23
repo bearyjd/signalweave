@@ -23,7 +23,7 @@ def one(w, now, rep=None):
 
 def test_the_limits_are_the_documented_ones():
     assert (walktest.WALK_SECONDS, walktest.KEEP_SECONDS, walktest.MAX_TESTS, walktest.COUNT_CAP,
-            walktest.MAX_LAG_S) == (300, 86400, 16, 999, 120)
+            walktest.MAX_LAG_S, walktest.MAX_WALKED) == (300, 86400, 16, 999, 120, 64)
 
 
 def test_the_walk_runs_for_exactly_five_minutes():

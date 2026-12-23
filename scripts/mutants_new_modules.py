@@ -45,6 +45,17 @@ class Target:
 
 
 TARGETS: dict[str, Target] = {
+    "alertrules": Target("apps/core/signalweave_core/alertrules.py",
+                         ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
+                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
+    "problems": Target("apps/core/signalweave_core/problems.py",
+                       ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
+                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
+    "history": Target("apps/core/signalweave_core/history.py",
+                      ("tests/test_event_history.py", "tests/test_viewer_zones.py")),
+    "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
+    "exporting": Target("apps/api/signalweave_api/exporting.py",
+                        ("tests/test_event_history.py", "tests/test_event_export_large.py")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
                            ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py")),
     "digest": Target("packages/analytics/signalweave_analytics/digest.py",
@@ -60,10 +71,12 @@ TARGETS: dict[str, Target] = {
     "suggest": Target("apps/core/signalweave_core/suggest.py",
                       ("tests/test_overlay_zones.py", "tests/test_gaps_suggest.py")),
     "walktest": Target("apps/core/signalweave_core/walktest.py",
-                       ("tests/test_walktest.py", "tests/test_gaps_walktest.py")),
+                       ("tests/test_walktest.py", "tests/test_gaps_walktest.py", "tests/test_setup_checklist.py")),
+    "checklist": Target("apps/core/signalweave_core/checklist.py", ("tests/test_setup_checklist.py",)),
     "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
                               ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
-                               "tests/test_gaps_privacy_surface.py")),
+                               "tests/test_gaps_privacy_surface.py", "tests/test_event_history.py",
+                               "tests/test_viewer_zones.py")),
     "push_results": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_push_results.py", "tests/test_remote_settings.py",
                             "tests/test_gaps_push_results.py"),
@@ -94,11 +107,112 @@ TARGETS: dict[str, Target] = {
                            "tests/test_gaps_node_care.py"),
                           ("forgotten_nodes", "forgotten_since", "_heard_again", "_clear_forgotten",
                            "turned_away_since")),
+    "storagewatch": Target("apps/core/signalweave_core/storagewatch.py",
+                           ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
+    "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "alertrules:check:const:7#1":
+        "there are 7 days, and a day that is given twice is refused",
+    "alertrules:in_hours:ret:return False#1":
+        "the only caller asks whether it is true, and None is not",
+    "alertrules:site_clock.read:const:16#1":
+        "only the memory of what was read: it is read again",
+    "alertrules:site_clock.read:const:16#3":
+        "only the memory of what was read: it is read again",
+    "alertrules:AlertRules._change:swap:self.db.execute(self.core.storage.upsert_setting_sql, (KEY, json.dumps#1":
+        "both are in one commit",
+    "alertrules:AlertRules.save.change:const:8#1":
+        "a longer random id: nothing depends on its length",
+    "alertrules:AlertRules._events:guard:if not types:     return []#1":
+        "SQLite finds nothing in an empty list (PostgreSQL would refuse it)",
+    "alertrules:AlertRules._events:if:received#1":
+        "only how many rows are read: `current` looks at the receipt times again",
+    "alertrules:AlertRules.current:guard:if not state['rules']:     return out#1":
+        "only saves work: without rules the rest finds nothing",
+    "alertrules:AlertRules.current:const:19#2":
+        "a longer text with the same beginning is not less than the shorter one either",
+    "alertrules:AlertRules.past:const:1#2":
+        "one group more is cut off with the others at the end",
+    "alertrules:_Report.add:cmp:row < self.first#1":
+        "no two events have one arrival number",
+    "alertrules:_Report.add:cmp:row > self.last#1":
+        "no two events have one arrival number",
+    "alertrules:_held:ret:return False#1":
+        "None is as false, and nothing else is asked of it",
+    "alertrules:AlertRules._reports:const:19#1":
+        "7 days ago to the second: it matters only for a report of that very second",
+    "alertrules:AlertRules._said:bool:e['event_type'] == 'sensor.zones' and e['zone']#1":
+        "core refuses a zone report without a zone, and a description has none",
+    "alertrules:AlertRules._fast:const:19#1":
+        "7 days ago to the second: it matters only for a record of that very second",
+    "problems:_Spans.__init__:cmp:s < e#1":
+        "a span without length adds nothing",
+    "problems:_Spans.overlap:cmp:a < b#1":
+        "a span without length has nothing in it",
+    "problems:<module>:const:1900#1":
+        "any time before all data",
+    "problems:<module>:const:1#2":
+        "any time before all data",
+    "problems:<module>:const:1#3":
+        "any time before all data",
+    "problems:<module>:const:9000#1":
+        "any time after all data",
+    "problems:<module>:const:1#4":
+        "any time after all data",
+    "problems:<module>:const:1#5":
+        "any time after all data",
+    "problems:readable_from:const:19#1":
+        "a setting changed in the very second in which the history begins",
+    "problems:past_problems:swap:reports.setdefault((node, sensor), []).append((at, st, err, bool(synth#1":
+        "two notes about one report, neither read in between",
+    "problems:_audited:const:1#1":
+        "maintenance lasts a day at most: one that began earlier is over",
+    "problems:_audited:const:19#1":
+        "maintenance that began exactly a day before is over when the history begins",
+    "problems:_audited:cmp:spans[-1][1] > when#1":
+        "ended at its end either way",
+    "problems:past_problems:arith:a + stale#1":
+        "maintenance is never of the server",
+    "problems:past_problems:const:0.0#1":
+        "two reports of a sensor in one second: a second of bad time at most",
+    "problems:past_problems:const:0.0#2":
+        "every cause of a bad report has a time in `raise_after_s`",
+    "problems:past_problems:const:0.0#3":
+        "the time left is above 0, or it would have been raised before: under a second",
+    "problems:past_problems:cmp:quiet > stale#1":
+        "the next condition takes something away from `quiet` and asks the same",
+    "checklist:_sensors:const:1#1":
+        "only the last part of the key is used, however many times it is split",
+    "history:<module>:const:1000#1":
+        "the batch size of an export: a tuning value, any size gives the same rows",
+    "history:Position:const:1#1":
+        "row numbers start at 1: every number below 0 means the same",
+    "history:page:const:1#1":
+        "one row more is read to see whether there is a next page; two more tell the same",
+    "history:batches:const:1#1":
+        "row numbers start at 1: every number below 0 is before the first",
+    "cursors:<module>:const:16#1":
+        "a longer nonce; `seal` and `open` use the same constant",
+    "cursors:Cursors.__init__:const:32#1":
+        "a longer random key: nothing depends on its length, and no answer shows it",
+    "cursors:Cursors.__init__:const:32#2":
+        "a longer random key: nothing depends on its length, and no answer shows it",
+    "cursors:Cursors._mask:const:32#1":
+        "the 51 bytes of a position need two blocks either way",
+    "cursors:Cursors.seal:const:1#1":
+        "any negative number reads back as none",
+    "cursors:Cursors.seal:const:1#2":
+        "any negative number reads back as none",
+    "cursors:Cursors.open:const:4#1":
+        "the decoder ignores padding beyond what it needs, and every token has the same length",
+    "cursors:Cursors.open:const:0#2":
+        "row numbers start at 1: 0 never occurs",
+    "cursors:Cursors.open:cmp:row < 0#1":
+        "row numbers start at 1: 0 never occurs",
     "restart_guard:backoff_s:const:10#1":
         "the exponent is capped at 10 and the cap (300 s) is reached at 5: 11 gives the same",
     "restart_guard:RestartGuard._write:bool:os.path.dirname(self.path) or '.'#1":
@@ -146,8 +260,6 @@ EQUIVALENT: dict[str, str] = {
         "a group with no node is never in maintenance, so it is kept either way",
     "init_profile:used_node_ids:const:2#1": "a longer or shorter wait for a lock that nothing holds",
     "init_profile:used_node_ids:drop:db.close()#1": "the connection is closed when it is collected, one line later",
-    "privacy_surface:level_preview:const:0#2":
-        "`now_would` has every category the new level has, so the default is never used",
     "privacy_surface:consent_sweep:const:1#1":
         "sensor and node ids are labels with no slash: a second split changes nothing",
     "privacy_surface:consent_sweep:const:1#2":
@@ -175,7 +287,15 @@ EQUIVALENT: dict[str, str] = {
         "two independent lists: the order of the two appends is not visible",
     "privacy_surface:_where:swap:clauses.append('zone=?')#1":
         "two independent lists: the order of the two appends is not visible",
-    "privacy_surface:forget:const:64#3": "a zone name is at most 32 characters (ZONE), so the cut never applies",
+    "privacy_surface:recorded_filters:const:64#3":
+        "a zone name is at most 32 characters (ZONE), so the cut never applies",
+    "privacy_surface:forget_count:bool:since or until#1": "only which index SQLite reads: the counts are the same",
+    "privacy_surface:forget_count:cmp:c.storage.name == 'sqlite'#1":
+        "only which index SQLite reads: the counts are the same",
+    "privacy_surface:forget_count:bool:(since or until) and c.storage.name == 'sqlite'#1":
+        "only which index SQLite reads: the counts are the same",
+    "privacy_surface:forget_count:if:(since or until) and c.storage.name == 'sqlite'#1":
+        "only which index SQLite reads: the counts are the same",
     "privacy_surface:forget:swap:c.db.execute(f'DELETE FROM events WHERE {where}', args)#1":
         "the delete and the audit row are one transaction and the count was taken before",
     "privacy_surface:_clock:const:0#3": "the branch above takes every step up to a week, so a positive step here is "
@@ -199,6 +319,36 @@ EQUIVALENT: dict[str, str] = {
         "the insert and the audit lock are in one transaction: the row is not visible before the commit either way",
     "forget_core:CoreService._heard_again:guard:if not self.db.execute('SELECT 1 FROM attention_forgotten WHERE "
     "node_i#1": "without it an empty transaction looks again and finds nothing: only slower",
+    "storagewatch:StorageWatch.__init__:const:0.0#1":
+        "1.0 is as long ago as 0.0 on a clock that counts from the start of the machine",
+    "storagewatch:StorageWatch.failed:const:0.0#1":
+        "1.0 is as long ago as 0.0 on a clock that counts from the start of the machine",
+    "storagewatch:StorageWatch._recovered:const:0.0#1":
+        "1.0 is as long ago as 0.0 on a clock that counts from the start of the machine",
+    "storagewatch:StorageWatch.failed:ret:return False#1":
+        "None is as false as False to both callers",
+    "storagewatch:StorageWatch.check:drop:self.core.storage.begin_write('attention')#1":
+        "one statement: SQLite takes the write lock with it, and only core writes this row",
+    "storagewatch:note_losses:drop:core.storage.begin_write('audit')#1":
+        "storing the event before it has taken the write lock of SQLite, and only core writes this row",
+    "storagewatch:note_losses:swap:core.storage.begin_write('audit')#1":
+        "storing the event before it has taken the write lock of SQLite, and only core writes this row",
+    "storagewatch:note_losses:guard:if not lost and (not damaged):     return#1":
+        "without it the totals of 0 are looked up and no rise is found: only slower",
+    "storagewatch:StorageWatch.failed:ret:return False#2":
+        "None is as false as False to both callers",
+    "storagewatch:LossClock.__init__:const:0.0#1":
+        "the first look sets it before it is read",
+    "storagewatch:current_issues:drop:core.db.rollback()#1":
+        "a failed read leaves nothing open on SQLite; PostgreSQL refuses every query until the rollback",
+    "storagewatch:LossClock._move:drop:self.core.storage.begin_write('audit')#1":
+        "SQLite takes the write lock with the first of the writes, and only core writes these rows",
+    "losses:<module>:const:128#1":
+        "the fixed size of the file: any size that holds the numbers does",
+    "losses:LossRecord.__init__:const:0.0#1":
+        "every failed write sets it before it is read",
+    "losses:LossRecord.retry:cmp:time.monotonic() >= self._retry_at#1":
+        "one instant of the clock",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

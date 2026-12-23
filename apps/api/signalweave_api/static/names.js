@@ -1,0 +1,273 @@
+"use strict";
+// Plain words for the internal names the server uses. Pure functions and fixed text: no page, network or stored data,
+// and nothing a person typed. A name that is not here is shown as it is, as text.
+// The table is JSON (tests/test_dashboard_names.py reads it, and fails when a registered event type, retention
+// category, audit action or preset radio band has no words here).
+const NAMES = {
+  "event": {
+    "gps.fix": "GPS position",
+    "rf.band_power": "Radio level",
+    "rf.spectrum": "Radio spectrum",
+    "weather.observation": "Weather reading",
+    "contact.state": "Door or window",
+    "presence.enrolled_device": "Household presence",
+    "vision.motion.detected": "Motion seen",
+    "vision.vehicle.entered": "Vehicle arrived",
+    "vision.vehicle.exited": "Vehicle left",
+    "vision.person.detected": "Person seen",
+    "vision.person.entered": "Person arrived",
+    "vision.person.exited": "Person left",
+    "vision.animal.entered": "Animal arrived",
+    "vision.animal.exited": "Animal left",
+    "vision.package.entered": "Package appeared",
+    "vision.package.exited": "Package gone",
+    "sensor.health": "Sensor check",
+    "sensor.adapter": "Sensor description",
+    "sensor.zones": "Camera zone",
+    "node.command": "Answer to a settings change",
+    "node.status": "Node report",
+    "audit.privacy_drop": "Dropped by the privacy filter"
+  },
+  "category": {
+    "ephemeral": "Very short-lived data",
+    "short": "Short-term data",
+    "standard": "Standard data",
+    "long": "Long-term data",
+    "audit": "The audit log of changes"
+  },
+  "band": {
+    "wifi_2g4": "2.4 GHz band (WiFi, Bluetooth)",
+    "ism_433": "433 MHz band (remotes, home sensors)",
+    "ism_915": "915 MHz band (meters, home sensors)"
+  },
+  "level": {
+    "minimal": "Shortest (minimal)",
+    "standard": "Normal (standard)",
+    "extended": "Longest (extended)"
+  },
+  "state": {
+    "ok": "working",
+    "recovered": "working again",
+    "degraded": "failing some readings",
+    "failed": "failed",
+    "disabled": "switched off",
+    "silent": "nothing heard",
+    "unknown": "unknown"
+  },
+  "verdict": {
+    "anomaly_high": "busier than usual",
+    "anomaly_low": "quieter than usual",
+    "unusual_high": "busier than usual",
+    "unusual_low": "quieter than usual",
+    "suppressed_incomplete_data": "not judged: data missing that day"
+  },
+  "audit": {
+    "alert.quiet_changed": "Changed the quiet hours of alerts",
+    "alert.rule_added": "Added an alert rule",
+    "alert.rule_changed": "Changed an alert rule",
+    "alert.rule_removed": "Deleted an alert rule",
+    "attention.ignored": "Ignored an attention item",
+    "attention.maintenance_ended": "Ended maintenance",
+    "attention.maintenance_started": "Started maintenance",
+    "attention.unignored": "Stopped ignoring an attention item",
+    "audit.pruned": "Removed audit records past their age limit",
+    "auth.failed": "Failed sign-in",
+    "auth.login": "Signed in",
+    "consent.cleared": "Removed a consent deadline",
+    "consent.expired": "Consent ended",
+    "consent.granted": "Set a consent deadline",
+    "consent.renewed": "Renewed consent",
+    "consent.restarted": "Sensor was running again after consent ended",
+    "consent.stopped": "Sensor stopped because consent ended",
+    "data.deleted": "Deleted events",
+    "data.export_started": "Started an export",
+    "data.exported": "Finished an export",
+    "defer.future_timestamp": "Held back an event stamped in the future",
+    "defer.rate_limit": "Held back events from a node that sends too fast",
+    "node.command.queued": "Sent a settings change",
+    "node.command.result": "Result of a settings change",
+    "node.conflict": "Two installs use one node name",
+    "node.forgotten": "Forgot a node",
+    "node.restored": "Listed a forgotten node again",
+    "node.returned": "A forgotten node reported again",
+    "presence.withdrawn": "Erased a withdrawn device",
+    "privacy.forgotten": "Forgot data",
+    "reject.consent_ended": "Refused an event: consent has ended",
+    "reject.identifier_blocked": "Refused an event: it held a device or person identifier",
+    "reject.invalid": "Refused an event: it could not be handled",
+    "reject.invalid_label": "Refused an event: a name in it is not allowed",
+    "reject.node_mismatch": "Refused an event: sent under another node's name",
+    "reject.oversized": "Refused an event: too large",
+    "reject.schema_invalid": "Refused an event: wrong format",
+    "reject.unparseable": "Refused an event: unreadable",
+    "reject.unregistered_event_type": "Refused an event: unknown kind",
+    "reject.unregistered_metadata": "Refused an event: unknown content",
+    "reject.withdrawn": "Refused an event from before a device was withdrawn",
+    "retention.changed": "Changed how long data is kept",
+    "retention.level": "Chose a retention level",
+    "retention.shortened": "Confirmed keeping data for less time",
+    "retention.sweep": "Removed data past its age limit",
+    "restore.carried": "Took over events stored since the backup",
+    "walktest.started": "Started a walk test",
+    "walktest.stopped": "Stopped a walk test"
+  },
+  "drop": {
+    "identifier_blocked": "it held a device or person identifier",
+    "unregistered_event_type": "unknown kind of event",
+    "unregistered_metadata": "unknown content",
+    "invalid_label": "a name in it is not allowed"
+  },
+  "key": {
+    "adapter": "type",
+    "adapters": "sensors",
+    "area_fraction": "part of the picture",
+    "by": "by",
+    "bandwidth_hz": "bandwidth (Hz)",
+    "categories": "categories",
+    "cause": "about",
+    "center_hz": "frequency (Hz)",
+    "clock_offset_ms": "clock difference (ms)",
+    "commands_refused": "refused commands",
+    "complete": "complete",
+    "consecutive_failures": "failures in a row",
+    "cooldown": "minutes between banners",
+    "days": "days",
+    "dropped_event_type": "kind of event",
+    "dwell_s": "stayed (s)",
+    "enabled": "switched on",
+    "end": "until",
+    "ends": "ends",
+    "error": "error",
+    "events_lost": "events lost since it was installed",
+    "event_id": "event",
+    "event_type": "kind of event",
+    "fields": "fields",
+    "fix": "position",
+    "format": "format",
+    "from": "from address",
+    "hours": "hours",
+    "humidity_pct": "humidity (%)",
+    "id": "id",
+    "kind": "about",
+    "lat": "latitude",
+    "level": "level",
+    "lon": "longitude",
+    "lowers": "keeps data for less time",
+    "minutes": "minutes",
+    "node": "node",
+    "occupancy": "part of the band busy (0 to 1)",
+    "poll_ms": "reading time (ms)",
+    "power_dbm": "level (dBm)",
+    "pps": "exact time signal",
+    "prefix": "kind of event",
+    "privacy_dropped": "dropped by the privacy filter",
+    "quiet": "quiet hours",
+    "reason": "reason",
+    "refused_bad_format": "refused: bad format",
+    "refused_bad_signature": "refused: bad signature",
+    "refused_replay": "refused: sent twice",
+    "refused_wrong_node": "refused: for another node",
+    "remote_settings": "takes settings from the server",
+    "removed": "removed",
+    "reports": "could remove health reports",
+    "requires_hardware": "needs a device",
+    "restart_backoff_s": "waiting before a restart (s)",
+    "restarts_recent": "recent restarts",
+    "result": "result",
+    "reverts": "puts back change",
+    "rows": "events",
+    "satellites": "satellites",
+    "sensor": "sensor",
+    "seq": "number",
+    "session_takeovers": "connections taken over",
+    "simulated_only": "simulated events only",
+    "since": "from",
+    "source": "source",
+    "spool_damaged": "damaged stores replaced",
+    "spool_fault": "own disk",
+    "spool_held": "events held in memory",
+    "spool_backlog": "events waiting to be sent",
+    "spool_evicted": "events lost from a full store",
+    "start": "from",
+    "started": "just started",
+    "state": "state",
+    "synthetic": "simulated",
+    "timestamp_precision_ms": "time precision (ms)",
+    "to_delete": "records to delete",
+    "type": "kind of event",
+    "until": "until",
+    "user": "user",
+    "vehicle_events": "sees vehicles",
+    "version": "version",
+    "vision_events": "sees motion or objects",
+    "withdrawn": "withdrawn",
+    "zone": "zone",
+    "zones": "zones"
+  }
+};
+const plainName = (kind, name) => (Object.hasOwn(NAMES[kind], name) ? NAMES[kind][name] : String(name));
+const eventName = (type) => plainName("event", type);
+const spaced = (word) => String(word).replaceAll("_", " ");
+
+const clockTime = (minute) => [Math.floor(minute / 60), minute % 60].map((n) => String(n).padStart(2, "0")).join(":");
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+// One value in words. Values of events and audit records are numbers, booleans, words of fixed lists and labels.
+function plainValue(key, v) {
+  if (v === null || v === undefined) return "none";
+  if (key === "prefix") return v === true ? "some (which is not recorded)" : v ? eventName(v) : "all";  // of a deletion
+  if (key === "adapters") return Object.entries(v).map(([k, x]) => `${k} ${x === true ? "on" : x === false ? "off" : plainValue("", x)}`).join(", ");
+  if (v === true) return "yes";
+  if (v === false) return "no";
+  if (key === "event_type" || key === "dropped_event_type" || key === "type") return eventName(v);
+  if (key === "cause" || key === "result") return spaced(v);
+  if (key === "level") return plainName("level", v);
+  if (key === "categories") return v.map((c) => plainName("category", c)).join(", ");
+  if (key === "start" || key === "end") return typeof v === "number" ? clockTime(v) : String(v);  // of an alert rule
+  if (key === "quiet") return v.map(clockTime).join(" to ");
+  if (key === "days" && Array.isArray(v)) return v.map((d) => WEEKDAYS[d] ?? String(d)).join(" ");
+  if (key === "state") return plainName("state", v);
+  if (key === "reason") return plainName("drop", v) === String(v) ? spaced(v) : plainName("drop", v);
+  if (Array.isArray(v)) return v.map((x) => plainValue("", x)).join(", ") || "none";
+  if (typeof v === "object") return Object.entries(v).map(([k, x]) => (Object.hasOwn(NAMES.category, k)
+    ? `${plainName("category", k)} ${x}` : `${k}: ${plainValue("", x)}`)).join(", ");
+  return String(v);
+}
+// "node: porch, removed: 5": every entry of an event's or a record's data, in words. `skip`: keys left out. An empty
+// group says nothing: a settings change that touches only the zones has no sensors to name.
+const emptyGroup = (v) => v === null || (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length);
+const facts = (data, skip = []) => Object.entries(data).filter(([k, v]) => !emptyGroup(v) && !skip.includes(k))
+  .map(([k, v]) => `${plainName("key", k) === k ? spaced(k) : plainName("key", k)}: ${plainValue(k, v)}`).join(", ");
+
+// A fixed "what to do" sentence of the server without the shell commands in it, for someone who cannot run them.
+const withoutCommands = (text) => text.replace(/ \([^()]*\b(?:podman|journalctl|df)\b[^()]*\)/g, "")
+  .replace(/On the server, run scripts\/\S+\.py [^.]*\./g, "An admin can renew it on the server.");
+
+const stay = (s) => (typeof s === "number" ? `stayed ${s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`}` : "");
+const joined = (...parts) => parts.filter(Boolean).join(", ");
+const known = (word) => (word && word !== "unknown" ? word : "");
+const moving = (m) => (known(m.direction) ? (m.direction === "stationary" ? "standing still" : `moving ${m.direction}`) : "");
+const SAY = {
+  "gps.fix": (m) => (m.fix === "none" ? joined("no position", facts(m, ["fix"])) : facts(m)),
+  "rf.band_power": (m) => joined(plainName("band", m.band), `${Math.round(m.power_dbm)} dBm`,
+    `${Math.round(m.occupancy * 100)} % of the band busy`),
+  "rf.spectrum": (m) => joined(plainName("band", m.band), `${m.bins_dbm.length} points`),
+  "weather.observation": (m) => joined(`${m.temp_c} °C`, m.raining && "rain",
+    typeof m.humidity_pct === "number" && `humidity ${m.humidity_pct} %`),
+  "vision.motion.detected": (m) => joined(typeof m.area_fraction === "number"
+    && `${m.area_fraction < 0.01 ? "under 1" : Math.round(m.area_fraction * 100)} % of the picture`),
+  "contact.state": (m) => `${m.name}: ${m.open ? "open" : "closed"}`,
+  "presence.enrolled_device": (m) => `${m.enrollment_ref}: ${m.withdrawn ? "withdrawn" : m.present ? "home" : "away"}`,
+  "sensor.health": (m) => joined(plainName("state", m.state), m.started && "just started", m.error && `error ${m.error}`),
+  "sensor.adapter": (m) => joined(`${m.adapter}${m.version ? ` ${m.version}` : ""}`, m.synthetic ? "simulated" : "real"),
+  "sensor.zones": (m) => `${m.polygon.length / 2} corners`,
+  "node.command": (m) => joined(`change ${m.seq}: ${m.result === "applied" ? "applied" : "refused"}`, m.reason && spaced(m.reason)),
+  "audit.privacy_drop": (m) => joined(plainName("drop", m.reason), m.dropped_event_type && eventName(m.dropped_event_type)),
+};
+const sayObject = (m) => joined([known(m.color), known(m.category)].filter(Boolean).join(" "), moving(m), stay(m.dwell_s));
+// What an event says, in words. The random id of a visit and lists of numbers are never shown.
+function sayEvent(e) {
+  const m = e.metadata, own = Object.hasOwn(SAY, e.event_type) ? SAY[e.event_type] : e.event_type.startsWith("vision.") ? sayObject : null;
+  try { if (own) return own(m); } catch { /* the lab stores events of any shape: what they hold is listed below */ }
+  return facts(Object.fromEntries(Object.entries(m).filter(([, v]) => !Array.isArray(v))), ["track_id", "instance", "boot", "seq"]);
+}

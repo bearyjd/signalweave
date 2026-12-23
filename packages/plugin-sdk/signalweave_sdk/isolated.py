@@ -71,6 +71,7 @@ INBOX_MAX = 4  # lines (raw, unparsed) waiting for the next poll; the protocol n
 _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}([-+][0-9A-Za-z.]{1,12})?")
 CPU_SAMPLE_S = 5.0
+NOT_ACCEPTING = "the plugin process is not accepting requests"
 CPU_FAULT = "the plugin used more CPU than it is allowed"
 BACKENDS = ("process", "container")
 _IMAGE = re.compile(r"[a-z0-9][a-z0-9._/:@-]{0,254}")
@@ -318,7 +319,8 @@ class IsolatedAdapter(SensorAdapter):
             raise RuntimeError(CPU_FAULT)
         if self._state != "idle" and (proc := self._proc) is not None and exited:
             self._kill()  # kills what is left of its group, then reaps it
-            self._fault = self._fault or f"the plugin process exited ({proc.returncode})"
+            if self._fault in (None, NOT_ACCEPTING):  # a failed request says less than the exit
+                self._fault = f"the plugin process exited ({proc.returncode})"
         if self._fault:
             fault, self._fault, self._events = self._fault, None, []
             self._kill()
@@ -520,7 +522,7 @@ class IsolatedAdapter(SensorAdapter):
             self._proc.stdin.write((json.dumps(doc, separators=(",", ":")) + "\n").encode())
             self._proc.stdin.flush()
         except (OSError, ValueError, AssertionError):
-            self._fault = self._fault or "the plugin process is not accepting requests"
+            self._fault = self._fault or NOT_ACCEPTING
 
     @staticmethod
     def _read(proc: subprocess.Popen, inbox: queue.Queue) -> None:

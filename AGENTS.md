@@ -27,19 +27,27 @@
 - Setup: `uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"`
 - Tests: `.venv/bin/python -m pytest tests` (about 50 s). Real detector test: set `SW_TEST_MODEL`, `SW_TEST_IMAGE`.
 - Whole suite on PostgreSQL (experimental): `SW_TEST_DB=postgresql://user:pw@host:port/postgres .venv/bin/python -m pytest tests` (account may
-  create databases; `tests/postgres_run.sh` starts a server); `scripts/soak_backends.py` with `SW_SOAK_PG` compares both backends over a year.
+  create databases), or `SUITE=1 tests/postgres_run.sh`, which starts a server in podman; `scripts/soak_backends.py` with `SW_SOAK_PG` compares both backends over a year.
 - Lint: `.venv/bin/ruff check .`
 - Dashboard in a browser: `SW_PASSWORD=... python tests/dashboard_smoke.py` against a running API (needs Playwright with
   Chromium, not in the project extras). Run after changing `static/` or API routes. `SW_VIEWER_USER` and
-  `SW_VIEWER_PASSWORD` (a viewer account) add the sign-out handover check; `SW_IGNORE_TLS=1` accepts a private CA.
+  `SW_VIEWER_PASSWORD` (a viewer account) add the sign-out handover check, `SW_OPERATOR_USER` and `SW_OPERATOR_PASSWORD` the operator's view; `SW_IGNORE_TLS=1` accepts a private CA.
   The data must include vehicle arrivals or the run fails; `SW_EXPECT_ARRIVALS=0`, for a server where none are
   expected, reports those checks as not run. `SW_MASKED_ZONE` names a zone the one camera masks (the editor check
   that it never shows; else not run). Needs one camera with zones, or the editor checks fail. Restart the API between batches of about 10 runs (login limit).
+  `python tests/dashboard_states.py` (no server needed; `SW_CORE_PYTHON` if Playwright is in another environment) checks a new, a
+  simulated and a real-marked install. Plain names for new event types, bands and audit actions go in `static/names.js` (tested).
 - The CI workflow runs on GitHub (bearyjd/signalweave); the same steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
 - Mutation check of the W4-W11 modules: `.venv/bin/python scripts/mutants_new_modules.py [target ...]` (about 10 min for all on a busy
   machine; `--list`, `--show KEY`, `--original-tests`). Exit 1 if a mutant survives that the script does not explain; a new module goes in
   `TARGETS`, a survivor that is behaviour gets a test (`tests/test_gaps_*.py`), one that is not goes in `EQUIVALENT` with the reason.
+- Recovery drills (temporary files, no containers): `.venv/bin/python scripts/recovery_drills.py`. Run after changing core ingest, the
+  storage error classes, the spool or `core_snapshot.py`; exit 1 if an acknowledged event is missing. A `KNOWN` line is a failure not fixed yet.
+- Partial delete timing against an older core, and equal results: `python scripts/bench_delete.py` (synthetic, at most 90 days, needs git; `--costs`
+  adds the cost per index and trigger). Run it after changing `delete_events`, `apply_retention`, the rollup triggers or an index on `events`.
+- Saved alerts timing: `python scripts/bench_alerts.py --db <a throwaway simulated database>` (it replaces the rules while it runs). Run it
+  after changing `alertrules.py`, `problems.py` or what the Overview loads.
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
 - SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
   `PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py`.
@@ -48,16 +56,22 @@
   adds the real webcam, with no preview, and needs OpenCV and onnxruntime on the Pi via `--pi-pythonpath`). Uses ports 28301/28311 and the `sw-int-srv` project.
 - Stacks: `BROKER_RESTART=1 tests/compose_smoke.sh`, `tests/compose_secure_smoke.sh`,
   `tests/compose_profiles_smoke.sh` (podman). Run them after changing transport, spool, core ingest or compose files.
-- Two-host split (server and edge as separate projects): `tests/two_host_run.sh` (all five) or
+- Two-host split (server and edge as separate projects): `tests/two_host_run.sh` (all six) or
   `tests/two_host_run.sh tests/two_host/<scenario>.sh`. It builds `signalweave:local` from this tree first; the scripts in
   `tests/two_host/` never build, so run directly they test whatever image carries that tag. Files starting with `_` are
-  skipped. (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: all five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
+  skipped. (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
+- Restart reconciliation: `RESTARTS=20 tests/two_host/edge_restart.sh` (one of the six) restarts the edge that many times and accounts for
+  every event by id: spooled, what core answered, stored, rejected. The edge spool keeps core's answer in its `outcome` column.
+- SQLite WAL-reset check of any image or Python: `python scripts/sqlite_wal_race.py [seconds]` (docs/RELEASING.md).
 - Pi hardware run (unattended, from the workstation over SSH): `python scripts/pi_overnight.py --host user@<pi>` (about 5.5 h;
   `--quick` rehearses it in about 10 min). Receive-only; records measurements to `research/overnight/<run id>/` and never edits
   the benchmark log. Uses ports 28201/28211 and the `sw-pio-srv` compose project. Needs `scripts/pi/rxbench.c` built on the Pi
   (`gcc -O2 -o ~/overnight/bin/rxbench rxbench.c -lbladeRF`) and a venv at `~/sw-venv`; see docs/PI-CHECKLIST.md.
 - Container backend for plugins: `tests/container_backend_smoke.sh` (podman; builds `signalweave:plugincont`, needs the
   Dockerfile's base layers cached; run with PYTHONPATH set to the packages) after changing the container code in `isolated.py`.
+- Server backup, upgrade, rollback and restore: `tests/server_upkeep_smoke.sh` (podman, about 10 minutes, ports 28701/28702, builds and
+  removes `signalweave:upkeep-smoke-*`). Run it after changing `scripts/server_upkeep.py`, `core_snapshot.py`, `storage.py`, the image or the
+  compose file. Never test `scripts/server_upkeep.py` on a real install: it stops the server.
 - Isolated plugins: `tests/container_plugin_smoke.sh` and, for the full TLS stack, `tests/compose_plugin_smoke.sh`
   (podman, ports 28401/28402). Run them after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 

@@ -44,10 +44,27 @@ name to the certificates (repeatable; the LAN address is always included); `--no
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then copy `secrets/ca.crt` and
   `secrets/porch.password` to the Pi as in "Server plus Pi" below.
 - Ports 8443 (dashboard) and 8883 (broker) bind the LAN address found; change with `--api-port`, `--mqtt-port`. The compose project is
-  `signalweave` (`--project`). Restart later with `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d`.
+  `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
   Not run: Docker, arm64, a machine without a LAN address, a Pi.
+
+- **Site time zone**: `--timezone Europe/Berlin` (default UTC). It decides where a day starts on the dashboard, and the times it
+  shows. An unknown name is refused before anything is written. On an existing install the option changes only this line of the settings
+  file, and the restart that follows recreates the containers that use it (not run here on a real stack). A setup profile keeps it.
+
+### Event history, times and exports
+- **History** lists the events of one day, oldest or newest first, filtered by event, zone, node, sensor and real or simulated; a click on
+  a bar of *Vehicle arrivals per day* opens that day. Days are site days: 23 or 25 hours when the clocks change, and the page says so.
+  "Times in" at the top switches everything, days included, to UTC.
+- Paging lists each event once, also while events keep arriving: those that arrive late are listed at the end under their own heading. A
+  list left open across a restart of the server, or for which events were deleted meanwhile, should be refreshed.
+- **Export** (admin) as JSON lines or CSV, from History (the selection) or Admin (a range of days). It is streamed, so its size is not
+  limited by the server's memory; the browser holds the file until it is complete, so an export that breaks leaves no half file. An export during which
+  events it had yet to read were deleted breaks off too: export again. For very
+  large ranges use the API directly: `GET /api/export?since=...&until=...&format=csv`. A CSV cell that a spreadsheet could run as a formula
+  starts with an apostrophe.
+- Every view shows when it was last loaded. If a load fails, it says why, marks what it still shows as out of date, and offers a retry.
 
 ### Saved setup profile (experimental)
 
@@ -70,6 +87,7 @@ mqtt_port = 8883
 stack = "server"
 hosts = ["sw.lan"]
 nodes = ["porch"]
+timezone = "Europe/Berlin"  # optional
 [retention]               # days per category (ephemeral, short, standard, long, audit); 1..3650, audit at least 30
 standard = 90
 [edge]
@@ -119,7 +137,9 @@ only reports; it changes nothing about connecting (ADR-0016). Run it on the serv
 Pi it says not checked. `--json` (with `--check`) prints one document: `{"schema": 1, "ok": bool, "counts": {pass, warn, fail, not_checked},
 "checks": [{"id", "status", "text", "fix", "data"}]}`. `id` and `status` come from the closed sets above; `text` and `fix` are fixed
 wording from the script; `data` holds numbers, booleans and the validated LAN address only. No host name, device name or path is in it
-(the human output may show local paths in brackets).
+(the human output may show local paths in brackets). If a setup profile, a retention or a time zone cannot be used, no check is made:
+`ok` is false, `checks` is empty, and `error` holds a fixed sentence with the reason (the key is there only then). A command line that is
+itself wrong (an unknown option, a port out of range) ends with status 2 and a message on standard error, without a document.
 
 ## Manual setup (reference)
 What `signalweave_init.py` does, step by step. Use it to understand or repair an install.
@@ -154,6 +174,13 @@ Home Assistant and any tool of yours its own account, and do not run a second co
 id. On upgrade, core's MQTT session id changes from `sw-core` to `core`; the old persistent session stays on
 the broker until it expires (7 days) and the edges re-send anything unacknowledged, so nothing is lost.
 
+**An account for a tool of your own.** Add a line to `secrets/passwd` (made with `mosquitto_passwd`) and its rules to
+`secrets/acl` (`user <name>`, then `topic read ...`), and restart the broker. Choose a name that no node has. `init_secrets.py`,
+`signalweave_init.py` and an upgrade add to these two files only what is missing, and keep every other line. That includes the
+rules this version needs: one that you took out comes back. `--revoke <id>` takes out the account of that node and all rules below
+its name. The broker's configuration (`infrastructure/docker/mosquitto.secure.conf`) belongs to the source tree: no command writes to
+it, but it is not in a backup either, so keep a change of your own in git.
+
 **Two edges with one node id** (a copied configuration, or a stolen password). Both ends say so; neither is blocked:
 - The dashboard's Nodes table reads "two edges are using this node id" and the audit log records `node.conflict`
   (at most hourly). It needs each edge's report to get through a few times, about 15 minutes, and clears 30
@@ -167,7 +194,7 @@ the broker until it expires (7 days) and the edges re-send anything unacknowledg
 Each install keeps a random number in `/data/spool.db.instance` (`SW_INSTANCE_FILE`) to tell them apart. If you
 clone a node's disk, delete that file on the copy. If the edge log says it cannot keep the number, fix the
 permissions: until then its event ids are made without it. Deleting it, or the `edge-data` volume, just makes a new
-number. Upgrading changes the simulated sensors' event ids once, so a simulated node restarted right after the
+number. The node's count of lost events belongs to the number and starts again with it. Upgrading changes the simulated sensors' event ids once, so a simulated node restarted right after the
 upgrade stores the current simulated day a second time.
 
 ## First run on simulated sensors
@@ -186,7 +213,18 @@ What you see: every simulated event carries `provenance.synthetic = true`. The d
 beside simulated sensors, events, adapters, nodes, radio and chart data, and a banner that cannot be dismissed,
 "Showing simulated data: enable your real sensors", with the next step, for as long as a sensor that reported in
 the last 15 minutes is simulated. With no data at all the banner says so and names `init`. Silent sensors are not
-counted, so the banner goes away once the simulated ones are switched or stopped.
+counted, so the banner goes away once the simulated ones are switched or stopped. The commands are shown to admins; the
+other roles read that an admin can do it.
+
+Admins also get a checklist on the Overview, "Finish setting up" (`GET /api/setup`, admin only, read-only): a node has
+connected, a real sensor has reported, zones are drawn and a walk test was run for every real camera, retention was
+chosen, no simulated data is left. Each step is worked out from stored data on every request, and the next open one comes
+with its exact command (with the `--config` path used below) or the place in the dashboard. It grants nothing and pairs
+nothing. "Has reported" means that core holds a reading or a working report of a real sensor from any time, so a later
+fault or switching the sensor off does not reopen the step. "Chosen" means that an admin saved a level or days once; applying the level that is already set counts. That
+a real camera was walked through is remembered as the time of its last test (the test's result is still dropped after a day).
+The last step names the days and the box "Delete simulated events only" (Admin, Export or delete), which keeps the real events of
+those days: on the day of the set-up they include what the real sensors said about themselves, on which the other steps rest.
 
 ### Switching a sensor to a real one
 One command changes one sensor in `edge.toml` and keeps its id, so nothing else is edited and the dashboard keeps one row:
@@ -201,7 +239,7 @@ python -m signalweave_edge.firstrun remove wx                         # drop a s
 ```
 then restart the node. The command reads the result back the way the node does before it replaces the file
 (`edge.toml.bak` keeps the previous one), and never opens a device or a connection: whether the radio, camera or
-gpsd works shows when the node starts, in its log and in Admin, Adapters. `camera` starts with `detector = "motion"`
+gpsd works shows when the node starts, in its log and in Admin, Sensors and their adapters. `camera` starts with `detector = "motion"`
 (no model file, motion events only: use `yolox` for vehicles). **The motion preset produces no arrival statistics**:
 it emits `motion.detected` only, never `vision.vehicle.*`, so Overview's arrivals stay at 0 and the learning-progress
 card says "needs a vehicle detector" instead of a date. The one fix is `use cam camera --set detector=yolox --set model=<file>`
@@ -373,7 +411,7 @@ Admin shows `node-pi` under Nodes and its adapters, which an admin can switch of
 
 ### Stop
 On the Pi: `kill "$(cat ~/sw-edge/edge.pid)"`. On the server: `podman-compose -f compose.secure.yml --profile
-server down` (`down -v` also deletes the stored data).
+full down` (`down -v` also deletes the stored data). `full` also stops an edge beside the server, and does no harm without one.
 
 ## Settings pushed from the dashboard
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
@@ -385,8 +423,8 @@ nodes". A command that is not answered within an hour expires.
   sends a new command with the value the node reported before (never a repeat of the old command), and shows its own
   result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
   sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
-- **Upgrading an existing deployment:** run `scripts/init_secrets.py secrets` again on the server (it only adds
-  the new keys and ACL lines), then restart the broker and recreate core and the API. Core now mounts
+- **Upgrading a deployment from before the command keys:** `scripts/server_upkeep.py upgrade` does this step. By hand: run `scripts/init_secrets.py secrets` again on the server (it only adds
+  the new keys and ACL lines; a node password whose file you deleted here is made anew, which the upgrade command does not do), then restart the broker and recreate core and the API. Core now mounts
   `secrets/commands`, so it will not start until that directory exists.
 - **Turn it on for a node:** copy `secrets/commands/<node>.key` to that node and start it with
   `SW_COMMAND_KEY=<path to that file>`. Without it the node takes no settings from the server, which is the
@@ -397,6 +435,10 @@ nodes". A command that is not answered within an hour expires.
   key to the node.
 - The node keeps what it was told in `/data/remote.json` (its `edge-data` volume) and applies it again after a
   restart. Delete that file on the node to go back to what `edge.toml` says.
+- **"It is not certain which zones ... has now":** what is sent replaces all zones of the camera, so the server refuses it
+  while the camera's reports disagree, for example when an older one arrived late or the newest was deleted. Wait for the
+  next report (at most an hour) or restart the edge, then open the editor again. If the node's clock is or was wrong,
+  correct it; then it takes two hours.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
 
@@ -448,7 +490,7 @@ during one walk.
   treat it as experimental until a real walk has been recorded in research/HARDWARE-BENCHMARKS.md.
 
 ## Home Assistant
-Start core with `SW_HOMEASSISTANT=1`. In Home Assistant add the MQTT integration: broker = the server,
+Start core with `SW_HOMEASSISTANT=1`, as a line in `signalweave.env`. In Home Assistant add the MQTT integration: broker = the server,
 port 8883, user `homeassistant`, password from `secrets/homeassistant.password`, and under advanced
 settings a custom CA certificate, `secrets/ca.crt`. Checked once against Home Assistant 2026.12.2 on
 the same container network: counts and a presence entity appeared, updated, and the presence entity
@@ -461,7 +503,7 @@ first run are not read as a quiet street.
 ### More states for Home Assistant
 Besides the four above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
 needing attention`), warnings, nodes and sensors in maintenance, nodes restarting in a loop, `Advisories (worth a
-look)` (the count on the dashboard's "Worth a look" list: restart loops and the baseline-drift advisory), and a
+look)` (the count on the dashboard's "Worth a look" list, as an operator sees it), and a
 `Needs attention` binary sensor (device class `problem`, on while any problem, warning or advisory stands, so it
 never says "all clear" while the dashboard shows an advisory; use the number sensors to tell them apart). Ignored items and what maintenance holds
 back are not counted. No text, node or sensor name reaches Home Assistant. Discovery is on the local broker only (MQTT
@@ -475,9 +517,13 @@ discovery, retained), as before; nothing is sent to a cloud. Checked against the
 `ignored` while an advisory stands, so `clear` is never 1 beside `signalweave_advisories`),
 `signalweave_attention_items{node,cause}` (what a person sees, ignored items left out; the server's own items are
 `node="server"`), `signalweave_attention_ignored`, `_suppressed`, `_held`, `signalweave_maintenance_active`,
-`signalweave_maintenance_targets{node}`, `signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
+`signalweave_maintenance_targets{node}`, `signalweave_build_info{version}` (always 1; the version the running image was built with),
+`signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
 (real data, 0 or 1), `signalweave_advisories{node,cause}`, and, only when a baseline exists,
-`signalweave_rf_unusual_bands{node}` (experimental). There is no digest metric: a digest needs notification delivery,
+`signalweave_rf_unusual_bands{node}` (experimental).
+Storage: `signalweave_database_used_bytes` (what `SW_DB_WARN_MB` is about), `signalweave_database_bytes` (the file, which
+never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands), `signalweave_storage_free_warn_bytes`
+and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric: a digest needs notification delivery,
 which is still an owner decision. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
 
 ## When the edge keeps crashing (the loop guard)
@@ -516,7 +562,7 @@ never samples or payloads, and names no transmitter. Real readings only, last 21
 claim; it stays experimental until a real run is recorded in research/HARDWARE-BENCHMARKS.md.
 
 ## When a node does not report
-- The edge log (`journalctl -u signalweave-edge`, or `podman logs`) says why it cannot use the broker, once, and
+- The edge log (`journalctl --user -u signalweave-edge-<node>`, or `podman logs`) says why it cannot use the broker, once, and
   again when the reason changes: the name does not resolve, the connection is refused or times out, the broker's
   certificate is not accepted (wrong CA file, or an address the certificate does not list: the reason is quoted),
   or the TLS handshake works and the broker then refuses the login. When it recovers it says "the broker
@@ -650,10 +696,10 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 
 | Item says | Cause | What to do |
 |---|---|---|
-| The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl status signalweave-edge`, or `podman ps`); with only one node known, check the broker and core on the server first. |
+| The node has stopped reporting | `node_offline` | Check that it is powered and on the network, then that its edge service runs (`systemctl --user status signalweave-edge-<node>`, or `podman ps`); with only one node known, check the broker and core on the server first. |
 | Several nodes stopped reporting at about the same time | `ingest_silent` | On the server, check that the broker and core run (`podman ps`, `podman logs` on each) and restart what does not; see "When a node does not report". |
 | Two installs seem to be using this node name | `node_conflict` | Give each install its own node id in its `edge.toml`; see ADR-0016. |
-| The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl -u signalweave-edge`). |
+| The sensor has failed | `failed` | Restart the edge service; if it fails again, read its log once (`journalctl --user -u signalweave-edge-<node>`). |
 | The sensor's adapter reported an error | `adapter_error` | The same. |
 | The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), or that the file the sensor reads exists, then restart the edge service. |
 | The sensor cannot reach its device or source | `device_unreachable` | Check the device's cable and power, or that its network address (a camera stream, gpsd) can be reached from the node. A restart does not help until that is so. |
@@ -665,10 +711,36 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | The node holds events it cannot deliver | `delivery_backlog` | Check the network between node and server and that the broker runs. |
 | The node did not accept the last settings change | `push_refused` | By the reason the node or core gave: the change is not one the node supports (send a supported one); the node's clock is wrong (set it); the node failed to apply it (read its log); core has no key for the node; or, when it ran out of time with remote settings off, check that the node was started with `SW_COMMAND_KEY`. Then send the change again. |
 
+## Storage trouble
+Shown under "Worth a look" and counted by the metrics and Home Assistant (ADR-0025). Except for the first, operators and
+admins only.
+
+| Shown | `cause` | What it means and when it ends |
+|---|---|---|
+| Problem: the server cannot write to its database, or it is damaged | `server_storage` | Nothing new is stored and the nodes keep their events. The list of problems stays as it was, because the silence of the nodes is then the server's doing. Core's container reads unhealthy: its ready file is there only while core is subscribed and can store. It ends by itself when core stores an event, or when writing works and nothing has failed for two minutes; the list then says "checking" until the nodes have been heard again |
+| The server's disk has N MB left | `disk_low` | Less than `SW_DISK_WARN_MB` (default 1024) is free where the database is. Core logs it too, once an hour. Not available with PostgreSQL |
+| This node lost N events | `events_lost` | They were dropped before the server confirmed them: from a full spool, or from the node's memory while its disk took no writes. Goes 7 days after the last loss the server heard of. An empty backlog or a restart of the node does not end it |
+| This node's store was damaged and replaced | `spool_damaged` | See [Pi operations](PI-OPERATIONS.md#a-nodes-own-disk). Goes 7 days after the last one |
+| This node cannot write to its own disk | `node_storage` | From the node's latest report, so up to 5 minutes old. The node goes on, with new events in memory |
+
+- `events_lost` can count too much: an event that arrived but whose confirmation was lost. It leaves out what was only in
+  memory when the node lost power or was killed, what a damaged spool still held (that number is not known), and what was
+  in a journal (`-wal`) that is damaged while the spool itself is not: SQLite passes over that without a word.
+- The 7 days are corrected when the server's clock is set while core runs. If core was restarted between a loss and the
+  correction, a loss noted by a clock that was behind can go early, and one noted by a clock that was ahead stays for 7
+  days from the restart.
+- The node keeps its totals in `<spool>.losses`. If that file is deleted or unreadable, the node counts from zero, and the
+  server shows new losses only once they pass the old total. A count that cannot be written is tried again every 5 seconds.
+- `SW_SPOOL_PATH`'s directory must let the edge create files: damaged spools are kept there, at most ten.
+- Upgrade core before the edges: an older core rejects `node.status` with the new fields, and records each in its audit
+  log. An older edge works with a newer core, and shows none of the three node rows.
+
 ## Limits
 `SW_NODE_RATE` (default 50 messages/s per node, burst 5000, 0 = off) delays a node that sends faster;
 nothing is lost. `SW_DB_WARN_MB` (default 2048) makes the dashboard and the core log warn when the
-database is larger.
+database holds more. The space that deletions freed is not counted, so lowering the retention clears the warning,
+although the file keeps its size. `SW_DISK_WARN_MB` (default 1024, for core and the API) is the free space under which
+both warn. Both limits are whole numbers of MB; core and the API do not start with anything else.
 
 `SW_PUBLISH_WINDOW` (on the node; default 16, kept within 1 to 20) is how many events may be on their way to the
 broker without its acknowledgement (ADR-0012). The node narrows the window by itself when acknowledgements stop
@@ -733,9 +805,164 @@ Zone names (letters, digits, space, `_`, `-`, starting with a letter) and band n
 checked at startup. When zones overlap, the first one listed wins, so list inner zones first. A camera
 that cannot be reached is retried with a delay that grows to one minute.
 
-## Backups
-Back up the `core-data` volume (events, accounts). Backups are copies that retention and deletion
-cannot reach: encrypt them and expire them on the same schedule.
+## Back up, restore, upgrade and roll back a server
+
+`scripts/server_upkeep.py` does each with one command, on a server that `signalweave_init.py` set up. **Tested only with
+rootless podman on amd64** (`tests/server_upkeep_smoke.sh`, a simulated edge); not with Docker, on arm64 or on a Pi, and not with a
+large database. It needs podman, podman-compose and the Python standard library. A server on PostgreSQL (experimental) is refused.
+Every command takes `--dry-run`: it prints the steps and changes nothing. If the install uses another project name or
+settings file, add `--project` and `--env-file`.
+
+Exit status 0: done. 1: refused, failed or interrupted, and the server is as it was. 3: the server needs a person; the last lines say why
+and name the next command. When the cause is gone, the same command can also simply be repeated: it finishes the job, or says which command does.
+What it does after a failure follows from what it finds (which containers there are, their image, whether the database files are the ones from
+before, the settings file), not from what a step reported.
+Ctrl-C, SIGTERM or a lost SSH session at any moment ends in one of these three: a signal is acted on only between two commands, and never
+cuts short a way back that has begun. "The server is as it was" is printed only after the containers and the settings file were compared
+with those from before, and core and the dashboard are healthy again if they were. If more than one thing goes wrong, the last lines
+name each of them, and a server that is not healthy after it was started again always means status 3. An edge or broker that ran in the same stack has to run again too; otherwise an upgrade goes back, and a restore or
+rollback ends with status 3.
+
+### Back up
+1. `python3 scripts/server_upkeep.py backup --dry-run`, then the same without `--dry-run`.
+2. Read the last lines: the directory, the number of events and accounts. `--to DIR` chooses another place than `./backups`.
+3. Copy the directory to an encrypted place on another disk. Remove old ones on schedule: retention and deletion do not reach them.
+
+Core and the dashboard stop while the files are copied (seconds for a small database); the broker keeps running, and the nodes keep
+what core has not confirmed. After a kill or a full disk the journal of the database can end in the middle of an entry. If nothing shows
+that this entry was never confirmed, no backup is made and the reason starts with `INCOMPLETE`: follow
+[Database damaged](PI-OPERATIONS.md#database-damaged). The `-shm` file beside the database is what shows it, so never delete it. If a step fails, or you press Ctrl-C or lose the SSH session, the unfinished copy is removed and the
+server started again. A step that stops or starts containers is finished first, so this can take until the server is healthy
+(`--wait`, 180 seconds at most by default); press Ctrl-C once and wait for the prompt. If
+the script itself is killed (`kill -9`, power loss) nothing starts the server again: use the command under "After a host reboot". The
+directory that is left has no `backup.json`; `restore` refuses it and the next backup names it.
+
+| In the backup | Not in it |
+|---|---|
+| events, audit log, settings, zones pushed from the dashboard (`core.db`) | sign-in sessions (everyone signs in again) |
+| accounts (`auth.db`) | what waits in the broker (the nodes send it again) |
+| all of `secrets/`: CA key, certificates, node passwords, command keys | the spool, `edge.toml` and masks of the nodes |
+| `signalweave.env` | the image and the source tree |
+
+**It holds personal data and every key of the server.** Directories are 0700 and files 0600; nothing is encrypted. An existing
+backup is never written over.
+
+### Restore
+A restore goes into a project, secrets directory and settings file that do not exist yet. It never writes over one.
+
+1. On the machine for the server, get the source tree of the version that made the backup, or a newer one. An older one refuses the
+   database if its schema is too new.
+2. If the old server still runs, stop it: `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile full down`
+   (without `-v`, which would delete the data). `--profile full` also stops an edge in the same stack; with `server` it would run on. That
+   there is no container of an edge is no harm. If you run the monitoring, add `--profile monitoring`. `-p` is the project name: `signalweave`, or what you gave with `--project`. Without it
+   compose takes the name of the directory, and in a checkout with another name the old server keeps running and confirming events.
+   Check with `podman ps` that its containers are gone.
+3. On a new machine:
+   `python3 scripts/server_upkeep.py restore <backup>`. Beside an existing install add `--project second --env-file second.env
+   --secrets second-secrets`. If the address or the ports differ, add `--bind <address>`, `--mqtt-port`, `--api-port`. The image that made
+   the backup is used if it is there, also if its name was given to another one since; otherwise one is built from the source tree.
+   **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
+   `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
+   A path in the settings file that lay in the old secrets directory, such as `SW_COMMAND_KEY`, points into the new one afterwards. Any other
+   path is kept, and the output names it. The backup records which they are. Paths are read as compose reads them (`~`, or below the source tree);
+   a link is not followed, so a path that reaches the directory through one counts as another path.
+4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
+   name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
+   with the same `--project`, `--env-file` and `--secrets`) and change the address on each node. This keeps the ports and the other lines
+   of the settings file; the broker and the dashboard then listen on this machine's LAN address, also if you gave another with `--bind`.
+5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
+   nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
+   from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep the broker's
+   port closed in the firewall until it is done (`SW_MQTT_PORT` in the settings file, 8883 if it is not there;
+   `unset SW_MQTT_PORT` before you type a compose command, because a variable of the shell wins over the file). An edge in the same stack does not go through that port: start with `--profile server` instead of
+   `full` until then.
+
+If a restore is interrupted, or the server does not get healthy, after the data was put in place, it ends with status 3. The restored
+volume, secrets and settings file stay; the output names them and gives the commands to start or to remove them. Before that point
+everything this run made is removed. The settings file is written last, so as long as there is none, the data is not complete.
+
+Events that core confirmed after the backup are lost: the nodes no longer have them. For a planned move, stop the server
+first (step 2 with `stop` instead of `down`, the same `-p`), check with `podman ps` that core has stopped, and then make the backup, which
+leaves a stopped server stopped. Nothing is confirmed after it, so nothing is lost.
+
+### Upgrade and roll back
+`signalweave_init.py` builds an image only if there is none, so running it after a source update keeps the old code. It says so.
+
+1. Update the source tree (`git pull` or a checkout of the version). Do not run `podman-compose build`.
+2. `python3 scripts/server_upkeep.py upgrade --dry-run`, then without `--dry-run`. It builds `signalweave:<version>-<commit>` while the
+   server runs, stops core and the dashboard, makes a backup as above, adds missing secret files and broker rules (yours stay), writes `SW_IMAGE` to
+   `signalweave.env`, starts the new image and waits (`--wait`, 180 seconds) until core and the dashboard are healthy **and** the
+   running dashboard service reports the new version. The first start after a schema change can take longer on a large database.
+3. Check the version on the dashboard (Admin, Storage, "Software version") and that the nodes report.
+4. Later, remove images you no longer need with `podman rmi signalweave:<old>`. Nothing is removed for you.
+
+**From how old a version?** The snapshot tool reads databases made by e209080 (2026-12-20) and later. If an older one is refused
+(`requires a current, fully initialized core`), nothing is changed and the old version is started again. There is no tested way to
+upgrade from such a version.
+
+Always start the stack with `--env-file signalweave.env` from then on: without it compose uses `signalweave:local`, the old code.
+`signalweave_init.py` and `server_upkeep.py` go by the settings file alone. A setting (`SW_...`) in the shell or in a file `.env` is not used,
+and they name it. When you type a compose command yourself, a variable of the shell wins over the file: `unset` it first.
+
+An image named after a version is used only if it says itself that it is that version, also with `--image`; one that does not is built anew
+(without `--image`, and without podman's cache). If the upgrade fails before the new version was started, for example because the disk is
+full, the containers that ran are started again and it ends with status 1.
+
+**If the new version is not healthy** the command goes back to the image that ran before by itself and ends with status 1. By then core
+of the new version may have confirmed events, and the nodes have erased them. **None of these is dropped:**
+
+- If the old version can use the database as it is, the database stays. Nothing is replaced.
+- If its own check refuses the database (a newer schema, or damage), the backup from before the switch takes its place, and each event that is only in the
+  replaced database goes through the old version's ingest with its first receipt time. How long data is kept is carried over where the
+  replaced database kept it for longer, because core deletes by that setting as soon as it starts; if that setting cannot be read, the
+  command says so. Nothing else that was changed on the dashboard in between is carried over, a shorter retention included; deletions,
+  consent and retention changes are listed so that you can repeat them. If the old core refuses an event, the
+  command says how many. The replaced database stays in the backup directory (`replaced-<time>/`), with the logs of the new version.
+- If the check cannot be made (podman does not start the container, no answer in time, a full disk), that says nothing about the database. It is left as
+  it is, core and the dashboard stay stopped, and the command ends with status 3. Mend the cause and run the `rollback` command that it prints.
+
+A failed upgrade also puts back every settings and secret file that it changed, unless somebody changed the file since.
+
+**To go back later**, after an upgrade that looked good: `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the
+upgrade made (it printed the command). It works the same way. Before a schema change this keeps everything; after one, the settings
+and pushed zones are those of the backup, and accounts stay as they are. Whether an edge is started with it follows the containers that
+are there; if the stack was taken down (`down`, without `-v`), it follows the backup.
+
+It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
+data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
+run the image it went back to; otherwise it ends with status 3. Ctrl-C does not stop a rollback once it has begun to stop the server.
+
+**Schema version.** Core's database says which schema it has (ADR-0026). Older code refuses a newer one with one message and
+changes nothing: core and the dashboard then restart again and again with that message in `podman logs`. Use `rollback`, or start the
+newer version. Code from before the marker (2026-12-22 and earlier) does not know it and would open such a database.
+
+### After a host reboot
+**The stack does not start by itself** with rootless podman. Its containers have the restart policy `unless-stopped`, which podman
+applies only while it is running; the unit that podman ships for boot, `podman-restart.service`, starts only containers with the
+policy `always` (checked in podman 5.7.0's unit file and with the same filter; the reboot itself was not tried).
+
+1. Sign in as the user who owns the containers.
+2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d` in the source tree (or run
+   `python3 scripts/signalweave_init.py` again). With an edge in the same stack write
+   `--profile full`, or the edge stays off. Give your own name after `-p` if the install has another. Do not leave it out: in a
+   directory that is not called `signalweave` compose would make a second, empty server.
+3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
+
+To have it done at boot, a systemd user unit can run the command of step 2; the user also needs `loginctl enable-linger`, or
+its containers end when it signs out. This example has **not been tested**:
+
+```ini
+# ~/.config/systemd/user/signalweave-server.service, then: systemctl --user enable signalweave-server
+[Unit]
+Description=SignalWeave server
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/path/to/signalweave
+ExecStart=/usr/bin/podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d
+[Install]
+WantedBy=default.target
+```
 
 ## Ubuntu hosts: AppArmor confines the containerised broker
 Ubuntu ships a profile attached to `/usr/sbin/mosquitto`, and it also applies inside rootless
@@ -764,6 +991,7 @@ are stored, and when each consent ends. Admins get "Privacy controls" on the Adm
   back what was already deleted.
 - *Retention level.* Choosing a level that keeps data for less time first shows how many stored events the next sweep
   would delete, and asks you to confirm; the change and its audit record are one commit. A longer level asks nothing.
+  The days set one by one under "How long data is kept, in days" follow the same rule.
 - *Consent deadlines* of 30, 90 or 365 days per sensor. After the deadline core queues a settings command that turns the
   sensor off (it needs the node to have settings pushes on). Renewing sets a new deadline and does not turn the sensor back
   on; use the adapter switch for that. Renewing (or clearing a deadline) also cancels a stop that was still waiting.
@@ -789,7 +1017,6 @@ every browser that trusts it. Plan it before the warning.
   the days after do not. Forget is refused while core is putting off or refusing the node's messages for its clock,
   its rate or its consent. A node whose messages are refused for another reason (a bad label, for one) can still be
   forgotten, and its next message brings it back, so it may come and go from the list.
-  A core snapshot taken before this feature does not pass the new `verify`: take a new one after upgrading.
 - **What can I see**: what core has on record about a node. It cannot see the node or the network.
 - **Sensors, last 24 hours** (Overview): by when core received, so a backlog delivered late shows the outage as silent.
   A cell is silent when core heard nothing from that sensor itself (each working sensor sends a heartbeat every 5

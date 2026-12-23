@@ -18,6 +18,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
+from signalweave_events import format_ts
 from signalweave_sim import Scenario, run_scenario
 
 pytestmark = pytest.mark.sqlite_only("each fuzz case copies the seeded SQLite file and snapshots tables via sqlite3")
@@ -84,15 +85,28 @@ def body_of(rng: random.Random, keys: tuple[str, ...]) -> object:
     return out
 
 
+RULE_KEYS = ("kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled", "level")
 # route -> (method, path template, query names, body keys, path params, role)
 ROUTES = [
     ("GET", "/api/events", ("type", "prefix", "limit"), (), (), "viewer"),
     ("GET", "/api/summary", ("days", "tz", "source"), (), (), "viewer"),
     ("GET", "/api/digest", ("tz", "hours", "source"), (), (), "viewer"),
     ("GET", "/api/progress", ("days", "tz", "source"), (), (), "viewer"),
+    ("GET", "/api/setup", ("tz",), (), (), "admin"),
     ("GET", "/api/rf", ("hours", "source"), (), (), "viewer"),
     ("GET", "/api/audit", ("limit",), (), (), "admin"),
+    ("GET", "/api/history", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "order",
+                             "limit", "cursor"), (), (), "viewer"),
+    ("GET", "/api/history/choices", ("day", "since", "until", "tz"), (), (), "viewer"),
+    ("GET", "/api/range", ("since", "until", "tz"), (), (), "viewer"),
+    ("GET", "/api/alerts/history", ("days",), (), (), "viewer"),
+    ("POST", "/api/alerts/rules", (), RULE_KEYS, (), "operator"),
+    ("PUT", "/api/alerts/rules/{rule}", (), RULE_KEYS, ("rule",), "operator"),
+    ("DELETE", "/api/alerts/rules/{rule}", (), (), ("rule",), "operator"),
+    ("PUT", "/api/alerts/quiet", (), ("quiet",), (), "operator"),
     ("GET", "/api/export", ("since", "until"), (), (), "admin"),
+    ("GET", "/api/export", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "format"),
+     (), (), "admin"),
     ("POST", "/api/login", (), ("username", "password"), (), None),
     ("POST", "/api/nodes/{node}/settings/revert", (), ("seq",), ("node",), "admin"),
     ("POST", "/api/nodes/{node}/settings", (), ("adapters", "zones"), ("node",), "admin"),
@@ -102,9 +116,11 @@ ROUTES = [
     ("POST", "/api/attention/maintenance/end", (), ("node", "sensor"), (), "admin"),
     ("POST", "/api/walktests", (), ("node", "sensor"), (), "admin"),
     ("POST", "/api/walktests/stop", (), ("node", "sensor"), (), "admin"),
-    ("PUT", "/api/retention", (), ("standard", "minimal", "extended", "audit", "events", "days"), (), "admin"),
-    ("POST", "/api/delete", (), ("confirm", "since", "until", "prefix"), (), "admin"),
-    ("PUT", "/api/privacy/level", (), ("level", "dry_run", "confirm", "expect"), (), "admin"),
+    ("PUT", "/api/retention", (), ("standard", "minimal", "audit", "events", "dry_run", "confirm", "expect",
+                                     "as_of"), (), "admin"),
+    ("POST", "/api/delete", (), ("confirm", "since", "until", "prefix", "simulated_only"), (),
+     "admin"),
+    ("PUT", "/api/privacy/level", (), ("level", "dry_run", "confirm", "expect", "as_of"), (), "admin"),
     ("POST", "/api/privacy/consent", (), ("node_id", "sensor_id", "days"), (), "admin"),
     ("POST", "/api/privacy/consent/clear", (), ("node_id", "sensor_id"), (), "admin"),
     ("POST", "/api/privacy/forget", (), ("since", "until", "sensor", "zone", "confirm", "expect"), (), "admin"),
@@ -179,12 +195,12 @@ def fire(client, method, path, query, body, raw=None):
     return r, time.monotonic() - t
 
 
-@pytest.mark.parametrize("route", ROUTES, ids=lambda r: f"{r[0]} {r[1]}")
+@pytest.mark.parametrize("route", ROUTES, ids=lambda r: f"{r[0]} {r[1]}" + (" day" if "day" in r[2] else ""))
 def test_route_survives_fuzzing(master, tmp_path, route):
     method, template, qnames, bkeys, pnames, role = route
     db, clients = session(master, tmp_path)
     client = clients[role]
-    rng = random.Random(f"{SEED}{method}{template}")
+    rng = random.Random(f"{SEED}{method}{template}{'day' if 'day' in qnames else ''}")
     for _ in range(CALLS):
         path = template
         for p in pnames:
@@ -209,12 +225,35 @@ def test_route_survives_fuzzing(master, tmp_path, route):
             assert table_dump(db) == before, f"{label}: {r.status_code} but the store changed"
 
 
+def test_near_valid_history_queries(master, tmp_path):
+    """One value wrong in an otherwise accepted query: that reaches the store, which random junk in every value does
+    not. A viewer never gets an operator-only kind out of it, whatever the value."""
+    db, clients = session(master, tmp_path)
+    good = {"day": f"{START:%Y-%m-%d}", "tz": "Europe/Berlin", "type": "sensor.health", "node": "node-a",
+            "sensor": "node-a-cam", "zone": "driveway", "source": "all", "order": "desc", "limit": "5"}
+    rng = random.Random(SEED + "history")
+    client, answered = clients["viewer"], 0
+    for _ in range(CALLS * 8):
+        q = {k: v for k, v in good.items() if k in ("day", "limit") or rng.random() < 0.3}
+        name = rng.choice(list(good) + ["cursor"])
+        q[name] = rng.choice(["presence.enrolled_device", "node.status", "node-a-supervisor"]) if rng.random() < 0.3 \
+            else query_value(rng)
+        r, took = fire(client, "GET", "/api/history", q, None)
+        check_response(r, f"GET /api/history {q!r:.300}", took)
+        if r.status_code == 200:
+            answered += 1
+            assert not any(e["event_type"].startswith(("presence.", "sensor.zones", "sensor.adapter", "node."))
+                           for e in r.json()["events"]), q
+    assert answered >= CALLS
+
+
 def test_large_limits_are_clamped(master, tmp_path):
     db, clients = session(master, tmp_path)
     v, a = clients["viewer"], clients["admin"]
     for path in ("/api/events?limit=1001", "/api/events?limit=10000000000000000000", "/api/summary?days=401",
                  "/api/digest?hours=73", "/api/rf?hours=169", "/api/rf?hours=1e999", "/api/rf?hours=nan",
-                 "/api/progress?days=100000", "/api/events?limit=0", "/api/events?limit=-5"):
+                 "/api/progress?days=100000", "/api/events?limit=0", "/api/events?limit=-5",
+                 f"/api/history?day={START:%Y-%m-%d}&limit=1001"):
         assert v.get(path).status_code == 422, path
     assert a.get("/api/audit?limit=2001").status_code == 422
     assert len(v.get("/api/events?limit=1000").json()) <= 1000
@@ -247,21 +286,35 @@ SEEDS = [
     ("POST", "/api/nodes/node-a/settings", {"adapters": {"node-a-sdr": {"enabled": False}}}),
     ("POST", "/api/nodes/node-a/settings", {"zones": {"node-a-cam": [{"name": "driveway", "polygon": SQUARE}]}}),
     ("POST", "/api/nodes/node-a/settings/revert", {"seq": 1}),
+    ("POST", "/api/alerts/rules", {"kind": "activity", "type": "vision.vehicle.entered", "zone": "driveway",
+                                   "days": [0, 4], "start": 1320, "end": 360, "source": "all", "cooldown": 30,
+                                   "enabled": True}),
+    ("POST", "/api/alerts/rules", {"kind": "system", "level": "error", "cooldown": 5, "enabled": True}),
+    ("PUT", "/api/alerts/quiet", {"quiet": {"start": 1320, "end": 420}}),
     ("POST", "/api/attention/ignore", {"id": "x", "hours": 24}),
     ("POST", "/api/attention/unignore", {"id": "x"}),
     ("POST", "/api/attention/maintenance", {"node": "node-a", "sensor": "node-a-cam", "minutes": 30}),
     ("POST", "/api/attention/maintenance/end", {"node": "node-a", "sensor": "node-a-cam"}),
     ("POST", "/api/walktests", {"node": "node-a", "sensor": "node-a-cam"}),
     ("POST", "/api/walktests/stop", {"node": "node-a", "sensor": "node-a-cam"}),
-    ("PUT", "/api/retention", {"standard": 30, "audit": 400}),
+    ("PUT", "/api/retention", {"standard": 120, "audit": 400}),
+    ("PUT", "/api/retention", {"standard": 30, "dry_run": True}),
+    ("PUT", "/api/retention", {"standard": 30, "audit": 400, "confirm": "retention", "expect": 0,
+                                "as_of": "NOW"}),
     ("POST", "/api/delete", {"confirm": "delete", "since": D0, "until": D1, "prefix": "rf."}),
     ("PUT", "/api/privacy/level", {"level": "standard", "dry_run": True}),
-    ("PUT", "/api/privacy/level", {"level": "minimal", "confirm": "level", "expect": 0}),
+    ("PUT", "/api/privacy/level", {"level": "minimal", "confirm": "level", "expect": 0,
+                                    "as_of": "NOW"}),
     ("POST", "/api/privacy/consent", {"node_id": "node-a", "sensor_id": "node-a-cam", "days": 30}),
     ("POST", "/api/privacy/consent/clear", {"node_id": "node-a", "sensor_id": "node-a-cam"}),
     ("POST", "/api/privacy/forget", {"since": D0, "until": D1, "sensor": "node-a-sdr", "zone": "driveway"}),
     ("POST", "/api/privacy/forget", {"since": D0, "until": D1, "confirm": "forget", "expect": 3}),
 ]
+
+
+def fresh(good: dict) -> dict:
+    """A seed with the time of its count: read when the test runs, not at import."""
+    return {**good, "as_of": format_ts(datetime.now(timezone.utc))} if "as_of" in good else good
 
 
 def mutate(rng: random.Random, value):
@@ -297,7 +350,7 @@ def test_near_valid_bodies(master, tmp_path, seed):
     db, clients = session(master, tmp_path)
     rng = random.Random(f"{SEED}{method}{path}{sorted(good)}")
     for _ in range(CALLS):
-        body = mutate(rng, good)
+        body = mutate(rng, fresh(good))
         before = table_dump(db)
         r, took = fire(clients["admin"], method, path, {}, body)
         label = f"{method} {path} body={json.dumps(body, default=str)[:300]}"
@@ -311,7 +364,7 @@ def test_seeds_are_accepted_when_unmutated(master, tmp_path):
     db, clients = session(master, tmp_path)
     ok = 0
     for method, path, good in SEEDS:
-        r, _ = fire(clients["admin"], method, path, {}, good)
+        r, _ = fire(clients["admin"], method, path, {}, fresh(good))
         assert r.status_code < 500, (path, r.text[:200])
         ok += r.status_code < 300
     assert ok >= 10

@@ -32,6 +32,16 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/logout"): "viewer",
     ("GET", "/api/me"): "viewer",
     ("GET", "/api/events"): "viewer",
+    ("GET", "/api/history"): "viewer",  # what only operators may see is left out (tests/test_event_history.py)
+    ("GET", "/api/history/choices"): "viewer",
+    ("GET", "/api/range"): "viewer",
+    ("GET", "/api/alerts"): "viewer",  # what only operators may see is left out (tests/test_alert_rules.py)
+    ("GET", "/api/alerts/history"): "viewer",
+    ("GET", "/api/alerts/choices"): "operator",
+    ("POST", "/api/alerts/rules"): "operator",
+    ("PUT", "/api/alerts/rules/{rule_id}"): "operator",
+    ("DELETE", "/api/alerts/rules/{rule_id}"): "operator",
+    ("PUT", "/api/alerts/quiet"): "operator",
     ("GET", "/api/summary"): "viewer",
     ("GET", "/api/digest"): "viewer",
     ("GET", "/api/progress"): "viewer",
@@ -68,6 +78,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/zones/suggestions"): "operator",
     ("GET", "/api/audit"): "admin",
     ("GET", "/api/retention"): "operator",
+    ("GET", "/api/setup"): "admin",
     ("PUT", "/api/retention"): "admin",
     ("GET", "/api/export"): "admin",
     ("POST", "/api/delete"): "admin",
@@ -81,12 +92,15 @@ ROUTES: dict[tuple[str, str], str] = {
 STATE_CHANGING = {k for k in ROUTES if k[0] not in ("GET", "HEAD")}
 # concrete URL for each pattern; query strings only where a parameter is required
 URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert",
-        "/api/nodes/{node}/settings": "/api/nodes/node-a/settings", "/api/export": f"/api/export?{RANGE}"}
+        "/api/nodes/{node}/settings": "/api/nodes/node-a/settings", "/api/export": f"/api/export?{RANGE}",
+        "/api/history": f"/api/history?{RANGE}", "/api/history/choices": f"/api/history/choices?{RANGE}",
+        "/api/alerts/rules/{rule_id}": "/api/alerts/rules/0123456789abcdef"}
 # a body the route cannot accept, so a call that gets past the role check never changes anything
 BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/privacy/consent": {},
           "/api/privacy/consent/clear": {}, "/api/privacy/level": {}, "/api/retention": {"standard": 0},
           "/api/walktests": {}, "/api/walktests/stop": {}, "/api/attention/ignore": {},
           "/api/attention/unignore": {}, "/api/attention/maintenance": {}, "/api/attention/maintenance/end": {},
+          "/api/alerts/rules": {}, "/api/alerts/rules/{rule_id}": {}, "/api/alerts/quiet": {},
           "/api/nodes/forget": {}, "/api/nodes/restore": {},
           "/api/nodes/{node}/settings": {}, "/api/nodes/{node}/settings/revert": {}}
 LEAKS = re.compile(r"Traceback|File \"|\.py\b|/home/|/tmp/|/data/|sqlite|Error:|node-a", re.I)
@@ -242,6 +256,9 @@ def test_static_mount_serves_only_the_dashboard_files(app):
 def test_error_bodies_carry_no_stack_trace_path_or_event_text(app):
     probes = [("GET", "/api/events?limit=abc"), ("GET", "/api/events?limit=0"), ("GET", "/api/summary?tz=Nope/Nope"),
               ("GET", "/api/summary?days=0"), ("GET", "/api/rf?source=x"), ("GET", "/api/export?since=x&until=y"),
+              ("GET", "/api/history"), ("GET", "/api/history?day=x"), ("GET", "/api/history?day=2026-01-01&cursor=x"),
+              ("GET", "/api/history/choices?day=2026-02-30"), ("GET", "/api/range?since=x"),
+              ("GET", "/api/export?day=2026-01-01&format=xls"),
               ("GET", "/api/export"), ("GET", "/api/nope"), ("POST", "/api/delete"), ("PUT", "/api/retention")]
     for role in ROLE_NAMES:
         c = client(app, role)
@@ -279,6 +296,13 @@ def test_a_viewer_never_gets_what_operators_only_may_see(app):
         assert not e["event_type"].startswith(("presence.", "sensor.zones", "sensor.adapter", "node.command",
                                                "node.status")), e["event_type"]
         assert "lat" not in e["metadata"] and "lon" not in e["metadata"]
+    day = f"day={START:%Y-%m-%d}"
+    for t in ("presence.enrolled_device", "sensor.zones", "sensor.adapter", "node.command", "node.status"):
+        got = v.get(f"/api/history?{day}&type={t}").json()
+        assert (got["events"], got["total"], got["more"]) == ([], 0, False), t
+    assert o.get(f"/api/history?{day}&type=sensor.adapter").json()["total"] > 0
+    offered = [t["name"] for t in v.get(f"/api/history/choices?{day}").json()["types"]]
+    assert offered and not any(t.startswith(("presence.", "sensor.zones", "sensor.adapter", "node.")) for t in offered)
     kinds = {e["event_type"] for e in o.get("/api/events?limit=1000").json()}
     assert "sensor.adapter" in kinds or "sensor.zones" in kinds  # the fixture has them: the filter is not vacuous
 

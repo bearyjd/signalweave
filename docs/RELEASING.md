@@ -5,9 +5,11 @@ the first run on `main` passed all four jobs (dependencies, test, stack, image; 
 
 1. Set `version` in `pyproject.toml` and note user-visible changes (event schema changes need a new
    schema version and a migration, see EVENT-SCHEMA.md).
+   If older code must not open a database that this version wrote, raise `SCHEMA_VERSION` in
+   `apps/core/signalweave_core/storage.py` (ADR-0026): `server_upkeep.py` then goes back through the backup.
 2. `ruff check .` and `pytest tests`.
 3. `tests/compose_smoke.sh` (with `BROKER_RESTART=1`), `tests/compose_secure_smoke.sh`,
-   `tests/compose_profiles_smoke.sh`, and `tests/dashboard_smoke.py` against a running API
+   `tests/compose_profiles_smoke.sh`, `tests/server_upkeep_smoke.sh` (upgrade, failed upgrade, rollback, restore), and `tests/dashboard_smoke.py` against a running API
    whose data includes vehicle arrivals (without any, it fails).
 4. Check for known vulnerabilities:
    `uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip`.
@@ -38,6 +40,13 @@ tests/compose_profiles_smoke.sh
 tests/container_plugin_smoke.sh
 tests/compose_plugin_smoke.sh
 ```
+
+### The version of an image
+The build argument `SW_VERSION` becomes the version that the API reports. `server_upkeep.py upgrade` and `signalweave_init.py` pass
+`<version in pyproject.toml>-<commit>`, with the time added for a tree with changes that are not committed. Other builds say `unknown`.
+In the Dockerfile a `RUN` stands between the `ARG` and the `ENV`: with podman 5.7.0 the `ENV` alone came from the build cache with the
+version of an earlier build. The image also has `scripts/core_snapshot.py`, so that a backup is made and checked by the tool
+that belongs to the database.
 
 ## arm64
 **The arm64 image is only partly verified**: it builds in GitHub CI under QEMU (2026-12-16); it has not been built or run here or on a Pi.
@@ -125,6 +134,38 @@ python scripts/check_hashes.py     # offline: every entry hashed, versions equal
 ```
 `scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. The image build with these
 files has **not been run**. 
+
+### SQLite in the image
+Core and the API are two processes on one SQLite file in WAL mode. SQLite 3.7.0 to 3.51.2 has the "WAL-reset" bug
+(https://sqlite.org/wal.html, fixed in 3.51.3, 3.50.7 and 3.44.6): if one process checkpoints at the instant another
+restarts the log, committed transactions can be lost or the file damaged. Checked on 2026-12-22:
+
+- The base image (Debian trixie) ships `libsqlite3-0` 3.46.1-7+deb13u2, which is **affected**. Debian has not
+  backported the fix: neither the package changelog nor its 15 patches mention it, and `walCheckpoint()` in the 3.46.1
+  source lacks the salt check that 3.51.3 added.
+- `scripts/sqlite_wal_race.py` (one process commits, one checkpoints without pause; far harsher than core and the API)
+  is the test. On 3.46.1 the script as committed damaged the database in 2 of 12 runs of 25 s, with a memory-backed
+  `/tmp` as below, on one amd64 machine under heavy load (load average about 80 on 20 cores). Two reviewers got 4 of 12
+  and 3 of 8 that way, and 0 of 12 and 0 of 6 without the memory-backed directory. An earlier version of the script,
+  not kept, hit it in 8 of 12. On 3.54.1 it was hit in none of 12 (this script) and none of 12 (the earlier one).
+
+So one clean run says little about a build of unknown state, for example a distribution's own backport: a run that hits
+the bug a sixth of the time needs about 17 clean repeats before a miss is under 5 % likely. The script fails every
+version without the upstream fix, whatever the run shows. Nothing links this bug to the restart entry in BACKLOG.md
+(events missing from core once, on 3.46.1): that failure was never reproduced, on either version.
+
+So the image installs Debian forky's `libsqlite3-0` 3.54.1-2 over it, fetched from snapshot.debian.org and checked by
+sha256 for amd64 and arm64 (`infrastructure/docker/fetch_sqlite.py`; the build fails on another hash or version, and
+`scripts/check_hashes.py` fails if the pin is missing or affected). The arm64 package was hashed, not run. Nothing
+updates this pin automatically: Dependabot does not know it, and Debian's security updates for trixie do not reach it.
+Look at https://tracker.debian.org/pkg/sqlite3 before a release. To move it, take the version, sha256 and `Depends` from
+the suite's `Packages` file (`Depends` must be met by the base image), the sha1 with `sha1sum` of the same file, and run:
+
+```bash
+podman run --rm --network none -v ./scripts:/s:ro --tmpfs /tmp signalweave:local python /s/sqlite_wal_race.py 60
+```
+Drop the pin when the base image's own SQLite has the fix. **Without containers** the host's SQLite is used: run the
+script there. An affected version matters where core and the API run; an edge has one process on its spool.
 
 ### GitHub actions
 Every action in `.github/workflows/` is pinned by full commit id with the tag in a trailing comment
