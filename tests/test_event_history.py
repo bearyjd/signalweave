@@ -335,6 +335,66 @@ def test_a_day_starts_at_local_midnight_not_at_midnight_utc(tmp_path, tz, since)
     assert ids(same["events"]) == ["first-second", "last-minute"]
 
 
+@pytest.mark.parametrize("tz, first, days", [
+    ("America/St_Johns", "2009-10-30", 5),   # 00:01 back to 23:01 of the day before
+    ("America/St_Johns", "2009-03-06", 5),   # 00:01 on to 01:01
+    ("America/Toronto", "1919-03-29", 4),    # 23:30 on to 00:30: midnight is inside the gap
+    ("America/Santiago", "2026-04-03", 4),   # 24:00 back to 23:00
+    ("America/Santiago", "2026-09-04", 4),   # 00:00 on to 01:00
+    ("America/Havana", "2026-10-30", 4),     # 01:00 back to 00:00: midnight twice, on one date
+    ("Pacific/Apia", "2011-12-28", 5),       # the 30th does not exist
+    ("Pacific/Kwajalein", "1969-09-29", 4),  # the 30th comes twice
+    ("Europe/Berlin", "2026-10-24", 3), ("UTC", "2026-03-02", 3)])
+def test_a_day_holds_no_instant_of_another_date_and_leaves_out_only_what_no_range_can_hold(tz, first, days):
+    z, first = ZoneInfo(tz), date.fromisoformat(first)
+    start = datetime(first.year, first.month, first.day, tzinfo=UTC) - timedelta(days=1)
+    stamps = [start + timedelta(seconds=30 * i) for i in range(2880 * (days + 2))]
+    by_day = {}
+    for t in stamps:
+        by_day.setdefault(t.astimezone(z).date(), []).append(t)
+    left_out = 0
+    for day in (first + timedelta(i) for i in range(days)):
+        since, until = local_midnight(day, z), local_midnight(day + timedelta(1), z, until=True)
+        inside, of_day = [t for t in stamps if since <= t < until], by_day.get(day, [])
+        assert set(inside) <= set(of_day), day
+        # the longest run without another date in it
+        runs = [[]]
+        for t in of_day:
+            if runs[-1] and t - runs[-1][-1] > timedelta(seconds=30):
+                runs.append([])
+            runs[-1].append(t)
+        assert inside == max(runs, key=len), day
+        left_out += len(of_day) - len(inside)
+    # one minute of the 1st and 59 minutes of the 31st, in steps of 30 s
+    assert left_out == (120 if (tz, first.month) == ("America/St_Johns", 10) else 0)
+
+
+def test_deleting_a_day_whose_midnight_came_twice_takes_nothing_of_the_day_before(tmp_path):
+    """St. John's on 1 November 2009: at 00:01 the clocks went back to 23:01 of 31 October."""
+    db, tz = str(tmp_path / "core.db"), "America/St_Johns"
+    core = CoreService(db)
+    made = {"before": "02:00", "first-pass": "02:30", "day-before-again": "03:00", "second-pass": "03:30"}
+    store(core, *[ev(datetime.fromisoformat(f"2009-11-01T{at}:00+00:00"), eid=f"the-{name}")
+                  for name, at in made.items()], now=datetime(2009, 11, 2, tzinfo=UTC))
+    core.close()
+    a = client(db, tmp_path, "admin", tz=tz)
+    span = a.get("/api/range?since=2009-11-01&until=2009-11-02").json()
+    assert (span["since"], span["until"]) == ("2009-11-01T03:30:00Z", "2009-11-02T03:30:00Z")
+    assert a.get("/api/range?since=2009-10-31&until=2009-11-01").json()["until"] == "2009-11-01T02:30:00Z"
+    both = a.get("/api/range?since=2009-10-31&until=2009-11-02").json()  # a range over both holds the mixed hour
+    assert both == {"timezone": tz, "since": "2009-10-31T02:30:00Z", "until": "2009-11-02T03:30:00Z"}
+    for day, want in (("2009-10-31", ["the-before"]), ("2009-11-01", ["the-second-pass"])):
+        listed = a.get(f"/api/history?day={day}").json()
+        assert ids(listed["events"]) == want and listed["total"] == 1
+        assert ids(map(json.loads, a.get(f"/api/export?day={day}").text.splitlines())) == want
+    span = {k: span[k] for k in ("since", "until")}
+    # the events were received a day later, by which Forget would match them too: so only the deletion by event time
+    out = a.post("/api/delete", json={**span, "confirm": "delete"}, headers=H).json()
+    assert out == {"removed": 1}
+    left = a.get("/api/history", params={"since": both["since"], "until": both["until"]}).json()["events"]
+    assert ids(left) == ["the-before", "the-first-pass", "the-day-before-again"]
+
+
 def test_days_and_ranges_that_make_no_sense_are_refused(tmp_path):
     c = client(str(tmp_path / "core.db"), tmp_path)
     day = "day=2026-03-03"

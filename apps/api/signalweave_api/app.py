@@ -290,18 +290,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     # -- event history: any past range, filtered, paged, exported ------------
     SOURCES = {"all": None, "real": False, "simulated": True}
 
-    def midnight(day: str, z: ZoneInfo, plus: int = 0) -> str:
+    def midnight(day: str, z: ZoneInfo, plus: int = 0, *, until: bool = False) -> str:
         try:
-            return format_ts(local_midnight(date.fromisoformat(day) + timedelta(plus), z))
+            return format_ts(local_midnight(date.fromisoformat(day) + timedelta(plus), z, until=until))
         except (ValueError, OverflowError):
             raise HTTPException(422, "no such day") from None
 
     def period(day: Day = None, since: Text = None, until: Text = None,
                tz_override: str | None = Query(None, alias="tz")) -> tuple[str, str, ZoneInfo]:
-        """`day`: a calendar day of the time zone (23 or 25 hours when the clocks change); or `since` and `until`."""
+        """`day`: a calendar day of the time zone (23 or 25 hours when the clocks change, never an instant of another
+        date, see `local_midnight`); or `since` and `until`."""
         z = zone(tz_override)
         if day is not None and since is None and until is None:
-            return midnight(day, z), midnight(day, z, 1), z
+            return midnight(day, z), midnight(day, z, 1, until=True), z
         if day is not None or since is None or until is None:
             raise HTTPException(422, "give a day, or since and until")
         return ts(since), ts(until), z
@@ -314,9 +315,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/range")
     def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
                   who=Depends(viewer)):
-        """The instants two calendar days start in the time zone, for the forms that take dates."""
+        """The instants a range starts and ends that begins with the day `since` and ends before the day `until`, for
+        the forms that take dates. It holds no instant of a day outside, also where midnight comes twice."""
         z = zone(tz_override)
-        return {"timezone": str(z), "since": since and midnight(since, z), "until": until and midnight(until, z)}
+        return {"timezone": str(z), "since": since and midnight(since, z),
+                "until": until and midnight(until, z, until=True)}
 
     @app.get("/api/history")
     def event_history(limit: int = Query(100, ge=1, le=1000), order: str = Query("asc", pattern="^(asc|desc)$"),
