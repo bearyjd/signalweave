@@ -617,11 +617,12 @@ def test_a_reader_between_pages_holds_nothing_open(tmp_path):
         next(batches)
 
 
-def test_a_whole_export_of_events_with_very_high_arrival_numbers_is_not_called_broken(tmp_path):
+@pytest.mark.parametrize("above", [4_000_000_000, 2**62])  # its square, and the sum of two, do not fit in 64 bits
+def test_a_whole_export_of_events_with_very_high_arrival_numbers_is_not_called_broken(tmp_path, above):
     core = CoreService(str(tmp_path / "core.db"))
     store(core, *[ev(DAY + timedelta(minutes=i), eid=f"event-{i:03d}") for i in range(4)])
-    with core.db:  # its square does not fit in 64 bits
-        core.db.execute("UPDATE events SET rowid = rowid + 4000000000")
+    with core.db:
+        core.db.execute("UPDATE events SET rowid = rowid + ?", (above,))
     assert [len(b) for b in history.batches(core, ALL, 3)] == [3, 1]
 
 
