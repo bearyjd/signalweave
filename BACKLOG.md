@@ -863,6 +863,18 @@
 - [x] The whole suite runs on PostgreSQL 16 without failures (`SUITE=1 tests/postgres_run.sh`). Two cases of
   `test_an_event_that_is_itself_bad_is_still_rejected_and_acknowledged` had failed because PostgreSQL can store those lab events; they are accepted there.
 
+### Outside review, dashboard (2026-12-23)
+- [x] A form sends what it showed when its button was pressed, and confirmations name it: alert rules, retention days, zones (the camera is named and
+  locked while its zones are edited), deletion of simulated events, consent deadlines, sign-in.
+- [x] An older answer is no longer drawn over a newer one in any part of the Overview, in Admin, in the simulated-data line or in the node diagnostic.
+- [x] A failed alert check or another time zone no longer brings back a dismissed banner; banners stay as they were at the last check that worked.
+- [x] The page's idea of the server's time is not moved by a slow answer and follows a server clock that was set. It can be up to about 2 s off.
+- [x] Corrected: the busy share of a radio reading is of the band, not of the time; a chart without arrivals has 0 as its most in a day; History does
+  not say "all listed" while there are more events.
+- [x] The keyboard-focus check compares pictures and notices an indicator that is not drawn; empty tables no longer count as listed.
+- [ ] The overlap guards on the walk test, zones, presence, strips and the privacy card, and on the pending-command poll, have no browser check of their own.
+- [ ] After a failed Admin load the poll for a waiting command stops until the view is loaded again.
+
 ### Outside review, storage and API (2026-12-23)
 - [x] A damaged spool is never parted from its journal; a clock correction moves all loss times in one commit; an export that lost unread events to a
   deletion or sweep breaks off and is recorded as incomplete; audit records keep a typed filter only if it is a known name; shortening retention
