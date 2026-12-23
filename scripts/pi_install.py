@@ -517,29 +517,25 @@ def change_sensor(root, node, service, words, settings):
         return done.stdout.rstrip()
     if words == ["list"]:
         return firstrun()
-    begun = root / "sensor-change"  # there while a change is not finished: its words, never its settings
     before, since, tried = config.read_bytes(), time.time(), False
     try:
-        resumed = begun.is_file() and begun.read_text() == json.dumps(words)
         try:
-            if not resumed:
-                replace(begun, json.dumps(words).encode())
             firstrun()
-        except ValueError:
-            if not resumed or words[0] != "remove" or not configured(root) or any(
-                    a["id"] == words[1] for a in configured(root)):
-                raise  # else it is gone already: this same command was cut off between here and the restart
+        except ValueError as exc:
+            if not outdated(root):
+                raise
+            # perhaps an earlier change that was cut off before its restart. Said, not guessed at
+            raise ValueError(f"{exc}. Also, the node has not read its newest settings yet. To apply them, on the Pi: "
+                             f"systemctl --user restart {service}") from None
         validate(root, current, node)
         tried = True
         restart(service)
     except BaseException:
         if config.read_bytes() != before:
             replace(config, before)
-        begun.unlink(missing_ok=True)
         if tried:
             restart(service)
         raise
-    begun.unlink(missing_ok=True)
     time.sleep(SENSOR_S)  # a device that is not there is noticed when it is first used
     said = troubles(service, 50, since)
     return (f"{words[1]} is changed and the node runs again. Whether the device works shows on the dashboard, under "
