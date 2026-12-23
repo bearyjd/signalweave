@@ -12,13 +12,17 @@ wording, by core's receipt clock. It is a reading of what is stored, not a log o
   first of all: from then back a node counts as silent only if one of its sensors should have reported.
 * A forgotten node is not listed, but its reports still show that the server was receiving.
 * A problem that began before `since` counts from its first report after it.
+* A viewer's list is read from the sensors' health reports alone: when a status report came is for operators, and the
+  end of a silence would tell it. So a node whose sensors are all quiet is listed as that, whether or not it was off.
 * What maintenance covered from the moment it would have been raised to its end is left out (from the audit log).
 """
 from __future__ import annotations
 
 import json
+from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from itertools import accumulate
+from typing import Any, Iterable
 
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import redact
@@ -27,6 +31,9 @@ from .attention import TEXT, Thresholds, _health_cause, issue_id
 from .service import DEFAULT_RETENTION, CoreService
 
 NOTHING_CAME = "No node's reports were received. Either the server was not receiving, or every node was silent."
+# a viewer is not told that there were status reports, so not that there were none either
+NODE_QUIET = "No sensor of this node was reporting."
+ALL_QUIET = "No sensor of any node was reporting. Either the server was not receiving, or every sensor was silent."
 BAD = ("failed", "degraded")  # a sensor that fails says so once and is then not heard until it recovers
 REPORTS = ("sensor.health", "node.status")
 Span = tuple[datetime, datetime]
@@ -34,8 +41,26 @@ EDGE = timedelta(hours=1)  # a deleted range is in event time, a gap in receipt 
 FIRST, LAST = datetime(1900, 1, 1, tzinfo=timezone.utc), datetime(9000, 1, 1, tzinfo=timezone.utc)
 
 
-def _overlap(a: Span, spans: list[Span]) -> timedelta:
-    return sum((max(timedelta(0), min(a[1], e) - max(a[0], s)) for s, e in spans), timedelta(0))
+def _us(at: datetime) -> int:
+    return (at - FIRST) // timedelta(microseconds=1)
+
+
+class _Spans:
+    """Spans in any order, to ask how much of another they cover without looking at each: a site that drops out often
+    has as many gaps of each node as of the server. Where spans overlap each other, each counts."""
+
+    def __init__(self, spans: Iterable[Span]):
+        spans = [(_us(s), _us(e)) for s, e in spans if s < e]
+        self._ends = [(at, [0, *accumulate(at)]) for at in (sorted(s for s, _ in spans), sorted(e for _, e in spans))]
+
+    def _before(self, at: int) -> int:
+        """How much of the spans lies before `at`."""
+        started, ended = (n * at - total[n] for times, total in self._ends for n in (bisect_right(times, at),))
+        return started - ended
+
+    def overlap(self, span: Span) -> timedelta:
+        a, b = map(_us, span)
+        return timedelta(microseconds=self._before(b) - self._before(a) if a < b else 0)
 
 
 def readable_from(core: CoreService, since: datetime, now: datetime) -> tuple[datetime, datetime]:
@@ -83,14 +108,18 @@ def _audited(core: CoreService, since: datetime) -> tuple[dict[tuple[str, str], 
     return maint, gone
 
 
-def past_problems(core: CoreService, since: datetime, now: datetime, standing: list[dict]) -> list[dict[str, Any]]:
+def past_problems(core: CoreService, since: datetime, now: datetime, standing: list[dict], *,
+                  viewer: bool = False) -> list[dict[str, Any]]:
     """Problems raised from `since` on that are over, in the shape of the list's issues, with `until`. `standing`: the
-    issues on the list, which are not repeated."""
+    issues on the list, which are not repeated. `viewer`: nothing in it depends on a status report."""
     th = Thresholds()
     stale, flap = timedelta(seconds=th.stale_after_s), th.flap_gap_s
     forgotten = core.forgotten_nodes()
     since, statuses_from = readable_from(core, since, now)
-    maint, gone = _audited(core, since)
+    if viewer:
+        statuses_from = LAST  # as if all had expired
+    maint, deleted = _audited(core, since)
+    gone = _Spans(deleted)
     still = {i["id"]: parse_ts(i["first_seen"]) for i in standing}
     out: list[dict[str, Any]] = []
 
@@ -112,19 +141,22 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
     # receipts, each with whether a silence after it means something: another report was due and would be stored
     heard: dict[str, list[tuple[datetime, bool]]] = {}
     everyone: list[tuple[datetime, bool]] = []
-    up: dict[str, set[str]] = {}  # sensors of the listed nodes that were not bad when last heard: these keep reporting
+    # sensors of the listed nodes that were neither bad nor switched off when last heard: these keep reporting
+    up: dict[str, set[str]] = {}
     simulated: dict[str, bool] = {}
     reports: dict[tuple[str, str], list[tuple]] = {}
     for node, sensor, kind, received, st, err, synthetic in core.db.execute(
             f"SELECT node_id, sensor_id, event_type, received_at, {state}, {error}, synthetic FROM events "
             f"WHERE retention IN ({kinds}) AND substr(received_at, 1, 19)>=? "
             "AND event_type IN ('sensor.health', 'node.status') ORDER BY rowid", (format_ts(since)[:19],)):
+        if viewer and kind == "node.status":
+            continue
         at = parse_ts(received)
         if node not in forgotten:
             mine = up.setdefault(node, set())
             if kind == "sensor.health":
                 reports.setdefault((node, sensor), []).append((at, st, err, bool(synthetic)))
-                (mine.discard if st in BAD else mine.add)(sensor)
+                (mine.discard if st in BAD or st == "disabled" else mine.add)(sensor)
             simulated[node] = bool(synthetic)
             heard.setdefault(node, []).append((at, at >= statuses_from or bool(mine)))
         everyone.append((at, bool(up) if at >= statuses_from else any(up.values())))
@@ -137,13 +169,16 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
         return [(a, b) for (a, due), (b, _) in zip(times, times[1:], strict=False) if due and b - a > stale]
     nothing = gaps(sorted(everyone, key=lambda r: r[0]))
     silent = {node: gaps(times) for node, times in heard.items()}
+    unheard, quiet_in = _Spans(nothing), {node: _Spans(spans) for node, spans in silent.items()}
     for a, b in nothing:
-        if not _overlap((a, b), gone):
-            add("", "", "ingest_silent", a + stale, (a + stale, b), all(simulated.values()), NOTHING_CAME)
+        if not gone.overlap((a, b)):
+            add("", "", "ingest_silent", a + stale, (a + stale, b), all(simulated.values()),
+                ALL_QUIET if viewer else NOTHING_CAME)
     for node, spans in silent.items():
         for a, b in spans:
-            if (b - a) - _overlap((a, b), nothing) > stale and not _overlap((a, b), gone):
-                add(node, "", "node_offline", a + stale, (a + stale, b), simulated[node])
+            if (b - a) - unheard.overlap((a, b)) > stale and not gone.overlap((a, b)):
+                add(node, "", "node_offline", a + stale, (a + stale, b), simulated[node],
+                    NODE_QUIET if viewer else None)
 
     for (node, sensor), rows in reports.items():
         episode: dict[str, Any] | None = None
@@ -169,8 +204,8 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
                         close(episode)
                         episode = None
                 quiet = timedelta(seconds=span)
-                if (not bad and before[1] != "disabled" and quiet > stale and not _overlap((was, at), gone)
-                        and quiet - _overlap((was, at), silent[node]) > stale):
+                if (not bad and before[1] != "disabled" and quiet > stale and not gone.overlap((was, at))
+                        and quiet - quiet_in[node].overlap((was, at)) > stale):
                     add(node, sensor, "no_data", was + stale, (was + stale, at), synthetic)
             if st in BAD:
                 if episode is None:
