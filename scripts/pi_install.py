@@ -493,7 +493,9 @@ def describe(s):
 
 def had(path, sensor):
     """Whether this file has a block for the sensor, also if it is no valid TOML."""
-    return path.is_file() and re.search(rf'(?m)^id\s*=\s*"{re.escape(sensor)}"', path.read_text()) is not None
+    text = path.read_text(errors="replace") if path.is_file() else ""
+    return any(re.search(rf'(?m)^id\s*=\s*"{re.escape(sensor)}"', block)
+               for block in re.split(r"(?m)^(?=\[\[adapter\]\])", text)[1:])
 
 
 def change_sensor(root, node, service, words, settings):
@@ -522,13 +524,15 @@ def change_sensor(root, node, service, words, settings):
         return done.stdout.rstrip()
     if words == ["list"]:
         return firstrun()
-    # removed already by a command that was cut off before the restart: the copy from before still has the sensor
-    done = words[0] == "remove" and outdated(root) and words[1] not in {a["id"] for a in configured(root)} and \
-        had(root / "edge.toml.bak", words[1])
     before, since, tried = config.read_bytes(), time.time(), False
     try:
-        if not done:
+        try:
             firstrun()
+        except ValueError:
+            # removed already by a command that was cut off before the restart: the copy from before still has it
+            if words[0] != "remove" or not outdated(root) or had(config, words[1]) or not had(
+                    root / "edge.toml.bak", words[1]):
+                raise
         validate(root, current, node)
         tried = True
         restart(service)

@@ -492,6 +492,19 @@ def test_remove_does_not_start_a_node_in_vain(installer):
     assert not calls
 
 
+def test_a_repair_does_not_depend_on_the_copy(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    policy = root / "edge.toml"
+    broken = policy.read_text().replace('id = "wx"', 'id = "wx"\nplace = "open')
+    args.action, args.words = "sensor", ["remove", "wx"]
+    for copy in (b'[node]\nid = "wx"\n', b"\xff\xfe broken"):  # the node's own id is no sensor
+        policy.write_text(broken)
+        (root / "edge.toml.bak").write_bytes(copy)
+        pi.install(args)
+        assert "sim-weather" not in policy.read_text()
+
+
 def test_a_queue_that_a_start_sets_aside_is_not_removed(installer):
     pi, args, root, calls = installer
     active(pi, args)

@@ -1,5 +1,6 @@
 """W11: operations metrics, the Home Assistant bundle, baseline drift, the learned RF baseline, restart-loop advisory.
 Synthetic or generated numbers only; the RF baseline is experimental and makes no claim about hardware."""
+import hashlib
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -202,7 +203,7 @@ def test_an_unknown_cause_never_becomes_a_label():
 # -- Home Assistant -------------------------------------------------------------------------------------
 def say(core, node, sensor, kind, when, meta, synthetic=True):
     e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=when, adapter="a", synthetic=synthetic,
-                   event_id=f"ops-{abs(hash((node, sensor, kind, when.isoformat()))):016x}", metadata=meta)
+                   event_id=hashlib.sha256(repr((node, sensor, kind, when)).encode()).hexdigest()[:32], metadata=meta)
     assert core.ingest(json.dumps(e.to_dict()), when) == "accepted"
 
 
