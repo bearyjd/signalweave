@@ -810,7 +810,7 @@ Exit status 0: done. 1: refused, failed or interrupted, and the server is as it 
 Core and the dashboard stop while the files are copied (seconds for a small database); the broker keeps running, and the nodes keep
 what core has not confirmed. After a kill or a full disk the journal of the database can end in the middle of an entry. If nothing shows
 that this entry was never confirmed, no backup is made and the reason starts with `INCOMPLETE`: follow
-[Database damaged](PI-OPERATIONS.md#database-damaged). If a step fails, or you press Ctrl-C or lose the SSH session, the unfinished copy is removed and the
+[Database damaged](PI-OPERATIONS.md#database-damaged). The `-shm` file beside the database is what shows it, so never delete it. If a step fails, or you press Ctrl-C or lose the SSH session, the unfinished copy is removed and the
 server started again. A step that stops or starts containers is finished first, so this can take until the server is healthy
 (`--wait`, 180 seconds at most by default); press Ctrl-C once and wait for the prompt. If
 the script itself is killed (`kill -9`, power loss) nothing starts the server again: use the command under "After a host reboot". The

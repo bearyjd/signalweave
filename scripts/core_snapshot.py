@@ -175,24 +175,26 @@ def _wal_sum(data: bytes, order: str, a: int, b: int) -> tuple[int, int]:
 
 def _wal_index(path: Path | None, salts: bytes) -> int | None:
     """How many frames of the journal with these salts were committed, by the header of its index (-shm). SQLite
-    writes it after the last frame of a transaction and before it reports the commit. None if it does not say."""
+    writes it after the last frame of a transaction and before it reports the commit, so in the first transaction of
+    a new journal it says 0, with other salts. None if it does not say."""
     try:
         with path.open("rb") as f:
             head, again = f.read(48), f.read(48)
     except (OSError, AttributeError):
         return None
-    if len(head) < 48 or head != again or head[32:40] != salts or \
+    if len(head) < 48 or head != again or struct.unpack_from("=I", head)[0] != 3007000 or \
             _wal_sum(head[:40], "=", 0, 0) != struct.unpack("=2I", head[40:]):
         return None
-    return struct.unpack_from("=I", head, 16)[0]
+    frames = struct.unpack_from("=I", head, 16)[0]
+    return frames if head[32:40] == salts or not frames else None
 
 
 def read_wal(path: Path, index: Path | None = None) -> tuple[int, int | None, bool]:
     """(transactions SQLite will bring in, finished ones it will leave out or None if it cannot tell, whether an
     unfinished one is at the end). SQLite drops everything from the first bad checksum on and says nothing
-    (https://www.sqlite.org/fileformat2.html#the_write_ahead_log). A last frame that is cut off and ends a transaction
-    was either never written whole (a full disk, a kill), and then nobody was told that it is stored, or it was cut
-    off later. Only `index`, the -shm file, can tell the two apart."""
+    (https://www.sqlite.org/fileformat2.html#the_write_ahead_log). Frames after the last commit belong either to a
+    transaction that was never committed (a full disk, a kill, a change of mind), and then nobody was told that it is
+    stored, or to one whose end was cut off later. Only `index`, the -shm file, can tell the two apart."""
     with path.open("rb") as f:
         head = f.read(32)
         if not head:
@@ -204,13 +206,12 @@ def read_wal(path: Path, index: Path | None = None) -> tuple[int, int | None, bo
         total = _wal_sum(head[:24], order, 0, 0)
         if magic & ~1 != 0x377F0682 or total != tuple(stated) or not 512 <= size <= 65536 or size & (size - 1):
             return 0, None, False
-        good, kept, lost, unfinished, torn, number, last = True, 0, 0, False, False, 0, 0
+        good, kept, lost, unfinished, number, last = True, 0, 0, False, 0, 0
         while frame := f.read(24 + size):
             number += 1
             if len(frame) < 24 + size:
                 old = len(frame) >= 16 and frame[8:12] != head[16:20] and frame[12:16] != head[20:24]
-                torn = not old and (len(frame) < 8 or frame[4:8] != bytes(4))
-                unfinished = True
+                unfinished = unfinished or not old
                 break
             page, commit, s1, s2, *stated = struct.unpack(">6I", frame[:24])
             if good:
@@ -222,7 +223,7 @@ def read_wal(path: Path, index: Path | None = None) -> tuple[int, int | None, bo
             elif s1 == salt1 or s2 == salt2:  # else it is left from before the journal was last started over
                 lost, unfinished = lost + (commit > 0), unfinished or commit == 0
     stored = _wal_index(index, head[16:24])
-    if not lost and (torn and stored != last or stored is not None and stored > last):
+    if not lost and (unfinished and stored != last or stored is not None and stored > last):
         lost = None
     return kept, lost, unfinished
 
@@ -240,7 +241,8 @@ def work_copy(path: Path, tmp: Path) -> tuple[Path, list[str], list[str]]:
     if "-wal" in present:
         _, lost, unfinished = read_wal(Path(str(copy) + "-wal"), Path(str(path) + "-shm"))
         if lost is None:
-            doubts.append("the journal (-wal) or its end cannot be read: what was stored last may be missing")
+            doubts.append("the journal (-wal) or its end cannot be read: what was stored last may be missing" + (
+                "" if "-shm" in present else ". Copy the -shm file along if there is one: it can settle this"))
         elif lost:
             doubts.append(f"the journal (-wal) is damaged: {lost} transactions that were stored in it are missing")
         elif unfinished:
