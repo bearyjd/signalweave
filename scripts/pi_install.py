@@ -1,4 +1,11 @@
-"""Install a SignalWeave edge under the current Linux account. See docs/PI-OPERATIONS.md."""
+"""Install and look after a SignalWeave edge under the current Linux account.
+
+`scripts/pi_deploy.py` on the workstation sends this file to the Pi and runs it there (docs/INSTALL.md). An installed
+node has its own copy, for use on the Pi itself:
+
+    cd ~/.local/share/signalweave/<node>
+    python3 -I current/scripts/pi_install.py status --node <node>        # also: check, logs, sensor, rollback, remove
+"""
 from __future__ import annotations
 
 import argparse
@@ -11,6 +18,8 @@ import platform
 import pwd
 import re
 import shutil
+import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -24,6 +33,28 @@ PARTS = ("apps/edge", "packages/event-schema", "packages/plugin-sdk", "packages/
          "adapters/gps", "adapters/environment", "adapters/sdr", "adapters/vision")
 NODE = re.compile(r"[a-z][a-z0-9-]{0,40}")
 RELEASE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}")
+# what the edge needs from the package index, by the versions and hashes the container image uses. Debian 13 has an
+# older jsonschema and Raspberry Pi OS comes without paho-mqtt.
+LOCK = "infrastructure/docker/requirements-vision.txt"
+NEEDS = ("attrs", "jsonschema", "jsonschema-specifications", "paho-mqtt", "referencing", "rpds-py", "typing-extensions")
+VISION = ("flatbuffers", "numpy", "onnxruntime", "opencv-python-headless", "packaging", "protobuf")
+MODEL = "yolox_nano.onnx"
+NOT_CONNECTED = 3  # exit status: installed and running, but the server has not confirmed an event yet
+DELIVERY_S = 60
+SENSOR_S = 10
+MOVED = ("refusing to redirect an enrolled node: it was installed for another server address or port. If the same "
+         "server moved, add --server-moved")
+NO_VISION = "Install this node again with --vision (docs/INSTALL.md, Camera)"
+MIN_FREE_MIB = {False: 300, True: 1000}  # with the camera packages or without
+
+
+class Undelivered(ValueError):
+    """The node holds events that the server has not confirmed."""
+
+
+class BadConfig(ValueError):
+    """The node would not start. The reason may repeat a part of edge.toml, such as a camera's address with its
+    password, so it goes to the person at the terminal and never to the log."""
 
 
 def check_node(name):
@@ -132,6 +163,8 @@ def runtime(root, release, node, *, initial_address=None):
                PYTHONDONTWRITEBYTECODE="1", SW_MQTT_HOST=cfg["broker"], SW_MQTT_PORT=str(cfg["port"]),
                SW_NODE_ID=node, SW_MQTT_USER=node, SW_MQTT_PASSWORD_FILE=str(root / "mqtt.password"),
                SW_MQTT_CAFILE=str(root / "ca.crt"), SW_SPOOL_PATH=str(root / "spool.db"))
+    if (root / "command.key").is_file():  # the dashboard may change this node's settings (--remote-settings)
+        env.update(SW_COMMAND_KEY_FILE=str(root / "command.key"), SW_REMOTE_STATE=str(root / "remote.json"))
     return python, env
 
 
@@ -149,8 +182,14 @@ if cfg.node_id != sys.argv[2] or cfg.clock != 'real' or cfg.profile != 'producti
     raise ValueError('node identity, real clock and production privacy are required')
 build_adapters(cfg)
 """
-    subprocess.run([python, "-P", "-c", code, str(root / "edge.toml"), node], cwd=root, env=env,
-                   check=True, capture_output=True, timeout=45)
+    done = subprocess.run([python, "-P", "-c", code, str(root / "edge.toml"), node], cwd=root, env=env,
+                          capture_output=True, text=True, timeout=90)
+    if done.returncode:
+        why = (done.stderr.strip().splitlines() or ["no reason given"])[-1]
+        missing = re.search(r"No module named '([A-Za-z0-9_.]+)'", why)
+        if missing:
+            raise ValueError(f"the Python environment lacks {missing[1]}. Leave out --python to have one made")
+        raise BadConfig(f"the node would not start with this edge.toml: {why[:300]}")
 
 
 def check_settings(args):
@@ -160,6 +199,35 @@ def check_settings(args):
         raise ValueError("a broker and valid TLS port are required")
 
 
+def locked(text, names):
+    """The blocks of a hash-pinned requirements file for `names`, which all have to be in it."""
+    blocks = dict(re.findall(r"(?m)^([a-z0-9][a-z0-9._-]*)==((?:[^\n]*\\\n)*[^\n]*)", text))
+    missing = [n for n in names if n not in blocks]
+    if missing:
+        raise ValueError("the list of packages lacks " + ", ".join(missing))
+    return "".join(f"{n}=={blocks[n]}\n" for n in names)
+
+
+def packages(args):
+    """What this release installs from the package index, as text for its record; None with an own interpreter."""
+    if args.python or args.wheels:
+        return None
+    return locked((SOURCE / LOCK).read_text(), NEEDS + (VISION if args.vision else ()))
+
+
+def fill(python, dest, wanted):
+    """Install the pinned packages into the release's own environment."""
+    listing = dest / "requirements.txt"
+    listing.write_text(wanted)
+    done = subprocess.run([python, "-m", "pip", "install", "--quiet", "--no-input", "--disable-pip-version-check",
+                           "--only-binary=:all:", "--require-hashes", "-r", str(listing)],
+                          capture_output=True, text=True, timeout=1800)
+    if done.returncode:
+        said = [line for line in done.stderr.splitlines() if line.startswith("ERROR:")]
+        raise ValueError("the Python packages could not be installed. The Pi needs internet access for this step, or "
+                         "use --wheels (docs/INSTALL.md). pip said: " + (said or ["nothing"])[-1][:300])
+
+
 def stage(root, args):
     dest = root / "releases" / args.release
     if dest.is_symlink() or dest.parent.is_symlink():
@@ -167,6 +235,9 @@ def stage(root, args):
     files = list(source_files())
     python = str(args.python.absolute()) if args.python else str(dest / "venv/bin/python")
     cfg = {"broker": args.broker, "port": args.port, "python": python, "source": source_digest(SOURCE, files)}
+    wanted = packages(args)
+    if wanted:
+        cfg["packages"] = hashlib.sha256(wanted.encode()).hexdigest()
     if dest.exists():
         if json.loads((dest / "runtime.json").read_text()) != cfg:
             raise ValueError("release already exists with different content or settings")
@@ -181,11 +252,13 @@ def stage(root, args):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
         if not args.python:
-            venv.create(dest / "venv", with_pip=bool(args.wheels), system_site_packages=True)
+            venv.create(dest / "venv", with_pip=True, system_site_packages=True)
             if args.wheels:
-                subprocess.run([python, "-m", "pip", "install", "--no-index", "--only-binary=:all:",
+                subprocess.run([python, "-m", "pip", "install", "--quiet", "--no-index", "--only-binary=:all:",
                                 "--find-links", str(args.wheels.absolute()), "paho-mqtt>=2", "jsonschema>=4.20"],
                                check=True)
+            else:
+                fill(python, dest, wanted)
         replace(dest / "runtime.json", json.dumps(cfg).encode())
     except BaseException:
         shutil.rmtree(dest)
@@ -194,6 +267,254 @@ def stage(root, args):
 
 def systemctl(*args):
     subprocess.run(["systemctl", "--user", *args], check=True, timeout=60)
+
+
+def quiet(*command, timeout=20):
+    """(exit status, standard output) of a command that only reads; a missing program is status 127."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        return done.returncode, done.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return 127, ""
+
+
+def broker_problem(broker, port, cafile):
+    """Why this machine cannot use the broker, or None: name, connection and certificate; it does not sign in."""
+    try:
+        context = ssl.create_default_context(cafile=str(cafile))
+        with socket.create_connection((broker, port), timeout=8) as raw, \
+                context.wrap_socket(raw, server_hostname=broker):
+            return None
+    except socket.gaierror:
+        return f"this machine cannot find {broker}. Use the server's IP address, or a name your router knows"
+    except ssl.SSLCertVerificationError as exc:
+        if "expired" in str(exc) or "not yet valid" in str(exc):
+            return "the server's certificate is not valid at this time. Check the clock on both machines"
+        if "mismatch" in str(exc) or "doesn't match" in str(exc):
+            return (f"the server's certificate is not made out for {broker}. On the server run "
+                    f"python3 scripts/signalweave_init.py --host {broker} --reissue-certs")
+        return "the server's certificate does not belong to this ca.crt. Copy the current one from the server"
+    except ConnectionRefusedError:
+        return f"nothing answers at {broker} port {port}. Is the server running, and is the port right?"
+    except OSError:
+        return f"no connection to {broker} port {port}. Check the address, the network and the server's firewall"
+
+
+def check(args, cafile=None):
+    """What an installation needs, as (state, text, what to do): "ok", "warn" or "stop". Changes nothing."""
+    out = []
+
+    def item(good, text, do="", otherwise="stop"):
+        out.append(("ok" if good else otherwise, text, "" if good else do))
+    item(sys.version_info >= (3, 11), f"Python {platform.python_version()}", "Python 3.11 or later is needed: use "
+         "Raspberry Pi OS of 2023 (Bookworm) or later")
+    item(quiet("systemctl", "--user", "show-environment")[0] == 0, "service manager for this account",
+         "sign in over SSH as the account itself, not through su or sudo")
+    if not args.python:
+        try:
+            import ensurepip  # noqa: F401
+            has = True
+        except ImportError:
+            has = False
+        item(has, "Python virtual environments", "run: sudo apt install python3-venv")
+    free, need = shutil.disk_usage(Path.home()).free // 2**20, MIN_FREE_MIB[bool(args.vision)]
+    item(free >= need, f"{free} MiB free", f"free at least {need} MiB")
+    item(probe()["linger"], "starts by itself after a reboot", "run on the Pi: sudo loginctl enable-linger "
+         + pwd.getpwuid(os.getuid()).pw_name, "warn")
+    synced = quiet("timedatectl", "show", "-p", "NTPSynchronized", "--value")[1]
+    item(synced != "no", "clock is set from the network", "the clock is not synchronised yet: events would carry a "
+         "wrong time. Look at: timedatectl", "warn")
+    if args.broker and cafile:
+        why = broker_problem(args.broker, args.port, cafile)
+        item(why is None, f"server {args.broker} port {args.port}", why)
+    return out
+
+
+def shown(items):
+    mark = {"ok": "  ok    ", "warn": "  note  ", "stop": "  STOP  "}
+    return "\n".join(mark[state] + text + (f": {do}" if do else "") for state, text, do in items)
+
+
+def spool_state(root):
+    """(newest row, rows not confirmed, newest confirmed row) of the node's queue; zeros if there is none."""
+    path = root / "spool.db"
+    if not path.is_file():
+        return 0, 0, 0
+    with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+        return tuple(n or 0 for n in db.execute(
+            "SELECT MAX(seq), SUM(sent=0), MAX(CASE WHEN sent=1 THEN seq END) FROM spool").fetchone())
+
+
+def last_confirmed(root):
+    """Seconds since the newest event that the server confirmed was sent; None if there is none."""
+    with contextlib.suppress(sqlite3.Error, OSError, TypeError, ValueError), \
+            contextlib.closing(sqlite3.connect(f"{(root / 'spool.db').as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+        sent = db.execute("SELECT MAX(published_at) FROM spool WHERE sent=1").fetchone()[0]
+        return max(0, round(time.time() - float(sent)))
+
+
+def log_lines(service, lines, since=None):
+    """The node's log. `journalctl --user` shows nothing on Raspberry Pi OS, whose journal is kept in memory."""
+    when = ["--since", f"@{since:.0f}"] if since else []
+    return quiet("journalctl", f"_SYSTEMD_USER_UNIT={service}", "-o", "cat", "--no-pager", "-n", str(lines), *when)[1]
+
+
+def troubles(service, lines, since=None):
+    """The warnings and errors among the last lines of the log."""
+    return [line for line in log_lines(service, lines, since).splitlines()
+            if " WARNING " in line or " ERROR " in line or line.startswith("Edge run failed")]
+
+
+def prune(root):
+    """Delete versions older than the one before the active one: with the camera packages each takes 250 MB. A version
+    that was staged since stays."""
+    keep = {selected(root, "current"), selected(root, "previous")}
+    if None in keep:
+        return
+    age = (root / "releases" / selected(root, "previous")).stat().st_mtime
+    for old in (root / "releases").iterdir():
+        if old.name not in keep and RELEASE.fullmatch(old.name) and not old.is_symlink() and old.stat().st_mtime < age:
+            shutil.rmtree(old)
+
+
+def delivered(root, service, before, since, started, wait=DELIVERY_S):
+    """Wait until the server has confirmed an event made after `before`; if the node was not `started` anew, nothing
+    waiting is enough, because a quiet node reports only every 5 minutes. None, or what is known about why not."""
+    due = time.monotonic() + wait
+    while time.monotonic() < due:
+        with contextlib.suppress(sqlite3.Error):
+            _, waiting, confirmed = spool_state(root)
+            if confirmed > before or confirmed and not waiting and not started:
+                return None
+        time.sleep(2)
+    said = troubles(service, 50, since)
+    return said[-1].split(" ", 2)[-1] if said else "the log says nothing about it"
+
+
+def configured(root):
+    """The sensors in edge.toml, as far as it can be read."""
+    with contextlib.suppress(OSError, ValueError):
+        import tomllib
+        return [{"id": a.get("id"), "type": a.get("type")}
+                for a in tomllib.loads((root / "edge.toml").read_text()).get("adapter", [])]
+    return []
+
+
+def status(root, node, service):
+    current, waiting = selected(root, "current"), None
+    with contextlib.suppress(sqlite3.Error):
+        waiting = spool_state(root)[1]
+    lines, problem = troubles(service, 200), None
+    running = quiet("systemctl", "--user", "is-active", service)[1] == "active"
+    if current and not running:
+        try:
+            validate(root, current, node)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            problem = reason(exc)
+    return {"node": node, "release": current, "previous": selected(root, "previous"), "unit": service,
+            "running": running, "problem": problem,
+            "since": quiet("systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", service)[1],
+            "waiting": waiting, "confirmed_s_ago": last_confirmed(root), "sensors": configured(root),
+            "remote_settings": (root / "command.key").exists(),
+            "damaged_spools": len(list(root.glob("spool.db.damaged-*"))), "last_warning": lines[-1] if lines else None,
+            **probe()}
+
+
+def ago(seconds):
+    for unit, size in (("days", 86400), ("hours", 3600), ("minutes", 60)):
+        if seconds >= 2 * size:
+            return f"{seconds // size} {unit} ago"
+    return f"{seconds} seconds ago"
+
+
+def describe(s):
+    """`status` for a person."""
+    rows = [("node", s["node"]), ("version", f"{s['release'] or 'none active'}"
+                                  + (f" (before it: {s['previous']})" if s["previous"] else "")),
+            ("running", f"yes, since {s['since']}" if s["running"] else "NO"),
+            ("after a reboot", "starts by itself" if s["linger"] else "starts only once this account signs in"),
+            ("events", "the queue cannot be read" if s["waiting"] is None else f"{s['waiting']} waiting for the server"
+             + ("" if (age := s["confirmed_s_ago"]) is None else f"; the last confirmed one was sent {ago(age)}")),
+            ("settings", "can be changed from the dashboard" if s["remote_settings"] else "only on this machine")]
+    rows += [("sensor", f"{a['id']}: {a['type']}" + (" (simulated)" if str(a["type"]).startswith("sim-") else ""))
+             for a in s["sensors"]]
+    if s["problem"]:
+        rows.insert(3, ("because", s["problem"]))
+    if s["damaged_spools"]:
+        rows.append(("set aside", f"{s['damaged_spools']} damaged queue files, see docs/PRIVACY.md"))
+    if s["last_warning"]:
+        rows.append(("last warning", s["last_warning"]))
+    return "\n".join(f"  {name:<16}{value}" for name, value in rows)
+
+
+def change_sensor(root, node, service, words, settings):
+    """List the sensors, or switch or remove one with the node's own `firstrun`, and start the node with the result."""
+    current = selected(root, "current")
+    if not current:
+        raise ValueError("no active release")
+    if words != ["list"] and (words[:1], len(words)) not in ((["use"], 3), (["remove"], 2)):
+        raise ValueError("say: sensor list, sensor use <id> <type> [--set key=value], or sensor remove <id>")
+    python, env = runtime(root, current, node)
+    config = root / "edge.toml"
+    if words[0] == "use" and words[2] == "camera" and subprocess.run(
+            [python, "-P", "-c", "import cv2"], env=env, cwd=root, capture_output=True, timeout=60).returncode:
+        raise ValueError(f"the camera packages are missing. {NO_VISION}")
+    command = [python, "-P", "-m", "signalweave_edge.firstrun", "status" if words == ["list"] else words[0], *words[1:],
+               "--config", str(config)]
+    for given in settings or []:
+        command += ["--set", given]
+    before = config.read_bytes()
+    done = subprocess.run(command, env=env, cwd=root, capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise ValueError((done.stderr.strip().splitlines() or ["the change was refused"])[-1].removeprefix("error: "))
+    if words == ["list"]:
+        return done.stdout.rstrip()
+    since = time.time()
+    try:
+        validate(root, current, node)
+        restart(service)
+    except BaseException:
+        replace(config, before)
+        restart(service)
+        raise
+    time.sleep(SENSOR_S)  # a device that is not there is noticed when it is first used
+    said = troubles(service, 50, since)
+    return (f"{words[1]} is changed and the node runs again. Whether the device works shows on the dashboard, under "
+            "Admin, Sensors and their adapters." + (f"\n  The log says: {said[-1]}" if said else ""))
+
+
+def remove(root, service, path, discard):
+    """Stop the node and delete what the installer made. Refuses while events are waiting, unless `discard`."""
+    for _ in range(5):  # a running node always has an event or two on their way
+        try:
+            waiting = spool_state(root)[1]
+        except sqlite3.Error:
+            waiting = "an unknown number of"
+        if not waiting or discard:
+            break
+        time.sleep(2)
+    aside = len(list(root.glob("spool.db.damaged-*")))
+    if (waiting or aside) and not discard:
+        kept = f" and {aside} damaged queue files are kept" if aside else ""
+        raise Undelivered(f"{waiting} events are not confirmed by the server{kept}. Bring the server back and try "
+                          "again, or add --discard to delete them")
+    if path.exists():
+        systemctl("disable", "--now", service)
+        path.unlink()
+        systemctl("daemon-reload")
+    shutil.rmtree(root)
+
+
+def reason(exc):
+    """What to tell the person at the terminal: only messages written here, others may repeat a file's content."""
+    return str(exc) if type(exc) in (ValueError, Undelivered, BadConfig) else type(exc).__name__
+
+
+def same_server(root, args):
+    """Only the server that this node was enrolled with may move: its CA certificate is the one the node has."""
+    if args.stage_only:
+        raise ValueError("--server-moved cannot be combined with --stage-only")
+    return bool(args.credentials) and (args.credentials / "ca.crt").read_bytes() == (root / "ca.crt").read_bytes()
 
 
 def restart(service):
@@ -209,11 +530,16 @@ def install(args):
     path = Path.home() / ".config/systemd/user" / service
     if args.action == "install":
         check_settings(args)
-    if args.action != "run":
+    if args.action == "check":
+        found = check(args, args.credentials and args.credentials / "ca.crt")
+        return {"checks": found, "text": shown(found), "ok": all(state != "stop" for state, _, _ in found)}
+    if args.action == "install":
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    elif not root.is_dir():
+        raise ValueError(f"there is no node {node} in this account")
     if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise ValueError("node directory must be private and owned by this account")
-    for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "install.lock"):
+    for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key", "install.lock"):
         if (root / name).is_symlink():
             raise ValueError("linked enrollment file")
     if args.action == "run":
@@ -226,11 +552,16 @@ def install(args):
         os.execve(python, [python, "-P", "-m", "signalweave_edge.main", str(root / "edge.toml")], env)
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        old = selected(root, "current")
+        old, was = selected(root, "current"), None  # was: the address before, when the server has moved
         if args.action == "status":
-            return {"node": node, "release": old, "previous": selected(root, "previous"), "unit": service, **probe()}
+            return status(root, node, service)
         if path.is_symlink() or path.exists() and path.read_text() != unit(node):
             raise ValueError("existing unit is not managed by this installer")
+        if args.action == "remove":
+            remove(root, service, path, args.discard)
+            return {"node": node, "removed": True}
+        if args.action == "sensor":
+            return {"node": node, "text": change_sensor(root, node, service, args.words, args.set)}
         if args.action == "rollback":
             target = selected(root, "previous")
             if not target:
@@ -243,26 +574,40 @@ def install(args):
                 raise ValueError("missing broker binding")
             if (old or binding.exists()) and not (root / "edge.toml").is_file():
                 raise ValueError("missing sensor policy, restore edge.toml before upgrading")
-            if binding.exists() and json.loads(binding.read_text()) != address:
-                raise ValueError("refusing to redirect an enrolled node")
-            if old:
+            moved = binding.exists() and json.loads(binding.read_text()) != address
+            if moved and not (args.server_moved and same_server(root, args)):
+                raise ValueError(MOVED)
+            if old and not moved:
                 before = json.loads((root / "releases" / old / "runtime.json").read_text())
                 if any(before[key] != value for key, value in address.items()):
-                    raise ValueError("refusing to redirect an enrolled node")
+                    raise ValueError(MOVED)
             material = {}
-            for name, source in (("ca.crt", "ca.crt"), ("mqtt.password", node + ".password")):
+            for name, source in (("ca.crt", "ca.crt"), ("mqtt.password", node + ".password"),
+                                 ("command.key", node + ".key")):
                 local = root / name
+                if name == "command.key" and not (args.credentials and (args.credentials / source).is_file()):
+                    continue  # optional: without it the node takes no settings from the server
                 if args.credentials:
                     data = (args.credentials / source).read_bytes()
-                    if not data.strip() or (local.exists() and local.read_bytes() != data):
-                        raise ValueError("refusing empty or changed credentials")
-                    if not local.exists():
+                    changed = local.exists() and local.read_bytes() != data
+                    if not data.strip() or changed and not args.replace_credentials:
+                        raise ValueError("refusing empty or changed credentials. If the server made new ones for this "
+                                         "node, add --replace-credentials")
+                    if changed or not local.exists():
                         material[local] = data
                 elif not local.is_file():
                     raise ValueError("first install requires enrollment")
             if material:
                 ssl.create_default_context(cafile=str(args.credentials / "ca.crt"))
+            if packages(args) and not args.vision and any(a["type"] == "camera" for a in configured(root)):
+                raise ValueError(f"this node has a camera, and this version would lack its packages. {NO_VISION}")
+            found = check(args, args.credentials / "ca.crt" if args.credentials else root / "ca.crt")
+            if any(state == "stop" for state, _, _ in found) and not args.no_check:
+                raise ValueError("this machine or the server is not ready, and nothing was changed.\n" + shown(found))
             stage(root, args)
+            if args.model:
+                (root / "models").mkdir(exist_ok=True)
+                replace(root / "models" / MODEL, args.model.read_bytes())
             for local, data in material.items():
                 replace(local, data)
             if not (root / "edge.toml").exists():
@@ -273,22 +618,44 @@ def install(args):
                                capture_output=True, timeout=45)
             if not binding.exists():
                 replace(binding, json.dumps(address).encode())
-        validate(root, target, node)
+            if moved:
+                was = binding.read_bytes()
+                replace(binding, json.dumps(address).encode())
+        try:
+            validate(root, target, node)
+        except BaseException:
+            if was:
+                replace(root / "broker.json", was)
+            raise
         if args.stage_only:
             return {"staged": target, "active": old}
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             replace(path, unit(node).encode())
         systemctl("daemon-reload")
+        if args.action == "install" and not probe()["linger"]:
+            quiet("loginctl", "enable-linger")  # allowed without root on some systems; `status` says how it stands
+        before, since = 0, time.time()
+        with contextlib.suppress(sqlite3.Error):  # a damaged queue must not stop an update: the edge sets it aside
+            before = spool_state(root)[0]
+
+        def result(started=True):
+            why = None if args.no_wait else delivered(root, service, before, since, started)
+            return {"node": node, "release": target, "unit": service, "active": True, "not_connected": why, **probe()}
         if old == target:
+            ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
             systemctl("enable", "--now", service)
+            if args.action == "install" and material:
+                restart(service)
             systemctl("is-active", "--quiet", service)
-            return {"node": node, "release": target, "unit": service, "active": True, **probe()}
+            return result(started=bool(not ran or material))
         point(root, "current", target)
         try:
             systemctl("enable", service)
             restart(service)
         except BaseException:
+            if was:
+                replace(root / "broker.json", was)
             if old:
                 point(root, "current", old)
                 restart(service)
@@ -298,30 +665,100 @@ def install(args):
             raise
         if old and old != target:
             point(root, "previous", old)
-        return {"node": node, "release": target, "unit": service, "active": True, **probe()}
+        if args.action == "install":
+            prune(root)
+        return result()
+
+
+def only_node():
+    """The one node of this account, for the actions that look after it."""
+    base = Path.home() / ".local/share/signalweave"
+    names = sorted(p.name for p in base.glob("*") if p.is_dir() and NODE.fullmatch(p.name)) if base.is_dir() else []
+    if len(names) != 1:
+        raise ValueError("say which node with --node: " + (", ".join(names) or "none is installed in this account"))
+    return names[0]
+
+
+def parser():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=("probe", "check", "install", "status", "logs", "sensor", "rollback", "remove",
+                                       "run"))
+    ap.add_argument("words", nargs="*", help="for sensor: list, use <id> <type>, or remove <id>")
+    ap.add_argument("--node")
+    ap.add_argument("--release")
+    ap.add_argument("--python", type=Path, help="use this interpreter and its packages; none are installed")
+    ap.add_argument("--wheels", type=Path, help="install the packages from this directory, without internet")
+    ap.add_argument("--vision", action="store_true", help="also install the packages for a camera")
+    ap.add_argument("--model", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--broker")
+    ap.add_argument("--port", type=int, default=8883)
+    ap.add_argument("--credentials", type=Path)
+    ap.add_argument("--replace-credentials", action="store_true")
+    ap.add_argument("--server-moved", action="store_true", help="the same server has another address or port now")
+    ap.add_argument("--stage-only", action="store_true")
+    ap.add_argument("--no-check", action="store_true", help="install although a check says stop")
+    ap.add_argument("--no-wait", action="store_true", help="do not wait until the server confirms an event")
+    ap.add_argument("--set", action="append", metavar="KEY=VALUE", help="for sensor use: a setting of the new type")
+    ap.add_argument("--discard", action="store_true", help="for remove: delete events the server never confirmed")
+    ap.add_argument("--lines", type=int, default=50, help="for logs")
+    ap.add_argument("--follow", action="store_true", help="for logs")
+    ap.add_argument("--json", action="store_true")
+    return ap
+
+
+def said(action, got):
+    """The result for a person."""
+    if "text" in got:
+        return got["text"]
+    if action == "status":
+        return describe(got)
+    if got.get("removed"):
+        return (f"{got['node']} is removed from this machine. On the server, take away its account: "
+                f"python3 scripts/init_secrets.py secrets --revoke {got['node']}, then restart the broker.")
+    if "staged" in got:
+        return f"{got['staged']} is ready, and not switched on. Active: {got['active'] or 'none'}."
+    out = f"{got['node']} runs {got['release']}"
+    if got["not_connected"]:
+        out += (f", but the server has not confirmed any data yet. The node keeps trying and loses nothing.\n"
+                f"  Its log says: {got['not_connected']}")
+    else:
+        out += " and the server confirms its data."
+    if not got["linger"]:
+        out += ("\n  It will not start by itself after a reboot. On the Pi run: sudo loginctl enable-linger "
+                + pwd.getpwuid(os.getuid()).pw_name)
+    return out
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("probe", "install", "rollback", "run", "status"))
-    parser.add_argument("--node")
-    parser.add_argument("--release")
-    parser.add_argument("--python", type=Path)
-    parser.add_argument("--wheels", type=Path)
-    parser.add_argument("--broker")
-    parser.add_argument("--port", type=int, default=8883)
-    parser.add_argument("--credentials", type=Path)
-    parser.add_argument("--stage-only", action="store_true")
-    args = parser.parse_args()
-    if args.action != "probe" and not args.node:
-        parser.error("--node required")
+    ap = parser()
+    args = ap.parse_intermixed_args()
+    if args.action in ("install", "run") and not args.node:
+        ap.error("--node required")
     os.umask(0o077)
     try:
-        print(json.dumps(probe() if args.action == "probe" else install(args)))
-    except (KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        print(f"Edge {args.action} failed ({type(exc).__name__})", file=sys.stderr)
-        return 78 if args.action == "run" else 1
-    return 0
+        if args.action == "probe":
+            print(json.dumps(probe()))
+            return 0
+        args.node = args.node or ("check" if args.action == "check" else only_node())
+        if args.action == "logs":
+            follow = ["-f"] if args.follow else []
+            return subprocess.run(["journalctl", f"_SYSTEMD_USER_UNIT=signalweave-edge-{check_node(args.node)}.service",
+                                   "--no-pager", "-n", str(args.lines), *follow]).returncode
+        got = install(args)
+        print(json.dumps(got) if args.json else said(args.action, got))
+        if got.get("not_connected"):
+            return NOT_CONNECTED
+        return 0 if got.get("ok", True) else 1
+    except KeyboardInterrupt:
+        return 130
+    except BlockingIOError:
+        print("Another command is working on this node. Try again when it is done.", file=sys.stderr)
+    except (KeyError, TypeError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        why = reason(exc)
+        if args.action == "run" and isinstance(exc, BadConfig):
+            why = "the configuration cannot be used. The status command says why"
+        print(f"Edge {args.action} failed: {why}", file=sys.stderr)
+    return 78 if args.action == "run" else 1
 
 
 if __name__ == "__main__":

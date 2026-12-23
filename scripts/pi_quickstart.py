@@ -7,7 +7,7 @@
     python scripts/pi_quickstart.py --host user@<pi> --camera /dev/video0 --camera-model /home/<user>/yolox_nano.onnx
 
 Run it where it can outlive your shell (for example `nohup ... &`); it cleans up after itself when it ends, fails or
-gets SIGINT, SIGTERM or SIGHUP (not SIGKILL). docs/DEPLOYMENT.md, "Pi edge quick start", has the same steps by hand.
+gets SIGINT, SIGTERM or SIGHUP (not SIGKILL). To install a Pi for good, see docs/INSTALL.md.
 
 It refuses to start if another run of this script is going, ports 28301 or 28311 are taken, the compose project
 sw-int-srv already exists, or an edge process already runs on the Pi. It removes only what it created: that project

@@ -1,65 +1,33 @@
 # Pi operations (experimental)
 
-Use a dedicated, unprivileged Linux account with a user systemd manager, Python 3.11 or later,
-a verified SSH host key and working key-based login. For startup before login, have the administrator
-enable lingering for this account. Check the server clock, name in the TLS certificate and broker
-reachability. Use [Deployment](DEPLOYMENT.md) for the secure server and enrollment. Assign one unique
-node per device. Stop and revoke a replaced device before enrolling its replacement under a fresh name.
+To install, update, check or remove a node, follow [Install SignalWeave](INSTALL.md). This page has what lies behind it, the
+recovery of the server's database, and the checks for real inputs and long trials.
 
-## Provision
+## How a node is installed
 
-From a trusted checkout, with the administrator's already enrolled node directory on the workstation,
-run the following example after substituting the actual addresses and paths.
+`scripts/pi_deploy.py` runs on the server and sends the edge source, the CA certificate and the node's own password through SSH to
+a private temporary directory on the Pi. There `scripts/pi_install.py` works under your own account, in
+`~/.local/share/signalweave/<node>`, and never as root.
 
-```sh
-python3 scripts/pi_deploy.py --host user@pi.local --node garden --release v1 \
-  --broker broker.local --credentials /private/server/secrets --python /home/user/sw-venv/bin/python
-```
+- **Versions.** Each is a directory in `releases/`, named after its content, with its own Python environment. `current` and
+  `previous` are links. A changed or incomplete version is refused, not repaired. The version before the active one is kept, and
+  one that was only staged (`--stage-only`); older ones are deleted after a successful switch.
+- **Packages.** Installed in the exact versions and hashes of `infrastructure/docker/requirements-vision.txt`, which the container
+  image uses too. System packages stay visible, because SoapySDR comes only from there. With `--python` or `--wheels` the
+  versions are yours to choose: keep the old interpreter while you may want to roll back.
+- **Switching.** A version has to load the node's `edge.toml` before it becomes active. If the service does not stay up, the
+  version before is started again. `rollback` switches the program only: settings, credentials, the queue and the
+  counters are shared.
+- **Binding.** The first install fixes the server's address, port and credentials. A later install for another server is refused, and so is
+  a changed password without `--replace-credentials`, or a missing `edge.toml`: restore it from your copy.
+- **Confirmation.** The install ends well only when the server has confirmed an event that is newer than the start. Exit status 3
+  means: installed and running, not confirmed yet.
+- **Failures.** A configuration that cannot be used ends the service with status 78 and systemd leaves it off; `status` then says
+  why. The log does not, because the reason can repeat a line of `edge.toml`. Other failures use the restart delays of systemd and
+  the edge.
 
-The command sends the edge source, CA certificate and garden.password through SSH. Omit
-`--credentials` for upgrades. Remote commands stay off. The existing interpreter must provide
-paho-mqtt 2 and jsonschema 4.20 or later. Omit `--python` for a new per-release environment inheriting
-system packages. Add `--wheels /absolute/path/on/pi` for a trusted offline wheel directory with all
-dependencies. Use a separate interpreter for each dependency change so that rollback retains the old one.
-The service uses the system Python to launch the installer. It installs no OS packages.
-
-Add `--stage-only` to prepare and validate files without switching services. Repeat without it to activate.
-The first stage binds the broker and credentials.
-The installer checks that binding on startup and rollback. Restore a missing policy from a trusted
-copy before upgrading. Reinstalling an enrolled node will not recreate a missing policy. Keep the directory private. If interrupted, inspect the
-incomplete release and retry with a new version name. Do not remove the spool or the current or previous release.
-
-## Check and recover
-
-On the Pi, substitute your assigned node name throughout.
-
-```sh
-cd ~/.local/share/signalweave/garden
-python3 -I current/scripts/pi_install.py status --node garden
-systemctl --user status signalweave-edge-garden
-journalctl --user -u signalweave-edge-garden -n 30
-```
-
-Device candidates indicate presence only. Verify account permissions, a fresh simulated report on the
-authenticated dashboard, one node instance, correct source and a draining backlog. A running unit alone
-cannot establish delivery. Leave all adapters simulated until each input is explicitly approved. Use the
-first-run instructions in [Deployment](DEPLOYMENT.md) with this directory's edge.toml and the installed
-edge packages. Keep masks and zones under operator control. Restart after edits. A configuration error
-exits 78 and requires correction and a manual restart. Other failures use systemd and edge restart delays.
-
-To upgrade, rerun the deploy command with a fresh version name. A failed startup check attempts to restart
-the prior release. If later delivery checks fail, restore the previous release on the Pi.
-
-```sh
-python3 -I current/scripts/pi_install.py rollback --node garden
-```
-
-Check the dashboard again. The rollback switches code only. Configuration, credentials, instance counter
-and spool remain shared. Back up policy separately before incompatible edits. Each start advances the
-persistent instance counter. For retirement, drain pending events, disable the unit with
-`systemctl --user disable --now signalweave-edge-garden`, run
-`python3 scripts/init_secrets.py /private/server/secrets --revoke garden` on the server and restart
-the broker. Follow the site's deletion and withdrawal policy for remaining data and backups.
+Device candidates in `status --json` indicate presence only. Leave adapters simulated until each input is approved. Stop and revoke
+a replaced device before you enrol its replacement under a new name.
 
 ## Back up and restore the SQLite core
 
@@ -72,9 +40,9 @@ check: they can hold stored events. Use `recover` instead of `backup`. It reads 
 Use private directories, enough space for the full copy and the installed project interpreter.
 
 ```sh
-python scripts/core_snapshot.py backup /data/core.db /private/snapshots/core-01.db
-python scripts/core_snapshot.py verify /private/snapshots/core-01.db
-python scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/recovery/core.db
+python3 scripts/core_snapshot.py backup /data/core.db /private/snapshots/core-01.db
+python3 scripts/core_snapshot.py verify /private/snapshots/core-01.db
+python3 scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/recovery/core.db
 ```
 
 These commands validate SQLite integrity, the weather rollup and the retained audit chain. Compare the
@@ -83,7 +51,7 @@ snapshot from an untrusted source. A core snapshot only contains the core. The a
 with the same commands and `--accounts`:
 
 ```sh
-python scripts/core_snapshot.py backup /data/auth.db /private/snapshots/auth-01.db --accounts
+python3 scripts/core_snapshot.py backup /data/auth.db /private/snapshots/auth-01.db --accounts
 ```
 
 The copy leaves out sessions and failed sign-ins, so everyone signs in again after a restore. It holds
@@ -110,7 +78,7 @@ oldest are dropped and counted as evicted).
    does not change the copy it reads:
 
    ```sh
-   python scripts/core_snapshot.py recover /private/copy/core.db /private/recovery/core.db
+   python3 scripts/core_snapshot.py recover /private/copy/core.db /private/recovery/core.db
    ```
 
    - Exit status 0: the file has everything that the database and its journal held. Point `SW_DB_PATH` at it, start
@@ -152,8 +120,8 @@ the server itself, with the steps below. Signing in works again as soon as there
    clean stop leaves `core.db-wal` behind with stored events in it, so `backup` refuses. `recover` includes them:
 
    ```sh
-   python scripts/core_snapshot.py recover /data/core.db /larger/core.db
-   python scripts/core_snapshot.py recover /data/auth.db /larger/auth.db --accounts
+   python3 scripts/core_snapshot.py recover /data/core.db /larger/core.db
+   python3 scripts/core_snapshot.py recover /data/auth.db /larger/auth.db --accounts
    ```
 
    At `INCOMPLETE` or `Refused` go on as for a damaged database. Otherwise point `SW_DB_PATH` and `SW_AUTH_DB` at the new
@@ -186,14 +154,14 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
 1. Restore the core and, if needed, the accounts, each to a new path. Leave the replaced files where they are.
 
    ```sh
-   python scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/recovery/core.db
-   python scripts/core_snapshot.py restore /private/snapshots/auth-01.db /private/recovery/auth.db --accounts
+   python3 scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/recovery/core.db
+   python3 scripts/core_snapshot.py restore /private/snapshots/auth-01.db /private/recovery/auth.db --accounts
    ```
 2. List what was deleted, withdrawn or changed after the snapshot. The second file is the replaced database (damaged
    or with its `-wal` file is fine, it is only read) or a saved answer of `/api/audit?limit=2000`.
 
    ```sh
-   python scripts/core_snapshot.py changes /private/snapshots/core-01.db /data/core.db
+   python3 scripts/core_snapshot.py changes /private/snapshots/core-01.db /data/core.db
    ```
 
    The list names no user, node, sensor or zone. `INCOMPLETE` and exit status 1 mean that something may be missing from
@@ -205,7 +173,7 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
    did it, and the withdrawn device. Only an admin may run or see it; do not keep its output.
 
    ```sh
-   python scripts/core_snapshot.py changes /private/snapshots/core-01.db /data/core.db --full
+   python3 scripts/core_snapshot.py changes /private/snapshots/core-01.db /data/core.db --full
    ```
 3. Point `SW_DB_PATH` and `SW_AUTH_DB` at the restored files. Start **only the API**, with core stopped. Nothing
    can arrive yet.
@@ -222,7 +190,7 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
 ### Rehearse it
 
 ```sh
-python scripts/recovery_drills.py
+python3 scripts/recovery_drills.py
 ```
 
 This plays a full, a damaged and a killed core database, an edge killed while it writes, one whose spool is full,
@@ -255,9 +223,9 @@ Use the project environment on the Pi. Stop the user service before opening a ca
 These commands require explicit local execution.
 
 ```sh
-python scripts/pi_inputs.py gps --seconds 30
+python3 scripts/pi_inputs.py gps --seconds 30
 timeout 45 python scripts/pi_inputs.py camera --sensor cam --config /private/edge.toml --seconds 30
-python scripts/sdr_rate_check.py --strict --msps 1
+python3 scripts/sdr_rate_check.py --strict --msps 1
 ```
 
 The GPS check queries loopback gpsd and reports only the mode and elapsed time to the first fix seen
@@ -280,9 +248,9 @@ test and known-input calibration before relying on rates or absolute levels.
 ## Optional LAN announcement
 
 Manual addressing remains the default. On a trusted LAN with Avahi installed and a broker certificate
-covering the server's local name, run `python scripts/pi_discovery.py publish --port 8883` on the server
+covering the server's local name, run `python3 scripts/pi_discovery.py publish --port 8883` on the server
 in the foreground. This discloses the presence of the service and its port to that LAN. Stop it with
-Ctrl-C. On the provisioning machine run `python scripts/pi_discovery.py check --broker broker.local`
+Ctrl-C. On the provisioning machine run `python3 scripts/pi_discovery.py check --broker broker.local`
 using the independently supplied local name. A matching advertisement can be forged. The check only
 confirms an announcement exists. It never selects a destination, copies credentials or establishes
 trust. Use the same manually approved address and CA with the regular deployment command.
@@ -307,7 +275,7 @@ counts describe captured frames and emitted transitions. They cannot measure acc
 For a separate synthetic TLS delivery stream, run this on the workstation against the trial core.
 
 ```sh
-python scripts/pi_delivery_check.py --node garden --host user@pi.local --container trial_core_1 --seconds 600
+python3 scripts/pi_delivery_check.py --node garden --host user@pi.local --container trial_core_1 --seconds 600
 ```
 
 The checker compares acknowledged spool IDs with the server while rows are still within retention.

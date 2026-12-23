@@ -678,7 +678,7 @@ NOT_STORED = "No arrivals are stored for the last 90 days."
 def empty(page, shot) -> None:
     check("empty: every step but the simulated data is open, and the command makes a node's settings file",
           steps(page) == [False] * 5 + [True]
-          and text(page, "#setupnext pre").startswith("python -m signalweave_edge.firstrun init "),
+          and text(page, "#setupnext pre").startswith("python3 scripts/pi_deploy.py --node "),
           text(page, "#setupnext"))
     check("empty: events and sensors say that nothing is stored yet",
           text(page, "#feed td") == "Nothing is stored yet: no sensor has reported."
@@ -716,8 +716,8 @@ def forget_button(page) -> None:
 def simulated(page, shot) -> None:
     check("simulated: a node has connected and nothing else is done; the command switches the camera to a real one",
           steps(page) == [True] + [False] * 5
-          and text(page, "#setupnext pre") == "python -m signalweave_edge.firstrun use cam camera --config "
-                                              "~/sw-edge/edge.toml", text(page, "#setupnext"))
+          and text(page, "#setupnext pre") == "python3 scripts/pi_deploy.py sensor use cam camera "
+                                              "--node porch --host user@pi", text(page, "#setupnext"))
     shot("overview")
     tab(page, "Activity", "#anomalies td")
     check("simulated: one day of data is not ready to be judged, and is not called usual",

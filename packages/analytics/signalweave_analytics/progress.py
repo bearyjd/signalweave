@@ -38,8 +38,8 @@ TEMPLATES = {
     },
 }
 # how to give a camera a vehicle detector, and what is said instead to someone who cannot run it (the API chooses)
-DETECTOR_COMMAND = ("Switch it with: firstrun use <camera id> camera --set detector=yolox --set model=<model file> "
-                    "(docs/DEPLOYMENT.md, First run).")
+DETECTOR_COMMAND = ("Switch it with: python3 scripts/pi_deploy.py sensor use <camera id> camera --set detector=yolox "
+                    "--set model=<model file> --host <user@pi> (docs/INSTALL.md, Camera).")
 DETECTOR_ASK = "An admin can set up a vehicle detector."
 NEEDS_DETECTOR = ("{name}: needs a vehicle detector; the camera reports motion only, so no arrivals are counted. "
                   + DETECTOR_COMMAND)

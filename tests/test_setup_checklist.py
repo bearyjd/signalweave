@@ -3,6 +3,7 @@ events marked as real here are made up by the test."""
 import json
 import shlex
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -77,7 +78,7 @@ def test_an_empty_server_asks_for_a_node(core):
     assert steps == {"node": False, "real_sensor": False, "zones": False, "walk_test": False, "retention": False,
                      "simulated_data": True}
     assert step["step"] == "node" and not out["complete"] and out["cameras"] == []
-    assert step["command"].startswith("python -m signalweave_edge.firstrun init ")
+    assert step["command"].startswith("python3 scripts/pi_deploy.py --node ")
 
 
 @pytest.fixture(scope="module")
@@ -96,7 +97,7 @@ def test_a_simulated_server_has_a_node_and_nothing_else(simulated):
     assert steps == {"node": True, "real_sensor": False, "zones": False, "walk_test": False, "retention": False,
                      "simulated_data": False}  # its camera reports zones, but nobody drew them
     assert step["step"] == "real_sensor" and step["command"] == (
-        "python -m signalweave_edge.firstrun use cam camera --config ~/sw-edge/edge.toml") and "node-a" in step["text"]
+        "python3 scripts/pi_deploy.py sensor use cam camera --node node-a --host user@pi") and "node-a" in step["text"]
     assert out["cameras"] == []
 
 
@@ -169,10 +170,10 @@ def test_a_live_simulated_sensor_is_switched_or_removed_first(core):
     put(core, "porch-wx", "weather.observation", {"temp_c": 1.0}, synthetic=True)
     steps, step, _ = got(core)
     assert "zones" not in steps and "walk_test" not in steps  # a real sensor and no real camera: nothing to draw
-    assert step["command"] == "python -m signalweave_edge.firstrun remove wx --config ~/sw-edge/edge.toml"
+    assert step["command"] == "python3 scripts/pi_deploy.py sensor remove wx --node porch --host user@pi"
     put(core, "porch-sdr", "rf.band_power", {"band": "ism_433", "power_dbm": -80, "noise_floor_dbm": -90,
                                              "occupancy": 0.1}, synthetic=True)
-    assert got(core)[1]["command"] == "python -m signalweave_edge.firstrun use sdr sdr --config ~/sw-edge/edge.toml"
+    assert got(core)[1]["command"] == "python3 scripts/pi_deploy.py sensor use sdr sdr --node porch --host user@pi"
 
 
 def health(core, state, at=NOW, **more):
@@ -257,11 +258,11 @@ def test_a_simulated_sensor_is_judged_by_what_it_is_and_not_by_its_id(core, sens
     kind, reading = READINGS[adapter]
     describe(core, sensor, adapter, synthetic=True, **more)
     put(core, f"porch-{sensor}", kind, reading, synthetic=True)
-    wanted = f"python -m signalweave_edge.firstrun {command} --config ~/sw-edge/edge.toml"
+    wanted = f"python3 scripts/pi_deploy.py sensor {command} --node porch --host user@pi"
     if command.startswith("use"):  # as the first real sensor
         assert got(core)[1]["command"] == wanted
     else:
-        assert got(core)[1]["command"].startswith("python -m signalweave_edge.firstrun status ")
+        assert got(core)[1]["command"].startswith("python3 scripts/pi_deploy.py sensor list ")
     ps.set_retention_level(core, "standard", NOW, "ann")
     put(core, "porch-contact", "contact.state", {"name": "gate", "open": True})
     step = got(core)[1]
@@ -345,15 +346,20 @@ def test_a_forgotten_node_is_not_a_connected_one(core):
     assert "Every sensor is simulated" in step["text"] and "yard" in step["text"]
 
 
-def test_the_commands_are_ones_the_edge_accepts(tmp_path, monkeypatch, capsys):
-    """Every command the checklist can give is run against a first-run file, by the edge's own parser."""
+def test_the_commands_are_ones_that_work(tmp_path, monkeypatch, capsys):
+    """Every command the checklist can give is read by the deploy script, its sensor part by the edge's own."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import pi_deploy
     assert cl.REAL_TYPE == firstrun.REAL_TYPE
     path = tmp_path / "edge.toml"
-    monkeypatch.setattr(cl, "CONFIG", str(path))
-    for rest in ("init --node-id node-1", "status", *(f"use {s} {t}" for s, t in cl.REAL_TYPE.items()), "remove wx"):
-        words = shlex.split(cl._firstrun(rest))
-        assert words[:3] == ["python", "-m", "signalweave_edge.firstrun"]
-        assert firstrun.main(words[3:]) == 0, capsys.readouterr().err
+    assert firstrun.main(["init", "--node-id", "porch", "--config", str(path)]) == 0
+    for rest in ("list", *(f"use {s} {t}" for s, t in cl.REAL_TYPE.items()), "remove wx"):
+        words = shlex.split(cl._sensor("porch", rest))
+        assert words[:2] == ["python3", "scripts/pi_deploy.py"]
+        args = pi_deploy.parser().parse_intermixed_args(words[2:])
+        assert (args.action, args.node, args.host) == ("sensor", "porch", cl.PI) and pi_deploy.HOST.fullmatch(args.host)
+        given = ["status"] if args.words == ["list"] else args.words
+        assert firstrun.main([*given, "--config", str(path)]) == 0, capsys.readouterr().err
     assert not any(s["simulated"] for s in firstrun.sensors(path.read_text()))
 
 
@@ -394,5 +400,5 @@ def test_the_command_to_set_up_a_detector_is_only_told_to_an_admin(tmp_path):
         c = client(tmp_path, role)
         said = c.get("/api/digest").json()["lines"] + [f["text"] for f in c.get("/api/progress").json()["features"]]
         assert len(said) == 4
-        assert all(("firstrun" in t) == (role == "admin") for t in said), role
+        assert all(("pi_deploy.py sensor use" in t) == (role == "admin") for t in said), role
         assert all("An admin can set up" in t for t in said) == (role != "admin"), role
