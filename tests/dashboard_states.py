@@ -308,7 +308,7 @@ def alert_form(page) -> None:
     first.locator("button:text-is('Switch off')").click()
     came(page, slow)
     second.locator("button:text-is('Switch off')").click()
-    second.locator("text=Switched off").wait_for()
+    page.wait_for_timeout(300)
     page.click("#alertsave")
     page.wait_for_timeout(300)
     early = len(slow) > 1  # sent before the switch was answered
@@ -319,6 +319,25 @@ def alert_form(page) -> None:
     page.wait_for_function("() => !document.querySelector('#alertform').checkVisibility()")
     check("alert form: nor when another rule was changed since", not early
           and [r["enabled"] for r in get(page, "api/alerts")["rules"] if r["kind"] == "activity"] == [False], early)
+    second.locator("text=Switched off").wait_for()
+
+    edit(second)
+    page.wait_for_function("() => document.querySelector('#alertkind').value === 'system'")
+    page.select_option("#alertlevel", "all")
+    slow = hold(page, f"**/api/alerts/rules/{ids['system']}", "PUT")
+    page.click("#alertsave")
+    came(page, slow)
+    second.locator("button:text-is('Switch on')").click()
+    page.wait_for_timeout(300)
+    early = len(slow) > 1
+    slow[0].continue_()
+    came(page, slow, 2)
+    slow[1].continue_()
+    page.unroute(f"**/api/alerts/rules/{ids['system']}")
+    page.wait_for_timeout(800)
+    now = next(r for r in get(page, "api/alerts")["rules"] if r["kind"] == "system")
+    check("alert form: a switch does not undo an edit that is still being saved", not early
+          and (now["level"], now["enabled"]) == ("all", True), (early, now))
     for rule in get(page, "api/alerts")["rules"]:
         page.request.delete(f"{api}/{rule['id']}", headers=own)
     page.evaluate("() => pollAlerts()")

@@ -83,11 +83,14 @@ def readable_from(core: CoreService, since: datetime, now: datetime) -> tuple[da
     return health, status
 
 
-def _audited(core: CoreService, since: datetime, viewer: bool) -> tuple[dict[tuple[str, str], list[Span]], list[Span]]:
-    """(maintenance of each node or sensor, ranges of deleted events) as the audit log has them. Maintenance lasts a
-    day at most, so one that began earlier is over. `viewer`: only the ranges that may have held a health report."""
+def _audited(core: CoreService, since: datetime,
+             viewer: bool) -> tuple[dict[tuple[str, str], list[Span]], list[Span], list[Span]]:
+    """(maintenance of each node or sensor, ranges in which real events were deleted, ranges in which only simulated
+    ones were) as the audit log has them. Maintenance lasts a day at most, so one that began earlier is over. `viewer`:
+    only the ranges that may have held a health report."""
     maint: dict[tuple[str, str], list[Span]] = {}
     gone: list[Span] = []
+    only_simulated: list[Span] = []
     for at, kind, detail in core.db.execute(
             "SELECT at, kind, detail FROM audit WHERE kind IN ('attention.maintenance_started', "
             "'attention.maintenance_ended', 'data.deleted') AND at>=? ORDER BY id",
@@ -100,14 +103,14 @@ def _audited(core: CoreService, since: datetime, viewer: bool) -> tuple[dict[tup
             if viewer and (d["prefix"] == "node.status" or not d.get("health", True)):
                 continue
             start, end = max(parse_ts(d["since"]), FIRST), min(parse_ts(d["until"]), LAST)
-            gone.append((start - EDGE, end + EDGE))
+            (only_simulated if d.get("simulated_only") else gone).append((start - EDGE, end + EDGE))
             continue
         spans = maint.setdefault((d["node"], d["sensor"] or ""), [])
         if spans and spans[-1][1] > when:  # ended early, or set again
             spans[-1] = (spans[-1][0], when)
         if kind == "attention.maintenance_started":
             spans.append((when, when + timedelta(minutes=d["minutes"])))
-    return maint, gone
+    return maint, gone, only_simulated
 
 
 def past_problems(core: CoreService, since: datetime, now: datetime, standing: list[dict], *,
@@ -121,8 +124,9 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
     since, statuses_from = readable_from(core, since, now)
     if viewer:
         statuses_from = LAST  # as if all had expired
-    maint, deleted = _audited(core, since, viewer)
-    gone = _Spans(deleted)
+    maint, deleted, only_simulated = _audited(core, since, viewer)
+    # what real reports show stands when only simulated ones were deleted
+    gone, gone_real = _Spans(deleted + only_simulated), _Spans(deleted)
     still = {i["id"]: parse_ts(i["first_seen"]) for i in standing if i["first_seen"]}
     out: list[dict[str, Any]] = []
 
@@ -170,7 +174,9 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
     # silence, of a node and of all of them
     def gaps(times: list[tuple[datetime, bool]]) -> list[Span]:
         return [(a, b) for (a, due), (b, _) in zip(times, times[1:], strict=False) if due and b - a > stale]
-    nothing = gaps(sorted(everyone, key=lambda r: r[0]))
+    # a simulated node may have reported in a gap where such reports were deleted: then it is of the others, not of all
+    others = _Spans(only_simulated)
+    nothing = [g for g in gaps(sorted(everyone, key=lambda r: r[0])) if not others.overlap(g)]
     silent = {node: gaps(times) for node, times in heard.items()}
     unheard, quiet_in = _Spans(nothing), {node: _Spans(spans) for node, spans in silent.items()}
     for a, b in nothing:
@@ -179,7 +185,8 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
                 ALL_QUIET if viewer else NOTHING_CAME)
     for node, spans in silent.items():
         for a, b in spans:
-            if (b - a) - unheard.overlap((a, b)) > stale and not gone.overlap((a, b)):
+            if (b - a) - unheard.overlap((a, b)) > stale and not (
+                    gone if simulated[node] else gone_real).overlap((a, b)):
                 add(node, "", "node_offline", a + stale, (a + stale, b), simulated[node],
                     NODE_QUIET if viewer else None)
 
@@ -207,14 +214,15 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
                         close(episode)
                         episode = None
                 quiet = timedelta(seconds=span)
-                if (not bad and before[1] != "disabled" and quiet > stale and not gone.overlap((was, at))
+                if (not bad and before[1] != "disabled" and quiet > stale
+                        and not (gone if synthetic or before[2] else gone_real).overlap((was, at))
                         and quiet - quiet_in[node].overlap((was, at)) > stale):
                     add(node, sensor, "no_data", was + stale, (was + stale, at), synthetic)
             if st in BAD:
                 if episode is None:
                     episode = {"since": at, "bad_s": 0.0, "raised": None, "end": at}
                 episode.update(ok_s=0.0, cause=_health_cause(st, err), synthetic=synthetic)
-            before = (at, st)
+            before = (at, st, synthetic)
         if before and before[1] not in BAD:  # else it still stands, and the list speaks for it
             close(episode)
     return out

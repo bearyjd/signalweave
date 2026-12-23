@@ -170,7 +170,7 @@ function drawAlertRules() {
         b.type = "button"; b.setAttribute("aria-label", `${text}: ${what}`); b.onclick = () => act(b);
         return b;
       };
-      li.append(" ", button(rule.enabled ? "Switch off" : "Switch on", (b) => sendRule({ ...rule, enabled: !rule.enabled }, b)),
+      li.append(" ", button(rule.enabled ? "Switch off" : "Switch on", (b) => switchRule(rule, b)),
         " ", button("Edit", () => editRule(rule)), " ", button("Delete", (b) => deleteRule(rule, b)));
     }
     return li;
@@ -215,14 +215,25 @@ async function alertChange(path, options, button, done) {
     return false;
   } finally { if (button) button.disabled = false; }
 }
-let ruleSent = null;  // settled once every change of a rule sent so far is, each with the list that follows it
+// A rule is always sent whole. So each change waits for those before it, each with the list that follows it, and starts from
+// the rule as they left it: else a switch and an edit would undo each other.
+let ruleQueue = Promise.resolve();
+function inTurn(button, change) {
+  const mine = session;
+  button.disabled = true;
+  const done = ruleQueue.then(() => { button.disabled = false; return mine === session ? change() : false; });
+  ruleQueue = done.catch(() => {});
+  return done;
+}
+const ruleNow = (id) => alertState?.rules.find((r) => r.id === id);
 function sendRule({ id, zone_reported: _, ...rule }, button) {
-  const sent = alertChange(`/api/alerts/rules${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", body: JSON.stringify(rule) }, button, () => {
-    const known = alertState?.rules.find((r) => r.id === id);
-    if (known) known.enabled = rule.enabled;  // also if the list cannot be loaded now
+  return alertChange(`/api/alerts/rules${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", body: JSON.stringify(rule) }, button, () => {
+    const known = ruleNow(id);
+    if (known) Object.assign(known, rule);  // also if the list cannot be loaded now
   }).catch(unlessSignedOut);
-  ruleSent = Promise.allSettled([ruleSent, sent]);
-  return sent;
+}
+function switchRule(rule, button) {
+  inTurn(button, () => { const now = ruleNow(rule.id); return now && sendRule({ ...now, enabled: !rule.enabled }, button); });
 }
 function deleteRule(rule, button) {
   if (!confirm(`Delete this rule? ${alertRuleText(rule)}`)) return;
@@ -280,12 +291,12 @@ async function saveRule(ev) {
   const rule = kind === "system" ? { kind, level: $("#alertlevel").value, cooldown }
     : { kind, type: $("#alerttype").value, zone: $("#alertzone").value.slice(1) || null, days, start: alertMinute("#alertstart"),
       end: alertMinute("#alertend"), source: $("#alertsource").value, cooldown };
-  // the form does not show the switch: it may have been used in the list since, even just now
-  $("#alertsave").disabled = true;
-  try { await ruleSent; } finally { $("#alertsave").disabled = false; }
-  if (!alertEditing) return;  // signed out, or the rule was deleted meanwhile
-  rule.enabled = (alertState?.rules.find((r) => r.id === editing.id) ?? editing).enabled ?? true;
-  if (await sendRule({ ...rule, id: editing.id }, $("#alertsave")) && editing === alertEditing) { closeRule(); $("#alertadd").focus(); }
+  const saved = await inTurn($("#alertsave"), () => {
+    if (!alertEditing) return false;  // the rule was deleted meanwhile
+    // the form does not show the switch: it may have been used in the list since, even just now
+    return sendRule({ ...rule, enabled: (ruleNow(editing.id) ?? editing).enabled ?? true, id: editing.id }, $("#alertsave"));
+  });
+  if (saved && editing === alertEditing) { closeRule(); $("#alertadd").focus(); }
 }
 async function saveQuiet(ev) {
   ev.preventDefault();

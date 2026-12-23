@@ -337,6 +337,38 @@ def test_only_a_deletion_that_could_reach_the_reports_hides_a_silence(prefix, le
     assert (found(SILENT, others, also=delete) == []) is left_out
 
 
+def clear_simulated(core):
+    core.delete_events(NOW, "admin", since=format_ts(ago(days=1)), until=format_ts(NOW), simulated_only=True)
+
+
+def test_clearing_simulated_events_keeps_what_real_reports_show():
+    """Of a node beside another, and of a sensor beside another. The one deleted report is of a third node."""
+    lab = series((4900, "ok"), sensor="lab-cam", node="lab", synthetic=True)
+    node = found(SILENT, steady(9000), lab, also=clear_simulated)
+    assert node == found(SILENT, steady(9000)) and [p[2] for p in node] == ["node_offline"]
+    sensor = found(SILENT, steady(9000), steady(9000, "pi", "pi-gps"), lab, also=clear_simulated)
+    assert [p[1:3] for p in sensor] == [("pi-cam", "no_data")]
+
+
+def test_clearing_simulated_events_makes_up_no_silence():
+    """A simulated node reported while the real ones were silent, so the server was not: only they were."""
+    lab = steady(9000, "lab", "lab-cam")
+    lab = [(s, node, sensor, state, True) for s, node, sensor, state, _ in lab]
+    assert [p[0::2][:2] for p in found(SILENT, lab, also=clear_simulated)] == [("pi", "node_offline")]
+    # simulated reports that are left (made after the deleted range) do not show a silence of their own
+    later = [r for r in lab if r[0] > 5000 or r[0] < 3000]
+
+    def older(core):
+        core.delete_events(NOW, "admin", since=format_ts(ago(seconds=4900)), until=format_ts(ago(seconds=3100)),
+                           simulated_only=True)
+    assert found(later, steady(9000), also=older) == []
+    gps = [(s, "po", "lab-gps", state, True) for s, _, _, state, _ in later]
+    assert found(gps, steady(9000), also=older) == []
+    for first, second in ((True, False), (False, True)):  # one sensor that was both: reports of it may be gone
+        mixed = [(6000, "po", "lab-gps", "ok", first), (3000, "po", "lab-gps", "ok", second)]
+        assert found(mixed, steady(9000)) != [] and found(mixed, steady(9000), also=older) == []
+
+
 @pytest.mark.parametrize("prefix,left_out", [(False, True), (True, True), ("sensor.health", True), ("vision.x", False)])
 def test_deletions_recorded_before_the_record_said_what_it_could_reach(prefix, left_out):
     def record(core):
