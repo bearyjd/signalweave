@@ -21,6 +21,7 @@ Held events have negative numbers where rows of the file have positive ones.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -235,14 +236,15 @@ class Spool:
                         raise
             if begun or file:
                 os.rename(name + PART, name)
-            if not _size(f"{name}-shm") and os.path.lexists(f"{name}-shm"):
-                os.unlink(f"{name}-shm")  # from `_reserve`
         except OSError as exc:
             log.warning("the damaged spool cannot be set aside: %s", type(exc).__name__)
             if counted and not os.path.lexists(name + PART):  # nothing has been moved
                 self.losses.add(damaged=-1)
             return False
-        self.set_aside += 1
+        self.set_aside += 1  # done: nothing after this may fail it
+        if not _size(f"{name}-shm"):  # from `_reserve`; harmless if it stays
+            with contextlib.suppress(OSError):
+                os.unlink(f"{name}-shm")
         log.warning("the spool was damaged and is kept as %s: what it had not delivered stays there", name)
         return True
 

@@ -615,6 +615,34 @@ def test_finishing_a_set_aside_replaces_no_file_that_is_there(tmp_path, taken, j
 
 
 @SQLITE_FILE
+@pytest.mark.parametrize("journal_only", [False, True])
+def test_a_marker_that_cannot_be_removed_does_not_undo_a_set_aside(tmp_path, monkeypatch, journal_only):
+    path, marker = tmp_path / "spool.db", tmp_path / "spool.db.damaged-1-shm"
+    spool_with_a_bad_row(path)
+    if journal_only:
+        path.unlink()
+    else:  # not opened, so SQLite makes no index that would take the marker's place
+        (tmp_path / "spool.db-wal").unlink()
+        path.write_bytes(b"first garbage" * 1000)
+
+    def fails(*_a, **_k):
+        raise PermissionError("not now")
+    with monkeypatch.context() as m:
+        m.setattr(os, "unlink", fails)
+        spool = Spool(str(path))
+        spool.enqueue(event(3))
+    assert (spool.fault, spool.held, in_file(spool), spool.set_aside) == (None, 0, 1, 1)
+    assert marker.exists() and marker.stat().st_size == 0
+    spool.db.close()
+    again = Spool(str(path))
+    assert (again.fault, again.backlog(), again.set_aside, again.losses.damaged) == (None, 1, 0, 1)
+    again.db.close()
+    path.write_bytes(b"garbage" * 1000)  # the marker does not hinder the next set-aside
+    assert Spool(str(path)).losses.damaged == 2
+    assert (tmp_path / "spool.db.damaged-2").read_bytes() == b"garbage" * 1000
+
+
+@SQLITE_FILE
 def test_without_a_free_number_an_unfinished_set_aside_waits(tmp_path, monkeypatch):
     monkeypatch.setattr(Spool, "MAX_ASIDE", 1)
     path = tmp_path / "spool.db"
