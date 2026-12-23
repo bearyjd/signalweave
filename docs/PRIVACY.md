@@ -54,6 +54,9 @@ before the capability is enabled.
   zone that is new or no longer masked can therefore stay hidden from viewers until the node's clock has passed the time
   of its older reports (7 days at most). Nothing of a forgotten node's zones is shown. Operators see the zones of the newest
   report by the node's clock.
+- A viewer's list of system problems that are over is read from the sensors' health reports only. The node's status
+  reports are for operators, and the end of a silence would tell when one came. So a viewer reads that no sensor of a node
+  was reporting, where an operator reads whether the node itself was silent.
 - Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).
 - An export (JSON lines or CSV, of all events or of a filtered selection) writes two audit records:
   `data.export_started` before the first event leaves, and `data.exported` at its end with the number of rows and

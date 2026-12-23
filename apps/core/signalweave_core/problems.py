@@ -12,6 +12,8 @@ wording, by core's receipt clock. It is a reading of what is stored, not a log o
   first of all: from then back a node counts as silent only if one of its sensors should have reported.
 * A forgotten node is not listed, but its reports still show that the server was receiving.
 * A problem that began before `since` counts from its first report after it.
+* A viewer's list is read from the sensors' health reports alone: when a status report came is for operators, and the
+  end of a silence would tell it. So a node whose sensors are all quiet is listed as that, whether or not it was off.
 * What maintenance covered from the moment it would have been raised to its end is left out (from the audit log).
 """
 from __future__ import annotations
@@ -29,6 +31,9 @@ from .attention import TEXT, Thresholds, _health_cause, issue_id
 from .service import DEFAULT_RETENTION, CoreService
 
 NOTHING_CAME = "No node's reports were received. Either the server was not receiving, or every node was silent."
+# a viewer is not told that there were status reports, so not that there were none either
+NODE_QUIET = "No sensor of this node was reporting."
+ALL_QUIET = "No sensor of any node was reporting. Either the server was not receiving, or every sensor was silent."
 BAD = ("failed", "degraded")  # a sensor that fails says so once and is then not heard until it recovers
 REPORTS = ("sensor.health", "node.status")
 Span = tuple[datetime, datetime]
@@ -103,13 +108,16 @@ def _audited(core: CoreService, since: datetime) -> tuple[dict[tuple[str, str], 
     return maint, gone
 
 
-def past_problems(core: CoreService, since: datetime, now: datetime, standing: list[dict]) -> list[dict[str, Any]]:
+def past_problems(core: CoreService, since: datetime, now: datetime, standing: list[dict], *,
+                  viewer: bool = False) -> list[dict[str, Any]]:
     """Problems raised from `since` on that are over, in the shape of the list's issues, with `until`. `standing`: the
-    issues on the list, which are not repeated."""
+    issues on the list, which are not repeated. `viewer`: nothing in it depends on a status report."""
     th = Thresholds()
     stale, flap = timedelta(seconds=th.stale_after_s), th.flap_gap_s
     forgotten = core.forgotten_nodes()
     since, statuses_from = readable_from(core, since, now)
+    if viewer:
+        statuses_from = LAST  # as if all had expired
     maint, deleted = _audited(core, since)
     gone = _Spans(deleted)
     still = {i["id"]: parse_ts(i["first_seen"]) for i in standing}
@@ -133,19 +141,22 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
     # receipts, each with whether a silence after it means something: another report was due and would be stored
     heard: dict[str, list[tuple[datetime, bool]]] = {}
     everyone: list[tuple[datetime, bool]] = []
-    up: dict[str, set[str]] = {}  # sensors of the listed nodes that were not bad when last heard: these keep reporting
+    # sensors of the listed nodes that were neither bad nor switched off when last heard: these keep reporting
+    up: dict[str, set[str]] = {}
     simulated: dict[str, bool] = {}
     reports: dict[tuple[str, str], list[tuple]] = {}
     for node, sensor, kind, received, st, err, synthetic in core.db.execute(
             f"SELECT node_id, sensor_id, event_type, received_at, {state}, {error}, synthetic FROM events "
             f"WHERE retention IN ({kinds}) AND substr(received_at, 1, 19)>=? "
             "AND event_type IN ('sensor.health', 'node.status') ORDER BY rowid", (format_ts(since)[:19],)):
+        if viewer and kind == "node.status":
+            continue
         at = parse_ts(received)
         if node not in forgotten:
             mine = up.setdefault(node, set())
             if kind == "sensor.health":
                 reports.setdefault((node, sensor), []).append((at, st, err, bool(synthetic)))
-                (mine.discard if st in BAD else mine.add)(sensor)
+                (mine.discard if st in BAD or st == "disabled" else mine.add)(sensor)
             simulated[node] = bool(synthetic)
             heard.setdefault(node, []).append((at, at >= statuses_from or bool(mine)))
         everyone.append((at, bool(up) if at >= statuses_from else any(up.values())))
@@ -161,11 +172,13 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
     unheard, quiet_in = _Spans(nothing), {node: _Spans(spans) for node, spans in silent.items()}
     for a, b in nothing:
         if not gone.overlap((a, b)):
-            add("", "", "ingest_silent", a + stale, (a + stale, b), all(simulated.values()), NOTHING_CAME)
+            add("", "", "ingest_silent", a + stale, (a + stale, b), all(simulated.values()),
+                ALL_QUIET if viewer else NOTHING_CAME)
     for node, spans in silent.items():
         for a, b in spans:
             if (b - a) - unheard.overlap((a, b)) > stale and not gone.overlap((a, b)):
-                add(node, "", "node_offline", a + stale, (a + stale, b), simulated[node])
+                add(node, "", "node_offline", a + stale, (a + stale, b), simulated[node],
+                    NODE_QUIET if viewer else None)
 
     for (node, sensor), rows in reports.items():
         episode: dict[str, Any] | None = None

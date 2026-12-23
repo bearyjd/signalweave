@@ -222,6 +222,84 @@ def test_the_zones_are_read_through_indexes(core):
         assert "SEARCH events USING" in plan and "SCAN events" not in plan and "ORDER BY" not in plan, (sql, plan)
 
 
+# -- what only status reports tell ---------------------------------------------------------------------------------
+def status(core, when, node="pi", **kw):
+    store(core, "node.status", when, node=node, sensor=f"{node}-supervisor", retention="short", remote_settings=False,
+          commands_refused=0, **kw)
+
+
+def entries(core, viewer=True, now=NOW):
+    out = AlertRules(core).past(now - timedelta(days=2), now, UTC, viewer=viewer, hidden=HIDDEN if viewer else ())
+    return [(e["node"], e["sensor"], e["first"][11:19], e["last"] and e["last"][11:19], e["text"])
+            for e in out["entries"]]
+
+
+def steady(core, node="po", start=-600, stop=0, step=5):
+    for m in range(start, stop + 1, step):
+        ok(core, at(minutes=m), node=node, sensor=f"{node}-cam")
+
+
+def test_a_viewer_is_not_told_when_a_status_report_came(core):
+    AlertRules(core).save(SYSTEM, NOW, NOW, "op")
+    steady(core)
+    for minutes in (-300, -240, -235):
+        status(core, at(minutes=minutes, seconds=17))
+    assert [e[:4] for e in entries(core, viewer=False)][-1] == ("pi", None, "07:15:17", "08:00:17")
+    assert not [e for e in entries(core) if "08:00:17" in e or "07:15:17" in e]
+
+
+def test_status_reports_change_nothing_in_a_viewers_list_of_past_problems():
+    """Whatever they say and whenever they come, also when all others are silent."""
+    def listed(with_status, viewer):
+        core = CoreService()
+        try:
+            AlertRules(core).save(SYSTEM, NOW, NOW, "op")
+            pick, rows = random.Random(7), []
+            for node in ("pi", "po"):
+                rows += [(m, node, None) for m in pick.sample(range(-600, 0), 60)]
+                for m in range(-600, 1, 5):
+                    if not -400 < m < -330 and not (node == "pi" and -250 < m < -180):
+                        rows.append((m, node, "failed" if -120 < m < -100 else "ok"))
+            for m, node, state in sorted(rows, key=lambda r: r[0]):
+                if state:
+                    store(core, "sensor.health", at(minutes=m), node=node, sensor=f"{node}-cam", state=state)
+                elif with_status:
+                    status(core, at(minutes=m), node=node)
+            return past_problems(core, at(days=-2), NOW, [], viewer=viewer)
+        finally:
+            core.close()
+    assert listed(True, True) == listed(False, True)
+    assert {p["cause"] for p in listed(True, True)} == {"ingest_silent", "node_offline", "failed"}
+    assert listed(True, False) != listed(False, False), "they do for an operator"
+
+
+def test_a_viewer_is_told_what_was_silent_and_not_that_the_node_was_off(core):
+    AlertRules(core).save(SYSTEM, NOW, NOW, "op")
+    steady(core)
+    ok(core, at(minutes=-100), sensor="pi-cam")
+    steady(core, "pi", -50)
+    assert entries(core) == [("pi", None, "10:35:00", "11:10:00", problems.NODE_QUIET)]
+
+
+def test_a_viewer_is_told_when_no_sensor_at_all_was_reporting(core):
+    AlertRules(core).save(SYSTEM, NOW, NOW, "op")
+    steady(core, stop=-100)
+    steady(core, start=-50)
+    assert entries(core) == [(None, None, "10:35:00", "11:10:00", problems.ALL_QUIET)]
+    assert entries(core, viewer=False) == [(None, None, "10:35:00", "11:10:00", problems.NOTHING_CAME)]
+
+
+@pytest.mark.parametrize("state", ["disabled", "failed"])
+@pytest.mark.parametrize("days,viewer", [(15, True), (15, False), (3, True)])
+def test_a_sensor_that_is_off_or_failed_is_no_silent_node(core, state, days, viewer):
+    """It says so once. For an operator the status reports show the node, until they expire."""
+    steady(core, start=-20 * 1440, step=15)
+    store(core, "sensor.health", at(days=-days), sensor="pi-cam", state=state)
+    steady(core, "pi", start=(1 - days) * 1440, step=15)
+    found = past_problems(core, at(days=-20), NOW, [], viewer=viewer)
+    assert [p["cause"] for p in found] == (["failed"] if state == "failed" else [])
+
+
 # -- the cost of reading back --------------------------------------------------------------------------------------
 def test_total_overlap_is_that_of_every_span_added_up():
     pick = random.Random(3)

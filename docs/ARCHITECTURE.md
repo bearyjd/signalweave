@@ -1035,6 +1035,9 @@ who moved where, with a retention, a deletion and an export of its own.
    the sensor sent last is stamped so long ago that its report has expired, and if the node is forgotten. The price: after
    a clock was set back, a new zone can stay hidden from viewers until the clock has caught up. Operators are shown the
    newest report by the edge's clock.
+   Earlier system problems are read back for a viewer from `sensor.health` alone, as if every `node.status` had expired:
+   the times of those are for operators, and the end of a silence is one. The entry then says that no sensor of the node
+   was reporting, which is all that these reports show.
 
 **Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
 owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or

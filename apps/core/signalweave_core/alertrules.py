@@ -446,7 +446,7 @@ class AlertRules:
             readable, _ = readable_from(self.core, since, now)
             problems_since = format_ts(readable) if readable > since else None
             issues = [{**i, "until": None} for i in self._issues(now)]
-            problems = issues + past_problems(self.core, since, now, issues)
+            problems = issues + past_problems(self.core, since, now, issues, viewer=viewer)
             for rule in rules:
                 if rule["kind"] == "system":
                     entries += [{
