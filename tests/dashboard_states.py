@@ -10,6 +10,7 @@ screenshots.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -658,12 +659,37 @@ def real(page, shot) -> None:
     check("real: it stays away after a reload", page.locator("#setupcard").is_hidden())
 
 
-# how the focused control is drawn: a day of the chart draws it on its bar, a date field on the part that is edited (by
-# the browser itself). And the form controls on the page that have no name.
-FOCUS = """() => { const n = document.activeElement, s = getComputedStyle(n);
-  if (n.matches(".day")) return [n.tagName, "bar", parseFloat(getComputedStyle(n.querySelector(".hit")).strokeWidth)];
-  if (n.matches("input[type=date], input[type=time]")) return [n.tagName, "native", 1];
-  return [n.tagName, s.outlineStyle, parseFloat(s.outlineWidth)]; }"""
+# How many pixels the focus changes: pictures of the control and a margin around it, with the focus and without.
+# A style can be set and still show nothing: no colour, the colour of the background, or drawn on another part.
+AROUND = """() => { const r = document.activeElement.getBoundingClientRect(), m = 6;
+  const x = Math.max(0, r.x - m), y = Math.max(0, r.y - m);
+  return { x, y, width: Math.min(innerWidth, r.right + m) - x, height: Math.min(innerHeight, r.bottom + m) - y }; }"""
+CHANGED = """async (shots) => { const [a, b] = await Promise.all(shots.map(async (s) => {
+    const png = new Blob([Uint8Array.from(atob(s), (c) => c.charCodeAt(0))]), map = await createImageBitmap(png);
+    const c = new OffscreenCanvas(map.width, map.height).getContext("2d");
+    c.drawImage(map, 0, 0); return c.getImageData(0, 0, map.width, map.height).data; }));
+  let n = 0;
+  for (let i = 0; i < a.length; i += 4) n += [0, 1, 2].some((k) => Math.abs(a[i + k] - b[i + k]) > 60);
+  return n; }"""
+SEEN_PX = 40
+
+
+def focus_pixels(page) -> int:
+    clip = page.evaluate(AROUND)
+    if clip["width"] < 1 or clip["height"] < 1:
+        return 0  # out of sight
+
+    def picture() -> str:
+        return base64.b64encode(page.screenshot(clip=clip)).decode()
+
+    focused = picture()
+    page.evaluate("() => { window.wasFocused = document.activeElement; wasFocused.blur(); }")
+    plain = picture()
+    page.evaluate("() => wasFocused.focus({ preventScroll: true })")
+    return page.evaluate(CHANGED, [focused, plain])
+
+
+# the form controls on the page that have no name
 UNNAMED = """() => [...document.querySelectorAll("button, input, select")].filter((n) => n.checkVisibility())
   .filter((n) => !n.labels?.length && !n.getAttribute("aria-label") && !n.textContent.trim())
   .map((n) => n.outerHTML.slice(0, 90))"""
@@ -674,24 +700,32 @@ def keyboard(browser, url: str) -> None:
     for scheme in ("light", "dark"):
         page = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme=scheme).new_page()
         sign_in(page, url, "admin")
-        unnamed, faint, seen = [], [], 0
+        unnamed, faint, seen, hidden_day = [], [], 0, None
         for name, ready in (("Overview", "#feed td"), ("Activity", "#anomalies td"), ("History", "#histstatus"),
                             ("Admin", "#audit td")):
             tab(page, name, ready)
             page.wait_for_timeout(200)
+            # what is redrawn meanwhile would count as drawn by the focus
+            page.evaluate("() => { clearInterval(timer); clearInterval(alertTimer); clearTimeout(frTimer); }")
             unnamed += page.evaluate(UNNAMED)
             page.evaluate("() => document.activeElement.blur()")
-            for _ in range(25):
+            for _ in range(60):
                 page.keyboard.press("Tab")
-                tag, style, width = page.evaluate(FOCUS)
-                if tag == "BODY":
+                what = page.evaluate("() => document.activeElement.id || document.activeElement.outerHTML.slice(0, 60)")
+                if page.evaluate("() => document.activeElement === document.body"):
                     break
                 seen += 1
-                if style == "none" or width < 1:
-                    faint.append((name, tag, style, width))
+                if (drawn := focus_pixels(page)) < SEEN_PX:
+                    faint.append((name, what, drawn))
+                if hidden_day is None and page.evaluate("() => document.activeElement.matches('.day')"):
+                    page.evaluate("""() => { const s = document.activeElement.querySelector(".hit").style;
+                        s.stroke = "none"; s.fill = "transparent"; }""")
+                    hidden_day = focus_pixels(page)
         check(f"{scheme}: every control has a name", not unnamed, unnamed)
         check(f"{scheme}: the keyboard's focus is drawn on every control it reaches", seen > 40 and not faint,
               (seen, faint[:3]))
+        check(f"{scheme}: this check notices a day of the chart whose focus is not drawn",
+              hidden_day is not None and hidden_day < SEEN_PX, hidden_day)
         page.context.close()
 
 

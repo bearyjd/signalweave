@@ -1154,7 +1154,8 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
     hidden = ("presence.", "sensor.zones", "sensor.adapter", "node.")
     offered = page.locator("#histtype option").evaluate_all("(o) => o.map((x) => x.value)")
     if role != "admin":
-        check(f"{role} history: no operator-only kind is offered", not any(o.startswith(hidden) for o in offered),
+        check(f"{role} history: no operator-only kind is offered", len(offered) > 1
+              and not any(o.startswith(hidden) for o in offered),
               offered)
         page.evaluate("(d) => { location.hash = `#/history?day=${d}&type=node.status`; }", day)
         expect(page.locator("#histstatus")).to_contain_text("No events of this day match")
@@ -1276,8 +1277,10 @@ def failed_loads(page, tab, bad_responses: list[tuple[int, str]], page_errors: l
     for name in ("Overview", "Activity"):
         page.click(f"#tabs button:text-is('{name}')")
         expect(state).to_contain_text("Could not load this view: broken.")
+        marks = old_marks(name)
         check(f"summary 500: {name} says so, with the last good load, and marks old figures",
-              "it was last updated 20" in state.inner_text() and all("out of date" in m for m in old_marks(name)))
+              "it was last updated 20" in state.inner_text() and marks and all("out of date" in m for m in marks),
+              len(marks))
     for name in ("History", "Radio", "Admin"):  # these do not use it
         tab(name)
         expect(page.locator("#loadedat")).to_contain_text("Updated ")
@@ -2531,8 +2534,8 @@ def main() -> None:
             page.click(f"#tabs button:text-is('{name}')")
             page.wait_for_selector(TABS[name])
 
-        def rows(selector: str) -> int:
-            return page.locator(f"{selector} tr:has(td)").count()
+        def rows(selector: str) -> int:  # not the row that says that there is nothing
+            return page.locator(f"{selector} tr:has(td:not(.empty))").count()
 
         for path in ("/api/summary", "/api/events", "/api/audit", "/api/export"):
             status = page.request.get(URL + path).status
