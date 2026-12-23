@@ -861,6 +861,12 @@
   what the upgrade wrote, so an edit made meanwhile stays; a backup records which settings name something in the secrets directory, and a restore moves
   only those; init reads a settings file that was made meanwhile again and never builds over the name of a release; a rollback journal that was never
   synced is passed over as SQLite does; printed commands quote their paths; the documented stop includes an edge beside the server.
+- [x] Found and fixed in the ninth outside review: `init_secrets.py`, init and an upgrade add to the broker's `passwd` and `acl` only what is missing, so the
+  operator's own accounts and rules stay; an upgrade never changes the password of a node; a node cannot take over an account that was not made here; init
+  and upkeep go by the settings file alone and name settings of the shell or of `.env` that they do not use; a rollback journal is passed over only if its
+  fixed bytes and its count are all zero, as SQLite leaves them before the first sync; a restore moves only the paths that the backup records.
+- [ ] The broker's configuration is not in a backup. A client account of the operator that still connects after an upgrade is not in the smoke test.
+- Limit: a needed broker rule that the operator took out comes back with an upgrade.
 - [ ] First run of the upkeep commands on real containers, in this order on a throwaway project: backup, restore beside it, upgrade to a sick image, rollback
   across a schema change. Least trusted until then: the swap of the databases in the volume, and what podman-compose leaves when `up` half fails.
 - Limit: settings that use `${VAR}` or a trailing comment are taken as plain text; there is a very short window for an edit between the last comparison of a
