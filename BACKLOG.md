@@ -847,6 +847,10 @@
   was taken down follows the profile in the backup; an unhealthy server always means status 3, with every failure named; a restore uses the recorded image
   under any name; the damaged-spool drill counts the events in the file that is set aside; `--check --json` answers with a document whatever fails first.
   Combinations of containers, backup and arguments, and pairs of failures, are tested with a faked podman only.
+- [x] Found and fixed in the fifth outside review: an image named after a version is used only if it says itself that it is that version; a failure before
+  anything was changed, such as a settings file that cannot be written, starts the containers that ran again; nested secret directories are restored; logs
+  are said to be kept only if they are; the damaged-spool drill compares whole payloads. Each disk write of the script is refused in turn in the tests.
+- [ ] If the settings file cannot be written after a rollback put the snapshot in place, core stays stopped with status 3: say how to go on, and test it.
 - [ ] Run `tests/server_upkeep_smoke.sh` with a rollback after `down` of a full stack and a restore whose image name has moved.
 - [ ] A tool that brings the events of a damaged spool back into the queue.
 - Limit: a last journal frame damaged in its page and its salts so that it looks one generation older cannot be recognised without the `-shm` file.
