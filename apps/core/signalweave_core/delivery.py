@@ -143,13 +143,15 @@ def _plain(ip: str) -> str:
         return ip
 
 
-_looking: list[threading.Thread] = []  # the latest lookup
+_looking: dict[str, threading.Thread] = {}  # by host the latest lookup, while it runs
 
 
-def _in_time(look: Callable[[], Any]) -> Any:
+def _in_time(host: str, look: Callable[[], Any]) -> Any:
     """`look`, but no longer than the deadline: a lookup of a name cannot be interrupted, only left behind. Until the
-    one that was left behind ends there is no other, so they do not pile up."""
-    if _looking and _looking[0].is_alive():
+    one that was left behind ends there is no other for this host, so they do not pile up."""
+    for name in [n for n, t in _looking.items() if not t.is_alive()]:
+        del _looking[name]
+    if host in _looking:
         return None
     out: list[Any] = []
 
@@ -159,8 +161,8 @@ def _in_time(look: Callable[[], Any]) -> Any:
         except (OSError, UnicodeError):
             pass
     thread = threading.Thread(target=run, name="alerts-lookup", daemon=True)
-    _looking[:] = [thread]
     thread.start()
+    _looking[host] = thread
     thread.join(DEADLINE_S)
     return out[0] if out else None
 
@@ -188,7 +190,7 @@ def post(conf: dict[str, Any], make: Callable[[], bytes | None], *, cafile: str 
     once the connection stands, so that it is as new as can be. If it has none, nothing is sent: ("nothing", None)."""
     tls, host, port, path = split(conf["address"])
     began = time.monotonic()
-    looked = _in_time(lambda: (list(map(_plain, resolve(host, port))), own()))
+    looked = _in_time(host, lambda: (list(map(_plain, resolve(host, port))), own()))
     if looked is None:
         return "name", None
     found, (addresses, places) = looked
@@ -505,7 +507,9 @@ class Sender:
             def make_test() -> bytes | None:
                 with self.core.db:
                     self.core.storage.begin_snapshot()
-                    same = _load(self.core, DELIVERY_KEY) == conf and _load(self.core, TEST_KEY) == test
+                    there = _load(self.core, DELIVERY_KEY) or {}
+                    same = _load(self.core, TEST_KEY) == test and all(
+                        there.get(k) == conf[k] for k in ("on", "address", "token", "format"))
                 return message(conf, [], self.tz, test=True) if same else None
             if self._tested is None or self._tested[0] != test["id"]:  # else only its result could not be stored
                 if timedelta() <= self._wall() - parse_ts(test["at"]) < TEST_WAITS:
@@ -552,7 +556,7 @@ class Sender:
                 mark = {"of": of, "at": start["since"], "sent": False,
                         "told": start["stood"] if rule["kind"] == "system" else []}
             if parse_ts(mark["at"]) > now:  # core's clock was set back
-                mark = {**mark, "at": format_ts(now - 2 * SETTLE)}  # what arrived since then is not lost
+                mark = {**mark, "at": format_ts(now - 2 * SETTLE), "back": True}  # what arrived since then is not lost
             marks[rule["id"]] = dict(mark)
             begun = parse_ts(mark["at"]) - (SETTLE if mark["sent"] else timedelta())
             since[rule["id"]] = max(begun, now - max(LONGEST, timedelta(minutes=rule["cooldown"])) - 2 * SETTLE)
@@ -561,7 +565,8 @@ class Sender:
         found = rules.unsent(chosen, since, now - SETTLE, now, self.tz)
         local = now.astimezone(self.tz)
         quiet = rules.quiet_at(state, local.hour * 60 + local.minute)
-        before = [(parse_ts(until), {"quiet": q}) for until, q in conf.get("quiet", [])]  # quiet hours of before
+        before = [(parse_ts(until), {"quiet": q}) for until, q in conf.get("quiet", [])  # quiet hours of before
+                  if parse_ts(until) <= now]  # else core's clock was wrong when they were changed
         clock = site_clock(self.tz)
 
         def was_quiet(at: str) -> bool:
@@ -586,7 +591,7 @@ class Sender:
             else:
                 begun = parse_ts(conf["rules"][rule["id"]]["since"])  # what happened before it and arrived late
                 matches = [e for e in matches if not was_quiet(e.ts) and not was_quiet(e.received)
-                           and (parse_ts(e.ts) >= begun or begun > now)]
+                           and (parse_ts(e.ts) >= begun or mark.get("back"))]  # its clock was ahead then
                 if quiet or not over or not matches:
                     continue
                 alerts.append({"kind": "activity", "type": rule["type"], "count": len(matches),

@@ -397,21 +397,22 @@ async function deliveryChange(path, options, button) {
 }
 async function saveDelivery(ev) {
   ev.preventDefault();
-  const typed = [$("#deliveryaddress"), $("#deliverytoken")].map((field) => [field, field.value]);
   const token = $("#deliverynotoken").checked ? "" : $("#deliverytoken").value || null;
   const body = { address: $("#deliveryaddress").value.trim() || null, token, format: $("#deliveryformat").value, enabled: $("#deliveryon").checked,
     version: (deliveryDraft ?? deliveryFilled)?.version ?? null };
-  deliverySaving = true;
+  deliverySaving = $("#deliveryform").inert = true;  // what is typed meanwhile could be meant for another address
   let ok;
   try { ok = await deliveryChange("/api/alerts/delivery", { method: "PUT", body: JSON.stringify(body) }, $("#deliverysave")); }
-  finally { deliverySaving = false; }
+  finally { deliverySaving = $("#deliveryform").inert = false; }
   if (!deliveryFilled) return;  // signed out meanwhile
   if (ok) {
-    typed.forEach(([field, value]) => { if (field.value === value) field.value = ""; });  // not what was typed meanwhile
-    if (token === "") $("#deliverynotoken").checked = false;
-    deliveryDraft = $("#deliveryaddress").value || $("#deliverytoken").value || $("#deliverynotoken").checked
-      || $("#deliveryformat").value !== deliveryFilled.format || $("#deliveryon").checked !== deliveryFilled.on ? deliveryFilled : null;
+    $("#deliveryaddress").value = $("#deliverytoken").value = "";
+    $("#deliverynotoken").checked = false;
+    $("#deliveryformat").value = deliveryFilled.format;
+    $("#deliveryon").checked = deliveryFilled.on;
+    deliveryDraft = null;
   } else dropOldDraft();
+  $("#deliverysave").focus();
 }
 
 // ---- alert history -----------------------------------------------------------------------------------------------

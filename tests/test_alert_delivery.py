@@ -569,6 +569,24 @@ def test_what_arrives_right_after_the_clock_was_set_back_is_sent(site):
     assert len(site.after(seconds=30)) == 1
 
 
+def test_a_clock_that_was_ahead_when_sending_began_loses_nothing(site):
+    site.use(RULE)
+    site.now -= timedelta(seconds=20)
+    site.after()
+    site.now += timedelta(seconds=15)
+    site.store(**CAR)  # before the beginning, by the corrected clock
+    assert len(site.after(seconds=30)) == 1
+
+
+def test_quiet_hours_changed_with_a_clock_that_was_ahead_do_not_go_on(site):
+    site.use(RULE)
+    site.rules.set_quiet({"start": 12 * 60, "end": 13 * 60}, site.now, "op")
+    site.rules.set_quiet(None, site.now + timedelta(days=2), "op")
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    assert len(site.after(minutes=1)) == 1
+
+
 def test_a_masked_zone_is_not_sent(site, monkeypatch):
     shown = {("pi", "pi-cam", "Porch")}
     monkeypatch.setattr(AlertRules, "zones_shown", lambda self, now: shown)
@@ -697,6 +715,13 @@ def test_a_test_whose_result_could_not_be_stored_is_sent_once_and_told_later(sit
     assert len(site.sent) == 1 and not report["testing"] and report["result"]["test"]
 
 
+def test_quiet_hours_changed_meanwhile_do_not_cancel_a_test(site):
+    site.use(RULE)
+    site.settings.test(site.now, "root")
+    site.meanwhile = lambda: site.rules.set_quiet({"start": 60, "end": 120}, site.now, "op")
+    assert [m["test"] for m in site.after()] == [True]
+
+
 def test_lookups_that_hang_do_not_pile_up(monkeypatch):
     monkeypatch.setattr(delivery, "DEADLINE_S", 0.05)
     release, calls = threading.Event(), []
@@ -704,10 +729,11 @@ def test_lookups_that_hang_do_not_pile_up(monkeypatch):
     def look():
         calls.append(1)
         release.wait(10)
-    assert [delivery._in_time(look) for _ in range(4)] == [None] * 4 and len(calls) == 1
+    assert [delivery._in_time("ha.lan", look) for _ in range(4)] == [None] * 4 and len(calls) == 1
+    assert delivery._in_time("192.168.1.20", lambda: "found") == "found"  # the admin set another address
     release.set()
-    delivery._looking[0].join(5)
-    assert delivery._in_time(lambda: "found") == "found"
+    delivery._looking["ha.lan"].join(5)
+    assert delivery._in_time("ha.lan", lambda: "found") == "found"
 
 
 def test_a_lookup_that_hangs_is_left_behind(loopback, monkeypatch):
@@ -717,7 +743,7 @@ def test_a_lookup_that_hangs_is_left_behind(loopback, monkeypatch):
     began = time.monotonic()
     assert post(conf(80, host="ha.lan"), lambda: b"{}") == ("name", None) and time.monotonic() - began < 2
     release.set()
-    delivery._looking[0].join(5)
+    delivery._looking["ha.lan"].join(5)
 
 
 def test_a_result_that_cannot_be_stored_does_not_send_again(site, monkeypatch):
