@@ -839,6 +839,20 @@
   the code, not reproduced).
 - [ ] Owner decision: the rootless stack does not start after a host reboot. podman's `podman-restart.service` starts only the policy `always`, and
   compose uses `unless-stopped`. Documented. The example user unit is untested.
+- [x] Found and fixed in an outside review: `recover` passed a cut-off last commit in the `-wal` file as an ordinary unfinished write. It is `INCOMPLETE`
+  now, unless the `-shm` file shows that the transaction was never committed. That file also shows a transaction that is missing as a whole.
+- [x] Found and fixed in an outside review: `carry` took a full target for damage of the source, and a rollback could install part of the events. Only
+  damage of the source is a doubt now; any other error ends the carry and the live database stays.
+- [x] Found and fixed in an outside review: a rollback, a failed upgrade and a restore could claim success with containers of another image, and
+  `restore --no-start` without any containers. The containers are checked now (exit status 3).
+- [x] Found and fixed in an outside review: a failed restore could delete a settings file that another process had made; a signal just after the switch
+  ended in "the server is as it was"; a list of later changes that could not be made was not said to be missing.
+- [x] Found and fixed in an outside review: `--reissue-certs` reset custom ports and dropped added settings, and the documented compose commands did not
+  name the project.
+- Limit: backup and rollback use the snapshot tool inside the image. Images built before these fixes keep its old behaviour, also on the first rollback
+  to one of them.
+- Limit: a `-wal` file cut to 0 bytes, or cut exactly between two transactions without a `-shm` file beside it, leaves no trace.
+- [ ] Run `tests/server_upkeep_smoke.sh` again: the fixes above were tested only with a faked podman.
 - [ ] Run a backup, upgrade and restore on a real server with a real Pi edge and a large database, and time the stop. Docker and arm64 are untried too.
 - [ ] Run `tests/server_upkeep_smoke.sh` in CI (needs podman and podman-compose on the runner).
 - [x] Found and fixed in the closing review: when the snapshot takes the database's place, its older, shorter retention made core's first sweep delete
@@ -848,6 +862,14 @@
 - [x] Found and fixed in the closing review: git did not ignore the documented `second-secrets/` and `second.env` of a restore beside an install.
 - [x] The whole suite runs on PostgreSQL 16 without failures (`SUITE=1 tests/postgres_run.sh`). Two cases of
   `test_an_event_that_is_itself_bad_is_still_rejected_and_acknowledged` had failed because PostgreSQL can store those lab events; they are accepted there.
+
+### Outside review, storage and API (2026-12-23)
+- [x] A damaged spool is never parted from its journal; a clock correction moves all loss times in one commit; an export that lost unread events to a
+  deletion or sweep breaks off and is recorded as incomplete; audit records keep a typed filter only if it is a known name; shortening retention
+  without `as_of` is refused; a day whose midnight falls in a clock change holds no instant of another date.
+- [ ] Run the export-with-deletion check on PostgreSQL (by design only so far).
+- [ ] `local_hour_span` for hour 0 where the clocks go back over midnight (analytics only, no current zone known).
+- [ ] Clock correction of losses on PostgreSQL when the connection is lost during COMMIT: the retry may move times twice.
 
 ### Saved alerts (2026-12-22, branch `fix/saved-alerts`)
 - [x] Saved alerts and alert history (ADR-0027, experimental). Rules for activity (event type, zone, weekdays, hours in site time, real or simulated)

@@ -115,8 +115,8 @@ oldest are dropped and counted as evicted).
    - Exit status 0: the file has everything that the database and its journal held. Point `SW_DB_PATH` at it, start
      the API and core, and stop here. Read the `Note` lines first. If there is no journal and core was not stopped
      cleanly, the journal was lost and the newest events with it.
-   - `INCOMPLETE`: the file was written and is sound, but the journal is damaged. Events that core had acknowledged, and
-     possibly deletions, withdrawals or retention changes, are missing, and the edges no longer have the events.
+   - `INCOMPLETE`: the file was written and is sound, but the journal is damaged or its end cannot be read, so a loss cannot be ruled out. Events that core had acknowledged, and
+     deletions, withdrawals or retention changes, may be missing, and the edges no longer have the events.
      It is usually still newer than the last snapshot. If you use it, write down the loss, ask the people who handle data
      requests what was deleted or withdrawn since the last snapshot, and do steps 3 to 8 of
      [After a restore](#after-a-restore).

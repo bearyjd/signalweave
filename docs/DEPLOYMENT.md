@@ -60,7 +60,8 @@ name to the certificates (repeatable; the LAN address is always included); `--no
 - Paging lists each event once, also while events keep arriving: those that arrive late are listed at the end under their own heading. A
   list left open across a restart of the server, or for which events were deleted meanwhile, should be refreshed.
 - **Export** (admin) as JSON lines or CSV, from History (the selection) or Admin (a range of days). It is streamed, so its size is not
-  limited by the server's memory; the browser holds the file until it is complete, so an export that breaks leaves no half file. For very
+  limited by the server's memory; the browser holds the file until it is complete, so an export that breaks leaves no half file. An export during which
+  events it had yet to read were deleted breaks off too: export again. For very
   large ranges use the API directly: `GET /api/export?since=...&until=...&format=csv`. A CSV cell that a spreadsheet could run as a formula
   starts with an apostrophe.
 - Every view shows when it was last loaded. If a load fails, it says why, marks what it still shows as out of date, and offers a retry.
