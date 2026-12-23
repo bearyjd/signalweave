@@ -472,10 +472,11 @@ def edge_child(path: str, round_no: int, mode: str) -> None:
         pause.wait(0.05)
 
 
-def readable_events(path: Path, ids: set[str]) -> set[str]:
-    """Which of these events are in a damaged spool or its journal, as text: its tables cannot be asked any more."""
+def readable_events(path: Path, payloads: dict[str, str]) -> set[str]:
+    """Which of these events are whole in a damaged spool or its journal, as text: its tables cannot be asked any
+    more."""
     raw = b"".join(p.read_bytes() for p in (path, Path(f"{path}-wal")) if p.exists())
-    return {i for i in ids if f'"event_id":"{i}"'.encode() in raw}
+    return {event_id for event_id, payload in payloads.items() if payload.encode() in raw}
 
 
 def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
@@ -492,7 +493,7 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
             node.tick(NOW - timedelta(hours=4) + timedelta(minutes=m))
 
     ticks(3)
-    before = waiting(spool)
+    before = {json.loads(payload)["event_id"]: payload for _, payload in spool.pending(limit=100_000)}
     if fault == "full":
         spool.db.execute(f"PRAGMA max_page_count={spool.db.execute('PRAGMA page_count').fetchone()[0]}")
         ticks(60)
@@ -520,7 +521,7 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
     if fault == "damaged":
         kept = Path(f"{path}.damaged-1")
         check(kept.stat().st_mode & 0o777 == 0o600, "the damaged file is not private")
-        check(c.offered - c.stored <= before, "an event from after the damage is missing")
+        check(c.offered - c.stored <= set(before), "an event from after the damage is missing")
         check(readable_events(kept, before) == left, "events that the damaged file still held are gone")
         c.note = (f"the edge kept running on a new file; the damaged one is kept, with {len(left)} of its "
                   f"{len(before)} events still in it")
