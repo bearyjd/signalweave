@@ -898,6 +898,10 @@
   without `as_of` is refused; a day whose midnight falls in a clock change holds no instant of another date.
 - [x] Second round: an edge killed while it sets a damaged spool aside finishes the same pair at the next start; a loss noted while a clock correction
   waits is no longer moved by it.
+- [x] Third outside review: finishing an interrupted set-aside never replaces another damaged spool, also after an older version ran in between; a node's
+  loss report and the loss are stored in one commit, so a last report cannot be confirmed without its loss.
+- [ ] A set-aside interrupted in an older edge version right after one interrupted in this version can pair a journal with the wrong damaged file (nothing
+  is overwritten). Checking that the journal fits the file would show it.
 - Limit: an export breaks off, though nothing is missing, when the newest matching event is deleted after it was read. Export again.
 - [ ] Run the export-with-deletion check on PostgreSQL (by design only so far).
 - [ ] `local_hour_span` for hour 0 where the clocks go back over midnight (analytics only, no current zone known).
