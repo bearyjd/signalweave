@@ -924,7 +924,9 @@ file system or on a Pi).
 **Edge.** The spool is the promise that a reading is not lost, so its failure used to end the process, which lost every
 later reading and started a crash loop. Now the edge holds new events in memory, bounded by number and bytes, publishes
 them from there, and writes them to the file when it takes writes again. The oldest is dropped first, as in the file.
-A damaged file is renamed with its journal, never deleted: it may be the only copy of undelivered readings. The edge
+A damaged file is renamed with its journal, never deleted: it may be the only copy of undelivered readings. The two go together
+or not at all, because the file alone can look whole while events are only in the journal: the file goes first, a journal
+that cannot follow brings it back, and one that is found alone is damage, kept and counted like the rest. The edge
 does not try to read them out, because a half-readable database can also give wrong rows. It looks at the whole file at
 the start (about a second for 100,000 events), and a single row that is no event of this node any more counts as damage:
 it can never be confirmed, and the rows behind it would wait for ever. A file that cannot be read is given nothing new

@@ -24,7 +24,7 @@ from signalweave_core.storagewatch import (
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
 from signalweave_edge import main as edge_main
 from signalweave_edge.losses import LossRecord
-from signalweave_events import make_event
+from signalweave_events import format_ts, make_event
 from signalweave_events.privacy import EVENT_TYPES, violation
 from signalweave_sdk import AdapterHealth, SensorAdapter
 
@@ -471,6 +471,89 @@ def test_the_journal_of_a_damaged_spool_is_not_deleted(tmp_path, monkeypatch, ro
     assert on_disk(tmp_path) == set(range(30))
     if room:
         assert (tmp_path / "spool.db.damaged-1-wal").stat().st_mode & 0o777 == 0o600
+
+
+def renames(monkeypatch, fails):
+    """`os.rename`, which fails where `fails(source, target)` says so. Returns the calls made so far."""
+    real, calls = os.rename, []
+
+    def rename(a, b):
+        calls.append((str(a), str(b)))
+        if fails(str(a), str(b)):
+            raise OSError("not now")
+        real(a, b)
+    monkeypatch.setattr(os, "rename", rename)
+    return calls
+
+
+def spool_with_a_bad_row(path):
+    """A good event and a row that is none, both only in the journal, as a killed edge leaves them."""
+    first = Spool(str(path))
+    first.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    first.enqueue(event(1))
+    first.enqueue(event(2))
+    first.db.execute("UPDATE spool SET payload='[]' WHERE seq=2")
+    first.db.commit()
+    files = {s: (path.parent / (path.name + s)).read_bytes() for s in ("", "-wal")}
+    first.db.close()
+    for s, content in files.items():
+        (path.parent / (path.name + s)).write_bytes(content)
+
+
+def kept_events(folder):
+    """The events in the damaged copies, read as a person would."""
+    found = []
+    for copy in sorted(folder.glob("*.damaged-?")):
+        db = sqlite3.connect(copy)
+        found += [i for i, in db.execute("SELECT event_id FROM spool WHERE sent=0")]
+        db.close()
+    return found
+
+
+@SQLITE_FILE
+@pytest.mark.parametrize("undo", [True, False], ids=["put back", "not put back"])
+@pytest.mark.parametrize("part", ["", "-wal", "-shm"], ids=["file", "journal", "index"])
+def test_a_set_aside_that_fails_half_way_never_parts_the_file_from_its_journal(tmp_path, monkeypatch, part, undo):
+    path = tmp_path / "spool.db"
+    spool_with_a_bad_row(path)
+    broken = [True]
+    calls = renames(monkeypatch, lambda a, b: broken[0] and (a == f"{path}{part}" or not undo and b == str(path)))
+    spool = Spool(str(path))
+    spool.RETRY_S = 0.0
+    assert calls and spool.fault == (None if part == "-shm" else "damaged")
+    assert spool.losses.damaged == (0 if part == "" or part == "-wal" and undo else 1)
+    for n in range(3, 6):  # tried again each time, and it fails again
+        spool.enqueue(event(n))
+    assert spool.backlog() == 3
+    broken[0] = False
+    spool._retry_at = 0.0
+    spool.enqueue(event(6))
+    assert (spool.fault, spool.held, in_file(spool)) == (None, 0, 4)
+    assert (spool.set_aside, spool.losses.damaged, spool.state()) == (1, 1, "damaged")
+    spool.db.close()
+    assert kept_events(tmp_path) == ["fault-event-000001", "fault-event-000002"]
+
+
+@SQLITE_FILE
+def test_a_process_that_ends_between_the_two_renames_leaves_a_journal_that_is_kept_and_counted(tmp_path, monkeypatch):
+    path = tmp_path / "spool.db"
+    spool_with_a_bad_row(path)
+
+    class Killed(BaseException):
+        pass
+
+    def dies(a, b):
+        if a.endswith("-wal"):
+            raise Killed
+    with monkeypatch.context() as m:
+        renames(m, dies)
+        with pytest.raises(Killed):
+            Spool(str(path))
+    assert LossRecord(f"{path}.losses").damaged == 1
+    if hasattr(sqlite3.Connection, "setconfig"):  # else closing has written the journal into the file
+        spool = Spool(str(path))
+        assert (spool.set_aside, spool.losses.damaged) == (1, 2)
+        assert b"fault-event-000001" in (tmp_path / "spool.db.damaged-2-wal").read_bytes()
 
 
 @SQLITE_FILE
