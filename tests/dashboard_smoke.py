@@ -1380,6 +1380,26 @@ def overtaken_loads(page, tab) -> None:
     page.click("#reload")
     expect(page.locator("#attention h3", has_text="Worth a look")).to_have_count(0)
 
+    # and its figures: the time of the last update is the newer load's
+    real = {**answers(page, "/api/summary?days=1"), "source": "all"}
+    real["provenance"] = {**real["provenance"], "mixed": False}
+    held.clear()
+    page.route("**/api/summary?days=1", held.append)
+    page.click("#reload")
+    page.click("#reload")
+    wait_for(2)
+    held[1].fulfill(content_type="application/json", body=json.dumps({**real, "arrivals_by_day": {"2026-01-01": 2222}}))
+    expect(page.locator("#stats")).to_contain_text("2222")
+    held[0].fulfill(content_type="application/json", body=json.dumps({**real, "arrivals_by_day": {"2026-01-01": 1111}}))
+    page.wait_for_timeout(700)
+    check("overtaken: the Overview keeps the newer figures when an older answer comes late",
+          "2222" in page.inner_text("#stats"), " ".join(page.inner_text("#stats").split()))
+    page.unroute("**/api/summary?days=1")
+    for route in held[2:]:
+        route.continue_()
+    page.click("#reload")
+    expect(page.locator("#stats")).not_to_contain_text("2222")
+
 
 def reload_without_an_answer(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     """/api/me fails once while the page reloads: the user is still signed in, so the address is kept."""

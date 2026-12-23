@@ -26,7 +26,7 @@ class SignedOut extends Error { constructor() { super("signed out"); } }
 const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
 const rethrowSignedOut = (e) => { if (e instanceof SignedOut) throw e; };  // for a failure the caller shows itself
 
-// A newer load of the same view has started, and this one drew nothing: it says nothing about how current the view is.
+// A newer load of the same view speaks for it, and this one stopped drawing: it says nothing about how current the view is.
 class Superseded extends Error { constructor() { super("a newer load has started"); } }
 
 // The server refused, failed or could not be reached. Its message is fit to show.
@@ -248,7 +248,8 @@ async function walkCall(path, node, sensor) {
   try {
     await api(path, { method: "POST", body: JSON.stringify({ node, sensor }) });
     $("#walkmsg").textContent = "";
-    drawWalk(await api("/api/walktests"));
+    const n = ++overviewGen, out = await api("/api/walktests");
+    if (newest("walk", n)) drawWalk(out);
   } catch (e) { if (!(e instanceof SignedOut)) $("#walkmsg").textContent = e.message; }
 }
 $("#walkstart").onclick = () => {
@@ -331,7 +332,7 @@ function attentionStatus(failed) {
 }
 async function ignoreIssue(path, id, button) {
   button.disabled = true;
-  try { await api(path, { method: "POST", body: JSON.stringify({ id, hours: 24 }) }); attentionShown = null; await drawAttention(); }
+  try { await api(path, { method: "POST", body: JSON.stringify({ id, hours: 24 }) }); attentionShown = null; await refreshAttention(); }
   catch (e) { rethrowSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
 }
 // Commands for a shell on the server are for an admin only.
@@ -355,7 +356,7 @@ function attentionItem(i) {
 // states, whatever it raises is left out of the list above, and it ends by itself.
 async function endMaintenance(m, button) {
   button.disabled = true;
-  try { await api("/api/attention/maintenance/end", { method: "POST", body: JSON.stringify({ node: m.node, sensor: m.sensor }) }); attentionShown = null; await drawAttention(); }
+  try { await api("/api/attention/maintenance/end", { method: "POST", body: JSON.stringify({ node: m.node, sensor: m.sensor }) }); attentionShown = null; await refreshAttention(); }
   catch (e) { rethrowSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
 }
 function maintenanceItem(m) {
@@ -393,7 +394,7 @@ async function startMaintenance() {
   const [node, sensor] = JSON.parse($("#maintnode").value);
   try {
     await api("/api/attention/maintenance", { method: "POST", body: JSON.stringify({ node, sensor, minutes: Number($("#maintminutes").value) }) });
-    attentionShown = null; await drawAttention();
+    attentionShown = null; await refreshAttention();
   } catch (e) { rethrowSignedOut(e); msg.textContent = `Could not change that: ${e.message}`; }
 }
 $("#maintstart").onclick = startMaintenance;
@@ -454,8 +455,13 @@ function renderAttention(a) {
     box.append(d);
   }
 }
-async function drawAttention(data) {
-  const a = data || await api("/api/attention");
+async function refreshAttention(n = ++overviewGen) {
+  const a = await api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; });
+  if (!newest("attention", n)) return;
+  if (a) drawAttention(a);
+  else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
+}
+function drawAttention(a) {
   attentionAsOf = a.generated;
   attentionStatus(false);
   const key = me.role + shownZone() + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes, a.maintenance, a.advisories]);
@@ -489,7 +495,7 @@ const NEXT_STEP_OTHERS = {
 // activitySource, rfSource: which data the Activity charts and the Radio page show (null: not decided yet);
 // *Chosen: the viewer picked it, so real data appearing later does not move it
 // *Drawn: which source the figures on the page are of (null: none drawn)
-let frTimer = null, activitySource = null, rfSource = null, activityChosen = false, rfChosen = false;
+let frTimer = null, frGen = 0, activitySource = null, rfSource = null, activityChosen = false, rfChosen = false;
 let activityDrawn = null, rfDrawn = null, activityGen = 0, rfGen = 0;
 
 const simBadge = () => el("span", "SIMULATED", "simbadge");
@@ -518,11 +524,13 @@ function drawFirstRun(fr) {
 const FIRST_RUN_MS = 60000;
 async function refreshFirstRun() {
   if (!me) return;
-  const mine = session;  // a refresh that outlives its sign-in must neither draw nor start another round
+  const mine = session, n = ++frGen;  // a refresh that outlives its sign-in must neither draw nor start another round
   clearTimeout(frTimer);
   const list = refreshSetup().catch(unlessSignedOut);
-  try { drawFirstRun(await api("/api/first-run")); answering(null); }
-  catch (e) { if (!(e instanceof SignedOut)) answering(e.message); }  // the banner keeps what it showed
+  try {
+    const fr = await api("/api/first-run");
+    if (n === frGen) { drawFirstRun(fr); answering(null); }
+  } catch (e) { if (!(e instanceof SignedOut) && n === frGen) answering(e.message); }  // the banner keeps what it showed
   await list;
   if (mine === session) {  // calls overlap (every tab click starts one): only the last timer set may live
     clearTimeout(frTimer);
@@ -658,7 +666,15 @@ function sideCard(box, ok) {
   box.closest(".card").classList.toggle("stale", !ok && box.childElementCount > 0);
   if (!ok && !box.childElementCount) box.append(el(box.tagName === "UL" ? "li" : "p", "This could not be loaded.", "error"));
 }
-let overviewGen = 0, overviewDrawn = 0;  // loads of the Overview started, and the newest one whose list of problems came
+// Each click and each refresh starts a load of the Overview, and some buttons ask for a part of it again. Each part is
+// drawn as its answer comes, but never from an older request than what it shows.
+let overviewGen = 0;  // loads and such requests started
+const overviewDrawn = {};  // part -> the number of the request it was last drawn from
+function newest(part, n) {
+  if (n < (overviewDrawn[part] ?? 0)) return false;
+  overviewDrawn[part] = n;
+  return true;
+}
 async function overview() {
   const n = ++overviewGen;
   const main = Promise.all([
@@ -667,24 +683,24 @@ async function overview() {
   main.catch(() => {});  // awaited below, after the list of problems: that one is shown whatever else fails
   const side = api("/api/sensors/timeline").catch((e) => { rethrowSignedOut(e); return null; });
   side.catch(() => {});
-  const attention = await api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; });
-  // each click and each refresh starts a load: a list that a newer one overtook is not drawn over it
-  const newest = n > overviewDrawn;
-  if (newest) overviewDrawn = n;
-  if (!newest) { /* what the newer load drew stays */ }
-  else if (attention) await drawAttention(attention);
-  else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
+  await refreshAttention(n);
   const strips = await side;
-  if (strips) drawTimeline(strips);
-  sideCard($("#timeline"), !!strips);
-  api("/api/privacy").then((p) => { drawPrivacy(p); return true; }, (e) => e instanceof SignedOut)
-    .then((ok) => { if (me) { $("#privacycard").hidden = false; sideCard($("#privacy"), ok); } });
+  if (newest("timeline", n)) {
+    if (strips) drawTimeline(strips);
+    sideCard($("#timeline"), !!strips);
+  }
+  api("/api/privacy").catch((e) => { rethrowSignedOut(e); return null; }).then((p) => {
+    if (!newest("privacy", n)) return;
+    if (p) drawPrivacy(p);
+    $("#privacycard").hidden = false; sideCard($("#privacy"), !!p);
+  }).catch(unlessSignedOut);
   const [sensors, vision, health, audits, firstSummary] = await main;
+  // real and simulated data are never added together here: with both, the figures are the real data's, and say so
+  const summary = firstSummary.provenance.mixed ? await api("/api/summary?days=1&source=real") : firstSummary;
+  if (!newest("figures", n)) throw new Superseded();  // the newer load speaks for the view
   $("#maintenancetools").hidden = me.role !== "admin" || !Object.keys(sensors).length;
   if (me.role === "admin") drawMaintenanceTools(sensors);
   const list = Object.entries(sensors);
-  // real and simulated data are never added together here: with both, the figures are the real data's, and say so
-  const summary = firstSummary.provenance.mixed ? await api("/api/summary?days=1&source=real") : firstSummary;
   const only = firstSummary.provenance.mixed ? " (real only)" : "";
   const present = summary.vehicles_present;
   const cards = [
@@ -705,12 +721,17 @@ async function overview() {
   loadState("Overview").part = true;
   if (me.role !== "viewer") {
     const zones = await api("/api/zones");
-    if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
-    zoneTools(zones);
-    drawWalk(await api("/api/walktests"));
+    if (newest("zones", n)) {
+      if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
+      zoneTools(zones);
+    }
+    const walk = await api("/api/walktests");
+    if (newest("walk", n)) drawWalk(walk);
     const home = await api("/api/presence");
-    $("#presencecard").hidden = !home.length;
-    table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]), "");
+    if (newest("presence", n)) {
+      $("#presencecard").hidden = !home.length;
+      table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]), "");
+    }
     // the generation is taken before the request: of two overlapping refreshes only the later one may set the frame
     const mine = session, gen = ++previewGen;
     let r = null, frame = null;
@@ -938,8 +959,11 @@ $("#rfpick").onchange = async (ev) => {
   if (!(await load("Radio")) && rfDrawn) rfSource = ev.target.value = rfDrawn;
 };
 
+let adminGen = 0, controlsGen = 0, diagnosticGen = 0;
 async function admin() {
   if (!me) return;
+  const n = ++adminGen;
+  clearTimeout(poll);  // this asks for the same, and starts it again
   $("#lab").textContent = me.profile === "lab"
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
@@ -948,6 +972,7 @@ async function admin() {
     api("/api/nodes")]);
   const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
     api("/api/nodes/forgotten")]);
+  if (n !== adminGen) throw new Superseded();
   const nodeData = (id) => {  // simulated if any of the node's sensors is; "real" only when all are known and real
     const mine = adapters.filter((a) => a.node_id === id), sim = mine.filter((a) => a.synthetic).length;
     if (!mine.length) return "unknown";
@@ -1019,6 +1044,7 @@ async function admin() {
   if (me.role !== "admin") return;
   await drawPrivacyControls();
   const log = await api("/api/audit?limit=100");
+  if (n !== adminGen) throw new Superseded();
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
   table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => {
@@ -1034,14 +1060,15 @@ async function forgetNode(node) {
   await changeForgotten("/api/nodes/forget", node);
 }
 async function showDiagnostic(node) {
-  const box = $("#diagnostic");
+  const box = $("#diagnostic"), n = ++diagnosticGen;
   $("#nodemsg").textContent = "";
   try {
     const d = await api(`/api/nodes/${encodeURIComponent(node)}/diagnostic`);
+    if (n !== diagnosticGen) return;  // another node was asked about since
     const ul = el("ul");
     d.lines.forEach((l) => ul.append(el("li", timesIn(l.text, shownZone()))));
     box.replaceChildren(el("h3", `What core can see about ${d.node}`), ul);
-  } catch (e) { rethrowSignedOut(e); $("#nodemsg").textContent = `Could not look: ${e.message}`; }
+  } catch (e) { rethrowSignedOut(e); if (n === diagnosticGen) $("#nodemsg").textContent = `Could not look at ${node}: ${e.message}`; }
 }
 async function changeForgotten(path, node) {
   const msg = $("#nodemsg");
@@ -1099,18 +1126,19 @@ function drawCommandTables(nodes, commands, pushes) {
 }
 
 // While a command waits for its node, ask only for the commands, pushes and nodes (not the storage, adapters, privacy
-// and audit that admin() reads). When none is pending any more, admin() draws the whole view again.
+// and audit that admin() reads). When none is pending any more, the whole view is loaded again.
 async function pollPending() {
   if (tab !== "Admin" || !me) return;
-  const mine = session;
+  const mine = session, n = adminGen;
   try {
     const [commands, pushes, nodes] = await Promise.all([api("/api/commands"), api("/api/pushes"), api("/api/nodes")]);
-    if (tab !== "Admin" || !me || mine !== session) return;  // a tab click or sign-out came while the requests ran
-    if (!commands.some((c) => c.state === "pending")) { await admin(); return; }
+    // a tab click, a sign-out or a newer load of the view came while the requests ran
+    if (tab !== "Admin" || !me || mine !== session || n !== adminGen) return;
+    if (!commands.some((c) => c.state === "pending")) { await load("Admin"); return; }
     drawCommandTables(nodes, commands, pushes);
     clearTimeout(poll);
     poll = setTimeout(pollPending, 3000);
-  } catch (e) { if (!(e instanceof SignedOut) && tab === "Admin") answering(e.message); }  // the poll stops; the view says so
+  } catch (e) { if (!(e instanceof SignedOut) && tab === "Admin" && n === adminGen) answering(e.message); }  // the poll stops; the view says so
 }
 
 async function revertPush(c) {
@@ -1141,7 +1169,9 @@ function drawPrivacy(p) {
 }
 
 async function drawPrivacyControls() {
+  const n = ++controlsGen;
   const [p, c] = await Promise.all([api("/api/privacy"), api("/api/privacy/consents")]);
+  if (n !== controlsGen) return;  // asked for again since, by a load or after a change
   const pick = $("#levelpick");
   if (!$("#levelform").contains(document.activeElement)) {
     pick.replaceChildren(...p.levels.map((l) => Object.assign(el("option", plainName("level", l)), { value: l })));

@@ -188,6 +188,85 @@ def quiet_form(page) -> None:
     page.click("#alertbox > summary")
 
 
+def hold(page, pattern: str, method: str = "GET") -> list:
+    """The requests of this kind from now on, unanswered until the test answers them. `page.unroute` ends it."""
+    held: list = []
+    page.route(pattern, lambda r: held.append(r) if r.request.method == method else r.fallback())
+    return held
+
+
+def came(page, held: list, n: int = 1) -> None:
+    for _ in range(300):
+        if len(held) >= n:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"{len(held)} of {n} requests came")
+
+
+def answer(route, body: object) -> None:
+    route.fulfill(content_type="application/json", body=json.dumps(body))
+
+
+def get(page, path: str):
+    return page.request.get(page.url.split("#")[0] + path).json()
+
+
+def late_answers(page) -> None:
+    """Two requests for the same part of a view, answered in the wrong order."""
+    def pair(path: str, ask, newer: object, older: object) -> None:
+        held = hold(page, path)
+        ask()
+        came(page, held)
+        ask()
+        came(page, held, 2)
+        answer(held[1], newer)
+        page.wait_for_timeout(500)
+        answer(held[0], older)
+        page.wait_for_timeout(500)
+        page.unroute(path)
+        for r in held[2:]:
+            r.continue_()
+
+    tab(page, "Admin", "#audit td")
+    page.wait_for_function("() => { const v = loadState(tab); return v.started === v.done; }")
+    days = get(page, "api/retention")
+    pair("**/api/retention", lambda: page.click("#reload"), {**days, "long": 333}, {**days, "long": 222})
+    shown = page.input_value("#retention input[name=long]")
+    check("late answer: Admin keeps what the newer load drew", shown == "333", shown)
+    first = get(page, "api/first-run")
+    silent = {**first, "state": "silent", "next_step": "check_edge"}
+    pair("**/api/first-run", lambda: page.evaluate("() => { refreshFirstRun(); }"), silent, first)
+    shown = text(page, "#simbanner")
+    check("late answer: the line about the kind of data is the newer one", "No sensor has reported" in shown, shown)
+    held = hold(page, "**/api/nodes/*/diagnostic")
+    page.evaluate("() => { showDiagnostic('one'); showDiagnostic('two'); }")
+    came(page, held, 2)
+    for r in reversed(held):
+        answer(r, {"node": r.request.url.split("/")[-2], "lines": []})
+        page.wait_for_timeout(200)
+    page.unroute("**/api/nodes/*/diagnostic")
+    check("late answer: What can I see is about the node asked last", text(page, "#diagnostic").endswith("two"),
+          text(page, "#diagnostic"))
+    tab(page, "Overview", "#feed td")
+    page.wait_for_function("() => { const v = loadState(tab); return v.started === v.done; }")
+    page.evaluate("() => clearInterval(timer)")  # only the loads asked for here
+    before = get(page, "api/attention")
+    held = hold(page, "**/api/attention")
+    page.click("#reload")
+    came(page, held)
+    page.click("#maintstart")
+    came(page, held, 2)
+    held[1].continue_()
+    page.wait_for_function("() => document.querySelector('#attention').textContent.includes('In maintenance')")
+    answer(held[0], before)
+    page.wait_for_timeout(500)
+    page.unroute("**/api/attention")
+    check("late answer: a list from before a change here is not drawn over the one from after it",
+          "In maintenance" in text(page, "#attention"), text(page, "#attention")[:120])
+    page.click("#attention button:text-is('End maintenance')")
+    page.wait_for_function("() => !document.querySelector('#attention').textContent.includes('In maintenance')")
+
+
 NOT_STORED = "No arrivals are stored for the last 90 days."
 
 
@@ -240,6 +319,7 @@ def simulated(page, shot) -> None:
           text(page, "#anomalies td").startswith("Not ready yet"), text(page, "#anomalies td"))
     below_banners(page)
     quiet_form(page)
+    late_answers(page)
 
 
 def real(page, shot) -> None:
