@@ -747,6 +747,49 @@ def test_reissue_after_the_lan_address_changed_moves_the_binds_and_says_so(tmp_p
 
 
 @needs_openssl
+def test_a_reissue_keeps_the_ports_and_the_other_settings(tmp_path):
+    """The documented command after a restore to other ports beside the first install names only the files."""
+    h, env, out = FakeHost(tmp_path), tmp_path / "second.env", Tty(True)
+    args = ["--secrets", str(tmp_path / "secrets"), "--env-file", str(env), "--no-start"]
+    assert si.main([*args, "--api-port", "9443", "--mqtt-port", "9883"], host=h, out=out) == 0
+    env.write_text(env.read_text() + "SW_NODE_RATE=200\nSW_HOMEASSISTANT=1\n")
+    assert si.main([*args, "--reissue-certs", "--host", "new.lan"], host=h, out=out) == 0
+    now = si.read_env(env)
+    assert (now["SW_API_PORT"], now["SW_MQTT_PORT"]) == ("9443", "9883") and "new.lan" in now["SW_HOSTNAME"]
+    assert (now["SW_NODE_RATE"], now["SW_HOMEASSISTANT"]) == ("200", "1")
+    assert si.main([*args, "--reissue-certs", "--api-port", "9444"], host=h, out=out) == 0  # what is typed wins
+    now = si.read_env(env)
+    assert (now["SW_API_PORT"], now["SW_MQTT_PORT"]) == ("9444", "9883")
+    env.write_text("SW_API_PORT=${PORT}\nSW_MQTT_PORT=99999\n")
+    assert si.kept_ports(env) == {} == si.kept_ports(tmp_path / "none.env")
+
+
+@needs_openssl
+def test_a_reissue_whose_restart_failed_is_not_a_success(tmp_path):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path)
+    run = h.run
+    h.run = lambda cmd, *a, **kw: (1, "") if cmd[-1] == "restart" else run(cmd, *a, **kw)
+    code, text = init_cli(h, tmp_path, "--reissue-certs")
+    assert code == 1 and "did not restart" in text and "SignalWeave is running" not in text
+
+
+def test_changing_one_setting_leaves_the_files_of_others_alone(tmp_path, monkeypatch):
+    env, other = tmp_path / "signalweave.env", tmp_path / "signalweave.env.tmp"
+    env.write_text("A=1\n")
+    other.write_text("not ours")
+    assert si.set_env_value(env, "B", "2") and si.read_env(env) == {"A": "1", "B": "2"}
+    assert other.read_text() == "not ours" and stat.S_IMODE(env.stat().st_mode) == 0o600
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(si.os, "replace", full)
+    with pytest.raises(OSError):
+        si.set_env_value(env, "B", "3")
+    assert sorted(p.name for p in tmp_path.iterdir()) == [env.name, other.name] and si.read_env(env)["B"] == "2"
+
+
+@needs_openssl
 def test_lan_address_warns_when_an_existing_certificate_has_expired_or_is_about_to(tmp_path):
     """Init keeps a certificate that works; one past its end date does not work, and the check read only the names."""
     h = FakeHost(tmp_path)

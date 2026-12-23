@@ -36,6 +36,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -618,12 +619,14 @@ def set_env_value(path: Path, key: str, value: str | None) -> bool:
         return False
     lines = [ln for ln in path.read_text().splitlines() if not ln.startswith(f"{key}=")]
     new = "\n".join(lines + ([f"{key}={value}"] if value is not None else [])) + "\n"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(new)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".env", dir=path.parent)  # 0600, and a name of its own
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(new)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
     return True
 
 
@@ -637,9 +640,9 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
              "SW_MQTT_PORT": str(cfg.mqtt_port), "SW_API_PORT": str(cfg.api_port),
              "SW_HOSTNAME": ",".join(names) if names else "localhost"}
     kept = read_env(path) if path.exists() else {}
-    # last, in the order they have, and only when they were chosen: without the lines the compose file says UTC and
-    # signalweave:local. An upgraded server must not fall back to its old image here.
-    optional = {k: kept[k] for k in kept if k in ("SW_TIMEZONE", "SW_IMAGE")}
+    # last, in the order they have: without the lines the compose file says UTC, signalweave:local and its own limits.
+    # An upgraded server must not fall back to its old image here, nor lose a setting that a person added.
+    optional = {k: v for k, v in kept.items() if k not in lines}
     if cfg.timezone:
         optional["SW_TIMEZONE"] = cfg.timezone
     lines |= optional
@@ -667,6 +670,13 @@ def read_env(path: Path) -> dict[str, str]:
             k, v = line.split("=", 1)
             env[k] = v
     return env
+
+
+def kept_ports(path: Path) -> dict[str, int]:
+    """The usable ports in an existing settings file. A reissue writes that file anew and must not move the server."""
+    env = read_env(path) if path.exists() else {}
+    return {k: int(env[k]) for k in ("SW_API_PORT", "SW_MQTT_PORT")
+            if re.fullmatch(r"[0-9]{1,5}", env.get(k, "")) and 1 <= int(env[k]) <= 65535}
 
 
 def compose(host: Host, eng: tuple[str, list[str]], cfg: Config, *args: str, env: dict[str, str]):
@@ -809,7 +819,12 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         out.write("The stack did not start. Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n")
         return 1
     if reissue:
-        compose(host, eng, cfg, "restart", env=env)
+        again = compose(host, eng, cfg, "restart", env=env)
+        if not again or again[0] != 0:
+            out.write("The new certificates were made, but the stack did not restart, so the old ones may still be in "
+                      f"use. Restart it: podman-compose --env-file {cfg.env_path} -p {cfg.project} -f "
+                      f"compose.secure.yml --profile {cfg.profile} restart\n")
+            return 1
     out.write("  stack:                    started (or already running)\n")
     cid = wait_api(host, eng[0], cfg.project)
     if not cid:
@@ -943,8 +958,10 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         out.write("Unknown time zone. Use a name of the time zone database, such as Europe/Berlin or "
                   "America/New_York (timedatectl list-timezones lists them). Nothing was changed.\n")
         return 1
+    kept = kept_ports(a.env_file or ROOT / "signalweave.env") if a.reissue_certs else {}
     cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=chosen.hosts, nodes=chosen.nodes,
-                 api_port=chosen.api_port or 8443, mqtt_port=chosen.mqtt_port or 8883, profile=chosen.stack or "server",
+                 api_port=chosen.api_port or kept.get("SW_API_PORT", 8443),
+                 mqtt_port=chosen.mqtt_port or kept.get("SW_MQTT_PORT", 8883), profile=chosen.stack or "server",
                  project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check,
                  allow_public_bind=a.allow_public_bind, retention=chosen.retention, timezone=chosen.timezone)
     if a.check:
