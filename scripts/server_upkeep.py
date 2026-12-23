@@ -191,7 +191,7 @@ class Host(si.Host):
         try:
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL, text=True,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, errors="replace", cwd=cwd,
-                                 env={**os.environ, **env} if env else None, start_new_session=True)
+                                 env=si.command_env(env), start_new_session=True)
         except OSError:
             return None
         end = time.monotonic() + timeout
@@ -468,7 +468,12 @@ class Upkeep:
         self.before, self.named, self.secrets = self.state(), si.image_of(env), secrets
         self.well = tuple(s for s, cid, _, runs in self.before[0] if s in USING and runs and self.health(
             cid) == "healthy")
+        self.name_not_used(env)
         return env, secrets
+
+    def name_not_used(self, env: dict[str, str]) -> None:
+        if line := si.not_used(self.root, env, self.env_file):
+            self.say(line.rstrip())
 
     @contextmanager
     def alone(self, secrets: Path):
@@ -631,8 +636,9 @@ class Upkeep:
         the health, at the image (`other_image`) and for what is missing (`absent`)."""
         full = (env.get("_profile") or self.profile()) == "full"
         env = {k: v for k, v in env.items() if k != "_profile"} | {"SW_IMAGE": si.image_of(env)}
-        got = self.run(["podman-compose", "-p", self.project, "-f", str(self.root / "compose.secure.yml"),
-                        "--profile", "full" if full else "server", "up", "-d", "--no-build", *extra],
+        got = self.run(["podman-compose", "--env-file", os.devnull, "-p", self.project, "-f",
+                        str(self.root / "compose.secure.yml"), "--profile", "full" if full else "server",
+                        "up", "-d", "--no-build", *extra],
                        timeout=self.wait_s, env=env, cwd=self.root)
         return got is not None and got[0] == 0
 
@@ -927,8 +933,9 @@ class Upkeep:
             if not self.moved_on(active):
                 raise Stop("podman-compose did not replace the containers")
         try:
-            self.change("add secret files that the new version needs and that are missing (none is replaced)",
-                        lambda: self.signals.whole(lambda: self.writing(lambda: init_secrets.init(secrets, [], []))))
+            self.change("add the secret files and broker rules that the new version needs and that are missing (what "
+                        "is there stays)", lambda: self.signals.whole(lambda: self.writing(
+                            lambda: init_secrets.init(secrets, [], [], rotate=False))))
             self.change(f"write SW_IMAGE={new} to {self.env_file}",
                         lambda: self.signals.whole(lambda: self.set_image(new)))
             self.change("start the new version (all containers of the project are made again)",
@@ -1273,6 +1280,7 @@ class Upkeep:
         self.say(f"Restore of {source} into the new project {self.project}:")
         for note in notes:
             self.say(f"  {note}")
+        self.name_not_used(env)
         if image:
             image = self.given_image(image)
         elif self.name_for(manifest["image"], manifest["image_id"]):
@@ -1353,15 +1361,14 @@ class Upkeep:
 
     def moved_paths(self, kept: dict[str, str], secrets: Path, manifest: dict) -> tuple[dict[str, str], list[str]]:
         """The settings with every path that lay in the secrets directory of the source pointing into the new one, and
-        what to say about the others: they are not in the backup. The backup says which these are, because the source
-        can be another machine; one from before it did is read as if it had been made here."""
+        what to say about the others. The backup says which these are, because the source can be another machine."""
         env, notes = dict(kept), []
-        inside = manifest["paths"] if "paths" in manifest else paths_in_secrets(kept, self.root)
+        inside = manifest.get("paths", {})
         for key, text in paths_in(kept).items():
             below = inside.get(key)
             if below is None:
-                notes.append(f"{key}={text} is outside the secrets directory, so it is not in the backup, and the "
-                             "setting is kept as it is. See that it is right on this machine.")
+                notes.append(f"{key}={text} is kept as it is: the backup does not say that it is in the secrets "
+                             "directory. See that it is right on this machine.")
                 continue
             env[key] = os.path.normpath(secrets / below)
             if below != "." and not any(n == f"{SECRETS}/{below}" or n.startswith(f"{SECRETS}/{below}/")

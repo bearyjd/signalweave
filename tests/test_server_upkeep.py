@@ -1363,7 +1363,7 @@ def test_the_way_back_puts_back_every_file_the_upgrade_touched(server, monkeypat
     seen = []
     server.fail["podman rm"] = lambda _: None
     init = su.init_secrets.init
-    monkeypatch.setattr(su.init_secrets, "init", lambda *a: (init(*a), seen.append(
+    monkeypatch.setattr(su.init_secrets, "init", lambda *a, **k: (init(*a, **k), seen.append(
         (server.tmp / "secrets/acl").read_text())))
     code, text = cli(server, "upgrade", "--image", NEW)
     assert "commands" in seen[0] and code == 1 and running(server), text
@@ -1382,6 +1382,35 @@ def test_a_file_that_somebody_changed_meanwhile_is_left_alone(server):
         acl.write_text("of another person\n")
     server.fail["podman-compose"] = edit
     assert cli(server, "upgrade", "--image", NEW)[0] == 1 and acl.read_text() == "of another person\n"
+
+
+def test_an_upgrade_keeps_the_accounts_and_rules_of_the_operator(server):
+    """Nodes report and take commands afterwards: what this version needs is there too."""
+    older_acl(server)
+    d = server.tmp / "secrets"
+    own = "user dashboard\ntopic read signalweave/v1/+/events\n"
+    (d / "acl").write_text(own + (d / "acl").read_text())
+    (d / "passwd").write_text((d / "passwd").read_text() + "dashboard:$6$abc$def\n")
+    (d / "porch.password").unlink()  # it is on the node, and was taken off the server
+    before = (d / "passwd").read_bytes(), (d / "clients.json").read_bytes()
+    code, text = cli(server, "upgrade", "--image", NEW)
+    acl = (d / "acl").read_text()
+    assert code == 0 and acl.startswith(own), text
+    assert all(f"topic {rule}\n" in acl for rule in (
+        "write signalweave/v1/+/commands", "read signalweave/v1/porch/commands", "write signalweave/v1/porch/events"))
+    assert ((d / "passwd").read_bytes(), (d / "clients.json").read_bytes()) == before
+    assert not (d / "porch.password").exists() and (d / "metrics-token").exists()
+
+
+def test_the_settings_of_the_shell_do_not_reach_compose(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("SW_IMAGE", "signalweave:1-abc")
+    monkeypatch.setenv("SW_HOMEASSISTANT", "1")
+    code, text = cli(server, "upgrade", "--image", NEW)
+    assert code == 0 and "Not used: SW_HOMEASSISTANT, SW_IMAGE" in text
+    assert [a[1:3] for a in server.argv if a[0] == "podman-compose"] == [["--env-file", "/dev/null"]]
+    code, text = su.Host().run([sys.executable, "-c", "import os; print({k: v for k, v in os.environ.items() if "
+                                "k[:3] == 'SW_'})"], env={"SW_API_PORT": "1"})
+    assert text == "{'SW_API_PORT': '1'}\n"
 
 
 @pytest.mark.parametrize("name", ["acl", "api.crt"])
@@ -1827,7 +1856,8 @@ def test_secrets_outside_the_source_tree_are_put_back_too(server, monkeypatch):
         replace(path, data, mode)
     monkeypatch.setattr(su.init_secrets, "replace", refuse)
     init = su.init_secrets.init
-    monkeypatch.setattr(su.init_secrets, "init", lambda *a: (init(*a), full.__setitem__(0, True)))
+    monkeypatch.setattr(su.init_secrets, "init", lambda *a, **k: (init(*a, **k), full.__setitem__(
+        0, True)))
     monkeypatch.setattr(su.si, "set_env_value", lambda *_: (_ for _ in ()).throw(OSError(28, "No space")))
     code, text = cli(server, "upgrade", "--image", NEW)
     acl = server.tmp / "secrets" / "acl"
@@ -1913,7 +1943,7 @@ def test_a_stopped_container_of_another_profile_is_named_too(server):
     ("{old}", "{new}", False),
     ("{old}/gone.key", "{new}/gone.key", True),
     ("{old}-other/porch.key", "{old}-other/porch.key", True),
-    ("/elsewhere/{tree}/commands/porch.key", "/elsewhere/{tree}/commands/porch.key", True),
+    ("/elsewhere{old}/commands/porch.key", "/elsewhere{old}/commands/porch.key", True),
     ("/elsewhere/secrets/commands/porch.key", "/elsewhere/secrets/commands/porch.key", True),
     ("./secrets/commands/porch.key", "./secrets/commands/porch.key", True),
     ("./keys/porch.key", "./keys/porch.key", True),
@@ -1923,7 +1953,7 @@ def test_a_stopped_container_of_another_profile_is_named_too(server):
 @pytest.mark.parametrize("record", [True, False])
 def test_a_restore_moves_the_paths_that_lay_in_the_secrets_directory(server, monkeypatch, value, becomes, said, written,
                                                                      record):
-    """As compose reads them, however they are written. A backup from before they were noted in it has the text only."""
+    """As compose reads them, however they are written. Without the record in the backup nothing is guessed."""
     monkeypatch.setenv("HOME", str(server.tmp))
     names = {"old": server.tmp / "secrets", "new": server.tmp / "s2",
              "tree": os.path.relpath(server.tmp / "secrets", ROOT)}
@@ -1937,7 +1967,8 @@ def test_a_restore_moves_the_paths_that_lay_in_the_secrets_directory(server, mon
         monkeypatch.setenv("HOME", "/nowhere")
     else:
         doc = json.loads((made / "backup.json").read_text())
-        doc.pop("paths", None)
+        del doc["paths"]
+        becomes, said = value, value not in ("/dev/null", "Europe/Berlin")
         (made / "backup.json").write_text(json.dumps(doc))
     server.services = {}
     code, text = restore(server, made)

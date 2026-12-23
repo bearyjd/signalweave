@@ -742,6 +742,14 @@ def test_accounts_are_recovered_from_an_unfinished_change(accounts, tmp_path):
         done = run("recover", tmp_path / name, tmp_path / f"{name}.out", "--accounts")
         assert done.returncode == 0 and done.stdout.startswith("2 accounts, 1 admin"), done.stdout + done.stderr
         assert "INCOMPLETE" not in done.stdout and mod.snapshot(tmp_path / f"{name}.out", accounts=True)[:2] == (2, 1)
+    synced = journal.read_bytes()
+    for name, data in (("ones", b"\xff" * 600), ("first-byte", b"\0" + synced[1:]), ("magic", bytes(8) + synced[8:])):
+        assert data[:12] != bytes(12)
+        journal.write_bytes(data)
+        done = run("recover", left, tmp_path / f"{name}.out", "--accounts")
+        assert done.returncode == 1, done.stdout + done.stderr
+        (tmp_path / f"{name}.d").mkdir()
+        assert "rollback journal" in mod.work_copy(left, tmp_path / f"{name}.d")[1][0]
     journal.write_bytes(b"\xff" * 600)
     assert run("recover", left, tmp_path / "bad.db", "--accounts").returncode == 1
 
