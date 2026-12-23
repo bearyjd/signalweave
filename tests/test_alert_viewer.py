@@ -250,7 +250,7 @@ def test_very_many_sensors_with_missing_reports_are_kept_as_one_entry_for_all(co
         report(core, at(minutes=n), "Porch", sensor=f"{n}-cam")
     core.delete_events(at(minutes=4), "admin", since="2026-03-11T11:00:00Z", until="2026-03-11T13:00:00Z")
     (value,) = core.db.execute("SELECT value FROM settings WHERE key='zone_reports_gone'").fetchone()
-    assert json.loads(value) == {"every": 0 if core.storage.name == "sqlite" else 6, "sensors": []}
+    assert json.loads(value) == {"every": 0, "sensors": []}  # no event is left: any later one is above it
     report(core, at(minutes=5), "Porch")
     assert AlertRules(core).zones_shown(at(minutes=6)) == set()
 
