@@ -519,6 +519,40 @@ def test_a_transaction_without_its_end_is_a_doubt_when_there_is_no_index(killed,
         assert "Copy the -shm file along" in done.stdout
 
 
+@pytest.mark.parametrize("at, value", [(4, bytes(4)), (4, b"\xff"), (0, bytes(4)), (16, b"\xff" * 8), (24, b"\xff"),
+                                       (2000, b"\xff"), (8, bytes(4)), (12, bytes(4)), (24, bytes(4096))])
+def test_a_damaged_last_frame_of_full_length_is_a_doubt(killed, at, value):
+    """The commit field, the page number, the checksum, the page, or one of the two salts."""
+    mod, snap, left, wal, target = killed
+    raw = bytearray(wal.read_bytes())
+    start = len(raw) - FRAME + at
+    assert raw[start:start + len(value)] != value
+    raw[start:start + len(value)] = value
+    wal.write_bytes(raw)
+    for args in (("recover", left, target), ("changes", snap, left)):
+        done = run(*args)
+        assert done.returncode == 1 and "INCOMPLETE: the journal (-wal)" in done.stdout
+
+
+@pytest.mark.parametrize("cut", [0, 1, 4096])
+def test_what_an_earlier_journal_left_behind_is_no_doubt(files, tmp_path, cut):
+    """SQLite starts the journal over from its beginning; older frames, with other salts, stay behind the new ones."""
+    mod, source, _ = files
+    core, left = CoreService(str(source), profile="lab"), tmp_path / "left.db"
+    for n in range(8):
+        core.ingest(weather(n), NOW + timedelta(minutes=n))
+    core.db.execute("PRAGMA wal_checkpoint(RESTART)").fetchall()
+    core.ingest(weather(9), NOW + timedelta(minutes=9))
+    for suffix in ("", "-wal"):
+        Path(f"{left}{suffix}").write_bytes(Path(f"{source}{suffix}").read_bytes())
+    core.close()
+    wal = Path(f"{left}-wal")
+    raw = wal.read_bytes()
+    assert raw[-FRAME + 8:-FRAME + 16] != raw[16:24]
+    wal.write_bytes(raw[:len(raw) - cut])
+    assert mod.recover(left, tmp_path / "out.db")[1:] == ([], [])
+
+
 def kill_in_a_transaction(path):
     """A process that is really killed (SIGKILL) after part of a transaction was written to the journal."""
     code = ("import sqlite3, sys, time; db = sqlite3.connect(sys.argv[1]); db.execute('PRAGMA cache_size=2')\n"
