@@ -617,6 +617,14 @@ def test_a_reader_between_pages_holds_nothing_open(tmp_path):
         next(batches)
 
 
+def test_a_whole_export_of_events_with_very_high_arrival_numbers_is_not_called_broken(tmp_path):
+    core = CoreService(str(tmp_path / "core.db"))
+    store(core, *[ev(DAY + timedelta(minutes=i), eid=f"event-{i:03d}") for i in range(4)])
+    with core.db:  # its square does not fit in 64 bits
+        core.db.execute("UPDATE events SET rowid = rowid + 4000000000")
+    assert [len(b) for b in history.batches(core, ALL, 3)] == [3, 1]
+
+
 @pytest.mark.parametrize("how", ["unread", "replaced", "swept", "read", "late"])
 def test_an_export_that_lost_unread_events_to_a_deletion_does_not_end_as_a_whole_one(tmp_path, how):
     db = str(tmp_path / "core.db")

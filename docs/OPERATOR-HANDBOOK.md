@@ -102,7 +102,8 @@ running: they keep the events that the server has not confirmed (up to 100,000 e
 
 **Damaged database** (core logs `could not store an event` with `malformed`, or does not start)
 
-1. Stop core and the API. Copy the whole data directory to a private place before anything else.
+1. Stop core and the API. Copy the whole data directory to a private place before anything else, with the `-wal` and
+   `-shm` files. Without the `-shm` file the tool cannot tell a write that was never finished from one that was lost.
 2. Run `core_snapshot.py recover COPY NEW_FILE`. It includes the journal. If it ends without `INCOMPLETE`, use the new file.
    `INCOMPLETE` means that confirmed events are lost, or that the tool cannot rule it out, and that later deletions or withdrawals may be missing: record it and
    follow the full steps before you use that file.

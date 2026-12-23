@@ -104,7 +104,8 @@ oldest are dropped and counted as evicted).
 
 1. Leave the edges running. Stop core, the API and any maintenance process.
 2. Copy the whole data directory, including `core.db-wal` and `core.db-shm`, to a private place. Do not repair, vacuum,
-   delete or replace the original. Check the disk itself before writing to it again.
+   delete or replace the original. Check the disk itself before writing to it again. The `-shm` file matters: only it shows
+   whether an unfinished end of the journal was ever confirmed. Without it `recover` has to say `INCOMPLETE`.
 3. See if the database is really damaged. This brings the journal (`-wal`) in and verifies the result in a new file. It
    does not change the copy it reads:
 
@@ -173,7 +174,9 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
   process. A normal stop counts them, a power cut does not.
 - **Damaged.** At its start the edge looks at the whole spool. If the file or one waiting row is
   damaged, it moves the file aside as `<spool>.damaged-1`, `-2` and so on (mode 0600, with its `-wal` and `-shm`), starts a new spool and goes on. It deletes and overwrites none of them. Undelivered events in the old file are
-  not sent; `sqlite3 <file> .recover` on a copy may show them. The file holds readings, possibly with
+  not sent. To look for them, copy the file together with its `-wal`, under matching names, because the newest events may
+  be only in there, and run `sqlite3 <copy> .recover`. A name that ends in `-part` is a file whose `-wal` has yet to
+  follow: let the edge start once before you copy it. The file holds readings, possibly with
   presence and location, which no retention or withdrawal reaches: delete it when nobody needs it, under your disposal
   policy. After ten such files the edge holds events in memory only, until some are removed: replace
   the disk or memory card.

@@ -839,8 +839,9 @@
   the code, not reproduced).
 - [ ] Owner decision: the rootless stack does not start after a host reboot. podman's `podman-restart.service` starts only the policy `always`, and
   compose uses `unless-stopped`. Documented. The example user unit is untested.
-- [x] Found and fixed in an outside review: `recover` passed a cut-off last commit in the `-wal` file as an ordinary unfinished write. It is `INCOMPLETE`
-  now, unless the `-shm` file shows that the transaction was never committed. That file also shows a transaction that is missing as a whole.
+- [x] Found and fixed in two outside reviews: `recover` passed a cut-off end of the `-wal` file as an ordinary unfinished write. Any frame after the last
+  commit is `INCOMPLETE` now, unless the `-shm` file shows that it was never committed. That file also shows a transaction that is missing as a whole.
+  Without it, a rolled-back transaction that is still in the journal is called `INCOMPLETE` too: always copy the `-shm` file along.
 - [x] Found and fixed in an outside review: `carry` took a full target for damage of the source, and a rollback could install part of the events. Only
   damage of the source is a doubt now; any other error ends the carry and the live database stays.
 - [x] Found and fixed in an outside review: a rollback, a failed upgrade and a restore could claim success with containers of another image, and
@@ -888,6 +889,9 @@
 - [x] A damaged spool is never parted from its journal; a clock correction moves all loss times in one commit; an export that lost unread events to a
   deletion or sweep breaks off and is recorded as incomplete; audit records keep a typed filter only if it is a known name; shortening retention
   without `as_of` is refused; a day whose midnight falls in a clock change holds no instant of another date.
+- [x] Second round: an edge killed while it sets a damaged spool aside finishes the same pair at the next start; a loss noted while a clock correction
+  waits is no longer moved by it.
+- Limit: an export breaks off, though nothing is missing, when the newest matching event is deleted after it was read. Export again.
 - [ ] Run the export-with-deletion check on PostgreSQL (by design only so far).
 - [ ] `local_hour_span` for hour 0 where the clocks go back over midnight (analytics only, no current zone known).
 - [ ] Clock correction of losses on PostgreSQL when the connection is lost during COMMIT: the retry may move times twice.
