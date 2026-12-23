@@ -979,7 +979,9 @@
 - [ ] Masking the zone of a sensor that does not report zones (a door contact) takes up to 7 days to hide it from viewers.
 - [ ] Two patterns in `scripts/attention_mutants.py` match nothing in the code (`retention_counts_health_from_the_node_stamp`,
   `F1_silence_before_a_gap_is_never_grouped`); this predates saved alerts.
-- [ ] Owner decisions: delivery outside the open dashboard, browser push, stored feedback on alerts, the attention gap clock.
+- [x] Owner decision, 2026-12-23: alerts may leave the dashboard, only to addresses on the site's own network and off by default. Not built; the limits
+  are in ROADMAP.md, and an ADR comes first.
+- [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
 
 ### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)
 - [x] Retention: shortening any category, by level or by days (form or `PUT /api/retention`), needs a dry-run count and a confirmation with that count

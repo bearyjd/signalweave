@@ -12,7 +12,8 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
   third-party payload decoding, saved camera frames, identifying datasets or links between unknown devices
   and people. Preserve masking, consent, withdrawal, deletion, audit and restart protections.
 - Keep alerts in the authenticated dashboard. Provide configurable local rules, quiet hours, grouping,
-  cooldowns, clear and maintenance behavior. No cloud delivery. LAN discovery is opt-in and cannot grant trust.
+  cooldowns, clear and maintenance behavior. No cloud delivery. (Since 2026-12-23 delivery on the site's own network is
+  approved, off by default, and not built: [limits](../ROADMAP.md#limits-for-alerts-outside-the-dashboard).) LAN discovery is opt-in and cannot grant trust.
 - An administrator provisions each node through an already authenticated SSH connection. Keep the CA key
   and other clients' credentials off the node. Use per-node MQTT TLS accounts, manual broker fallback,
   explicit node replacement and revocation. Remote settings remain opt-in. No anonymous pairing endpoint.

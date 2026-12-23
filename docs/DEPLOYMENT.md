@@ -266,8 +266,8 @@ behind it ("still learning, 1 of 3 days" in its `aria-label`), `*` when days wer
 one tab stop; arrow keys, Home and End move between cells. "Last 24 hours" is `GET /api/digest?hours=24&source=&tz=`
 (any signed-in role): the last 24 complete local hours (24 real hours, so 23 or 25 local labels on a clock-change day),
 arrivals, typical stay, the unusual hours with an expected range, the hours not judged, and the sensors with gaps, in fixed
-sentences. It is computed on each request and stored nowhere; **nothing is sent** (no email, push, webhook or MQTT): delivery
-needs an owner decision (research/MARKET-AND-UX.md 4.3).
+sentences. It is computed on each request and stored nowhere; **nothing is sent** (no email, push, webhook or MQTT). Delivery
+of alerts on the site's own network is planned (ROADMAP.md, item 1).
 A motion-only camera (its own `sensor.adapter` description says `vehicle_events` false) counts no arrivals, so a zero from it is
 not data. For a source whose cameras are all like that, `/api/digest` returns `needs_detector: true`, `arrivals` and
 `dwell_median_s` null, every hour `not_measured` and one sentence that says "not measured" with the command to switch
