@@ -171,11 +171,11 @@ tmp=$(mktemp -d)
 echo "$tmp" > "$LOCKDIR/tmp"
 mkdir -m 700 "$tmp/server-secrets" "$tmp/edge-secrets"   # one directory per "host"
 samples=$tmp/edge_samples.txt
-# Each host has its own copy of the compose file with the `build:` line removed: nothing here can (re)build or retag
+# Each host has its own copy of the compose file with the `build:` section removed: nothing here can (re)build or retag
 # the shared image. The edge host has its own edge.toml: the stock simulators emit one event a minute, too slow to
 # see a buffer grow, so this one samples three simulated sensors every second.
 mkdir -p "$tmp/edge-host/infrastructure/docker" "$tmp/server-host/infrastructure/docker"
-for h in edge-host server-host; do sed '/^  build: /d' compose.secure.yml > "$tmp/$h/compose.secure.yml"; done
+for h in edge-host server-host; do sed '/^  build:/,/^  [^ ]/{/^  build:/d;/^    /d}' compose.secure.yml > "$tmp/$h/compose.secure.yml"; done
 cp infrastructure/docker/mosquitto.secure.conf infrastructure/docker/prometheus.yml "$tmp/server-host/infrastructure/docker/"
 [ "$(grep -c 'build:' "$tmp/edge-host/compose.secure.yml" "$tmp/server-host/compose.secure.yml" | awk -F: '{s+=$2} END{print s}')" = 0 ] \
   || die "compose copies still contain a build: section"
