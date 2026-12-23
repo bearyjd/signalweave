@@ -657,7 +657,10 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
         state = "rewritten"
     else:
         state = "created"
-    init_secrets.replace(path, text.encode(), 0o600)
+    try:
+        init_secrets.replace(path, text.encode(), 0o600, new=not replace)
+    except FileExistsError:  # another run made it meanwhile
+        return write_env(cfg, lan)
     return state
 
 
