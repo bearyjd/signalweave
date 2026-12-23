@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -667,6 +668,49 @@ def test_a_settings_file_that_another_init_made_meanwhile_is_kept(tmp_path, monk
     monkeypatch.setattr(si.init_secrets, "replace", lambda *a, **k: (path.write_text(other), real(*a, **k))[1])
     assert si.write_env(c, None) == ("differs" if "9999" in other else "kept")
     assert path.read_text() == other and [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+@needs_openssl
+@pytest.mark.parametrize("there", [True, False])
+def test_the_image_of_a_settings_file_made_meanwhile_counts(tmp_path, monkeypatch, there):
+    """It can name a release: that is what is started, and nothing is ever built over its name."""
+    h, path, real = FakeHost(tmp_path), tmp_path / "signalweave.env", si.write_env
+    monkeypatch.setattr(si, "image_exists", lambda _h, _e, image=si.IMAGE: there and image == "signalweave:1-abc")
+
+    def write(cfg, *a, **k):
+        path.write_text(f"SW_SECRETS={tmp_path}/of-the-restore\nSW_IMAGE=signalweave:1-abc\nSW_API_PORT=9443\n")
+        return real(cfg, *a, **k)
+    monkeypatch.setattr(si, "write_env", write)
+    code, text = init_cli(h, tmp_path, "--timezone", "Europe/Berlin")
+    assert not any("build" in a for a in h.argv), text
+    assert code == (0 if there else 1) and ("signalweave:1-abc, which" in text and "is gone" in text) != there, text
+    assert any("up" in a for a in h.argv) == there and (":9443" in text) == there
+    assert (f"{tmp_path}/of-the-restore/ca.crt" in text) == there
+    assert si.read_env(path)["SW_TIMEZONE"] == "Europe/Berlin"
+
+
+@pytest.mark.parametrize("target", ["gone.env", "signalweave.env", "."])
+@pytest.mark.parametrize("extra", [(), ("--reissue-certs",)])
+def test_a_settings_path_that_is_no_file_is_said_before_anything_is_made(tmp_path, target, extra):
+    path = tmp_path / "signalweave.env"
+    path.symlink_to(target)
+    code, text = init_cli(FakeHost(tmp_path), tmp_path, *extra)
+    assert code == 1 and f"{path} is there, but" in text and "link" in text, text
+    assert not (tmp_path / "secrets").exists() and path.is_symlink()
+    with pytest.raises(OSError):
+        si.write_env(cfg(tmp_path), None)
+
+
+@needs_openssl
+def test_the_command_that_init_prints_can_be_pasted(tmp_path, monkeypatch):
+    place = tmp_path / "second site"
+    place.mkdir()
+    assert init_cli(FakeHost(place), place)[0] == 0
+    h, real = FakeHost(place), si.compose
+    monkeypatch.setattr(si, "compose", lambda *a, **k: (1, "") if "restart" in a else real(*a, **k))
+    code, text = init_cli(h, place, "--reissue-certs")
+    (line,) = re.findall(r"podman-compose --env-file .* restart$", text, re.M)
+    assert code == 1 and shlex.split(line)[2] == str(place / "signalweave.env")
 
 
 @needs_openssl

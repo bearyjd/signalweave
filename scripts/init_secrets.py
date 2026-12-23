@@ -21,11 +21,13 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
 
 NODE_RE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
+on_install = None  # called with (path, what was there, what was made) for each file; `server_upkeep.py` can undo it
 
 
 def openssl(*args: str) -> None:
@@ -72,26 +74,42 @@ def replace(path: Path, data: bytes, mode: int, *, new: bool = False) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
-        if new:
-            os.link(tmp, path)
-            os.unlink(tmp)
-        else:
-            os.replace(tmp, path)
+        install(Path(tmp), path, new=new)
     except BaseException:
         os.unlink(tmp)
         raise
 
 
+def look(path: Path) -> tuple[bytes, int] | None:
+    """Content and mode of a file."""
+    return (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) if path.is_file() else None
+
+
+def install(tmp: Path, path: Path, *, new: bool = False) -> None:
+    """Give a finished file its name. All that is written here goes through this."""
+    was, made = look(path), look(tmp)
+    if new:
+        os.link(tmp, path)
+        os.unlink(tmp)
+    else:
+        os.replace(tmp, path)
+    if on_install:
+        on_install(path, was, made)
+
+
 def make_ca(root: Path) -> None:
     if (root / "ca.crt").exists():
         return
-    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-            "-keyout", str(root / "ca.key"), "-out", str(root / "ca.crt.new"), "-days", "1825",
-            "-subj", "/CN=SignalWeave local CA", "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
-    (root / "ca.key").chmod(0o600)
-    (root / "ca.crt.new").chmod(0o644)
-    os.replace(root / "ca.crt.new", root / "ca.crt")  # last: while it is missing, all of this is done again
+    with tempfile.TemporaryDirectory(prefix=".new-", dir=root) as d:
+        key, crt = Path(d, "ca.key"), Path(d, "ca.crt")
+        openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                "-keyout", str(key), "-out", str(crt), "-days", "1825",
+                "-subj", "/CN=SignalWeave local CA", "-addext", "basicConstraints=critical,CA:TRUE",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        key.chmod(0o600)
+        crt.chmod(0o644)
+        install(key, root / "ca.key")
+        install(crt, root / "ca.crt")  # last: while it is missing, all of this is done again
 
 
 def make_cert(root: Path, name: str, hosts: list[str]) -> None:
@@ -104,22 +122,19 @@ def make_cert(root: Path, name: str, hosts: list[str]) -> None:
             sans.append(f"IP:{h}")
         except ValueError:
             sans.append(f"DNS:{h}")
-    ext = root / f"{name}.ext"
-    ext.write_text(f"subjectAltName={','.join(sans)}\nextendedKeyUsage=serverAuth\n"
-                   "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n"
-                   "authorityKeyIdentifier=keyid,issuer\n")
-    openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-            "-keyout", str(root / f"{name}.key"), "-out", str(root / f"{name}.csr"), "-subj", f"/CN={hosts[0]}")
-    openssl("x509", "-req", "-in", str(root / f"{name}.csr"), "-CA", str(root / "ca.crt"),
-            "-CAkey", str(root / "ca.key"), "-CAcreateserial", "-days", "825", "-extfile", str(ext),
-            "-out", str(root / f"{name}.crt.new"))
-    for p in (ext, root / f"{name}.csr"):
-        p.unlink()
-    if (root / "ca.srl").exists():
-        (root / "ca.srl").chmod(0o600)  # openssl makes it with the umask's mode
-    (root / f"{name}.key").chmod(0o644)  # see module docstring
-    (root / f"{name}.crt.new").chmod(0o644)
-    os.replace(root / f"{name}.crt.new", root / f"{name}.crt")
+    with tempfile.TemporaryDirectory(prefix=".new-", dir=root) as d:
+        ext, csr, key, crt = (Path(d, f"{name}.{end}") for end in ("ext", "csr", "key", "crt"))
+        ext.write_text(f"subjectAltName={','.join(sans)}\nextendedKeyUsage=serverAuth\n"
+                       "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                       "authorityKeyIdentifier=keyid,issuer\n")
+        openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                "-keyout", str(key), "-out", str(csr), "-subj", f"/CN={hosts[0]}")
+        openssl("x509", "-req", "-in", str(csr), "-CA", str(root / "ca.crt"), "-CAkey", str(root / "ca.key"),
+                "-CAcreateserial", "-CAserial", str(Path(d, "serial")),  # a random one
+                "-days", "825", "-extfile", str(ext), "-out", str(crt))
+        for p in (key, crt):  # the certificate last, as above; the mode: see module docstring
+            p.chmod(0o644)
+            install(p, root / p.name)
 
 
 def init(root: Path, nodes: list[str], hosts: list[str]) -> None:

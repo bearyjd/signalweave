@@ -404,7 +404,7 @@ Admin shows `node-pi` under Nodes and its adapters, which an admin can switch of
 
 ### Stop
 On the Pi: `kill "$(cat ~/sw-edge/edge.pid)"`. On the server: `podman-compose -f compose.secure.yml --profile
-server down` (`down -v` also deletes the stored data).
+full down` (`down -v` also deletes the stored data). `full` also stops an edge beside the server, and does no harm without one.
 
 ## Settings pushed from the dashboard
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
@@ -845,8 +845,9 @@ A restore goes into a project, secrets directory and settings file that do not e
 
 1. On the machine for the server, get the source tree of the version that made the backup, or a newer one. An older one refuses the
    database if its schema is too new.
-2. If the old server still runs, stop it: `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server down`
-   (without `-v`, which would delete the data). `-p` is the project name: `signalweave`, or what you gave with `--project`. Without it
+2. If the old server still runs, stop it: `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile full down`
+   (without `-v`, which would delete the data). `--profile full` also stops an edge in the same stack; with `server` it would run on. That
+   there is no container of an edge is no harm. If you run the monitoring, add `--profile monitoring`. `-p` is the project name: `signalweave`, or what you gave with `--project`. Without it
    compose takes the name of the directory, and in a checkout with another name the old server keeps running and confirming events.
    Check with `podman ps` that its containers are gone.
 3. On a new machine:
@@ -856,7 +857,8 @@ A restore goes into a project, secrets directory and settings file that do not e
    **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
    `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
    A path in the settings file that lay in the old secrets directory, such as `SW_COMMAND_KEY`, points into the new one afterwards. Any other
-   path is kept, and the output names it: that file is not in the backup.
+   path is kept, and the output names it: that file is not in the backup. Paths are read as compose reads them (`~`, or below the source tree);
+   a link is not followed, so a path that reaches the directory through one counts as another path.
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
    name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
    with the same `--project`, `--env-file` and `--secrets`) and change the address on each node. This keeps the ports and the other lines
@@ -930,7 +932,8 @@ policy `always` (checked in podman 5.7.0's unit file and with the same filter; t
 
 1. Sign in as the user who owns the containers.
 2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d` in the source tree (or run
-   `python3 scripts/signalweave_init.py` again). Give your own name after `-p` if the install has another. Do not leave it out: in a
+   `python3 scripts/signalweave_init.py` again). With an edge in the same stack write
+   `--profile full`, or the edge stays off. Give your own name after `-p` if the install has another. Do not leave it out: in a
    directory that is not called `signalweave` compose would make a second, empty server.
 3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
 
