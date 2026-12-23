@@ -228,8 +228,8 @@ function inTurn(button, change) {
 const ruleNow = (id) => alertState?.rules.find((r) => r.id === id);
 function sendRule({ id, zone_reported: _, ...rule }, button) {
   return alertChange(`/api/alerts/rules${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", body: JSON.stringify(rule) }, button, () => {
-    const known = ruleNow(id);
-    if (known) Object.assign(known, rule);  // also if the list cannot be loaded now
+    // also if the list cannot be loaded now; whole, because a rule of another kind has other fields
+    if (alertState) alertState.rules = alertState.rules.map((r) => r.id === id ? { ...rule, id } : r);
   }).catch(unlessSignedOut);
 }
 function switchRule(rule, button) {

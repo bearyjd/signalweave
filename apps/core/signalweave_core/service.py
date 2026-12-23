@@ -1338,6 +1338,10 @@ class CoreService:
         with self._delete_cache():
             with self.db:
                 self.storage.begin_write("audit")
+                if simulated_only and not out_of_reach and not self.db.execute(
+                        f"SELECT 1 FROM events WHERE {where} AND event_type IN ('sensor.health', 'node.status') "
+                        "LIMIT 1", args).fetchone():
+                    out_of_reach = {"reports": False}  # real reports are kept, and there was no other
                 with self._noting_gone([(where, tuple(args))]):
                     removed = self._delete_matching([(where, tuple(args))])
                 if "presence.enrolled_device".startswith(prefix) and not simulated_only:

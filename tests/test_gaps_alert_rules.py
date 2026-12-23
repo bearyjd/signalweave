@@ -350,23 +350,31 @@ def test_clearing_simulated_events_keeps_what_real_reports_show():
     assert [p[1:3] for p in sensor] == [("pi-cam", "no_data")]
 
 
+def test_clearing_simulated_events_without_a_report_among_them_changes_nothing():
+    """The server was silent for everyone, and still was after a simulated vehicle was deleted."""
+    def also(core):
+        store(core, "vision.vehicle.entered", ago(seconds=4900), arrived=ago(seconds=2000), node="lab",
+              sensor="lab-cam", zone="Porch", synthetic=True, track_id="t1")
+        clear_simulated(core)
+    assert [p[2] for p in found(SILENT, also=also)] == ["ingest_silent"]
+
+
 def test_clearing_simulated_events_makes_up_no_silence():
     """A simulated node reported while the real ones were silent, so the server was not: only they were."""
     lab = steady(9000, "lab", "lab-cam")
     lab = [(s, node, sensor, state, True) for s, node, sensor, state, _ in lab]
     assert [p[0::2][:2] for p in found(SILENT, lab, also=clear_simulated)] == [("pi", "node_offline")]
-    # simulated reports that are left (made after the deleted range) do not show a silence of their own
-    later = [r for r in lab if r[0] > 5000 or r[0] < 3000]
 
-    def older(core):
-        core.delete_events(NOW, "admin", since=format_ts(ago(seconds=4900)), until=format_ts(ago(seconds=3100)),
-                           simulated_only=True)
-    assert found(later, steady(9000), also=older) == []
-    gps = [(s, "po", "lab-gps", state, True) for s, _, _, state, _ in later]
+    def older(core):  # some of them: what is left of a simulated node or sensor shows no silence of its own
+        assert core.delete_events(NOW, "admin", since=format_ts(ago(seconds=4950)), until=format_ts(ago(seconds=3050)),
+                                  simulated_only=True)
+    assert found(lab, steady(9000), also=older) == []
+    gps = [(s, "po", "lab-gps", state, True) for s, _, _, state, _ in lab]
     assert found(gps, steady(9000), also=older) == []
     for first, second in ((True, False), (False, True)):  # one sensor that was both: reports of it may be gone
-        mixed = [(6000, "po", "lab-gps", "ok", first), (3000, "po", "lab-gps", "ok", second)]
-        assert found(mixed, steady(9000)) != [] and found(mixed, steady(9000), also=older) == []
+        ends = [(6000, "po", "lab-gps", "ok", first), (3000, "po", "lab-gps", "ok", second)]
+        assert found(ends, steady(9000)) != []
+        assert found(ends, [(4000, "po", "lab-gps", "ok", True)], steady(9000), also=older) == []
 
 
 @pytest.mark.parametrize("prefix,left_out", [(False, True), (True, True), ("sensor.health", True), ("vision.x", False)])

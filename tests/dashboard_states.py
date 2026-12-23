@@ -338,6 +338,18 @@ def alert_form(page) -> None:
     now = next(r for r in get(page, "api/alerts")["rules"] if r["kind"] == "system")
     check("alert form: a switch does not undo an edit that is still being saved", not early
           and (now["level"], now["enabled"]) == ("all", True), (early, now))
+
+    edit(first)
+    page.wait_for_function("() => document.querySelector('#alertkind').value === 'activity'")
+    page.select_option("#alertkind", "system")
+    page.route("**/api/alerts", lambda r: r.abort())
+    save()
+    page.evaluate("(id) => switchRule({ id, enabled: false }, document.createElement('button'))", ids["activity"])
+    page.wait_for_timeout(500)
+    page.unroute("**/api/alerts")
+    now = next(r for r in get(page, "api/alerts")["rules"] if r["id"] == ids["activity"])
+    check("alert form: a rule of a new kind can be switched on when the list could not be loaded after its change",
+          (now["kind"], now["enabled"]) == ("system", True), now)
     for rule in get(page, "api/alerts")["rules"]:
         page.request.delete(f"{api}/{rule['id']}", headers=own)
     page.evaluate("() => pollAlerts()")
