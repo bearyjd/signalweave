@@ -47,10 +47,16 @@ from signalweave_analytics import (
 from signalweave_analytics.progress import DETECTOR_ASK, DETECTOR_COMMAND
 from signalweave_core import CoreService, advisories, history, nodecare, opsmetrics, privacy_surface, storagewatch
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
-from signalweave_core.attention import IGNORE_HOURS, MAINTENANCE_MINUTES, Attention, StillReporting
+from signalweave_core.attention import (
+    IGNORE_HOURS,
+    MAINTENANCE_MINUTES,
+    Attention,
+    StillReporting,
+    without_node_times,
+)
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.checklist import checklist
-from signalweave_core.service import TooManyCommands, Unrevertable
+from signalweave_core.service import TooManyCommands, Unrevertable, sort_key
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
 from signalweave_core.suggest import NOTE as SUGGEST_NOTE
@@ -269,6 +275,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                     del e["metadata"]["dropped_event_type"]  # a note that one was dropped names its type
         return events
 
+    def allowed(c: CoreService, who: dict) -> dict:
+        """What a role may read of the events, for the functions that read or count them. A viewer is not told who is at
+        home, how the sensors are laid out, nor anything of what a camera saw in a zone it may be masking now. Every
+        figure for a viewer is made without those events: a total that held them would tell them by a subtraction."""
+        if who["role"] != "viewer":
+            return {"exclude": (), "zones": None}
+        return {"exclude": OPERATOR_ONLY, "zones": tuple(sorted(AlertRules(c).zones_shown(reference(c))))}
+
+    def limited(who: dict) -> dict:
+        """What says that a role is given only part of the events. Not whether there are others: that would tell."""
+        return {"limited": True} if who["role"] == "viewer" else {}
+
     @app.get("/api/events")
     def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
                skip_states: str | None = Query(None, pattern=r"^[a-z_]{1,20}(,[a-z_]{1,20}){0,7}$"),
@@ -277,9 +295,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """`skip_states` (labels, comma separated) and `keep` apply to the rows `limit` selected, in that order:
         leave out the events whose metadata state is listed, then keep the newest `keep`. The Overview feed shows
         only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser."""
-        # who is at home, and how the sensors are laid out, are for operators
-        hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
-        rows = c.events(type, prefix=prefix, limit=limit, exclude=hidden)
+        rows = c.events(type, prefix=prefix, limit=limit, **allowed(c, who))
         if skip_states:
             skip = skip_states.split(",")
             rows = [e for e in rows if e["metadata"].get("state") not in skip]
@@ -308,9 +324,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return ts(since), ts(until), z
 
     def selection(type: Text = None, node: Text = None, sensor: Text = None, zone_name: Zone = None,
-                  source: Source = "all", when=Depends(period), who=Depends(viewer)) -> history.Selection:
+                  source: Source = "all", when=Depends(period), who=Depends(viewer),
+                  c: CoreService = Depends(core)) -> history.Selection:
         return history.Selection(when[0], when[1], type or None, node or None, sensor or None, zone_name or None,
-                                 SOURCES[source], OPERATOR_ONLY if who["role"] == "viewer" else ())
+                                 SOURCES[source], **allowed(c, who))
 
     @app.get("/api/range")
     def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
@@ -327,7 +344,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                       when=Depends(period), who=Depends(viewer), c: CoreService = Depends(core)):
         """One page of the events of a day or range, oldest first (`order=desc`: newest first). `next` asks for the
         page after it, with the same filters. Paging until `more` is false gives every matching event once: those
-        that arrive meanwhile come at the end, marked `late`, and `next` still finds later ones after that."""
+        that arrive meanwhile come at the end, marked `late`, and `next` still finds later ones after that. `limited`
+        is there only for a viewer, who is not given every event. If the zones a viewer may see change, the list has to
+        be loaded again."""
         context = json.dumps([who["role"], order, sel.where()])
         try:
             at = cursors.open(cursor, context) if cursor is not None else None
@@ -336,13 +355,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         page = history.page(c, sel, limit, newest_first=order == "desc", position=at)
         return {"timezone": str(when[2]), "since": sel.since, "until": sel.until,
                 "events": hide_location(page.events, who["role"]), "next": cursors.seal(page.position, context),
-                "more": page.more, "total": page.total, "late": page.late}
+                "more": page.more, "total": page.total, "late": page.late, **limited(who)}
 
     @app.get("/api/history/choices")
     def history_choices(when=Depends(period), who=Depends(viewer), c: CoreService = Depends(core)):
         """What a day or range can be filtered by. A viewer's lists leave out what only operators may see."""
-        hidden = OPERATOR_ONLY if who["role"] == "viewer" else ()
-        return history.choices(c, history.Selection(when[0], when[1], exclude=hidden))
+        return {**history.choices(c, history.Selection(when[0], when[1], **allowed(c, who))), **limited(who)}
 
     def said_to(role: str, text: str) -> str:
         """A fixed sentence without the command only an admin could run."""
@@ -351,10 +369,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
 
-    def analysis(c: CoreService, days: int, z: ZoneInfo, synthetic: bool | None) -> dict:
+    def analysis(c: CoreService, days: int, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None) -> dict:
         """The arrivals, gaps and rain of one window, shared by the summary and the learning-progress card."""
         since = window(c, days * 24)
-        evs = (c.events(prefix="vision.", since=since, synthetic=synthetic)
+        evs = (c.events(prefix="vision.", since=since, synthetic=synthetic, zones=zones)
                + c.camera_health_brief(since, synthetic=synthetic))
         daily = arrivals_by_day(evs, z)
         buckets = c.rain_by_bucket(since) if synthetic is None else None  # the rollup does not tell the two apart
@@ -392,7 +410,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """`source`: all (the default), real or simulated events only. The answer says how many of each kind
         the window holds (`provenance`), so a page that shows both can say so."""
         z, syn = zone(tz_override), SOURCES[source]
-        a = analysis(c, days, z, syn)
+        zones = allowed(c, who)["zones"]
+        a = analysis(c, days, z, syn, zones)
         evs, daily, skip, weather = a["evs"], a["daily"], a["skip"], a["weather"]
         departures = arrivals_by_day(evs, z, event_type="vision.vehicle.exited")
         dwell = dwell_durations(evs)
@@ -404,12 +423,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         base["measured"] = not nd
         # provenance covers every span a figure uses: the window, and the week `vehicles_present` looks back over
         since = min(a["since"], window(c, PRESENT_SPAN_DAYS * 24))
-        counts = c.synthetic_counts(since)
+        counts = c.synthetic_counts(since, zones=zones)
         weather_counts = c.synthetic_counts(since, "weather.")
         total = {k: counts[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
         return {
             "timezone": str(z),
             "source": source,
+            **limited(who),
             "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])},
             "arrivals_by_day": daily,
             "departures_by_day": departures,
@@ -419,7 +439,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             "zones": zone_counts(evs),
             "heatmap": hour_of_week_heatmap(evs, tz=z),
             "dwell_median_s": median(dwell) if dwell else None,
-            "vehicles_present": c.vehicles_present(reference(c), synthetic=syn),
+            "vehicles_present": c.vehicles_present(reference(c), synthetic=syn, zones=zones),
             "visits": len(dwell),
             "occupancy": dict(list(occupancy.items())[-48:]),
             "busiest_hours": sorted(occupancy.items(), key=lambda kv: -kv[1])[:5],
@@ -438,15 +458,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         expected range, hours not judged because a camera was down, sensors with gaps. Computed on each request,
         from fixed templates; nothing is sent anywhere. Experimental: not checked on real data."""
         z, syn = zone(tz_override), SOURCES[source]
-        a = analysis(c, DIGEST_HISTORY_DAYS, z, syn)
+        zones = allowed(c, who)["zones"]
+        a = analysis(c, DIGEST_HISTORY_DAYS, z, syn, zones)
         daily = a["daily"]
         first = date.fromisoformat(min(daily)) if daily else None
         nd = needs_detector(c, syn)
         out = (not_measured_digest(z, now=reference(c), hours=hours) if nd else
                build_digest(a["evs"], z, now=reference(c), outage_list=a["outages"], first_day=first, hours=hours))
         out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
-        counts = c.synthetic_counts(a["since"])
-        return {"source": source, "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
+        counts = c.synthetic_counts(a["since"], zones=zones)
+        return {"source": source, **limited(who),
+                "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
                 "experimental": True, "needs_detector": nd, **out}
 
     def progress_of(c: CoreService, a: dict, z: ZoneInfo, syn: bool | None) -> dict:
@@ -467,10 +489,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """How much history the anomaly baseline, the hour-of-week baseline and the rain comparison have, against
         what each needs, and when each is expected to start. Fixed-template texts only."""
         z, syn = zone(tz_override), SOURCES[source]
-        a = analysis(c, days, z, syn)
+        zones = allowed(c, who)["zones"]
+        a = analysis(c, days, z, syn, zones)
         out = progress_of(c, a, z, syn)
         out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
-        counts = c.synthetic_counts(a["since"])
+        counts = c.synthetic_counts(a["since"], zones=zones)
         weather_counts = c.synthetic_counts(a["since"], "weather.")
         total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary: rain of the other kind skews
         return {"timezone": str(z), "source": source, "window_days": days,
@@ -480,7 +503,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def first_run(who=Depends(viewer), c: CoreService = Depends(core)):
         """Whether the sensors now reporting are simulated, real or both, and the next step. The dashboard turns
         `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced)."""
-        status = c.sensor_status(reference(c))  # once: a second call could differ only by a clock tick
+        may = allowed(c, who)
+        status = c.sensor_status(reference(c), **may)  # once: a second call could differ only by a clock tick
         live = [v for v in status.values() if not v["stale"]]
         simulated = sum(v["synthetic"] for v in live)
         known = bool(status)  # sensors that have reported before, all silent now
@@ -488,7 +512,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                  else "real" if not simulated else "mixed")
         step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
                 "mixed": "finish_switching", "real": "none"}[state]
-        counts = c.synthetic_counts(window(c, 24), "")
+        counts = c.synthetic_counts(window(c, 24), "", **may)
         return {"state": state, "next_step": step, "sensors": {"simulated": simulated, "real": len(live) - simulated},
                 "events_24h": counts}
 
@@ -500,21 +524,27 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/sensors")
     def sensors(who=Depends(viewer), c: CoreService = Depends(core)):
-        return c.sensor_status(reference(c))
+        return c.sensor_status(reference(c), **allowed(c, who))
+
+    def forget_old(kept: dict, seconds: float) -> None:
+        """Of answers kept for a while, as key -> (when, answer)."""
+        for key, (at, _) in list(kept.items()):
+            if not 0 <= time.monotonic() - at < seconds:
+                kept.pop(key, None)
 
     STRIPS_S = 60.0
-    strips: dict = {"at": None, "key": None, "value": None}
+    strips: dict = {}  # what the strip depends on -> (when, value)
 
     @app.get("/api/sensors/timeline")
     def sensor_timeline(who=Depends(viewer), c: CoreService = Depends(core)):
         """The last 24 hours of each sensor in 15-minute cells, by when core received (ADR-0024)."""
-        ref = reference(c)
+        ref, may = reference(c), allowed(c, who)
         # read once a minute however many viewers refresh; a new cell or a forgotten node reads again at once
-        key = (ref.hour, ref.minute // nodecare.CELL_MIN, frozenset(c.forgotten_nodes()))
-        held = strips["at"]
-        if held is None or strips["key"] != key or not 0 <= time.monotonic() - held < STRIPS_S:
-            strips.update(at=time.monotonic(), key=key, value=nodecare.timeline(c, ref))
-        return strips["value"]
+        key = (ref.hour, ref.minute // nodecare.CELL_MIN, frozenset(c.forgotten_nodes()), may["zones"])
+        forget_old(strips, STRIPS_S)
+        if key not in strips:
+            strips[key] = time.monotonic(), nodecare.timeline(c, ref, **may)
+        return strips[key][1]
 
     @app.get("/api/presence")
     def presence(who=Depends(operator), c: CoreService = Depends(core)):
@@ -568,8 +598,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if z["node_id"] == node:
                 reported.setdefault(z["sensor_id"], []).append({"name": z["zone"], "polygon": z["polygon"]})
         reported.update({s: zs for s, zs in sent["zones"].items() if s in reported})
+        said = AlertRules(c).zones_described(reference(c))
         for sensor in settings.get("zones", {}):
-            if sensor not in reported:
+            if sensor not in reported or not said[node, sensor][2]:  # none, or not certain which report is the newest
                 return None
             prev.setdefault("zones", {})[sensor] = reported[sensor]
         return None if validate_settings(prev) else prev
@@ -619,16 +650,16 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return out
 
     SLOW_S = 300.0  # drift and the RF baseline read weeks of data: kept this long (monotonic), not per request
-    slow: dict = {"at": None, "value": None}
+    slow: dict = {}  # the zones a viewer may see, or None for all -> (when, value)
 
-    def slow_checks(c: CoreService) -> dict:
+    def slow_checks(c: CoreService, zones: tuple | None = None) -> dict:
         """The baseline drift (real arrivals, last 120 days) and the learned RF baseline (real readings, 21 days)."""
-        held = slow["at"]
-        if held is not None and 0 <= time.monotonic() - held < SLOW_S:
-            return slow["value"]
+        forget_old(slow, SLOW_S)
+        if held := slow.get(zones):
+            return held[1]
         ref = reference(c)
         try:
-            a = analysis(c, 120, tz, False)
+            a = analysis(c, 120, tz, False, zones)
             rf = unusual_bands(c.events("rf.band_power", since=format_ts(ref - timedelta(days=21)), synthetic=False,
                                         limit=200000), ref)
             value = {"drift": baseline_drift(a["daily"], a["skip"], today=ref.astimezone(tz).date()), "rf": rf}
@@ -636,24 +667,26 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             logging.getLogger("signalweave.api").exception("the baseline checks failed")
             value = {"drift": {"status": "not_enough_data"}, "rf": {"status": "not_enough_data", "cells": 0,
                                                                    "experimental": True, "items": []}}
-        slow.update(at=time.monotonic(), value=value)
+        slow[zones] = time.monotonic(), value
         return value
 
-    def attention_report(c: CoreService) -> dict:
+    def attention_report(c: CoreService, zones: tuple | None = None) -> dict:
         """The list, and the advisories beside it (computed again each time; see signalweave_core.advisories)."""
         ref = reference(c)
         out, fault = storagewatch.attention(c, ref)
         out["advisories"] = (advisories.standing(c, out, Attention(c).silent_nodes(), fault, ref, disk_warn_bytes)
-                             + advisories.drift_item(slow_checks(c)["drift"])
+                             + advisories.drift_item(slow_checks(c, zones)["drift"])
                              + advisories.cert_items(os.environ, now()))
         return out
 
     @app.get("/api/attention")
     def attention(who=Depends(viewer), c: CoreService = Depends(core)):
         """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention). A viewer is
-        not given the advisories made from what only operators may read."""
-        out = attention_report(c)
+        not given the advisories made from what only operators may read, nor since when a node or the server has a
+        problem (`first_seen` is null): that tells when a status report came."""
+        out = attention_report(c, allowed(c, who)["zones"])
         if who["role"] == "viewer":
+            out["nodes"] = without_node_times(out["nodes"])
             out["advisories"] = [a for a in out["advisories"] if a["cause"] not in advisories.OPERATOR_ONLY]
         return out
 
@@ -819,16 +852,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     def current_zones(c: CoreService) -> list[dict]:
         # Only the newest report of each camera, and only recent ones: a zone that was removed, masked or
-        # replaced must not linger. A report's zones all share one timestamp.
-        newest: dict[tuple[str, str], str] = {}
-        forgotten = c.forgotten_nodes()
-        recent = [e for e in c.events("sensor.zones", since=window(c, 2))
-                  if e["zone"] and e["node_id"] not in forgotten]
-        for e in recent:
-            key = e["node_id"], e["sensor_id"]
-            newest[key] = max(newest.get(key, ""), e["timestamp"])
-        latest = {(e["node_id"], e["sensor_id"], e["zone"]): e for e in recent
-                  if e["timestamp"] == newest[e["node_id"], e["sensor_id"]]}
+        # replaced must not linger.
+        since, forgotten = window(c, 2), c.forgotten_nodes()
+        said, latest = AlertRules(c).zones_described(reference(c)), {}
+        for e in c.events("sensor.zones", since=since):
+            stamp, names, _ = said.get((e["node_id"], e["sensor_id"]), ("", (), True))
+            if e["zone"] in names and sort_key(e["timestamp"]) == stamp and e["node_id"] not in forgotten:
+                latest[e["node_id"], e["sensor_id"], e["zone"]] = e
         out = []
         for (node, sensor, name), e in sorted(latest.items()):
             flat = e["metadata"]["polygon"]

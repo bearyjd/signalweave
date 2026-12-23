@@ -173,6 +173,14 @@ def test_a_report_that_is_due_by_the_edge_clock_alone_hides_the_zones_too(core, 
     assert seen(core, at(hours=1, minutes=31))[0] == rules
 
 
+def test_a_camera_whose_clock_was_set_back_shows_the_zones_that_it_still_reports(core):
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    for hours in (1, 2, 3):
+        report(core, at(hours=hours - 5), "Porch", arrived=at(hours=hours))
+    assert seen(core, at(hours=3, minutes=1))[0] == 1
+
+
 @pytest.mark.parametrize("before,rules", [(0, 1), (1, 0)])
 def test_what_came_last_counts_where_a_report_from_two_hours_before_it_is_still_stored(core, before, rules):
     report(core, NOW, "Porch")
@@ -230,7 +238,7 @@ def status(core, when, node="pi", **kw):
 
 def entries(core, viewer=True, now=NOW):
     out = AlertRules(core).past(now - timedelta(days=2), now, UTC, viewer=viewer, hidden=HIDDEN if viewer else ())
-    return [(e["node"], e["sensor"], e["first"][11:19], e["last"] and e["last"][11:19], e["text"])
+    return [(e["node"], e["sensor"], e["first"] and e["first"][11:19], e["last"] and e["last"][11:19], e["text"])
             for e in out["entries"]]
 
 

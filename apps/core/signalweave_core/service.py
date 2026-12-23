@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from collections.abc import Collection
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -76,6 +77,28 @@ BUCKET_MIN = 15
 def _only(synthetic: bool | None) -> str:
     """SQL to append to a WHERE clause: only simulated (True) or only real (False) events; nothing for None."""
     return "" if synthetic is None else f" AND synthetic={int(synthetic)}"
+
+
+Zones = Collection[tuple[str, str, str]]  # (node, sensor, zone)
+
+
+def _in_zones(zones: Zones | None) -> tuple[str, list[str]]:
+    """SQL to append to a WHERE clause, and what fills it in: only events that name no zone or one of these; nothing for
+    None. No statement picks its index by this: `||''` keeps the names out of it, and a list of values has none."""
+    if zones is None:
+        return "", []
+    names = [name for zone in sorted(zones) for name in zone]
+    if not names:
+        return " AND zone IS NULL", names
+    rows = ", ".join(["(CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT))"] * (len(names) // 3))
+    return f" AND (zone IS NULL OR (node_id||'', sensor_id||'', zone) IN (VALUES {rows}))", names
+
+
+def _without(exclude: tuple[str, ...], zones: Zones | None) -> tuple[str, list[Any]]:
+    """The same for what a role may read: no event type that begins with one of `exclude`, and `_in_zones`."""
+    only, names = _in_zones(zones)
+    return (" AND substr(event_type, 1, ?)!=?" * len(exclude) + only,
+            [value for hidden in exclude for value in (len(hidden), hidden)] + names)
 
 
 def _rain(row: str) -> str:
@@ -819,10 +842,11 @@ class CoreService:
     def events(self, event_type: str | None = None, since: str | None = None,
                include_synthetic: bool = True, *, until: str | None = None, prefix: str | None = None,
                limit: int | None = None, exclude: tuple[str, ...] = (),
-               synthetic: bool | None = None) -> list[dict[str, Any]]:
+               synthetic: bool | None = None, zones: Zones | None = None) -> list[dict[str, Any]]:
         """Oldest first. With `limit`, the most recent `limit` matches. `exclude`: event type prefixes to leave
         out, before the limit is applied. `synthetic`: True for simulated events only, False for real ones only,
-        None for both (`include_synthetic=False` is the same as False)."""
+        None for both (`include_synthetic=False` is the same as False). `zones`: see `_in_zones`, also before the
+        limit."""
         q, args = "SELECT body FROM events WHERE 1=1", []
         if event_type:
             q += " AND event_type=?"
@@ -836,9 +860,6 @@ class CoreService:
             if not limit and after <= sys.maxunicode and after != 0xD800:
                 q += " AND event_type>=? AND event_type<?"
                 args += [prefix, prefix[:-1] + chr(after)]
-        for hidden in exclude:
-            q += " AND substr(event_type, 1, ?)!=?"
-            args += [len(hidden), hidden]
         if since:
             q += " AND ts>=?"
             args.append(sort_key(since))
@@ -849,6 +870,8 @@ class CoreService:
             synthetic = False
         if synthetic is not None:
             q += f" AND synthetic={int(synthetic)}"
+        only, names = _without(exclude, zones)
+        q, args = q + only, args + names
         if limit:
             q += " ORDER BY ts DESC, event_id DESC LIMIT ?"
             args.append(limit)
@@ -939,8 +962,11 @@ class CoreService:
             (node,) = self.db.execute("SELECT MIN(node_id) FROM events WHERE node_id>?", (node,)).fetchone()
         return pairs
 
-    def sensor_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15)) -> dict:
-        """Last-seen and latest reported state per sensor. Silence is not the same as no activity."""
+    def sensor_status(self, now: datetime, stale_after: timedelta = timedelta(minutes=15), *,
+                      exclude: tuple[str, ...] = (), zones: Zones | None = None) -> dict:
+        """Last-seen and latest reported state per sensor. Silence is not the same as no activity. `exclude`, `zones`:
+        as for `events`, so that "last seen" is not the time of an event that a viewer is not told of."""
+        only, hide = _without(exclude, zones)
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
         lasts = {}
         forgotten = self.forgotten_nodes()
@@ -949,8 +975,8 @@ class CoreService:
                 continue
             (last,) = self.db.execute(
                 "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
-                "AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command', 'node.status')",
-                (node, sid)).fetchone()
+                f"AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command', 'node.status'){only}",
+                (node, sid, *hide)).fetchone()
             if last is not None:  # else only descriptions or supervisor reports: not a sensor
                 lasts[(node, sid)] = last
         names = Counter(sid for _, sid in lasts)  # only real sensors can share a name
@@ -960,8 +986,8 @@ class CoreService:
             # node with a wrong clock gets wrong either way
             (heard,) = self.db.execute(
                 "SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' AND event_type "
-                "NOT IN ('sensor.adapter', 'sensor.zones', 'node.status', 'node.command') "
-                "ORDER BY rowid DESC LIMIT 1", (node, sid)).fetchone()
+                f"NOT IN ('sensor.adapter', 'sensor.zones', 'node.status', 'node.command'){only} "
+                "ORDER BY rowid DESC LIMIT 1", (node, sid, *hide)).fetchone()
             row = self.db.execute(
                 "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
                 "ORDER BY ts DESC LIMIT 1", (node, sid)).fetchone()
@@ -969,7 +995,8 @@ class CoreService:
             # whether the latest thing this sensor said was simulated (a sensor switched from a simulated adapter
             # to a real one keeps its id, so the newest event decides)
             newest = self.db.execute("SELECT synthetic FROM events WHERE node_id=? AND sensor_id=? AND ts=? "
-                                     "AND stage!='audit' ORDER BY synthetic LIMIT 1", (node, sid, last)).fetchone()
+                                     f"AND stage!='audit'{only} ORDER BY synthetic LIMIT 1",
+                                     (node, sid, last, *hide)).fetchone()
             state = health.get("state", "ok")
             # one node cannot shadow another's sensor by reusing its name
             key = sid if names[sid] == 1 else f"{node}/{sid}"
@@ -1022,19 +1049,20 @@ class CoreService:
         return out
 
     def vehicles_present(self, now: datetime, max_age: timedelta = timedelta(days=7),
-                         synthetic: bool | None = None) -> int:
+                         synthetic: bool | None = None, zones: Zones | None = None) -> int:
         """Entries with no matching exit. A failed camera's vehicles are unknown until it recovers;
         after a node restart earlier entries are dropped for good (their exits will never come), as
-        are entries older than `max_age`."""
+        are entries older than `max_age`. `zones`: see `_in_zones`."""
+        only, names = _in_zones(zones)
         rows = self.db.execute(
             f"SELECT node_id, sensor_id, event_type, {self.storage.jval('body', 'metadata.track_id')},"
             f" {self.storage.jval('body', 'metadata.state')}, {self.storage.jval('body', 'metadata.started')} "
             "FROM events "
             f"WHERE ts>=?{_only(synthetic)} AND event_type IN "
-            "('vision.vehicle.entered','vision.vehicle.exited','sensor.health') "
+            f"('vision.vehicle.entered','vision.vehicle.exited','sensor.health'){only} "
             # at one instant: health, then exits, then entries (a zone change is an exit plus an entry)
             "ORDER BY ts, CASE event_type WHEN 'sensor.health' THEN 0 WHEN 'vision.vehicle.exited' THEN 1 "
-            "ELSE 2 END", (sort_key(format_ts(now - max_age)),))
+            "ELSE 2 END", (sort_key(format_ts(now - max_age)), *names))
         inside: dict[tuple[str, str], set[str]] = {}  # (node, camera) -> tracks present
         failed: set[tuple[str, str]] = set()
         forgotten = self.forgotten_nodes()
@@ -1054,12 +1082,16 @@ class CoreService:
                 failed.discard(camera)
         return sum(len(tracks) for camera, tracks in inside.items() if camera not in failed)
 
-    def synthetic_counts(self, since: str, prefix: str = "vision.") -> dict[str, int]:
-        """How many stored events of a type prefix from `since` on are real and how many simulated."""
+    def synthetic_counts(self, since: str, prefix: str = "vision.", *, exclude: tuple[str, ...] = (),
+                         zones: Zones | None = None) -> dict[str, int]:
+        """How many stored events of a type prefix from `since` on are real and how many simulated. `exclude`, `zones`:
+        as for `events`."""
         q, args = "SELECT synthetic, COUNT(*) FROM events WHERE ts>=?", [sort_key(since)]
         if prefix:  # a range on the type, which its index serves
             q += " AND event_type>=? AND event_type<?"
             args += [prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)]
+        only, names = _without(exclude, zones)
+        q, args = q + only, args + names
         rows = self.db.execute(q + " GROUP BY synthetic", args).fetchall()
         counts = {int(k): int(n) for k, n in rows}
         return {"real": counts.get(0, 0), "simulated": counts.get(1, 0)}

@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES, ZONE, redact
 
+from .attention import without_node_times
 from .problems import past_problems, readable_from
 from .service import CoreService, sort_key
 from .storagewatch import current_issues
@@ -42,6 +43,7 @@ ACTIVITY_KEYS = frozenset({"kind", "type", "zone", "days", "start", "end", "sour
 LATE_H = 24
 ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
 REPORT_LAG = timedelta(hours=2)  # a camera reports its zones every hour: this long without one, it has none
+ZONE_REPORTS = ("sensor.zones", "sensor.adapter")
 KEYS = 20  # matches named to the dashboard, so that it can tell a new one
 ENTRIES = 200  # groups in one answer of the history
 AHEAD = timedelta(minutes=1)
@@ -149,19 +151,23 @@ class _Report:
             self.last, self.received = row, received
 
 
-def _agreed(by_time: dict[str, _Report]) -> set[str]:
-    """The zones that every report names that may be the newest: each one that no other follows both by the edge's clock
-    and by arrival. The clock may have been set, and reports may arrive late, so neither decides alone. One stamped
-    well ahead of its receipt was perhaps put off by core and may be older than all that arrived before it."""
-    zones: set[str] | None = None
+def _newest(by_time: dict[str, _Report]) -> dict[str, _Report]:
+    """The reports that may be the newest: each one that no other follows both by the edge's clock and by arrival. The
+    clock may have been set, and reports may arrive late, so neither decides alone. One stamped well ahead of its
+    receipt was perhaps put off by core and may be older than all that arrived before it."""
+    out: dict[str, _Report] = {}
     after = 0  # the latest first arrival of the reports with a later stamp
     for ts in sorted(by_time, reverse=True):
         report = by_time[ts]
         if report.last > after:
-            zones = report.zones if zones is None else zones & report.zones
+            out[ts] = report
         if parse_ts(ts) - parse_ts(report.received) <= WAITED:
             after = max(after, report.first)
-    return zones or set()
+    return out
+
+
+def _agreed(reports: Iterable[_Report]) -> set[str]:
+    return set.intersection(*(r.zones for r in reports))
 
 
 class AlertRules:
@@ -283,23 +289,46 @@ class AlertRules:
     def zones_shown(self, now: datetime) -> set[tuple[str, str, str]]:
         """(node, sensor, zone) whose events a viewer may know of: stricter than `zones_in_use`, because a masked zone
         must not come back when the edge's clock was set, or when what it had kept arrives late. A zone counts only if
-        every report that may be the camera's newest names it, and not if there may have been a newer one. Nothing of a
-        forgotten node is shown."""
+        every report that may be the camera's newest names it, and not if there may have been a newer one that is
+        deleted or expired. Nothing of a forgotten node is shown."""
         start = self._zones_from(now)
         reports = self._reports(start)
-        out = self._seen_zones(start, reports)
+        out, deleted = self._seen_zones(start, reports), self._deleted(start) if reports else []
         for (node, sensor), by_time in reports.items():
-            zones = _agreed(by_time)
+            newest = _newest(by_time)
+            zones = _agreed(newest.values())
             if zones and self._reporting(node, sensor, max(by_time)):
                 # the same by core's clock; and what came last is not from where reports have expired
                 ts, received = self.db.execute("SELECT ts, received_at FROM events WHERE node_id=? AND sensor_id=? "
                                                "ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
-                latest = max(by_time.values(), key=lambda r: r.last).received
-                if parse_ts(received) - parse_ts(latest) <= REPORT_LAG \
-                        and ts >= sort_key(format_ts(start + REPORT_LAG)):
+                stamp, latest = max(newest.items(), key=lambda r: r[1].last)
+                if parse_ts(received) - parse_ts(latest.received) <= REPORT_LAG \
+                        and ts >= sort_key(format_ts(start + REPORT_LAG)) \
+                        and not any(stamp < until and (stamp < at or latest.received[:19] <= at[:19])
+                                    for at, until in deleted):
                     out |= {(node, sensor, zone) for zone in zones}
         forgotten = self.core.forgotten_nodes()
         return {z for z in out if z[0] not in forgotten}
+
+    def _deleted(self, start: datetime) -> list[tuple[str, str]]:
+        """(when, up to which event time) of the deletions from `start` on that may have taken a zone report. The record
+        names a type only if it is a whole one."""
+        found = [(at, json.loads(detail)) for at, detail in self.db.execute(
+            "SELECT at, detail FROM audit WHERE kind='data.deleted' AND at>=?", (format_ts(start)[:19],))]
+        return [(sort_key(at), sort_key(d["until"])) for at, d in found
+                if d["removed"] and (isinstance(d["prefix"], bool) or d["prefix"] in ZONE_REPORTS)]
+
+    def zones_described(self, now: datetime) -> dict[tuple[str, str], tuple[str, set[str], bool]]:
+        """What each camera says of its zones, for the operators' map and editor: (the stamp of the newest report, its
+        zones, whether that is certain). The newest is chosen as in `zones_shown`: of those that may be, the last to
+        arrive, less the zones that another of them does not name."""
+        out = {}
+        for key, by_time in self._reports(self._zones_from(now)).items():
+            newest = _newest(by_time)
+            stamp, _ = max(newest.items(), key=lambda r: r[1].last)
+            zones = _agreed(newest.values())
+            out[key] = stamp, zones, all(r.zones == zones for r in newest.values())
+        return out
 
     def _zones(self, now: datetime, viewer: bool) -> tuple[set[tuple[str, str, str]] | None, set[str]]:
         """(what `_matching` may match, None for all; the names of the zones that are reported)"""
@@ -354,9 +383,10 @@ class AlertRules:
             held[node, sensor] = bool(newest) and all(n and n[0] for n in newest)
         return held[node, sensor]
 
-    def _issues(self, now: datetime) -> list[dict[str, Any]]:
+    def _issues(self, now: datetime, viewer: bool) -> list[dict[str, Any]]:
         held: dict = {}
-        return [{**i, "simulated": self._simulated(i, held)} for g in current_issues(self.core, now)
+        groups = current_issues(self.core, now)
+        return [{**i, "simulated": self._simulated(i, held)} for g in (without_node_times(groups) if viewer else groups)
                 for i in g["issues"]]
 
     @staticmethod
@@ -390,7 +420,7 @@ class AlertRules:
         cutoff = {r["id"]: second(now - timedelta(minutes=r["cooldown"])) for r in rules}
         events = [e for e in self._events(rules, now - timedelta(hours=LATE_H), min(cutoff.values()))
                   if e.received[:19] <= second(now + AHEAD)]
-        issues = self._issues(now) if any(r["kind"] == "system" for r in rules) else []
+        issues = self._issues(now, viewer) if any(r["kind"] == "system" for r in rules) else []
         clock = site_clock(tz)
         for rule in rules:
             if rule["kind"] == "system":
@@ -401,7 +431,8 @@ class AlertRules:
                         nodes[i["node"]] = nodes.get(i["node"], 0) + 1
                     out["alerts"].append({
                         "rule": rule["id"], "count": len(standing), "simulated": sum(i["simulated"] for i in standing),
-                        "latest": max((i["first_seen"] for i in standing), key=parse_ts),
+                        "latest": max((i["first_seen"] for i in standing if i["first_seen"]), key=parse_ts,
+                                      default=None),
                         "nodes": [{"node": n, "count": c} for n, c in nodes.items()],
                         "keys": [i["id"] for i in standing][:KEYS]})
                 continue
@@ -445,7 +476,7 @@ class AlertRules:
         if any(r["kind"] == "system" for r in rules):
             readable, _ = readable_from(self.core, since, now)
             problems_since = format_ts(readable) if readable > since else None
-            issues = [{**i, "until": None} for i in self._issues(now)]
+            issues = [{**i, "until": None} for i in self._issues(now, viewer)]
             problems = issues + past_problems(self.core, since, now, issues, viewer=viewer)
             for rule in rules:
                 if rule["kind"] == "system":
@@ -453,8 +484,9 @@ class AlertRules:
                         "rule": rule["id"], "first": p["first_seen"], "last": p["until"], "count": 1,
                         "simulated": int(p["simulated"]), "node": p["node"], "sensor": p["sensor"], "text": p["text"],
                         "severity": p["severity"], "ignored": p["ignored"],
-                        "quiet": self.quiet_at(state, clock(p["first_seen"])[1])}
+                        "quiet": bool(p["first_seen"]) and self.quiet_at(state, clock(p["first_seen"])[1])}
                         for p in problems if self._covers(rule, p["severity"])]
-        entries.sort(key=lambda e: sort_key(e["first"]), reverse=True)
+        # a problem that stands and whose beginning a viewer is not told comes first
+        entries.sort(key=lambda e: sort_key(e["first"] or format_ts(now)), reverse=True)
         return {"timezone": str(tz), "since": format_ts(since), "problems_since": problems_since, "rules": rules,
                 "entries": entries[:ENTRIES], "more": len(entries) > ENTRIES}

@@ -1,0 +1,400 @@
+"""What the API gives a viewer of a camera's activity in a zone that it masks now, and of the times of status reports:
+nothing, on any route, and no figure from which it follows. An operator gets what was there."""
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from signalweave_core import CoreService
+from signalweave_core.alertrules import AlertRules
+from signalweave_core.attention import Attention
+from signalweave_core.history import Selection, batches
+from signalweave_core.privacy_surface import recorded_filters
+from signalweave_events import format_ts, make_event
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+from signalweave_api.app import create_app  # noqa: E402
+from signalweave_api.auth import AuthStore  # noqa: E402
+
+UTC = timezone.utc
+PW = "correct horse battery"
+H = {"x-signalweave": "1"}
+SQUARE = [0.1, 0.1, 0.9, 0.1, 0.9, 0.9]
+SYSTEM = {"kind": "system", "level": "all", "cooldown": 30, "enabled": True}
+
+
+class Site:
+    def __init__(self, tmp_path):
+        self.now = datetime.now(UTC)
+        self.db, self.auth = str(tmp_path / "core.db"), str(tmp_path / "auth.db")
+        accounts = AuthStore(self.auth)
+        for role in ("viewer", "operator", "admin"):
+            accounts.set_user(role, PW, role)
+        self.core = CoreService(self.db)
+        self.app = create_app(self.db, self.auth, secure_cookie=False, tz_name="UTC")
+
+    def ago(self, **kw):
+        return self.now - timedelta(**kw)
+
+    def store(self, kind, minutes, *, arrived=None, node="pi", sensor="a-cam", zone=None, **metadata):
+        """`minutes` ago by the edge's clock; `arrived`: by core's."""
+        e = make_event(event_type=kind, when=self.ago(minutes=minutes), sensor_id=sensor, node_id=node, adapter="test",
+                       zone=zone, synthetic=False, retention_category="standard", metadata=metadata)
+        got = self.core.ingest(json.dumps(e.to_dict()), self.ago(minutes=minutes if arrived is None else arrived))
+        assert got == "accepted"
+        return e.event_id
+
+    def report(self, minutes, *zones, polygon=SQUARE, **kw):
+        self.store("sensor.adapter", minutes, adapter="yolo", synthetic=False, vision_events=True, vehicle_events=True,
+                   **kw)
+        for zone in zones:
+            self.store("sensor.zones", minutes, zone=zone, polygon=polygon, **kw)
+
+    def visit(self, minutes, zone, track, **kw):
+        return [self.store("vision.vehicle.entered", minutes, zone=zone, track_id=track, **kw),
+                self.store("vision.vehicle.exited", minutes - 1, zone=zone, track_id=track, dwell_s=60, **kw)]
+
+    def ok(self, minutes, **kw):
+        self.store("sensor.health", minutes, state="ok", **kw)
+
+    def status(self, minutes, node="pi"):
+        self.store("node.status", minutes, node=node, sensor=f"{node}-supervisor", remote_settings=False,
+                   commands_refused=0)
+
+    def client(self, role):
+        c = TestClient(self.app, base_url="http://localhost")
+        assert c.post("/api/login", json={"username": role, "password": PW}, headers=H).status_code == 200
+        return c
+
+    def range(self, **kw):
+        return {"since": format_ts(self.ago(days=2)), "until": format_ts(self.now + timedelta(hours=1)), **kw}
+
+
+@pytest.fixture
+def site(tmp_path):
+    s = Site(tmp_path)
+    yield s
+    s.core.close()
+
+
+@pytest.fixture
+def masked(site):
+    """a-cam saw things in Porch and Drive and masks Porch now; b-cam watches a Porch of its own."""
+    site.report(300, "Porch", "Drive")
+    site.report(300, "Porch", sensor="b-cam")
+    site.hidden = site.visit(290, "Porch", "t1") + site.visit(280, "Porch", "t2")
+    site.hidden.append(site.store("vision.vehicle.entered", 270, zone="Porch", track_id="t3"))  # still there
+    site.shown = site.visit(260, "Drive", "t4") + site.visit(250, "Porch", "t5", sensor="b-cam")
+    site.shown.append(site.store("vision.motion.detected", 240))  # names no zone
+    site.report(200, "Drive")
+    for minutes in (199, 60, 1):
+        for sensor in ("a-cam", "b-cam"):
+            site.ok(minutes, sensor=sensor)
+            site.report(minutes, *(["Drive"] if sensor == "a-cam" else ["Porch"]), sensor=sensor)
+    return site
+
+
+def vision(events):
+    return {e["event_id"] for e in events if e["event_type"].startswith("vision.")}
+
+
+# -- the routes ----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("query", ["limit=1000", "prefix=vision.", "type=vision.vehicle.entered"])
+def test_events(masked, query):
+    viewer, operator = (masked.client(r).get(f"/api/events?{query}").json() for r in ("viewer", "operator"))
+    assert vision(viewer) <= set(masked.shown) and vision(viewer) == vision(operator) - set(masked.hidden)
+    assert vision(operator) & set(masked.hidden)
+
+
+def test_hidden_events_do_not_use_up_the_limit(masked):
+    masked.visit(50, "Porch", "t9")
+    got = masked.client("viewer").get("/api/events?prefix=vision.&limit=5").json()
+    assert vision(got) == set(masked.shown)
+
+
+def test_history_counts_and_pages_without_them(masked):
+    viewer, seen, cursor, total = masked.client("viewer"), [], None, None
+    while True:
+        r = viewer.get("/api/history", params=masked.range(limit=2, **({"cursor": cursor} if cursor else {}))).json()
+        seen += [e["event_id"] for e in r["events"]]
+        total, cursor = r["total"] if total is None else total, r["next"]  # only the first page has it
+        assert r["limited"] is True
+        if not r["more"]:
+            break
+    assert len(seen) == len(set(seen)) == total == len(masked.shown) + 6, "with the health reports"
+    assert not set(seen) & set(masked.hidden)
+    r = masked.client("operator").get("/api/history", params=masked.range(limit=1000)).json()
+    assert set(masked.hidden) <= vision(r["events"]) and "limited" not in r
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_a_hidden_zone_is_answered_as_an_unknown_one(masked, order):
+    viewer = masked.client("viewer")
+
+    def ask(**kw):
+        r = viewer.get("/api/history", params=masked.range(order=order, **kw))
+        return r.status_code, {k: v for k, v in r.json().items() if k != "next"}
+    assert ask(zone="Porch", sensor="a-cam") == ask(zone="Nowhere", sensor="a-cam")
+    assert ask(zone="Porch")[1]["total"] == 2, "of b-cam"
+    masked.report(0, sensor="b-cam")
+    assert ask(zone="Porch") == ask(zone="Nowhere")
+
+
+def test_choices(masked):
+    viewer, operator = masked.client("viewer"), masked.client("operator")
+
+    def ask(who):
+        r = who.get("/api/history/choices", params=masked.range()).json()
+        return r["zones"], {t["name"]: t["count"] for t in r["types"]}["vision.vehicle.entered"], "limited" in r
+    assert ask(viewer) == (["Drive", "Porch"], 2, True) and ask(operator) == (["Drive", "Porch"], 5, False)
+    masked.report(0, sensor="b-cam")
+    assert ask(viewer) == (["Drive"], 1, True) and ask(operator) == (["Drive", "Porch"], 5, False)
+
+
+def test_a_list_that_a_mask_changes_has_to_be_loaded_again(masked):
+    viewer = masked.client("viewer")
+    first = viewer.get("/api/history", params=masked.range(limit=2)).json()
+    more = masked.range(limit=2, cursor=first["next"])
+    assert viewer.get("/api/history", params=more).status_code == 200
+    masked.report(0, sensor="b-cam")
+    assert viewer.get("/api/history", params=more).status_code == 422
+
+
+def test_no_figure_for_a_viewer_depends_on_what_a_masked_zone_held(tmp_path):
+    """Two installs that differ only in that."""
+    urls = ["/api/summary?days=7", "/api/summary?days=7&source=real", "/api/digest", "/api/digest?hours=72",
+            "/api/progress", "/api/first-run", "/api/attention", "/api/alerts", "/api/alerts/history",
+            "/api/sensors/timeline", "/api/sensors"]
+
+    def answers(name, role, hidden):
+        (tmp_path / name).mkdir()
+        s = Site(tmp_path / name)
+        try:
+            s.report(300, "Porch", "Drive")
+            for day in range(2, 40):
+                for i in range(3 if hidden else 0):
+                    s.visit(day * 1440 + 9 * i, "Porch", f"t{day}{i}")
+                s.visit(day * 1440 + 100, "Drive", f"t9{day}")
+            if hidden:
+                s.store("vision.vehicle.entered", 270, zone="Porch", track_id="t3")
+            s.report(200, "Drive")
+            for m in range(195, -1, -5):
+                s.ok(m)
+            s.report(0, "Drive")
+            AlertRules(s.core).save(SYSTEM, s.now, s.now, "op")
+            c = s.client(role)
+            return {u: c.get(u).json() for u in urls}
+        finally:
+            s.core.close()
+
+    def same(a, b, url):  # times of the wall clock differ between the two
+        drop = ("generated", "since", "start", "first", "last", "first_seen", "last_seen", "rule", "rules", "id",
+                "from", "until", "window")
+        if url == "/api/sensors":
+            return [set(x[url]) for x in (a, b)] == [{"a-cam"}] * 2
+        return {k: v for k, v in a[url].items() if k not in drop} == {k: v for k, v in b[url].items() if k not in drop}
+    with_, without = answers("a", "viewer", True), answers("b", "viewer", False)
+    assert [u for u in urls if not same(with_, without, u)] == []
+    assert with_["/api/summary?days=7"]["zones"] == {"Drive": 5} and with_["/api/summary?days=7"]["limited"] is True
+    operator = answers("c", "operator", True)
+    assert operator["/api/summary?days=7"]["zones"] == {"Drive": 5, "Porch": 16}
+    assert operator["/api/summary?days=7"]["vehicles_present"] == 1 and "limited" not in operator["/api/digest"]
+
+
+def test_last_seen_is_not_the_time_of_an_event_a_viewer_is_not_told_of(masked):
+    """A mask set with the clock set back, and a device that came home."""
+    masked.ok(20, sensor="lan")
+    masked.store("presence.enrolled_device", 10, sensor="lan", enrollment_ref="tablet", present=True)
+    masked.ok(20, sensor="old-cam")
+    masked.report(20, "Yard", sensor="old-cam")
+    masked.store("vision.vehicle.entered", 10, sensor="old-cam", zone="Yard", track_id="t7")
+    masked.report(15, sensor="old-cam", arrived=5)
+
+    def last(role):
+        got = masked.client(role).get("/api/sensors").json()
+        return [got[s]["last_seen"][:19] for s in ("lan", "old-cam")]
+    assert last("viewer") == [format_ts(masked.ago(minutes=20))[:19]] * 2
+    assert last("operator") == [format_ts(masked.ago(minutes=10))[:19]] * 2
+
+
+def test_what_is_over_the_whole_store_stays_with_operators(masked):
+    viewer = masked.client("viewer")
+    for url in ("/api/storage", "/api/zones", "/api/walktests", "/api/zones/suggestions", "/api/preview",
+                "/api/preview/detections", "/api/alerts/choices"):
+        assert viewer.get(url).status_code == 403, url
+    assert viewer.get("/api/export", params=masked.range()).status_code == 403
+
+
+def test_a_camera_that_was_off_for_over_a_week_shows_a_viewer_no_zone(site):
+    """Nothing tells it from one whose mask was never reported."""
+    days = 8 * 1440
+    site.report(days, "Porch", arrived=days)
+    site.visit(days - 10, "Porch", "t1")
+    site.ok(1, sensor="b-cam")
+    params = site.range(since=format_ts(site.ago(days=9)))
+    assert site.client("viewer").get("/api/history/choices", params=params).json()["zones"] == []
+    assert site.client("operator").get("/api/history/choices", params=params).json()["zones"] == ["Porch"]
+
+
+def test_the_reads_still_use_an_index_that_ends_in_the_time(masked):
+    if masked.core.storage.name != "sqlite":
+        pytest.skip("reads SQLite's query plan")
+    zones = tuple(sorted(AlertRules(masked.core).zones_shown(masked.now)))
+    assert ("pi", "a-cam", "Drive") in zones
+    for allowed in (zones, ()):
+        for kw in ({}, {"event_type": "vision.vehicle.entered"}, {"node": "pi", "sensor": "a-cam"}, {"zone": "Drive"}):
+            q, args = Selection(format_ts(masked.ago(days=1)), format_ts(masked.now), zones=allowed, **kw).where()
+            plan = " | ".join(r[3] for r in masked.core.db.execute(
+                f"EXPLAIN QUERY PLAN SELECT ts, rowid, body FROM events WHERE {q} ORDER BY ts, rowid LIMIT 9", args))
+            index = {"event_type": "ix_events_type_ts", "node": "ix_events_sensor_ts"}.get(next(iter(kw), ""),
+                                                                                         "ix_events_ts")
+            assert f"SEARCH events USING INDEX {index}" in plan and "TEMP B-TREE FOR ORDER" not in plan, plan
+
+
+def test_reading_all_batches_gives_the_allowed_events_once(masked):
+    zones = tuple(sorted(AlertRules(masked.core).zones_shown(masked.now)))
+    sel = Selection(format_ts(masked.ago(days=1)), format_ts(masked.now), zones=zones)
+    got = [e["event_id"] for b in batches(masked.core, sel, 3) for e in b]
+    assert len(got) == len(set(got)) and set(masked.shown) <= set(got) and not set(masked.hidden) & set(got)
+
+
+def test_an_export_counts_and_finds_its_end_in_one_state(masked):
+    """Else a deletion between the two could make it look empty."""
+    if masked.core.storage.name != "sqlite":
+        pytest.skip("reads SQLite's statements")
+    said = []
+    masked.core.db.set_trace_callback(said.append)
+    next(batches(masked.core, Selection(format_ts(masked.ago(days=1)), format_ts(masked.now))))
+    masked.core.db.set_trace_callback(None)
+    assert said[0] == "BEGIN" and "COUNT(*)" in said[1] and "received_at" in said[2] and said[3] == "COMMIT"
+
+
+# -- times of status reports ---------------------------------------------------------------------------------------
+def test_a_viewer_is_not_told_since_when_a_node_is_silent(site):
+    site.status(40, node="ghost")
+    for m in range(30, -1, -5):
+        site.store("sensor.health", m, state="failed")
+    AlertRules(site.core).save(SYSTEM, site.now, site.now, "op")
+    Attention(site.core).evaluate(site.now)
+    since = format_ts(site.ago(minutes=25))
+
+    def seen(role):
+        c = site.client(role)
+        issues = {i["node"]: i for g in c.get("/api/attention").json()["nodes"] for i in g["issues"]}
+        [alert], entries = c.get("/api/alerts").json()["alerts"], c.get("/api/alerts/history").json()["entries"]
+        standing = {e["node"]: e["first"] for e in entries if e["last"] is None}
+        return {n: i["first_seen"] for n, i in issues.items()}, alert["latest"], alert["count"], standing, entries
+    failed = format_ts(site.ago(minutes=30))
+    first, latest, count, standing, _ = seen("operator")
+    assert first == standing == {"ghost": since, "pi": failed} and (latest, count) == (since, 2)
+    first, latest, count, standing, entries = seen("viewer")
+    assert first == standing == {"ghost": None, "pi": failed} and (latest, count) == (failed, 2)
+    assert entries[0]["first"] is None and entries[0]["quiet"] is False
+
+
+def test_a_banner_about_nodes_alone_has_no_time_for_a_viewer(site):
+    site.status(40, node="ghost")
+    site.ok(0)
+    AlertRules(site.core).save(SYSTEM, site.now, site.now, "op")
+    [alert] = site.client("viewer").get("/api/alerts").json()["alerts"]
+    assert (alert["count"], alert["latest"], alert["nodes"]) == (1, None, [{"node": "ghost", "count": 1}])
+
+
+# -- the operators' map and editor -----------------------------------------------------------------------------------
+def mapped(site):
+    return {(z["sensor_id"], z["zone"]): z["polygon"][0][0] for z in site.client("operator").get("/api/zones").json()}
+
+
+def test_the_map_shows_the_newest_report_whatever_the_edge_clock_says(site):
+    site.report(60, "Porch", "Drive")
+    site.report(90, "Drive", arrived=50, polygon=[0.2, *SQUARE[1:]])  # masked, and the clock is set back
+    assert mapped(site) == {("a-cam", "Drive"): 0.2}
+    site.report(300, "Drive", arrived=45)  # set back so far that its reports are too old for the map
+    assert mapped(site) == {}
+    site.report(40, "Porch", "Drive")
+    assert mapped(site) == {("a-cam", "Drive"): 0.1, ("a-cam", "Porch"): 0.1}
+    site.report(35)  # all are masked: nothing but the description comes
+    assert mapped(site) == {}
+
+
+def test_a_push_can_be_undone_only_if_the_zones_before_it_are_certain(site):
+    site.status(1)
+    push = {"zones": {"a-cam": [{"name": "Gate", "polygon": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]]}]}}
+    admin = site.client("admin")
+
+    def previous():
+        r = admin.post("/api/nodes/pi/settings", json=push, headers=H)
+        assert r.status_code == 200, r.text
+        (value,) = site.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?",
+                                        (r.json()["seq"],)).fetchone() or (None,)
+        site.core.fail_command("pi", r.json()["seq"], "test", site.now)
+        return value and [z["name"] for z in json.loads(value)["zones"]["a-cam"]]
+    site.report(60, "Porch", "Drive")
+    assert previous() == ["Drive", "Porch"]
+    site.report(90, "Drive", arrived=50)
+    assert previous() is None
+
+
+# -- a deletion that takes the newest report ------------------------------------------------------------------------
+@pytest.mark.parametrize("prefix", ["", "sensor.", "sensor.adapter"])
+def test_deleting_the_report_of_a_mask_does_not_bring_the_zone_back(site, prefix):
+    site.report(120, "Porch")
+    site.visit(110, "Porch", "t1")
+    site.report(60)
+
+    def zones(viewer=True):
+        return site.client("viewer" if viewer else "operator").get(
+            "/api/history/choices", params=site.range()).json()["zones"]
+    assert zones() == []
+    site.core.delete_events(site.ago(minutes=30), "admin", since=format_ts(site.ago(minutes=70)),
+                            until=format_ts(site.ago(minutes=50)), prefix=prefix)
+    assert zones() == [] and zones(False) == ["Porch"]
+    site.report(20, "Porch")
+    assert zones() == ["Porch"], "a report after the deletion settles it"
+
+
+@pytest.mark.parametrize("since,until,prefix", [
+    (70, 50, "vision.vehicle.entered"), (200, 125, ""), (70, 65, "")])
+def test_a_deletion_that_took_no_newer_report_hides_nothing(site, since, until, prefix):
+    """Of another type, of an earlier time, of nothing at all."""
+    site.report(150, "Porch")
+    site.report(120, "Porch")
+    site.visit(61, "Porch", "t1")
+    site.core.delete_events(site.ago(minutes=30), "admin", since=format_ts(site.ago(minutes=since)),
+                            until=format_ts(site.ago(minutes=until)), prefix=prefix)
+    assert AlertRules(site.core).zones_shown(site.now) == {("pi", "a-cam", "Porch")}
+
+
+@pytest.mark.parametrize("stamped,shown", [(50, True), (51, False)])
+def test_a_report_from_the_end_of_the_deleted_range_on_is_the_newest(site, stamped, shown):
+    site.report(stamped, "Porch")
+    site.store("vision.motion.detected", 55)
+    site.core.delete_events(site.ago(minutes=30), "admin", since=format_ts(site.ago(minutes=70)),
+                            until=format_ts(site.ago(minutes=50)), prefix="")
+    if not shown:  # the report itself went with the others: an earlier one is what is left
+        site.report(80, "Porch", arrived=60)
+    assert (AlertRules(site.core).zones_shown(site.now) != set()) is shown
+
+
+@pytest.mark.parametrize("later,shown", [(0.5, False), (1, True)])
+def test_a_report_received_in_the_second_of_a_deletion_does_not_settle_it(site, later, shown):
+    at = site.ago(minutes=60).replace(microsecond=0)
+    site.now = at
+    site.store("vision.motion.detected", 5)
+    site.core.delete_events(at, "admin", since=format_ts(site.ago(minutes=9)), until=format_ts(site.ago(minutes=-9)))
+    site.report(-2, "Porch", arrived=-later / 60)
+    assert (AlertRules(site.core).zones_shown(at + timedelta(minutes=3)) != set()) is shown
+
+
+def test_a_report_from_a_clock_that_is_ahead_does_not_outrun_a_deletion(site):
+    site.report(60, "Porch", arrived=62)
+    site.report(58, arrived=61)
+    site.core.delete_events(site.ago(minutes=60, seconds=30), "admin", since=format_ts(site.ago(minutes=59)),
+                            until=format_ts(site.now))
+    assert AlertRules(site.core).zones_shown(site.now) == set()
+
+
+def test_a_record_of_filters_keeps_the_first_64_characters_of_a_long_name(site):
+    node, sensor = "n" * 100, "s" * 100
+    site.ok(1, node=node, sensor=sensor)
+    assert recorded_filters(site.core, node=node, sensor=sensor) == {"node": "n" * 64, "sensor": "s" * 64}

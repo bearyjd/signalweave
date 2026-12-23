@@ -111,7 +111,8 @@ def _audited(core: CoreService, since: datetime) -> tuple[dict[tuple[str, str], 
 def past_problems(core: CoreService, since: datetime, now: datetime, standing: list[dict], *,
                   viewer: bool = False) -> list[dict[str, Any]]:
     """Problems raised from `since` on that are over, in the shape of the list's issues, with `until`. `standing`: the
-    issues on the list, which are not repeated. `viewer`: nothing in it depends on a status report."""
+    issues on the list, which are not repeated (those without a time are not compared). `viewer`: nothing in it
+    depends on a status report."""
     th = Thresholds()
     stale, flap = timedelta(seconds=th.stale_after_s), th.flap_gap_s
     forgotten = core.forgotten_nodes()
@@ -120,7 +121,7 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
         statuses_from = LAST  # as if all had expired
     maint, deleted = _audited(core, since)
     gone = _Spans(deleted)
-    still = {i["id"]: parse_ts(i["first_seen"]) for i in standing}
+    still = {i["id"]: parse_ts(i["first_seen"]) for i in standing if i["first_seen"]}
     out: list[dict[str, Any]] = []
 
     def add(node: str, sensor: str, cause: str, raised: datetime, span: Span, synthetic: bool,

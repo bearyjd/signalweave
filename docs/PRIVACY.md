@@ -40,6 +40,16 @@ before the capability is enabled.
 - The event history (any role) follows the same rules: a viewer's list, counts and filter choices leave out the event
   types only operators may see, and coordinates; asking for one by name answers as for a type that does not exist. The
   mark that continues a list is encrypted, because a plain position would tell how many hidden events lie between.
+- Everything a viewer reads is made without what a camera saw in a zone that it may be masking now, also from before the
+  mask: the event lists, their totals and filter choices, the summary, the digest, the learning progress, the counts of
+  real and simulated events, the drift note, "last seen" and the 24-hour strip. No total holds these events, because the
+  difference to the shown ones would tell of them; so a viewer's figures can be lower than an operator's. Asking for such
+  a zone by name answers as for one that does not exist. A viewer's answers say `limited`, always and with no count, because
+  "something is hidden here" would itself say when there was activity. Which zones may be shown is decided as for the saved
+  alerts (next item), at each request. A list that is open while that changes has to be loaded again.
+- A camera that has been off for over 7 days has no valid report of its zones, so a viewer sees none of its earlier events
+  in zones. The server cannot tell it from a camera that was masked and has not said so yet. They come back when it reports
+  its zones again; operators see them all the time.
 - Saved alerts (ADR-0027) keep no record of a match, so an alert is gone with its event. A viewer is not told of a rule, a
   match or a count about an event type only operators may see, nor about a zone that no camera reports now (it may have
   been masked). The server is never told which zones are masked. It learns that a zone is gone from what the camera says
@@ -52,11 +62,16 @@ before the capability is enabled.
   what this camera saw there. In doubt the zone is hidden. If the node's clock was set or its events arrived late, so that
   the server cannot tell which report is the camera's newest, a viewer sees only the zones that all those reports name. A
   zone that is new or no longer masked can therefore stay hidden from viewers until the node's clock has passed the time
-  of its older reports (7 days at most). Nothing of a forgotten node's zones is shown. Operators see the zones of the newest
-  report by the node's clock.
+  of its older reports (7 days at most). Nothing of a forgotten node's zones is shown. If a deletion may have taken the
+  camera's newest report, its zones are hidden until it reports again. In saved alerts, operators see the zones of the
+  newest report by the node's clock. Their map and zone editor choose the report as for viewers, and leave out a zone while
+  that is not certain; a settings change sent meanwhile cannot be reverted.
 - A viewer's list of system problems that are over is read from the sensors' health reports only. The node's status
   reports are for operators, and the end of a silence would tell when one came. So a viewer reads that no sensor of a node
-  was reporting, where an operator reads whether the node itself was silent.
+  was reporting, where an operator reads whether the node itself was silent. For a problem that stands and is about a node or
+  the server, a viewer is not told since when (`first_seen` is null in the list, `first` in the alert history, and a banner
+  about nothing else has no `latest`): that is the time of the last status report. That a node is silent is still told, so
+  a viewer who keeps watching sees when it is put on the list.
 - Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).
 - An export (JSON lines or CSV, of all events or of a filtered selection) writes two audit records:
   `data.export_started` before the first event leaves, and `data.exported` at its end with the number of rows and
