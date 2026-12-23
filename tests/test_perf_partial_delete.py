@@ -84,9 +84,9 @@ def test_results_match_the_recorded_output(tmp_path, monkeypatch):
     db, auth, password = str(tmp_path / "core.db"), str(tmp_path / "auth.db"), "correct horse battery"
     core = CoreService(db)
     fill(core)
-    AuthStore(auth).set_user("viewer", password, "viewer")
+    AuthStore(auth).set_user("admin", password, "admin")  # a viewer is not shown every zone
     client = TestClient(api.create_app(db, auth, secure_cookie=False), base_url="http://localhost")
-    client.post("/api/login", json={"username": "viewer", "password": password},
+    client.post("/api/login", json={"username": "admin", "password": password},
                 headers={"x-signalweave": "1"}).raise_for_status()
     got = {}
 
