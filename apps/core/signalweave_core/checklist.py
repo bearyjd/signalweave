@@ -18,7 +18,7 @@ from signalweave_events.privacy import EVENT_TYPES
 from .service import OPERATING_TYPES, sort_key
 from .walktest import WalkTests
 
-CONFIG = "~/sw-edge/edge.toml"  # the path docs/DEPLOYMENT.md uses
+PI = "user@pi"  # what the reader replaces with the address of their Pi (docs/INSTALL.md)
 # first-run sensor id -> the real adapter type, in the order they are offered; the same as REAL_TYPE in
 # signalweave_edge.firstrun (a test compares them: core does not import the edge). Weather has no real adapter.
 REAL_TYPE = {"cam": "camera", "gps": "gpsd", "sdr": "sdr"}
@@ -36,12 +36,12 @@ STEPS = {
 }
 
 
-def _firstrun(rest: str) -> str:
-    return f"python -m signalweave_edge.firstrun {rest} --config {CONFIG}"
+def _sensor(node: str | None, rest: str) -> str:
+    return f"python3 scripts/pi_deploy.py sensor {rest}" + (f" --node {node}" if node else "") + f" --host {PI}"
 
 
 def _use(s: dict[str, Any]) -> str:
-    return _firstrun(f"use {s['id']} {s['type']}")
+    return _sensor(s["node"], f"use {s['id']} {s['type']}")
 
 
 def _config_id(node: str, sensor: str) -> str:
@@ -118,10 +118,16 @@ def _next_simulated(c, sensors: list[dict], n: int, first: str, last: str, tz: t
             if s["type"] == "camera" and any(o["real"] and o["node"] == s["node"] and o["type"] == "camera"
                                              for o in sensors):  # `use` takes the first camera of the computer
                 how += " (another camera there is real already, so add --set source=1, or the number of this one)"
+        elif not any(o["node"] == s["node"] and o is not s for o in sensors):
+            # never the command to remove the node: a real sensor of it may only have been silent since a deletion
+            return {"text": f"{s['node']} shows only the simulated sensor {s['id']}. Give it a real one, or remove the "
+                            "node if it is not needed (docs/INSTALL.md). This lists its sensors: run it in the "
+                            f"server's SignalWeave folder, with your Pi's address for {PI}.",
+                    "command": _sensor(s["node"], "list")}
         else:
-            command, how = _firstrun(f"remove {s['id']}"), "It has no real type, so remove it"
-        return {"text": f"The sensor {s['id']} on {s['node']} is still simulated. {how}: run this on that node, then "
-                        "restart the node.", "command": command}
+            command, how = _sensor(s["node"], f"remove {s['id']}"), "It has no real type, so remove it"
+        return {"text": f"The sensor {s['id']} on {s['node']} is still simulated. {how}: run this in the server's "
+                        f"SignalWeave folder, with your Pi's address for {PI}.", "command": command}
     start = parse_ts(first).astimezone(tz).date()
     end = parse_ts(last).astimezone(tz).date() + timedelta(days=1)
     # Never all events of those days: on the day of the set-up they are also what the real sensors have said about
@@ -144,11 +150,13 @@ def _next_real_sensor(sensors: list[dict]) -> dict[str, Any]:
         return {"text": f"{name} has not delivered anything yet: see Needs attention for what to do."}
     ready = [s for s in sensors if s["type"]]
     if not ready:
-        return {"text": "Every sensor is simulated and none of them has a real type. List what the node has:",
-                "command": _firstrun("status")}
+        return {"text": "Every sensor is simulated and none of them has a real type. List what the node has:" if sensors
+                else "The node has not described any sensor yet. List what it has:",
+                "command": _sensor(min((s["node"] for s in sensors), default=None), "list")}
     s = min(ready, key=lambda s: (s["stale"], list(REAL_TYPE.values()).index(s["type"]), s["node"]))
-    return {"text": f"Every sensor is simulated. Connect the device to {s['node']}, run this on that node, then "
-                    "restart the node (docs/DEPLOYMENT.md, Switching a sensor to a real one):", "command": _use(s)}
+    return {"text": f"Every sensor is simulated. Connect the device to {s['node']} and run this in the "
+                    f"server's SignalWeave folder, with your Pi's address for {PI} (docs/INSTALL.md, Real sensors).",
+            "command": _use(s)}
 
 
 def checklist(c, now: datetime, tz: tzinfo) -> dict[str, Any]:
@@ -175,9 +183,9 @@ def checklist(c, now: datetime, tz: tzinfo) -> dict[str, Any]:
     todo = next((step for step, ok in done.items() if not ok), None)
     step: dict[str, Any] | None = None
     if todo == "node":
-        step = {"text": "On the computer the sensors are plugged into, write its first settings file, then start the "
-                        "node (docs/DEPLOYMENT.md, First run). Use the node name that its login was made for.",
-                "command": _firstrun("init --node-id node-1")}
+        step = {"text": "Install the Pi that the sensors are plugged into: run this in the server's SignalWeave "
+                        f"folder, with your Pi's address for {PI} and the node name that its login was made for "
+                        "(docs/INSTALL.md).", "command": f"python3 scripts/pi_deploy.py --node porch --host {PI}"}
     elif todo == "real_sensor":
         step = _next_real_sensor(sensors)
     elif todo in ("zones", "walk_test") and not cameras:  # cannot come first: without a camera they are left out

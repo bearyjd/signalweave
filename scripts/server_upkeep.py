@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Back up, restore, upgrade and roll back a server that scripts/signalweave_init.py set up (docs/DEPLOYMENT.md).
 
-    python scripts/server_upkeep.py backup                     # one new directory below ./backups
-    python scripts/server_upkeep.py restore backups/<name>     # into a project, secrets directory and settings
+    python3 scripts/server_upkeep.py backup                     # one new directory below ./backups
+    python3 scripts/server_upkeep.py restore backups/<name>     # into a project, secrets directory and settings
                                                                # file that do not exist yet
-    python scripts/server_upkeep.py upgrade                    # backup, build this source tree, switch, check;
+    python3 scripts/server_upkeep.py upgrade                    # backup, build this source tree, switch, check;
                                                                # goes back by itself if the new version is not healthy
-    python scripts/server_upkeep.py rollback backups/<name>    # the version that ran when an upgrade made this backup
+    python3 scripts/server_upkeep.py rollback backups/<name>    # the version that ran when an upgrade made this backup
 
 Add --dry-run to any of them: it prints the steps and changes nothing.
 
@@ -978,7 +978,7 @@ class Upkeep:
         return 1
 
     def rollback_line(self, target: Path) -> str:
-        return f"python scripts/server_upkeep.py rollback {quoted(target)}{self.same_flags()}"
+        return f"python3 scripts/server_upkeep.py rollback {quoted(target)}{self.same_flags()}"
 
     def newest_backup(self, parent: Path) -> tuple[Path, dict] | None:
         for made in sorted(parent.absolute().glob(f"{self.project}-*"), reverse=True):

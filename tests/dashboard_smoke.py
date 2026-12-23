@@ -2249,7 +2249,7 @@ def first_run(page, tab, role: str) -> None:
         if fr["state"] == "simulated":
             check(f"{role} first run: the banner says to enable real sensors, with the command only for an admin",
                   text.startswith("Showing simulated data: enable your real sensors.") and "Next step:" in text
-                  and "firstrun use" in text if role == "admin"
+                  and "sensor use" in text if role == "admin"
                   else text == "Showing simulated data. An admin can switch the sensors to real ones.", text)
         else:
             check(f"{role} first run: the banner says both kinds are shown",
@@ -2368,7 +2368,7 @@ EMPTY_CARDS = """() => [...document.querySelectorAll(".card")].filter((c) => c.c
   return copy.replace(/\\s+/g, "") === heading.replace(/\\s+/g, "")
     && !c.querySelector("svg, img, canvas, input, button");
 }).map((c) => c.innerText)"""
-COMMAND = re.compile(r"firstrun|podman|journalctl|python -m|scripts/|--\w")
+COMMAND = re.compile(r"firstrun|pi_deploy|podman|journalctl|python -m|scripts/|--\w")
 # every control that changes something on the server or a node: an admin's
 ADMIN_CONTROLS = ("#maintenancetools, #zonetools, #setupcard, #attention button, #adapters button, #commands button, "
                   "#retention input, #retention button, #nodes button[aria-label^=Forget], #forgotten button, "

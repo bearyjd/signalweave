@@ -172,7 +172,7 @@ def test_the_next_step_is_the_fix_of_the_first_failure():
         def fix(self):
             return None
     assert si.next_step_for([NoFix("runtime", "fail")], True) == "fix the failed check and run this again."
-    assert si.next_step_for([ok, warn], True) == "run `python scripts/signalweave_init.py` to set the server up."
+    assert si.next_step_for([ok, warn], True) == "run `python3 scripts/signalweave_init.py` to set the server up."
     assert si.next_step_for([ok, warn], False) == "open the dashboard address above."
     assert si.next_step_for([], False) == "open the dashboard address above."
 

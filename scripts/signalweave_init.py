@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Set up a SignalWeave server in one command, and check a host before you do.
 
-    python scripts/signalweave_init.py                    # preflight, secrets and certificates, start the stack,
+    python3 scripts/signalweave_init.py                    # preflight, secrets and certificates, start the stack,
                                                           # first admin account; prints the URL and CA path
-    python scripts/signalweave_init.py --check            # the preflight alone: reads and probes, changes nothing
-    python scripts/signalweave_init.py --check --json     # the same, machine readable (see docs/DEPLOYMENT.md)
-    python scripts/signalweave_init.py --host server.lan --node porch     # extra certificate name, a node account
-    python scripts/signalweave_init.py --check --camera /dev/video0 --node porch   # edge side: camera and node id
-    python scripts/signalweave_init.py --save-profile setup.toml --api-port 9443 --host sw.lan   # keep the choices
-    python scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
+    python3 scripts/signalweave_init.py --check            # the preflight alone: reads and probes, changes nothing
+    python3 scripts/signalweave_init.py --check --json     # the same, machine readable (see docs/DEPLOYMENT.md)
+    python3 scripts/signalweave_init.py --host server.lan --node porch     # extra certificate name, a node account
+    python3 scripts/signalweave_init.py --check --camera /dev/video0 --node porch   # edge side: camera and node id
+    python3 scripts/signalweave_init.py --save-profile setup.toml --api-port 9443 --host sw.lan   # keep the choices
+    python3 scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
 
 Back up, restore, upgrade and roll back a server: scripts/server_upkeep.py. Running this script again keeps the image
 that is there, so it does not start the code of a newer source tree.
@@ -575,7 +575,7 @@ def next_step_for(results: list[Result], check_only: bool) -> str:
     for r in results:
         if r.status == "fail":
             return r.fix or "fix the failed check and run this again."
-    return ("run `python scripts/signalweave_init.py` to set the server up." if check_only
+    return ("run `python3 scripts/signalweave_init.py` to set the server up." if check_only
             else "open the dashboard address above.")
 
 
@@ -751,6 +751,14 @@ def image_trouble(host: Host, engine: str, cfg: Config, image: str, outcome: str
     return None
 
 
+RESTART_DUE = ".broker-restart"  # in the secrets directory while the running broker may not know every account
+
+
+def logins(secrets_dir: Path) -> list[bytes | None]:
+    """What the broker reads only when it starts: who may sign in, and to what."""
+    return [p.read_bytes() if (p := secrets_dir / name).is_file() else None for name in ("passwd", "acl")]
+
+
 def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool) -> int:
     if os.path.lexists(cfg.env_path) and not cfg.env_path.is_file():
         out.write(f"{cfg.env_path} is there, but it is not a file, or it is a link to one that is gone. Remove it, or "
@@ -789,11 +797,20 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if reissue:
         for n in ("broker.crt", "broker.key", "api.crt", "api.key"):
             (cfg.secrets_dir / n).unlink(missing_ok=True)
+    known, due = logins(cfg.secrets_dir), cfg.secrets_dir / RESTART_DUE
+    fresh = [n for n in nodes if not (cfg.secrets_dir / f"{n}.password").exists()]
+    waits = due.exists()  # an earlier run was cut off, or the broker did not restart
+    if before != "none" and not waits:
+        due.touch(0o600)
     init_secrets.init(cfg.secrets_dir, nodes, names)
+    if before != "none" and not waits and logins(cfg.secrets_dir) == known:
+        due.unlink()
     did = {"none": "created", "partial": "completed", "complete": "kept"}[before]
     if reissue and before != "none":
         did = "certificates reissued, secrets kept"
     out.write(f"  secrets and certificates: {did}\n")
+    if fresh:
+        out.write(f"  new node accounts:        {', '.join(fresh)}\n")
     zone_changed = bool(cfg.timezone and cfg.env_path.exists() and set_env_timezone(cfg.env_path, cfg.timezone))
     env_state = write_env(cfg, lan, replace=reissue)
     if cfg.timezone and set_env_timezone(cfg.env_path, cfg.timezone):  # of a file that was made meanwhile
@@ -850,6 +867,15 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                       f"use. Restart it: podman-compose --env-file {shlex.quote(str(cfg.env_path.absolute()))} "
                       f"-p {cfg.project} -f compose.secure.yml --profile {cfg.profile} restart\n")
             return 1
+    elif due.exists():  # a broker that ran already would refuse them
+        broker = container_id(host, eng[0], "mqtt", cfg.project)  # not by compose, which hides a failure
+        again = host.run([eng[0], "restart", broker], timeout=120) if broker else None
+        if not again or again[0] != 0:
+            out.write("The new accounts were made, but the broker did not restart, so it refuses them. Restart it: "
+                      f"podman-compose --env-file {shlex.quote(str(cfg.env_path.absolute()))} "
+                      f"-p {cfg.project} -f compose.secure.yml --profile {cfg.profile} restart mqtt\n")
+            return 1
+    due.unlink(missing_ok=True)
     out.write("  stack:                    started (or already running)\n")
     cid = wait_api(host, eng[0], cfg.project)
     if not cid:
@@ -896,13 +922,14 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if password:
         out.write(f"  First admin:     {ADMIN} / {password}\n")
         out.write("  This password is shown once and is not stored anywhere in readable form.\n")
-        out.write("  If you lose it: python scripts/signalweave_init.py --reset-admin\n")
+        out.write("  If you lose it: python3 scripts/signalweave_init.py --reset-admin\n")
     if not admin_ready:
         out.write("\nNext: run this again in a terminal (it makes the first admin account), or with --reset-admin "
                   "if one exists.\n")
         return 1
-    out.write("\nNext: open the dashboard, sign in and trust the CA certificate"
-              + ("; then add an edge with --node <id>." if not nodes else ".") + "\n")
+    out.write("\nNext: open the dashboard, sign in and trust the CA certificate. "
+              + (f"Then install the Pi: python3 scripts/pi_deploy.py --host user@pi --node {nodes[0]}" if nodes else
+                 "Then add a Pi: run this again with --node <name>") + " (docs/INSTALL.md).\n")
     return 0
 
 

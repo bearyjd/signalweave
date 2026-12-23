@@ -1,7 +1,9 @@
 """Exercise version switches with real files and a stand-in for the user service manager."""
 
-import argparse
 import io
+import json
+import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -17,7 +19,13 @@ def installer(tmp_path, monkeypatch):
     import pi_install as pi
 
     calls = []
-    monkeypatch.setattr(pi, "systemctl", lambda *args: calls.append(args))
+    home = tmp_path / ".local/share/signalweave/sample"
+
+    def systemctl(*args):
+        calls.append(args)
+        if args[0] in ("restart", "start", "enable") and (home / "current").exists():
+            pi.replace(home / pi.STARTED, pi.fingerprint(home).encode())  # as `run` does
+    monkeypatch.setattr(pi, "systemctl", systemctl)
     monkeypatch.setattr(pi.time, "sleep", lambda seconds: None)
     keys = tmp_path / "keys"
     keys.mkdir()
@@ -42,17 +50,14 @@ def installer(tmp_path, monkeypatch):
         capture_output=True,
     )
     (keys / "sample.password").write_text("test-only")
-    args = argparse.Namespace(
-        node="sample",
-        action="install",
-        credentials=keys,
-        release="v1",
-        python=Path(sys.executable),
-        broker="localhost",
-        port=8883,
-        stage_only=True,
-        wheels=None,
-    )
+    # no server answers here: --no-check, and no waiting for its confirmation
+    args = pi.parser().parse_args(["install", "--node", "sample", "--credentials", str(keys), "--release", "v1",
+                                   "--python", sys.executable, "--broker", "localhost", "--stage-only", "--no-check",
+                                   "--no-wait"])
+    monkeypatch.setattr(pi, "probe", lambda: {"linger": True})
+    monkeypatch.setattr(pi, "log_lines", lambda *a, **k: "")
+    # the service of the stand-in runs once it was started, and began just now
+    monkeypatch.setattr(pi, "quiet", lambda *c, **k: (0, "active" if "is-active" in c and calls else ""))
     return pi, args, tmp_path / ".local/share/signalweave/sample", calls
 
 
@@ -134,7 +139,7 @@ def test_bad_config_and_failed_restart(installer, monkeypatch):
     policy = root / "edge.toml"
     original = policy.read_text()
     policy.write_text(original.replace('id = "sample"', 'id = "other"'))
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(pi.BadConfig, match="edge.toml"):
         pi.install(args)
     assert pi.selected(root, "current") == "v1"
     result = subprocess.run([sys.executable, "-I", pi.__file__, "run", "--node", "sample"], capture_output=True)
@@ -182,8 +187,6 @@ def test_upgrade_preserves_missing_policy_for_recovery(installer):
 
 
 def test_rollback_checks_original_broker(installer):
-    import json
-
     pi, args, root, calls = installer
     args.stage_only = False
     pi.install(args)
@@ -206,3 +209,446 @@ def test_broken_release_pointer_does_not_reenroll(installer):
     with pytest.raises(ValueError, match="link"):
         pi.install(args)
     assert not (root / "releases/v2").exists() and not calls
+
+
+def queue(root, *sent, outcome="accepted", at=0.0):
+    with sqlite3.connect(root / "spool.db") as db:
+        db.execute("CREATE TABLE IF NOT EXISTS spool(seq INTEGER PRIMARY KEY, sent INTEGER, published_at REAL, "
+                   "outcome TEXT)")
+        db.executemany("INSERT INTO spool(sent, published_at, outcome) VALUES (?, ?, ?)",
+                       [(s, at, outcome if s else None) for s in sent])
+    db.close()
+
+
+def active(pi, args):
+    args.stage_only = False
+    return pi.install(args)
+
+
+def test_a_config_problem_is_told_at_the_terminal_and_not_in_the_log(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    (root / "edge.toml").write_text('camera = "rtsp://me:hunter2@cam"\nbroken = hunter2\n')
+    out = subprocess.run([sys.executable, "-I", pi.__file__, "run", "--node", "sample"], capture_output=True, text=True)
+    assert out.returncode == 78 and "status command" in out.stderr and "hunter2" not in out.stderr
+    args.action = "status"
+    calls.clear()  # it stopped
+    got = pi.install(args)
+    assert not got["running"] and "edge.toml" in got["problem"] and "because" in pi.describe(got)
+
+
+def test_pinned_packages_come_with_hashes(installer):
+    pi, args, root, calls = installer
+    text = (pi.SOURCE / pi.LOCK).read_text()
+    for names in (pi.NEEDS, pi.NEEDS + pi.VISION):
+        got = pi.locked(text, names)
+        assert [line.split("==")[0] for line in got.splitlines() if "==" in line] == list(names)
+        assert all("--hash=sha256:" in block for block in got.split("==")[1:])
+    with pytest.raises(ValueError, match="lacks nonesuch"):
+        pi.locked(text, ("nonesuch",))
+    # both images pin the same versions, so the file with everything serves a node without a camera too
+    base = (pi.SOURCE / "infrastructure/docker/requirements-base.txt").read_text()
+    assert pi.locked(base, pi.NEEDS) == pi.locked(text, pi.NEEDS)
+    assert pi.packages(args) is None  # an interpreter was given
+
+
+def test_delivery_is_what_the_server_stored_after_the_start(installer, monkeypatch):
+    pi, args, root, calls = installer
+    pi.install(args)
+    assert pi.waiting_events(root) == 0
+    monkeypatch.setattr(pi, "log_lines", lambda *a, **k: "2026-01-01 00:00:00,1 edge WARNING login refused\nfine")
+    clock = iter(range(1000))
+    monkeypatch.setattr(pi.time, "monotonic", lambda: next(clock))
+
+    def got():
+        return pi.delivered(root, "x", 1000, wait=5)
+    assert "login refused" in got()  # no queue yet
+    queue(root, 1, 1, at=999)  # confirmed before the start
+    queue(root, 0, at=1001)  # sent since, no answer
+    queue(root, 1, at=1001, outcome="rejected")  # answered, and not stored
+    assert "login refused" in got() and pi.waiting_events(root) == 1
+    queue(root, 1, at=1001, outcome="duplicate")
+    assert got() is None
+
+
+def test_the_result_does_not_claim_what_was_not_seen(installer):
+    pi, args, root, calls = installer
+    got = active(pi, args)
+    assert not got["waited"] and "confirms" not in pi.said("install", got)
+    queue(root, 1, at=pi.time.time() - 7300)
+    text = pi.said("install", pi.install(args))
+    assert "Nothing had to be restarted" in text and "2 hours ago" in text
+
+
+def test_status_says_when_the_server_last_confirmed(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    args.action = "status"
+    assert "0 waiting for the server\n" in pi.describe(pi.install(args)) + "\n"
+    queue(root, 1, at=pi.time.time() - 7300)
+    queue(root, 0, 0, at=pi.time.time())
+    assert "2 waiting for the server; the last confirmed one was sent 2 hours ago" in pi.describe(pi.install(args))
+    (root / "spool.db").write_bytes(b"damaged" * 99)
+    assert "cannot be read" in pi.describe(pi.install(args))
+
+
+def test_remove_keeps_unconfirmed_events_unless_told(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    unit = Path.home() / ".config/systemd/user/signalweave-edge-sample.service"
+    queue(root, 1, 0)
+    args.action = "remove"
+    calls.clear()
+    with pytest.raises(pi.Undelivered, match="1 events"):
+        pi.install(args)
+    assert root.is_dir() and unit.exists() and {c[0] for c in calls} <= {"start"}
+    with sqlite3.connect(root / "spool.db") as db:
+        db.execute("UPDATE spool SET sent=1")
+    db.close()
+    stop = pi.systemctl
+    pi.systemctl = lambda *a: (stop(*a), queue(root, 0) if a[0] == "stop" else None)  # its last event
+    calls.append("runs")
+    with pytest.raises(pi.Undelivered, match="1 events"):
+        pi.install(args)
+    assert root.is_dir() and calls[-1] == ("start", unit.name)
+    calls.clear()  # cut off while it was stopped: started again, or it could never deliver
+    pi.systemctl = stop
+    with pytest.raises(pi.Undelivered):
+        pi.install(args)
+    assert ("start", unit.name) in calls
+    pi.systemctl = stop
+    args.discard = True
+    assert pi.install(args)["removed"] and not root.exists() and not unit.exists()
+    assert ("disable", "--now", unit.name) in calls
+    with pytest.raises(ValueError, match="there is no node"):
+        pi.install(args)
+    assert not root.exists()  # asking about a node does not make one
+
+
+def test_changed_credentials_need_a_word(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    (args.credentials / "sample.password").write_text("newer")
+    (args.credentials / "sample.key").write_text("k" * 64)
+    with pytest.raises(ValueError, match="--replace-credentials"):
+        pi.install(args)
+    assert not (root / "command.key").exists()
+    args.replace_credentials = args.stage_only = True
+    with pytest.raises(ValueError, match="--stage-only"):
+        pi.install(args)
+    args.stage_only = False
+    calls.clear()
+    pi.install(args)
+    assert ("restart", "signalweave-edge-sample.service") in calls
+    assert (root / "mqtt.password").read_text() == "newer"
+    env = pi.runtime(root, "v1", "sample")[1]
+    assert env["SW_COMMAND_KEY_FILE"] == str(root / "command.key") and "newer" not in json.dumps(env)
+
+
+def test_switching_a_sensor(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    args.action, args.words = "sensor", ["list"]
+    assert "sim-weather" in pi.install(args)["text"]
+    calls.clear()
+    args.words = ["remove", "wx"]
+    pi.install(args)
+    assert "sim-weather" not in (root / "edge.toml").read_text() and calls
+    kept = (root / "edge.toml").read_bytes()
+    for words, why in ((["use", "nose", "gpsd"], "no sensor 'nose'"), (["use", "gps"], "say: sensor"), ([], "say:")):
+        args.words = words
+        with pytest.raises(ValueError, match=why):
+            pi.install(args)
+    args.words = ["remove", "gps"]
+    monkeypatch.setattr(pi, "validate", lambda *a: (_ for _ in ()).throw(pi.BadConfig("no")))
+    with pytest.raises(pi.BadConfig):
+        pi.install(args)
+    assert (root / "edge.toml").read_bytes() == kept
+
+
+def test_a_camera_keeps_its_packages(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    args.action, args.words = "sensor", ["use", "cam", "camera"]
+    real = subprocess.run
+    monkeypatch.setattr(pi.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1)
+                        if cmd[-1] == "import cv2" else real(cmd, **k))
+    with pytest.raises(ValueError, match="--vision"):
+        pi.install(args)
+    assert 'type = "camera"' not in (root / "edge.toml").read_text()
+    policy = root / "edge.toml"
+    policy.write_text(policy.read_text().replace('"sim-vision"', '"camera"'))
+    args.action, args.release, args.python = "install", "v2", None
+    with pytest.raises(ValueError, match="--vision"):
+        pi.install(args)
+    assert not (root / "releases/v2").exists()
+
+
+def test_old_versions_go_and_staged_ones_stay(installer):
+    pi, args, root, calls = installer
+    for name in ("v1", "v2"):
+        args.release = name
+        active(pi, args)
+    args.release, args.stage_only = "next", True
+    pi.install(args)
+    args.release = "v3"
+    active(pi, args)
+    args.release = "v4"
+    active(pi, args)
+    assert sorted(p.name for p in (root / "releases").iterdir()) == ["next", "v3", "v4"]
+
+
+def test_only_the_same_server_may_move(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    ca, binding = args.credentials / "ca.crt", root / "broker.json"
+    queue(root, 0)
+    args.release, args.broker = "v2", "10.0.0.7"
+    with pytest.raises(ValueError, match="--server-moved"):
+        pi.install(args)
+    args.server_moved = True
+    mine = ca.read_bytes()
+    ca.write_bytes(mine + b"\n")  # another server's
+    with pytest.raises(ValueError, match="redirect"):
+        pi.install(args)
+    ca.write_bytes(mine)
+    kept = binding.read_bytes()
+    restart = pi.restart
+    monkeypatch.setattr(pi, "restart", lambda s: (_ for _ in ()).throw(OSError()) if b"10.0" in binding.read_bytes()
+                        else None)
+    with pytest.raises(OSError):
+        pi.install(args)
+    assert binding.read_bytes() == kept and pi.selected(root, "current") == "v1"
+    monkeypatch.setattr(pi, "restart", restart)
+    pi.install(args)
+    assert pi.runtime(root, "v2", "sample")[1]["SW_MQTT_HOST"] == "10.0.0.7" and pi.waiting_events(root) == 1
+    args.action = "rollback"
+    with pytest.raises(ValueError, match="differs"):
+        pi.install(args)
+    assert pi.selected(root, "current") == "v2"
+
+
+def test_a_move_that_was_cut_off_is_finished_by_repeating_it(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    (root / "broker.json").write_text(json.dumps({"broker": "10.0.0.7", "port": 8883}))  # written, and then killed
+    args.release, args.broker = "v2", "10.0.0.7"
+    with pytest.raises(ValueError, match="--server-moved"):
+        pi.install(args)
+    args.server_moved = True
+    assert pi.install(args)["release"] == "v2" and pi.runtime(root, "v2", "sample")
+
+
+def test_a_sensor_change_that_was_cut_off(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    args.action, args.words = "sensor", ["remove", "wx"]
+    kept = (root / "edge.toml").read_bytes()
+    check = pi.validate
+    monkeypatch.setattr(pi, "validate", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        pi.install(args)
+    assert (root / "edge.toml").read_bytes() == kept
+    monkeypatch.setattr(pi, "validate", check)
+    pi.install(args)
+    (root / pi.STARTED).write_bytes(b"\xff\xfe")  # as if killed before the restart, and not even text
+    calls.clear()
+    with pytest.raises(ValueError, match="no sensor 'wx'.*run the install command again"):
+        pi.install(args)
+    assert not calls  # said, never guessed at
+    calls.clear()
+    with pytest.raises(ValueError, match="no sensor 'wx'"):
+        pi.install(args)
+    args.words = ["remove", "typo"]
+    with pytest.raises(ValueError, match="no sensor 'typo'"):
+        pi.install(args)
+    assert not calls
+    args.words = ["use", "sdr", "sdr"]
+    monkeypatch.setattr(pi, "validate", lambda *a: (_ for _ in ()).throw(pi.BadConfig("no")))
+    with pytest.raises(pi.BadConfig):
+        pi.install(args)
+    assert not calls  # a refused change does not disturb the running node
+
+
+def test_a_sensor_command_repairs_a_file_that_does_not_load(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    policy = root / "edge.toml"
+    policy.write_text(policy.read_text().replace('"sim-weather"', '"nonsense"'))
+    args.action, args.words = "sensor", ["remove", "wx"]
+    pi.install(args)
+    assert "nonsense" not in policy.read_text() and [c[0] for c in calls].count("restart") == 2  # install, this
+
+
+def test_remove_does_not_start_a_node_in_vain(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    queue(root, 0)
+    (root / "spool.db.damaged-1").touch()
+    args.action = "remove"
+    calls.clear()  # it is stopped
+    with pytest.raises(pi.Undelivered, match="1 damaged"):
+        pi.install(args)
+    assert not calls
+
+
+def test_a_repair_does_not_depend_on_the_copy(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    policy = root / "edge.toml"
+    broken = policy.read_text().replace('id = "wx"', 'id = "wx"\nplace = "open')
+    args.action, args.words = "sensor", ["remove", "wx"]
+    for copy in (b'[node]\nid = "wx"\n', b"\xff\xfe broken"):  # the node's own id is no sensor
+        policy.write_text(broken)
+        (root / "edge.toml.bak").write_bytes(copy)
+        pi.install(args)
+        assert "sim-weather" not in policy.read_text()
+
+
+def test_a_queue_that_a_start_sets_aside_is_not_removed(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    (root / "spool.db").write_bytes(b"damaged" * 99)
+    args.action = "remove"
+    calls.clear()  # it is stopped
+    real = pi.systemctl
+
+    def systemctl(*a):
+        real(*a)
+        if a[0] == "start" and not (root / "spool.db.damaged-1").exists():
+            (root / "spool.db").rename(root / "spool.db.damaged-1")
+            queue(root)
+    pi.systemctl = systemctl
+    with pytest.raises(pi.Undelivered, match="1 damaged"):
+        pi.install(args)
+    assert (root / "spool.db.damaged-1").exists()
+
+
+def test_a_preparation_that_was_cut_off_is_done_again(installer):
+    pi, args, root, calls = installer
+    pi.install(args)
+    (root / "releases/v1/runtime.json").unlink()
+    (root / "releases/v1/half").touch()
+    active(pi, args)
+    assert not (root / "releases/v1/half").exists()
+    (root / "releases/v1/runtime.json").unlink()  # the active one is damaged: never deleted
+    with pytest.raises(OSError):
+        pi.install(args)
+    assert (root / "releases/v1").is_dir()
+
+
+def test_a_prepared_version_gives_the_active_one_no_key(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    (args.credentials / "sample.key").write_text("k" * 64)
+    args.release, args.stage_only = "v2", True
+    pi.install(args)
+    assert not (root / "command.key").exists()
+    active(pi, args)
+    assert (root / "command.key").exists()
+
+
+def test_the_camera_packages_need_a_newer_python(installer, monkeypatch):
+    pi, args, root, calls = installer
+    args.python, args.vision = None, True
+    monkeypatch.setattr(pi.sys, "version_info", (3, 11, 2))
+    assert any(state == "stop" and "--vision" in do for state, _, do in pi.check(args))
+    args.vision = False
+    assert not any("camera" in text for _, text, _ in pi.check(args))
+
+
+def test_a_bad_file_does_not_stop_the_running_node(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    (root / "edge.toml").write_text("adapter = ['sim-gps']")
+    args.release = "v2"
+    calls.clear()
+    with pytest.raises(pi.BadConfig):
+        pi.install(args)
+    assert not calls and pi.selected(root, "current") == "v1"
+    args.action = "status"
+    calls.clear()  # not running
+    assert pi.install(args)["problem"]
+
+
+def test_a_staged_model_does_not_touch_the_one_in_use(installer, tmp_path):
+    pi, args, root, calls = installer
+    args.model = tmp_path / "m"
+    args.model.write_bytes(b"one")
+    active(pi, args)
+    args.model.write_bytes(b"two")
+    args.release, args.stage_only = "v2", True
+    pi.install(args)
+    assert (root / "models" / pi.MODEL).read_bytes() == b"one"
+    active(pi, args)
+    assert (root / "models" / pi.MODEL).read_bytes() == b"two"
+
+
+def test_a_stop_changes_nothing(installer):
+    pi, args, root, calls = installer
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        args.port = s.getsockname()[1]  # bound and not listening: refused
+        args.no_check, args.broker = False, "127.0.0.1"
+        with pytest.raises(ValueError, match="nothing answers at 127.0.0.1"):
+            active(pi, args)
+    assert not (root / "releases").exists() and not (root / "mqtt.password").exists() and not calls
+
+
+def deploy(monkeypatch, *words):
+    """What `pi_deploy.py` would run on the Pi: (arguments, names in the bundle)."""
+    import pi_deploy
+    sent = []
+
+    def on_the_pi(host, data, arguments):
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            sent.append((arguments, tar.getnames()))
+        return 0
+    monkeypatch.setattr(pi_deploy, "on_the_pi", on_the_pi)
+    pi_deploy.run(pi_deploy.parser().parse_intermixed_args([*words, "--host", "user@pi"]))
+    return sent[0]
+
+
+def test_deploy_reads_the_servers_settings(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    env = tmp_path / "sw.env"
+    env.write_text(f"# made by init\nSW_HOSTNAME=server.lan\nSW_MQTT_PORT=9001\nSW_SECRETS={args.credentials}\n")
+    (args.credentials / "commands").mkdir()
+    (args.credentials / "commands/sample.key").write_text("k" * 64)
+    common = ("--node", "sample", "--env-file", str(env))
+    given, names = deploy(monkeypatch, *common)
+    parsed = pi.parser().parse_intermixed_args(given)  # the installer understands what is sent
+    assert (parsed.action, parsed.broker, parsed.port, parsed.node) == ("install", "server.lan", 9001, "sample")
+    assert pi.RELEASE.fullmatch(parsed.release) and pi.LOCK in names and "credentials/sample.key" not in names
+    assert deploy(monkeypatch, *common)[0] == given  # the same checkout is the same version
+    assert "credentials/sample.key" in deploy(monkeypatch, *common, "--remote-settings")[1]
+    assert deploy(monkeypatch, *common, "--broker", "10.0.0.9")[0][4] == "10.0.0.9"
+    monkeypatch.setattr(sys.modules["pi_deploy"], "MODEL", tmp_path / "sw.env")  # not the model
+    for words, why in (((*common[2:], "--node", "other"), "signalweave_init.py --node other"),
+                       ((*common, "--broker", "localhost"), "no address that the Pi can reach"),
+                       (("--node", "sample", "--env-file", str(tmp_path / "none")), "where is the server"),
+                       ((*common, "--python", "bin/python"), "absolute path"),
+                       ((*common, "--vision"), "fetch_model.py")):
+        with pytest.raises(ValueError, match=why):
+            deploy(monkeypatch, *words)
+
+
+def test_the_address_that_the_pi_is_given(installer):
+    import pi_deploy
+    for env, wanted in (({"SW_HOSTNAME": "server.lan,10.0.0.5", "SW_MQTT_BIND": "10.0.0.5"}, "10.0.0.5"),
+                        ({"SW_HOSTNAME": "server.lan,10.0.0.5", "SW_MQTT_BIND": "0.0.0.0"}, "server.lan"),
+                        ({"SW_HOSTNAME": "localhost,server.lan"}, "server.lan"),
+                        ({"SW_HOSTNAME": "localhost"}, "localhost"), ({}, None)):
+        assert pi_deploy.server_address(env) == wanted
+
+
+def test_looking_after_a_node_sends_no_secret(installer, monkeypatch):
+    pi, args, root, calls = installer
+    for words in (["status"], ["logs", "--follow"], ["rollback"], ["remove", "--discard"],
+                  ["sensor", "use", "cam", "camera", "--set", "source=1"]):
+        given, names = deploy(monkeypatch, *words)
+        assert names == ["scripts/pi_install.py"] + ["settings.json"] * ("--set" in words)
+        assert "source=1" not in given  # it can hold a password, and others can see command lines
+        parsed = pi.parser().parse_intermixed_args(given)
+        assert parsed.action == words[0] and parsed.discard == (words[0] == "remove")
+        assert parsed.words == ([] if words[0] != "sensor" else words[1:4])

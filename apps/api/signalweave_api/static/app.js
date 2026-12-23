@@ -500,9 +500,9 @@ const BANNER_TEXT = {
   silent: "No sensor has reported in the last 15 minutes.",
 };
 const NEXT_STEP_TEXT = {
-  start_edge: "Next step: on a node, run 'python -m signalweave_edge.firstrun init', then start the node. Data appears within a minute or two.",
+  start_edge: "Next step: install a Pi. In the server's SignalWeave folder run 'python3 scripts/pi_deploy.py --node <name> --host <user@pi>' (docs/INSTALL.md). Data appears within a minute or two.",
   check_edge: "Next step: check that the node is running and can reach this server; the stored history is unchanged.",
-  enable_real: "Next step: on the node, run 'python -m signalweave_edge.firstrun use <sensor> <type> --config <your edge.toml>' for one sensor (sensors: gps, sdr, cam, wx; real types: gpsd, sdr, camera), then restart the node (docs/DEPLOYMENT.md, First run).",
+  enable_real: "Next step: in the server's SignalWeave folder run 'python3 scripts/pi_deploy.py sensor use <sensor> <type> --host <user@pi>' for one sensor (sensors: gps, sdr, cam; real types: gpsd, sdr, camera). See docs/INSTALL.md, Real sensors.",
   finish_switching: "Next step: switch the sensors still marked SIMULATED the same way, or leave them as they are.",
 };
 // What the others are told instead of a command they cannot run.

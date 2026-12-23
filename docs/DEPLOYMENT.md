@@ -1,5 +1,7 @@
 # Deployment
 
+**Setting SignalWeave up for the first time? Follow [Install SignalWeave](INSTALL.md).** This page is the reference.
+
 See [Pi operations](PI-OPERATIONS.md) for the experimental user service and version rollback.
 
 ## Profiles
@@ -41,8 +43,8 @@ name to the certificates (repeatable; the LAN address is always included); `--no
 - **File permissions.** `secrets/` is mode 0700, `ca.key` and `clients.json` 0600. The other files in it (certificates, keys the
   broker and API read, node passwords) are world-readable *inside* that directory because rootless containers run as other user ids
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
-- **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then copy `secrets/ca.crt` and
-  `secrets/porch.password` to the Pi as in "Server plus Pi" below.
+- **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then
+  install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)).
 - Ports 8443 (dashboard) and 8883 (broker) bind the LAN address found; change with `--api-port`, `--mqtt-port`. The compose project is
   `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
@@ -157,7 +159,7 @@ Open `https://localhost:8443` and trust `secrets/ca.crt`. Ports bind 127.0.0.1 u
 ### Server plus Pi
 1. Server: `init_secrets.py secrets --node porch --host server.lan`, then `SW_MQTT_BIND=<LAN IP>
    SW_API_BIND=<LAN IP> SW_HOSTNAME=server.lan ... --profile server up -d`.
-2. Pi: copy `secrets/ca.crt` and `secrets/porch.password` (only these) into `./secrets/`, then
+2. Pi, in a container (as a service, use [the guide](INSTALL.md) instead): copy `secrets/ca.crt` and `secrets/porch.password` (only these) into `./secrets/`, then
    `SW_NODE_ID=porch SW_MQTT_HOST=server.lan ... --profile edge up -d`. To let the dashboard change this node's
    settings, also copy `secrets/commands/porch.key` and add `SW_COMMAND_KEY=./secrets/porch.command.key`
    (see "Settings pushed from the dashboard").
@@ -204,7 +206,9 @@ real sensors one at a time. Nothing here needs hardware, and the long soak test 
 python -m signalweave_edge.firstrun init --config ~/sw-edge/edge.toml --node-id node-pi   # all sensors simulated
 python -m signalweave_edge.firstrun status --config ~/sw-edge/edge.toml                  # what is simulated, what is real
 ```
-(Run it with the same `PYTHONPATH` as the node, see "Edge" below. `init` refuses to overwrite a file without
+(On a Pi that was set up with [the guide](INSTALL.md) this is done already, and `python3 scripts/pi_deploy.py sensor …` on the
+server replaces the commands of this section. By hand, run them with the node's `PYTHONPATH`, the `packages`, `apps/edge`,
+`adapters/*` and `simulations` directories. `init` refuses to overwrite a file without
 `--force`, and keeps the old one as `edge.toml.bak`.) The file it writes has the four simulated sensors of the shipped
 `infrastructure/docker/edge.toml`, with `visits_per_day = 1000` on the simulated camera so that an arrival shows a few
 minutes after midnight UTC rather than about 06:00. Start the node as usual; a fresh server needs nothing else.
@@ -219,7 +223,7 @@ other roles read that an admin can do it.
 Admins also get a checklist on the Overview, "Finish setting up" (`GET /api/setup`, admin only, read-only): a node has
 connected, a real sensor has reported, zones are drawn and a walk test was run for every real camera, retention was
 chosen, no simulated data is left. Each step is worked out from stored data on every request, and the next open one comes
-with its exact command (with the `--config` path used below) or the place in the dashboard. It grants nothing and pairs
+with its exact command (`scripts/pi_deploy.py`, for a node set up with [the guide](INSTALL.md)) or the place in the dashboard. It grants nothing and pairs
 nothing. "Has reported" means that core holds a reading or a working report of a real sensor from any time, so a later
 fault or switching the sensor off does not reopen the step. "Chosen" means that an admin saved a level or days once; applying the level that is already set counts. That
 a real camera was walked through is remembered as the time of its last test (the test's result is still dropped after a day).
@@ -297,9 +301,12 @@ that they cannot emit vehicle events, as with `detector = "motion"`, every line 
 `firstrun use` step and no date, because zero-arrival days from such a camera are not data (a node that does not say is not
 judged). The dates assume no further gaps, and the rain comparison names none because it depends on the weather.
 
-## Pi edge quick start (experimental)
+## Pi end-to-end check (experimental)
+To install a Pi, follow [Install SignalWeave](INSTALL.md). This section is about a test that sets a server and an edge up,
+checks them and takes them away again.
+
 **Status: experimental.** `scripts/pi_quickstart.py` ran once against a Pi 5 and passed its six checks
-(2026-12-14, research/HARDWARE-BENCHMARKS.md). The **steps by hand below have not been run as written**. In that run
+(2026-12-14, research/HARDWARE-BENCHMARKS.md). In that run
 `python3-soapysdr` was not installed: its files were unpacked into the home directory
 (`apt-get download python3-soapysdr && dpkg -x`) and passed with `--pi-pythonpath`; the `~/sw-venv` already existed. A server on
 a Linux workstation, one edge node on a Raspberry Pi 5 with a bladeRF 2.0 micro (receive only, one 2 MSPS band at
@@ -309,109 +316,14 @@ so that the dashboard check has arrivals), with no preview. Check 3 then also ne
 fault. The Pi's Python needs OpenCV and onnxruntime for this: `--pi-pythonpath` takes several directories separated by
 colons. The option has unit tests and a dry run only; no full run has used it.
 
-The scripted way does everything below, checks the result, and removes the server stack, keys and edge again:
+It sets everything up, checks the result, and removes the server stack, keys and edge again:
 ```bash
 python3 scripts/pi_quickstart.py --host <user>@<pi> --dry-run   # prints every command, runs none
 python3 scripts/pi_quickstart.py --host <user>@<pi>             # about 45 min; evidence in research/overnight/
 ```
 It uses ports 28301 and 28311, the compose project `sw-int-srv` and an image of its own
 (`localhost/signalweave:sw-int`, which stays afterwards). Files it overwrites under `~/signalweave` on the Pi are kept
-in `~/signalweave.before-<stamp>`. The steps by hand, which leave a running
-system on the default ports, follow.
-
-### Once, with sudo
-On the Pi (Raspberry Pi OS Lite 64-bit, key login set up with `ssh-copy-id`):
-```bash
-sudo apt-get update
-sudo apt-get install -y python3-venv python3-pip bladerf libbladerf-dev soapysdr-module-bladerf \
-  soapysdr-tools python3-soapysdr python3-numpy rsync
-```
-The workstation needs podman, podman-compose, openssl and rsync.
-
-### Once, without sudo
-On the Pi:
-```bash
-python3 -m venv --system-site-packages ~/sw-venv      # system site packages: SoapySDR comes from apt
-~/sw-venv/bin/pip install "jsonschema>=4.20" "paho-mqtt>=2.0"
-~/sw-venv/bin/python -c "import numpy, SoapySDR; print(SoapySDR.Device.enumerate('driver=bladerf'))"
-```
-The last line must list the radio. libbladeRF loads the FPGA image for your board from `~/.config/Nuand/bladeRF/`.
-If an existing `~/sw-venv` cannot import `SoapySDR`, recreate it as above. Without a working radio, use
-`type = "sim-sdr"` below (the script: `--sdr sim`).
-
-### 1. Server (workstation, in the repository)
-`LAN` is the workstation's address as the Pi reaches it; open port 8883 to the Pi if a firewall is on.
-```bash
-export LAN=192.168.x.y
-python3 scripts/init_secrets.py secrets --node node-pi --host $LAN
-SW_MQTT_BIND=$LAN podman-compose -f compose.secure.yml --profile server up -d --build
-podman exec -it signalweave_api_1 python -m signalweave_api.users add admin --role admin   # name: `podman ps`
-```
-The dashboard is `https://localhost:8443`; trust `secrets/ca.crt`.
-
-### 2. Code and keys (workstation)
-```bash
-export PI=<user>@<pi>
-# tracked files only; anything overwritten is kept in ~/signalweave.before
-git ls-files -z | rsync -a --backup --backup-dir=../signalweave.before --from0 --files-from=- ./ $PI:signalweave/
-ssh $PI 'mkdir -p -m 700 ~/sw-edge/secrets'
-scp secrets/ca.crt secrets/node-pi.password $PI:sw-edge/secrets/
-scp secrets/commands/node-pi.key $PI:sw-edge/secrets/
-ssh $PI 'chmod 600 ~/sw-edge/secrets/*'
-```
-Copy only these three secrets. The key lets the dashboard change this node's settings; leave it out to refuse that.
-
-### 3. Edge (on the Pi)
-```bash
-cat > ~/sw-edge/edge.toml <<'EOF'
-[node]
-id = "node-pi"
-clock = "real"
-tick_s = 1.0
-
-[privacy]
-profile = "production"
-
-[[adapter]]
-type = "sdr"
-id = "sdr"
-source = "soapy"
-driver = "driver=bladerf"
-period_s = 60
-bands = [{ name = "ism_915", center_hz = 915e6, sample_rate = 2e6 }]
-
-[[adapter]]
-type = "sim-gps"
-id = "gps"
-
-[[adapter]]
-type = "sim-vision"
-id = "cam"
-visits_per_day = 1000      # simulated traffic from just after midnight UTC, not only from about 06:00
-
-[[adapter]]
-type = "sim-weather"
-id = "wx"
-EOF
-cd ~/signalweave
-S=$HOME/sw-edge
-export PYTHONPATH=packages/event-schema:packages/plugin-sdk:packages/analytics:apps/edge:adapters/gps:adapters/sdr:adapters/vision:adapters/environment:simulations
-export SW_NODE_ID=node-pi SW_MQTT_HOST=192.168.x.y SW_MQTT_PORT=8883 SW_MQTT_USER=node-pi
-export SW_MQTT_CAFILE=$S/secrets/ca.crt SW_MQTT_PASSWORD_FILE=$S/secrets/node-pi.password
-export SW_COMMAND_KEY_FILE=$S/secrets/node-pi.key SW_REMOTE_STATE=$S/remote.json SW_SPOOL_PATH=$S/spool.db
-nohup ~/sw-venv/bin/python -m signalweave_edge.main $S/edge.toml >> $S/edge.log 2>&1 &
-echo $! > $S/edge.pid
-```
-This does not start again after a reboot; `infrastructure/systemd/` is the place to begin if it should.
-
-### 4. Look
-On the dashboard: Radio shows `ism_915` (levels are relative to the ADC full scale, flagged `uncalibrated`), and
-Admin shows `node-pi` under Nodes and its adapters, which an admin can switch off and on. If nothing arrives, read
-`~/sw-edge/edge.log` (see "When a node does not report").
-
-### Stop
-On the Pi: `kill "$(cat ~/sw-edge/edge.pid)"`. On the server: `podman-compose -f compose.secure.yml --profile
-full down` (`down -v` also deletes the stored data). `full` also stops an edge beside the server, and does no harm without one.
+in `~/signalweave.before-<stamp>`.
 
 ## Settings pushed from the dashboard
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
@@ -426,7 +338,7 @@ nodes". A command that is not answered within an hour expires.
 - **Upgrading a deployment from before the command keys:** `scripts/server_upkeep.py upgrade` does this step. By hand: run `scripts/init_secrets.py secrets` again on the server (it only adds
   the new keys and ACL lines; a node password whose file you deleted here is made anew, which the upgrade command does not do), then restart the broker and recreate core and the API. Core now mounts
   `secrets/commands`, so it will not start until that directory exists.
-- **Turn it on for a node:** copy `secrets/commands/<node>.key` to that node and start it with
+- **Turn it on for a node:** on a Pi set up with [the guide](INSTALL.md), install again with `--remote-settings`. In a container: copy `secrets/commands/<node>.key` to that node and start it with
   `SW_COMMAND_KEY=<path to that file>`. Without it the node takes no settings from the server, which is the
   default. A single-host stack: `SW_COMMAND_KEY=./secrets/commands/node-a.key`.
 - **Turn it off for a node:** start it without `SW_COMMAND_KEY`. It then ignores every command. To cut a node

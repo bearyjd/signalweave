@@ -1,68 +1,231 @@
-"""Provision one Pi from a trusted checkout and an existing server enrollment over SSH."""
+"""Install and look after a SignalWeave node on a Raspberry Pi, from the server's checkout, over SSH.
+
+    python3 scripts/pi_deploy.py --host user@pi --node porch              # install, or update to this checkout
+    python3 scripts/pi_deploy.py check --host user@pi --node porch        # is everything ready? changes nothing
+    python3 scripts/pi_deploy.py status --host user@pi
+    python3 scripts/pi_deploy.py logs --host user@pi --follow
+    python3 scripts/pi_deploy.py sensor use gps gpsd --host user@pi       # also: sensor list, sensor remove wx
+    python3 scripts/pi_deploy.py rollback --host user@pi                  # back to the version before
+    python3 scripts/pi_deploy.py remove --host user@pi --node porch
+
+The address of the server, its port and the node's credentials come from `signalweave.env`, which
+`scripts/signalweave_init.py` wrote; --broker, --port and --credentials win. Add --node to the other commands if the Pi
+has more than one. No command needs root on the Pi. The guide is docs/INSTALL.md.
+
+Exit status: 0 done, 1 not done, 3 installed and running but the server has not confirmed any data yet.
+"""
 from __future__ import annotations
 
 import argparse
+import getpass
+import hashlib
 import io
+import json
 import re
 import shlex
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
+import fetch_model
 import pi_install
 
+ROOT = Path(__file__).resolve().parents[1]
+MODEL = ROOT / "models" / pi_install.MODEL
+HOST = re.compile(r"(?:[a-z_][a-z0-9_-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*")
+SSH = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+LOCAL = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "")
 
-def bundle(node: str, credentials: Path | None) -> bytes:
+
+def server_settings(path: Path) -> dict[str, str]:
+    """The KEY=VALUE lines of the settings file; empty if there is none."""
+    if not path.is_file():
+        return {}
+    pairs = (line.split("=", 1) for line in path.read_text().splitlines() if "=" in line and line[:1] != "#")
+    return {key.strip(): value.strip() for key, value in pairs}
+
+
+def server_address(known: dict[str, str]) -> str | None:
+    """Where the broker listens, if its certificate has that; else the first name in the certificate."""
+    names = [n.strip() for n in known.get("SW_HOSTNAME", "").split(",")]
+    listens = known.get("SW_MQTT_BIND", "")
+    if listens in names and listens not in LOCAL:
+        return listens
+    return next((n for n in names if n not in LOCAL), names[0] or None)
+
+
+def fill_in(args) -> None:
+    """The server's address and the credentials, from the settings file where they were not given."""
+    known = server_settings(args.env_file)
+    args.broker = args.broker or server_address(known)
+    args.port = args.port or int(known.get("SW_MQTT_PORT") or 8883)
+    if not args.broker:
+        raise ValueError(f"where is the server? {args.env_file} does not exist: run scripts/signalweave_init.py first, "
+                         "or give --broker and --credentials")
+    if args.broker in LOCAL:
+        raise ValueError(f"{args.broker} is no address that the Pi can reach. Give the server's with --broker")
+    if args.credentials is None and known.get("SW_SECRETS"):
+        args.credentials = Path(known["SW_SECRETS"])
+    if args.credentials and not (args.credentials / f"{args.node}.password").is_file():
+        raise ValueError(f"the server has no account for {args.node}. Make one, on the server: "
+                         f"python3 scripts/signalweave_init.py --node {args.node}")
+
+
+def release_name(*choices) -> str:
+    """Named by content, so that repeating the command with the same checkout changes nothing."""
+    digest = hashlib.sha256(pi_install.source_digest(ROOT, pi_install.source_files()).encode())
+    digest.update(repr(((ROOT / pi_install.LOCK).read_bytes(), choices)).encode())
+    return "src-" + digest.hexdigest()[:12]
+
+
+def bundle(node: str, credentials: Path | None, *, remote_settings: bool = False, model: Path | None = None) -> bytes:
+    """What an installation sends: the edge's source, and of the credentials only this node's."""
     pi_install.check_node(node)
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz", dereference=True) as tar:
-        for path in pi_install.source_files():
+        for path in [*pi_install.source_files(), pi_install.SOURCE / pi_install.LOCK]:
             tar.add(path, arcname=str(path.relative_to(pi_install.SOURCE)), recursive=False)
         if credentials:
-            for name in ("ca.crt", f"{node}.password"):
+            wanted = {"ca.crt": "ca.crt", f"{node}.password": f"{node}.password"}
+            if remote_settings:
+                wanted[f"commands/{node}.key"] = f"{node}.key"
+            for name, sent_as in wanted.items():
                 path = credentials / name
                 if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
-                    raise ValueError("invalid enrollment material")
-                tar.add(path, arcname=f"credentials/{name}", recursive=False)
+                    raise ValueError(f"{path} is missing or is no plain file")
+                tar.add(path, arcname=f"credentials/{sent_as}", recursive=False)
+        if model:
+            tar.add(model, arcname=pi_install.MODEL, recursive=False)
     return data.getvalue()
 
 
-def deploy(host: str, node: str, release: str, broker: str, port: int, credentials: Path | None,
-           python: str | None, wheels: str | None, stage_only: bool):
-    if not re.fullmatch(r"(?:[a-z_][a-z0-9_-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*", host):
-        raise ValueError("expected a host name or user@host")
-    args = ["python3", "-I", "scripts/pi_install.py", "install", "--node", node, "--release", release,
-            "--broker", broker, "--port", str(port)]
-    if credentials:
-        args.extend(["--credentials", "credentials"])
-    for option, path in (("--python", python), ("--wheels", wheels)):
-        if path:
-            if not Path(path).is_absolute():
-                raise ValueError(f"{option} requires an absolute path on the Pi")
-            args.extend([option, path])
-    if stage_only:
-        args.append("--stage-only")
+def only_installer(settings: list[str]) -> bytes:
+    """The settings travel as a file: a camera's address can hold its password, and others can see command lines."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz", dereference=True) as tar:
+        tar.add(ROOT / "scripts/pi_install.py", arcname="scripts/pi_install.py")
+        if settings:
+            info, text = tarfile.TarInfo("settings.json"), json.dumps(settings).encode()
+            info.size, info.mode = len(text), 0o600
+            tar.addfile(info, io.BytesIO(text))
+    return data.getvalue()
+
+
+def asked(given: str) -> str:
+    """KEY=? asks for the value without showing it, so that it is not in the shell's history either."""
+    key, _, value = given.partition("=")
+    return f"{key}={getpass.getpass(f'{key} (not shown): ')}" if value == "?" else given
+
+
+def detector_model(path: Path) -> Path:
+    if not path.is_file():
+        raise ValueError(f"the detector model {path} is missing. Get it with: python3 scripts/fetch_model.py")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != fetch_model.SHA256:
+        raise ValueError(f"{path} is damaged or another model. Delete it and run: python3 scripts/fetch_model.py")
+    return path
+
+
+def on_the_pi(host: str, sent: bytes, arguments: list[str]) -> int:
+    """Unpack `sent` into a private temporary directory on the Pi and run the installer from it."""
     command = """set -eu
 umask 077
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
 cd "$d"
 tar xzf - --no-same-owner --no-same-permissions
-""" + shlex.join(args)
-    subprocess.run(["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                    host, command], check=True, input=bundle(node, credentials))
+""" + shlex.join(["python3", "-I", "scripts/pi_install.py", *arguments])
+    code = subprocess.run([*SSH, host, command], input=sent).returncode
+    if code == 255:
+        address = host.rpartition("@")[2]
+        raise ValueError(f"no SSH connection to {host}, or it broke: see above. The first time, run: ssh-copy-id "
+                         f"{host} (it asks for the Pi's password once). After reinstalling the Pi, first run: "
+                         f"ssh-keygen -R {address}")
+    return code
+
+
+def run(args) -> int:
+    if not HOST.fullmatch(args.host):
+        raise ValueError("--host takes a name or address, or user@name")
+    given = [args.action, *args.words]
+    if args.node:
+        given += ["--node", pi_install.check_node(args.node)]
+    if args.action not in ("check", "install"):
+        for name in ("discard", "follow", "json", "no_wait"):
+            if getattr(args, name):
+                given.append("--" + name.replace("_", "-"))
+        settings = [asked(value) for value in args.set or []]
+        if settings:
+            given += ["--settings", "settings.json"]
+        return on_the_pi(args.host, only_installer(settings), [*given, "--lines", str(args.lines)])
+    if not args.node:
+        raise ValueError("name the node with --node, for example --node porch")
+    fill_in(args)
+    given += ["--broker", args.broker, "--port", str(args.port)]
+    for option in ("python", "wheels"):
+        path = getattr(args, option)
+        if path and not Path(path).is_absolute():
+            raise ValueError(f"--{option} takes an absolute path on the Pi")
+        if path:
+            given += ["--" + option, path]
+    model = detector_model(MODEL) if args.vision and args.action == "install" else None
+    if model:
+        given += ["--model", pi_install.MODEL]
+    for name in ("vision", "stage_only", "no_check", "no_wait", "replace_credentials", "server_moved", "json"):
+        if getattr(args, name):
+            given.append("--" + name.replace("_", "-"))
+    if args.credentials:
+        given += ["--credentials", "credentials"]
+    if args.action == "install":
+        chosen = (args.broker, args.port, args.vision, args.python, args.wheels)
+        given += ["--release", args.release or release_name(*chosen)]
+        print(f"Installing {args.node} on {args.host} for the server {args.broker}:{args.port}. The first time takes a "
+              "few minutes.", file=sys.stderr)
+    return on_the_pi(args.host, bundle(args.node, args.credentials, remote_settings=args.remote_settings,
+                                       model=model), given)
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", nargs="?", default="install",
+                    choices=("install", "check", "status", "logs", "sensor", "rollback", "remove"))
+    ap.add_argument("words", nargs="*", help="for sensor: list, use <id> <type>, or remove <id>")
+    ap.add_argument("--host", required=True, help="the Pi, as for ssh: user@address")
+    ap.add_argument("--node", help="the node's id, as the server knows it")
+    ap.add_argument("--broker", help="the server as the Pi reaches it (default: from the settings file)")
+    ap.add_argument("--port", type=int, help="the broker's port (default: from the settings file, or 8883)")
+    ap.add_argument("--credentials", type=Path, help="the server's secrets directory (default: from the settings file)")
+    ap.add_argument("--env-file", type=Path, default=ROOT / "signalweave.env", help="the server's settings file")
+    ap.add_argument("--remote-settings", action="store_true",
+                    help="let the dashboard switch this node's sensors and change its camera zones")
+    ap.add_argument("--replace-credentials", action="store_true", help="after the server made new ones for this node")
+    ap.add_argument("--server-moved", action="store_true", help="the same server has another address or port now")
+    ap.add_argument("--vision", action="store_true", help="also install what a camera needs, with the detector model")
+    ap.add_argument("--release", help="a name for this version (default: made from its content)")
+    ap.add_argument("--python", help="an interpreter on the Pi that has the packages, instead of installing them")
+    ap.add_argument("--wheels", help="a directory on the Pi with the packages, for a Pi without internet")
+    ap.add_argument("--stage-only", action="store_true", help="prepare the version, but do not switch to it")
+    ap.add_argument("--no-check", action="store_true", help="install although a check says stop")
+    ap.add_argument("--no-wait", action="store_true", help="do not wait until the server confirms data")
+    ap.add_argument("--set", action="append", metavar="KEY=VALUE",
+                    help="for sensor use; KEY=? asks for a value that others must not see")
+    ap.add_argument("--discard", action="store_true", help="for remove: delete events the server never confirmed")
+    ap.add_argument("--lines", type=int, default=50, help="for logs")
+    ap.add_argument("--follow", action="store_true", help="for logs")
+    ap.add_argument("--json", action="store_true")
+    return ap
+
+
+def main() -> int:
+    args = parser().parse_intermixed_args()
+    try:
+        return run(args)
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, OSError) as exc:
+        print(f"Not done: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("host", "node", "release", "broker"):
-        parser.add_argument("--" + name, required=True)
-    parser.add_argument("--port", type=int, default=8883)
-    parser.add_argument("--credentials", type=Path)
-    parser.add_argument("--python")
-    parser.add_argument("--wheels")
-    parser.add_argument("--stage-only", action="store_true")
-    try:
-        deploy(**vars(parser.parse_args()))
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        parser.exit(1, f"Cannot deploy ({type(exc).__name__}). Check enrollment and the SSH host key.\n")
+    sys.exit(main())

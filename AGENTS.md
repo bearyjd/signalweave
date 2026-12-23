@@ -51,6 +51,8 @@
 - One-year summary timing: `.venv/bin/python scripts/bench_summary.py --days 365` (synthetic; run it on an idle machine).
 - SDR diagnostic on a host with a radio and SoapySDR, receive-only, prints no samples:
   `PYTHONPATH=packages/event-schema:packages/plugin-sdk:adapters/sdr python scripts/sdr_rate_check.py`.
+- Install or update a real node: `python3 scripts/pi_deploy.py --host user@<pi> --node <id>` (docs/INSTALL.md; `check`, `status`, `logs`,
+  `sensor`, `rollback`, `remove`). After changing it or `pi_install.py`, run the guide's steps on a Pi: the tests use a stand-in for systemd.
 - Pi quick start, end to end (server here, edge on the Pi, about 45 min): `python scripts/pi_quickstart.py --host user@<pi>`
   (`--dry-run` prints the commands; `--sdr sim` without a radio; `--camera /dev/video0 --camera-model <model on the Pi>`
   adds the real webcam, with no preview, and needs OpenCV and onnxruntime on the Pi via `--pi-pythonpath`). Uses ports 28301/28311 and the `sw-int-srv` project.
