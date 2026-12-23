@@ -734,7 +734,15 @@ def test_accounts_are_recovered_from_an_unfinished_change(accounts, tmp_path):
     done = run("recover", left, target, "--accounts")
     assert done.returncode == 0 and done.stdout.startswith("2 accounts, 1 admin"), done.stdout + done.stderr
     assert mod.snapshot(target, accounts=True)[:2] == (2, 1)
-    Path(f"{left}-journal").write_bytes(b"\xff" * 600)
+    journal = Path(f"{left}-journal")
+    committed = Path(source).read_bytes()
+    for name, data in (("not-synced", bytes(12) + journal.read_bytes()[12:]), ("zeros", bytes(600)), ("empty", b"")):
+        (tmp_path / name).write_bytes(committed)  # SQLite passes over a journal that does not begin (`hasHotJournal`)
+        Path(f"{tmp_path / name}-journal").write_bytes(data)
+        done = run("recover", tmp_path / name, tmp_path / f"{name}.out", "--accounts")
+        assert done.returncode == 0 and done.stdout.startswith("2 accounts, 1 admin"), done.stdout + done.stderr
+        assert "INCOMPLETE" not in done.stdout and mod.snapshot(tmp_path / f"{name}.out", accounts=True)[:2] == (2, 1)
+    journal.write_bytes(b"\xff" * 600)
     assert run("recover", left, tmp_path / "bad.db", "--accounts").returncode == 1
 
 

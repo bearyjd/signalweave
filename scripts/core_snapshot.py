@@ -269,7 +269,8 @@ def work_copy(path: Path, tmp: Path) -> tuple[Path, list[str], list[str]]:
         doubts.append("there is a -shm file but no journal (-wal): what was stored last may be missing")
     if "-journal" in present:
         with open(str(copy) + "-journal", "rb") as f:
-            if f.read(8) not in (b"", b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"):
+            head = f.read(8)  # one that is empty or begins with 0 was never synced or is done with: SQLite ignores it
+            if head[:1] not in (b"", b"\0") and head != b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7":
                 doubts.append("the rollback journal (-journal) cannot be read: the last change may be half done")
     return copy, doubts, notes
 
