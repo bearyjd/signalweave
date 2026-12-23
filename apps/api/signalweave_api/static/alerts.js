@@ -60,9 +60,11 @@ function resetAlerts() {  // at sign-out: nothing of this user's rules, matches 
   alertPastGen++;
   banners = alertBanners(); alertDue = [];
   ["#alertbanners", "#alertsummary", "#alertlist", "#alertmsg", "#alertquietnow", "#alerttype", "#alertzone", "#alertcooldown",
-    "#alertpast", "#alertpastnote", "#alertsite"].forEach((s) => $(s).replaceChildren());
-  ["#alertform", "#alertquiet", "#alertpastrange"].forEach((s) => $(s).reset());
-  ["#alertform", "#alertquiet", "#alertadd"].forEach((s) => { $(s).hidden = true; });
+    "#alertpast", "#alertpastnote", "#alertsite", "#deliverystate", "#deliveryrules", "#deliverymsg"].forEach((s) => $(s).replaceChildren());
+  deliverySaving = $("#deliveryform").inert = false;
+  deliveryGen++; deliveryFilled = deliveryDrawn = deliveryDraft = null;
+  ["#alertform", "#alertquiet", "#alertpastrange", "#deliveryform"].forEach((s) => $(s).reset());
+  ["#alertform", "#alertquiet", "#alertadd", "#delivery", "#deliveryform"].forEach((s) => { $(s).hidden = true; });
   $("#alertbox").open = false;
 }
 function startAlerts() {
@@ -87,6 +89,7 @@ async function pollAlerts() {
   alertDone = n;
   drawBanners();
   drawAlertRules();
+  if ($("#alertbox").open && !deliveryAsks) loadDelivery().catch(unlessSignedOut);  // a slow answer is waited for
 }
 function alertsRezoned() {  // the times on the page are shown in another zone now
   if (!alertState) return;
@@ -306,6 +309,116 @@ async function saveQuiet(ev) {
   await alertChange("/api/alerts/quiet", { method: "PUT", body: JSON.stringify({ quiet }) }, $("#alertquietsave")).catch(unlessSignedOut);
 }
 
+// ---- sending alerts (operators choose the rules, admins set the address) -----------------------------------------
+let deliveryGen = 0, deliveryAsks = 0, deliverySaving = false;
+let deliveryDraft = null;  // what was stored when a person began to change the form: that is what they mean to change
+let deliveryFilled = null, deliveryDrawn = null;  // what the form and the list of rules were last given
+const DELIVERY_REASONS = {
+  name: "the name of the address was not found", address: "the address is not one on the site's own network, or it is this server's",
+  connection: "no connection could be made", timeout: "the receiver did not answer in time",
+  certificate: "the receiver's certificate was not accepted", answer: "the receiver's answer could not be read",
+  status: "the receiver refused the message",
+};
+function deliveryText(d) {
+  if (!d.configured) return `No alert is sent anywhere.${me.role === "admin" ? "" : " An admin can set an address."}`;
+  const state = d.enabled ? `Alerts of the chosen rules are sent to ${d.receiver}.`
+    : d.paused ? `Paused, because this server was restored from a backup: nothing is sent to ${d.receiver} until an admin switches it on again.`
+      : `Switched off: nothing is sent to ${d.receiver}.`;
+  if (d.testing) return `${state} A test is on its way.`;
+  const r = d.result;
+  if (!r) return `${state} Nothing was sent yet.`;
+  const what = r.test ? "test" : "message";
+  return `${state} ${r.reason === null ? `The last ${what} was accepted at ${when(r.at)}.`
+    : `The last ${what} failed at ${when(r.at)}: ${DELIVERY_REASONS[r.reason] ?? r.reason}${r.reason === "status" ? ` (status ${r.status})` : ""}.`}`;
+}
+async function loadDelivery() {
+  const n = ++deliveryGen;
+  $("#delivery").hidden = me.role === "viewer";
+  if (me.role === "viewer") return;
+  let d;
+  deliveryAsks++;
+  try { d = await api("/api/alerts/delivery"); }
+  catch (e) {
+    rethrowSignedOut(e);
+    if (n === deliveryGen) $("#deliverystate").textContent = `Whether alerts are sent could not be loaded: ${e.message}`;
+    return;
+  } finally { deliveryAsks--; }
+  if (n !== deliveryGen) return;
+  drawDelivery(d);
+  if (d.testing) setTimeout(() => { if (n === deliveryGen) loadDelivery().catch(unlessSignedOut); }, 2000);
+}
+function drawDelivery(d) {
+  const admin = me.role === "admin", text = deliveryText(d);
+  if ($("#deliverystate").textContent !== text) $("#deliverystate").textContent = text;  // else it is read out again
+  $("#deliverystate").className = d.configured && d.result?.reason ? "bad" : "";
+  const drawn = JSON.stringify([d.configured, d.rules, d.cannot, alertState?.rules]);
+  if (drawn !== deliveryDrawn) $("#deliveryrules").replaceChildren(...(d.configured ? alertState?.rules ?? [] : []).map((rule) => {
+    const label = el("label"), box = Object.assign(el("input"), { type: "checkbox", checked: d.rules.includes(rule.id) });
+    box.disabled = d.cannot.includes(rule.id) && !box.checked;
+    box.onchange = () => deliveryChange(`/api/alerts/delivery/rules/${rule.id}`, { method: "PUT", body: JSON.stringify({ send: box.checked }) }, box);
+    label.append(box, ` Send: ${alertRuleText(rule)}${d.cannot.includes(rule.id) ? " (never sent: it is about an enrolled device)" : rule.enabled ? "" : " (the rule is switched off)"}`);
+    return label;
+  }));
+  deliveryDrawn = drawn;
+  $("#deliveryform").hidden = !admin;
+  $("#deliverytest").hidden = $("#deliveryremove").hidden = !d.configured;
+  $("#deliverytest").disabled = !!d.testing;
+  $("#deliveryaddress").required = !d.configured;
+  // a field follows what is stored, also when someone else changed it, until a person changes it here
+  const format = $("#deliveryformat"), on = $("#deliveryon"), stored = { format: d.format ?? "json", on: !!d.enabled, version: d.version ?? null };
+  if (!deliveryFilled || format.value === deliveryFilled.format) format.value = stored.format;
+  if (!deliveryFilled || on.checked === deliveryFilled.on) on.checked = stored.on;
+  deliveryFilled = stored;
+  if (!deliverySaving) dropOldDraft();
+  $("#deliveryaddress").placeholder = d.configured ? `${d.receiver}/… (leave empty to keep it)` : "the whole address, with its path";
+  $("#deliverytoken").placeholder = d.token ? "(leave empty to keep it)" : "(none)";
+}
+function dropOldDraft() {  // someone else set another address, or switched sending on: a token or tick may not go to it
+  if (!deliveryDraft || deliveryDraft.version === deliveryFilled.version) return;
+  $("#deliveryaddress").value = $("#deliverytoken").value = "";
+  $("#deliverynotoken").checked = false;
+  $("#deliveryformat").value = deliveryFilled.format;
+  $("#deliveryon").checked = deliveryFilled.on;
+  deliveryDraft = null;
+  $("#deliverymsg").textContent = "Someone else changed the address or switched sending on meanwhile, so what you had entered here was cleared.";
+}
+async function deliveryChange(path, options, button) {
+  const mine = session;
+  $("#deliverymsg").textContent = "";
+  button.disabled = true;
+  let ok = false;
+  try { await api(path, options); ok = true; }
+  catch (e) {
+    if (e instanceof SignedOut) return unlessSignedOut(e);
+    $("#deliverymsg").textContent = `Not done: ${e.message}`;
+    deliveryDrawn = null;  // a tick that was not taken goes back
+  } finally { button.disabled = false; }
+  if (mine === session) await loadDelivery().catch(unlessSignedOut);
+  return ok;
+}
+async function saveDelivery(ev) {
+  ev.preventDefault();
+  const token = $("#deliverynotoken").checked ? "" : $("#deliverytoken").value || null;
+  const body = { address: $("#deliveryaddress").value.trim() || null, token, format: $("#deliveryformat").value, enabled: $("#deliveryon").checked,
+    version: (deliveryDraft ?? deliveryFilled)?.version ?? null };
+  const mine = session, before = deliveryFilled;
+  deliverySaving = $("#deliveryform").inert = true;  // what is typed meanwhile could be meant for another address
+  let ok;
+  try { ok = await deliveryChange("/api/alerts/delivery", { method: "PUT", body: JSON.stringify(body) }, $("#deliverysave")); }
+  finally { if (mine === session) deliverySaving = $("#deliveryform").inert = false; }
+  if (mine !== session || !deliveryFilled) return;  // signed out meanwhile
+  // it was saved, but what is stored could not be read again
+  if (ok && deliveryFilled === before) deliveryFilled = { ...before, format: body.format, on: body.enabled };
+  if (ok) {
+    $("#deliveryaddress").value = $("#deliverytoken").value = "";
+    $("#deliverynotoken").checked = false;
+    $("#deliveryformat").value = deliveryFilled.format;
+    $("#deliveryon").checked = deliveryFilled.on;
+    deliveryDraft = null;
+  } else dropOldDraft();
+  $("#deliverysave").focus();
+}
+
 // ---- alert history -----------------------------------------------------------------------------------------------
 async function loadAlertPast() {
   const n = ++alertPastGen, note = $("#alertpastnote"), days = $("#alertpastdays").value;
@@ -358,5 +471,16 @@ function setUpAlerts() {  // called once by app.js
   $("#alertquiet").onsubmit = saveQuiet;
   $("#alertpastrange").onsubmit = (ev) => { ev.preventDefault(); loadAlertPast().catch(unlessSignedOut); };
   $("#alertpastdays").onchange = () => loadAlertPast().catch(unlessSignedOut);
-  $("#alertbox").ontoggle = () => { if (me && $("#alertbox").open) loadAlertPast().catch(unlessSignedOut); };
+  $("#deliveryform").onsubmit = saveDelivery;
+  $("#deliveryform").oninput = () => { deliveryDraft ??= deliveryFilled; };
+  $("#deliverytest").onclick = (ev) => deliveryChange("/api/alerts/delivery/test", { method: "POST" }, ev.currentTarget);
+  $("#deliveryremove").onclick = (ev) => {
+    if (!confirm("Remove the address? Nothing is sent any more, and which rules were chosen is forgotten.")) return;
+    deliveryChange("/api/alerts/delivery", { method: "DELETE" }, ev.currentTarget);
+  };
+  $("#alertbox").ontoggle = () => {
+    if (!me || !$("#alertbox").open) return;
+    loadAlertPast().catch(unlessSignedOut);
+    loadDelivery().catch(unlessSignedOut);
+  };
 }

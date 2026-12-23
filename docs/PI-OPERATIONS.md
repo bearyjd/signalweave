@@ -154,7 +154,7 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
 1. Restore the core and, if needed, the accounts, each to a new path. Leave the replaced files where they are.
 
    ```sh
-   python3 scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/recovery/core.db
+   python3 scripts/core_snapshot.py restore /private/snapshots/core-01.db /private/recovery/core.db   # for a copy that runs elsewhere, add --pause-alerts
    python3 scripts/core_snapshot.py restore /private/snapshots/auth-01.db /private/recovery/auth.db --accounts
    ```
 2. List what was deleted, withdrawn or changed after the snapshot. The second file is the replaced database (damaged
@@ -213,7 +213,7 @@ standard retention): without them a short fault cannot be told from a long one, 
 Ignored issues and planned maintenance raise no banner. An event that arrives more than 24
 hours late is in the history only. A reload shows the banners of the current cooldown again.
 
-No notification leaves the dashboard: with no page open, nobody is told. Check the time of the last check if the banner area
+With no page open, nobody is told, unless an admin set up [sending](ALERTS.md) to an address on the site's network. Check the time of the last check if the banner area
 says that alerts could not be checked. A rule about a zone that no sensor reports any more says so and cannot match until it is
 edited.
 

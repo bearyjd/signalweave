@@ -62,6 +62,10 @@ const NAMES = {
     "suppressed_incomplete_data": "not judged: data missing that day"
   },
   "audit": {
+    "alert.delivery_changed": "Changed where alerts are sent",
+    "alert.delivery_removed": "Removed the address alerts are sent to",
+    "alert.delivery_rule": "Chose whether an alert rule is sent",
+    "alert.delivery_test": "Asked for a test alert",
     "alert.quiet_changed": "Changed the quiet hours of alerts",
     "alert.rule_added": "Added an alert rule",
     "alert.rule_changed": "Changed an alert rule",

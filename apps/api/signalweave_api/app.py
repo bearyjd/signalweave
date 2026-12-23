@@ -45,8 +45,17 @@ from signalweave_analytics import (
     zone_counts,
 )
 from signalweave_analytics.progress import DETECTOR_ASK, DETECTOR_COMMAND
-from signalweave_core import CoreService, advisories, history, nodecare, opsmetrics, privacy_surface, storagewatch
-from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
+from signalweave_core import (
+    CoreService,
+    advisories,
+    delivery,
+    history,
+    nodecare,
+    opsmetrics,
+    privacy_surface,
+    storagewatch,
+)
+from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, OPERATOR_TYPES, AlertRules, TooManyRules
 from signalweave_core.attention import (
     IGNORE_HOURS,
     MAINTENANCE_MINUTES,
@@ -106,7 +115,7 @@ STORAGE_FAULT = {
 OUTCOME_UNKNOWN = (" What you asked for may have been done all the same: look before you try again. What was deleted "
                    "may stay in the database's journal until the server can write.")
 NOT_NOW = "This is not available now. Try again later, or ask the person who looks after the server."  # not signed in
-OPERATOR_ONLY = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")
+OPERATOR_ONLY = OPERATOR_TYPES
 # a filter value: compared with stored text, never a pattern
 Text = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
 Zone = Annotated[str | None, Query(alias="zone", max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -776,6 +785,50 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         return {"quiet": body["quiet"]}
+
+    # -- alerts that are sent (ADR-0028); core sends them, this process never connects to the address ----------------
+    def delivery_change(change) -> None:
+        try:
+            change()
+        except delivery.NoAddress:
+            raise HTTPException(409, "there is no address yet; an admin sets it") from None
+        except delivery.Changed:
+            raise HTTPException(409, "someone else changed the address or switched sending on meanwhile. Look at what "
+                                     "is there now, then save again") from None
+        except KeyError:
+            raise HTTPException(404, "no such rule") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/alerts/delivery")
+    def alert_delivery(who=Depends(operator), c: CoreService = Depends(core)):
+        """Whether and where alerts are sent. The path of the address and the token are never given out."""
+        return delivery.Settings(c).report(now())
+
+    @app.put("/api/alerts/delivery")
+    def alert_delivery_save(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`address` or `token` null: as it is. Another address drops the token unless one is given with it."""
+        delivery_change(lambda: delivery.Settings(c).save(body, now(), who["name"]))
+        return delivery.Settings(c).report(now())
+
+    @app.delete("/api/alerts/delivery")
+    def alert_delivery_remove(who=Depends(admin), c: CoreService = Depends(core)):
+        delivery_change(lambda: delivery.Settings(c).remove(now(), who["name"]))
+        return {"removed": True}
+
+    @app.post("/api/alerts/delivery/test")
+    def alert_delivery_test(who=Depends(admin), c: CoreService = Depends(core)):
+        """Asks core to send a test. The result is in `GET /api/alerts/delivery` once `testing` is false."""
+        delivery_change(lambda: delivery.Settings(c).test(now(), who["name"]))
+        return {"testing": True}
+
+    @app.put("/api/alerts/delivery/rules/{rule_id}")
+    def alert_delivery_rule(rule_id: str, body: dict = Body(...), who=Depends(operator),
+                            c: CoreService = Depends(core)):
+        if set(body) != {"send"}:
+            raise HTTPException(422, "send must be true or false, and nothing else")
+        delivery_change(lambda: delivery.Settings(c).choose(rule_id, body["send"], now(), who["name"]))
+        return {"send": body["send"]}
 
     @app.get("/api/nodes/forgotten")
     def nodes_forgotten(who=Depends(operator), c: CoreService = Depends(core)):

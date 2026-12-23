@@ -14,7 +14,7 @@ events are kept by default, no video, and everything works on the site's own net
 |---|---|---|
 | Edge | Supervisor, spool that survives a full or damaged disk (experimental), acknowledgements, TLS, one command to install, update, check and remove a node ([guide](docs/INSTALL.md)), rehearsed on the Pi with simulated sensors | GPS with a fix, cable pull and power cycle, long runs |
 | Camera | Pipeline, masks, zones, tracking, zone editor, walk test | Accuracy. One person was counted live, in one trial; the detection rate and false counts are unmeasured |
-| Dashboard | Setup checklist, phone layout, event history and export, needs-attention list, saved alerts (experimental) | Alerts are seen only while the dashboard is open |
+| Dashboard | Setup checklist, phone layout, event history and export, needs-attention list, saved alerts, sending them to an address on the site's network ([guide](docs/ALERTS.md)) (experimental) | Sending to a real Home Assistant; mail |
 | Analytics | Typical hours, anomalies, incomplete periods, weekly totals, rain comparison | Weeks of real data; tested on synthetic data only |
 | Server | One-command backup, restore, upgrade and rollback (experimental, SQLite only); separate server and edge | Upgrade with a real edge in the same stack, a host reboot, arm64 |
 | Radio | Aggregate spectrum, waterfall (experimental, receive-only) | Calibration; 30 MSPS overflowed in the strict check |
@@ -24,7 +24,7 @@ The order is a judgement: value to the person running a site first, then what ot
 
 | # | Item | Today | Done when |
 |---|---|---|---|
-| 1 | **Alerts outside the dashboard**, on the site's own network | Banners in an open dashboard; what was missed is listed in the alert history afterwards | A saved rule reaches an address the admin set up, with the dashboard closed. See the limits below |
+| 1 | **Alerts outside the dashboard**, on the site's own network | Core sends chosen rules to one HTTP address ([guide](docs/ALERTS.md)) | A saved rule reaches a phone through a real Home Assistant, with the dashboard closed; then mail through a server on the network. See the limits below |
 | 2 | **"Was it watching?" with every count** | The analytics mark incomplete periods; not every chart and export does | Every count, chart, API answer and export says which part of its period was not watched, and when zones or settings changed |
 | 3 | **Setup and updates from a phone or browser** | Two commands on the server and a [guide](docs/INSTALL.md), with a checklist in the dashboard | A new site gets to its first real event, and to a new version and back, without a terminal after the first install |
 | 4 | **Count check** | The walk test shows that a zone sees someone; it compares nothing | A person tallies passes by hand, and the dashboard shows hits, misses and false counts for that camera and zone |
@@ -36,7 +36,7 @@ The order is a judgement: value to the person running a site first, then what ot
 | 10 | **Access per site or zone** | Viewer, operator and admin. Viewers see nothing from masked zones, but all viewers see the same | An account sees only the zones it was given, on every route and in every export |
 
 ### Limits for alerts outside the dashboard
-Decided by the owner on 2026-12-23: alerts may leave the dashboard. Not built yet; an ADR comes first.
+Decided by the owner on 2026-12-23: alerts may leave the dashboard. Built, experimental (ADR-0028).
 - Off by default. Only an admin turns it on and sets the address, and each change is audited.
 - Only addresses on the site's own network. The address is checked at each connection, not only when it is saved, because
   a name can later point elsewhere. Redirects are not followed.

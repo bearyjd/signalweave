@@ -67,6 +67,7 @@ section.unloaded > :not(.ownstate) { display:none; }
 .chart .day { cursor:pointer; } .chart .day .hit { fill:transparent; stroke:none; } .chart .day:hover .hit { fill:var(--accent); fill-opacity:.15; }
 .chart .day:focus-visible { outline:none; } .chart .day:focus-visible .hit { stroke:var(--fg); stroke-width:2; fill:var(--accent); fill-opacity:.15; vector-effect:non-scaling-stroke; }
 #histform label, #histform select, #histform input { max-width:100%; } #histrows th.late { padding-top:1rem; color:var(--muted); font-weight:400; }
+#delivery input { max-width:100%; } #deliveryrules { margin-bottom:.8rem; }
 :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
 .zonemap .detbox { fill: none; stroke: #d1242f; stroke-width: 2; }
 .zonemap .detlabel { font-size: 12px; fill: #d1242f; paint-order: stroke; stroke: #fff; stroke-width: 3px; }

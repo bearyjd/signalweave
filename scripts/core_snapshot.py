@@ -3,7 +3,7 @@ Stop all writers and readers first. See docs/PI-OPERATIONS.md.
 
     core_snapshot.py backup SOURCE NEW_FILE [--accounts]    a verified copy, never over an existing file
     core_snapshot.py verify FILE [--accounts]
-    core_snapshot.py restore SNAPSHOT NEW_FILE [--accounts]
+    core_snapshot.py restore SNAPSHOT NEW_FILE [--accounts] [--pause-alerts]
     core_snapshot.py recover SOURCE NEW_FILE [--accounts]   as backup, for a database with a journal beside it
     core_snapshot.py changes SNAPSHOT AUDIT_SOURCE [--full] deletions, consent and retention changes made since
     core_snapshot.py carry REPLACED RESTORED                add to RESTORED the events that only REPLACED has
@@ -122,8 +122,9 @@ def leftovers(*directories: Path) -> list[Path]:
     return sorted({p for d in directories for p in d.glob(STAGING + "*")})
 
 
-def snapshot(source: Path, target: Path | None = None, *, accounts: bool = False):
-    """Verify `source`, and copy it to `target` if there is one. Returns what the verification found."""
+def snapshot(source: Path, target: Path | None = None, *, accounts: bool = False, change=None):
+    """Verify `source`, and copy it to `target` if there is one. `change` is applied to the copy before it gets its
+    name. Returns what the verification found."""
     check = verify_accounts if accounts else verify_db
     offline(source)
     if not source.is_file() or not source.stat().st_size:
@@ -144,12 +145,27 @@ def snapshot(source: Path, target: Path | None = None, *, accounts: bool = False
                 dest.execute("PRAGMA journal_mode=DELETE")
                 if accounts:
                     drop_sign_ins(dest)
+                if change:
+                    change(dest)
                 if check(dest) != result:
                     raise Refused("copy mismatch")
             offline(staged)
             offline(source)
             publish(staged, target)
     return result
+
+
+def pause_alerts(db: sqlite3.Connection) -> bool:
+    """Switch the sending of alerts off in a restored database that nothing uses yet. Whether it was on."""
+    with db:
+        row = db.execute("SELECT value FROM settings WHERE key='alert_delivery'").fetchone()
+        held = json.loads(row[0]) if row else {}
+        db.execute("DELETE FROM settings WHERE key='alert_delivery_test'")
+        if not held.get("enabled"):
+            return False
+        held.update(enabled=False, paused=True)
+        db.execute("UPDATE settings SET value=? WHERE key='alert_delivery'", (json.dumps(held, sort_keys=True),))
+    return True
 
 
 def publish(staged: Path, target: Path):
@@ -575,6 +591,8 @@ def main():
     parser.add_argument("target", type=Path, nargs="?",
                         help="new file; for `changes` the audit source, for `carry` the restored one")
     parser.add_argument("--accounts", action="store_true", help="the file is the accounts database (auth.db)")
+    parser.add_argument("--pause-alerts", action="store_true", help="restore, for a server that is a copy: it sends no "
+                        "alerts until an admin switches that on again")
     parser.add_argument("--full", action="store_true", help="changes: also print the records, with the names in them")
     args = parser.parse_args()
     if (args.action == "verify") != (args.target is None):
@@ -585,6 +603,8 @@ def main():
         parser.error("account changes are not audited: compare the account list by hand")
     if args.full and args.action != "changes":
         parser.error("--full is for changes")
+    if args.pause_alerts and (args.action != "restore" or args.accounts):
+        parser.error("--pause-alerts is for a restore of the core database")
     doubts, notes = [], []
     for path in leftovers(*(p.parent for p in (args.source, args.target) if p)):
         print(f"Left by an interrupted run, not deleted: {path} (holds a copy of the data; remove it once no other "
@@ -601,7 +621,11 @@ def main():
         elif args.action == "recover":
             result, doubts, notes = recover(args.source, args.target, accounts=args.accounts)
         else:
-            result = snapshot(args.source, args.target, accounts=args.accounts)
+            paused: list[bool] = []
+            result = snapshot(args.source, args.target, accounts=args.accounts,
+                              change=(lambda db: paused.append(pause_alerts(db))) if args.pause_alerts else None)
+            if any(paused):
+                notes.append("alerts are not sent from this copy until an admin switches that on again")
     except Refused as exc:
         parser.exit(1, f"Refused: {exc}.\n")
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:

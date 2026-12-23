@@ -20,6 +20,7 @@ before the capability is enabled.
 | Damaged spool set aside on a node (the undelivered events in it, of any kind) | Only copy of undelivered readings | sensitive | **none: until a person deletes it** | At most ten files, mode 0600, on the node only; see Limits (ADR-0025). |
 | Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
 | Saved alert rules (event type, zone name, weekdays, hours, cooldown) and quiet hours | Banners in the open dashboard | operational | until deleted; changes also in the audit log | No free text. What matched is not stored: banners and the alert history are computed from the events on each request (ADR-0027). |
+| Where alerts are sent: address, token, format, chosen rules; per rule when it was last sent (one time, overwritten) and hashes of the problems told; the last result | Sending alerts (ADR-0028) | sensitive (the path and the token are secrets) | until the address is removed; a rule's part goes with the rule | Off by default. Not shown again, not audited; in backups. No copy of a message is kept. |
 | Which sensors have lost zone reports (node, sensor, an arrival number) | So that a late report cannot bring a masked zone back to viewers | operational | kept, also after the sensor's events are deleted | At most 1000 sensors. Not shown anywhere. No sensor data, no zone names. |
 | When the last walk test of each real camera started (node and sensor id, time) | Setup checklist | operational | the latest 64 cameras, no age limit | Nothing about what was seen: the result of a test is dropped after a day. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
@@ -51,6 +52,9 @@ before the capability is enabled.
 - A camera that has been off for over 7 days has no valid report of its zones, so a viewer sees none of its earlier events
   in zones. The server cannot tell it from a camera that was masked and has not said so yet. They come back when it reports
   its zones again; operators see them all the time.
+- Alerts that are sent (ADR-0028) hold what a viewer may see: type, zone, count, time. No node, sensor, track or device. They go only to an
+  address on the site's own network that an admin set. **A message that has left cannot be deleted, masked or withdrawn from here.** What the
+  receiver does with it, such as phone push through its maker's service, is up to the receiver.
 - Saved alerts (ADR-0027) keep no record of a match, so an alert is gone with its event. A viewer is not told of a rule, a
   match or a count about an event type only operators may see, nor about a zone that no camera reports now (it may have
   been masked). The server is never told which zones are masked. It learns that a zone is gone from what the camera says

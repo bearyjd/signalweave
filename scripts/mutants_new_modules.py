@@ -48,6 +48,8 @@ TARGETS: dict[str, Target] = {
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
                          ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
+    "delivery": Target("apps/core/signalweave_core/delivery.py",
+                       ("tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py")),
     "problems": Target("apps/core/signalweave_core/problems.py",
                        ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
@@ -115,6 +117,70 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "delivery:split:drop:ipaddress.IPv6Address(host)#1":
+        "newer Pythons check it in urlsplit already",
+    "delivery:_plain:ret:return ip#1":
+        "only for what is no address, and neither that nor None is on the site",
+    "delivery:own_places:const:0#1":
+        "the port of a lookup whose addresses alone are used",
+    "delivery:post:const:0.1#1":
+        "the least time that is left, not a promise",
+    "delivery:post:const:0.1#2":
+        "the least time that is left, not a promise",
+    "delivery:post:cmp:time.monotonic() - began >= DEADLINE_S#1":
+        "the two differ in one instant",
+    "delivery:post:bool:late.is_set() or time.monotonic() - began >= DEADLINE_S#1":
+        "the timer and the clock say the same but for an instant",
+    "delivery:post:ret:return ('timeout', None)#2":
+        "the socket is shut by then, so the next step fails and says the same",
+    "delivery:post:guard:if late.is_set():     return ('timeout', None)#1":
+        "the socket is shut by then, so the next step fails and says the same",
+    "delivery:post:drop:held[0].do_handshake()#1":
+        "the first write does it, before anything of the message leaves",
+    "delivery:post:const:443#1":
+        "the Host header then names the usual port, which means the same",
+    "delivery:post:drop:timer.cancel()#1":
+        "it would shut a socket that is closed",
+    "delivery:post:drop:sock.close()#1":
+        "closed when it is freed, which is right after",
+    "delivery:Settings._change:swap:_store(self.core, DELIVERY_KEY, conf)#1":
+        "both are in one commit",
+    "delivery:Settings.save:drop:split(address)#1":
+        "`shown` splits it before anything is stored",
+    "delivery:Settings.save.change:const:8#1":
+        "a longer random id: nothing depends on its length",
+    "delivery:Settings.remove.change:swap:_store(self.core, DELIVERY_STATE_KEY, None)#1":
+        "both are in one commit",
+    "delivery:Settings.test.change:const:8#1":
+        "a longer random id: nothing depends on its length",
+    "delivery:failing:const:0#1":
+        "both are fewer than the three that count",
+    "delivery:message:const:16#1":
+        "a longer random id: nothing depends on its length",
+    "delivery:Sender.__init__:const:0#1":
+        "set at the first look, before it is used",
+    "delivery:Sender.__init__:const:0.0#1":
+        "set at the first look; before it, a steady clock that is past its first second",
+    "delivery:Sender.tick:const:0.0#1":
+        "a steady clock is past its first second",
+    "delivery:Sender.tick:const:0.0#2":
+        "a steady clock is past its first second",
+    "delivery:Sender.tick:cmp:0 <= ago < self._pause()#2":
+        "at that instant the wait is over either way",
+    "delivery:Sender.tick:guard:if not conf['enabled']:     return#1":
+        "nothing is due then, and switching on begins afresh",
+    "delivery:Sender._due:const:2#1":
+        "some seconds more of slack",
+    "delivery:Sender._due:const:2#2":
+        "some seconds more of slack",
+    "delivery:Sender._due:cmp:parse_ts(start['since']) > now#1":
+        "they differ in one microsecond",
+    "delivery:Sender._pause:const:10#1":
+        "the longest pause is reached long before",
+    "delivery:Sender._may_say_fault:ret:return False#1":
+        "the callers ask whether it is true, and None is not",
+    "delivery:Sender._know:ret:return False#1":
+        "the callers ask whether it is true, and None is not",
     "alertrules:check:const:7#1":
         "there are 7 days, and a day that is given twice is refused",
     "alertrules:in_hours:ret:return False#1":

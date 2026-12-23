@@ -17,6 +17,7 @@ happened in the last `LATE_H` hours. A receipt ahead of now (core's clock was se
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 from contextlib import contextmanager
@@ -27,11 +28,13 @@ from zoneinfo import ZoneInfo
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES, ZONE, redact
 
-from .attention import without_node_times
+from .attention import Attention, without_node_times
 from .problems import past_problems, readable_from
 from .service import CoreService, sort_key
 from .storagewatch import current_issues
 
+DELIVERY_KEY, DELIVERY_STATE_KEY = "alert_delivery", "alert_delivery_state"  # rows of `settings`, see delivery.py
+OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")  # never for a viewer
 KEY = "alert_rules"  # row of `settings`: {"rules": [...], "quiet": [start, end] or null}
 MAX_RULES = 20
 # kinds that say something happened. The others are measurements and reports sent all the time: each would match.
@@ -211,6 +214,7 @@ class AlertRules:
                 return None
             else:
                 rules[at] = saved
+                self._restart_delivery(rule_id, wall)
             return "alert.rule_added" if at is None else "alert.rule_changed", {"by": actor, **saved}
 
         self._change(wall, change)
@@ -222,9 +226,47 @@ class AlertRules:
             if len(left) == len(state["rules"]):
                 raise KeyError(rule_id)
             state["rules"] = left
+            self._forget_delivery(rule_id)
             return "alert.rule_removed", {"by": actor, "id": rule_id}
 
         self._change(wall, change)
+
+    def problems_stored(self) -> dict[str, str]:
+        """Every problem on core's list, also what is ignored, in maintenance or not shown for another reason: its id,
+        and a key that tells it from an earlier or later one of the same kind."""
+        return {i: hashlib.sha256(f"{i}\0{first}".encode()).hexdigest()[:16]
+                for i, first in self.db.execute("SELECT issue_id, first_seen FROM attention_issues")}
+
+    def delivery_start(self, wall: datetime) -> dict[str, Any]:
+        """From when on a rule is sent, and which problems stood already."""
+        return {"since": format_ts(wall), "stood": sorted(self.problems_stored().values())}
+
+    def _restart_delivery(self, rule_id: str, wall: datetime) -> None:
+        """A changed rule is sent for what comes from now on."""
+        row = self.db.execute("SELECT value FROM settings WHERE key=?", (DELIVERY_KEY,)).fetchone()
+        held = json.loads(row[0]) if row else {}
+        if rule_id in held.get("rules", ()):
+            held["rules"][rule_id] = self.delivery_start(wall)
+            self.db.execute(self.core.storage.upsert_setting_sql, (DELIVERY_KEY, json.dumps(held, sort_keys=True)))
+
+    def _forget_delivery(self, rule_id: str) -> None:
+        """What delivery holds of a rule goes with the rule, in the same commit."""
+        for key in (DELIVERY_KEY, DELIVERY_STATE_KEY):
+            row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            held = json.loads(row[0]) if row else {}
+            if rule_id in held.get("rules", ()):
+                del held["rules"][rule_id]
+                self.db.execute(self.core.storage.upsert_setting_sql, (key, json.dumps(held, sort_keys=True)))
+
+    def _note_quiet(self, quiet: list[int] | None, wall: datetime) -> None:
+        """What was in quiet hours is not sent because they are changed: delivery keeps which held until when."""
+        row = self.db.execute("SELECT value FROM settings WHERE key=?", (DELIVERY_KEY,)).fetchone()
+        if row is None:
+            return
+        held = json.loads(row[0])
+        kept = [s for s in held.get("quiet", []) if wall - parse_ts(s[0]) < timedelta(hours=2 * LATE_H)][-49:]
+        held["quiet"] = [*kept, [format_ts(wall), quiet]]
+        self.db.execute(self.core.storage.upsert_setting_sql, (DELIVERY_KEY, json.dumps(held, sort_keys=True)))
 
     def set_quiet(self, value: Any, wall: datetime, actor: str) -> None:
         quiet = check_quiet(value)
@@ -232,6 +274,7 @@ class AlertRules:
         def change(state: dict) -> tuple[str, dict] | None:
             if state["quiet"] == quiet:
                 return None
+            self._note_quiet(state["quiet"], wall)
             state["quiet"] = quiet
             return "alert.quiet_changed", {"by": actor, "quiet": quiet}
 
@@ -456,9 +499,10 @@ class AlertRules:
             held[node, sensor] = bool(newest) and all(n and n[0] for n in newest)
         return held[node, sensor]
 
-    def _issues(self, now: datetime, viewer: bool) -> list[dict[str, Any]]:
+    def _issues(self, now: datetime, viewer: bool, *, stored: bool = False) -> list[dict[str, Any]]:
+        """`stored`: the list as core last stored it, for a caller that only reads."""
         held: dict = {}
-        groups = current_issues(self.core, now)
+        groups = Attention(self.core).current(now, evaluate=False) if stored else current_issues(self.core, now)
         return [{**i, "simulated": self._simulated(i, held, viewer)}
                 for g in (without_node_times(groups) if viewer else groups) for i in g["issues"]]
 
@@ -516,6 +560,25 @@ class AlertRules:
                     "rule": rule["id"], "count": len(found), "simulated": sum(e.synthetic for e in found),
                     "latest": found[-1].ts, "zones": sorted({e.zone for e in found if e.zone}),
                     "keys": [e.id for e in sorted(found, key=lambda e: -e.row)[:KEYS]]})
+        return out
+
+    def unsent(self, rules: list[dict], since: dict[str, datetime], until: datetime, now: datetime,
+               tz: ZoneInfo) -> dict[str, list]:
+        """For delivery (ADR-0028), which holds the snapshot: by rule id what a viewer may see of the events that
+        arrived from `since` to `until`, or of the problems that stand, ignored ones included."""
+        shown, _ = self._zones(now, True) if any(r["kind"] == "activity" for r in rules) else (None, set())
+        issues = self._issues(now, True, stored=True) if any(r["kind"] == "system" for r in rules) else []
+        first, last, clock = min(since.values()), sort_key(format_ts(until)), site_clock(tz)
+        events = [e for e in self._events(rules, first - timedelta(hours=LATE_H), format_ts(first)[:19])
+                  if sort_key(e.received) < last]
+        out: dict[str, list] = {}
+        for rule in rules:
+            if rule["kind"] == "system":
+                out[rule["id"]] = [i for i in issues if self._covers(rule, i["severity"])]
+            else:
+                begun = sort_key(format_ts(since[rule["id"]]))
+                out[rule["id"]] = [e for e in self._matching(rule, events, clock, shown)
+                                   if sort_key(e.received) >= begun]
         return out
 
     def past(self, since: datetime, now: datetime, tz: ZoneInfo, *, viewer: bool,

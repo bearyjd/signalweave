@@ -52,7 +52,7 @@ ATTENTION_CAUSES = frozenset({
 # Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
 # their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
 ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", "events_lost", "spool_damaged",
-                             "node_storage", "server_storage", "disk_low"})
+                             "node_storage", "server_storage", "disk_low", "alert_delivery"})
 # what a node says about its own store of undelivered events (`node.status.spool_fault`)
 SPOOL_STATES = frozenset({"ok", "full", "unwritable", "damaged"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})

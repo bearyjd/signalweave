@@ -33,7 +33,7 @@
       <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div>
       <details id="alertbox"><summary>Saved alerts <span id="alertsummary" class="muted"></span></summary>
         <p class="muted">While this page is open and someone is signed in, a rule that matches shows a banner on every view.
-          Nothing is sent anywhere. Hours and days are those of the site (<span id="alertsite"></span>).</p>
+          Rules are sent to a phone or another system only if that is set up below. Hours and days are those of the site (<span id="alertsite"></span>).</p>
         <ul id="alertlist"></ul>
         <p id="alertquietnow" class="muted"></p>
         <p><button id="alertadd" type="button" hidden>Add a rule</button></p>
@@ -63,6 +63,27 @@
           <label>until <input id="alertquietend" type="time" value="07:00" required></label>
           <button id="alertquietsave" class="quiet">Save quiet hours</button>
         </form>
+        <div id="delivery" hidden>
+          <h3>Send alerts</h3>
+          <p class="muted">The server can also send alerts to one address on this site's own network, such as a Home Assistant webhook or an ntfy
+            server, also when no page is open. A message says what happened, in which zone, how often and when. What was sent cannot be
+            taken back: a deletion or a mask does not reach it. A server that is off sends nothing.</p>
+          <p id="deliverystate" role="status"></p>
+          <div id="deliveryrules" class="row" role="group" aria-label="Rules that are sent"></div>
+          <form id="deliveryform" class="row" autocomplete="off" hidden>
+            <label>Address <input id="deliveryaddress" type="text" size="44" maxlength="500" spellcheck="false" autocomplete="off"></label>
+            <label>Token <input id="deliverytoken" type="password" maxlength="512" autocomplete="new-password"></label>
+            <label><input id="deliverynotoken" type="checkbox"> No token</label>
+            <label>Format <select id="deliveryformat"><option value="json">JSON (Home Assistant, Node-RED)</option><option value="text">Text (ntfy)</option></select></label>
+            <label><input id="deliveryon" type="checkbox"> Send alerts</label>
+            <button id="deliverysave">Save</button> <button id="deliverytest" type="button" class="quiet">Send a test</button>
+            <button id="deliveryremove" type="button" class="quiet">Remove the address</button>
+            <p class="muted">The path of the address and the token are secrets: they are not shown again. A new address needs its token
+              again. Over http:// others on the network could read them and the messages. A test tells only that the receiver answered:
+              look there whether the message arrived.</p>
+          </form>
+          <p id="deliverymsg" class="error" role="alert"></p>
+        </div>
         <h3>Alert history</h3>
         <p class="muted">What the rules, as they are now, match in the stored data, also from when nobody was looking and from before a rule
           was saved. Nothing extra is kept: an entry goes when its events are deleted or expire. For system problems that are over, sensor

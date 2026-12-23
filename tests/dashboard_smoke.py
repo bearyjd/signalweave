@@ -875,7 +875,8 @@ print(seq)
 
 
 ALERTS_LEFT = """() => ["alertbanners", "alertsummary", "alertlist", "alertmsg", "alertquietnow", "alertpast",
-  "alertpastnote", "alertsite", "alertzone", "alerttype"].filter((id) => document.getElementById(id).textContent)"""
+  "alertpastnote", "alertsite", "alertzone", "alerttype",
+  "deliverystate", "deliveryrules", "deliverymsg"].filter((id) => document.getElementById(id).textContent)"""
 
 
 def banner_texts(page) -> list[str]:
@@ -1006,6 +1007,7 @@ def saved_alerts(page, tab, arrivals: int) -> None:
         page.click("#alertcancel")
     page.set_viewport_size({"width": 1100, "height": 900})
 
+    delivery_settings(page)
     failing = [500]
     page.route("**/api/alerts", lambda route: route.fulfill(status=failing[0], content_type="application/json",
                                                             body='{"detail": "broken"}'))
@@ -1019,6 +1021,52 @@ def saved_alerts(page, tab, arrivals: int) -> None:
     expect(page.locator("#alertbanners .error")).to_have_count(0, timeout=15000)
     new_match(page, tab)
     page.click("#alertbox > summary")
+
+
+def delivery_settings(page) -> None:
+    """The address is made up and sending stays off, so nothing is sent from here."""
+    if answers(page, "/api/alerts/delivery")["configured"]:
+        not_run("sending alerts: the settings", "this server has an address already")
+        return
+    state = page.locator("#deliverystate")
+    expect(state).to_contain_text("No alert is sent anywhere", timeout=15000)
+    check("sending alerts: without an address there is nothing to choose, test or remove",
+          page.locator("#deliveryrules label").count() == 0 and page.locator("#deliverytest").is_hidden()
+          and page.locator("#deliveryremove").is_hidden())
+    page.fill("#deliveryaddress", "http://8.8.8.8/hook")
+    page.click("#deliverysave")
+    expect(page.locator("#deliverymsg")).to_contain_text("Not done")
+    check("sending alerts: an address on the internet is refused, and what was typed stays",
+          "own network" in page.inner_text("#deliverymsg") and page.input_value("#deliveryaddress") == "http://8.8.8.8/hook")
+    page.fill("#deliveryaddress", "http://192.168.77.77:8123/api/webhook/smokesecret")
+    page.fill("#deliverytoken", "smoketoken")
+    page.click("#deliverysave")
+    expect(state).to_contain_text("Switched off: nothing is sent to http://192.168.77.77:8123.")
+    fields = page.input_value("#deliveryaddress") + page.input_value("#deliverytoken")
+    check("sending alerts: the path and the token are not shown again",
+          fields == "" and "smokesecret" not in page.content() and "smoketoken" not in page.content(), fields)
+    page.locator("#deliveryrules input").first.check()
+    expect(page.locator("#deliveryrules input").first).to_be_checked()
+    check("sending alerts: a chosen rule is stored", len(answers(page, "/api/alerts/delivery")["rules"]) == 1)
+    for width in (1100, 390):
+        page.set_viewport_size({"width": width, "height": 800})
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"sending alerts: it fits {width}px", over <= 0, over)
+        snapshot(page, f"alerts-delivery-{width}")
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.fill("#deliverytoken", "meant-for-the-first")
+    page.check("#deliveryon")
+    status = page.evaluate("""async () => (await api("/api/alerts/delivery", { method: "PUT", body: JSON.stringify({
+      address: "http://192.168.77.78:8123/other", token: null, format: "json", enabled: false,
+      version: (await api("/api/alerts/delivery")).version }) })).configured""")
+    expect(state).to_contain_text("http://192.168.77.78:8123", timeout=30000)
+    check("sending alerts: what was entered for one address is not kept when another admin sets a different one",
+          status and page.input_value("#deliverytoken") == "" and not page.is_checked("#deliveryon")
+          and "cleared" in page.inner_text("#deliverymsg"), page.inner_text("#deliverymsg"))
+    page.once("dialog", lambda d: d.accept())
+    page.click("#deliveryremove")
+    expect(state).to_contain_text("No alert is sent anywhere")
+    check("sending alerts: the address can be removed", not answers(page, "/api/alerts/delivery")["configured"])
 
 
 def new_match(page, tab) -> None:
@@ -2797,6 +2845,7 @@ def main() -> None:
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
                     (500, "/api/alerts"),  # made up by saved_alerts
+                    (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),
                     (404, "/api/preview/detections")}  # made up by the boxes check; a slow machine sees a late repeat
         unexpected = sorted(set(bad_responses) - expected)

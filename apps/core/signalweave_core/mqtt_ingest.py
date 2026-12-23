@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from signalweave_events import parse_ts
 from signalweave_events.commands import COMMAND_VERSION, MIN_KEY_LENGTH, sign
 
-from . import homeassistant, privacy_surface
+from . import delivery, homeassistant, privacy_surface
 from .advisories import disk_warn_bytes
 from .attention import Attention
 from .attention import reference as attention_reference
@@ -203,6 +203,11 @@ def run() -> None:
     c.connect(env.get("SW_MQTT_HOST", "mqtt"), int(env.get("SW_MQTT_PORT", "1883")),
               clean_start=False, properties=props)
     stop: list[int] = []
+    db_path, profile = env.get("SW_DB_PATH", "/data/core.db"), env.get("SW_PROFILE", "production")
+    alerts = delivery.start(lambda: CoreService(db_path, profile=profile, backfill=False),
+                            ZoneInfo(env.get("SW_TIMEZONE") or "UTC"), fault=lambda: watch.fault,
+                            cafile=env.get("SW_MQTT_CAFILE"), ports=env.get("SW_OWN_PORTS", ""),
+                            names=("mqtt", "core", "api", "edge", "prometheus", env.get("SW_MQTT_HOST", "mqtt")))
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     next_sweep = next_publish = next_commands = next_attention = 0.0
     home_assistant = env.get("SW_HOMEASSISTANT") == "1"
@@ -248,6 +253,7 @@ def run() -> None:
                 c.reconnect()
             except OSError:
                 pass
+    alerts.set()
     c.disconnect()
     sys.exit(0)
 
