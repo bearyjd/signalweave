@@ -805,7 +805,8 @@ settings file, add `--project` and `--env-file`.
 Exit status 0: done. 1: refused, failed or interrupted, and the server is as it was. 3: the server needs a person; the last lines say why.
 Ctrl-C, SIGTERM or a lost SSH session at any moment ends in one of these three: a signal is acted on only between two commands, and never
 cuts short a way back that has begun. "The server is as it was" is printed only after the containers and the settings file were compared
-with those from before. An edge or broker that ran in the same stack has to run again too; otherwise an upgrade goes back, and a restore or
+with those from before, and core and the dashboard are healthy again if they were. If more than one thing goes wrong, the last lines
+name each of them, and a server that is not healthy after it was started again always means status 3. An edge or broker that ran in the same stack has to run again too; otherwise an upgrade goes back, and a restore or
 rollback ends with status 3.
 
 ### Back up
@@ -844,7 +845,7 @@ A restore goes into a project, secrets directory and settings file that do not e
 3. On a new machine:
    `python3 scripts/server_upkeep.py restore <backup>`. Beside an existing install add `--project second --env-file second.env
    --secrets second-secrets`. If the address or the ports differ, add `--bind <address>`, `--mqtt-port`, `--api-port`. The image that made
-   the backup is used if it is there, otherwise one is built from the source tree.
+   the backup is used if it is there, also if its name was given to another one since; otherwise one is built from the source tree.
    **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
    `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
@@ -896,7 +897,8 @@ of the new version may have confirmed events, and the nodes have erased them. **
 
 **To go back later**, after an upgrade that looked good: `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the
 upgrade made (it printed the command). It works the same way. Before a schema change this keeps everything; after one, the settings
-and pushed zones are those of the backup, and accounts stay as they are.
+and pushed zones are those of the backup, and accounts stay as they are. Whether an edge is started with it follows the containers that
+are there; if the stack was taken down (`down`, without `-v`), it follows the backup.
 
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. It reports success only when core and the dashboard are healthy **and**

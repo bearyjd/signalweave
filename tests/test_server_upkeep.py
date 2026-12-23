@@ -1125,12 +1125,12 @@ def test_an_upgrade_that_loses_the_edge_goes_back_with_it(server):
     calls = times(1)
     server.fail["podman-compose"] = lambda h: without_an_edge(h) if calls(h) else None
     code, text = cli(server, "upgrade", "--image", NEW)
-    assert code == 1 and "edge ran before and does not run now" in text, text
+    assert code == 1 and "edge ran before or belongs to it, and does not run now" in text, text
     assert running(server) and server.services["edge"]["image"] == OLD
     server.fail["podman-compose"] = lambda h: without_an_edge(h, OLD)
     server.clock += 5
     code, text = cli(server, "upgrade", "--image", NEW)
-    assert code == 3 and "edge ran before and does not run now" in text and "server runs" not in text
+    assert code == 3 and "edge ran before or belongs to it, and does not run now" in text and "server runs" not in text
 
 
 @pytest.mark.parametrize("extra", [[], ["--no-start"]])
@@ -1163,6 +1163,272 @@ def test_a_failed_look_at_the_containers_leaves_no_empty_backup(server, monkeypa
     monkeypatch.setattr(su.Upkeep, "profile", profile)
     code, text = cli(server, "backup")
     assert code == 1 and "did not say" in text and backups(server) == [] and running(server)
+
+
+# --------------------------------------------------- what the containers, the backup and the caller say
+
+FULL_STACK = {"mqtt", "core", "api", "edge"}
+BEFORE = {  # services -> whether each runs
+    "full": dict.fromkeys(FULL_STACK, True), "server": dict.fromkeys(FULL_STACK - {"edge"}, True),
+    "edge stopped": {**dict.fromkeys(FULL_STACK, True), "edge": False}, "all stopped": dict.fromkeys(FULL_STACK, False),
+    "down": {}, "only the broker": {"mqtt": True}}
+
+
+def with_containers(h, before, image):
+    h.services = {s: {"running": runs, "image": "broker" if s == "mqtt" else image}
+                  for s, runs in BEFORE[before].items()}
+
+
+def edit_manifest(h, **changes):
+    path = backups(h)[0] / "backup.json"
+    path.write_text(json.dumps({k: v for k, v in (json.loads(path.read_text()) | changes).items() if v is not None}))
+
+
+def no_edge(h):
+    """Compose, on a machine where the edge cannot start."""
+    h.begin(OLD if h.services_wanted == OLD else NEW)
+    return 125, "Error: no such device"
+
+
+@pytest.mark.parametrize("edge", ["starts", "does not start"])
+@pytest.mark.parametrize("volume", [False, True])
+@pytest.mark.parametrize("recorded", ["full", "server", None])
+@pytest.mark.parametrize("before", BEFORE)
+def test_every_combination_for_the_edge_in_a_rollback(tmp_path, ready, before, recorded, volume, edge):
+    h = quick(tmp_path / "x", ready, 0, True)
+    assert do(h, "upgrade", "--image", NEW, "--to", h.tmp / "backups")[0] == 0
+    edit_manifest(h, profile=recorded)
+    with_containers(h, before, NEW)
+    if volume:
+        h.volumes.add("signalweave_edge-data")
+    h.clock += 5
+    h.services_wanted = OLD
+    if edge != "starts":
+        h.fail["podman-compose"] = no_edge
+    code, text = do(h, "rollback", backups(h)[0])
+    taken_down = before in ("down", "only the broker")
+    full = "edge" in BEFORE[before] or taken_down and (recorded == "full" or recorded is None and volume)
+    compose = next(a for a in h.argv[::-1] if a[0] == "podman-compose")
+    assert ("full" in compose) == full
+    if edge != "starts" and full and before != "edge stopped":
+        assert code == 3 and "edge ran before or belongs to it, and does not run now" in text, text
+        assert "--profile full up -d" in text and "Rollback complete" not in text
+    else:
+        assert code == 0 and "Rollback complete" in text and {"mqtt", "core", "api"} <= {
+            s for s, c in h.services.items() if c["running"] and c["image"] != NEW}, text
+        assert ("edge" in h.services) == (full and edge == "starts")
+        assert ("none was started" in text) == (recorded == "full" and not full)
+
+
+@pytest.mark.parametrize("volume", [False, True])
+@pytest.mark.parametrize("before", BEFORE)
+def test_a_backup_records_the_profile_and_leaves_the_containers_as_they_were(tmp_path, ready, before, volume):
+    h = quick(tmp_path / "x", ready, 0, True)
+    with_containers(h, before, OLD)
+    if volume:
+        h.volumes.add("signalweave_edge-data")
+    code, text = do(h, "backup", "--to", h.tmp / "backups")
+    assert code == 0 and {s: c["running"] for s, c in h.services.items()} == BEFORE[before], text
+    taken_down = before in ("down", "only the broker")
+    assert json.loads((backups(h)[0] / "backup.json").read_text())["profile"] == (
+        "full" if "edge" in BEFORE[before] or taken_down and volume else "server")
+
+
+@pytest.mark.parametrize("start", [True, False])
+@pytest.mark.parametrize("given", [False, True])
+@pytest.mark.parametrize("tags", ["name", "other name", "id only", "gone"])
+@pytest.mark.parametrize("recorded", ["full", "server", None])
+def test_every_combination_for_the_image_and_profile_of_a_restore(tmp_path, ready, recorded, tags, given, start):
+    h = quick(tmp_path / "x", ready, 0, True)
+    assert do(h, "backup", "--to", h.tmp / "backups")[0] == 0
+    edit_manifest(h, profile=recorded)
+    h.services = {}
+    old = h.images[OLD]
+    if tags != "name":  # the name was given to a newer image since
+        h.images[OLD] = ("5" * 64, "newer", True, None)
+    if tags in ("other name", "id only"):
+        h.images["signalweave:mine" if tags == "other name" else old[0]] = old
+    code, text = do(h, "restore", backups(h)[0], "--project", "second", "--secrets", h.tmp / "s2",
+                    *(["--image", NEW] if given else []), *([] if start else ["--no-start"]), env="new.env")
+    assert code == 0, text
+    want = "2" * 64 if given else "3" * 64 if tags == "gone" else "1" * 64
+    assert {h.images[c["image"]][0] for s, c in h.services.items() if s != "mqtt"} == {want}
+    assert h.images[su.si.read_env(h.tmp / "new.env")["SW_IMAGE"]][0] == want
+    assert any(a[1] == "build" for a in h.argv) == (tags == "gone" and not given)
+    assert ("edge" in h.services) == (recorded == "full") and running(h) == start
+
+
+def test_a_mixture_of_images_is_not_the_version_of_the_backup(tmp_path, ready):
+    h = quick(tmp_path / "x", ready, 0, False)
+    assert do(h, "upgrade", "--image", NEW, "--to", h.tmp / "backups")[0] == 0
+    h.services["core"]["image"] = OLD  # a rollback that did not finish
+    code, text = do(h, "upgrade", "--image", NEW, "--to", h.tmp / "backups")
+    assert code == 1 and "run different images" in text and "Nothing was changed" in text
+    h.clock += 5
+    assert do(h, "rollback", backups(h)[0])[0] == 0 and image_in_use(h) == OLD
+    with_containers(h, "server", OLD)
+    su.si.set_env_value(h.tmp / "signalweave.env", "SW_IMAGE", NEW)
+    code, text = do(h, "upgrade", "--image", OLD, "--to", h.tmp / "backups")
+    assert code == 0 and "already runs" in text and f"names {NEW}" in text and f"Write SW_IMAGE={OLD}" in text
+    h.clock += 5
+    assert do(h, "rollback", backups(h)[0])[0] == 0 and image_in_use(h) == OLD
+
+
+# ------------------------------------------------------------------------------------ two failures at once
+
+def ill(h):
+    """From the next start on, nothing gets healthy."""
+    def start(h):
+        for name in (OLD, NEW):
+            h.images[name] = (*h.images[name][:2], False, None)
+    h.fail["podman start"] = h.fail["podman-compose"] = start
+
+
+SECOND = {
+    "nothing": lambda h, mp: None,
+    "the server is not healthy after the restart": lambda h, mp: ill(h),
+    "podman does not start it": lambda h, mp: h.fail.update({"podman start": lambda _: (125, "Error: no")}),
+    "the leftovers cannot be removed": lambda h, mp: mp.setattr(su.shutil, "rmtree", lambda *a, **k: None),
+    "podman does not say what runs": lambda h, mp: h.fail.update({"podman start": lambda h: h.fail.update(
+        {"podman ps -a": lambda _: (125, "Error: no")})}),
+}
+FIRST = {
+    "copy of the events": ("recover /data/core.db /backup/core.db", lambda _: (1, "Refused: x.")),
+    "copy of the accounts": ("recover /data/auth.db /backup/auth.db", lambda _: (1, "Refused: x.")),
+    "check of the copy": ("verify /backup/core.db", lambda _: (1, "Refused: x.")),
+    "other contents": ("verify /backup/core.db", lambda _: (0, "4 events, audit tail abc")),
+    "stop": ("podman stop", lambda _: (125, "Error: no")),
+    "volume in use": ("podman ps -q", lambda _: (0, "someone")),
+    "disk full": ("verify /backup/auth.db", lambda _: (_ for _ in ()).throw(OSError(28, "No space left on device"))),
+    "a bug": ("verify /backup/auth.db", lambda _: (_ for _ in ()).throw(KeyError("a name"))),
+    "signal": ("recover /data/auth.db /backup/auth.db", lambda _: os.kill(os.getpid(), signal.SIGTERM)),
+}
+SAID = {"other contents": "A copy changed", "stop": "podman stop failed", "volume in use": "Something else still uses",
+        "disk full": "No space left on device", "a bug": "Failed: KeyError.", "signal": "Interrupted."}
+
+
+def well(h):
+    return all(h.services[s]["running"] and h.images[h.services[s]["image"]][2] for s in su.USING)
+
+
+@pytest.mark.parametrize("action", ["backup", "upgrade"])
+@pytest.mark.parametrize("second", SECOND)
+@pytest.mark.parametrize("first", FIRST)
+def test_two_failures_in_a_backup_are_both_said(tmp_path, ready, monkeypatch, action, first, second):
+    h = quick(tmp_path / "x", ready, 0, True)
+    word, answer = FIRST[first]
+    h.fail[word] = answer
+    with monkeypatch.context() as mp:
+        SECOND[second](h, mp)
+        code, text = do(h, action, *(["--image", NEW] if action == "upgrade" else []), "--to", h.tmp / "backups")
+    end = text[text.rindex("\n\n"):]
+    assert SAID.get(first, "Refused: x.") in end, text
+    assert {c["image"] for s, c in h.services.items() if s != "mqtt"} == {OLD}
+    assert "a name" not in text
+    if second in ("nothing", "the leftovers cannot be removed"):
+        assert well(h) and code == 1 and "ATTENTION" not in text, text
+    else:
+        assert code == 3 and "NEEDS ATTENTION" in end and "is as it was." not in text and "not healthy" in end, text
+    assert bool(backups(h)) == (second == "the leftovers cannot be removed") == ("could not be removed" in text)
+    assert not any((b / "backup.json").exists() for b in backups(h))
+
+
+@pytest.mark.parametrize("second", ["nothing", "the server is not healthy after the restart",
+                                    "podman does not start it", "podman does not say what runs"])
+@pytest.mark.parametrize("before", ["full", "server", "all stopped", "down"])
+@pytest.mark.parametrize("first", ["/check-core.db", "/check-auth.db", " carry ", "podman ps -q"])
+def test_two_failures_in_a_rollback_are_both_said(tmp_path, ready, monkeypatch, first, before, second):
+    h = quick(tmp_path / "x", ready, 0, True)
+    assert do(h, "upgrade", "--image", NEW, "--to", h.tmp / "backups")[0] == 0
+    with_containers(h, before, NEW)
+    h.clock, h.refuses = h.clock + 5, first == " carry "
+    h.fail[first] = lambda _: (1, "Snapshot failed (OSError). Check x.")
+    SECOND[second](h, monkeypatch)
+    code, text = do(h, "rollback", backups(h)[0])
+    end = text[text.rindex("\n\n"):]
+    assert "The rollback was not done" in end and ("Something else" if "ps -q" in first else "(OSError)") in end, text
+    assert su.si.read_env(h.tmp / "signalweave.env")["SW_IMAGE"] == NEW
+    if before in ("all stopped", "down"):
+        assert code == 1 and "is stopped as before" in end and not any(c["running"] for c in h.services.values()), text
+    elif second == "nothing":
+        assert code == 1 and "runs as before" in end and well(h) and image_in_use(h) == NEW, text
+    else:
+        assert code == 3 and "NEEDS ATTENTION" in end and "not healthy" in end and "runs as before" not in text, text
+
+
+@pytest.mark.parametrize("first", ["why", "logs", "stop", "check", "place", "start", "ill"])
+@pytest.mark.parametrize("bad", ["version", "health"])
+def test_a_failed_upgrade_whose_way_back_fails_too(tmp_path, ready, bad, first):
+    h = quick(tmp_path / "x", ready, 0, True)
+    h.refuses = first == "place"
+    if bad == "version":
+        h.fail["build_info"] = lambda h: (0, "version other\n") if h.services["api"]["image"] == NEW else None
+    else:
+        h.images[NEW] = (*h.images[NEW][:2], False, None)
+
+    def on_new(answer):
+        return lambda h: answer if h.services["core"]["image"] == NEW else None
+
+    def start(h):
+        if h.services["core"]["image"] != NEW:
+            return None
+        if first == "ill":
+            h.images[OLD] = (*h.images[OLD][:2], False, None)
+            return None
+        return 125, "Error: no"
+    word = {"logs": "podman logs", "stop": "podman stop", "check": "/check-core.db", "place": "who = pwd.getpwnam",
+            "start": "podman-compose", "ill": "podman-compose"}.get(first)
+    if word:
+        h.fail[word] = start if first in ("start", "ill") else on_new((1, "Snapshot failed (OSError). Check x."))
+    code, text = do(h, "upgrade", "--image", NEW, "--to", h.tmp / "backups")
+    assert "The new version is not in order: " in text and (backups(h)[0] / "backup.json").exists()
+    if first in ("why", "logs"):  # logs that cannot be kept are no reason to stay on the new version
+        assert code == 1 and image_in_use(h) == OLD and well(h) and f"the server runs {OLD} again" in text, text
+    else:
+        assert code == 3 and "NEEDS ATTENTION. Going back did not finish" in text and "again. The logs" not in text
+        assert str(backups(h)[0]) in text[text.rindex("\n\n"):], text
+
+
+@pytest.mark.parametrize("second", ["nothing", "volume", "files"])
+@pytest.mark.parametrize("first", ["secrets", "volume", "timeout", "data", "verify", "disk full", "signal"])
+def test_two_failures_in_a_restore_are_both_said(tmp_path, ready, monkeypatch, first, second):
+    h = quick(tmp_path / "x", ready, 0, True)
+    assert do(h, "backup", "--to", h.tmp / "backups")[0] == 0
+    h.services = {}
+
+    def late(h):
+        h.volumes.add("second_core-data")
+        h.volume = h.tmp / "second_core-data"
+        h.volume.mkdir()
+        return 125, "Error: no answer"
+
+    def full(_):
+        raise OSError(28, "No space left on device")
+    if first == "secrets":
+        monkeypatch.setattr(su.Upkeep, "put_secrets", lambda self, source, secrets, manifest, made: (
+            secrets.mkdir(), made.append(secrets), full(None)))
+    else:
+        h.fail.update({"volume": {"volume create": lambda _: (125, "Error: no")}, "timeout": {"volume create": late},
+                       "data": {" restore ": lambda _: (1, "Refused: x.")}, "disk full": {" restore ": full},
+                       "verify": {" verify ": lambda _: (0, "4 events, audit tail abc")},
+                       "signal": {" restore ": lambda _: os.kill(os.getpid(), signal.SIGTERM)}}[first])
+    if second == "volume":
+        h.fail["volume rm"] = lambda _: (125, "Error: no")
+    with monkeypatch.context() as mp:
+        if second == "files":
+            mp.setattr(su.shutil, "rmtree", lambda *a, **k: None)
+        code, text = do(h, "restore", backups(h)[0], "--project", "second", "--secrets", h.tmp / "s2", env="new.env")
+    said = {"secrets": "No space left", "volume": "podman volume failed", "timeout": "not known who made it",
+            "data": "Refused: x.", "verify": "not what the backup says", "disk full": "No space left",
+            "signal": "Interrupted"}[first]
+    assert said in text, text
+    made = [str(p) for p in (h.tmp / "s2", h.tmp / "new.env") if p.exists()]
+    if first != "timeout" and "second_core-data" in h.volumes:
+        made.append("second_core-data")
+    assert code == (3 if made else 1) and all(m in text for m in made), text
+    if made:
+        assert "could not be removed" in text and "Nothing of this restore is left" not in text
+    assert not h.services
 
 
 # ------------------------------------------------------------------------------------------------ the runner
