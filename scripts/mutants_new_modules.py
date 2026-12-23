@@ -46,10 +46,13 @@ class Target:
 
 TARGETS: dict[str, Target] = {
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
-                         ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py")),
+                         ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
+                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
     "problems": Target("apps/core/signalweave_core/problems.py",
-                       ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py")),
-    "history": Target("apps/core/signalweave_core/history.py", ("tests/test_event_history.py",)),
+                       ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
+                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
+    "history": Target("apps/core/signalweave_core/history.py",
+                      ("tests/test_event_history.py", "tests/test_viewer_zones.py")),
     "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
     "exporting": Target("apps/api/signalweave_api/exporting.py",
                         ("tests/test_event_history.py", "tests/test_event_export_large.py")),
@@ -72,7 +75,8 @@ TARGETS: dict[str, Target] = {
     "checklist": Target("apps/core/signalweave_core/checklist.py", ("tests/test_setup_checklist.py",)),
     "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
                               ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
-                               "tests/test_gaps_privacy_surface.py")),
+                               "tests/test_gaps_privacy_surface.py", "tests/test_event_history.py",
+                               "tests/test_viewer_zones.py")),
     "push_results": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_push_results.py", "tests/test_remote_settings.py",
                             "tests/test_gaps_push_results.py"),
@@ -132,6 +136,20 @@ EQUIVALENT: dict[str, str] = {
         "a longer text with the same beginning is not less than the shorter one either",
     "alertrules:AlertRules.past:const:1#2":
         "one group more is cut off with the others at the end",
+    "alertrules:_Report.add:cmp:row > self.last#1":
+        "no two events have one arrival number",
+    "alertrules:_newest:cmp:report.last > after#1":
+        "no two events have one arrival number",
+    "alertrules:AlertRules.zones_shown:cmp:stamp < at#1":
+        "a report stamped in the very instant of the deletion was received by then too",
+    "alertrules:AlertRules.zones_shown:const:19#2":
+        "a longer text with the same beginning is not less than the shorter one either",
+    "alertrules:AlertRules._deleted:const:19#1":
+        "a deletion in the very second from which on reports count: every report left is later",
+    "problems:_Spans.__init__:cmp:s < e#1":
+        "a span without length adds nothing",
+    "problems:_Spans.overlap:cmp:a < b#1":
+        "a span without length has nothing in it",
     "problems:<module>:const:1900#1":
         "any time before all data",
     "problems:<module>:const:1#2":
@@ -266,7 +284,15 @@ EQUIVALENT: dict[str, str] = {
         "two independent lists: the order of the two appends is not visible",
     "privacy_surface:_where:swap:clauses.append('zone=?')#1":
         "two independent lists: the order of the two appends is not visible",
-    "privacy_surface:forget:const:64#3": "a zone name is at most 32 characters (ZONE), so the cut never applies",
+    "privacy_surface:recorded_filters:const:64#3":
+        "a zone name is at most 32 characters (ZONE), so the cut never applies",
+    "privacy_surface:forget_count:bool:since or until#1": "only which index SQLite reads: the counts are the same",
+    "privacy_surface:forget_count:cmp:c.storage.name == 'sqlite'#1":
+        "only which index SQLite reads: the counts are the same",
+    "privacy_surface:forget_count:bool:(since or until) and c.storage.name == 'sqlite'#1":
+        "only which index SQLite reads: the counts are the same",
+    "privacy_surface:forget_count:if:(since or until) and c.storage.name == 'sqlite'#1":
+        "only which index SQLite reads: the counts are the same",
     "privacy_surface:forget:swap:c.db.execute(f'DELETE FROM events WHERE {where}', args)#1":
         "the delete and the audit row are one transaction and the count was taken before",
     "privacy_surface:_clock:const:0#3": "the branch above takes every step up to a week, so a positive step here is "
