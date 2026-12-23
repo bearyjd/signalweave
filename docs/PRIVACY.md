@@ -20,6 +20,7 @@ before the capability is enabled.
 | Damaged spool set aside on a node (the undelivered events in it, of any kind) | Only copy of undelivered readings | sensitive | **none: until a person deletes it** | At most ten files, mode 0600, on the node only; see Limits (ADR-0025). |
 | Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
 | Saved alert rules (event type, zone name, weekdays, hours, cooldown) and quiet hours | Banners in the open dashboard | operational | until deleted; changes also in the audit log | No free text. What matched is not stored: banners and the alert history are computed from the events on each request (ADR-0027). |
+| Which sensors have lost zone reports (node, sensor, an arrival number) | So that a late report cannot bring a masked zone back to viewers | operational | kept, also after the sensor's events are deleted | At most 1000 sensors. Not shown anywhere. No sensor data, no zone names. |
 | When the last walk test of each real camera started (node and sensor id, time) | Setup checklist | operational | the latest 64 cameras, no age limit | Nothing about what was seen: the result of a test is dropped after a day. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 
@@ -62,8 +63,8 @@ before the capability is enabled.
   what this camera saw there. In doubt the zone is hidden. Only the order in which the reports reached the server counts,
   not the node's clock: after a report without the zone, it stays hidden until the reports have named it for 2 hours, so
   that an older report that arrives late cannot bring it back. A zone that is new, renamed or no longer masked therefore
-  appears to viewers after about 2 hours. After a deletion that took zone reports, all zones wait as long, counted from
-  the last report that was deleted. Nothing of a forgotten node's zones is shown. In saved alerts, operators see the zones
+  appears to viewers after about 2 hours. After zone reports of a camera were deleted or have expired, all its zones wait
+  as long, counted from the last report that is gone, also if nothing of the camera is left. Nothing of a forgotten node's zones is shown. In saved alerts, operators see the zones
   of the newest report by the node's clock. Their map marks the zones as not certain while the reports contradict each
   other.
 - A viewer's list of system problems that are over is read from the sensors' health reports only. The node's status

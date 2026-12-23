@@ -578,11 +578,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """Each node's last report about itself; null fields mean it never reported."""
         return c.node_status(reference(c), arrived_by=now())
 
-    def previous_settings(c: CoreService, node: str, settings: dict) -> dict | None:
+    def previous_settings(c: CoreService, node: str, settings: dict, reading: dict) -> dict | None:
         """What the node had before this push (its last report, overlaid with its own applied commands that the
         report may not show yet), in the same vocabulary, so that the push can be reverted. None if any part is
         unknown: never reported, a camera with no zones (a push cannot make zones empty), or an earlier command
-        on the same sensors still waiting (it may yet be refused or expire, so what the node has is not known)."""
+        on the same sensors still waiting (it may yet be refused or expire, so what the node has is not known).
+        `reading`: of the zones, the one that was checked."""
         if c.pending_touches(node, settings):
             return None
         prev: dict = {}
@@ -594,7 +595,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 return None
             prev.setdefault("adapters", {})[sensor] = {"enabled": enabled[sensor]}
         reported: dict[str, list] = {}
-        for z in current_zones(c):
+        for z in current_zones(c, reading):
             if z["node_id"] == node:
                 reported.setdefault(z["sensor_id"], []).append({"name": z["zone"], "polygon": z["polygon"]})
         reported.update({s: zs for s, zs in sent["zones"].items() if s in reported})
@@ -638,11 +639,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         unknown = sorted((set(settings.get("adapters", {})) | set(settings.get("zones", {}))) - known)
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
+        def replaced() -> dict | None:
+            return previous_settings(c, node, settings, certain_zones(c, node, settings.get("zones", {})))
         try:
-            out = {"seq": c.queue_command(node, settings, now(), who["name"],
-                                          previous=previous_settings(c, node, settings),
-                                          guard=lambda: certain_zones(c, node, settings.get("zones", {}))),
-                   "state": "pending"}
+            out = {"seq": c.queue_command(node, settings, now(), who["name"], previous=replaced), "state": "pending"}
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
         # Only said, never enforced: acting on a report that may be out of date could lock an admin out.
@@ -852,12 +852,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 cmd["waiting_s"] = max(0, int((at - parse_ts(cmd["issued"])).total_seconds()))
         return out
 
-    def current_zones(c: CoreService) -> list[dict]:
+    def current_zones(c: CoreService, reading: dict | None = None) -> list[dict]:
         # Only the newest report of each camera, and only recent ones: a zone that was removed, masked or
         # replaced must not linger. `uncertain`: which report is the newest is not known, so these may not be its zones.
+        # `reading`: what `zones_described` gave, if the caller has it already.
+        reading = AlertRules(c).zones_described(reference(c)) if reading is None else reading
         forgotten, out = c.forgotten_nodes(), []
-        rows = sorted((node, sensor, e["zone"], certain, e)
-                      for (node, sensor), (zones, certain) in AlertRules(c).zones_described(reference(c)).items()
+        rows = sorted((node, sensor, e["zone"], certain, e) for (node, sensor), (zones, certain) in reading.items()
                       if node not in forgotten for e in zones)
         for node, sensor, name, certain, e in rows:
             flat = e["metadata"]["polygon"]
@@ -868,8 +869,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                         **({} if certain else {"uncertain": True})})
         return out
 
-    def certain_zones(c: CoreService, node: str, sensors: list[str] | dict) -> None:
-        """409 if it is not certain which zones one of these cameras has now."""
+    def certain_zones(c: CoreService, node: str, sensors: list[str] | dict) -> dict:
+        """409 if it is not certain which zones one of these cameras has now. The reading that says so: use what is in
+        it, because another report may have come since."""
         said = AlertRules(c).zones_described(reference(c))
         for sensor in sorted(sensors):
             if not said.get((node, sensor), ([], True))[1]:
@@ -877,6 +879,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                          "changed or tested. Wait for its next report (at most an hour) or restart the "
                                          "edge, then start again. If the node's clock is or was wrong, correct it; "
                                          "then this takes two hours.")
+        return said
 
     @app.get("/api/zones")
     def zones(who=Depends(operator), c: CoreService = Depends(core)):
@@ -889,9 +892,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """The closed list of ready-made zone shapes the editor offers (a starting point, adjusted by hand)."""
         return [{"name": n, "polygon": p} for n, p in ZONE_PRESETS.items()]
 
-    def walk_reported(c: CoreService) -> dict[tuple[str, str], list[str]]:
+    def walk_reported(c: CoreService, reading: dict | None = None) -> dict[tuple[str, str], list[str]]:
         out: dict[tuple[str, str], list[str]] = {}
-        for z in current_zones(c):
+        for z in current_zones(c, reading):
             out.setdefault((z["node_id"], z["sensor_id"]), []).append(z["zone"])
         return out
 
@@ -910,10 +913,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.post("/api/walktests")
     def walktest_start(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         node, sensor = camera_of(body)
-        names = walk_reported(c).get((node, sensor))
+        names = walk_reported(c, certain_zones(c, node, [sensor])).get((node, sensor))
         if not names:
             raise HTTPException(404, "that camera reports no zones")
-        certain_zones(c, node, [sensor])
         WalkTests(c).start(node, sensor, names, reference(c), who["name"], now())
         return {"tests": WalkTests(c).results(reference(c), walk_reported(c)), "note": WALK_NOTE,
                 "walk_seconds": WALK_SECONDS}

@@ -254,11 +254,11 @@ class AlertRules:
             by_time[ts].add(zone, row, received)
         return out
 
-    def _seen_zones(self, start: datetime, reports: dict) -> set[tuple[str, str, str]]:
+    def _seen_zones(self, start: datetime, reports: dict, hidden: str = "-") -> set[tuple[str, str, str]]:
         """(node, sensor, zone) of the sensors that have no zones to report (a door contact), by their events, and only
         where a zone report from before the event would still be stored. What a camera saw never counts: once its last
-        reports have expired it would bring a masked zone back."""
-        others = [t for t in ACTIVITY_TYPES if not t.startswith("vision.")]
+        reports have expired it would bring a masked zone back. Nor does a type that starts with `hidden`."""
+        others = [t for t in ACTIVITY_TYPES if not t.startswith(("vision.", hidden))]
         marks = ", ".join("?" * len(others))
         zoned = {key for key, by_time in reports.items() if any(r.zones for r in by_time.values())}
         return {(node, sensor, zone) for node, sensor, zone in self.db.execute(
@@ -291,24 +291,21 @@ class AlertRules:
     def zones_shown(self, now: datetime) -> set[tuple[str, str, str]]:
         """(node, sensor, zone) whose events a viewer may know of: stricter than `zones_in_use`, because a masked zone
         must not come back when the edge's clock was set, or when what it had kept arrives late. Only the order in which
-        core received the reports counts. After one that does not name the zone (or may not have: one that was deleted)
-        the zone is hidden until the reports have named it for `HELD`: an edge that delivers old reports for so long has
-        delivered a current one too. Nothing of a forgotten node is shown."""
+        core received the reports counts. After one that does not name the zone (or may not have: one that is gone) the
+        zone is hidden until the reports have named it for `HELD`: an edge that delivers old reports for so long has
+        delivered a current one too. Only a camera of which core has every report that ever came is shown at once.
+        No event that a viewer is not told of has a part in it, or a zone that vanishes would tell of it. Nothing of a
+        forgotten node is shown."""
         start = self._zones_from(now)
-        reports = self._reports(start, arrived=True)
-        out, deleted = self._seen_zones(start, reports), self._deleted(start) if reports else []
+        reports = self._reports(start, arrived=True)  # before what is gone, or a deletion in between would go unseen
+        out, gone = self._seen_zones(start, reports, "presence."), self.core.zone_reports_gone()
         for (node, sensor), by_time in reports.items():
             listed = sorted(by_time.values(), key=lambda r: r.last)
-            if not listed[-1].zones or not self._reporting(node, sensor, max(by_time)):
+            if not listed[-1].zones or self._overdue(node, sensor, max(by_time), listed[-1].received):
                 continue
-            (first,), (last,) = (self.db.execute(
-                f"SELECT received_at FROM events WHERE node_id=? AND sensor_id=? ORDER BY rowid{way} LIMIT 1",
-                (node, sensor)).fetchone() for way in ("", " DESC"))
-            if parse_ts(last) - parse_ts(listed[-1].received) > REPORT_LAG:  # one was due by core's clock
-                continue
-            left = [r for r in listed if not self._may_follow(deleted, r)]
-            # core knew the camera before the first report that is left: what others said is gone
-            known = len(left) < len(listed) or parse_ts(listed[0].began) - parse_ts(first) > REPORT_LAG
+            missing = gone(node, sensor)
+            left = [r for r in listed if missing is None or r.first > missing]
+            known = missing is not None or self._reported_before(node, sensor, listed[0].began)
             for zone in listed[-1].zones:
                 lacking = max((r.last for r in left if zone not in r.zones), default=0)
                 if not (lacking or known) or _held([r for r in left if r.first > lacking]):
@@ -316,31 +313,29 @@ class AlertRules:
         forgotten = self.core.forgotten_nodes()
         return {z for z in out if z[0] not in forgotten}
 
-    def _deleted(self, start: datetime) -> list[tuple[int | None, str, bool]]:
-        """(arrival number up to which zone reports may be missing, when, whether of simulated events only) of the
-        deletions from `start` on that took one. Older records do not have the number, and say less of the type."""
-        out = []
-        for at, detail in self.db.execute("SELECT at, detail FROM audit WHERE kind='data.deleted' AND at>=?",
-                                          (format_ts(start)[:19],)):
-            d = json.loads(detail)
-            if (d["zone_reports"] is not None if "zone_reports" in d else
-                    d["removed"] and (isinstance(d["prefix"], bool) or d["prefix"] in ZONE_REPORTS)):
-                out.append((d.get("zone_reports"), at, "simulated_only" in d))
-        return out
+    def _overdue(self, node: str, sensor: str, newest: str, received: str) -> bool:
+        """Whether a health report of the sensor shows, by either clock, that a report of its zones was due: it is
+        stamped so long after the `newest` one, or came so long after the last was `received`."""
+        due = sort_key(format_ts(parse_ts(newest) + REPORT_LAG))
+        if self.db.execute("SELECT 1 FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
+                           "AND ts>? LIMIT 1", (node, sensor, due)).fetchone():
+            return True
+        last = self.db.execute("SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND "
+                               "event_type='sensor.health' ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
+        return last is not None and parse_ts(last[0]) - parse_ts(received) > REPORT_LAG
 
-    @staticmethod
-    def _may_follow(deleted: list[tuple[int | None, str, bool]], report: _Report, simulated: bool = True) -> bool:
-        """Whether a deleted zone report may have come after this one."""
-        return any((report.began[:19] <= at[:19] if row is None else report.first <= row) and (simulated or not only)
-                   for row, at, only in deleted)
+    def _reported_before(self, node: str, sensor: str, began: str) -> bool:
+        """Whether the sensor sent health reports long before the first report of its zones."""
+        first = self.db.execute("SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND "
+                                "event_type='sensor.health' ORDER BY rowid LIMIT 1", (node, sensor)).fetchone()
+        return first is not None and parse_ts(began) - parse_ts(first[0]) > REPORT_LAG
 
-    def _said(self, node: str, sensor: str, report: _Report) -> tuple[dict[str, dict], bool]:
-        """(the zone events of a report, whether it is simulated)"""
-        rows = [(json.loads(body), bool(synthetic)) for body, synthetic in self.db.execute(
-            "SELECT body, synthetic FROM events WHERE node_id=? AND sensor_id=? AND ts=? AND event_type IN "
+    def _said(self, node: str, sensor: str, report: _Report) -> dict[str, dict]:
+        """The zone events of a report."""
+        rows = [json.loads(body) for (body,) in self.db.execute(
+            "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND ts=? AND event_type IN "
             "('sensor.zones', 'sensor.adapter') ORDER BY rowid", (node, sensor, report.ts))]
-        return ({e["zone"]: e for e, _ in rows if e["event_type"] == "sensor.zones" and e["zone"]},
-                any(synthetic for _, synthetic in rows))
+        return {e["zone"]: e for e in rows if e["event_type"] == "sensor.zones" and e["zone"]}
 
     def _fast(self, start: datetime) -> set[str]:
         """Nodes of which core has put off events stamped too far ahead. What they stamped then may come at any time."""
@@ -356,18 +351,18 @@ class AlertRules:
         as it came last. A camera silent for `REPORT_LAG` by both clocks has none."""
         start, since = self._zones_from(now), now - REPORT_LAG
         reports, out = self._reports(start, arrived=True), {}
-        deleted, fast = (self._deleted(start), self._fast(start)) if reports else ([], set())
+        gone, fast = self.core.zone_reports_gone(), self._fast(start) if reports else set()
         for (node, sensor), by_time in reports.items():
             listed = sorted(by_time.values(), key=lambda r: r.last)
             last, newest = listed[-1], by_time[max(by_time)]
-            zones, simulated = self._said(node, sensor, last)
+            zones, missing = self._said(node, sensor, last), gone(node, sensor) or 0
 
             def shapes(events: dict[str, dict]) -> dict[str, list]:
                 return {zone: e["metadata"]["polygon"] for zone, e in events.items()}
             right = redact(node)[:64] not in fast and all(parse_ts(r.ts) - parse_ts(r.received) <= LIVE for r in listed)
             certain, same = False, []
             for r in reversed(listed):  # as far back as it takes, while they say the same as the last
-                if self._may_follow(deleted, r, simulated) or shapes(self._said(node, sensor, r)[0]) != shapes(zones):
+                if r.first <= missing or shapes(self._said(node, sensor, r)) != shapes(zones):
                     break
                 same.append(r)
                 certain = (right and r is newest and parse_ts(r.received) - parse_ts(r.ts) <= LIVE) or _held(same[::-1])
@@ -378,7 +373,7 @@ class AlertRules:
             elif not certain:
                 about = [r for r in listed if parse_ts(last.received) - parse_ts(r.received) <= HELD]
                 zones = {zone: e for r in ([newest] if newest not in about else []) + about
-                         for zone, e in self._said(node, sensor, r)[0].items()}
+                         for zone, e in self._said(node, sensor, r).items()}
             out[node, sensor] = list(zones.values()), certain
         return out
 

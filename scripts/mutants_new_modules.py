@@ -145,10 +145,6 @@ EQUIVALENT: dict[str, str] = {
         "None is as false, and nothing else is asked of it",
     "alertrules:AlertRules._reports:const:19#1":
         "7 days ago to the second: it matters only for a report of that very second",
-    "alertrules:AlertRules._deleted:const:19#1":
-        "7 days ago to the second: it matters only for a deletion of that very second",
-    "alertrules:AlertRules._may_follow:const:19#2":
-        "a longer text with the same beginning is not less than the shorter one either",
     "alertrules:AlertRules._said:bool:e['event_type'] == 'sensor.zones' and e['zone']#1":
         "core refuses a zone report without a zone, and a description has none",
     "alertrules:AlertRules._fast:const:19#1":

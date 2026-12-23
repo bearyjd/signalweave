@@ -263,6 +263,15 @@ def sort_key(ts: str) -> str:
     return f"{head}.{frac:<06}Z".replace(" ", "0")
 
 
+GONE_KEY = "zone_reports_gone"  # in `settings`: names and arrival numbers only
+MAX_GONE = 1000  # sensors in it; beyond that, one entry for all
+
+
+def _named(node: str, sensor: str) -> tuple[str, str]:
+    """As the audit log names them, because this outlives the sensor's events."""
+    return redact(node)[:64], redact(sensor)[:64]
+
+
 class CoreService:
     def __init__(self, db_path: str = ":memory:", *, profile: str = "production",
                  retention: RetentionPolicy | None = None, check_same_thread: bool = True,
@@ -279,6 +288,10 @@ class CoreService:
             self._backfill_rollups()
             if self.storage.name == "sqlite":
                 self.db.executescript(SENSOR_INDEXES)
+            if self._gone() is None:
+                with self.db:
+                    self.storage.begin_write("audit")
+                    self._put_gone(self._gone() or self._unknown_gone())  # another process may have done it
         self.profile = profile
         self.max_future = timedelta(seconds=max_future_s)
         self._retention = retention
@@ -308,6 +321,57 @@ class CoreService:
                 self.db.execute("DELETE FROM rollup_weather")
                 self.db.execute("INSERT INTO rollup_weather " + self._rollup_from_events)
                 self.db.execute("INSERT INTO settings VALUES ('rollup_weather', '1')")
+
+    # -- zone reports that are no longer stored (ADR-0027) ------------------
+    def _gone(self) -> dict | None:
+        row = self.db.execute("SELECT value FROM settings WHERE key=?", (GONE_KEY,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _unknown_gone(self) -> dict:
+        """For a store that an older version wrote: reports of any sensor it knows may have expired, and after a
+        deletion any that came before now may be missing, also of a sensor of which nothing is left."""
+        deleted = self.db.execute("SELECT 1 FROM audit WHERE kind='data.deleted' LIMIT 1").fetchone()
+        return {"every": self._top() if deleted else None, "sensors": [
+            [*_named(*key), 0] for key in self.db.execute("SELECT DISTINCT node_id, sensor_id FROM events").fetchall()]}
+
+    def _top(self) -> int:
+        return self.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
+
+    def _put_gone(self, gone: dict) -> None:
+        """An arrival number is never above the last one in use, because SQLite gives the numbers above it again."""
+        top, every = self._top(), gone["every"]
+        sensors = {(node, sensor): min(row, top) for node, sensor, row in gone["sensors"]}
+        if len(sensors) > MAX_GONE:
+            every, sensors = max(every or 0, *sensors.values()), {}
+        new = {"every": None if every is None else min(every, top),
+               "sensors": [[*key, row] for key, row in sorted(sensors.items())]}
+        if new != self._gone():
+            self.db.execute(self.storage.upsert_setting_sql, (GONE_KEY, json.dumps(new)))
+
+    @contextmanager
+    def _noting_gone(self, filters: list[tuple[str, tuple]]) -> Iterator[None]:
+        """Around a deletion of the events that match `filters`, in its transaction: which sensors lose zone reports.
+        Which zones a camera has goes by the order in which its reports came, so a missing one matters."""
+        rows = [row for where, args in filters for row in self.db.execute(
+            f"SELECT node_id, sensor_id, MAX(rowid) FROM events WHERE ({where}) AND event_type IN "
+            "('sensor.zones', 'sensor.adapter') GROUP BY node_id, sensor_id", args).fetchall()]
+        yield
+        gone = self._gone() or self._unknown_gone()
+        last = {(node, sensor): row for node, sensor, row in gone["sensors"]}
+        for node, sensor, row in rows:
+            key = _named(node, sensor)
+            last[key] = max(last.get(key, 0), row)
+        self._put_gone({"every": gone["every"], "sensors": [[*key, row] for key, row in last.items()]})
+
+    def zone_reports_gone(self) -> Callable[[str, str], int | None]:
+        """For a sensor: the arrival number up to which zone reports of it may be missing (deleted or expired), or
+        None if core has every one that it ever had."""
+        gone = self._gone() or {"every": 0, "sensors": []}  # the API came before core, which knows more
+        last = {(node, sensor): row for node, sensor, row in gone["sensors"]}
+
+        def of(node: str, sensor: str) -> int | None:
+            return max((n for n in (gone["every"], last.get(_named(node, sensor))) if n is not None), default=None)
+        return of
 
     def verify_rollups(self) -> bool:
         """True if the stored rollups are exactly what the stored events add up to."""
@@ -563,12 +627,14 @@ class CoreService:
         return self.db.execute("SELECT 1 FROM events WHERE node_id=? LIMIT 1", (node,)).fetchone() is not None
 
     def queue_command(self, node: str, settings: dict, now: datetime, actor: str, ttl_s: int = 3600, *,
-                      previous: dict | None = None, reverts: int | None = None, guard: Any = None) -> int:
+                      previous: dict | Callable[[], dict | None] | None = None, reverts: int | None = None,
+                      guard: Callable[[], None] | None = None) -> int:
         """Record a settings command for a node; core signs and publishes it. Returns its sequence number,
         which rises with every command, and with the clock so that wiping this database cannot make
         a node refuse every later command as a replay. `previous` is what the settings were before, kept so that
         the push can be reverted (as a new command: ADR-0017); `reverts` the sequence number this command undoes;
-        `guard`, if given, runs under the write lock and may raise to stop the command (a revert's checks)."""
+        `guard`, if given, runs under the write lock and may raise to stop the command (a revert's checks).
+        So does `previous` if it is a function: what it returns is kept as what it checked."""
         reason = validate_settings(settings)
         if reason:
             raise ValueError(reason)
@@ -578,6 +644,8 @@ class CoreService:
             self.storage.begin_write("commands")
             if guard is not None:
                 guard()
+            if callable(previous):
+                previous = previous()
             pending = self.db.execute("SELECT COUNT(*), SUM(CASE WHEN node_id=? THEN 1 ELSE 0 END) "
                                       "FROM node_commands WHERE state='pending' "
                                       "AND expires>?", (node, sort_key(format_ts(now)))).fetchone()
@@ -1217,23 +1285,24 @@ class CoreService:
         with self._delete_cache():
             with self.db:
                 removed = 0
+                self.storage.begin_write("audit")
                 # SQLite can clear whole b-trees with secure_delete enabled. Prove there is no
                 # survivor under the same writer lock, including rows with unknown categories.
                 # PostgreSQL's advisory lock would not exclude ingest, so always filter there.
-                if self.storage.name == "sqlite" and policy.keys() == DEFAULT_RETENTION.keys():
-                    self.storage.begin_write("audit")
-                    predicate = " OR ".join(where for where, _ in filters)
-                    params = tuple(value for _, args in filters for value in args)
-                    survivor = self.db.execute(f"SELECT 1 FROM events WHERE NOT ({predicate}) LIMIT 1",
-                                               params).fetchone()
-                    if not survivor and self.db.execute("SELECT 1 FROM events LIMIT 1").fetchone():
-                        # DDL is transactional here. Never use executescript (implicit commit).
-                        self.db.execute("DROP TRIGGER rollup_weather_remove")
-                        removed = self.db.execute("DELETE FROM events").rowcount
-                        self.db.execute("DELETE FROM rollup_weather")
-                        self.db.execute(ROLLUP_REMOVE)
-                        filters = []
-                removed += self._delete_matching(filters)
+                with self._noting_gone(filters):
+                    if self.storage.name == "sqlite" and policy.keys() == DEFAULT_RETENTION.keys():
+                        predicate = " OR ".join(where for where, _ in filters)
+                        params = tuple(value for _, args in filters for value in args)
+                        survivor = self.db.execute(f"SELECT 1 FROM events WHERE NOT ({predicate}) LIMIT 1",
+                                                   params).fetchone()
+                        if not survivor and self.db.execute("SELECT 1 FROM events LIMIT 1").fetchone():
+                            # DDL is transactional here. Never use executescript (implicit commit).
+                            self.db.execute("DROP TRIGGER rollup_weather_remove")
+                            removed = self.db.execute("DELETE FROM events").rowcount
+                            self.db.execute("DELETE FROM rollup_weather")
+                            self.db.execute(ROLLUP_REMOVE)
+                            filters = []
+                    removed += self._delete_matching(filters)
                 # a late copy of a withdrawn device's events would be swept by its own retention, so the notice
                 # can go too
                 self.db.execute("DELETE FROM presence_withdrawals WHERE ts<?", (sort_key(format_ts(
@@ -1269,20 +1338,14 @@ class CoreService:
         with self._delete_cache():
             with self.db:
                 self.storage.begin_write("audit")
-                # which zones a camera has goes by the order of its reports, so the record says up to which arrival
-                # number some are missing (null: none is); SQLite gives the numbers above the last one left again
-                (zone_reports,) = self.db.execute(f"SELECT MAX(rowid) FROM events WHERE {where} AND event_type IN "
-                                                  "('sensor.zones', 'sensor.adapter')", args).fetchone()
-                removed = self._delete_matching([(where, tuple(args))])
-                if zone_reports is not None:
-                    (top,) = self.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()
-                    zone_reports = min(zone_reports, top)
+                with self._noting_gone([(where, tuple(args))]):
+                    removed = self._delete_matching([(where, tuple(args))])
                 if "presence.enrolled_device".startswith(prefix) and not simulated_only:
                     self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
                                     (sort_key(since), sort_key(until)))
                 self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
                                                       "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
-                                                      "removed": removed, "zone_reports": zone_reports, **out_of_reach,
+                                                      "removed": removed, **out_of_reach,
                                                       **({"simulated_only": True} if simulated_only else {})})
             self._truncate_wal_after_delete()
         return removed
