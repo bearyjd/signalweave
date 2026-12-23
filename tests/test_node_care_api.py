@@ -25,7 +25,7 @@ def world(setup):  # noqa: F811 - the imported fixture
                    synthetic=True, event_id="nc-zones", zone="Door",
                    metadata={"polygon": [0.6, 0.1, 1.0, 0.1, 1.0, 0.6, 0.6, 0.6]})
     assert core.ingest(json.dumps(e.to_dict()), z) == "accepted"
-    put(core, "edge-b", "cam", "sensor.adapter", t, {"adapter": "motion", "synthetic": True, "vision_events": True,
+    put(core, "edge-b", "cam", "sensor.adapter", z, {"adapter": "motion", "synthetic": True, "vision_events": True,
                                                      "vehicle_events": False})
     put(core, "edge-b", "tag", "presence.enrolled_device", t, {"enrollment_ref": "tablet", "present": True})
     core.close()

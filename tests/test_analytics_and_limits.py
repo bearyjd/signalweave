@@ -297,7 +297,7 @@ def test_viewers_cannot_read_zones_through_the_events_route_and_old_zones_fade(t
     for role in ("viewer", "operator"):
         store.set_user(role, pw, role)
     core, now = CoreService(db), datetime.now(timezone.utc)
-    for name, age in (("fresh", 0), ("masked-since", 5)):
+    for name, age in (("masked-since", 5), ("fresh", 0)):
         e = doc("sensor.zones", {"polygon": [0, 0, 1, 0, 1, 1]}, now - timedelta(hours=age))
         e["zone"] = name
         core.ingest(json.dumps(e), now)

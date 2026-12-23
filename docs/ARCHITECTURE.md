@@ -1039,7 +1039,13 @@ who moved where, with a retention, a deletion and an export of its own.
    newest report by the edge's clock.
    Earlier system problems are read back for a viewer from `sensor.health` alone, as if every `node.status` had expired:
    the times of those are for operators, and the end of a silence is one. The entry then says that no sensor of the node
-   was reporting, which is all that these reports show.
+   was reporting, which is all that these reports show. What stands on the list about a node or the server has no beginning
+   for a viewer, for the same reason.
+   The same zones decide what a viewer reads on every other route (`allowed` in the API). They are part of the SQL of each
+   read, before any limit, and of what a list's cursor is bound to: a mask that comes while a list is open ends that list
+   (422, load it again) instead of leaving a gap in it.
+   A deletion that may have taken a zone report (its record says up to when it reached and if it was of another type)
+   counts against every report that is not later than it.
 
 **Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
 owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or
