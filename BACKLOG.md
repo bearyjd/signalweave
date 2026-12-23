@@ -857,6 +857,14 @@
 - [x] Found and fixed in the seventh outside review: a restore claims a volume only with a random mark of its own run, stands once its settings file is
   written, and points every path that lay in the old secrets directory (such as `SW_COMMAND_KEY`) into the new one; other paths are named in the output.
   Containers of the project that do not run are named with the command to start them. Init keeps a settings file that another run made meanwhile.
+- [x] Found and fixed in the eighth outside review: a rollback keeps what it replaces in a directory that it made itself; the way back compares files with
+  what the upgrade wrote, so an edit made meanwhile stays; a backup records which settings name something in the secrets directory, and a restore moves
+  only those; init reads a settings file that was made meanwhile again and never builds over the name of a release; a rollback journal that was never
+  synced is passed over as SQLite does; printed commands quote their paths; the documented stop includes an edge beside the server.
+- [ ] First run of the upkeep commands on real containers, in this order on a throwaway project: backup, restore beside it, upgrade to a sick image, rollback
+  across a schema change. Least trusted until then: the swap of the databases in the volume, and what podman-compose leaves when `up` half fails.
+- Limit: settings that use `${VAR}` or a trailing comment are taken as plain text; there is a very short window for an edit between the last comparison of a
+  file and putting it back.
 - Limit: a secrets directory reached through a symbolic link is not recognised when a restore moves paths, only named.
 - [ ] Run `tests/server_upkeep_smoke.sh` with a rollback that needs the snapshot (hard link in the volume) and a restore (volume label).
 - [ ] A kill in the instant between moving the journal aside and replacing the database leaves the full copy only in `replaced-<time>` of the backup, which a
