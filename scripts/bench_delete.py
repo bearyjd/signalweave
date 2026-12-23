@@ -180,7 +180,7 @@ def cases(path: str, days: int) -> None:
         now = end + timedelta(days=800)
         stats = core.storage_stats()
         out[name] = [removed, digest(core, now), stats["events_by_type"], core.rain_by_bucket(format_ts(START)),
-                     hashlib.sha256(json.dumps([core.events(limit=200), core.camera_health_brief(format_ts(START)),
+                     hashlib.sha256(json.dumps([core.events(limit=200), core.events("sensor.health", limit=2000),
                                                 core.vehicles_present(end)]).encode()).hexdigest()]
 
     for name, since, until, prefix in (

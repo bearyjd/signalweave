@@ -277,17 +277,25 @@ not data. For a source whose cameras are all like that, `/api/digest` returns `n
 `dwell_median_s` null, every hour `not_measured` and one sentence that says "not measured" with the command to switch
 the detector; `/api/summary` returns `needs_detector: true`, `baseline_hour_of_week.measured: false` with no value in any cell
 (the grid shows `n/a`, "not measured" in the `aria-label`) and no unusual days. A node that does not say what it emits is not judged.
-The outage rule (the `rule` field, one place in `signalweave_analytics/spans.py`): an hour is *incomplete* when a camera
-reported failure, or sent no report for more than 30 minutes, during any part of it (a report that ends the stretch at the
-hour's first instant does not count). An incomplete hour is never called unusual, and it is left out of the typical value of
-its cell on that day only, so the other hours of the day still count (before, the whole day was left out). The daily
-"Unusual days" check still sets such days aside as before. An unusual hour is judged like a day: median and MAD of the same
-hour of the week on earlier days (floor 1), threshold 3.5. Hourly counts are small, so with a typical value of 5 or less no
-quiet hour is ever called unusual (the expected range then starts at 0); this is deliberate, not tuned on real data. The
-hour that does not exist on a spring-forward day is skipped in the history; on a fall-back day only the first pass of the
-repeated hour enters it. A node whose clock steps forward looks like a gap and its hours are marked incomplete; a step back
-changes nothing (reports are ordered by their own time). A half-hour offset change inside an hour (Lord Howe) is not handled.
-Only cameras (sensors whose id ends in `-cam`) are checked; a down node shows through its cameras. Not checked on real data.
+**Was anybody watching?** One function answers that for the summary, the digest, the unusual hours, the learning progress and the
+drift check (`signalweave_core/coverage.py`, ADR-0029, experimental). Time is *watched* between two healthy reports of a camera at most 15 minutes
+apart, *not watched* when it reported a fault, was switched off, restarted or was silent, and *not known* when nothing more was heard,
+or when the data expired, was deleted or was refused, or the node's clock was wrong. A total is watched only while all expected cameras were.
+- An hour of which any part was not watched is *incomplete*: it is never called unusual, and is left out of the typical value of its cell on
+  that day only. A day is left out if more than 15 minutes of it are missing. Today is always left out.
+- `/api/summary` and `/api/digest` carry it as `coverage`: the state, seconds watched, not watched and not known, the gaps with their reasons, and
+  when a camera's zones or software changed; the summary also by day, week, zone and hour of the week.
+- A camera is expected from its first report until an admin says it was removed (`POST /api/cameras/remove` with `node`, `sensor` and optionally
+  `at`), or its node is forgotten. **Until then a dead or renamed camera makes every total incomplete.** A camera is recognised by what it says of
+  itself or by its events, and otherwise by an id that ends in `-cam`.
+- When core starts for the first time after the upgrade it builds an index over the health reports, which stops writing for that time (7 s for
+  a synthetic year on a workstation; not measured on a Pi). The record of zone changes begins with the upgrade.
+- Give each node a right clock (NTP). Time stamped by a wrong clock counts as not known.
+
+An unusual hour is judged like a day: median and MAD of the same hour of the week on earlier days (floor 1), threshold 3.5. Hourly counts are
+small, so with a typical value of 5 or less no quiet hour is ever called unusual (the expected range then starts at 0); this is deliberate, not
+tuned on real data. The hour that does not exist on a spring-forward day is skipped in the history; on a fall-back day only the first pass of the
+repeated hour enters it. A half-hour offset change inside an hour (Lord Howe) is not handled. Not checked on real data.
 
 ### Learning progress
 Activity has a "Learning progress" card, from `/api/progress` (any signed-in role): for the unusual-days baseline
@@ -674,7 +682,7 @@ host = "172.17.0.1"        # gpsd on the host
 
 [[adapter]]
 type = "camera"
-id = "cam"                 # ids ending "-cam" are used to judge data completeness
+id = "cam"                 # an id ending in "-cam" is taken for a camera before it says so itself
 source = 0                 # or "/dev/video0", an rtsp:// URL, or a file
 detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py

@@ -61,6 +61,15 @@ def test_dashboard_queries(app):
     c = client(app, "viewer")
     s = c.get("/api/summary").json()
     assert sum(s["arrivals_by_day"].values()) > 0 and len(s["heatmap"]) == 7
+    # what each field was before the coverage was added (ADR-0029), it still is
+    assert {k: type(v) for k, v in s.items()} == {
+        "timezone": str, "source": str, "limited": bool, "provenance": dict, "arrivals_by_day": dict,
+        "departures_by_day": dict, "arrivals_by_week": dict, "departures_by_week": dict, "weather": dict, "zones": dict,
+        "heatmap": list, "dwell_median_s": float, "vehicles_present": int, "visits": int, "occupancy": dict,
+        "busiest_hours": list, "baseline_hour_of_week": dict, "needs_detector": bool, "outage_rule": str,
+        "anomalies": list, "incomplete_days": list, "coverage": dict}
+    assert all(type(n) is int for by in ("arrivals_by_day", "arrivals_by_week") for n in s[by].values())
+    assert s["coverage"]["zones"] is None and s["coverage"]["days"].keys() == s["arrivals_by_day"].keys()
     assert c.get("/api/summary?tz=America/New_York").json()["timezone"] == "America/New_York"
     assert c.get("/api/summary?tz=Nope/Nope").status_code == 422
     assert c.get("/api/sensors").json()["node-a-gps"]["node_id"] == "node-a"

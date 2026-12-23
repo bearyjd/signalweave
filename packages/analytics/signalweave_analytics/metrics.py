@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from statistics import median
 from typing import Any, Iterable
@@ -18,10 +17,10 @@ def local_time(e: Ev, tz: tzinfo = timezone.utc) -> datetime:
     return parse_ts(e["timestamp"]).astimezone(tz)
 
 
-def arrivals_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc,
-                    event_type: str = "vision.vehicle.entered") -> dict[str, int]:
-    """Counts per local day. Days inside the covered range with no arrivals are 0, not absent;
-    whether a 0 means "quiet" or "sensor down" is decided by incomplete_days()."""
+def arrivals_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc, event_type: str = "vision.vehicle.entered",
+                    first: date | None = None, last: date | None = None) -> dict[str, int]:
+    """Counts per local day from `first` to `last` (default: the days of the events given). Days with no arrivals are
+    0, not absent; whether a 0 means "quiet" or "nobody was watching" is not known here (see `spans.left_out`)."""
     c: Counter[str] = Counter()
     days: set[date] = set()
     counted: set[tuple] = set()
@@ -34,73 +33,11 @@ def arrivals_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc,
             if visit not in counted:
                 counted.add(visit)
                 c[t.date().isoformat()] += 1
-    if not days:
-        return {}
-    first, last = min(days), max(days)
+    if first is None or last is None:
+        if not days:
+            return {}
+        first, last = first or min(days), last or max(days)
     return {(d := (first + timedelta(i)).isoformat()): c[d] for i in range((last - first).days + 1)}
-
-
-def outages(events: Iterable[Ev], *, now: datetime, sensor_suffix: str = "-cam",
-            max_gap: timedelta = timedelta(minutes=30),
-            retired: Mapping[str, datetime] | None = None) -> list[tuple[str | None, str, datetime, datetime]]:
-    """Where a camera could not be counting: (node, sensor, start, end) for each stretch in which it reported
-    failure, or its heartbeats stopped for longer than `max_gap` (the end is the next report, or `now` if there
-    is none). A failure report alone is a stretch of zero length. Times are the events' own, never the local clock
-    of this machine except `now`; a report that goes back in time (a clock step) is ordered by its time, so it
-    cannot make a negative stretch. `retired`: node -> when an admin forgot it; a stretch still open then ends there
-    (or at `now`, if sooner), because nothing is missing after a node was taken away, but its dead days before are."""
-    retired = retired or {}
-
-    def end(node: str | None, start: datetime) -> datetime:
-        return max(start, min(retired[node], now)) if node in retired else now
-
-    out: list[tuple[str | None, str, datetime, datetime]] = []
-    down: dict[tuple, datetime] = {}
-    seen: dict[tuple, datetime] = {}
-    beats: set[tuple] = set()
-    for e in sorted(events, key=lambda e: parse_ts(e["timestamp"])):
-        if e["event_type"] != "sensor.health" or not e["sensor_id"].endswith(sensor_suffix):
-            continue
-        sid = (e.get("node_id"), e["sensor_id"])
-        t, state = parse_ts(e["timestamp"]), e["metadata"]["state"]
-        if sid in beats and t - seen[sid] > max_gap:
-            out.append((*sid, seen[sid], t))
-        seen[sid] = t
-        if state == "ok":
-            beats.add(sid)
-        if state in ("ok", "recovered"):
-            if sid in down:
-                out.append((*sid, down.pop(sid), t))
-        else:
-            down.setdefault(sid, t)
-            out.append((*sid, t, t))
-    for sid, start in down.items():  # still failing
-        out.append((*sid, start, end(sid[0], start)))
-    for sid in beats:  # went quiet and has not come back
-        if now - seen[sid] > max_gap:
-            out.append((*sid, seen[sid], end(sid[0], seen[sid])))
-    return out
-
-
-def incomplete_days(events: Iterable[Ev], tz: tzinfo = timezone.utc, *, now: datetime | None = None,
-                    sensor_suffix: str = "-cam", max_gap: timedelta = timedelta(minutes=30),
-                    retired: Mapping[str, datetime] | None = None) -> set[str]:
-    """Days whose counts cannot be trusted: a camera reported failure, its heartbeats stopped for
-    longer than `max_gap`, or the day is not over."""
-    now = now or datetime.now(timezone.utc)
-    found = outages(events, now=now, sensor_suffix=sensor_suffix, max_gap=max_gap, retired=retired)
-    return incomplete_days_from_outages(found, tz, now=now)
-
-
-def incomplete_days_from_outages(found: Iterable[tuple[str | None, str, datetime, datetime]],
-                                 tz: tzinfo, *, now: datetime) -> set[str]:
-    """Include both local dates of each gap and the unfinished day."""
-    spans = [(a, b) for _, _, a, b in found]
-    out: set[str] = set()
-    for a, b in spans + [(now, now)]:
-        first, last = a.astimezone(tz).date(), b.astimezone(tz).date()
-        out.update((first + timedelta(i)).isoformat() for i in range((last - first).days + 1))
-    return out
 
 
 def dwell_durations(events: Iterable[Ev]) -> list[float]:
@@ -278,7 +215,7 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
     Daylight saving: when a local hour happens twice (fall back) only its first pass is counted, so the cell holds one
     hour of arrivals, not two; when an hour does not exist (spring forward) that day is left out of that cell's median
     instead of counting as a quiet 0.
-    With `outages` (see spans.py) an hour in which a camera was down or silent is left out of that cell's median on
+    With `outages` (see spans.py) an hour that was not watched throughout is left out of that cell's median on
     that day only; the other hours of the day still count. `cell_days` says how many days are behind each cell and
     `outage_hours` how many were left out for that reason, so a page can say a cell is still learning or incomplete."""
     skip = skip or set()

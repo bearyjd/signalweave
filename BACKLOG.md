@@ -982,6 +982,11 @@
 - [x] Owner decision, 2026-12-23: alerts may leave the dashboard, only to addresses on the site's own network and off by default. Built: ADR-0028,
   `delivery.py`, docs/ALERTS.md (experimental).
 - [ ] Alert delivery: try it against a real Home Assistant and a phone; mail through a server on the network.
+- [ ] Alert delivery, rare cases left from the last review: if core's clock ran ahead when a rule was chosen and is corrected later, a late event of those
+  minutes may not be sent; after a save whose follow-up request fails, the next save can be refused once; a save that hangs keeps the button
+  disabled for the next person who signs in on that tab; a test is lost if the settings change while its connection fails.
+- [ ] Coverage (ADR-0029): a camera that cannot write its preview picture should not count as a faulty camera; the node should report whether its clock
+  is synchronised, and its detector's model, threshold and frame rate.
 - [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
 
 ### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)

@@ -850,8 +850,8 @@ async function activity() {
   });
   drawBaseline(s, progress);
   drawDigest(digest);
-  const odd = s.anomalies.filter((a) => a.status !== "normal" && a.status !== "insufficient_data").reverse();
-  const judged = s.anomalies.filter((a) => a.status !== "insufficient_data").length;
+  const odd = s.anomalies.filter((a) => a.status.startsWith("anomaly_")).reverse();
+  const judged = odd.length + s.anomalies.filter((a) => a.status === "normal").length;
   table($("#anomalies"), ["Day", "Arrivals", "Usual", "Verdict"], odd.map((a) => [a.day, a.value, a.baseline, plainName("verdict", a.status)]),
     s.needs_detector ? "Not measured: the camera reports motion only, so no arrivals are counted."
       : !s.anomalies.length ? "No arrivals are stored for the last 90 days."

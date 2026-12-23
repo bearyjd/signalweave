@@ -9,7 +9,7 @@ from signalweave_adapter_env import SimWeather
 from signalweave_adapter_gps import SimGps
 from signalweave_adapter_sdr import SimSdr
 from signalweave_adapter_vision import SimVision
-from signalweave_core import CoreService
+from signalweave_core import CoreService, cameras
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
 
 
@@ -87,4 +87,5 @@ def run_scenario(s: Scenario) -> SimResult:
     _now[0] = end
     for node in nodes.values():
         node.flush()
+    cameras.update(core, end)  # core's own loop does this every few minutes
     return SimResult(core, nodes, transport, end)

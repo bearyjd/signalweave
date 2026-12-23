@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 pytest.importorskip("fastapi")
-from signalweave_core import CoreService
+from signalweave_core import CoreService, cameras
 from signalweave_events import make_event
 from test_attention_api import client, put, setup  # noqa: F401 - setup is a fixture
 
@@ -93,3 +93,36 @@ def test_the_diagnostic_says_what_core_has(world):
     assert op.get("/api/nodes/nobody/diagnostic").status_code == 404
     assert op.get("/api/nodes/bad%20name/diagnostic").status_code == 422
     assert client(world, "viewer").get("/api/nodes/edge-b/diagnostic").status_code == 403
+
+
+def test_an_admin_says_that_a_silent_camera_was_removed(world):
+    def remove(role="admin", **body):
+        body = {"node": "edge-b", "sensor": "cam", **body}
+        return client(world, role).post("/api/cameras/remove", json=body, headers=H)
+
+    assert remove().status_code == 404  # core has not listed it yet
+    core = CoreService(world[0])
+    cameras.update(core, datetime.now(timezone.utc))
+    assert {(e["node"], e["sensor"]) for e in cameras.load(core)["cameras"]} >= {("edge-a", "cam"), ("edge-b", "cam")}
+    core.close()
+    assert remove("operator").status_code == 403
+    for wrong in ({"at": "yesterday"}, {"at": ""}, {"at": 5}, {"at": "2020-01-01T00:00:00Z"},
+                  {"at": "0001-01-01T00:00:00Z"}, {"at": "2199-01-01T00:00:00Z"}, {"sensor": 7}, {"sensor": "a b"},
+                  {"node": None}):
+        assert remove(**wrong).status_code == 422, wrong
+    assert remove(sensor="nobody").status_code == 404
+    out = remove().json()
+    assert out["removed"] is True and out["at"] < datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    assert remove().status_code == 404
+    log = client(world, "admin").get("/api/audit").json()
+    assert log["chain_intact"] and [r[2] for r in log["records"] if r[1] == "camera.removed"] == [
+        {"by": "admin", "node": "edge-b", "sensor": "cam", "at": out["at"]}]
+
+
+def test_a_camera_that_reports_cannot_be_removed(world):
+    core = CoreService(world[0])
+    put(core, "edge-a", "cam", "sensor.health", datetime.now(timezone.utc), {"state": "ok"})
+    cameras.update(core, datetime.now(timezone.utc))
+    core.close()
+    r = client(world, "admin").post("/api/cameras/remove", json={"node": "edge-a", "sensor": "cam"}, headers=H)
+    assert r.status_code == 409 and "reported recently" in r.json()["detail"]

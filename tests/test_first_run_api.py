@@ -9,7 +9,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
-from signalweave_core import CoreService
+from signalweave_core import CoreService, cameras
 from signalweave_events import make_event
 from signalweave_sim import Scenario, run_scenario
 
@@ -255,8 +255,8 @@ def test_overview_vehicles_present_is_labelled_when_an_older_simulated_visit_is_
     assert c.get("/api/summary?days=1&source=simulated").json()["vehicles_present"] == 3
 
 
-def _camera_says(core, vision, vehicles, synthetic=False):
-    say(core, "n-cam", "n", synthetic=synthetic, kind="sensor.adapter", adapter="edge-supervisor", meta={
+def _camera_says(core, vision, vehicles, synthetic=False, **when):
+    say(core, "n-cam", "n", synthetic=synthetic, kind="sensor.adapter", adapter="edge-supervisor", **when, meta={
         "adapter": "camera", "version": "1.0", "synthetic": synthetic, "requires_hardware": True,
         "timestamp_precision_ms": 200.0, "vision_events": vision, "vehicle_events": vehicles})
 
@@ -368,12 +368,14 @@ def test_digest_and_baseline_do_not_claim_zero_arrivals_from_a_motion_only_camer
 def test_digest_and_baseline_unchanged_for_a_camera_that_sees_vehicles(tmp_path):
     app = build(tmp_path)
     core = CoreService(str(tmp_path / "core.db"))
-    _camera_says(core, True, True)
+    _camera_says(core, True, True, minutes_ago=10 * 1440)  # as it does from its start on: a quiet day is data
     _quiet_camera_days(core)
+    cameras.update(core, NOW)
     core.close()
     c = client(app)
     d = c.get("/api/digest?tz=UTC").json()
     assert d["needs_detector"] is False and d["arrivals"] == 0 and d["lines"][0].startswith("Arrivals: 0 in")
+    assert d["coverage"]["state"] == "watched" and d["camera_report_hours"] == 24
     s = c.get("/api/summary?days=35&tz=UTC").json()
     assert s["needs_detector"] is False and s["baseline_hour_of_week"]["measured"] is True
 

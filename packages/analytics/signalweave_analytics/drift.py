@@ -7,7 +7,7 @@ total), add up what was counted (the "actual" total) and report drift when both 
 the same share, in the same direction. The text is a fixed sentence with two numbers; nothing a node wrote reaches it.
 
 Days are local calendar dates (the keys of `arrivals_by_day`); every window is calendar arithmetic on dates, so a day
-of 23 or 25 hours changes nothing. `skip` days (a camera outage, today) are left out of both sides: a gap is not
+of 23 or 25 hours changes nothing. `skip` days (a gap, today) are left out of both sides: a gap is not
 evidence. Not enough history is "not enough data", never a guess. Drift is not computed per hour and does not say which
 change caused it; it says only that the baseline's history may no longer describe the site.
 """
@@ -22,10 +22,10 @@ MIN_HISTORY_DAYS = 28
 MIN_RECENT_DAYS = 10  # of the 14, after leaving out gaps; each half needs at least 4
 MIN_WEEKDAY_DAYS = 3  # history days of one weekday needed to call its median a baseline
 SHARE = 0.5  # off by this share of what was expected
-MAX_STALE_DAYS = 2  # the newest day may be at most this many days before `today`
+MAX_STALE_DAYS = 2  # the newest usable day may be at most this many days before `today`
 MIN_DIFF = 20  # and by at least this many arrivals over the two weeks (a quiet street is not drifting)
-TEXT = ("The usual-hours baseline may be out of date: the last two weeks counted {actual} arrivals, where the history "
-        "before them would suggest about {expected}.")
+TEXT = ("The usual-hours baseline may be out of date: on the {days} days without a gap in the last two weeks {actual} "
+        "arrivals were counted, where the history before them would suggest about {expected}.")
 FIX = ("If the camera, its view or its detector was changed, or the site really changed, the baseline catches up by "
        "itself as new weeks are counted; if nothing changed, check that the camera still sees the same scene.")
 
@@ -38,10 +38,8 @@ def baseline_drift(daily: dict[str, int], skip: set[str] | None = None, *, recen
     skip = skip or set()
     # `today` (a local date): data that stopped long ago says nothing about "the last two weeks"; a silent camera is
     # a different problem that the node and camera items already report
-    if today is not None and daily and (today - date.fromisoformat(max(daily))).days > MAX_STALE_DAYS:
-        return {"status": "not_enough_data"}
     days = sorted(d for d in daily if d not in skip)
-    if not days:
+    if not days or today is not None and (today - date.fromisoformat(days[-1])).days > MAX_STALE_DAYS:
         return {"status": "not_enough_data"}
     last = date.fromisoformat(max(daily))  # the newest day covered; today is in `skip`, so it is not used
     start = last - timedelta(days=recent_days - 1)
@@ -69,5 +67,6 @@ def baseline_drift(daily: dict[str, int], skip: set[str] | None = None, *, recen
     expected, actual = round(sum(e for e, _ in halves)), sum(a for _, a in halves)
     if len(signs) == 1 and all(abs(a - e) >= max(min_diff / 2, share * e) for e, a in halves):
         return {"status": "drift", "direction": "higher" if signs == {1} else "lower", "expected": expected,
-                "actual": actual, "text": TEXT.format(actual=actual, expected=expected), "fix": FIX}
+                "actual": actual, "text": TEXT.format(days=sum(used), actual=actual, expected=expected),
+                "fix": FIX}
     return {"status": "steady", "expected": expected, "actual": actual}

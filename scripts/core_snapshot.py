@@ -29,7 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / p) for p in ("apps/api", "apps/core", "packages/event-schema", "packages/plugin-sdk")]
+sys.path[:0] = [str(ROOT / p) for p in ("apps/api", "apps/core", "packages/analytics", "packages/event-schema",
+                                        "packages/plugin-sdk")]
 from signalweave_api.auth import ROLES  # noqa: E402
 from signalweave_core import CoreService, storage  # noqa: E402
 from signalweave_core.service import DEFAULT_RETENTION, ROLLUP_FROM_EVENTS, sort_key  # noqa: E402
@@ -527,11 +528,28 @@ def _longer_retention(db, core) -> dict[str, int]:
     return {k: n for k, n in theirs.items() if n > mine[k]}
 
 
+def _losses_since(db, core) -> datetime | None:
+    """If the database `db` recorded a deletion or a refusal (those that coverage.py goes by) that `core`, the older
+    copy, does not know of: when its last record was made. What cannot be read counts as one."""
+    known = {digest for (digest,) in core.db.execute("SELECT hash FROM audit")}
+    rows, whole = _audit_rows(db)
+    new = [row for row in rows if row[4] not in known]
+    if whole and not any(row[2] in ("data.deleted", "privacy.forgotten", "consent.expired")
+                         or str(row[2]).startswith("reject.") and '"day": ' in str(row[3]) for row in new):
+        return None
+    return max((parse_ts(at) for _, at, *_ in new if _is_time(at)), default=datetime.now(timezone.utc))
+
+
 def carry(source: Path, target: Path) -> tuple[dict[str, int], dict[str, int], list[str], tuple]:
     """Add to `target`, a restored snapshot that nothing uses, the events that `source`, the database it stands in
     for, has and it lacks. The nodes no longer have them. Each goes through core's own ingest with the time it was
     first received, as if its node had sent it again: a consent withdrawal among them erases again, and what the
-    privacy rules refuse stays out. `source` may be of a newer schema: only four columns and one setting are read.
+    privacy rules refuse stays out. `source` may be of a newer schema: only four columns, one setting and the audit log
+    are read.
+
+    Deletions and refusals recorded since the snapshot are not taken over, because an admin has to repeat the deletions.
+    If there are any, the record of this run says from when to when, and the counts of that time are not known
+    (ADR-0029): they lack events, and nothing else would tell.
 
     The setting is how long data is kept. Core sweeps as soon as it starts, so with an older, shorter setting it would
     delete events that were just added before anyone could change it. The longer of the two is kept for each category;
@@ -552,17 +570,24 @@ def carry(source: Path, target: Path) -> tuple[dict[str, int], dict[str, int], l
             except ValueError:
                 doubts.append("how long the replaced database kept data cannot be read, so the snapshot's setting "
                               "applies: if it was made longer since, core deletes the older events when it starts")
+            began = max((parse_ts(at) for (at,) in core.db.execute(
+                "SELECT MAX(at) FROM audit UNION ALL SELECT MAX(received_at) FROM events") if at), default=None)
+            lost = _losses_since(db, core)
             if longer:
                 core.set_retention(longer, datetime.now(timezone.utc), "core_snapshot.py")
             for node, event, received, body in _stored_events(db, doubts):
+                if lost:
+                    lost = max(lost, parse_ts(received))
                 if not core.db.execute("SELECT 1 FROM events WHERE node_id=? AND event_id=?",
                                        (node, event)).fetchone():
                     counts[core.ingest(body, parse_ts(received))] += 1
             left_out = counts["rejected"] + counts["deferred"]
             if left_out:
                 doubts.append(f"core refused {left_out} of the events")
+            unknown = {"since": format_ts(began or datetime(1970, 1, 1, tzinfo=timezone.utc)),
+                       "until": format_ts(lost)} if lost else {}
             core.audit(datetime.now(timezone.utc), "restore.carried", {"events": counts["accepted"],
-                                                                       "refused": left_out})
+                                                                       "refused": left_out, **unknown})
         finally:
             core.close()
     with target.open("rb") as f:

@@ -88,16 +88,19 @@ from signalweave_analytics import (  # noqa: E402
     arrivals_by_day,
     build_digest,
     hour_of_week_baseline,
-    incomplete_days,
     weather_effect_by_day,
 )
 from signalweave_analytics.progress import learning_progress  # noqa: E402
+from signalweave_analytics.spans import day_periods, left_out  # noqa: E402
+from signalweave_core import cameras  # noqa: E402
 from signalweave_core import privacy_surface as ps  # noqa: E402
+from signalweave_core.arrivals import arrivals, coverage_json  # noqa: E402
 from signalweave_core.attention import Attention  # noqa: E402
 from signalweave_core.service import TooManyCommands  # noqa: E402
 from signalweave_core.walktest import WalkTests  # noqa: E402
 from signalweave_edge.restart_guard import RestartGuard  # noqa: E402
 from signalweave_events import format_ts, parse_ts  # noqa: E402
+from test_digest import up  # noqa: E402
 
 SCENARIOS = int(os.environ.get("SW_TIME_FUZZ_SCENARIOS", "24"))
 STEPS = 28
@@ -316,7 +319,7 @@ def run_scenario(seed, tmp_path):
                 evs = [e for e in evs_all if parse_ts(e["timestamp"]) <= now]
                 if evs:
                     first = parse_ts(evs[0]["timestamp"]).astimezone(tz).date()
-                    dg = build_digest(evs, tz, now=now, outage_list=[], first_day=first)
+                    dg = build_digest(evs, tz, now=now, **up(now), first_day=first)
                     answers["digest"] = dg
                     start, end = parse_ts(dg["window"]["start"]), parse_ts(dg["window"]["end"])
                     assert end <= now and now - end < timedelta(hours=1), where + "digest window end"
@@ -324,14 +327,22 @@ def run_scenario(seed, tmp_path):
                     hours = [parse_ts(h["start"]) for h in dg["hours"]]
                     assert all(b - a == timedelta(hours=1) for a, b in zip(hours, hours[1:], strict=False)), where
                     today = now.astimezone(tz).date()
-                    daily = arrivals_by_day(evs, tz)
-                    skip = incomplete_days(evs, tz, now=now)
+                    daily = arrivals_by_day(evs, tz, last=today)
+                    skip = left_out(up(now)["site"], day_periods(daily, tz), days=True) | {today.isoformat()}
                     base = hour_of_week_baseline(evs, tz, skip={today.isoformat()},
                                                  span=(min(daily), max(daily)) if daily else None)
                     assert len(base["all"]) == 7 and all(len(r) == 24 for r in base["all"]), where
                     card = learning_progress(daily=daily, skip=skip, baseline=base, today=today, tz=tz,
                                              weather=weather_effect_by_day(daily, {}, skip=skip))
                     answers["progress"] = card
+                    # and what core itself stored, with every clock step in it
+                    cameras.update(core, now)
+                    got = arrivals(core, now - timedelta(days=35), now, tz, None)
+                    assert not got.daily or max(got.daily) == today.isoformat() in got.skip, where
+                    answers["coverage"] = said = coverage_json(got, tz)
+                    if got.daily and min(got.daily) > (now - timedelta(days=34)).astimezone(tz).date().isoformat():
+                        assert all(d["length_s"] <= 25 * 3600 for d in said["days"].values()), where
+                    assert said["length_s"] == sum(h["length_s"] for row in said["hour_of_week"] for h in row), where
                     for path, v in walk(card, now):
                         if isinstance(v, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", v) and path.rsplit(".", 1)[-1] in (
                                 "complete_on", "first_result"):

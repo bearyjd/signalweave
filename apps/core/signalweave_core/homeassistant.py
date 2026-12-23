@@ -12,10 +12,11 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from signalweave_analytics import arrivals_by_day, baseline_drift, incomplete_days, local_time
+from signalweave_analytics import arrivals_by_day, baseline_drift, local_time
 from signalweave_events import format_ts
 
 from .advisories import cert_items, disk_warn_bytes, drift_item, standing
+from .arrivals import arrivals
 from .attention import Attention
 from .attention import reference as attention_reference
 from .service import CoreService
@@ -45,11 +46,8 @@ def drift_for(core: CoreService, now: datetime, tz: ZoneInfo) -> dict:
     if held is not None and same and 0 <= time.monotonic() - held < DRIFT_KEPT_S:
         return _drift["value"]
     try:
-        since = format_ts(now - timedelta(days=120))
-        evs = core.events(prefix="vision.", since=since, synthetic=False) + core.camera_health_brief(since,
-                                                                                                    synthetic=False)
-        skip = incomplete_days(evs, tz, now=now, retired=core.forgotten_since())
-        value = baseline_drift(arrivals_by_day(evs, tz), skip, today=now.astimezone(tz).date())
+        a = arrivals(core, now - timedelta(days=120), now, tz, False)
+        value = baseline_drift(a.daily, a.skip, today=now.astimezone(tz).date())
     except Exception:  # noqa: BLE001 - an extra check must never stop the other states
         logging.getLogger("signalweave.core").exception("the baseline drift check failed")
         value = {"status": "not_enough_data"}

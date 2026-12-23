@@ -74,7 +74,7 @@ exactly one of two places, and only `_rebase` moves a stored time; only `_age` t
   audit stamps of attention.ignored etc.  wall clock             written only, never read
   attention_forgotten.at                  list `now`, stored     never read for an age here: a forgotten node returns
                                                                 when it sends something. Not moved: the outage count
-                                                                (`core.forgotten_since`, metrics.outages) ends a
+                                                                (`core.forgotten_since`, coverage.py) ends a
                                                                 forgotten camera's outage there, capped at `now`, so a
                                                                 step back cannot extend it and a step forward ends it
                                                                 early by at most the step
@@ -143,6 +143,8 @@ from typing import Any, NamedTuple
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import ATTENTION_CAUSES, ATTENTION_SEVERITIES, conforming, redact
 from signalweave_sdk import seconds_since
+
+from . import cameras
 
 DOC = "docs/DEPLOYMENT.md, section Needs attention"
 
@@ -1159,6 +1161,7 @@ class Attention:
             self.db.execute("INSERT INTO attention_forgotten VALUES (?,?,?)", (node, actor, format_ts(now)))
             self.core.storage.begin_write("audit")
             self.core._audit_row(wall or now, "node.forgotten", {"by": actor, "node": redact(node)[:64]})
+            cameras.node_forgotten(self.core, node, now)
 
     def restore(self, node: str, now: datetime, actor: str) -> bool:
         """List a forgotten node again. False if it was not forgotten. `now` stamps the audit record."""
@@ -1168,6 +1171,7 @@ class Attention:
             if removed:
                 self.core.storage.begin_write("audit")
                 self.core._audit_row(now, "node.restored", {"by": actor, "node": redact(node)[:64]})
+                cameras.node_returned(self.core, node, now)
         return bool(removed)
 
     def forgotten(self) -> list[dict[str, Any]]:

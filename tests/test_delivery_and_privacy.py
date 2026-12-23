@@ -138,19 +138,23 @@ def test_adapter_error_text_is_redacted():
 
 
 def test_heartbeats_mark_gaps_as_incomplete_but_quiet_days_as_complete():
-    from signalweave_analytics import incomplete_days
+    from coverage_site import Site
+    from signalweave_core.arrivals import arrivals
 
-    def beat(hours, state="ok"):
-        return make_event(sensor_id="n-cam", node_id="n", event_type="sensor.health",
-                          when=T0 + timedelta(hours=hours), adapter="t", metadata={"state": state}).to_dict()
+    def skipped(*stretches):
+        site = Site()
+        for first, last in stretches:
+            site.beats(T0 + timedelta(hours=first), T0 + timedelta(hours=last), every=timedelta(minutes=10))
+        site.describe(T0)
+        site.look(end)
+        got = arrivals(site.core, T0, end, timezone.utc, None)
+        assert got.daily == dict.fromkeys(("2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"), 0)
+        return got.skip
 
-    every_10_min = [beat(i / 6) for i in range(6 * 72)]
     end = T0 + timedelta(hours=72)
-    assert incomplete_days(every_10_min, now=end) == {"2026-01-08"}  # only the unfinished day
-    holed = [e for e in every_10_min if not "2026-01-06T05" < e["timestamp"] < "2026-01-06T09"]
-    assert incomplete_days(holed, now=end) == {"2026-01-06", "2026-01-08"}
-    died = [e for e in every_10_min if e["timestamp"] < "2026-01-06T12"]
-    assert incomplete_days(died, now=end) == {"2026-01-06", "2026-01-07", "2026-01-08"}
+    assert skipped((0, 72)) == {"2026-01-08"}  # only the unfinished day
+    assert skipped((0, 29), (33, 72)) == {"2026-01-06", "2026-01-08"}
+    assert skipped((0, 36)) == {"2026-01-06", "2026-01-07", "2026-01-08"}
 
 
 def test_quiet_sensor_keeps_reporting_a_heartbeat():

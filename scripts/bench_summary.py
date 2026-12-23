@@ -28,14 +28,15 @@ sys.path[:0] = [str(ROOT / p) for p in ("apps/api", "apps/core", "packages/analy
 from fastapi.testclient import TestClient  # noqa: E402
 from signalweave_api import app as api  # noqa: E402
 from signalweave_api.auth import AuthStore  # noqa: E402
-from signalweave_core import CoreService  # noqa: E402
+from signalweave_core import CoreService, cameras  # noqa: E402
 from signalweave_core.service import sort_key  # noqa: E402
 from signalweave_events import format_ts  # noqa: E402
 
 # whichever of these this version of core has is timed
-QUERIES = ("latest_ts", "events", "camera_health", "camera_health_brief", "rain_observations", "rain_by_bucket",
+QUERIES = ("latest_ts", "events", "camera_health_brief", "health_reports", "rain_observations", "rain_by_bucket",
            "vehicles_present")
 WEATHER_S, HEARTBEAT_S, VISITS_PER_DAY = 60, 300, 8
+SPARE_DAYS = 35  # everything is kept this much longer than the period: what may have expired is not counted
 
 
 def rows(days: int, end: datetime, seed: int = 1):
@@ -49,7 +50,9 @@ def rows(days: int, end: datetime, seed: int = 1):
         t = start + timedelta(seconds=i * HEARTBEAT_S)
         for sensor in ("bench-cam", "bench-gps", "bench-sdr", "bench-wx"):
             yield t, sensor, "sensor.health", {"state": "ok", "consecutive_failures": 0, "poll_ms": 1.5}
-    for day in range(days):
+    for day in range(days):  # what tells core that these two are no cameras
+        yield start + timedelta(days=day), "bench-gps", "gps.fix", {"fix": "3d"}
+        yield start + timedelta(days=day), "bench-sdr", "rf.band_power", {"band": "ism_433", "power_dbm": -80}
         for visit in range(VISITS_PER_DAY):
             t = start + timedelta(days=day, seconds=rng.randrange(80_000))
             meta = {"track_id": f"t{day}-{visit}", "category": "suv", "color": "blue"}
@@ -69,14 +72,16 @@ def build(path: str, days: int, end: datetime | None = None) -> int:
                      "node_id": "bench", "event_type": kind, "timestamp": stamp,
                      "timestamp_uncertainty_ms": 1000.0, "zone": "driveway" if kind.startswith("vision.") else None,
                      "confidence": 1.0, "quality": {"score": 1.0, "flags": []}, "stage": "normalized",
-                     "retention_category": "long", "privacy_class": "public",
+                     "retention_category": "standard", "privacy_class": "public",
                      "provenance": {"adapter": "bench", "adapter_version": "1.0", "synthetic": True, "chain": []},
                      "metadata": metadata}
             yield (event["event_id"], sort_key(stamp), "bench", sensor, kind, "normalized", event["zone"],
-                   "long", "public", 1, stamp, json.dumps(event))
+                   "standard", "public", 1, stamp, json.dumps(event))
 
     with core.db:
         core.db.executemany("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", values())
+    core.set_retention({"standard": days + SPARE_DAYS, "audit": days + SPARE_DAYS}, end, "bench")
+    cameras.update(core, end)  # or nothing is known to have been watched
     (count,) = core.db.execute("SELECT COUNT(*) FROM events").fetchone()
     core.close()
     return count
@@ -114,7 +119,7 @@ def main() -> None:
         CoreService(path).close()  # the first open of an older database backfills the rollup
         print(f"open: {time.perf_counter() - began:.2f} s")
         auth, password = os.path.join(tmp, "auth.db"), secrets.token_urlsafe(16)
-        AuthStore(auth).set_user("bench", password, "viewer")
+        AuthStore(auth).set_user("bench", password, "operator")
         client = TestClient(api.create_app(path, auth, secure_cookie=False), base_url="http://localhost")
         client.post("/api/login", json={"username": "bench", "password": password},
                     headers={"x-signalweave": "1"}).raise_for_status()

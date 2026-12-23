@@ -114,6 +114,7 @@ ROUTES = [
     ("POST", "/api/attention/unignore", (), ("id",), (), "admin"),
     ("POST", "/api/attention/maintenance", (), ("node", "sensor", "minutes"), (), "admin"),
     ("POST", "/api/attention/maintenance/end", (), ("node", "sensor"), (), "admin"),
+    ("POST", "/api/cameras/remove", (), ("node", "sensor", "at"), (), "admin"),
     ("POST", "/api/walktests", (), ("node", "sensor"), (), "admin"),
     ("POST", "/api/walktests/stop", (), ("node", "sensor"), (), "admin"),
     ("PUT", "/api/retention", (), ("standard", "minimal", "audit", "events", "dry_run", "confirm", "expect",

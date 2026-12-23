@@ -129,20 +129,12 @@ def test_range_delete_rolls_back_with_audit(monkeypatch):
 
 
 @pytest.mark.sqlite_only(reason="SQLite partial index and LIKE semantics")
-def test_camera_index_preserves_order_source_case_and_custom_suffix(tmp_path):
-    core = CoreService(str(tmp_path / "index.db"), profile="lab")
-    now = datetime(2026, 1, 5, tzinfo=timezone.utc)
-    for i, sensor in enumerate(("a-cam", "b-CAM", "c-cam", "a-other", "test_cam")):
-        event = make_event(sensor_id=sensor, node_id="node", event_type="sensor.health", when=now, adapter="a",
-                           synthetic=True, metadata={"state": "ok", "poll_ms": i})
-        assert core.ingest(json.dumps(event.to_dict()), now) == "accepted"
-
-    def queries():
-        return [core.camera_health_brief(format_ts(now), suffix, synthetic=source)
-                for suffix in ("-cam", "_cam", "-other", "") for source in (None, False, True)]
-
-    indexed = queries()
-    assert len(indexed[0]) == 3 and not indexed[1] and indexed[0] == indexed[2]
-    core.db.execute("DROP INDEX ix_camera_brief")
-    assert queries() == indexed
+def test_core_drops_the_index_of_the_old_camera_query(tmp_path):
+    path = str(tmp_path / "index.db")
+    core = CoreService(path)
+    core.db.execute("CREATE INDEX ix_camera_brief ON events(event_type, ts)")
+    core.close()
+    core = CoreService(path)
+    names = {name for (name,) in core.db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert "ix_camera_brief" not in names and "ix_health_reports" in names
     core.close()

@@ -4,8 +4,9 @@ from zoneinfo import ZoneInfo
 
 from signalweave_analytics import Spans
 from signalweave_analytics.digest import NOT_MEASURED, build_digest, hour_floor, hour_report, judge, not_measured_digest
+from signalweave_analytics.spans import UNKNOWN, WATCHED, SiteStretch, Stretch
 from signalweave_events import format_ts
-from test_digest import UTC, H, M, ev
+from test_digest import UTC, H, M, ev, up
 
 S = timedelta(seconds=1)
 
@@ -41,17 +42,22 @@ def test_a_whole_digest_with_every_edge_of_the_window():
     for tid, a, b in [("v1", D + 4 * H, D + 4 * H + 30 * M), ("v2", start, start + 10 * M + 50 * S),
                       ("v3", start - 20 * M, start + 5 * M), ("v4", end - 10 * M, end)]:
         evs += [ev("vision.vehicle.entered", a, track=tid), ev("vision.vehicle.exited", b, track=tid)]
-    # camera heartbeats: at the start (hour 0), hours 5 and 6, not at the end, not failed, not another sensor
-    evs += [ev("sensor.health", t, sensor=s, state=st) for t, s, st in [
-        (start, "n1-cam", "ok"), (D + 5 * H, "n1-cam", "ok"), (D + 6 * H + 1 * M, "n1-cam", "recovered"),
-        (D + 7 * H, "n1-cam", "failed"), (end, "n1-cam", "ok"), (D + 8 * H, "n1-gps", "ok")]]
-    outages_ = [("n1", "n1-cam", D + 2 * H + 30 * M, D + 4 * H), (None, "s0", D + 11 * H, D + 20 * H),
-                ("n1", "n1-cam", D - 30 * H, D - 29 * H)]  # the last ends before the window: not a gap
-    dg = build_digest(evs, UTC, now=NOW, outage_list=outages_, first_day=FIRST, min_days=2)
+    def gap(a, b, some):
+        return SiteStretch(a, b, UNKNOWN, some)
+
+    def fine(a, b):
+        return SiteStretch(a, b, WATCHED, True)
+    first = D - 20 * 24 * H  # one gap ends before the window, one touches three of its hours, one goes on after it
+    site = [fine(first, D - 30 * H), gap(D - 30 * H, D - 29 * H, False), fine(D - 29 * H, D + 2 * H + 30 * M),
+            gap(D + 2 * H + 30 * M, D + 4 * H, False), fine(D + 4 * H, D + 11 * H), gap(D + 11 * H, NOW, True)]
+    sensors = {("n1", "n1-cam"): [Stretch(D - 30 * H, D - 29 * H, UNKNOWN), Stretch(D - 29 * H, D, WATCHED),
+                                  Stretch(D + 2 * H + 30 * M, D + 4 * H, UNKNOWN)],
+               ("", "s0"): [Stretch(D + 11 * H, NOW, UNKNOWN)], ("n1", "fine"): [Stretch(first, NOW, WATCHED)]}
+    dg = build_digest(evs, UTC, now=NOW, site=site, sensors=sensors, first_day=FIRST, min_days=2)
     assert dg["window"] == {"start": "2026-12-09T12:00:00Z", "end": "2026-12-10T12:00:00Z", "hours": 24,
                             "timezone": "UTC"}
     assert dg["arrivals"] == 41 and dg["visits"] == 2 and dg["dwell_median_s"] == 1225.0
-    assert dg["camera_report_hours"] == 3
+    assert dg["camera_report_hours"] == 23  # all but the one hour in which no camera was watched at all
     assert dg["counts"] == {"normal": 6, "unusual_high": 2, "unusual_low": 1, "incomplete": 3,
                             "insufficient_data": 12}
     assert [(h["start"], h["status"]) for h in dg["unusual"]] == [("2026-12-10T08:00:00Z", "unusual_high"),
@@ -63,27 +69,26 @@ def test_a_whole_digest_with_every_edge_of_the_window():
         "Arrivals: 41 in the 24 hours from 2026-12-09T12:00:00Z to 2026-12-10T12:00:00Z.",
         "Typical stay: 20.4 minutes over 2 visits.",
         "Unusual hours: 3 (2 busier, 1 quieter than usual).",
-        "Hours not judged because a camera was down or silent: 3. They are left out of the typical values.",
+        "Hours not judged because not every camera is known to have been watching: 3. They are left out of the typical "
+        "values.",
         "Hours with too little history to judge: 12.",
         "Sensors with gaps: /s0 (60 min), n1/n1-cam (90 min)."]
 
 
 def test_a_quiet_day_says_so_in_each_line():
-    dg = build_digest([], UTC, now=NOW, outage_list=[], first_day=None)
+    dg = build_digest([], UTC, now=NOW, **up(NOW), first_day=None)
     assert dg["lines"] == [
         "Arrivals: 0 in the 24 hours from 2026-12-09T12:00:00Z to 2026-12-10T12:00:00Z.",
         "Typical stay: no completed visit to time.", "Unusual hours: none.",
-        "No camera reports seen, so missing data could not be checked.",
+        "No gap over 15 minutes known.",
         "Hours with too little history to judge: 24."]
     assert dg["counts"]["insufficient_data"] == 24 and dg["gaps"] == [] and dg["dwell_median_s"] is None
-    beat = [ev("sensor.health", D + 5 * H, sensor="n1-cam", state="ok")]
-    assert build_digest(beat, UTC, now=NOW, outage_list=[], first_day=None)["lines"][3] == \
-        "Camera heartbeats seen in 1 of 24 hours."
 
 
-def test_an_outage_that_runs_past_now_is_cut_at_now():
-    out = [("n1", "n1-cam", D + 11 * H, D + 20 * H)]
-    dg = build_digest([], UTC, now=NOW, outage_list=out, first_day=None)
+def test_time_that_no_stretch_covers_was_not_watched():
+    site = [SiteStretch(D - 20 * 24 * H, D + 11 * H, WATCHED, True)]
+    gone = {("n1", "n1-cam"): [Stretch(D + 11 * H, NOW, UNKNOWN)]}
+    dg = build_digest([], UTC, now=NOW, site=site, sensors=gone, first_day=None)
     assert dg["gaps"] == [{"node_id": "n1", "sensor_id": "n1-cam", "incomplete_hours": 1, "minutes": 60}]
     assert dg["counts"]["incomplete"] == 1
 

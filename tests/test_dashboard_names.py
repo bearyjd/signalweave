@@ -17,8 +17,8 @@ from signalweave_events.privacy import DROP_REASONS, EVENT_TYPES
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "apps/api/signalweave_api/static/names.js").read_text()
 NAMES = json.loads(re.search(r"^const NAMES = (\{.*?^\});", SOURCE, re.S | re.M)[1])
-AUDIT_KIND = re.compile(r"(alert|attention|audit|auth|consent|data|defer|node|presence|privacy|reject|restore|"
-                        r"retention|walktest)\.[a-z_.]+")
+AUDIT_KIND = re.compile(r"(alert|attention|audit|auth|camera|consent|data|defer|node|presence|privacy|reject|restore|"
+                        r"retention|sensor|walktest)\.[a-z_.]+")
 
 
 def bands_of(node) -> set[str]:
@@ -126,5 +126,9 @@ assert.equal(facts({ seq: 5, adapters: {}, zones: { "n-cam": ["Drive", "Gate"], 
 assert.equal(facts({ kind: "activity", type: "vision.vehicle.entered", zone: null, days: [0, 6], start: 1320, end: 5,
   enabled: false }),
   "about: activity, kind of event: Vehicle arrived, days: Mon Sun, from: 22:00, until: 00:05, switched on: no");
+// a change of a camera's setup as core records it
+assert.equal(facts({ at: "2026-03-02T12:00:00Z", vehicle_events: true, zones: { Porch: "0a1b2c3d4e5f" },
+  was: { vehicle_events: false, zones: {} } }),
+  "at: 2026-03-02T12:00:00Z, sees vehicles: yes, zones: Porch: 0a1b2c3d4e5f, before: (sees vehicles: no)");
 assert.equal(facts({ quiet: [1320, 420] }), "quiet hours: 22:00 to 07:00");
 """], check=True)

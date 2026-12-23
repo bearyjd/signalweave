@@ -69,6 +69,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/nodes/{node}/diagnostic"): "operator",
     ("GET", "/api/sensors/timeline"): "viewer",
     ("POST", "/api/nodes/forget"): "admin",
+    ("POST", "/api/cameras/remove"): "admin",
     ("POST", "/api/nodes/restore"): "admin",
     ("GET", "/api/commands"): "operator",
     ("GET", "/api/zones"): "operator",
@@ -108,7 +109,7 @@ BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/pri
           "/api/attention/unignore": {}, "/api/attention/maintenance": {}, "/api/attention/maintenance/end": {},
           "/api/alerts/rules": {}, "/api/alerts/rules/{rule_id}": {}, "/api/alerts/quiet": {},
           "/api/alerts/delivery": {}, "/api/alerts/delivery/rules/{rule_id}": {},
-          "/api/nodes/forget": {}, "/api/nodes/restore": {},
+          "/api/cameras/remove": {}, "/api/nodes/forget": {}, "/api/nodes/restore": {},
           "/api/nodes/{node}/settings": {}, "/api/nodes/{node}/settings/revert": {}}
 LEAKS = re.compile(r"Traceback|File \"|\.py\b|/home/|/tmp/|/data/|sqlite|Error:|node-a", re.I)
 

@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from signalweave_api import app as api_mod
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
+from signalweave_core import cameras
 from signalweave_events import make_event
 from signalweave_sim.scenario import Scenario, run_scenario
 
@@ -77,6 +78,7 @@ def seed(tmp_path):
                   node="node-s", synthetic=True)
     adapter_event(core, "sim-cam", NOW - timedelta(days=6), {"vision_events": True, "vehicle_events": True},
                   node="node-s", synthetic=True)
+    cameras.update(core, NOW)
     core.close()
     store = AuthStore(str(tmp_path / "auth.db"))
     store.set_user("op", PW, "admin")  # the record has the detector command, which only an admin is given
