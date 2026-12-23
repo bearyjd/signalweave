@@ -189,6 +189,18 @@ class Spool:
     def _aside_names(self) -> list[str]:
         return [f"{self.path}.damaged-{n}" for n in range(1, self.MAX_ASIDE + 1)]
 
+    def _reserve(self) -> str | None:
+        """A name of which nothing exists yet. An empty `-shm` takes it at once, because an older version does not know
+        `PART` and would take the same one. Left alone by a kill, that file means nothing, and the name is free."""
+        for name in self._aside_names():
+            if not any(os.path.lexists(name + p) for p in ("", "-wal", PART)) and not _size(f"{name}-shm"):
+                try:
+                    os.close(os.open(f"{name}-shm", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
+                except OSError:  # only that protection is missing: no rename here replaces a file of another set
+                    pass
+                return name
+        return None
+
     def _rename_damaged(self) -> bool:
         """The file and its journal stay a pair. The file without its journal can look whole, and the events that are
         only in the journal would be gone without a word. So the file goes first, under a name that says that its
@@ -197,16 +209,17 @@ class Spool:
         if self.path == ":memory:":
             return True
         there = [p for p in ("-wal", "-shm") if os.path.lexists(self.path + p)]
-        begun = name = self._unfinished()
-        if begun:  # a file that is there again was started by an older version, which does not know that name
-            there = [p for p in there if not os.path.lexists(self.path) and not os.path.lexists(name + p)]
-        else:
-            name = next((name for name in self._aside_names()
-                         if not any(os.path.lexists(name + p) for p in ("", "-wal", "-shm"))), None)
+        begun = self._unfinished()
+        # an older version may have given the number to another spool: then the whole set gets a new one
+        name = begun if begun and not os.path.lexists(begun) else self._reserve()
         if name is None:
             return False
+        if begun:  # a file that is there again was started by an older version
+            there = [p for p in there if not os.path.lexists(self.path) and not _size(name + p)]
         file, counted = not begun and os.path.lexists(self.path), False
         try:
+            if begun and begun != name:  # first, and in one step: a kill leaves either number, never two halves
+                os.rename(begun + PART, name + PART)
             for p in [""] * file + there:
                 os.chmod(self.path + p, 0o600)
             if not begun:  # before the first rename: no file may be set aside that nobody hears of
@@ -222,6 +235,8 @@ class Spool:
                         raise
             if begun or file:
                 os.rename(name + PART, name)
+            if not _size(f"{name}-shm") and os.path.lexists(f"{name}-shm"):
+                os.unlink(f"{name}-shm")  # from `_reserve`
         except OSError as exc:
             log.warning("the damaged spool cannot be set aside: %s", type(exc).__name__)
             if counted and not os.path.lexists(name + PART):  # nothing has been moved

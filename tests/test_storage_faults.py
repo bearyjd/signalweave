@@ -590,6 +590,80 @@ def test_an_edge_killed_at_any_step_of_a_set_aside_leaves_one_copy_that_can_be_r
     assert killed >= 8  # three modes, the counts and four names
 
 
+def finished(path):
+    spool = Spool(str(path))
+    assert (spool.fault, spool.set_aside) == (None, 1)
+    spool.db.close()
+    return {p.name[len("spool.db.damaged-"):]: p.read_bytes() for p in path.parent.glob("*.damaged-*")
+            if p.stat().st_size}
+
+
+@SQLITE_FILE
+@pytest.mark.parametrize("taken", [["1"], ["1", "1-wal"], ["1", "2"], ["1", "2-wal"], ["1", "2-shm"]])
+@pytest.mark.parametrize("journal", [True, False])
+def test_finishing_a_set_aside_replaces_no_file_that_is_there(tmp_path, taken, journal):
+    """An older version in between knows nothing of the `-part`, and may have taken its number for another spool."""
+    path = tmp_path / "spool.db"
+    others = {name: f"another spool, {name}".encode() * 9 for name in taken}
+    for name, content in others.items():
+        (tmp_path / f"spool.db.damaged-{name}").write_bytes(content)
+    (tmp_path / "spool.db.damaged-1-part").write_bytes(b"the file")
+    if journal:
+        (tmp_path / "spool.db-wal").write_bytes(b"the journal" * 9)
+    free = "2" if len(taken) == 1 or taken[1] == "1-wal" else "3"
+    assert finished(path) == {**others, free: b"the file", **({f"{free}-wal": b"the journal" * 9} if journal else {})}
+
+
+@SQLITE_FILE
+def test_without_a_free_number_an_unfinished_set_aside_waits(tmp_path, monkeypatch):
+    monkeypatch.setattr(Spool, "MAX_ASIDE", 1)
+    path = tmp_path / "spool.db"
+    for name in ("spool.db.damaged-1", "spool.db.damaged-1-part"):
+        (tmp_path / name).write_bytes(name.encode())
+    spool = Spool(str(path))
+    spool.RETRY_S = spool._retry_at = 0.0
+    spool.enqueue(event(1))
+    assert (spool.fault, spool.held, spool.losses.damaged) == ("damaged", 1, 0) and not path.exists()
+    assert all((tmp_path / n).read_bytes() == n.encode() for n in ("spool.db.damaged-1", "spool.db.damaged-1-part"))
+    (tmp_path / "spool.db.damaged-1").unlink()
+    spool.enqueue(event(2))
+    assert (spool.fault, spool.held, in_file(spool)) == (None, 0, 2)
+    assert (tmp_path / "spool.db.damaged-1").read_bytes() == b"spool.db.damaged-1-part"
+
+
+@SQLITE_FILE
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("taken", [False, True])
+def test_an_older_version_that_runs_after_a_kill_loses_no_spool(tmp_path, taken):
+    """It takes the first number of which it sees no file, no journal and no index. `taken`: it did so for a number that
+    was not reserved. Killed again at every step of the finishing."""
+    for step in range(30):
+        folder = tmp_path / str(step)
+        folder.mkdir()
+        path = folder / "spool.db"
+        spool_with_a_bad_row(path)
+        LossRecord(f"{path}.losses")
+        begun = folder / "spool.db.damaged-1-part"
+        first = next(n for n in range(30) if not start_and_die(path, n) or begun.exists())
+        assert first < 29
+        if taken:
+            (folder / "spool.db.damaged-1-shm").unlink()
+        n = next(n for n in range(1, 11) if not any((folder / f"spool.db.damaged-{n}{p}").exists()
+                                                    for p in ("", "-wal", "-shm")))
+        assert n == (1 if taken else 2)
+        (folder / f"spool.db.damaged-{n}").write_bytes(b"another spool")
+        ended = not start_and_die(path, step)
+        Spool(str(path)).db.close()
+        other = folder / f"spool.db.damaged-{n}"
+        assert other.read_bytes() == b"another spool", step
+        other.unlink()
+        assert kept_events(folder) == ["fault-event-000001", "fault-event-000002"], step
+        assert not list(folder.glob("*-part"))
+        if ended:
+            break
+    assert step >= 3
+
+
 @SQLITE_FILE
 def test_a_copy_that_was_not_finished_does_not_take_the_journal_of_a_newer_spool(tmp_path):
     """An older version that ran in between does not know the name, and has started a new file."""
