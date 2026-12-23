@@ -306,6 +306,13 @@ def issue_id(node: str, sensor: str, cause: str) -> str:
     return hashlib.sha256("\0".join((node, sensor, cause)).encode()).hexdigest()[:16]
 
 
+def without_node_times(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The groups of the list for a viewer: `first_seen` is null for what is about a node or the server. It comes from
+    when a `node.status` or a settings change arrived, which is for operators. That of a sensor's item comes from its
+    own health reports."""
+    return [{**g, "issues": [i if i["sensor"] else {**i, "first_seen": None} for i in g["issues"]]} for g in groups]
+
+
 def _health_cause(state: str, error: str | None) -> str:
     if error in PERMISSION_ERRORS:
         return "permission_denied"
