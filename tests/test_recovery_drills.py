@@ -50,6 +50,31 @@ def test_a_core_that_acknowledges_what_it_did_not_store_fails_the_drills(name, t
         assert (offered, acknowledged, missing) == ("100", "100", "40")
 
 
+@pytest.mark.parametrize("name, method", [("edge-spool-full", "_hold"), ("edge-disk-full", "_hold"),
+                                          ("edge-spool-damaged", "enqueue")])
+def test_a_spool_that_drops_events_without_a_word_fails_the_drills(name, method, tmp_path, drills, monkeypatch, capsys):
+    real, calls = getattr(drills.Spool, method), []
+
+    def forgetful(self, *args):
+        calls.append(1)
+        if len(calls) < 40 or len(calls) % 4:  # the first ones are from before the fault
+            real(self, *args)
+    monkeypatch.setattr(drills.Spool, method, forgetful)
+    assert drills.main(["--only", name, "--dir", str(tmp_path)]) == 1
+    assert capsys.readouterr().out.startswith("FAIL") and len(calls) > 60
+
+
+def test_a_killed_edge_whose_spool_forgets_an_event_fails_the_drill(tmp_path, drills, monkeypatch, capsys):
+    state = drills.spool_state
+
+    def forgetful(path, look):
+        committed, unsent = state(path, look)
+        return committed - {max(committed)}, unsent
+    monkeypatch.setattr(drills, "spool_state", forgetful)
+    assert drills.main(["--only", "edge-killed", "--dir", str(tmp_path)]) == 1
+    assert "the spool lost an event it had taken" in capsys.readouterr().out
+
+
 def test_a_drill_that_breaks_does_not_stop_the_others(tmp_path, drills, monkeypatch, capsys):
     def broken(tmp, count):
         raise OSError("no such thing")
