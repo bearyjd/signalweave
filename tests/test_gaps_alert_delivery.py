@@ -1,7 +1,6 @@
 """Gaps in tests/test_alert_delivery.py that `scripts/mutants_new_modules.py delivery` found: exact edges, what is
 forgotten with an address, and what a store that fails may still say."""
 import socket
-import sqlite3
 import threading
 import time
 from datetime import timedelta
@@ -166,10 +165,11 @@ def test_what_is_read_together_is_one_state_and_what_is_written_is_locked(site, 
 
 def test_the_connection_is_closed_and_the_thread_leaves_none(site, monkeypatch):  # noqa: F811
     site.after()
-    held = site.sender.core
+    held, closed = site.sender.core, []
+    close = held.close
+    held.close = lambda: (closed.append(1), close())
     site.sender._drop()
-    with pytest.raises(sqlite3.ProgrammingError):
-        held.db.execute("SELECT 1")
+    assert closed == [1] and site.sender.core is None
     monkeypatch.setattr(delivery, "TICK_S", 0.01)
     seen, stop, looks = [], threading.Event(), []
 

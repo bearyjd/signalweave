@@ -790,6 +790,7 @@ def test_core_stores_while_a_receiver_hangs(site):
     def hang(conf, make):
         inside.set()
         release.wait(10)
+        assert make()
         return None, 200
     site.sender._send = hang
     site.sender._drop()  # its connection belongs to the thread that uses it
@@ -846,6 +847,7 @@ def test_the_words_are_those_of_the_dashboard():
 
 
 # -- a copy of a server ------------------------------------------------------------------------------------------------
+@pytest.mark.sqlite_only(reason="backup and restore work on the SQLite file")
 def test_a_restored_copy_is_paused(site):
     import importlib.util
     import sys
