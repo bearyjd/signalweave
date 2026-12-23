@@ -850,7 +850,14 @@
 - [x] Found and fixed in the fifth outside review: an image named after a version is used only if it says itself that it is that version; a failure before
   anything was changed, such as a settings file that cannot be written, starts the containers that ran again; nested secret directories are restored; logs
   are said to be kept only if they are; the damaged-spool drill compares whole payloads. Each disk write of the script is refused in turn in the tests.
-- [ ] If the settings file cannot be written after a rollback put the snapshot in place, core stays stopped with status 3: say how to go on, and test it.
+- [x] Found and fixed in the sixth outside review: after a failure `server_upkeep.py` decides from what is there (containers and their images, database files,
+  settings file) and not from what a step reported; the two databases are replaced together or not at all; secret and settings files are replaced in one
+  step and put back after a failed upgrade; every command can be repeated after a failure or names the next one, also when the settings file cannot be
+  written after the snapshot was put in place. Tested for each injected signal, refused write and podman or compose failure, with a faked podman only.
+- [ ] Run `tests/server_upkeep_smoke.sh` with a rollback that needs the snapshot (hard link in the volume) and a restore (volume label).
+- [ ] A kill in the instant between moving the journal aside and replacing the database leaves the full copy only in `replaced-<time>` of the backup, which a
+  repeated rollback does not use.
+- [ ] `--reissue-certs` deletes the old certificates before it makes new ones. If that fails, run it again.
 - [ ] Run `tests/server_upkeep_smoke.sh` with a rollback after `down` of a full stack and a restore whose image name has moved.
 - [ ] A tool that brings the events of a damaged spool back into the queue.
 - Limit: a last journal frame damaged in its page and its salts so that it looks one generation older cannot be recognised without the `-shm` file.
