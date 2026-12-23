@@ -42,7 +42,8 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
   copies, revoked credentials, duplicate identity, process death, invalid config exit 78 and restart backoff.
 - [ ] Test explicit upgrades and rollback on the Pi. Check that credentials, policy, zones, spool, instance
   and audit history survive. Verify the new version before removing any known-good release.
-  Only the server side was done (2026-12-22, `scripts/server_upkeep.py`), on amd64 with a simulated edge.
+  Done so far: the edge service on the Pi once, with simulated adapters (2026-12-21, benchmark log, B10), and the
+  server (2026-12-22, `scripts/server_upkeep.py`), on amd64 with a simulated edge. Open: the checks above in full.
 
 ## 3. Validate real sensing
 

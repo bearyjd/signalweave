@@ -260,7 +260,7 @@ def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, monkeypatch,
     come at any time, also after an outage ahead of the reports, or long before the first. In every second run the edge
     has only just come back, and nothing but such events has arrived yet."""
     now, just_back = datetime.now(UTC).replace(microsecond=0), seed % 2 == 1
-    stop_clock(monkeypatch, now)
+    stop_clock(monkeypatch, now + timedelta(seconds=10))  # after the last report, which comes 6 s after `now`
 
     def answers(name, hidden):
         (tmp_path / name).mkdir()
