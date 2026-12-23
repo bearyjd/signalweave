@@ -882,6 +882,10 @@ upgrade from such a version.
 
 Always start the stack with `--env-file signalweave.env` from then on: without it compose uses `signalweave:local`, the old code.
 
+An image named after a version is used only if it says itself that it is that version, also with `--image`; one that does not is built anew
+(without `--image`, and without podman's cache). If the upgrade fails before the new version was started, for example because the disk is
+full, the containers that ran are started again and it ends with status 1.
+
 **If the new version is not healthy** the command goes back to the image that ran before by itself and ends with status 1. By then core
 of the new version may have confirmed events, and the nodes have erased them. **None of these is dropped:**
 
