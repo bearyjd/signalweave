@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -109,21 +110,23 @@ def _hour(came: datetime) -> datetime:
     return came.replace(minute=0, second=0, microsecond=0)
 
 
-def _kind(core: Any, node: str, sensor: str) -> str:
-    """"camera", "unknown", or "other" if it is certainly none."""
+def kind(core: Any, node: str, sensor: str, only: str = "", names: Sequence[str] = ()) -> str:
+    """"camera", "unknown", or "other" if it is certainly none. `only` and `names`: SQL that leaves out the vision
+    events of which a viewer must not know."""
     mine = "FROM events WHERE node_id=? AND sensor_id=?"
     row = core.db.execute(f"SELECT body {mine} AND event_type='sensor.adapter' ORDER BY rowid DESC LIMIT 1",
                           (node, sensor)).fetchone()
     says = conforming("sensor.adapter", json.loads(row[0])["metadata"])["vision_events"] if row else None
-    if says or core.db.execute(f"SELECT 1 {mine} AND event_type>='vision.' AND event_type<'vision/' LIMIT 1",
-                               (node, sensor)).fetchone():
+    if says or core.db.execute(f"SELECT 1 {mine} AND event_type>='vision.' AND event_type<'vision/'{only} LIMIT 1",
+                               (node, sensor, *names)).fetchone():
         return "camera"
     if says is False:
         return "other"
     if sensor.endswith("-cam"):
         return "camera"
     marks = ", ".join("?" * len(OPERATING))
-    other = core.db.execute(f"SELECT 1 {mine} AND event_type NOT IN ({marks}) AND stage!='audit' LIMIT 1",
+    other = core.db.execute(f"SELECT 1 {mine} AND event_type NOT IN ({marks}) AND substr(event_type, 1, 7)!='vision.' "
+                            "AND stage!='audit' LIMIT 1",
                             (node, sensor, *OPERATING)).fetchone()
     return "other" if other else "unknown"
 
@@ -150,9 +153,8 @@ def _vehicle_days(core: Any, node: str, sensor: str, simulated: bool, began: dat
     return [first[:10], last[:10]] if first else None
 
 
-def _new(core: Any, node: str, sensor: str, kind: str, forgotten: dict[str, datetime]) -> dict[str, Any]:
-    entry = dict(zip(("node", "sensor"), named(node, sensor), strict=True), kind=kind, described=None, taken=None,
-                 setup=None)
+def _new(core: Any, node: str, sensor: str, what: str, forgotten: dict[str, datetime]) -> dict[str, Any]:
+    entry = dict(zip(("node", "sensor"), named(node, sensor), strict=True), kind=what)
     _source(core, entry, node, sensor, _simulated(core, node, sensor), forgotten)
     return entry
 
@@ -163,11 +165,12 @@ def _simulated(core: Any, node: str, sensor: str) -> bool:
 
 def _source(core: Any, entry: dict, node: str, sensor: str, simulated: bool, forgotten: dict[str, datetime]) -> None:
     """A sensor that is new, or that went from a simulated adapter to a real one and kept its name: what the simulated
-    one did says nothing about it. Never the other way round: a simulator under the name of a real camera must not
-    hide that the real one is missing."""
+    one did or said of itself says nothing about it. Never the other way round: a simulator under the name of a real
+    camera must not hide that the real one is missing."""
     began = _began(core, node, sensor, simulated)
     entry.update(simulated=simulated, expected=[[format_ts(began), None]], away=[], forgotten=False,
-                 vehicles_before=_vehicle_days(core, node, sensor, simulated, began))
+                 vehicles_before=_vehicle_days(core, node, sensor, simulated, began), described=None, taken=None,
+                 setup=None)
     if entry["node"] in forgotten:
         _forget(entry, forgotten[entry["node"]])
 
@@ -181,8 +184,10 @@ def shape_hash(zone: str, polygons: list[list[float]]) -> str:
 def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime, gone: int) -> list[tuple[str, dict]]:
     """(stamp, what it says) of the complete descriptions since the last one that was read, in order of arrival.
 
-    A description is every event with one stamp. One that is stamped before the last, or ahead of its receipt, is not
-    read; nor is one that may have lost a part to a deletion, up to arrival number `gone`: it would name fewer zones."""
+    A description is every event with one stamp. The node sends in order, so it is complete once a report that the node
+    made later has come; `SETTLED_S` is for a part that core put off. One that is stamped before the last, or ahead of
+    its receipt, is not read; nor is one that may have lost a part to a deletion, up to arrival number `gone`: it would
+    name fewer zones."""
     simulated, since = entry["simulated"], entry["taken"] or ""
     if since and not simulated and parse_ts(since) > now:  # core's clock was ahead: do not wait until it catches up
         since = format_ts(now)
@@ -194,13 +199,16 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
         groups.setdefault(row[0], []).append(row)
     out = []
     for ts, rows in groups.items():
-        stamp, came = parse_ts(ts), parse_ts(rows[-1][2])
+        stamp = parse_ts(ts)
         if since and stamp <= parse_ts(since):
             continue
-        if seconds_since(now, came) < SETTLED_S:
-            break  # the next look takes it, and those after it
-        if rows[0][1] <= gone or not simulated and stamp > min(came, now) + LIVE:
+        if rows[0][1] <= gone or not simulated and stamp > min(parse_ts(rows[0][2]), now) + LIVE:
             continue
+        if seconds_since(now, parse_ts(rows[-1][2])) < SETTLED_S or not core.db.execute(
+                "SELECT 1 FROM events WHERE event_type IN ('sensor.health', 'sensor.adapter', 'node.status') AND ts>? "
+                "AND node_id||''=? AND synthetic=? AND substr(received_at, 1, 19)>=? LIMIT 1",
+                (ts, node, int(simulated), rows[0][2][:19])).fetchone():
+            break  # a later look takes it, and those after it
         said, polygons = None, {}
         for *_, kind, zone, body in rows:
             meta = conforming(kind, json.loads(body)["metadata"])
@@ -220,7 +228,8 @@ def _take(core: Any, entry: dict, stamp: str, said: dict, now: datetime) -> None
         entry["described"] = stamp  # a starting point, not a change
     elif was != said:
         core._audit_row(now, "sensor.setup", {"node": entry["node"], "sensor": entry["sensor"], "at": stamp,
-                                              "after": entry["taken"], **said, "was": was})
+                                              "after": entry["taken"], **said, "was": was,
+                                              **({"simulated": True} if entry["simulated"] else {})})
     if was != said:
         entry["setup"] = {**said, "since": stamp}
     entry["taken"] = stamp
@@ -249,16 +258,16 @@ def update(core: Any, now: datetime) -> None:
             key = named(node, sensor)
             entry = listed.get(key)
             if entry is None or entry["kind"] == "unknown":
-                kind = _kind(core, node, sensor)
-                if kind == "other":
+                what = kind(core, node, sensor)
+                if what == "other":
                     listed.pop(key, None)
                     continue
                 if entry is None:
                     if len(listed) >= MAX_CAMERAS:
                         state["full"] = True
                         continue
-                    entry = listed[key] = _new(core, node, sensor, kind, forgotten)
-                entry["kind"] = kind
+                    entry = listed[key] = _new(core, node, sensor, what, forgotten)
+                entry["kind"] = what
             if entry["simulated"] and not _simulated(core, node, sensor):
                 _source(core, entry, node, sensor, False, forgotten)
             for stamp, said in _descriptions(core, entry, node, sensor, now, gone(node, sensor) or 0):
@@ -320,9 +329,11 @@ def _each(core: Any, node: str, which: Any, change: Any) -> None:
 # -- what an admin does -------------------------------------------------------------------------------
 def remove(core: Any, node: str, sensor: str, at: datetime | None, now: datetime, actor: str,
            wall: datetime | None = None) -> datetime:
-    """This camera was removed at `at` (default: when it last reported), which is returned. KeyError: no such camera is
-    expected; StillThere: it was heard within `HEARD_S`; ValueError: `at` is before its last report or after now.
-    Earlier gaps stay. `now` is the time base of the receipts; the audit record is stamped `wall` (default `now`)."""
+    """This camera was removed at `at` (default: the stamp of its last report, or if that is ahead, the end of the hour
+    in which core received it: a viewer is told, and must not learn a time of receipt), which is returned. KeyError:
+    no such camera is expected; StillThere: it was heard within `HEARD_S`; ValueError: `at` is before its last report or
+    after now. Earlier gaps stay. `now` is the time base of the receipts; the audit record is stamped `wall` (default
+    `now`)."""
     with core.db:
         core.storage.begin_write("audit")
         state = load(core)
@@ -330,17 +341,22 @@ def remove(core: Any, node: str, sensor: str, at: datetime | None, now: datetime
                       and e["expected"][-1][1] is None), None)
         if entry is None:
             raise KeyError(sensor)
-        last = parse_ts(entry["expected"][-1][0]).replace(microsecond=0)
+        last = default = parse_ts(entry["expected"][-1][0]).replace(microsecond=0)
         for pair in [p for p in core._sensors() if named(*p) == (node, sensor)]:
-            made, came = core.db.execute(f"SELECT MAX({_when(entry['simulated'])}), MAX(received_at) {_HEALTH}"
-                                         f"{_on(core, entry)}", pair).fetchone()
-            if made is None:
+            when, mine = _when(entry["simulated"]), f"{_HEALTH}{_on(core, entry)}"
+            row = core.db.execute(f"SELECT {when}, ts, received_at {mine} ORDER BY {when} DESC LIMIT 1",
+                                  pair).fetchone()
+            if row is None:
                 continue
-            if (now - parse_ts(came)).total_seconds() <= HEARD_S:
+            if (now - parse_ts(core.db.execute(f"SELECT MAX(received_at) {mine}", pair).fetchone()[0])
+                    ).total_seconds() <= HEARD_S:
                 raise StillThere(sensor)
-            last = max(last, parse_ts(f"{made}Z"))
+            made, stamp, came = parse_ts(f"{row[0]}Z"), parse_ts(row[1]).replace(microsecond=0), parse_ts(row[2])
+            if not entry["simulated"] and stamp > came + LIVE:
+                stamp = min(now, _hour(came - timedelta(microseconds=1)) + timedelta(hours=1))
+            last, default = max(last, made), max(default, stamp)
         if at is None:
-            at = last
+            at = default
         elif not last <= at <= now:
             raise ValueError("the date must be between the camera's last report and now")
         _end(entry, at)
@@ -354,9 +370,12 @@ def remove(core: Any, node: str, sensor: str, at: datetime | None, now: datetime
 def setups(core: Any, since: datetime) -> dict[tuple[str, str], tuple[list[dict[str, Any]], dict[str, Any] | None]]:
     """For each listed (node, sensor): (its `sensor.setup` records with an `at` from `since` on, oldest first, its
     present setup). Each record has the whole setup from `at` on, and in `was` the one up to `after`."""
-    out = {(e["node"], e["sensor"]): ([], e["setup"]) for e in (load(core) or {"cameras": []})["cameras"]}
+    entries = {(e["node"], e["sensor"]): e for e in (load(core) or {"cameras": []})["cameras"]}
+    out = {key: ([], e["setup"]) for key, e in entries.items()}
     for (detail,) in core.db.execute("SELECT detail FROM audit WHERE kind='sensor.setup' ORDER BY id"):
         d = json.loads(detail)
-        if (d["node"], d["sensor"]) in out and parse_ts(d["at"]) >= since:
-            out[d["node"], d["sensor"]][0].append(d)
+        key = d["node"], d["sensor"]
+        # what a simulator said is no history of the real camera that took its name
+        if key in out and entries[key]["simulated"] == d.get("simulated", False) and parse_ts(d["at"]) >= since:
+            out[key][0].append(d)
     return out

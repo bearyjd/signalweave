@@ -187,7 +187,7 @@ def lay_over(stretches: Sequence[Stretch], spans: Spans, reason: str, state: str
                    if under)
 
 
-def _proofs(reports: Sequence[Report]) -> list[bool]:
+def proofs(reports: Sequence[Report]) -> list[bool]:
     """Which reports, in order of arrival, show that the node's clock was right: those that came live. But in a backlog
     from a clock that is ahead, one stamp is the present by chance: a report proves nothing if one that was received
     with it or just after it is ahead."""
@@ -222,7 +222,7 @@ def unconfirmed(reports: Iterable[Report]) -> tuple[list[Report], Spans]:
     or one boot with a clock months behind would blot out those months."""
     arrived = sorted(reports, key=lambda r: r.received)  # stable: those received together keep the order given
     runs: list[list[tuple[Report, bool]]] = []
-    for r, proof in zip(arrived, _proofs(arrived), strict=True):
+    for r, proof in zip(arrived, proofs(arrived), strict=True):
         if r.started or not runs:
             runs.append([])
         runs[-1].append((r, proof))
@@ -287,11 +287,12 @@ def replay(reports: Iterable[Report], since: datetime, until: datetime, now: dat
            judge_clock: bool = True) -> list[Stretch]:
     """What the health reports of one sensor say about every instant from `since` to `until` (or `now`, if sooner).
 
-    `reports` must reach back to the newest one before the period that came live or began a run, and on to the first
-    live one after it that is no fault, and hold every other report stamped or received between the earliest and the
-    latest time (stamp or receipt) of those. Then the answer does not depend on where the period is cut, also with a
-    wrong clock. Time before the first report is "not_heard". `judge_clock` is False for simulated sensors, whose clock
-    runs fast on purpose."""
+    `reports` must reach back to one before the period that proves the clock (`proofs`), and on to one
+    after it that does and is no fault, and hold every other report stamped or received between the earliest and the
+    latest time (stamp or receipt) of those, and those received within `LIVE` after it that are ahead. Then the answer
+    does not depend on where the period is cut, also with a wrong clock. If there is no such report on one side, it
+    needs all that were stamped or received there. Time before the first report is "not_heard". `judge_clock` is False
+    for simulated sensors, whose clock runs fast on purpose."""
     reports = list(reports)
     believed, doubt = unconfirmed(reports) if judge_clock else (reports, Spans())
     # of reports with one stamp (a node makes them in one pass) the one that claims the least has the last word

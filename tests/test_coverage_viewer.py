@@ -5,7 +5,7 @@ import re
 
 import pytest
 from coverage_site import T0, VEHICLES, WIDER, H, Site, told
-from signalweave_core import privacy_surface
+from signalweave_core import cameras, privacy_surface
 from signalweave_core.alertrules import AlertRules
 from signalweave_core.attention import Attention
 
@@ -173,6 +173,39 @@ def test_the_reasons_that_are_for_operators_are_one_to_a_viewer():
     site.core.close()
 
 
+def test_the_removal_of_a_camera_does_not_tell_when_its_last_report_came():
+    for fast, told_at in ((33, "2026-12-01T05:00:33Z"), (1800, "2026-12-01T06:00:00Z")):  # seconds
+        site = Site()
+        site.beats(0, 5, off=fast / 3600)
+        site.look(5)
+        cameras.remove(site.core, "n1", "porch", None, T0 + 30 * H, "ann")
+        removed = [c["at"] for c in answer(site, 0, 30)["changes"] if c["what"] == "removed"]
+        assert removed == [told_at], "the last report came at 05:00:02"
+        site.look(30)
+        assert cameras.load(site.core)["cameras"][0]["expected"][-1][1] == told_at, "it is not back"
+        site.core.close()
+
+
+@pytest.mark.parametrize("sensor", ["porch", "front-cam"])
+def test_an_event_of_a_hidden_zone_does_not_tell_that_a_sensor_is_a_camera(sensor):
+    """Without a description, an operator knows it by its events."""
+    def site_with(*events):
+        site = Site()
+        site.beats(0, 5, sensor=sensor)
+        site.health(5.01, "failed", sensor=sensor)
+        for zone in events:
+            site.car(2, zone, sensor=sensor)
+        site.look(9)
+        return site
+
+    none, hidden, seen = site_with(), site_with("Porch"), site_with(None)
+    assert answer(hidden, 0, 9, zones=()) == answer(none, 0, 9, zones=())
+    assert (hidden.ask(0, 9).as_json() != none.ask(0, 9).as_json())
+    assert answer(seen, 0, 9, zones=())["gaps"][0]["reason"] == "failed", "this one the viewer may know"
+    for s in (none, hidden, seen):
+        s.core.close()
+
+
 def test_a_list_that_is_full_or_missing_is_no_more_than_uncertain_to_a_viewer():
     site = Site()
     assert site.told(0, 5, viewer_zones=()) == [(0, 5, "other")] != site.told(0, 5)
@@ -188,6 +221,24 @@ def test_a_zone_that_was_forgotten_is_told_only_if_the_viewer_is_shown_it():
     privacy_surface.forget(site.core, T0 + 72 * H, "ann", expect=1, zone="Drive")
     assert {g["reason"] for g in answer(site, 0, 72)["gaps"]} == {"other"}
     site.core.close()
+
+
+@pytest.mark.parametrize("forget", [True, False])
+def test_a_deletion_does_not_tell_whether_there_was_an_event_in_a_hidden_zone(forget):
+    def site_with(cars):
+        site = store({0: BOTH, 10: ONE}, cars=cars)
+        since, until = "2026-12-01T04:00:00Z", "2026-12-01T06:00:00Z"
+        if forget:
+            privacy_surface.forget(site.core, T0 + 72 * H, "ann", expect=len(cars), since=since, until=until)
+        else:
+            site.core.delete_events(T0 + 72 * H, "ann", since=since, until=until, prefix="vision.")
+        return site
+
+    one, two = site_with([(5, "Porch")]), site_with([])
+    assert answer(one, 0, 72) == answer(two, 0, 72)
+    assert one.told(0, 72) != two.told(0, 72), "an operator is told"
+    for s in (one, two):
+        s.core.close()
 
 
 def test_an_event_that_was_not_refused_changes_no_state():

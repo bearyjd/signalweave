@@ -80,6 +80,16 @@ def readable_from(core: CoreService, since: datetime, now: datetime) -> tuple[da
         if core._audit_anchor():  # records were pruned
             health = max(health, parse_ts(core.db.execute("SELECT at FROM audit ORDER BY id LIMIT 1").fetchone()[0]))
         status = max(health, status, oldest("short"))
+        # reports of faults are kept for longer and are rare, so the oldest one left says nothing of those that a sweep
+        # took while the setting was shorter
+        long = None
+        for at, kind, detail in core.db.execute("SELECT at, kind, detail FROM audit WHERE kind IN "
+                                                "('retention.changed', 'retention.sweep') ORDER BY id"):
+            if kind == "retention.changed":
+                long = json.loads(detail)["days"].get("long")
+            elif long:
+                health = max(health, parse_ts(at) - timedelta(days=long))
+        status = max(health, status)
     return health, status
 
 

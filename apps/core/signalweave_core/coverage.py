@@ -114,7 +114,9 @@ class _Log:
     refused: dict[Key, set[str]] = field(default_factory=dict)  # UTC days
 
 
-def _read_log(core: CoreService, types: tuple[str, ...]) -> _Log:
+def _read_log(core: CoreService, types: tuple[str, ...], viewer: bool) -> _Log:
+    """A deletion that removed nothing does not count, except for a viewer, to whom it would tell whether there was an
+    event, which may have been in a zone that is not shown."""
     def counted(kind: str) -> bool:
         return kind.startswith(types)
 
@@ -128,11 +130,15 @@ def _read_log(core: CoreService, types: tuple[str, ...]) -> _Log:
         if kind == "data.deleted":
             prefix = "" if isinstance(d["prefix"], bool) else d["prefix"]  # if it was no whole type, it may be any
             health = ("sensor.health".startswith(prefix) and d.get("reports", True) and d.get("health", True))
-            if d["removed"] and (health or counted(prefix) or any(t.startswith(prefix) for t in types)):
+            if "types" in d:  # else the record is of an older version, or it was no known type
+                reached = any(map(counted, d["types"]))
+            else:
+                reached = counted(prefix) or any(t.startswith(prefix) for t in types)
+            if (d["removed"] or viewer) and (health or reached):
                 out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]), parse_ts(d["until"]), health=health,
                                             simulated=bool(d.get("simulated_only"))))
         elif kind == "privacy.forgotten":
-            if d["removed"]:
+            if d["removed"] or viewer:
                 out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]) if d["since"] else FIRST,
                                             parse_ts(d["until"]) if d["until"] else LAST,
                                             d["sensor"], d["zone"], received=True))
@@ -229,8 +235,9 @@ class _Sensor:
         out = []
         i = bisect_left(self.arrived, start, key=lambda r: r.received)
         near = self.arrived[max(0, i - 1):i + 1]
-        if len(near) == 2 and near[1].received >= end and all(r.received - r.stamp > LIVE for r in near):
-            out.append((near[0].stamp, near[1].stamp))  # it fell between two reports of a backlog
+        if len(near) == 2 and near[1].received >= end and near[1].received - near[1].stamp > LIVE and (
+                near[0].received - near[0].stamp > LIVE or near[1].received - end <= LIVE):
+            out.append((near[0].stamp, near[1].stamp))  # it fell between two reports of a backlog, or into its start
         for i, r in enumerate(self.reports):
             if start <= r.received < end and not start <= r.stamp < end:
                 late = i and r.received - r.stamp > LIVE
@@ -240,8 +247,9 @@ class _Sensor:
 
     def _gone(self, d: _Deleted) -> list[Span]:
         start, end = d.start, min(d.end, d.at)
-        if self.simulated and d.end > d.at:  # its clock runs ahead: what it had sent goes up to its next report
-            end = min([d.end, *(r.stamp for r in self.reports if r.received >= d.at)])
+        if d.end > d.at:  # what it had sent may be ahead (a real clock by `LIVE`), but not of its next report
+            stamps = [r.stamp for r in self.reports if r.received >= d.at and (self.simulated or r.stamp >= d.at)]
+            end = min([d.end, *stamps, *([] if self.simulated else [d.at + LIVE])])
         if d.health:  # the reports at its edges may have been followed by one that is gone
             before, after = self.around(start)[0], self.around(end)[1]
             start = before if before and start - before <= GAP else start
@@ -278,6 +286,7 @@ class Coverage:
     changes: list[dict[str, Any]]  # newest first
     losses: list[dict[str, Any]]
     known_from: datetime | None  # None: the records of the whole period are still stored
+    counted_from: datetime  # the same, never rounded: for the counts, and not to be shown
     changes_from: datetime | None  # None: the setup is known for the whole period, or this is for a viewer
     may_change: bool
     _zone_names: tuple[str, ...] | None
@@ -362,24 +371,28 @@ class _Reader:
     def counted(self, event_type: str) -> bool:
         return event_type.startswith(self.scope.types)
 
-    def _stored_from(self) -> tuple[datetime, datetime]:
-        """From when on every health report, and also every counted event, is still stored."""
+    def _stored_from(self) -> tuple[datetime, datetime, datetime]:
+        """From when on every health report, and also every counted event, is still stored, as they may be told; and the
+        second as it is."""
         # asked for a little more than the period, to tell a limit at its start from none
         health, short = readable_from(self.core, self.since - GAP, self.now)
         kept = {RETENTION_CAP.get(t, "standard") for t in {*EVENT_TYPES, *RETENTION_CAP} if self.counted(t)}
         both = short if kept & {"short", "ephemeral"} else health
         if "ephemeral" in kept:
             both = max(both, self.now - timedelta(days=self.core.retention.days["ephemeral"]))
+        exact = both
         if self.viewer:  # it may be a time of receipt: from the next full hour on
             health, both = (at if at <= self.since - GAP else max(at, min(self.now, cameras._hour(at) + DUE))
                             for at in (health, both))
-        return health, both
+        return health, both, exact
 
     # -- which sensors ----------------------------------------------------------------------------------
     def _expected(self) -> dict[Key, tuple[dict | None, bool, Spans]]:
         """(entry of the list, simulated, when it is expected) of each sensor the figure is made of."""
         entries = {(e["node"], e["sensor"]): e for e in (self.listed or {"cameras": []})["cameras"]
                    if not (self.viewer and e["forgotten"])}
+        if self.viewer:
+            entries = {key: e for key, e in ((key, self._for_viewer(key, e)) for key, e in entries.items()) if e}
         when = {key: self._expected_in(e) for key, e in entries.items()}
         if self.scope.sensors is None:
             if self.scope.synthetic is None:  # simulated cameras stand in only while the site has no real one
@@ -396,6 +409,13 @@ class _Reader:
                 elif not any(key == (e["node"], e["sensor"]) for e in (self.listed or {"cameras": []})["cameras"]):
                     wanted[key] = None, *self._unlisted(key)
         return {key: w for key, w in wanted.items() if self.scope.synthetic in (None, w[1])}
+
+    def _for_viewer(self, key: Key, entry: dict) -> dict | None:
+        """The list may know that it is a camera only from an event that the viewer is not shown."""
+        if entry["setup"] or key not in self.names:
+            return entry
+        kind = cameras.kind(self.core, *self.names[key], *_in_zones(self.scope.viewer_zones))
+        return None if kind == "other" else {**entry, "kind": kind}
 
     def _expected_in(self, entry: dict) -> Spans:
         """When a camera is expected. A viewer is not told when its node was forgotten or came back, because that is the
@@ -530,8 +550,8 @@ class _Reader:
 
     # -- all of it ------------------------------------------------------------------------------------------
     def read(self) -> Coverage:
-        self.health_from, self.known_from = self._stored_from()
-        self.log = _read_log(self.core, self.scope.types)
+        self.health_from, self.known_from, exact = self._stored_from()
+        self.log = _read_log(self.core, self.scope.types, self.viewer)
         _dropped(self.core, self.counted, self.since, self.log.refused)
         wanted, pruned_to = self._expected(), self._pruned_to()
         records = cameras.setups(self.core, FIRST) if any(entry for entry, *_ in wanted.values()) else {}
@@ -548,7 +568,8 @@ class _Reader:
         there = {key: self.found[key] for key in parts}
         return Coverage(
             self.since, self.until, self.now, site, parts, self._changes(there, zone), self._losses(there),
-            self.known_from if self.known_from > self.since else None, self._changes_from(there),
+            self.known_from if self.known_from > self.since else None, max(self.since, exact),
+            self._changes_from(there),
             any(self._unsettled(s) for s in there.values()),
             None if self.viewer else tuple(sorted({z for s in self.found.values() if s.history for setup in (
                 s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup for z in setup["zones"]})),

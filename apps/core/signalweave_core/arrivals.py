@@ -35,7 +35,7 @@ def arrivals(core: CoreService, since: datetime, now: datetime, tz: tzinfo, synt
         scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones)
         cov = coverage(core, since, now, now, scope)
         # some of the older events are gone: what is left is no count
-        since = max(since, cov.known_from or since)
+        since = cov.counted_from
         events = core.events(prefix="vision.", since=format_ts(since), synthetic=synthetic, zones=viewer_zones)
     began = [max(since, stretches[0].start) for stretches in cov.sensors.values()]
     began += [parse_ts(e["timestamp"]) for e in events[:1]]

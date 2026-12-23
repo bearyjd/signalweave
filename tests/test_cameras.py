@@ -42,12 +42,17 @@ def health(core, s, state="ok", **kw):
     put(core, "sensor.health", s, {"state": state}, **kw)
 
 
-def describe(core, s, zones=None, *, vehicles=True, vision=True, version="1.0", adapter="vision", **kw):
-    """What the edge sends once an hour: the sensor first, then its zones, all with one stamp."""
+def describe(core, s, zones=None, *, vehicles=True, vision=True, version="1.0", adapter="vision", cut=False,
+             **kw):
+    """What the edge sends once an hour: the sensor first, then its zones, all with one stamp, and then the state of the
+    node. `cut`: the connection drops before that."""
     put(core, "sensor.adapter", s, {"adapter": adapter, "version": version, "synthetic": kw.get("synthetic", False),
                                     "vision_events": vision, "vehicle_events": vehicles}, **kw)
     for name, polygon in (zones or {}).items():
         put(core, "sensor.zones", s, {"polygon": polygon}, zone=name, **kw)
+    if not cut:
+        put(core, "node.status", s + 1, {"remote_settings": True, "commands_refused": 0},
+            **{"came": s + 1, **kw, "sensor": "n1-supervisor"})
 
 
 def look(core, s):
@@ -171,6 +176,24 @@ def test_a_sensor_that_goes_from_simulated_to_real_starts_anew(core):
     entry = camera(core, 5 * DAY + 300)
     assert not entry["simulated"] and expected(entry) == [(stamp(5 * DAY), None)]
     assert entry["vehicles_before"] is None
+
+
+def test_what_a_simulator_said_of_itself_is_not_said_by_the_real_camera_after_it(core):
+    """Its clock ran ahead, and it saw vehicles; the real one sees motion only."""
+    health(core, 0, synthetic=True)
+    describe(core, 1200, {"Drive": SQUARE}, came=0, synthetic=True)
+    describe(core, HOUR, {"Drive": WIDER}, came=60, synthetic=True)
+    health(core, HOUR + 60, came=120, synthetic=True)
+    assert camera(core, 300)["taken"] == stamp(HOUR) and len(records(core)) == 1
+    health(core, 600)
+    assert camera(core, 610)["setup"] is None
+    describe(core, 600, {"Porch": SQUARE}, vehicles=False, adapter="motion")
+    health(core, 900)
+    entry = camera(core, 960)
+    assert (entry["described"], entry["taken"]) == (stamp(600), stamp(600))
+    assert list(entry["setup"]["zones"]) == ["Porch"] and entry["setup"]["vehicle_events"] is False
+    assert len(records(core)) == 1, "another camera is no change of this one"
+    assert cameras.setups(core, at(0))["n1", "porch"] == ([], entry["setup"])
 
 
 def test_a_simulator_under_the_name_of_a_real_camera_changes_nothing(core):
@@ -399,6 +422,26 @@ def test_a_description_that_has_only_half_arrived_waits(core):
     look(core, HOUR + 100)
     assert camera(core, HOUR + 100)["taken"] == stamp(0)
     assert camera(core, HOUR + 119)["taken"] == stamp(HOUR) and records(core) == []
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_connection_that_drops_within_a_description_is_no_change(core, first):
+    """The node sends in order: only what it sent later shows that no more of the description will come."""
+    both = {"Porch": SQUARE, "Drive": SQUARE}
+    health(core, 0)
+    if not first:
+        describe(core, 0, both)
+        health(core, 300)
+        look(core, 400)
+    describe(core, HOUR, {"Porch": SQUARE}, cut=True)
+    for s in (HOUR + 300, 3 * HOUR):
+        assert camera(core, s)["taken"] == (None if first else stamp(0))
+    put(core, "sensor.zones", HOUR, {"polygon": SQUARE}, zone="Drive", came=3 * HOUR)
+    look(core, 3 * HOUR + 1)
+    for s in range(HOUR + 300, 3 * HOUR, 300):
+        health(core, s, came=3 * HOUR + 1)
+    entry = camera(core, 3 * HOUR + 120)
+    assert entry["taken"] == stamp(HOUR) and set(entry["setup"]["zones"]) == set(both) and records(core) == []
 
 
 def test_descriptions_with_a_wrong_clock_or_from_before_the_last_are_not_read(core):

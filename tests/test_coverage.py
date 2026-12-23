@@ -16,6 +16,7 @@ from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.spool import Spool
 from signalweave_edge.transport import MemoryTransport
 from signalweave_events import format_ts
+from signalweave_events.privacy import EVENT_TYPES
 from signalweave_sdk import Capabilities, SensorAdapter
 
 DAY = 24
@@ -206,6 +207,21 @@ def test_a_shorter_retention_that_was_in_force_is_remembered(site):
         (DAY, 720.083, "expired"), (720.083, 41 * DAY, "watched")]  # from the report after the oldest that is left
 
 
+def test_a_shorter_retention_of_the_faults_is_remembered(site):
+    """The ordinary reports stay, so nothing but the setting tells that a fault may be missing between them."""
+    site.running(10 * DAY)
+    site.health(5 * DAY + 0.02, "failed")
+    site.health(5 * DAY + 0.05, "recovered")
+    assert site.told(0, 10 * DAY)[1][2] == "failed"
+    site.core.set_retention({"long": 1}, at(10 * DAY - 1), "ann")
+    site.core.set_retention({"long": 730}, at(10 * DAY - 0.5), "ann")
+    assert "failed" in [why for *_, why in site.told(0, 10 * DAY)], "nothing was swept in between"
+    site.core.set_retention({"long": 1}, at(10 * DAY), "ann")
+    assert site.core.apply_retention(at(10 * DAY)) == 3  # and the description
+    site.core.set_retention({"long": 730}, at(10 * DAY), "ann")
+    assert site.told(0, 10 * DAY) == [(0, 9 * DAY, "expired"), (9 * DAY, 10 * DAY, "watched")]
+
+
 # -- deletions -----------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("prefix,known", [
     ("", False), ("vision.", False), ("vision.vehicle.entered", False), ("weather.observation", True),
@@ -222,6 +238,25 @@ def test_a_deletion_counts_if_it_could_reach_the_counted_events(site, prefix, kn
         # reports went with the rest: what was seen from the last one before to the first one after is not known either
         edge = 1 / 12 if prefix == "" else 0
         assert site.told(0, 20)[1] == (round(9 - edge, 3), 12, "deleted")
+
+
+@pytest.mark.parametrize("prefix,known", [("weather.", True), ("sensor.z", True), ("vision.motion", True),
+                                          ("vision.vehicle.", False), ("vision.vehicle.ent", False), ("s", False)])
+def test_a_deletion_by_the_first_letters_of_a_type_counts_only_if_it_could_reach_them(site, prefix, known):
+    site.running(20, "Porch")
+    site.car(10)
+    site.put("weather.observation", 10, {"temp_c": 1.0})
+    site.put("vision.motion.detected", 10, {"area_fraction": 0.1})
+    site.describe(10, "Porch")
+    assert site.core.delete_events(at(20), "ann", since=stamp(9), until=stamp(12), prefix=prefix)
+    assert (site.told(0, 20) == [(0, 20, "watched")]) is known
+    d = site.core.audit_log()[-1][2]
+    assert d["prefix"] is True and all(t in EVENT_TYPES and t.startswith(prefix) for t in d["types"])
+    # a record of an older version does not say it, so it may have been any
+    del d["types"]
+    with site.core.db:
+        site.core.db.execute("UPDATE audit SET detail=? WHERE kind='data.deleted'", (json.dumps(d),))
+    assert site.told(0, 20)[1][2] == "deleted"
 
 
 def test_a_deletion_of_the_health_reports_is_no_silence(site):
@@ -332,6 +367,32 @@ def test_forgetting_between_two_reports_of_a_slow_backlog(site):
     assert site.told(10, 11, 30) == [(10, 10.083, "watched"), (10.083, 10.167, "deleted"), (10.167, 11, "watched")]
 
 
+def test_forgetting_the_first_event_of_a_backlog(site):
+    """The report before it came live, before the outage; the one after it came just after the forgotten time."""
+    site.running(1)
+    site.car(1 + 2 / 60, came=at(5) + SENT)
+    site.beats(1 + 1 / 12, 5, came=at(5) + 5 * SENT / 2)
+    site.beats(5 + 1 / 12, 8)
+    privacy_surface.forget(site.core, at(8), "ann", expect=1, since=format_ts(at(5) + SENT / 2),
+                           until=format_ts(at(5) + 2 * SENT))
+    assert site.told(0, 8) == [(0, 1, "watched"), (1, 1.083, "deleted"), (1.083, 5, "watched"),
+                               (5, 5.001, "deleted"), (5.001, 8, "watched")]
+
+
+@pytest.mark.parametrize("forget", [True, False])
+def test_a_deletion_up_to_now_takes_what_a_slightly_fast_camera_stamped_after_it(site, forget):
+    site.running(1)
+    site.car(1 + 2 / 60, came=1 + 1 / 60)
+    now, span = at(1 + 1 / 60) + SENT, {"since": stamp(0.5), "until": stamp(DAY)}
+    if forget:
+        privacy_surface.forget(site.core, now, "ann", expect=1, **span)
+    else:
+        assert site.core.delete_events(now, "ann", prefix="vision.", **span) == 1
+    assert site.told(0, 1.05)[-1] == (0.5, 1.05, "deleted")
+    site.beats(1 + 1 / 12, 3)
+    assert site.told(0, 3) == [(0, 0.5, "watched"), (0.5, 1.083, "deleted"), (1.083, 3, "watched")]
+
+
 def test_a_zone_that_was_deleted_before_the_zones_were_recorded_may_have_been_of_any_camera(site):
     site.beats(0, 20)
     site.car(5, "Old")
@@ -408,6 +469,48 @@ def test_a_clock_that_is_wrong_from_the_start(site, off, ok):
     assert ({why for *_, why in got} <= {"watched", "restarted"}) is ok
     if not ok:
         assert got[-1][1:] == (20, "clock")
+
+
+def test_a_clock_that_seems_right_for_a_moment_is_no_proof_however_the_period_is_cut(site):
+    """A backlog from a clock that is ahead: its middle has the time of its receipt, and a minute later one is ahead."""
+    site.beats(0, 3)
+    site.describe(0)
+    site.beats(3 + 5 / 6, 4 + 1 / 12, came=4, started=True)
+    site.health(4 + 1 / 6, came=4 + 1 / 60)
+    site.beats(6, 8)
+    site.look(8)
+    whole = site.told(0, 8)
+    assert whole == [(0, 3, "watched"), (3, 6, "clock"), (6, 8, "watched")]
+    for since, until in ((3.84, 4), (3.9, 4.05), (3.84, 4.5), (4, 4.1), (4.2, 5)):
+        assert site.told(since, until, 8) == [(round(since, 3), round(until, 3), "clock")]
+
+
+def test_the_answer_does_not_depend_on_the_period_with_any_clock():
+    for seed in range(60):  # 14, 19 and 55 found something
+        rng, site, t = random.Random(seed), Site(), 0.0
+        while t < 40:
+            end, off = min(40, t + rng.uniform(0.2, 5)), rng.choice([0, 0, 0, 0.1, 0.2, 0.9, -0.2, -3])
+            came = rng.choice([None, None, end + rng.uniform(0, 1)])
+            if came is None:
+                k = t
+                while k <= end:
+                    site.health(k + off, came=at(k) + SENT, started=k == t)
+                    k += 1 / 12
+            else:
+                site.beats(t, end, off=off, came=came, started=True)
+                end = came
+            t = end + rng.choice([0.02, 0.1, 1])
+        site.describe(0)
+        site.look(45)
+        whole = site.ask(0, 45).site
+        for _ in range(25):
+            a = rng.uniform(0, 44)
+            b = a + rng.choice([0.05, 0.3, 2, 10])
+            b = min(b, 45)
+            cut = [s._replace(start=max(s.start, at(a)), end=min(s.end, at(b))) for s in whole
+                   if s.end > at(a) and s.start < at(b)]
+            assert site.ask(a, b, 45).site == cut, (seed, a, b)
+        site.core.close()
 
 
 def test_a_simulated_clock_is_not_judged(site):

@@ -13,17 +13,18 @@ from collections import Counter
 from collections.abc import Collection
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from signalweave_analytics.spans import Report
+from signalweave_analytics.spans import Report, proofs
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import PUSH_RESULTS, REVERT_REFUSALS, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
 from signalweave_sdk import seconds_since
 
 from . import cameras, storagewatch
+from .cameras import LIVE
 from .cameras import named as _named
 from .storage import StoredStateUnreadable, open_storage
 
@@ -266,6 +267,7 @@ def sort_key(ts: str) -> str:
     return f"{head}.{frac:<06}Z".replace(" ", "0")
 
 
+FIRST, LAST = (datetime(year, 1, 1, tzinfo=timezone.utc) for year in (1000, 9999))
 GONE_KEY = "zone_reports_gone"  # in `settings`: names and arrival numbers only
 MAX_GONE = 1000  # sensors in it; beyond that, one entry for all
 
@@ -1013,9 +1015,10 @@ class CoreService:
     def health_reports(self, node: str, sensor: str, since: datetime, until: datetime, *,
                        synthetic: bool) -> list[Report]:
         """What `spans.replay` needs to tell the state of a sensor from `since` to `until`, in order of arrival: its
-        reports back to the newest one before the period that came live or began a run, on to the first live one after
-        it that is no fault, and every other one stamped or received between the earliest and the latest time of those.
-        A simulated clock is not judged, so there any report is as good as a live one. Call it within `snapshot`."""
+        reports back to one before the period that proves the clock (`spans.proofs`), on to one after it that does and
+        is no fault, and every other one stamped or received between the earliest and the latest time of those; also
+        what shows within `LIVE` after that time that the clock was ahead. If no report on one side proves it, all on
+        that side. A simulated clock is not judged, so there any report will do. Call it within `snapshot`."""
         columns = (f"rowid, ts, {self.storage.jval('body', 'metadata.state')}, "
                    f"{self.storage.jval('body', 'metadata.started')}, received_at")
         mine = f"SELECT {columns} FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? " \
@@ -1026,27 +1029,43 @@ class CoreService:
             return [(row, Report(datetime.fromisoformat(ts), str(state), bool(started), datetime.fromisoformat(came)))
                     for row, ts, state, started, came in self.db.execute(f"{mine} AND {where}", (node, sensor, *args))]
 
-        def nearest(where: str, at: datetime, start_will_do: bool) -> str | None:
+        def nearest(where: str, at: datetime, fault_will_do: bool) -> Report | None:
             for limit in (100, sys.maxsize):  # nearly always the first one will do
                 for _, r in read(f"{where} LIMIT {limit}", sort_key(format_ts(at))):
-                    if r.fault and not start_will_do:
-                        continue
-                    if synthetic or abs(r.received - r.stamp) <= cameras.LIVE or start_will_do and r.started:
-                        return sort_key(format_ts(r.stamp))
+                    if (synthetic or abs(r.received - r.stamp) <= LIVE) and (fault_will_do or not r.fault):
+                        return r
             return None
 
-        first = nearest("ts<=? ORDER BY ts DESC", since, True) or ""
-        last = nearest("ts>=? ORDER BY ts", until, False) or "~"
-        rows = read("ts>=? AND ts<=?", first, last)
-        times = [t for _, r in rows for t in (r.stamp, r.received)]
-        if times:
-            low, high = min(times), max(times)
-            came = "substr(received_at, 1, 19)"
-            rows += [(row, r) for row, r in read(
-                f"(ts<? OR ts>?) AND (ts>=? AND ts<=? OR {came}>=? AND {came}<=?)", first, last,
-                *(sort_key(format_ts(t)) for t in (low, high)), *(format_ts(t)[:19] for t in (low, high)))
-                if low <= r.stamp <= high or low <= r.received <= high]
-        return [r for _, r in sorted(rows, key=lambda row: row[0])]
+        def between(before: Report | None, after: Report | None) -> list[Report]:
+            first = sort_key(format_ts(before.stamp)) if before else ""
+            last = sort_key(format_ts(after.stamp)) if after else "~"
+            rows = read("ts>=? AND ts<=?", first, last)
+            times = [t for _, r in rows for t in (r.stamp, r.received)]
+            if times:
+                low, high = min(times) if before else FIRST, max(times) if after else LAST - LIVE
+                came = "substr(received_at, 1, 19)"
+                rows += [(row, r) for row, r in read(
+                    f"(ts<? OR ts>?) AND (ts>=? AND ts<=? OR {came}>=? AND {came}<=?)", first, last,
+                    *(sort_key(format_ts(t)) for t in (low, high)), *(format_ts(t)[:19] for t in (low, high + LIVE)))
+                    if low <= r.stamp <= high or low <= r.received <= high
+                    or high < r.received <= high + LIVE and r.stamp - r.received > LIVE]
+            return [r for _, r in sorted(rows, key=lambda row: row[0])]
+
+        step = timedelta(hours=1)
+        while True:
+            before, after = nearest("ts<=? ORDER BY ts DESC", since, True), nearest("ts>=? ORDER BY ts", until, False)
+            reports = between(before, after)
+            if synthetic:
+                return reports
+            arrived = sorted(reports, key=lambda r: r.received)
+            sure = {None, *(r for r, proof in zip(arrived, proofs(arrived), strict=True) if proof)}
+            if before in sure and after in sure:
+                return reports
+            # it came live by chance: look further away, and each time twice as far, or a clock that is ahead for a
+            # year would have that year read again for each such report
+            since, until = (since if before in sure else before.stamp - step,
+                            until if after in sure else after.stamp + step)
+            step *= 2
 
     def rain_observations(self, since: str, synthetic: bool | None = None) -> list[dict[str, Any]]:
         """Only the rain flag of each weather observation, shaped like the event so `weather_effect`
@@ -1386,6 +1405,8 @@ class CoreService:
         out_of_reach = {} if any(t.startswith(prefix) for t in ("sensor.health", "node.status")) else {"reports": False}
         if not out_of_reach and not "sensor.health".startswith(prefix):
             out_of_reach = {"health": False}
+        # and which of the known types begin with it, so that the counts of the others stay known (`coverage.py`)
+        reached = sorted(t for t in {*EVENT_TYPES, *RETENTION_CAP} if t.startswith(prefix))
         if prefix:
             where += " AND substr(event_type,1,?)=?"
             args.extend((len(prefix), prefix))
@@ -1409,6 +1430,8 @@ class CoreService:
                 self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
                                                       "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
                                                       "removed": removed, **out_of_reach,
+                                                      **({"types": reached} if reached and prefix and
+                                                         prefix not in EVENT_TYPES else {}),
                                                       **({"simulated_only": True} if simulated_only else {})})
             self._truncate_wal_after_delete()
         return removed

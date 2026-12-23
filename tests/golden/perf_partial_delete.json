@@ -230,6 +230,18 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
+     "types": [
+      "vision.animal.entered",
+      "vision.animal.exited",
+      "vision.motion.detected",
+      "vision.package.entered",
+      "vision.package.exited",
+      "vision.person.detected",
+      "vision.person.entered",
+      "vision.person.exited",
+      "vision.vehicle.entered",
+      "vision.vehicle.exited"
+     ],
      "until": "2026-01-05T09:00:00Z"
     }
    ]
@@ -299,6 +311,18 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
+     "types": [
+      "vision.animal.entered",
+      "vision.animal.exited",
+      "vision.motion.detected",
+      "vision.package.entered",
+      "vision.package.exited",
+      "vision.person.detected",
+      "vision.person.entered",
+      "vision.person.exited",
+      "vision.vehicle.entered",
+      "vision.vehicle.exited"
+     ],
      "until": "2026-01-05T09:00:00Z"
     }
    ],
@@ -379,6 +403,18 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
+     "types": [
+      "vision.animal.entered",
+      "vision.animal.exited",
+      "vision.motion.detected",
+      "vision.package.entered",
+      "vision.package.exited",
+      "vision.person.detected",
+      "vision.person.entered",
+      "vision.person.exited",
+      "vision.vehicle.entered",
+      "vision.vehicle.exited"
+     ],
      "until": "2026-01-05T09:00:00Z"
     }
    ],
@@ -402,6 +438,9 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
+     "types": [
+      "weather.observation"
+     ],
      "until": "2026-01-05T06:24:00Z"
     }
    ]
@@ -471,6 +510,18 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
+     "types": [
+      "vision.animal.entered",
+      "vision.animal.exited",
+      "vision.motion.detected",
+      "vision.package.entered",
+      "vision.package.exited",
+      "vision.person.detected",
+      "vision.person.entered",
+      "vision.person.exited",
+      "vision.vehicle.entered",
+      "vision.vehicle.exited"
+     ],
      "until": "2026-01-05T09:00:00Z"
     }
    ],
@@ -494,6 +545,9 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
+     "types": [
+      "weather.observation"
+     ],
      "until": "2026-01-05T06:24:00Z"
     }
    ],
@@ -574,6 +628,18 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
+     "types": [
+      "vision.animal.entered",
+      "vision.animal.exited",
+      "vision.motion.detected",
+      "vision.package.entered",
+      "vision.package.exited",
+      "vision.person.detected",
+      "vision.person.entered",
+      "vision.person.exited",
+      "vision.vehicle.entered",
+      "vision.vehicle.exited"
+     ],
      "until": "2026-01-05T09:00:00Z"
     }
    ],
@@ -597,6 +663,9 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
+     "types": [
+      "weather.observation"
+     ],
      "until": "2026-01-05T06:24:00Z"
     }
    ],
@@ -677,6 +746,18 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
+     "types": [
+      "vision.animal.entered",
+      "vision.animal.exited",
+      "vision.motion.detected",
+      "vision.package.entered",
+      "vision.package.exited",
+      "vision.person.detected",
+      "vision.person.entered",
+      "vision.person.exited",
+      "vision.vehicle.entered",
+      "vision.vehicle.exited"
+     ],
      "until": "2026-01-05T09:00:00Z"
     }
    ],
@@ -700,6 +781,9 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
+     "types": [
+      "weather.observation"
+     ],
      "until": "2026-01-05T06:24:00Z"
     }
    ],
@@ -787,6 +871,18 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
+     "types": [
+      "vision.animal.entered",
+      "vision.animal.exited",
+      "vision.motion.detected",
+      "vision.package.entered",
+      "vision.package.exited",
+      "vision.person.detected",
+      "vision.person.entered",
+      "vision.person.exited",
+      "vision.vehicle.entered",
+      "vision.vehicle.exited"
+     ],
      "until": "2026-01-05T09:00:00Z"
     }
    ],
@@ -810,6 +906,9 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
+     "types": [
+      "weather.observation"
+     ],
      "until": "2026-01-05T06:24:00Z"
     }
    ],
