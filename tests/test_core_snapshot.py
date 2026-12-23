@@ -505,6 +505,56 @@ def test_a_cut_off_commit_is_never_a_clean_result(killed, cut):
         assert done.returncode == 1 and "INCOMPLETE: the journal (-wal) or its end cannot be read" in done.stdout
 
 
+@pytest.mark.parametrize("where", ["in the last frame but one", "before the last frame", "in the first frame"])
+def test_a_transaction_without_its_end_is_a_doubt_when_there_is_no_index(killed, where):
+    """Its commit may have been cut off with the rest, and then its events were confirmed."""
+    mod, snap, left, wal, target = killed
+    raw, first, last = last_transaction(wal)
+    assert last > first
+    wal.write_bytes(raw[:32 + {"in the last frame but one": last * FRAME - 100, "before the last frame": last * FRAME,
+                               "in the first frame": first * FRAME + 100}[where]])
+    for args in (("recover", left, target), ("changes", snap, left)):
+        done = run(*args)
+        assert done.returncode == 1 and "INCOMPLETE: the journal (-wal) or its end cannot be read" in done.stdout
+        assert "Copy the -shm file along" in done.stdout
+
+
+def kill_in_a_transaction(path):
+    """A process that is really killed (SIGKILL) after part of a transaction was written to the journal."""
+    code = ("import sqlite3, sys, time; db = sqlite3.connect(sys.argv[1]); db.execute('PRAGMA cache_size=2')\n"
+            "db.execute(\"INSERT INTO settings VALUES ('done', '1')\"); db.commit()\n"
+            "for n in range(200): db.execute('INSERT INTO settings VALUES (?, ?)', (f'k{n}', 'v' * 900))\n"
+            "print('written', flush=True); time.sleep(60)")
+    child = subprocess.Popen([sys.executable, "-c", code, str(path)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline() == "written\n"
+    finally:
+        child.kill()
+        child.wait()
+        child.stdout.close()
+
+
+def test_an_ordinary_kill_in_a_transaction_is_no_doubt(files, tmp_path):
+    mod, source, snap = files
+    mod.snapshot(source, snap)
+    kill_in_a_transaction(source)
+    index = Path(f"{source}-shm")
+    assert mod.read_wal(Path(f"{source}-wal"), index) == (1, 0, True)
+    for args in (("recover", source, tmp_path / "out.db"), ("changes", snap, source)):
+        done = run(*args)
+        assert done.returncode == 0 and "INCOMPLETE" not in done.stdout, done.stdout + done.stderr
+    assert "not finished" in run("recover", source, tmp_path / "again.db").stdout
+    with closing(sqlite3.connect(tmp_path / "out.db")) as db:
+        assert db.execute("SELECT count(*) FROM settings WHERE key='done' OR key LIKE 'k%'").fetchone() == (1,)
+    raw = Path(f"{source}-wal").read_bytes()  # the same without any commit: a zeroed index is not a word of SQLite
+    Path(f"{source}-wal").write_bytes(raw[:32 + 100])
+    index.write_bytes(bytes(32768))
+    assert run("recover", source, tmp_path / "zero.db").returncode == 1
+    Path(f"{source}-wal").write_bytes(raw)
+    index.unlink()
+    assert run("recover", source, tmp_path / "third.db").returncode == 1
+
+
 def test_the_index_of_the_journal_tells_a_commit_that_was_cut_off_from_one_that_was_never_written(files, tmp_path):
     """After a full disk or a kill the -shm file is still there, and SQLite notes in it what was committed."""
     mod, source, _ = files
@@ -530,8 +580,9 @@ def test_the_index_of_the_journal_tells_a_commit_that_was_cut_off_from_one_that_
     index.write_bytes(earlier)  # as if it had been interrupted before the commit was done
     result, doubts, notes = mod.recover(left, tmp_path / "2.db")
     assert result[0] == 4 and doubts == [] and "not finished" in notes[0]
-    index.write_bytes(bytes(48) + earlier[48:])  # an index that cannot be trusted settles nothing
-    assert mod.recover(left, tmp_path / "3.db")[1]
+    for n, bad in enumerate((bytes(48) + earlier[48:], bytes(len(earlier)), b"")):  # none of these settles anything
+        index.write_bytes(bad)
+        assert mod.recover(left, tmp_path / f"bad-{n}.db")[1]
     index.write_bytes(earlier)
     for size in (32 + first * FRAME + 100, 32 + last * FRAME):  # in the middle, and exactly before the last frame
         wal.write_bytes(raw[:size])
@@ -583,8 +634,8 @@ def test_the_journal_is_read_as_sqlite_reads_it(tmp_path, monkeypatch):
         db.rollback()
         db.execute("INSERT INTO t VALUES (2)")
         db.commit()
-        kept, lost, unfinished = mod.read_wal(wal)
-        assert (kept, lost, unfinished) == (2, 0, True)
+        assert mod.read_wal(wal, tmp_path / "x.db-shm") == (2, 0, True)
+        assert mod.read_wal(wal) == (2, None, True)  # the index alone shows that the rest was never committed
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         assert mod.read_wal(wal) == (0, 0, False)
 

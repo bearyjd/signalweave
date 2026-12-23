@@ -389,6 +389,21 @@ def test_a_journal_left_by_a_killed_core_is_in_the_backup(server):
     assert event_of[9].event_id in ids(backups(server)[0] / "core.db")
 
 
+def test_a_core_killed_in_a_transaction_can_be_backed_up(server):
+    """The -shm file that a kill leaves shows that the end of the journal was never committed."""
+    code = ("import sqlite3, sys, time; db = sqlite3.connect(sys.argv[1]); db.execute('PRAGMA cache_size=2')\n"
+            "for n in range(200): db.execute('INSERT INTO settings VALUES (?, ?)', (f'k{n}', 'v' * 900))\n"
+            "print('written', flush=True); time.sleep(60)")
+    child = subprocess.Popen([sys.executable, "-c", code, str(server.volume / "core.db")], stdout=subprocess.PIPE)
+    assert child.stdout.readline() == b"written\n"
+    child.kill()
+    child.wait()
+    child.stdout.close()
+    assert (server.volume / "core.db-wal").stat().st_size and (server.volume / "core.db-shm").exists()
+    code, text = cli(server, "backup")
+    assert code == 0 and "INCOMPLETE" not in text and ids(backups(server)[0] / "core.db") == expected(*range(5)), text
+
+
 def test_a_server_that_does_not_come_back_is_said_and_the_backup_is_kept(server):
     def broken(h):
         h.images[OLD] = (*h.images[OLD][:2], False, None)

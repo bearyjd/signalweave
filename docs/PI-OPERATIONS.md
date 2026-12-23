@@ -104,7 +104,8 @@ oldest are dropped and counted as evicted).
 
 1. Leave the edges running. Stop core, the API and any maintenance process.
 2. Copy the whole data directory, including `core.db-wal` and `core.db-shm`, to a private place. Do not repair, vacuum,
-   delete or replace the original. Check the disk itself before writing to it again.
+   delete or replace the original. Check the disk itself before writing to it again. The `-shm` file matters: only it shows
+   whether an unfinished end of the journal was ever confirmed. Without it `recover` has to say `INCOMPLETE`.
 3. See if the database is really damaged. This brings the journal (`-wal`) in and verifies the result in a new file. It
    does not change the copy it reads:
 

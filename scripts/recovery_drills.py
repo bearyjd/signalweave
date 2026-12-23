@@ -223,7 +223,7 @@ def core_killed(tmp: Path, c: Count) -> None:
     core = open_core(live)
     fill(spool, c, 60, 40)
     deliver(core, spool, c)
-    for suffix in ("", "-wal"):
+    for suffix in ("", "-wal", "-shm"):
         shutil.copyfile(f"{live}{suffix}", f"{left}{suffix}")
     core.close()
     _, doubts, _ = core_snapshot.recover(left, tmp / "recovered.db")
