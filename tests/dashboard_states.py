@@ -129,6 +129,18 @@ COVERED = """(id) => [document.querySelector("#alertbanners").getBoundingClientR
   document.querySelector(id).closest(".card").getBoundingClientRect().top].map(Math.round)"""
 
 
+def scrolled_to(page, target: str) -> tuple[int, int]:
+    """Where the banners end and the target's card begins, once the page has scrolled. That comes after the view
+    has read its data, however long that takes; if the card never gets there, the two places after 15 s."""
+    for _ in range(150):
+        bottom, top = page.evaluate(COVERED, target)
+        if abs(top - bottom) <= 1:
+            page.wait_for_timeout(300)  # and it stays there
+            break
+        page.wait_for_timeout(100)
+    return tuple(page.evaluate(COVERED, target))
+
+
 def below_banners(page) -> None:
     for width, height, how_many in ((1280, 900, 3), (390, 844, 5), (390, 844, 0)):
         page.set_viewport_size({"width": width, "height": height})
@@ -136,10 +148,9 @@ def below_banners(page) -> None:
         tab(page, "Activity", "#anomalies td")
         page.click("#alertbanners button:text-is('Show problems')")
         page.wait_for_function("() => document.querySelector('section[data-tab=Overview]').checkVisibility()")
-        page.wait_for_timeout(300)
-        bottom, top = page.evaluate(COVERED, "#attention")
+        bottom, top = scrolled_to(page, "#attention")
         check(f"{width}px, {how_many + 1} banners: Show problems puts the list in view below them",
-              bottom > 20 and bottom - 1 <= top < height - 100, (bottom, top))
+              bottom > 20 and abs(top - bottom) <= 1, (bottom, top))
         page.unroute("**/api/alerts")
     page.set_viewport_size({"width": 1100, "height": 900})
     page.wait_for_function("() => !document.querySelector('.alertbanner')", timeout=15000)
@@ -244,9 +255,8 @@ def real(page, shot) -> None:
     with_banners(page, 3)
     page.click("#setupnext button")
     page.wait_for_function("() => document.querySelector('#levelpick').options.length === 3")
-    page.wait_for_timeout(300)
-    bottom, top = page.evaluate(COVERED, "#privacycontrols")
-    check("real: Take me there stops below the banners", bottom > 20 and bottom - 1 <= top < 800, (bottom, top))
+    bottom, top = scrolled_to(page, "#privacycontrols")
+    check("real: Take me there stops below the banners", bottom > 20 and abs(top - bottom) <= 1, (bottom, top))
     page.unroute("**/api/alerts")
     page.wait_for_function("() => !document.querySelector('.alertbanner')", timeout=15000)
     check("real: the checklist's button opens the place where retention is chosen, and saves nothing itself",
