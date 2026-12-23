@@ -98,6 +98,17 @@ def test_a_quarantine_that_spoils_the_payloads_fails_the_drill(tmp_path, drills,
     assert "events that the damaged file still held are gone" in capsys.readouterr().out
 
 
+def test_a_quarantine_that_loses_the_journal_fails_the_drill(tmp_path, drills, monkeypatch, capsys):
+    class NoJournal(drills.Spool):
+        def __init__(self, path):
+            super().__init__(path)
+            for kept in Path(path).parent.glob("*.damaged-1-wal"):
+                kept.unlink()
+    monkeypatch.setattr(drills, "Spool", NoJournal)
+    assert drills.main(["--only", "edge-spool-damaged", "--dir", str(tmp_path)]) == 1
+    assert "events that the damaged file still held are gone" in capsys.readouterr().out
+
+
 def test_a_drill_that_breaks_does_not_stop_the_others(tmp_path, drills, monkeypatch, capsys):
     def broken(tmp, count):
         raise OSError("no such thing")
