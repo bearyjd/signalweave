@@ -138,7 +138,7 @@ tar xzf - --no-same-owner --no-same-permissions
     code = subprocess.run([*SSH, host, command], input=sent).returncode
     if code == 255:
         address = host.rpartition("@")[2]
-        raise ValueError(f"no SSH connection to {host}. ssh's own message is above. The first time, run: ssh-copy-id "
+        raise ValueError(f"no SSH connection to {host}, or it broke: see above. The first time, run: ssh-copy-id "
                          f"{host} (it asks for the Pi's password once). After reinstalling the Pi, first run: "
                          f"ssh-keygen -R {address}")
     return code
