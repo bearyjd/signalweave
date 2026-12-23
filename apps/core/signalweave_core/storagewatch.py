@@ -186,7 +186,7 @@ class LossClock:
 
     def __init__(self, core: Any, clock: Callable[[], float] = _since_boot):
         self.core, self._clock = core, clock
-        core.loss_clock = self  # for `note_losses`
+        core.loss_clock = self  # core checks it before it notes a loss
         self._from: datetime | None = None  # when core started, by the clock as it is now
         self._at: datetime | None = None  # the last look, by both clocks
         self._ticks = 0.0
@@ -224,16 +224,13 @@ class LossClock:
 
 
 def note_losses(core: Any, event: dict[str, Any], now: datetime) -> None:
-    """Take the totals from a supervisor's `node.status` that was just stored. `now`: when it was received. If core
-    ends between storing the event and this, the next report has the same totals or higher ones."""
+    """Take the totals from a supervisor's `node.status`. `now`: when it was received. Call it in the transaction that
+    stores the event: the node erases a report once it is confirmed, and that one may be its last. Before that
+    transaction call `LossClock.check`: else a time noted by a clock just set would be moved with the older ones."""
     meta = conforming("node.status", event["metadata"])
     lost, damaged, install = (max(0, int(meta[k] or 0)) for k in ("events_lost", "spool_damaged", "instance"))
     if not lost and not damaged:
         return
-    # The clock may have been set since the last check, or a correction may have failed. A time noted now would then be
-    # moved with the older ones. If it fails again nothing is noted, and the node's next report has the same totals.
-    if (loss_clock := getattr(core, "loss_clock", None)) is not None:
-        loss_clock.check(now)
     key = LOSS_KEY + event["node_id"]
     row = core.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     state = _state(row[0] if row else None)
@@ -246,9 +243,8 @@ def note_losses(core: Any, event: dict[str, Any], now: datetime) -> None:
             state[what] = (_standing(state[what], now) + n, now)
     seen = [s for s in state["seen"] if s[0] != install] + [[install, max(lost, before[1]), max(damaged, before[2])]]
     state["seen"] = seen[-INSTALLS_KEPT:]
-    with core.db:
-        core.storage.begin_write("audit")
-        core.db.execute(core.storage.upsert_setting_sql, (key, _stored(state)))
+    core.storage.begin_write("audit")
+    core.db.execute(core.storage.upsert_setting_sql, (key, _stored(state)))
 
 
 def recent_losses(core: Any, now: datetime) -> list[dict[str, Any]]:

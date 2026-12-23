@@ -927,7 +927,8 @@ them from there, and writes them to the file when it takes writes again. The old
 A damaged file is renamed with its journal, never deleted: it may be the only copy of undelivered readings. The two stay
 a pair, because the file alone can look whole while events are only in the journal: the file is first named
 `<spool>.damaged-<n>-part`, then its journal follows, then the file gets its last name. While a `-part` exists no new spool is
-started, so after a failed rename or a kill in between the edge knows which journal belongs to it and goes on. The edge
+started, so after a failed rename or a kill in between the edge knows which journal belongs to it and goes on. No rename replaces a file:
+if an older version has used the number meanwhile, the unfinished set gets a free one. The edge
 does not try to read them out, because a half-readable database can also give wrong rows. It looks at the whole file at
 the start (about a second for 100,000 events), and a single row that is no event of this node any more counts as damage:
 it can never be confirmed, and the rows behind it would wait for ever. A file that cannot be read is given nothing new

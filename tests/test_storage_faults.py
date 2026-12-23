@@ -590,6 +590,80 @@ def test_an_edge_killed_at_any_step_of_a_set_aside_leaves_one_copy_that_can_be_r
     assert killed >= 8  # three modes, the counts and four names
 
 
+def finished(path):
+    spool = Spool(str(path))
+    assert (spool.fault, spool.set_aside) == (None, 1)
+    spool.db.close()
+    return {p.name[len("spool.db.damaged-"):]: p.read_bytes() for p in path.parent.glob("*.damaged-*")
+            if p.stat().st_size}
+
+
+@SQLITE_FILE
+@pytest.mark.parametrize("taken", [["1"], ["1", "1-wal"], ["1", "2"], ["1", "2-wal"], ["1", "2-shm"]])
+@pytest.mark.parametrize("journal", [True, False])
+def test_finishing_a_set_aside_replaces_no_file_that_is_there(tmp_path, taken, journal):
+    """An older version in between knows nothing of the `-part`, and may have taken its number for another spool."""
+    path = tmp_path / "spool.db"
+    others = {name: f"another spool, {name}".encode() * 9 for name in taken}
+    for name, content in others.items():
+        (tmp_path / f"spool.db.damaged-{name}").write_bytes(content)
+    (tmp_path / "spool.db.damaged-1-part").write_bytes(b"the file")
+    if journal:
+        (tmp_path / "spool.db-wal").write_bytes(b"the journal" * 9)
+    free = "2" if len(taken) == 1 or taken[1] == "1-wal" else "3"
+    assert finished(path) == {**others, free: b"the file", **({f"{free}-wal": b"the journal" * 9} if journal else {})}
+
+
+@SQLITE_FILE
+def test_without_a_free_number_an_unfinished_set_aside_waits(tmp_path, monkeypatch):
+    monkeypatch.setattr(Spool, "MAX_ASIDE", 1)
+    path = tmp_path / "spool.db"
+    for name in ("spool.db.damaged-1", "spool.db.damaged-1-part"):
+        (tmp_path / name).write_bytes(name.encode())
+    spool = Spool(str(path))
+    spool.RETRY_S = spool._retry_at = 0.0
+    spool.enqueue(event(1))
+    assert (spool.fault, spool.held, spool.losses.damaged) == ("damaged", 1, 0) and not path.exists()
+    assert all((tmp_path / n).read_bytes() == n.encode() for n in ("spool.db.damaged-1", "spool.db.damaged-1-part"))
+    (tmp_path / "spool.db.damaged-1").unlink()
+    spool.enqueue(event(2))
+    assert (spool.fault, spool.held, in_file(spool)) == (None, 0, 2)
+    assert (tmp_path / "spool.db.damaged-1").read_bytes() == b"spool.db.damaged-1-part"
+
+
+@SQLITE_FILE
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("taken", [False, True])
+def test_an_older_version_that_runs_after_a_kill_loses_no_spool(tmp_path, taken):
+    """It takes the first number of which it sees no file, no journal and no index. `taken`: it did so for a number that
+    was not reserved. Killed again at every step of the finishing."""
+    for step in range(30):
+        folder = tmp_path / str(step)
+        folder.mkdir()
+        path = folder / "spool.db"
+        spool_with_a_bad_row(path)
+        LossRecord(f"{path}.losses")
+        begun = folder / "spool.db.damaged-1-part"
+        first = next(n for n in range(30) if not start_and_die(path, n) or begun.exists())
+        assert first < 29
+        if taken:
+            (folder / "spool.db.damaged-1-shm").unlink()
+        n = next(n for n in range(1, 11) if not any((folder / f"spool.db.damaged-{n}{p}").exists()
+                                                    for p in ("", "-wal", "-shm")))
+        assert n == (1 if taken else 2)
+        (folder / f"spool.db.damaged-{n}").write_bytes(b"another spool")
+        ended = not start_and_die(path, step)
+        Spool(str(path)).db.close()
+        other = folder / f"spool.db.damaged-{n}"
+        assert other.read_bytes() == b"another spool", step
+        other.unlink()
+        assert kept_events(folder) == ["fault-event-000001", "fault-event-000002"], step
+        assert not list(folder.glob("*-part"))
+        if ended:
+            break
+    assert step >= 3
+
+
 @SQLITE_FILE
 def test_a_copy_that_was_not_finished_does_not_take_the_journal_of_a_newer_spool(tmp_path):
     """An older version that ran in between does not know the name, and has started a new file."""
@@ -824,7 +898,8 @@ def test_a_total_that_fell_while_the_other_rose_is_not_a_new_loss(core):
 
 def test_the_same_totals_again_write_nothing_and_few_installs_are_remembered(core):
     def note(install):
-        note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": install}}, T0)
+        with core.db:
+            note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": install}}, T0)
 
     note(1)
     before = core.db.execute("SELECT value FROM settings WHERE key='node_losses:n1'").fetchone()
@@ -965,6 +1040,38 @@ def test_a_loss_noted_while_a_correction_waits_is_not_moved_by_it(core):
 
 
 @SQLITE_FILE
+def test_a_loss_report_is_not_stored_without_the_loss(core, monkeypatch):
+    """Whatever fails, the node is not told that its report is stored, and offers the same one again. It may be its
+    last."""
+    last = event(1, "n2", sensor="n2-supervisor", kind="node.status", when=T0, remote_settings=False,
+                 commands_refused=0, instance=7, boot=1, seq=1, events_lost=4)
+    topic, payload = "signalweave/v1/n2/events", json.dumps(last.to_dict())
+    clock = TwoClocks(core, T0)
+    report(core, clock.now, events_lost=3)
+    clock.run(minutes=10)
+
+    def fails(*_a):
+        raise error(sqlite3.SQLITE_IOERR_WRITE)
+    with monkeypatch.context() as m:  # the clock cannot be corrected first
+        m.setattr(clock.watch, "_move", fails)
+        clock.now -= timedelta(seconds=90)
+        with pytest.raises(sqlite3.OperationalError):
+            handle(core, topic, payload, clock.now)
+    core.db.rollback()
+    with monkeypatch.context() as m:  # the loss itself cannot be written
+        m.setattr(storagewatch, "_stored", fails)
+        m.setattr(storagewatch.LossClock, "check", lambda *_a: None)
+        with pytest.raises(sqlite3.OperationalError):
+            handle(core, topic, payload, clock.now)
+    core.db.rollback()
+    assert core.db.execute("SELECT COUNT(*) FROM events WHERE node_id='n2'").fetchone() == (0,)
+    assert json.loads(handle(core, topic, payload, clock.now)[1])["outcome"] == "accepted"
+    assert not core.db.in_transaction and lost(core, clock.now)["n2"] == (4, 0)
+    assert json.loads(handle(core, topic, payload, clock.now)[1])["outcome"] == "duplicate"
+    assert lost(core, clock.now)["n2"] == (4, 0)
+
+
+@SQLITE_FILE
 def test_a_loss_is_not_noted_by_a_clock_whose_correction_cannot_be_stored(core, monkeypatch):
     clock = TwoClocks(core, T0)
     report(core, clock.now, events_lost=3)
@@ -1004,7 +1111,8 @@ def test_a_report_without_the_totals_or_from_another_sensor_changes_nothing(core
     core.db.execute(core.storage.upsert_setting_sql, ("node_losses:n1", "not json"))
     core.db.commit()
     assert lost(core, T0) == {}
-    note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": 1}}, T0)
+    with core.db:
+        note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": 1}}, T0)
     assert lost(core, T0) == {"n1": (4, 0)}
 
 
