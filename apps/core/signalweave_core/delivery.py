@@ -514,6 +514,8 @@ class Sender:
             if self._tested is None or self._tested[0] != test["id"]:  # else only its result could not be stored
                 if timedelta() <= self._wall() - parse_ts(test["at"]) < TEST_WAITS:
                     result = self._attempt(conf, make_test, test=True)
+                    if result is None:  # the settings were changed: if it still waits, it goes with the new ones
+                        return
                 self._tested = test["id"], result
             self._record(conf, None, self._tested[1], test["id"])
             return
@@ -556,7 +558,9 @@ class Sender:
                 mark = {"of": of, "at": start["since"], "sent": False,
                         "told": start["stood"] if rule["kind"] == "system" else []}
             if parse_ts(mark["at"]) > now:  # core's clock was set back
-                mark = {**mark, "at": format_ts(now - 2 * SETTLE), "back": True}  # what arrived since then is not lost
+                mark = {**mark, "at": format_ts(now - 2 * SETTLE)}  # what arrived since then is not lost
+                if parse_ts(start["since"]) > now:
+                    mark["back"] = True  # the beginning is a time that did not come yet
             marks[rule["id"]] = dict(mark)
             begun = parse_ts(mark["at"]) - (SETTLE if mark["sent"] else timedelta())
             since[rule["id"]] = max(begun, now - max(LONGEST, timedelta(minutes=rule["cooldown"])) - 2 * SETTLE)
@@ -591,7 +595,7 @@ class Sender:
             else:
                 begun = parse_ts(conf["rules"][rule["id"]]["since"])  # what happened before it and arrived late
                 matches = [e for e in matches if not was_quiet(e.ts) and not was_quiet(e.received)
-                           and (parse_ts(e.ts) >= begun or mark.get("back"))]  # its clock was ahead then
+                           and (parse_ts(e.ts) >= begun or mark.get("back"))]
                 if quiet or not over or not matches:
                     continue
                 alerts.append({"kind": "activity", "type": rule["type"], "count": len(matches),

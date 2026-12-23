@@ -61,6 +61,7 @@ function resetAlerts() {  // at sign-out: nothing of this user's rules, matches 
   banners = alertBanners(); alertDue = [];
   ["#alertbanners", "#alertsummary", "#alertlist", "#alertmsg", "#alertquietnow", "#alerttype", "#alertzone", "#alertcooldown",
     "#alertpast", "#alertpastnote", "#alertsite", "#deliverystate", "#deliveryrules", "#deliverymsg"].forEach((s) => $(s).replaceChildren());
+  deliverySaving = $("#deliveryform").inert = false;
   deliveryGen++; deliveryFilled = deliveryDrawn = deliveryDraft = null;
   ["#alertform", "#alertquiet", "#alertpastrange", "#deliveryform"].forEach((s) => $(s).reset());
   ["#alertform", "#alertquiet", "#alertadd", "#delivery", "#deliveryform"].forEach((s) => { $(s).hidden = true; });
@@ -400,11 +401,14 @@ async function saveDelivery(ev) {
   const token = $("#deliverynotoken").checked ? "" : $("#deliverytoken").value || null;
   const body = { address: $("#deliveryaddress").value.trim() || null, token, format: $("#deliveryformat").value, enabled: $("#deliveryon").checked,
     version: (deliveryDraft ?? deliveryFilled)?.version ?? null };
+  const mine = session, before = deliveryFilled;
   deliverySaving = $("#deliveryform").inert = true;  // what is typed meanwhile could be meant for another address
   let ok;
   try { ok = await deliveryChange("/api/alerts/delivery", { method: "PUT", body: JSON.stringify(body) }, $("#deliverysave")); }
-  finally { deliverySaving = $("#deliveryform").inert = false; }
-  if (!deliveryFilled) return;  // signed out meanwhile
+  finally { if (mine === session) deliverySaving = $("#deliveryform").inert = false; }
+  if (mine !== session || !deliveryFilled) return;  // signed out meanwhile
+  // it was saved, but what is stored could not be read again
+  if (ok && deliveryFilled === before) deliveryFilled = { ...before, format: body.format, on: body.enabled };
   if (ok) {
     $("#deliveryaddress").value = $("#deliverytoken").value = "";
     $("#deliverynotoken").checked = false;
