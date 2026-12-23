@@ -453,12 +453,12 @@ def test_a_sensor_change_that_was_cut_off(installer, monkeypatch):
     pi.install(args)
     (root / pi.STARTED).write_text("something else")  # as if killed before the restart
     calls.clear()
-    pi.install(args)  # finished, and no complaint that it is gone
+    with pytest.raises(ValueError, match="no sensor 'wx'.*was started again"):  # finished, and never called a success
+        pi.install(args)
     assert ("restart", "signalweave-edge-sample.service") in calls
     calls.clear()
     with pytest.raises(ValueError, match="no sensor 'wx'"):
         pi.install(args)
-    (root / pi.STARTED).write_text("something else")  # edited by hand, not restarted
     args.words = ["remove", "typo"]
     with pytest.raises(ValueError, match="no sensor 'typo'"):
         pi.install(args)
@@ -522,18 +522,6 @@ def test_a_queue_that_a_start_sets_aside_is_not_removed(installer):
     with pytest.raises(pi.Undelivered, match="1 damaged"):
         pi.install(args)
     assert (root / "spool.db.damaged-1").exists()
-
-
-def test_a_repair_that_was_cut_off_is_finished(installer):
-    pi, args, root, calls = installer
-    active(pi, args)
-    args.action, args.words = "sensor", ["remove", "wx"]
-    pi.install(args)
-    (root / "edge.toml.bak").write_text('[[adapter]]\ntype = "sim-weather"\nid = "wx"\nplace = "open\n')
-    (root / pi.STARTED).write_text("something else")  # killed before the restart
-    calls.clear()
-    pi.install(args)
-    assert ("restart", "signalweave-edge-sample.service") in calls
 
 
 def test_a_preparation_that_was_cut_off_is_done_again(installer):

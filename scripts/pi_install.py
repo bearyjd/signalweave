@@ -426,11 +426,11 @@ def delivered(root, service, since, wait=DELIVERY_S):
     return said[-1].split(" ", 2)[-1] if said else "the log says nothing about it"
 
 
-def configured(root, name="edge.toml"):
-    """The sensors in the file, as far as it can be read."""
+def configured(root):
+    """The sensors in edge.toml, as far as it can be read."""
     with contextlib.suppress(OSError, ValueError):
         import tomllib
-        found = tomllib.loads((root / name).read_text()).get("adapter", [])
+        found = tomllib.loads((root / "edge.toml").read_text()).get("adapter", [])
         return [{"id": a.get("id"), "type": a.get("type")} for a in found if isinstance(a, dict)] \
             if isinstance(found, list) else []
     return []
@@ -491,13 +491,6 @@ def describe(s):
     return "\n".join(f"  {name:<16}{value}" for name, value in rows)
 
 
-def had(path, sensor):
-    """Whether this file has a block for the sensor, also if it is no valid TOML."""
-    text = path.read_text(errors="replace") if path.is_file() else ""
-    return any(re.search(rf'(?m)^id\s*=\s*"{re.escape(sensor)}"', block)
-               for block in re.split(r"(?m)^(?=\[\[adapter\]\])", text)[1:])
-
-
 def change_sensor(root, node, service, words, settings):
     """List the sensors, or switch or remove one with the node's own `firstrun`, and start the node with the result."""
     current = selected(root, "current")
@@ -528,11 +521,14 @@ def change_sensor(root, node, service, words, settings):
     try:
         try:
             firstrun()
-        except ValueError:
-            # removed already by a command that was cut off before the restart: the copy from before still has it
-            if words[0] != "remove" or not outdated(root) or had(config, words[1]) or not had(
-                    root / "edge.toml.bak", words[1]):
+        except ValueError as exc:
+            if words[0] != "remove" or not outdated(root):
                 raise
+            # perhaps removed by a command that was cut off before the restart: finish that, and still say what is so
+            validate(root, current, node)
+            restart(service)
+            raise ValueError(f"{exc}. The node had not read the newest edge.toml yet, and was started again with it"
+                             ) from None
         validate(root, current, node)
         tried = True
         restart(service)
