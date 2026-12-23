@@ -495,6 +495,28 @@ def test_a_built_image_with_the_version_of_another_build_is_refused(server):
     assert code == 1 and "does not carry the version" in text and backups(server) == [] and server.started == 0
 
 
+def test_an_image_that_was_refused_is_not_used_by_the_next_try(server):
+    server.git["stale"] = True
+    for _ in range(2):  # the tag is there from the first try
+        code, text = cli(server, "upgrade")
+        assert code == 1 and "does not carry the version" in text and server.started == 0, text
+    name = f"signalweave:{su.si.source_version(server)}"
+    code, text = cli(server, "upgrade", "--image", name)
+    assert code == 1 and "says that it is another version" in text and server.started == 0, text
+    del server.git["stale"]
+    code, text = cli(server, "upgrade")
+    assert code == 0 and f"reports version {name.partition(':')[2]}" in text, text
+    assert "--no-cache" in [a for a in server.argv if a[1] == "build"][-1]
+
+
+def test_a_restore_does_not_use_a_refused_image_either(server, made):
+    del server.images[OLD]
+    server.git["stale"] = True
+    for extra in ([], [], ["--image", f"signalweave:{su.si.source_version(server)}"]):
+        code, text = restore(server, made, *extra)
+        assert code == 1 and "version" in text and not server.services and not (server.tmp / "s2").exists(), text
+
+
 def newer(h, numbers, marker):
     """An image whose core stores events (its nodes erase them) and whose API never gets healthy."""
     h.images[NEW] = ("2" * 64, "new", False, lambda db: store(db, numbers, marker))
@@ -806,6 +828,20 @@ def test_a_restore_gives_a_new_project_the_same_data_and_secrets(server, made):
     core.close()
 
 
+def test_a_file_deep_in_the_secrets_directory_is_restored(server):
+    deep = server.tmp / "secrets" / "custom" / "tls" / "more" / "site.conf"
+    deep.parent.mkdir(parents=True)
+    deep.write_text("x")
+    assert cli(server, "backup")[0] == 0
+    made = backups(server)[0]
+    assert {stat.S_IMODE(p.stat().st_mode) for p in made.rglob("*") if p.is_dir()} == {0o700}
+    server.services = {}
+    code, text = restore(server, made)
+    assert code == 0, text
+    (back,) = [p for p in server.tmp.rglob("site.conf") if made not in p.parents and p != deep]
+    assert back.read_text() == "x" and {stat.S_IMODE(p.stat().st_mode) for p in list(back.parents)[:3]} == {0o755}
+
+
 def test_a_restore_never_writes_over_anything(server, made):
     for thing in ("s2", "new.env"):
         (server.tmp / thing).mkdir()
@@ -1095,6 +1131,143 @@ def test_a_signal_at_any_step_of_a_restore(tmp_path, ready, extra):
         if code == 0:
             assert running(h) == (not extra) and set(h.services) == {"mqtt", "core", "api", "edge"}
     assert codes[0] == 1 and codes[-1] == 0 and set(codes) == {0, 1, 3}
+
+
+class Disk:
+    """A disk that refuses the write number `at`, or that one and all after it. Removing always works."""
+
+    def __init__(self, mp, at, stays_full):
+        self.at, self.stays_full, self.writes, self.failed, self.off = at, stays_full, 0, False, False
+        for module, name in ((os, "open"), (os, "mkdir"), (os, "fsync"), (os, "replace"), (os, "chmod"),
+                             (io, "open"), (su.si.tempfile, "mkstemp")):
+            mp.setattr(module, name, self.wrap(name, getattr(module, name)))
+
+    def wrap(self, name, real):
+        def call(*args, **kw):
+            how = args[1] if name == "open" and len(args) > 1 else ""
+            reads = name == "open" and not (how & os.O_CREAT if isinstance(how, int) else set(how) & set("wax+"))
+            reads = reads or name == "mkdir" and os.path.isdir(args[0])
+            if not self.off and not reads:
+                self.writes += 1
+                if self.writes == self.at or self.stays_full and self.writes > self.at:
+                    self.failed = True
+                    raise OSError(28, "No space left on device")
+            return real(*args, **kw)
+        return call
+
+
+def every_write(tmp_path, ready, monkeypatch, stays_full, prepare, args, env="signalweave.env"):
+    """(host, exit status, output) with each write of this command to the disk refused in turn."""
+    for at in range(1, 300):
+        h = quick(tmp_path / str(at), ready, 0, True)
+        prepare(h)
+        given = args(h)
+        with monkeypatch.context() as mp:
+            disk = Disk(mp, at, stays_full)
+            real = h.run
+
+            def run(*a, disk=disk, real=real, **kw):  # what podman and its containers write is not the subject here
+                disk.off = True
+                try:
+                    return real(*a, **kw)
+                finally:
+                    disk.off = False
+            h.run = run
+            code, text = do(h, *given, env=env)
+        if not disk.failed:
+            assert at > 5, "the writes are not counted"
+            return
+        assert "Traceback" not in text
+        yield h, code, text
+        shutil.rmtree(h.tmp)
+    raise AssertionError("it never ends")
+
+
+stays_full = pytest.mark.parametrize("stays_full", [False, True])
+
+
+@stays_full
+def test_a_refused_write_at_any_step_of_a_backup(tmp_path, ready, monkeypatch, stays_full):
+    for h, code, text in every_write(tmp_path, ready, monkeypatch, stays_full, lambda h: None, lambda h: (
+            "backup", "--to", h.tmp / "backups")):
+        assert (code, image_in_use(h), backups(h)) == (1, OLD, []) and "No space left" in text, text
+
+
+@stays_full
+@pytest.mark.parametrize("sick", [False, True])
+def test_a_refused_write_at_any_step_of_an_upgrade(tmp_path, ready, monkeypatch, stays_full, sick):
+    def prepare(h):
+        if sick:
+            h.images[NEW] = (*h.images[NEW][:2], False, None)
+    codes = set()
+    for h, code, text in every_write(tmp_path, ready, monkeypatch, stays_full, prepare, lambda h: (
+            "upgrade", "--image", NEW, "--to", h.tmp / "backups")):
+        codes.add(code)
+        if code == 3:  # the new version ran and may have stored events, and the way back needs the disk
+            assert sick and "The new version is not in order" in text and "NEEDS ATTENTION" in text, text
+            assert "upkeep.py rollback" in text and h.started > 1, text
+        else:
+            assert image_in_use(h) == (OLD if code else NEW) and ("Upgrade complete" in text) == (code == 0), text
+            assert code == 1 or "disk did not confirm" in text
+    assert codes == ({1, 3} if sick else {0, 1})
+
+
+@stays_full
+@pytest.mark.parametrize("refuses", [False, True])
+def test_a_refused_write_at_any_step_of_a_rollback(tmp_path, ready, monkeypatch, stays_full, refuses):
+    def prepare(h):
+        assert do(h, "upgrade", "--image", NEW, "--to", h.tmp / "backups")[0] == 0
+        h.clock, h.refuses = h.clock + 5, refuses
+    codes = set()
+    for h, code, text in every_write(tmp_path, ready, monkeypatch, stays_full, prepare, lambda h: (
+            "rollback", backups(h)[0])):
+        codes.add(code)
+        if code == 3:  # only once the snapshot is in place, which the newer version does not have to accept
+            assert refuses and "The snapshot is in place" in text and "NEEDS ATTENTION" in text, text
+        elif code == 1:
+            assert image_in_use(h) == NEW and "the server runs as before" in text and "No space left" in text, text
+        else:
+            assert image_in_use(h) == OLD and "Rollback complete" in text, text
+    assert codes == ({0, 1, 3} if refuses else {0, 1})
+
+
+@stays_full
+def test_a_refused_write_at_any_step_of_a_restore(tmp_path, ready, monkeypatch, stays_full):
+    def prepare(h):
+        assert do(h, "backup", "--to", h.tmp / "backups")[0] == 0
+        h.services = {}
+    for h, code, text in every_write(tmp_path, ready, monkeypatch, stays_full, prepare, lambda h: (
+            "restore", backups(h)[0], "--project", "second", "--secrets", h.tmp / "s2"), env="new.env"):
+        assert code == 1 and "No space left" in text and not h.services, text
+        assert not (h.tmp / "s2").exists() and not (h.tmp / "new.env").exists()
+        assert "second_core-data" not in h.volumes
+
+
+def test_an_owner_that_cannot_be_set_has_changed_no_data(server):
+    cli(server, "upgrade", "--image", NEW)
+    (server.volume / "auth.db").write_bytes(b"not a database" * 100)
+    before, server.clock = (server.volume / "auth.db").read_bytes(), server.clock + 5
+    place = su.PUT_IN_PLACE
+    try:
+        su.PUT_IN_PLACE = place.replace('"signalweave"', '"no-such-user"')
+        code, text = cli(server, "rollback", backups(server)[0])
+    finally:
+        su.PUT_IN_PLACE = place
+    assert code == 1 and "the server runs as before" in text and image_in_use(server) == NEW, text
+    assert (server.volume / "auth.db").read_bytes() == before
+
+
+@pytest.mark.parametrize("silent", [(), ("core",), ("core", "api")])
+def test_the_logs_are_said_to_be_kept_only_if_they_are(server, silent):
+    server.images[NEW] = (*server.images[NEW][:2], False, None)
+    for s in silent:
+        server.fail[f"--tail 500 {s}"] = lambda _: (125, "Error: no")
+    code, text = cli(server, "upgrade", "--image", NEW)
+    kept = {p.stem for p in backups(server)[0].glob("replaced-*/*.log")}
+    assert code == 1 and kept == {"core", "api"} - set(silent), text
+    assert ("The logs of the new version are in" in text) == (not silent), text
+    assert ("logs of api, core could not be kept" in text) == (len(silent) == 2)
+    assert ("logs of core could not be kept" in text) == (len(silent) == 1)
 
 
 @pytest.mark.parametrize("podman", ["says otherwise", "says nothing"])
