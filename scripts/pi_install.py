@@ -426,11 +426,11 @@ def delivered(root, service, since, wait=DELIVERY_S):
     return said[-1].split(" ", 2)[-1] if said else "the log says nothing about it"
 
 
-def configured(root):
-    """The sensors in edge.toml, as far as it can be read."""
+def configured(root, name="edge.toml"):
+    """The sensors in the file, as far as it can be read."""
     with contextlib.suppress(OSError, ValueError):
         import tomllib
-        found = tomllib.loads((root / "edge.toml").read_text()).get("adapter", [])
+        found = tomllib.loads((root / name).read_text()).get("adapter", [])
         return [{"id": a.get("id"), "type": a.get("type")} for a in found if isinstance(a, dict)] \
             if isinstance(found, list) else []
     return []
@@ -517,18 +517,16 @@ def change_sensor(root, node, service, words, settings):
         return done.stdout.rstrip()
     if words == ["list"]:
         return firstrun()
-    since, done = time.time(), False
-    if outdated(root):  # an earlier change was cut off before the restart
-        validate(root, current, node)
-        restart(service)
-        done = words[0] == "remove" and words[1] not in {a["id"] for a in configured(root)}
-    before, tried = config.read_bytes(), False
+    # removed already by a command that was cut off before the restart: the copy from before still has the sensor
+    done = words[0] == "remove" and outdated(root) and words[1] not in {a["id"] for a in configured(root)} and \
+        words[1] in {a["id"] for a in configured(root, "edge.toml.bak")}
+    before, since, tried = config.read_bytes(), time.time(), False
     try:
         if not done:
             firstrun()
-            validate(root, current, node)
-            tried = True
-            restart(service)
+        validate(root, current, node)
+        tried = True
+        restart(service)
     except BaseException:
         if config.read_bytes() != before:
             replace(config, before)
@@ -543,12 +541,14 @@ def change_sensor(root, node, service, words, settings):
 
 def remove(root, service, path, discard):
     """Stop the node and delete what the installer made. Refuses while events are waiting, unless `discard`."""
+    aside = len(list(root.glob("spool.db.damaged-*")))
+    ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
+
     def left():
         try:
             waiting = waiting_events(root)
         except sqlite3.Error:
             waiting = "an unknown number of"
-        aside = len(list(root.glob("spool.db.damaged-*")))
         kept = f" and {aside} damaged queue files are kept" if aside else ""
         return "" if not waiting and not aside else f"{waiting} events are not confirmed by the server{kept}"
 
@@ -556,7 +556,7 @@ def remove(root, service, path, discard):
         if path.exists():
             with contextlib.suppress(subprocess.CalledProcessError):
                 systemctl("start", service)
-    if not discard and left():
+    if not discard and not ran and not aside and left():
         start()
     for _ in range(5):  # a running node often has an event or two on their way
         if discard or not left():
@@ -567,7 +567,7 @@ def remove(root, service, path, discard):
         if not why and path.exists():
             systemctl("stop", service)  # only now nothing can be added any more
             why = left()
-            if why:
+            if why and (ran or not aside):
                 start()
         if why:
             raise Undelivered(f"{why}. Bring the server back and try again, or add --discard to delete them")

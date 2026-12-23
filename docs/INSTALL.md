@@ -259,8 +259,8 @@ another disk and protect it like the server itself. [Restoring](DEPLOYMENT.md#re
 you need it. On a Pi, `edge.toml` has the sensors, and `remote.json` what was changed from the dashboard, if anything was:
 
 ```sh
-scp user@192.168.1.60:.local/share/signalweave/porch/edge.toml .
-scp user@192.168.1.60:.local/share/signalweave/porch/remote.json .      # "No such file" if nothing was
+scp user@192.168.1.60:.local/share/signalweave/porch/edge.toml porch-edge.toml
+scp user@192.168.1.60:.local/share/signalweave/porch/remote.json porch-remote.json   # "No such file" if nothing was
 ```
 
 ### After a power cut

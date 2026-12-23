@@ -458,11 +458,38 @@ def test_a_sensor_change_that_was_cut_off(installer, monkeypatch):
     calls.clear()
     with pytest.raises(ValueError, match="no sensor 'wx'"):
         pi.install(args)
+    (root / pi.STARTED).write_text("something else")  # edited by hand, not restarted
+    args.words = ["remove", "typo"]
+    with pytest.raises(ValueError, match="no sensor 'typo'"):
+        pi.install(args)
+    assert not calls
     args.words = ["use", "sdr", "sdr"]
     monkeypatch.setattr(pi, "validate", lambda *a: (_ for _ in ()).throw(pi.BadConfig("no")))
     with pytest.raises(pi.BadConfig):
         pi.install(args)
     assert not calls  # a refused change does not disturb the running node
+
+
+def test_a_sensor_command_repairs_a_file_that_does_not_load(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    policy = root / "edge.toml"
+    policy.write_text(policy.read_text().replace('"sim-weather"', '"nonsense"'))
+    args.action, args.words = "sensor", ["remove", "wx"]
+    pi.install(args)
+    assert "nonsense" not in policy.read_text() and [c[0] for c in calls].count("restart") == 2  # install, this
+
+
+def test_remove_does_not_start_a_node_in_vain(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    queue(root, 0)
+    (root / "spool.db.damaged-1").touch()
+    args.action = "remove"
+    calls.clear()  # it is stopped
+    with pytest.raises(pi.Undelivered, match="1 damaged"):
+        pi.install(args)
+    assert not calls
 
 
 def test_a_preparation_that_was_cut_off_is_done_again(installer):

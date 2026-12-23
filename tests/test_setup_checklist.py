@@ -420,4 +420,4 @@ def test_the_last_simulated_sensor_of_a_node_is_not_removed_alone(core):
     core.set_retention({"standard": 30}, now, "ann")
     step = got(core)[1]
     assert step["step"] == "simulated_data"
-    assert step["command"] == "python3 scripts/pi_deploy.py remove --node porch --host user@pi"
+    assert step["command"] == "python3 scripts/pi_deploy.py sensor list --node porch --host user@pi"
