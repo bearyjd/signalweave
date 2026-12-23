@@ -488,6 +488,43 @@ def server_time(page) -> None:
     page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
 
 
+def said_right(page) -> None:
+    """Sentences about counts and shares, with answers made up where the data does not have the case."""
+    tab(page, "Radio", "#rf .card")
+    said = text(page, "#rf")
+    check("radio: the busy share is a share of the band, not of the time",
+          re.search(r"\d % of the band was busy", said) and "of the time" not in said, said[:200])
+    page.route("**/api/summary?**", lambda r: answer(r, {**(got := r.fetch().json()),
+               "arrivals_by_day": {day: 0 for day in got["arrivals_by_day"]}}))
+    tab(page, "Activity", "#anomalies td")
+    page.click("#reload")
+    page.wait_for_timeout(500)
+    said = page.locator("#arrivals .axis").first.inner_text()
+    check("activity: days without arrivals have 0 as the most in a day", said == "most in a day: 0", said)
+    page.unroute("**/api/summary?**")
+
+    today = page.evaluate("() => dayIn(serverNow(), 'UTC')")
+    base = get(page, f"api/history?day={today}&limit=1")
+    if not base["events"]:  # just after midnight: the day before has some
+        today = page.evaluate("(d) => addDays(d, -1)", today)
+        base = get(page, f"api/history?day={today}&limit=1")
+
+    def history(route) -> None:
+        late = "cursor=" in route.request.url
+        answer(route, {**base, "events": base["events"] * (100 if late else 1), "total": None if late else 1,
+                       "more": late, "late": late})
+
+    page.route("**/api/history?**", history)
+    page.evaluate("(d) => { location.hash = `#/history?day=${d}`; }", today)
+    page.wait_for_function("() => document.querySelector('#histstatus').textContent === '1 event, all listed.'")
+    page.click("#histmore")
+    page.wait_for_function("() => document.querySelector('#histmore').textContent === 'Load more'")
+    said = text(page, "#histstatus")
+    check("history: with more to load it does not say that all are listed", "101 events" in said
+          and "all listed" not in said, said)
+    page.unroute("**/api/history?**")
+
+
 def one_sign_in(browser, url: str) -> None:
     page = browser.new_context().new_page()
     held = hold(page, "**/api/login", "POST")
@@ -560,6 +597,7 @@ def simulated(page, shot) -> None:
     admin_forms(page)
     late_answers(page)
     server_time(page)
+    said_right(page)
 
 
 def real(page, shot) -> None:

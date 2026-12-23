@@ -17,6 +17,7 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **Names.** Events, radio bands, retention categories and audit actions are shown in plain words. History, Storage, Radio, the retention form and the audit log show the internal name small beside them: use that one for a type prefix, the API or a report. A name without plain words is shown as it is. In the audit log, **Show the records as they are stored** switches to the stored text.
 - **Finish setting up** (admins, Overview) lists each setup step as done or not done, computed from stored data, and gives the next command or a button to the right place. It pairs no node and changes no setting, and goes away once every step is done.
 - **Roles.** A viewer has no Admin view. An operator sees storage, nodes, sensors and retention there without the controls. Shell commands are shown to admins only.
+- **Radio.** "Busy" is the part of the band's frequencies that were above the noise in one reading. It is not a share of time.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
 
 ## Respond to an alert

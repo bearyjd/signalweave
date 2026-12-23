@@ -93,7 +93,7 @@ for (const odd of ["vision.new.thing", "<b>x</b>", "__proto__", "constructor", "
 }
 assert.equal(plainName("band", 5), "5");
 assert.equal(ev("rf.band_power", { band: "my_band", power_dbm: -80.4, occupancy: 0.061 }),
-  "my_band, -80 dBm, busy 6 % of the time");
+  "my_band, -80 dBm, 6 % of the band busy");
 assert.equal(ev("vision.vehicle.exited", { track_id: "t9", category: "suv", color: "red", dwell_s: 600 }),
   "red suv, stayed 10 min");
 assert.equal(ev("vision.vehicle.entered", { track_id: "t9", category: "unknown", color: "unknown" }), "");

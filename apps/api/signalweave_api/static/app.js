@@ -778,7 +778,7 @@ function framed(drawing, above, below) {
 // `open(day)`: what a click on a day does. One day is in the tab order; arrow keys move, Enter opens.
 function bars(node, entries, open) {
   if (!entries.length) { node.replaceChildren(el("p", "No arrivals are stored for the last 90 days.", "muted")); return; }
-  const W = 1000, H = 180, max = Math.max(1, ...entries.map(([, v]) => v)), w = W / Math.max(1, entries.length);
+  const W = 1000, H = 180, most = Math.max(...entries.map(([, v]) => v)), max = Math.max(1, most), w = W / Math.max(1, entries.length);
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "group", "aria-label": "Arrivals per day" });
   const held = node.querySelector(".day:focus")?.dataset.day;  // a periodic refresh must not lose the keyboard's place
   const at = entries.findIndex(([k]) => k === held), stop = at >= 0 ? at : entries.length - 1;
@@ -803,7 +803,7 @@ function bars(node, entries, open) {
     const next = days[Math.max(0, Math.min(days.length - 1, to))];
     ev.target.setAttribute("tabindex", -1); next.setAttribute("tabindex", 0); next.focus();
   };
-  node.replaceChildren(...framed(s, [`most in a day: ${max}`], [entries[0][0], entries.at(-1)[0]]));
+  node.replaceChildren(...framed(s, [`most in a day: ${most}`], [entries[0][0], entries.at(-1)[0]]));
   if (at >= 0) s.querySelector('.day[tabindex="0"]').focus({ preventScroll: true });
 }
 
@@ -950,7 +950,7 @@ async function radio() {
     card.append(coded("h2", "band", band));
     if (points.length) {
       const chart = el("div", null, "chart"); chart.append(...line(points));
-      card.append(chart, el("p", `Signal level. At the latest reading the band was busy ${Math.round(points.at(-1)[3] * 100)} % of the time.`, "muted"));
+      card.append(chart, el("p", `Signal level. In the latest reading ${Math.round(points.at(-1)[3] * 100)} % of the band was busy.`, "muted"));
     }
     const rows = data.spectrum[band];
     if (rows?.length) card.append(el("p", "Waterfall: signal level across the band, brighter is stronger, newest at the top.", "muted"), waterfall(rows));
@@ -1456,7 +1456,8 @@ function addPage(page) {
   list.next = page.next;
   $("#histexport").hidden = me.role !== "admin" || !list.listed;
   const stored = list.choices.types.length > 0;
-  $("#histstatus").textContent = list.listed ? `${many(list.total)}, ${list.listed === list.total ? "all listed" : `${list.listed} listed`}.`
+  $("#histstatus").textContent = page.more && list.listed === list.total ? `${many(list.listed)} listed, and there are more.`
+    : list.listed ? `${many(list.total)}, ${list.listed === list.total ? "all listed" : `${list.listed} listed`}.`
     : stored ? "No events of this day match the filters." : "Nothing is stored for this day: nothing was recorded, or it is older than the data that is kept.";
   $("#histmore").hidden = false;
   $("#histmore").textContent = page.more ? "Load more" : "Check for events that arrived since";
