@@ -8,6 +8,7 @@ import json
 import os
 import re
 import runpy
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -1111,7 +1112,7 @@ def do(h, *args, env="signalweave.env"):
 def every_step(tmp_path, ready, full, prepare, args, env="signalweave.env"):
     """(host, exit status, output) with a signal at each step in turn, until the command ends before the step."""
     for at in range(1, 1000):
-        h = quick(tmp_path / str(at), ready, 0, full)
+        h = quick(tmp_path / f"run {at}", ready, 0, full)
         prepare(h)
         h.at = at
         code, text = do(h, *args(h), env=env)
@@ -1211,7 +1212,7 @@ class Disk:
     def __init__(self, mp, at, stays_full):
         self.at, self.stays_full, self.writes, self.failed, self.off = at, stays_full, 0, False, False
         for module, name in ((os, "open"), (os, "mkdir"), (os, "fsync"), (os, "replace"), (os, "chmod"),
-                             (io, "open"), (su.si.tempfile, "mkstemp")):
+                             (io, "open"), (su.init_secrets.tempfile, "mkstemp")):
             mp.setattr(module, name, self.wrap(name, getattr(module, name)))
 
     def wrap(self, name, real):
@@ -1231,7 +1232,7 @@ class Disk:
 def every_write(tmp_path, ready, monkeypatch, stays_full, prepare, args, env="signalweave.env"):
     """(host, exit status, output) with each write of this command to the disk refused in turn."""
     for at in range(1, 300):
-        h = quick(tmp_path / str(at), ready, 0, True)
+        h = quick(tmp_path / f"run {at}", ready, 0, True)
         prepare(h)
         given = args(h)
         with monkeypatch.context() as mp:
@@ -1381,6 +1382,24 @@ def test_a_file_that_somebody_changed_meanwhile_is_left_alone(server):
         acl.write_text("of another person\n")
     server.fail["podman-compose"] = edit
     assert cli(server, "upgrade", "--image", NEW)[0] == 1 and acl.read_text() == "of another person\n"
+
+
+@pytest.mark.parametrize("name", ["acl", "api.crt"])
+def test_a_file_that_somebody_changed_while_the_others_were_written_is_left_alone(server, monkeypatch, name):
+    """What the upgrade wrote is what counts, not what is there once it has written everything."""
+    older_acl(server)
+    server.images[NEW] = (*server.images[NEW][:2], False, None)
+    (server.tmp / "secrets" / name).unlink()
+    real = os.replace
+
+    def replace(was, to):
+        real(was, to)
+        if Path(to).name == name:
+            Path(to).write_text("of another person\n")
+    monkeypatch.setattr(os, "replace", replace)
+    assert cli(server, "upgrade", "--image", NEW)[0] == 1
+    assert (server.tmp / "secrets" / name).read_text() == "of another person\n"
+    assert not (server.tmp / "secrets" / "metrics-token").exists()
 
 
 @pytest.mark.parametrize("breaks", ["core.db", "auth.db", "after"])
@@ -1817,6 +1836,18 @@ def test_secrets_outside_the_source_tree_are_put_back_too(server, monkeypatch):
     assert (acl.read_bytes(), acl.stat().st_mode) == before[acl]
 
 
+def test_the_commands_after_a_restore_that_did_not_start_can_be_pasted(server, made):
+    server.images[OLD] = (*server.images[OLD][:2], False, None)
+    code, text = cli(server, "restore", made, "--project", "second", "--secrets", server.tmp / "it's s2",
+                     env="second site.env")
+    assert code == 3, text
+    lines = {k: shlex.split(re.search(rf"To {k} it[^:]*: (.*)", text)[1]) for k in ("start", "remove")}
+    settings = str(server.tmp / "second site.env")
+    assert lines["start"][:5] == ["podman-compose", "--env-file", settings, "-p", "second"]
+    assert lines["remove"][2] == settings and lines["remove"][-5:] == [
+        "&&", "rm", "-r", str(server.tmp / "it's s2"), settings]
+
+
 def test_two_restores_of_one_project_in_the_same_second(server, made):
     """The other one makes the volume between the check that there is none and our own try."""
     def other(h):
@@ -1877,31 +1908,41 @@ def test_a_stopped_container_of_another_profile_is_named_too(server):
     ("{old}/commands/porch.key", "{new}/commands/porch.key", False),
     ("{old}/../secrets/commands/porch.key", "{new}/commands/porch.key", False),
     ("'{old}/commands/porch.key'", "{new}/commands/porch.key", False),
-    ("./secrets/commands/porch.key", "{new}/commands/porch.key", False),
+    ("{tree}/commands/porch.key", "{new}/commands/porch.key", False),
+    ("~/secrets/commands/porch.key", "{new}/commands/porch.key", False),
     ("{old}", "{new}", False),
     ("{old}/gone.key", "{new}/gone.key", True),
     ("{old}-other/porch.key", "{old}-other/porch.key", True),
+    ("/elsewhere/{tree}/commands/porch.key", "/elsewhere/{tree}/commands/porch.key", True),
+    ("/elsewhere/secrets/commands/porch.key", "/elsewhere/secrets/commands/porch.key", True),
+    ("./secrets/commands/porch.key", "./secrets/commands/porch.key", True),
     ("./keys/porch.key", "./keys/porch.key", True),
     ("/dev/null", "/dev/null", False),
     ("Europe/Berlin", "Europe/Berlin", False)])
-@pytest.mark.parametrize("relative", [False, True])
-def test_a_restore_moves_the_paths_that_lay_in_the_secrets_directory(server, value, becomes, said, relative):
-    old, new = server.tmp / "secrets", server.tmp / "s2"
+@pytest.mark.parametrize("written", ["{old}", "{tree}", "~/secrets"])
+@pytest.mark.parametrize("record", [True, False])
+def test_a_restore_moves_the_paths_that_lay_in_the_secrets_directory(server, monkeypatch, value, becomes, said, written,
+                                                                     record):
+    """As compose reads them, however they are written. A backup from before they were noted in it has the text only."""
+    monkeypatch.setenv("HOME", str(server.tmp))
+    names = {"old": server.tmp / "secrets", "new": server.tmp / "s2",
+             "tree": os.path.relpath(server.tmp / "secrets", ROOT)}
     key = "SW_TIMEZONE" if value.startswith("Europe") else "SW_COMMAND_KEY"
     env = server.tmp / "signalweave.env"
-    env.write_text(env.read_text() + f"{key}={value.format(old=old)}\n")
-    assert cli(server, "backup")[0] == 0
+    env.write_text(f"SW_SECRETS={written.format(**names)}\nSW_API_PORT=8443\n{key}={value.format(**names)}\n")
+    code, text = cli(server, "backup")
+    assert code == 0, text
     made = backups(server)[0]
-    if relative:  # written by hand, as the compose file has it
-        data = (made / "settings.env").read_bytes().replace(f"SW_SECRETS={old}\n".encode(), b"SW_SECRETS=./secrets\n")
-        (made / "settings.env").write_bytes(data)
+    if record:  # nor does it matter where the restore runs
+        monkeypatch.setenv("HOME", "/nowhere")
+    else:
         doc = json.loads((made / "backup.json").read_text())
-        doc["files"]["settings.env"]["sha256"] = su.hashlib.sha256(data).hexdigest()
+        doc.pop("paths", None)
         (made / "backup.json").write_text(json.dumps(doc))
     server.services = {}
     code, text = restore(server, made)
     assert code == 0, text
-    assert su.si.read_env(server.tmp / "new.env")[key] == becomes.format(old=old, new=new)
+    assert su.si.read_env(server.tmp / "new.env")[key] == becomes.format(**names)
     assert (f"{key}=" in text) == said, text
 
 
@@ -1919,6 +1960,23 @@ def test_a_signal_after_the_settings_were_written_does_not_cost_the_restore(serv
     assert (server.tmp / "s2" / "ca.key").exists() and not (server.tmp / "s2" / su.UNFINISHED).exists()
 
 
+def test_a_second_try_in_the_same_second_leaves_what_the_first_one_kept(tmp_path, ready, monkeypatch):
+    h = quick(tmp_path / "a b", ready, 0, True)
+    upgraded(h, True)
+    (made,) = backups(h)
+    with monkeypatch.context() as mp:
+        mp.setattr(su.si, "set_env_value", lambda *_: (_ for _ in ()).throw(OSError(28, "No space")))
+        code, text = do(h, "rollback", made)
+    assert code == 3 and "The snapshot is in place" in text, text
+    (first,) = made.glob("replaced-*")
+    (first / "core.db").write_bytes(b"the replaced one")
+    kept = tree(first)
+    h.clock, h.fail["podman-compose"] = 5, lambda _: (125, "Error: no")
+    code, text = do(h, "rollback", made)
+    assert code == 1 and "was not done" in text, text
+    assert tree(first) == kept and list(made.glob("replaced-*")) == [first]
+
+
 # ----------------------------------------------------------- after any failure: the same command once more
 
 def every_call(tmp_path, ready, how, prepare, args, env="signalweave.env"):
@@ -1927,7 +1985,7 @@ def every_call(tmp_path, ready, how, prepare, args, env="signalweave.env"):
     `not started`: from then on compose leaves the edge out, or makes the containers and starts none."""
     of_compose = how in ("no edge", "not started")
     for at in range(1, 300):
-        h = quick(tmp_path / str(at), ready, 0, True)
+        h = quick(tmp_path / f"run {at}", ready, 0, True)
         prepare(h)
         given, real, calls = args(h), h.run, []
 
@@ -1968,24 +2026,29 @@ def fine(h, env):
 
 
 def next_command(h, text, env):
-    """Do what the output says comes next. What it did, or None if it names nothing."""
-    done = []
-    for was, to in re.findall(r"\bcp (\S+) (\S+)", text):
-        done.append(shutil.copyfile(was, to))
+    """Do what the output says comes next, read as a shell reads it. What it did, or None if it names nothing."""
+    done, word = [], r"(?:'[^']*'|[^\s',])+"
+    for line in re.findall(rf"\bcp {word} {word}", text):
+        done.append(shutil.copyfile(*shlex.split(line)[1:]))
     edge = "If it should run" in text and "Upgrade complete" in text  # that one also says how to go back
-    if not edge and (back := re.search(r"python scripts/server_upkeep\.py (rollback \S+)", text)):
+    rollback = rf"python scripts/server_upkeep\.py rollback {word}(?: --env-file {word})?"
+    if not edge and (back := re.search(rollback, text)):
+        given = shlex.split(back[0])
+        assert len(given) == 6 and Path(given[5]) == h.tmp / env, back[0]
         h.clock += 5
-        do(h, *back[1].split(), env=env)
+        do(h, *given[2:4], env=env)
         done.append("rollback")
-    elif up := re.search(r"podman-compose --env-file (\S+) -p (\S+) .*--profile (\w+) up -d", text):
-        h.run(["podman-compose", "-p", up[2], "--profile", up[3], "up", "-d"], env={
-            "SW_IMAGE": su.si.image_of(su.si.read_env(Path(up[1])))})
+    elif up := re.search(rf"podman-compose --env-file {word} -p .*? up -d", text):
+        given = shlex.split(up[0])
+        assert given[3::2][:4] == ["-p", "-f", "--profile", "up"], up[0]
+        h.run(["podman-compose", "-p", given[4], "--profile", given[8], "up", "-d"], env={
+            "SW_IMAGE": su.si.image_of(su.si.read_env(Path(given[2])))})
         done.append("up")
     else:
         for volume in re.findall(r"podman volume rm (\S+?),? ", text + " "):
             done.append(h.run(["podman", "volume", "rm", volume]))
-        for path in re.findall(r"\brm -r (\S+?),? ", text + " "):
-            done.append(shutil.rmtree(path))
+        for line in re.findall(rf"\brm -r {word}", text):
+            done.append(shutil.rmtree(shlex.split(line)[2]))
     return done
 
 
@@ -2025,7 +2088,7 @@ def test_after_any_failure_the_same_command_ends_well_or_says_what_does(tmp_path
     for h, code, text in runs:
         h.at, h.images[NEW] = 0, (*h.images[NEW][:2], True, None)
         story, given = [text], args(h)
-        assert code != 3 or re.search(r"up -d|rollback /|rm -r|volume rm|\bcp ", text), text
+        assert code != 3 or re.search(r"up -d|rollback ['/]|rm -r|volume rm|\bcp ", text), text
         assert code or fine(h, env), text
         for _ in range(3):
             h.clock += 5
@@ -2062,6 +2125,12 @@ def test_the_documented_compose_commands_name_the_project():
     found = [ln for doc in ("DEPLOYMENT", "OPERATOR-HANDBOOK") for ln in (
         ROOT / f"docs/{doc}.md").read_text().splitlines() if "podman-compose --env-file" in ln]
     assert len(found) >= 5 and not [ln for ln in found if f"-p {su.si.PROJECT} " not in ln]
+
+
+def test_the_documented_commands_that_stop_a_server_stop_an_edge_beside_it_too():
+    text = (ROOT / "docs/DEPLOYMENT.md").read_text()
+    found = re.findall(r"podman-compose [^`]*?--profile\s+(\w+)\s+(?:down|stop)\b", text)
+    assert len(found) >= 2 and set(found) == {"full"}
 
 
 def test_a_timeout_ends_the_helpers_of_the_command_too(tmp_path):

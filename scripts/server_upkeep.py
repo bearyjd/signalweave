@@ -243,8 +243,27 @@ def make_dirs(root: Path, below: Path, mode: int) -> None:
         (root / d).chmod(mode)
 
 
-def look(path: Path) -> tuple[bytes, int] | None:
-    return (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) if path.is_file() else None
+def quoted(*things) -> str:
+    """For a command that a person pastes into a shell."""
+    return shlex.join(map(str, things))
+
+
+def compose_path(text: str, tree: Path) -> str:
+    """The file or directory that compose makes of a setting in this source tree (podman-compose 1.5.0: `~`, then below
+    the directory of the compose file; no link is followed)."""
+    return os.path.abspath(os.path.join(tree, os.path.expanduser(text.strip("'\""))))
+
+
+def paths_in(env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k not in ("SW_SECRETS", "SW_IMAGE", "SW_TIMEZONE") and "/" in v
+            and "://" not in v and v.strip("'\"") != os.devnull}
+
+
+def paths_in_secrets(env: dict[str, str], tree: Path) -> dict[str, str]:
+    """The settings that name something in the secrets directory, with its path below that."""
+    top = compose_path(env.get("SW_SECRETS", "secrets"), tree)
+    return {k: os.path.relpath(path, top) for k, v in paths_in(env).items()
+            if Path(path := compose_path(v, tree)).is_relative_to(top)}
 
 
 def sync_dir(path: Path) -> None:
@@ -434,7 +453,7 @@ class Upkeep:
         return si.read_env(self.env_file)
 
     def secrets_dir(self, env: dict[str, str]) -> Path:
-        path = self.root / env.get("SW_SECRETS", "secrets")
+        path = self.root / os.path.expanduser(env.get("SW_SECRETS", "secrets"))
         if si.secrets_state(path) == "none":
             raise Stop(f"There are no secrets in {path}, which the settings file names. Nothing was changed.")
         return path
@@ -524,15 +543,16 @@ class Upkeep:
             return None
 
     # -- files of the server that a command changes ------------------------------------------------------
-    def writing(self, files, do) -> None:
-        """Run `do`, and note what it made of the files that `files` lists, also if it fails."""
-        was = {p: look(p) for p in files()}
+    def writing(self, do) -> None:
+        """Run `do`, and note each file that it writes, also if it fails: what it wrote itself, not what is there
+        afterwards, which can be somebody else's."""
+        def note(path, was, made):
+            self.wrote[path] = (self.wrote.get(path, (was,))[0], made)
+        init_secrets.on_install = note
         try:
             do()
         finally:
-            for p in {*was, *files()}:
-                if (now := look(p)) != was.get(p):
-                    self.wrote[p] = (self.wrote.get(p, (was.get(p),))[0], now)
+            init_secrets.on_install = None
 
     def put_back(self, target: Path, *, settings: bool = True) -> None:
         """What this command changed in the settings file and the secret files. A file that somebody changed since is
@@ -541,14 +561,14 @@ class Upkeep:
             if path == self.env_file and not settings:
                 continue
             try:
-                if look(path) == made:
+                if init_secrets.look(path) == made:
                     path.unlink() if was is None else init_secrets.replace(path, *was)
                 del self.wrote[path]
             except OSError as exc:
                 name = SETTINGS if path == self.env_file else f"{SECRETS}/{path.relative_to(self.secrets)}"
                 self.trouble(f"{path} could not be put back ({self.reason_of(exc).rstrip('.')}). It is whole, but "
                              "that of the new version. When the cause is gone: " + (
-                                 f"rm {path}" if was is None else f"cp {target / name} {path}"))
+                                 quoted("rm", path) if was is None else quoted("cp", target / name, path)))
 
     def trouble(self, text: str) -> None:
         self.unwell = f"{self.unwell}\n{text}" if self.unwell else text
@@ -602,7 +622,7 @@ class Upkeep:
 
     def compose_line(self, profile: str) -> str:
         """The compose command for a person to type, up to the action."""
-        return (f"podman-compose --env-file {self.env_file} -p {self.project} -f compose.secure.yml --profile "
+        return (f"podman-compose --env-file {quoted(self.env_file)} -p {self.project} -f compose.secure.yml --profile "
                 f"{profile}")
 
     def up(self, env: dict[str, str], *extra: str) -> bool:
@@ -704,7 +724,8 @@ class Upkeep:
         active, profile = self.active(), self.profile()
         target = self.new_backup_dir(parent, self.room_for(info))
         manifest = {"format": FORMAT, "created": self.stamp, "project": self.project, "image": image,
-                    "image_id": ident, "schema": info["schema"], "profile": profile}
+                    "image_id": ident, "schema": info["schema"], "profile": profile,
+                    "paths": paths_in_secrets(env, self.root)}
         complete = stopped = False
         try:
             def keep_files():
@@ -888,11 +909,11 @@ class Upkeep:
     def set_image(self, image: str) -> None:
         """If this raises, the file is as it was. Going back puts the very file back, if nobody changed it since."""
         was, made = self.wrote.get(self.env_file, (None, None))
-        if was and image == self.named and look(self.env_file) == made:
+        if was and image == self.named and init_secrets.look(self.env_file) == made:
             init_secrets.replace(self.env_file, *was)
             del self.wrote[self.env_file]
         else:
-            self.writing(lambda: [self.env_file], lambda: si.set_env_value(
+            self.writing(lambda: si.set_env_value(
                 self.env_file, "SW_IMAGE", None if image == si.IMAGE else image))
         try:
             sync_dir(self.env_file.parent)
@@ -901,17 +922,13 @@ class Upkeep:
                      "this machine loses power soon.")
 
     def switch(self, target: Path, manifest: dict, secrets: Path, old: str, new: str, active: dict[str, str]) -> int:
-        def files():
-            return [p for p in secrets.rglob("*") if p.is_file()]
-
         def start():
             self.up(self.settings())
             if not self.moved_on(active):
                 raise Stop("podman-compose did not replace the containers")
         try:
             self.change("add secret files that the new version needs and that are missing (none is replaced)",
-                        lambda: self.signals.whole(lambda: self.writing(files, lambda: init_secrets.init(
-                            secrets, [], []))))
+                        lambda: self.signals.whole(lambda: self.writing(lambda: init_secrets.init(secrets, [], []))))
             self.change(f"write SW_IMAGE={new} to {self.env_file}",
                         lambda: self.signals.whole(lambda: self.set_image(new)))
             self.change("start the new version (all containers of the project are made again)",
@@ -954,7 +971,7 @@ class Upkeep:
         return 1
 
     def rollback_line(self, target: Path) -> str:
-        return f"python scripts/server_upkeep.py rollback {target}{self.same_flags()}"
+        return f"python scripts/server_upkeep.py rollback {quoted(target)}{self.same_flags()}"
 
     def newest_backup(self, parent: Path) -> tuple[Path, dict] | None:
         for made in sorted(parent.absolute().glob(f"{self.project}-*"), reverse=True):
@@ -1001,11 +1018,10 @@ class Upkeep:
 
     def same_flags(self) -> str:
         return (f" --project {self.project}" if self.project != si.PROJECT else "") + (
-            f" --env-file {self.env_file}" if self.env_file != self.root / "signalweave.env" else "")
+            f" --env-file {quoted(self.env_file)}" if self.env_file != self.root / "signalweave.env" else "")
 
     def save_logs(self, aside: Path, manifest: dict) -> None:
         """Logs that cannot be kept are no reason to leave a server on a version that does not work."""
-        aside.mkdir(mode=0o700, exist_ok=True)
         missing, why = set(USING), "podman did not give them."
         try:
             found = [c for c in self.containers(*USING) if c["image_id"] != manifest["image_id"]]
@@ -1027,6 +1043,18 @@ class Upkeep:
         if missing:
             self.say(f"    The logs of {', '.join(sorted(missing))} could not be kept: {why}")
 
+    def new_aside(self, target: Path) -> Path:
+        """A directory of this run's own for what it replaces: a run before it, in the same second, can have one."""
+        for n in range(1, 1000):
+            aside = target / (f"replaced-{self.stamp}" + (f"-{n}" if n > 1 else ""))
+            try:
+                if not self.dry:
+                    aside.mkdir(mode=0o700)
+                return aside
+            except FileExistsError:
+                pass
+        raise Stop(f"There are too many directories replaced-{self.stamp} in the backup.")
+
     def go_back(self, target: Path, manifest: dict, old: str, active: dict[str, str]) -> None:
         """Run `old` again without losing an event that the newer version confirmed: the node has erased its copy.
 
@@ -1034,9 +1062,9 @@ class Upkeep:
         newer schema, or damage) the snapshot takes its place, and every event that is only in the replaced database is
         added to it. `active`: the containers that ran before this command. If this fails, they are started again as
         long as they and the database files are those of before; else the message has the command to go on with."""
-        aside = target / f"replaced-{self.stamp}"
-        prepared, data = False, None
+        aside, prepared, data = None, False, None
         try:
+            aside = self.new_aside(target)
             self.change(f"keep the logs of the version that is left in {aside}",
                         lambda: self.save_logs(aside, manifest))
             self.change("stop core and the dashboard", self.stop)
@@ -1084,7 +1112,7 @@ class Upkeep:
                     ", so the version that ran is started again." if active else "."))
                 self.start_again(active)
                 self.put_back(target)
-                if not self.journal_kept:
+                if aside and not self.journal_kept:
                     shutil.rmtree(aside, ignore_errors=True)  # of this run, and nothing in it was replaced
                 now = "" if self.unwell else ", and the server runs as before" if active else \
                     ", and the server is stopped as before"
@@ -1092,8 +1120,9 @@ class Upkeep:
             raise NeedsPerson(
                 f"Going back did not finish: {what}\n" + ("The database was not changed. " if same_data else "")
                 + f"When the cause is gone, go on with: {self.rollback_line(target)}\nLeave the nodes running: they "
-                f"keep what core has not confirmed. The backup is in {target}. If the database had to be replaced, the "
-                f"replaced one is in {aside}; do not delete it. See \"Upgrade and roll back\" in "
+                f"keep what core has not confirmed. The backup is in {target}. " + (
+                    f"If the database had to be replaced, the replaced one is in {aside}; do not delete it. "
+                    if aside else "") + "See \"Upgrade and roll back\" in "
                 "docs/DEPLOYMENT.md.") from exc
 
     def step(self, what: str, result: tuple[int, str]) -> str:
@@ -1204,6 +1233,7 @@ class Upkeep:
             fine = manifest["format"] == FORMAT and {CORE, ACCOUNTS, SETTINGS} <= set(files) and all(
                 isinstance(manifest[k], str) for k in ("image", "image_id", "project", "created")) and manifest.get(
                 "profile", "server") in ("server", "full") and all(
+                isinstance(p, str) for p in manifest.get("paths", {}).values()) and all(
                 isinstance(f["mode"], int) and ".." not in Path(n).parts and not Path(n).is_absolute()
                 for n, f in files.items())
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -1309,7 +1339,7 @@ class Upkeep:
                 f"{what}\nThe data was restored completely and is still there: the volume {self.volume}, the secrets "
                 f"in {secrets} (every key of the server) and the settings file {self.env_file}. The containers may be "
                 f"there and running.\n  To start it, in the source tree: {compose} up -d\n  To remove it: {compose} "
-                f"down -v, then delete {secrets} and {self.env_file}. No other project was touched.") from exc
+                f"down -v && {quoted('rm', '-r', secrets, self.env_file)}\nNo other project was touched.") from exc
         if self.dry:
             self.say("Dry run: nothing was changed.")
             return 0
@@ -1323,18 +1353,12 @@ class Upkeep:
 
     def moved_paths(self, kept: dict[str, str], secrets: Path, manifest: dict) -> tuple[dict[str, str], list[str]]:
         """The settings with every path that lay in the secrets directory of the source pointing into the new one, and
-        what to say about the others: they are not in the backup. Only the text is compared, because the source can be
-        another machine. A path below the source tree can be written with the tree or without it."""
+        what to say about the others: they are not in the backup. The backup says which these are, because the source
+        can be another machine; one from before it did is read as if it had been made here."""
         env, notes = dict(kept), []
-        old = Path(kept.get("SW_SECRETS", "secrets"))
-        for key, text in kept.items():
-            value = text.strip("'\"")
-            if key in ("SW_SECRETS", "SW_IMAGE", "SW_TIMEZONE") or "/" not in value or "://" in value or \
-                    value == os.devnull:
-                continue
-            trees = [self.root, *(p for p in (*old.parents, *Path(value).parents) if p.is_absolute())]
-            below = next((os.path.relpath(tree / value, tree / old) for tree in trees if Path(
-                os.path.normpath(tree / value)).is_relative_to(os.path.normpath(tree / old))), None)
+        inside = manifest["paths"] if "paths" in manifest else paths_in_secrets(kept, self.root)
+        for key, text in paths_in(kept).items():
+            below = inside.get(key)
             if below is None:
                 notes.append(f"{key}={text} is outside the secrets directory, so it is not in the backup, and the "
                              "setting is kept as it is. See that it is right on this machine.")
@@ -1347,7 +1371,7 @@ class Upkeep:
         return env, notes
 
     def remove_line(self, things: list) -> str:
-        return " && ".join(f"podman volume rm {t}" if t == self.volume else f"rm -r {shlex.quote(str(t))}"
+        return " && ".join(f"podman volume rm {t}" if t == self.volume else quoted("rm", "-r", t)
                            for t in things) + ", then run this again."
 
     def begun_restore(self, manifest: dict, secrets: Path) -> str:

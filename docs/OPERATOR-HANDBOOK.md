@@ -87,7 +87,7 @@ with `--dry-run` first.
 
 **After a host reboot** the server does not start by itself.
 
-1. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`, with your own
+1. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d` (`--profile full` with an edge on the same machine), with your own
    name after `-p` if the install was made with `--project`. Without `-p` a directory with another name would start a second, empty server.
 2. `podman ps`: three containers, all `healthy` after about a minute. Then check that the nodes report and their backlogs fall.
 
