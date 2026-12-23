@@ -449,7 +449,7 @@ function renderAttention(a) {
       const head = el("p");
       const bad = i.severity === "error";
       head.append(el("span", bad ? "Problem" : "Advisory", bad ? "sev error" : "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
-      li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `Cause: ${i.cause}`, "muted"));
+      li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
       ul.append(li);
     }
     box.append(ul);
