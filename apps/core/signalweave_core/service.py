@@ -282,6 +282,7 @@ class CoreService:
         self.profile = profile
         self.max_future = timedelta(seconds=max_future_s)
         self._retention = retention
+        self.loss_clock: storagewatch.LossClock | None = None  # set by the clock itself, in core's own process
         self.counters = {"accepted": 0, "duplicate": 0, "rejected": 0, "deferred": 0}
         self._deferred_noted: dict[tuple[str, str], datetime] = {}
         if not (math.isfinite(node_rate) and node_rate >= 0 and node_burst >= 1):
@@ -423,7 +424,11 @@ class CoreService:
             return self._consent_refused(now, d["node_id"], d["sensor_id"], kind)
         d["retention_category"] = capped_retention(d["event_type"], d["retention_category"])
         removed = 0
-        with self.db:  # one transaction: a withdrawal notice is never stored without the erasure
+        report = d["event_type"] == "node.status" and d["sensor_id"] == f"{d['node_id']}-supervisor"
+        if report and self.loss_clock:
+            self.loss_clock.check(now)
+        with self.db:  # one transaction: a withdrawal notice is never stored without the erasure, nor a report of
+            # losses without the losses
             cur = self.db.execute(
                 self.storage.insert_event_sql,
                 (d["event_id"], sort_key(d["timestamp"]), d["node_id"], d["sensor_id"], d["event_type"],
@@ -431,15 +436,16 @@ class CoreService:
                  int(d["provenance"]["synthetic"]), format_ts(now), json.dumps(d)))
             if presence and d["metadata"].get("withdrawn") is True:  # also on redelivery
                 removed = self._erase_presence(d)
+            if report and cur.rowcount:
+                storagewatch.note_losses(self, d, now)
         self._heard_again(d["node_id"], now, settle=True)  # again: a forget may have landed since the first look
         if removed:
             self.audit(now, "presence.withdrawn", {"node": d["node_id"], "removed": removed})
             self._truncate_wal()
         if d["event_type"] == "node.command":  # also on redelivery: closing is idempotent, and a crash between
             self._command_result(d, now)      # the insert above and this line must not leave it pending
-        if cur.rowcount and d["event_type"] == "node.status" and d["sensor_id"] == f"{d['node_id']}-supervisor":
+        if cur.rowcount and report:
             self._note_conflict(d["node_id"], now)
-            storagewatch.note_losses(self, d, now)
         outcome = "accepted" if cur.rowcount else "duplicate"
         self.counters[outcome] += 1
         return outcome

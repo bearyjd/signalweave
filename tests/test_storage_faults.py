@@ -898,7 +898,8 @@ def test_a_total_that_fell_while_the_other_rose_is_not_a_new_loss(core):
 
 def test_the_same_totals_again_write_nothing_and_few_installs_are_remembered(core):
     def note(install):
-        note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": install}}, T0)
+        with core.db:
+            note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": install}}, T0)
 
     note(1)
     before = core.db.execute("SELECT value FROM settings WHERE key='node_losses:n1'").fetchone()
@@ -1039,6 +1040,38 @@ def test_a_loss_noted_while_a_correction_waits_is_not_moved_by_it(core):
 
 
 @SQLITE_FILE
+def test_a_loss_report_is_not_stored_without_the_loss(core, monkeypatch):
+    """Whatever fails, the node is not told that its report is stored, and offers the same one again. It may be its
+    last."""
+    last = event(1, "n2", sensor="n2-supervisor", kind="node.status", when=T0, remote_settings=False,
+                 commands_refused=0, instance=7, boot=1, seq=1, events_lost=4)
+    topic, payload = "signalweave/v1/n2/events", json.dumps(last.to_dict())
+    clock = TwoClocks(core, T0)
+    report(core, clock.now, events_lost=3)
+    clock.run(minutes=10)
+
+    def fails(*_a):
+        raise error(sqlite3.SQLITE_IOERR_WRITE)
+    with monkeypatch.context() as m:  # the clock cannot be corrected first
+        m.setattr(clock.watch, "_move", fails)
+        clock.now -= timedelta(seconds=90)
+        with pytest.raises(sqlite3.OperationalError):
+            handle(core, topic, payload, clock.now)
+    core.db.rollback()
+    with monkeypatch.context() as m:  # the loss itself cannot be written
+        m.setattr(storagewatch, "_stored", fails)
+        m.setattr(storagewatch.LossClock, "check", lambda *_a: None)
+        with pytest.raises(sqlite3.OperationalError):
+            handle(core, topic, payload, clock.now)
+    core.db.rollback()
+    assert core.db.execute("SELECT COUNT(*) FROM events WHERE node_id='n2'").fetchone() == (0,)
+    assert json.loads(handle(core, topic, payload, clock.now)[1])["outcome"] == "accepted"
+    assert not core.db.in_transaction and lost(core, clock.now)["n2"] == (4, 0)
+    assert json.loads(handle(core, topic, payload, clock.now)[1])["outcome"] == "duplicate"
+    assert lost(core, clock.now)["n2"] == (4, 0)
+
+
+@SQLITE_FILE
 def test_a_loss_is_not_noted_by_a_clock_whose_correction_cannot_be_stored(core, monkeypatch):
     clock = TwoClocks(core, T0)
     report(core, clock.now, events_lost=3)
@@ -1078,7 +1111,8 @@ def test_a_report_without_the_totals_or_from_another_sensor_changes_nothing(core
     core.db.execute(core.storage.upsert_setting_sql, ("node_losses:n1", "not json"))
     core.db.commit()
     assert lost(core, T0) == {}
-    note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": 1}}, T0)
+    with core.db:
+        note_losses(core, {"node_id": "n1", "metadata": {"events_lost": 4, "instance": 1}}, T0)
     assert lost(core, T0) == {"n1": (4, 0)}
 
 
