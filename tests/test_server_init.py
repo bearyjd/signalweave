@@ -656,6 +656,19 @@ def test_existing_env_file_is_kept_even_if_it_differs(tmp_path):
     assert "https://" in text and ":9999" in text and ":8443" not in text
 
 
+@pytest.mark.parametrize("other", ["SW_API_PORT=9999\n", None])
+def test_a_settings_file_that_another_init_made_meanwhile_is_kept(tmp_path, monkeypatch, other):
+    c, path = cfg(tmp_path), tmp_path / "signalweave.env"
+    if other is None:  # the same choices, so the same file
+        si.write_env(c, None)
+        other = path.read_text()
+        path.unlink()
+    real = si.init_secrets.replace
+    monkeypatch.setattr(si.init_secrets, "replace", lambda *a, **k: (path.write_text(other), real(*a, **k))[1])
+    assert si.write_env(c, None) == ("differs" if "9999" in other else "kept")
+    assert path.read_text() == other and [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
 @needs_openssl
 def test_the_site_time_zone_is_set_kept_and_changed_alone(tmp_path):
     h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"

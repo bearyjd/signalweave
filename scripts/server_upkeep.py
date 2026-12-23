@@ -39,6 +39,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -262,6 +263,7 @@ class Upkeep:
         self.volume = f"{project}_core-data"
         self.probes: dict[str, dict] = {}
         self.stamp = f"{host.now():%Y%m%dT%H%M%SZ}"
+        self.mark = uuid.uuid4().hex  # of this run: another one can start in the same second
         self.boxes = 0
         self.journal_kept = False
         self.signals = Signals()
@@ -370,7 +372,7 @@ class Upkeep:
 
     def one_box(self, image: str, argv: tuple[str, ...], mounts: list, timeout: float) -> tuple[int, str]:
         self.boxes += 1
-        name = f"{self.project}-upkeep-{self.stamp.lower()}-{self.boxes}"
+        name = f"{self.project}-upkeep-{self.stamp.lower()}-{self.mark[:8]}-{self.boxes}"
         cmd = ["podman", "run", "--rm", "--pull", "never", "--name", name, "--network", "none", "--read-only",
                "--tmpfs", "/tmp", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add",
                "CHOWN", "--security-opt", "no-new-privileges", "--workdir", "/tmp"]
@@ -863,6 +865,8 @@ class Upkeep:
                 if self.image_id(si.image_of(env)) != old_id:
                     self.say(f"But {self.env_file} names {si.image_of(env)}, which is another image or none, and the "
                              f"next start uses that. Write SW_IMAGE={new} there.")
+                if hint := self.not_running():
+                    self.say(hint)
                 return 0
             if not self.dry or self.image_id(new) is not None:
                 self.probe(new)
@@ -877,7 +881,7 @@ class Upkeep:
             self.take(env | {"SW_IMAGE": old}, secrets, parent, then=switch)
         if self.dry:
             self.say("Dry run: nothing was changed.")
-        elif result[0] == 0 and (hint := self.without_edge()):
+        elif result[0] == 0 and (hint := self.not_running()):
             self.say(hint)
         return result[0]
 
@@ -974,12 +978,26 @@ class Upkeep:
             return "T" + start
         return f"If an upgrade did not finish, go back first: {self.rollback_line(newest[0])}\nIf not: t{start}"
 
-    def without_edge(self) -> str:
-        """Said if the backup knows of an edge and none runs: a run that failed can have left it out."""
-        if self.recorded != "full" or any(c["running"] for c in self.containers("edge")):
+    def not_running(self) -> str:
+        """What of this project has a container that does not run, or, for an edge, has none although there was one: a
+        run that failed can have left it so. With the command to start it, because it can also be meant."""
+        try:
+            there = self.containers()
+        except Stop:  # what was to be done is done
             return ""
-        return ("\nThe backup was made with an edge in the same stack. None runs now. If it should run, in the source "
-                f"tree: {self.compose_line('full')} up -d")
+        idle = [c for c in there if not c["running"]]
+        ours = {c["service"] for c in idle} & {*USING, "mqtt", "edge"}
+        if not any(c["service"] == "edge" for c in there) and (
+                self.recorded == "full" or self.ask("volume", "inspect", f"{self.project}_edge-data") is not None):
+            ours.add("edge")
+        others = {c["service"] or c["id"]: c["id"] for c in idle if c["service"] not in ours}
+        if not ours and not others:
+            return ""
+        full = "edge" in ours or any(c["service"] == "edge" for c in there)
+        start = [f"{self.compose_line('full' if full else 'server')} up -d"] if ours else []
+        start += [f"podman start {' '.join(others.values())}"] if others else []
+        return (f"\nNot running now: {', '.join(sorted({*ours, *others}))}. If it should run, in the source tree: "
+                + " && ".join(start))
 
     def same_flags(self) -> str:
         return (f" --project {self.project}" if self.project != si.PROJECT else "") + (
@@ -1158,7 +1176,7 @@ class Upkeep:
                     si.image_of(env)) == manifest["image_id"]:
                 # all of it, healthy, and the settings: a rollback that failed can leave less, and this one goes on
                 raise Stop("The server already runs the version of this backup. To put its data back, use `restore` "
-                           "with a new project. Nothing was changed." + self.without_edge())
+                           "with a new project. Nothing was changed." + self.not_running())
             self.say(f"Rollback of the project {self.project}:")
             advice = "Copy the backup to another disk and give that path, or make room."
             if not os.access(source, os.W_OK | os.X_OK):
@@ -1169,7 +1187,7 @@ class Upkeep:
             with self.signals.held():
                 self.go_back(source, manifest, old, self.active())
                 self.signals.over = True  # done and verified
-        if not self.dry and (hint := self.without_edge()):
+        if not self.dry and (hint := self.not_running()):
             self.say(hint)
         self.say("Dry run: nothing was changed." if self.dry else f"\nRollback complete. The server runs {old}. The "
                  "source tree is still the newer one; upgrade only from a version that works.")
@@ -1215,13 +1233,16 @@ class Upkeep:
                            "Nothing was changed." + (
                                f"\nIt is what a restore that did not finish left. To remove it: "
                                f"{self.remove_line([secrets])}" if (path / UNFINISHED).exists() else ""))
-        env = kept | moved | {"SW_SECRETS": str(secrets)}
+        env, notes = self.moved_paths(kept, secrets, manifest)
+        env |= moved | {"SW_SECRETS": str(secrets)}
         for bind, port, default in (("SW_MQTT_BIND", "SW_MQTT_PORT", 8883), ("SW_API_BIND", "SW_API_PORT", 8443)):
             if start and not self.host.port_free(env.get(bind, "127.0.0.1"), int(env.get(port, default))):
                 raise Stop(f"{env.get(bind, '127.0.0.1')}:{env.get(port, default)} cannot be used: the port is taken "
                            "or the address is not this machine's. Use --bind, --mqtt-port and --api-port. Nothing was "
                            "changed.")
         self.say(f"Restore of {source} into the new project {self.project}:")
+        for note in notes:
+            self.say(f"  {note}")
         if image:
             image = self.given_image(image)
         elif self.name_for(manifest["image"], manifest["image_id"]):
@@ -1246,8 +1267,8 @@ class Upkeep:
 
             def make_volume():
                 if self.ask("volume", "create", "--label", f"io.podman.compose.project={self.project}", "--label",
-                            f"com.docker.compose.project={self.project}", "--label", f"{RESTORED}={self.stamp}",
-                            self.volume, timeout=300) is None and self.restored_at() != self.stamp:
+                            f"com.docker.compose.project={self.project}", "--label", f"{RESTORED}={self.mark}",
+                            self.volume, timeout=300) is None and self.restored_by() != self.mark:
                     raise Stop("podman volume failed." if self.ask("volume", "inspect", self.volume) is None else
                                f"podman volume failed, but there is a volume {self.volume} now. It is not known who "
                                "made it, so it was left. If it is not in use: podman volume rm " + self.volume)
@@ -1255,8 +1276,8 @@ class Upkeep:
             self.change(f"make the volume {self.volume}", lambda: self.signals.whole(make_volume))
             self.change("put the events and the accounts into it and compare them with the backup",
                         lambda: self.put_data(source, manifest, image, has_tool))
-            self.change(f"write the settings to {self.env_file}", lambda: self.signals.whole(put_env))
-            self.change("take the mark of an unfinished restore away", (secrets / UNFINISHED).unlink)
+            with self.signals.held():  # from here on the restore stands, and a signal counts at the next step
+                self.change(f"write the settings to {self.env_file}", put_env)
         except BaseException as exc:
             with self.signals.held():
                 self.say_failed(exc)
@@ -1264,6 +1285,7 @@ class Upkeep:
             raise
         env["_profile"] = manifest.get("profile", "server")
         try:
+            self.change("take the mark of an unfinished restore away", (secrets / UNFINISHED).unlink)
             if not start:
                 done = self.change("make the containers, not started (--no-start)",
                                    lambda: self.signals.whole(lambda: self.up(env, "--no-start")), True)
@@ -1299,6 +1321,31 @@ class Upkeep:
                  "(docs/PI-OPERATIONS.md, After a restore). Events confirmed after the backup are not in it.")
         return 0
 
+    def moved_paths(self, kept: dict[str, str], secrets: Path, manifest: dict) -> tuple[dict[str, str], list[str]]:
+        """The settings with every path that lay in the secrets directory of the source pointing into the new one, and
+        what to say about the others: they are not in the backup. Only the text is compared, because the source can be
+        another machine. A path below the source tree can be written with the tree or without it."""
+        env, notes = dict(kept), []
+        old = Path(kept.get("SW_SECRETS", "secrets"))
+        for key, text in kept.items():
+            value = text.strip("'\"")
+            if key in ("SW_SECRETS", "SW_IMAGE", "SW_TIMEZONE") or "/" not in value or "://" in value or \
+                    value == os.devnull:
+                continue
+            trees = [self.root, *(p for p in (*old.parents, *Path(value).parents) if p.is_absolute())]
+            below = next((os.path.relpath(tree / value, tree / old) for tree in trees if Path(
+                os.path.normpath(tree / value)).is_relative_to(os.path.normpath(tree / old))), None)
+            if below is None:
+                notes.append(f"{key}={text} is outside the secrets directory, so it is not in the backup, and the "
+                             "setting is kept as it is. See that it is right on this machine.")
+                continue
+            env[key] = os.path.normpath(secrets / below)
+            if below != "." and not any(n == f"{SECRETS}/{below}" or n.startswith(f"{SECRETS}/{below}/")
+                                        for n in manifest["files"]):
+                notes.append(f"{key}={env[key]} is not in the backup: put that file there, or take the line out of the "
+                             "new settings file.")
+        return env, notes
+
     def remove_line(self, things: list) -> str:
         return " && ".join(f"podman volume rm {t}" if t == self.volume else f"rm -r {shlex.quote(str(t))}"
                            for t in things) + ", then run this again."
@@ -1309,13 +1356,13 @@ class Upkeep:
             line = self.compose_line(manifest.get("profile", "server"))
             return ("\nIf this is the restore that you began before, its data is complete. To start it, in the source "
                     f"tree: {line} up -d")
-        if self.containers() or not self.restored_at():  # never for a volume that can be a server's only one
+        if self.containers() or not self.restored_by():  # never for a volume that can be a server's only one
             return ""
         left = [secrets] if (secrets / UNFINISHED).exists() else []
         return ("\nA restore made this volume, and there is no settings file here, which it writes last. If its last "
                 f"lines said that this was left over: {self.remove_line([self.volume, *left])}")
 
-    def restored_at(self) -> str:
+    def restored_by(self) -> str:
         """The mark of the restore that made the volume, if one did."""
         return self.ask("volume", "inspect", "--format", f'{{{{index .Labels "{RESTORED}"}}}}', self.volume) or ""
 

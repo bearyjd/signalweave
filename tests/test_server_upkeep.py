@@ -7,12 +7,15 @@ import io
 import json
 import os
 import re
+import runpy
 import shutil
 import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
+import traceback
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -39,6 +42,41 @@ READS = {"ps", "inspect", "image inspect", "volume inspect", "exec", "logs", "ru
 def event(n):
     return make_event(sensor_id="wx", node_id="porch", event_type="weather.observation", adapter="test",
                       when=NOW + timedelta(minutes=n), synthetic=True, metadata={"temp_c": n % 30, "raining": False})
+
+
+def python(argv):
+    """`python <argv>` in a process of its own, as (exit status, output). It is a fork of this one, which has loaded
+    everything already: a new interpreter for each of a thousand steps took more than half the time of this file."""
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        pid = os.fork()
+        if not pid:
+            code = 1
+            try:
+                for s in su.SIGNALS:
+                    signal.signal(s, signal.SIG_DFL)
+                sys.stdout, sys.stderr = out, err
+                sys.argv = argv if argv[0] != "-c" else ["-c", *argv[2:]]
+                if argv[0] == "-c":
+                    exec(compile(argv[1], "<string>", "exec"), {"__name__": "__main__"})
+                else:
+                    runpy.run_path(argv[0], run_name="__main__")
+                code = 0
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1 if exc.code else 0
+                if isinstance(exc.code, str):
+                    err.write(exc.code + "\n")
+            except BaseException:
+                traceback.print_exc(file=err)
+            finally:
+                try:
+                    out.flush()
+                    err.flush()
+                finally:
+                    os._exit(code)
+        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        out.seek(0)
+        err.seek(0)
+        return status, out.read() + err.read()
 
 
 class Podman(su.Host):
@@ -127,6 +165,8 @@ class Podman(su.Host):
             if "--format" in cmd:
                 return 0, self.labels.get(last, "")
             return (0, "{}") if last in self.volumes else (125, "no such volume")
+        if verb == "volume create" and last in self.volumes:
+            return 125, "Error: volume already exists"
         if verb == "volume create":
             self.volumes.add(last)
             self.labels[last] = next(a.partition("=")[2] for a in cmd if a.startswith(su.RESTORED))
@@ -189,9 +229,7 @@ class Podman(su.Host):
         argv = [a.replace('pwd.getpwnam("signalweave")', "pwd.getpwuid(os.getuid())") for a in argv]
         for dst in sorted(maps, key=len, reverse=True):
             argv = [a.replace(dst, maps[dst]) for a in argv]
-        done = subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True,
-                              env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
-        return done.returncode, done.stdout + done.stderr
+        return python(argv[1:])
 
 
 def store(path, numbers, marker=None):
@@ -223,14 +261,22 @@ def no_real_fsync(monkeypatch):
     monkeypatch.setattr(os, "fsync", lambda fd: None)
 
 
+@pytest.fixture(scope="module")
+def installed(tmp_path_factory):
+    """The data and the secrets of a server, made once: every test gets a copy."""
+    d = tmp_path_factory.mktemp("installed")
+    (d / "volume").mkdir()
+    store(d / "volume" / "core.db", range(5))
+    AuthStore(str(d / "volume" / "auth.db")).set_user("ada", PW, "admin")
+    su.init_secrets.init(d / "secrets", ["porch"], ["192.168.1.50"])
+    return d
+
+
 @pytest.fixture
-def server(tmp_path):
+def server(tmp_path, installed):
     h = Podman(tmp_path)
-    h.volume.mkdir()
+    shutil.copytree(installed, tmp_path, dirs_exist_ok=True)
     h.volumes.add("signalweave_core-data")
-    store(h.volume / "core.db", range(5))
-    AuthStore(str(h.volume / "auth.db")).set_user("ada", PW, "admin")
-    su.init_secrets.init(tmp_path / "secrets", ["porch"], ["192.168.1.50"])
     (tmp_path / "signalweave.env").write_text(f"SW_SECRETS={tmp_path / 'secrets'}\nSW_API_PORT=8443\n")
     h.begin(OLD)
     h.started = 0
@@ -1328,7 +1374,12 @@ def test_a_file_that_somebody_changed_meanwhile_is_left_alone(server):
     older_acl(server)
     acl = server.tmp / "secrets" / "acl"
     server.images[NEW] = (*server.images[NEW][:2], False, None)
-    server.fail["podman logs"] = lambda h: acl.write_text("of another person\n") and None
+
+    def edit(h):  # while the new version starts: its file is there, and the old one is not back yet
+        del h.fail["podman-compose"]
+        assert "commands" in acl.read_text()
+        acl.write_text("of another person\n")
+    server.fail["podman-compose"] = edit
     assert cli(server, "upgrade", "--image", NEW)[0] == 1 and acl.read_text() == "of another person\n"
 
 
@@ -1518,7 +1569,8 @@ def test_every_combination_for_the_edge_in_a_rollback(tmp_path, ready, before, r
         assert code == 0 and "Rollback complete" in text and {"mqtt", "core", "api"} <= {
             s for s, c in h.services.items() if c["running"] and c["image"] != NEW}, text
         assert ("edge" in h.services) == (full and edge == "starts")
-        assert ("None runs now" in text) == (recorded == "full" and "edge" not in h.services)
+        assert ("Not running now: edge." in text) == (not h.services.get("edge", {}).get("running") and (
+            recorded == "full" or "edge" in h.services or volume)), text
 
 
 @pytest.mark.parametrize("volume", [False, True])
@@ -1763,6 +1815,108 @@ def test_secrets_outside_the_source_tree_are_put_back_too(server, monkeypatch):
     assert code == 3 and running(server) and f"cp {backups(server)[0]}/secrets/acl {acl}" in text, text
     next_command(server, text, "signalweave.env")
     assert (acl.read_bytes(), acl.stat().st_mode) == before[acl]
+
+
+def test_two_restores_of_one_project_in_the_same_second(server, made):
+    """The other one makes the volume between the check that there is none and our own try."""
+    def other(h):
+        h.fail.clear()
+        code, text = cli(h, "restore", made, "--project", "second", "--secrets", h.tmp / "s3", env="third.env")
+        assert code == 0, text
+        h.fail[" restore "] = lambda _: (1, "Refused: x.")  # if ours went on, it would fail and clean up
+    server.fail["volume create"] = other
+    code, text = restore(server, made)
+    assert code == 1 and "podman volume failed" in text, text
+    assert "second_core-data" in server.volumes and ids(server.volume / "core.db") == expected(*range(5))
+    assert not (server.tmp / "s2").exists() and (server.tmp / "s3").is_dir() and running(server)
+
+
+def test_two_runs_in_the_same_second_name_their_containers_apart(server):
+    """A step without an answer removes its container by name."""
+    names = []
+    for to in ("a", "b"):
+        server.argv.clear()
+        server.clock = 0.0
+        assert cli(server, "backup", "--to", server.tmp / to)[0] in (0, 1)
+        names.append({a[a.index("--name") + 1] for a in server.argv if "--name" in a})
+    assert names[0] and names[1] and not names[0] & names[1]
+
+
+@pytest.mark.parametrize("edge", ["made, not started", "not made"])
+def test_an_edge_that_was_added_after_the_backup_is_named_until_it_runs(server, edge):
+    assert cli(server, "upgrade", "--image", NEW)[0] == 0
+    server.begin(NEW, True)
+    server.volumes.add("signalweave_edge-data")
+
+    def without(h):
+        h.begin(OLD, True)
+        if edge == "not made":
+            del h.services["edge"]
+        else:
+            h.services["edge"]["running"] = False
+        return 125, "Error: no such device"
+    server.fail["podman-compose"], server.clock = without, server.clock + 5
+    assert cli(server, "rollback", backups(server)[0])[0] == 3
+    server.fail.clear()
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert "already runs" in text and "Not running now: edge." in text and "--profile full up -d" in text, text
+    next_command(server, text, "signalweave.env")
+    assert fine(server, "signalweave.env")
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == 1 and "already runs" in text and "Not running now" not in text
+
+
+def test_a_stopped_container_of_another_profile_is_named_too(server):
+    assert cli(server, "upgrade", "--image", NEW)[0] == 0
+    server.services["prometheus"] = {"id": "p1", "running": False, "image": "broker"}
+    code, text = cli(server, "upgrade", "--image", NEW)
+    assert code == 0 and "Not running now: prometheus." in text and "podman start p1" in text, text
+
+
+@pytest.mark.parametrize("value, becomes, said", [
+    ("{old}/commands/porch.key", "{new}/commands/porch.key", False),
+    ("{old}/../secrets/commands/porch.key", "{new}/commands/porch.key", False),
+    ("'{old}/commands/porch.key'", "{new}/commands/porch.key", False),
+    ("./secrets/commands/porch.key", "{new}/commands/porch.key", False),
+    ("{old}", "{new}", False),
+    ("{old}/gone.key", "{new}/gone.key", True),
+    ("{old}-other/porch.key", "{old}-other/porch.key", True),
+    ("./keys/porch.key", "./keys/porch.key", True),
+    ("/dev/null", "/dev/null", False),
+    ("Europe/Berlin", "Europe/Berlin", False)])
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_restore_moves_the_paths_that_lay_in_the_secrets_directory(server, value, becomes, said, relative):
+    old, new = server.tmp / "secrets", server.tmp / "s2"
+    key = "SW_TIMEZONE" if value.startswith("Europe") else "SW_COMMAND_KEY"
+    env = server.tmp / "signalweave.env"
+    env.write_text(env.read_text() + f"{key}={value.format(old=old)}\n")
+    assert cli(server, "backup")[0] == 0
+    made = backups(server)[0]
+    if relative:  # written by hand, as the compose file has it
+        data = (made / "settings.env").read_bytes().replace(f"SW_SECRETS={old}\n".encode(), b"SW_SECRETS=./secrets\n")
+        (made / "settings.env").write_bytes(data)
+        doc = json.loads((made / "backup.json").read_text())
+        doc["files"]["settings.env"]["sha256"] = su.hashlib.sha256(data).hexdigest()
+        (made / "backup.json").write_text(json.dumps(doc))
+    server.services = {}
+    code, text = restore(server, made)
+    assert code == 0, text
+    assert su.si.read_env(server.tmp / "new.env")[key] == becomes.format(old=old, new=new)
+    assert (f"{key}=" in text) == said, text
+
+
+def test_a_signal_after_the_settings_were_written_does_not_cost_the_restore(server, made, monkeypatch):
+    real = su.write_new
+
+    def write(path, *args):
+        real(path, *args)
+        if path.name == "new.env":
+            os.kill(os.getpid(), signal.SIGTERM)
+    monkeypatch.setattr(su, "write_new", write)
+    code, text = restore(server, made)
+    assert code == 3 and "The data was restored completely" in text and "up -d" in text, text
+    assert ids(server.volume / "core.db") == expected(*range(5)) and (server.tmp / "new.env").exists()
+    assert (server.tmp / "s2" / "ca.key").exists() and not (server.tmp / "s2" / su.UNFINISHED).exists()
 
 
 # ----------------------------------------------------------- after any failure: the same command once more

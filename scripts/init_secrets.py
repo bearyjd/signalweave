@@ -62,8 +62,9 @@ def write(path: Path, text: str, mode: int = 0o644) -> None:
     replace(path, text.encode(), mode)
 
 
-def replace(path: Path, data: bytes, mode: int) -> None:
-    """In one step: a full disk or a kill leaves the file as it was, never half of the new one."""
+def replace(path: Path, data: bytes, mode: int, *, new: bool = False) -> None:
+    """In one step: a full disk or a kill leaves the file as it was, never half of the new one. With `new`, a file that
+    is there by then is left alone: FileExistsError."""
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -71,7 +72,11 @@ def replace(path: Path, data: bytes, mode: int) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        if new:
+            os.link(tmp, path)
+            os.unlink(tmp)
+        else:
+            os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
         raise
