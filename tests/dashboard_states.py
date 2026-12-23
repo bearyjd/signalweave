@@ -339,6 +339,20 @@ def alert_form(page) -> None:
     check("alert form: a switch does not undo an edit that is still being saved", not early
           and (now["level"], now["enabled"]) == ("all", True), (early, now))
 
+    asked: list = []
+    page.on("request", lambda r: "/api/alerts/history" in r.url and asked.append(r.url))
+    report = get(page, "api/alerts")
+    page.route("**/api/alerts", lambda r: answer(r, {**report, "rules": report["rules"][1:], "alerts": []}))
+    page.evaluate("() => pollAlerts()")
+    page.wait_for_timeout(300)
+    n = len(asked)
+    page.evaluate("() => pollAlerts()")
+    page.wait_for_timeout(300)
+    check("alerts: the open history is read again when a rule is no longer shown, and only then",
+          (n, len(asked)) == (1, 1), (n, len(asked)))
+    page.unroute("**/api/alerts")
+    page.evaluate("() => pollAlerts()")
+
     edit(first)
     page.wait_for_function("() => document.querySelector('#alertkind').value === 'activity'")
     page.select_option("#alertkind", "system")

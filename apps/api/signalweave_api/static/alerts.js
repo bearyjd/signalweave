@@ -156,6 +156,8 @@ function drawAlertRules() {
   const key = JSON.stringify([alertState.rules, alertState.quiet, alertState.quiet_now, me.role]);
   if (key === alertShown) return;
   alertShown = key;
+  // another list of rules can mean that a zone is masked now: what the history says of it goes as well
+  if ($("#alertbox").open) loadAlertPast().catch(unlessSignedOut);
   const { rules, quiet } = alertState, may = me.role !== "viewer";
   $("#alertsummary").textContent = rules.length ? `(${rules.length} rule${rules.length === 1 ? "" : "s"})` : "(no rules)";
   $("#alertsite").textContent = alertState.timezone;

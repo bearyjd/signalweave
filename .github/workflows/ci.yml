@@ -60,9 +60,12 @@ jobs:
       - run: PATH="$HOME/pc/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)" SW_SMOKE_LOG="$PWD/upkeep.log" tests/server_upkeep_smoke.sh
       - if: failure()   # synthetic data and throwaway accounts only
         run: tail -n 400 upkeep.log
-  postgres:
+  postgres:   # four parts at once: as one it takes over half an hour here
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { part: [0, 1, 2, 3] }
     services:
       db:
         image: postgres:16-alpine
@@ -76,7 +79,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv venv .venv && uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev,pg]"
       - run: SW_TEST_PG_DSN="$DSN" .venv/bin/python -m pytest tests/test_postgres.py -q
-      - run: SW_TEST_DB="$DSN" .venv/bin/python -m pytest tests -q
+      - run: SW_TEST_DB="$DSN" .venv/bin/python -m pytest -q --durations=5 $(ls tests/test_*.py | awk 'NR % 4 == ${{ matrix.part }}')
   image:
     runs-on: ubuntu-latest
     needs: test

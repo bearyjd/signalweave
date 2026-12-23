@@ -941,6 +941,7 @@
 - [ ] A zone report cut off half way (the connection drops between its events) looks like removed zones, also to the zone editor.
 - [ ] A zone draft is not compared with a newer zone set of the camera when it is sent.
 - Limit: when simulated reports were deleted, a time in which the server received nothing is listed in the alert history as each real node's own silence.
+- Limit: a switch of an alert rule can undo an edit saved just before, if a poll from before the edit is answered after it and the refresh fails.
 - Limit: when answers overlap while the server's clock is corrected near midnight, History can open on yesterday until the next answer.
 - [x] Fourth outside review: after a deletion or a sweep that took zone reports, a late one no longer counts as a camera's first (list `zone_reports_gone`, per
   sensor). Hidden events no longer affect what a viewer sees of other zones. The revert target of a push and the zones of a walk test come from the

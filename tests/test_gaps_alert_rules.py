@@ -359,6 +359,20 @@ def test_clearing_simulated_events_without_a_report_among_them_changes_nothing()
     assert [p[2] for p in found(SILENT, also=also)] == ["ingest_silent"]
 
 
+def test_a_simulated_status_report_that_was_cleared_changes_nothing_for_a_viewer():
+    """Status reports are for operators only, and no health report is gone."""
+    core = CoreService()
+    try:
+        for s in (6000, 3000):
+            store(core, "sensor.health", ago(seconds=s), node="pi", sensor="pi-cam", state="ok")
+        store(core, "node.status", ago(seconds=4500), node="lab", sensor="lab-supervisor", synthetic=True,
+              remote_settings=False, commands_refused=0)
+        clear_simulated(core)
+        assert [p["cause"] for p in past_problems(core, ago(days=1), NOW, [], viewer=True)] == ["ingest_silent"]
+    finally:
+        core.close()
+
+
 def test_clearing_simulated_events_makes_up_no_silence():
     """A simulated node reported while the real ones were silent, so the server was not: only they were."""
     lab = steady(9000, "lab", "lab-cam")
