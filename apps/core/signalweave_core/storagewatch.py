@@ -203,6 +203,8 @@ class LossClock:
         self._at, self._ticks = now, ticks
 
     def _move(self, step: timedelta, now: datetime) -> None:
+        """All rows in one commit: `check` repeats what failed, and a row that was stored already would move twice."""
+        moved = []
         for key, state in _loss_rows(self.core):
             before = _stored(state)
             for what in ("lost", "damaged"):
@@ -212,9 +214,12 @@ class LossClock:
                         at += step
                     state[what] = (n, min(at, now))
             if (value := _stored(state)) != before:
-                with self.core.db:
-                    self.core.storage.begin_write("audit")
-                    self.core.db.execute(self.core.storage.upsert_setting_sql, (key, value))
+                moved.append((key, value))
+        if moved:
+            with self.core.db:
+                self.core.storage.begin_write("audit")
+                for row in moved:
+                    self.core.db.execute(self.core.storage.upsert_setting_sql, row)
 
 
 def note_losses(core: Any, event: dict[str, Any], now: datetime) -> None:

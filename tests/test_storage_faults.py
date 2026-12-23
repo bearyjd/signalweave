@@ -886,6 +886,23 @@ def test_a_correction_that_cannot_be_stored_is_made_later(core):
     assert lost(core, clock.now) == {"n1": (3, 0)}
 
 
+@SQLITE_FILE
+def test_a_correction_that_fails_for_one_node_is_not_made_twice_for_the_others(core):
+    clock = TwoClocks(core, T0)
+    report(core, clock.now, events_lost=3)
+    report(core, clock.now, "n2", events_lost=4)
+    core.db.execute("CREATE TRIGGER no BEFORE INSERT ON settings WHEN NEW.key='node_losses:n2' "
+                    "BEGIN SELECT RAISE(ABORT, 'no'); END")
+    clock.run(minutes=10)  # so that a time moved once is still among those noted since the start
+    with pytest.raises(sqlite3.DatabaseError):
+        clock.set(seconds=90)
+    core.db.execute("DROP TRIGGER no")
+    clock.run(seconds=100)
+    at = {json.dumps(json.loads(v)["lost"][1]) for v, in core.db.execute(
+        "SELECT value FROM settings WHERE key LIKE 'node_losses:%'")}
+    assert at == {json.dumps(format_ts(T0 + timedelta(seconds=90)))}
+
+
 def test_an_old_report_that_comes_late_is_not_a_second_loss(core):
     report(core, T0, events_lost=30)
     report(core, T0 + timedelta(minutes=1), events_lost=10)
