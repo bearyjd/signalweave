@@ -38,6 +38,20 @@ def test_secrets_are_scoped_per_node_and_adding_a_node_keeps_existing_ones(tmp_p
     assert "DNS:sw.lan" in sans
 
 
+def test_a_file_that_cannot_be_written_stays_whole(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import init_secrets
+    path = tmp_path / "acl"
+    init_secrets.write(path, "user core\n")
+
+    def full(_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(init_secrets.os, "fsync", full)
+    with pytest.raises(OSError):
+        init_secrets.write(path, "user core\nuser other\n")
+    assert path.read_text() == "user core\n" and list(tmp_path.iterdir()) == [path]
+
+
 @pytest.mark.parametrize("name", ["core", "state", "../x", "Node A"])
 def test_reserved_or_unsafe_node_ids_are_refused(tmp_path, name):
     assert run(tmp_path / "s", "--node", name).returncode != 0

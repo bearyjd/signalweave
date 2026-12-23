@@ -654,13 +654,10 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
             return "kept"
         if not replace:
             return "differs"
-        path.unlink()
         state = "rewritten"
     else:
         state = "created"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
+    init_secrets.replace(path, text.encode(), 0o600)
     return state
 
 

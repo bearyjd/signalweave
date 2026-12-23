@@ -472,10 +472,14 @@ def edge_child(path: str, round_no: int, mode: str) -> None:
         pause.wait(0.05)
 
 
+def journal(path: Path) -> Path:
+    return Path(f"{path}-wal")
+
+
 def readable_events(path: Path, payloads: dict[str, str]) -> set[str]:
     """Which of these events are whole in a damaged spool or its journal, as text: its tables cannot be asked any
     more."""
-    raw = b"".join(p.read_bytes() for p in (path, Path(f"{path}-wal")) if p.exists())
+    raw = b"".join(p.read_bytes() for p in (path, journal(path)) if p.exists())
     return {event_id for event_id, payload in payloads.items() if payload.encode() in raw}
 
 
@@ -493,6 +497,10 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
             node.tick(NOW - timedelta(hours=4) + timedelta(minutes=m))
 
     ticks(3)
+    if fault == "damaged":  # as a kill leaves it: the file with events, and its journal with later ones
+        ticks(20)
+        spool.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        ticks(1)
     before = {json.loads(payload)["event_id"]: payload for _, payload in spool.pending(limit=100_000)}
     if fault == "full":
         spool.db.execute(f"PRAGMA max_page_count={spool.db.execute('PRAGMA page_count').fetchone()[0]}")
@@ -502,10 +510,19 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
         with file_limit(max(Path(f"{path}{s}").stat().st_size for s in ("", "-wal"))):
             ticks(60)
     else:
-        spool.db.close()
-        damage(path, "spool")  # what a restart finds
+        (size,) = spool.db.execute("PRAGMA page_size").fetchone()
+        found = {p: p.read_bytes() for p in (path, journal(path))}
+        spool.db.close()  # brings the journal in, so the files from before are put back
+        for p, data in found.items():
+            p.write_bytes(data)
+        oldest = next(iter(before.values())).encode()  # its page is not in the journal, which would mend the damage
+        at = found[path].index(oldest) // size * size
+        with path.open("r+b") as f:  # what a restart finds
+            f.seek(at)
+            f.write(b"\xff" * size)
         left = readable_events(path, before)
-        check(bool(left), "the damage left no event, so the drill proves nothing")
+        only = {i for i in left if before[i].encode() not in path.read_bytes()}
+        check(bool(only) and left > only, "the damage did not leave events in both files, so the drill proves nothing")
         spool = node.spool = record(Spool(str(path)), c.offered.add)
         ticks(60)
     held = spool.held
@@ -524,7 +541,7 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
         check(c.offered - c.stored <= set(before), "an event from after the damage is missing")
         check(readable_events(kept, before) == left, "events that the damaged file still held are gone")
         c.note = (f"the edge kept running on a new file; the damaged one is kept, with {len(left)} of its "
-                  f"{len(before)} events still in it")
+                  f"{len(before)} events still in it, {len(only)} of these only in its journal")
         return
     check(c.stored == c.offered, "core does not hold every event")
     c.note = f"the edge kept running; {held} events held in memory, all delivered"

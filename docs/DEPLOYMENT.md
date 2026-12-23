@@ -802,7 +802,10 @@ large database. It needs podman, podman-compose and the Python standard library.
 Every command takes `--dry-run`: it prints the steps and changes nothing. If the install uses another project name or
 settings file, add `--project` and `--env-file`.
 
-Exit status 0: done. 1: refused, failed or interrupted, and the server is as it was. 3: the server needs a person; the last lines say why.
+Exit status 0: done. 1: refused, failed or interrupted, and the server is as it was. 3: the server needs a person; the last lines say why
+and name the next command. When the cause is gone, the same command can also simply be repeated: it finishes the job, or says which command does.
+What it does after a failure follows from what it finds (which containers there are, their image, whether the database files are the ones from
+before, the settings file), not from what a step reported.
 Ctrl-C, SIGTERM or a lost SSH session at any moment ends in one of these three: a signal is acted on only between two commands, and never
 cuts short a way back that has begun. "The server is as it was" is printed only after the containers and the settings file were compared
 with those from before, and core and the dashboard are healthy again if they were. If more than one thing goes wrong, the last lines
@@ -859,7 +862,7 @@ A restore goes into a project, secrets directory and settings file that do not e
 
 If a restore is interrupted, or the server does not get healthy, after the data was put in place, it ends with status 3. The restored
 volume, secrets and settings file stay; the output names them and gives the commands to start or to remove them. Before that point
-everything this run made is removed.
+everything this run made is removed. The settings file is written last, so as long as there is none, the data is not complete.
 
 Events that core confirmed after the backup are lost: the nodes no longer have them. For a planned move, stop the server
 first (step 2 with `stop` instead of `down`, the same `-p`), check with `podman ps` that core has stopped, and then make the backup, which
@@ -899,13 +902,15 @@ of the new version may have confirmed events, and the nodes have erased them. **
 - If the check cannot be made (podman does not start the container, no answer in time, a full disk), that says nothing about the database. It is left as
   it is, core and the dashboard stay stopped, and the command ends with status 3. Mend the cause and run the `rollback` command that it prints.
 
+A failed upgrade also puts back every settings and secret file that it changed, unless somebody changed the file since.
+
 **To go back later**, after an upgrade that looked good: `python3 scripts/server_upkeep.py rollback <backup>` with the backup that the
 upgrade made (it printed the command). It works the same way. Before a schema change this keeps everything; after one, the settings
 and pushed zones are those of the backup, and accounts stay as they are. Whether an edge is started with it follows the containers that
 are there; if the stack was taken down (`down`, without `-v`), it follows the backup.
 
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
-data, it starts the version that ran again and ends with status 1. It reports success only when core and the dashboard are healthy **and**
+data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
 run the image it went back to; otherwise it ends with status 3. Ctrl-C does not stop a rollback once it has begun to stop the server.
 
 **Schema version.** Core's database says which schema it has (ADR-0026). Older code refuses a newer one with one message and
