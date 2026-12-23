@@ -212,6 +212,34 @@ def get(page, path: str):
     return page.request.get(page.url.split("#")[0] + path).json()
 
 
+def old_report(page) -> None:
+    """A banner is due from a check that worked, not from the last report while the server cannot be asked."""
+    asked = get(page, "api/alerts")
+    rule = {"id": "sys", "kind": "system", "level": "all", "cooldown": 0.02, "enabled": True}  # 1.2 seconds
+    match = {"rule": "sys", "count": 1, "simulated": 0, "keys": ["k"], "nodes": [{"node": "porch", "count": 1}]}
+    body = {**asked, "rules": [rule], "alerts": [match], "quiet": None, "quiet_now": False}
+    page.route("**/api/alerts", lambda r: answer(r, body))
+    page.evaluate("() => pollAlerts()")
+    page.click(".alertbanner button:text-is('Dismiss')")
+    page.unroute("**/api/alerts")
+    page.route("**/api/alerts", lambda r: r.abort())
+    page.wait_for_timeout(1500)
+    page.evaluate("() => pollAlerts()")
+    error = "#alertbanners .error"
+    check("alerts: a failed check does not bring back a dismissed banner from the old report",
+          page.locator(error).count() == 1 and page.locator(".alertbanner").count() == 0, text(page, "#alertbanners"))
+    page.evaluate("() => alertsRezoned()")
+    check("alerts: another time zone does not hide that they could not be checked", page.locator(error).count() == 1
+          and page.locator(".alertbanner").count() == 0, text(page, "#alertbanners"))
+    page.unroute("**/api/alerts")
+    page.route("**/api/alerts", lambda r: answer(r, body))
+    page.evaluate("() => pollAlerts()")
+    check("alerts: a check that works shows the problem again when it still stands",
+          page.locator(error).count() == 0 and page.locator(".alertbanner").count() == 1)
+    page.unroute("**/api/alerts")
+    page.evaluate("() => pollAlerts()")
+
+
 def late_answers(page) -> None:
     """Two requests for the same part of a view, answered in the wrong order."""
     def pair(path: str, ask, newer: object, older: object) -> None:
@@ -358,6 +386,7 @@ def simulated(page, shot) -> None:
           text(page, "#anomalies td").startswith("Not ready yet"), text(page, "#anomalies td"))
     below_banners(page)
     quiet_form(page)
+    old_report(page)
     late_answers(page)
     server_time(page)
 

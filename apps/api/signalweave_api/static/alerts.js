@@ -51,13 +51,14 @@ function alertBanners() {
 
 // ---- the page ----------------------------------------------------------------------------------------------------
 let alertState = null, alertTimer = null, alertGen = 0, alertDone = 0, alertAsOf = null, alertShown = null, alertPastGen = 0;
-let banners = alertBanners(), alertEditing = null;  // alertEditing: the rule in the form, {} for a new one
+let banners = alertBanners(), alertDue = [], alertProblem = null;  // the banners of the last good check; why the latest failed
+let alertEditing = null;  // the rule in the form, {} for a new one
 
 function resetAlerts() {  // at sign-out: nothing of this user's rules, matches or history stays
   clearInterval(alertTimer);
-  alertState = alertTimer = alertAsOf = alertShown = alertEditing = quietFilled = null;
+  alertState = alertTimer = alertAsOf = alertShown = alertEditing = quietFilled = alertProblem = null;
   alertPastGen++;
-  banners = alertBanners();
+  banners = alertBanners(); alertDue = [];
   ["#alertbanners", "#alertsummary", "#alertlist", "#alertmsg", "#alertquietnow", "#alerttype", "#alertzone", "#alertcooldown",
     "#alertpast", "#alertpastnote", "#alertsite"].forEach((s) => $(s).replaceChildren());
   ["#alertform", "#alertquiet", "#alertpastrange"].forEach((s) => $(s).reset());
@@ -71,19 +72,20 @@ function startAlerts() {
 }
 async function pollAlerts() {
   const n = ++alertGen;
-  let problem = null;
   try {
     const report = await api("/api/alerts");
     if (n < alertDone) return;  // a later one has been answered already
     alertState = report;
     alertAsOf = report.generated;
+    alertProblem = null;
+    alertDue = banners.update(report, performance.now());
   } catch (e) {
     rethrowSignedOut(e);
     if (n < alertDone) return;
-    problem = `Alerts could not be checked: ${e.message}.${alertAsOf ? ` They were last checked at ${when(alertAsOf)}.` : ""}`;
+    alertProblem = e.message;  // the banners stay as they are: an old report cannot tell which are due now
   }
   alertDone = n;
-  drawBanners(problem);
+  drawBanners();
   drawAlertRules();
 }
 function alertsRezoned() {  // the times on the page are shown in another zone now
@@ -104,15 +106,15 @@ function bannerText(rule, match) {
   const zones = rule.zone === null && match.zones.length ? ` in ${match.zones.join(", ")}` : "";
   return ` received in the last ${alertSpan(rule.cooldown)}${zones}, latest at ${when(match.latest)}`;
 }
-function drawBanners(problem = null) {
+function drawBanners() {
   const box = $("#alertbanners"), have = new Map([...box.querySelectorAll("[data-rule]")].map((n) => [n.dataset.rule, n]));
-  const due = alertState ? banners.update(alertState, performance.now()) : [];
+  const problem = alertProblem && `Alerts could not be checked: ${alertProblem}.${alertAsOf ? ` They were last checked at ${when(alertAsOf)}.` : ""}`;
   const said = box.querySelector(".error");
   if (said?.textContent !== (problem ?? undefined)) {
     said?.remove();
     if (problem) box.prepend(el("p", problem, "error"));
   }
-  for (const { rule, match } of due) {
+  for (const { rule, match } of alertDue) {
     let node = have.get(rule.id);
     have.delete(rule.id);
     const text = JSON.stringify([rule, match, shownZone()]);
@@ -124,7 +126,7 @@ function drawBanners(problem = null) {
         dismiss = el("button", "Dismiss", "quiet");
       open.type = dismiss.type = "button";
       open.onclick = () => openAlert(rule.id);
-      dismiss.onclick = () => { banners.dismiss(rule.id); node.remove(); };
+      dismiss.onclick = () => { banners.dismiss(rule.id); alertDue = alertDue.filter((d) => d.rule.id !== rule.id); node.remove(); };
       node.append(say, open, dismiss);
       box.append(node);
     }

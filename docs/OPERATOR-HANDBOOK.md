@@ -35,7 +35,8 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 
 A banner names a rule and how many events or problems match it. **Show events** opens the first place to look; **Dismiss** hides
 the banner on this page until the cooldown is over. A match says that a sensor reported something, not who or what it was.
-A **SIMULATED** badge means the event did not come from a real sensor.
+A **SIMULATED** badge means the event did not come from a real sensor. While alerts cannot be checked, the page says so and since when,
+and the banners stay as they were at the last check.
 
 For planned work, an admin selects the node or sensor and duration, then **Put in maintenance**. End it when work finishes. Outstanding issues return immediately. **Ignore for 24 hours** acknowledges one issue and expires earlier if the cause clears. Neither action stops collection.
 
