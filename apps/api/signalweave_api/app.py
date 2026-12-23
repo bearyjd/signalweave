@@ -875,7 +875,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if not said.get((node, sensor), ([], True))[1]:
                 raise HTTPException(409, f"It is not certain which zones {node}/{sensor} has now, so they cannot be "
                                          "changed or tested. Wait for its next report (at most an hour) or restart the "
-                                         "edge, then start again. If this stays, check the node's clock.")
+                                         "edge, then start again. If the node's clock is or was wrong, correct it; "
+                                         "then this takes two hours.")
 
     @app.get("/api/zones")
     def zones(who=Depends(operator), c: CoreService = Depends(core)):

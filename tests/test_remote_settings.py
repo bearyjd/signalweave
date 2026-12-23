@@ -355,7 +355,7 @@ def test_a_removed_zone_leaves_the_map_at_once(tmp_path):
     AuthStore(auth).set_user("op", pw, "operator")
     core, now = CoreService(db), datetime.now(timezone.utc)
     rig = Rig()
-    rig.clock = int((now - T0).total_seconds()) - 3600
+    rig.clock = int((now - T0).total_seconds()) - 60
     for e in rig.tick(10):  # the first report: driveway and walkway
         core.ingest(json.dumps(e), now)
     replacement = {"zones": {"cam": [{"name": "garden", "polygon": SQUARE}]}}

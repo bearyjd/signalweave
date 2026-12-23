@@ -283,7 +283,7 @@ $("#zoneedit").onclick = () => {
     zonePresets = presets; fillPresets(); $("#zonecam").value = camera;
     const now = all.filter((z) => z.node_id === node && z.sensor_id === sensor);
     if (now.some((z) => z.uncertain)) {  // what is sent replaces every zone, so it must not start from these
-      $("#zonemsg").textContent = `It is not certain which zones ${camera} has now, so they cannot be changed. Wait for its next report (at most an hour) or restart the edge, then start again. If this stays, check the node's clock.`;
+      $("#zonemsg").textContent = `It is not certain which zones ${camera} has now, so they cannot be changed. Wait for its next report (at most an hour) or restart the edge, then start again. If the node's clock is or was wrong, correct it; then this takes two hours.`;
       return;
     }
     zoneDraft = { node, sensor, points: [], zones: now

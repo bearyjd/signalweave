@@ -1031,13 +1031,26 @@ who moved where, with a retention, a deletion and an export of its own.
    door contact) keeps its zone for 7 days after its last event, or for as long as short-term data is kept if that is
    less, so masking one takes that long to hide.
    For a viewer a zone belongs to one sensor of one node, so a second camera with the same zone name shows nothing of the
-   first. Which report is the newest is not left to the edge's clock, which may be set, nor to arrival alone, because
-   reports may arrive late: every report that no other follows by both counts as perhaps the newest, and a zone has to
-   be in all of them. A report stamped over 5 minutes ahead of its receipt does not settle anything about earlier
-   arrivals (core may have put it off). A zone is hidden too if a report was due by either clock and is missing, if what
-   the sensor sent last is stamped so long ago that its report has expired, and if the node is forgotten. The price: after
-   a clock was set back, a new zone can stay hidden from viewers until the clock has caught up. Operators are shown the
-   newest report by the edge's clock.
+   first. For viewers only the order in which core received the reports counts, not the edge's clock: every rule that
+   used the stamps failed for some order of a clock that was set and reports that came late. A zone is shown if every
+   stored report of the sensor names it. After one that does not name it, it stays hidden until later reports have named
+   it for 2 hours without a pause of over 2 hours and without another that lacks it (`_held`; between two reports at most
+   an hour counts, because core's own clock may be set too).
+   *Why that is safe.* When core has received a report from after a masking, that report lacks the zone. Whatever comes
+   later and names it was made before the masking and is late. For such reports to bring the zone back, they have to
+   arrive over 2 hours with no current one among them. But an edge that delivers anything is running, and makes a report
+   at every start and every hour, which lacks the zone. So the rule holds as long as a current report gets through within
+   2 hours while the edge is delivering. A randomised test (masks, starts, clock steps, outages, delays, any order)
+   checks it after every arrival. What is left: a connection that for 2 hours lets only old reports through.
+   *What is gone.* Zone reports expire by when core received them, not by their stamp, so a mask that was reported with a
+   clock at 1970 is not swept. The record of a deletion says up to which arrival number zone reports are missing
+   (`zone_reports`), which counts like a report that names nothing; older records count if they may have taken one. The
+   first report at all counts at once, but not if core has an event of the sensor from over 2 hours before the first
+   report that is stored: then others have expired. A camera of which nothing at all is stored is a new one.
+   *Others.* Two installs with the same node and sensor id contradict each other all the time, and what either masks stays
+   hidden. A zone is hidden too if a report was due by either clock and is missing, and if the node is forgotten.
+   *The price.* A zone that is new, renamed or no longer masked appears to viewers after about 2 hours, with what
+   happened in it meanwhile. Operators are shown the newest report by the edge's clock.
    Earlier system problems are read back for a viewer from `sensor.health` alone, as if every `node.status` had expired:
    the times of those are for operators, and the end of a silence is one. The entry then says that no sensor of the node
    was reporting, which is all that these reports show. What stands on the list about a node or the server has no beginning
@@ -1045,13 +1058,14 @@ who moved where, with a retention, a deletion and an export of its own.
    The same zones decide what a viewer reads on every other route (`allowed` in the API). They are part of the SQL of each
    read, before any limit, and of what a list's cursor is bound to: a mask that comes while a list is open ends that list
    (422, load it again) instead of leaving a gap in it.
-   A deletion that may have taken a zone report (its record says up to when it reached and if it was of another type)
-   counts against every report that is not later than it.
-   The operators' map and zone editor use the same candidates. A push replaces every zone of a camera, so it may only
-   start from a set that is certain: the reports that may be the newest agree in every zone and shape, none was deleted
-   after them, and none is over 2 hours old that has only just come. Otherwise `/api/zones` marks the rows `uncertain`,
-   and the API refuses a push of zones and a walk test for that camera (409), checked in the transaction that queues the
-   command. The next report settles it, unless the node's clock was set back: then the clock has to be corrected.
+   The operators' map and zone editor need the whole set, and soon after a change. A push replaces every zone of a camera,
+   so it may only start from a set that is certain: a report settles it if it has the latest stamp, came within 5 minutes
+   of it, the node's clock was not ahead in the stored time (by its reports, or by events that core put off), and all that
+   came later say the same, shapes included. Else all have to have said the same for 2 hours. Otherwise `/api/zones` marks
+   the rows `uncertain`, and the API refuses a push of zones and a walk test for that camera (409), checked in the
+   transaction that queues the command. The next report settles it, or 2 hours of them after a wrong clock. What is left:
+   a report made with a fast clock while the edge was cut off, that arrives within 5 minutes of its stamp, counts until
+   the next one.
 
 **Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
 owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or

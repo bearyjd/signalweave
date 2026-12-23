@@ -59,13 +59,13 @@ before the capability is enabled.
   A sensor without zones of its own, such as a door contact, shows its zone for up to that long after its last event
   there.
   This is decided for each camera: another sensor that uses the same zone name keeps the name visible, but shows nothing of
-  what this camera saw there. In doubt the zone is hidden. If the node's clock was set or its events arrived late, so that
-  the server cannot tell which report is the camera's newest, a viewer sees only the zones that all those reports name. A
-  zone that is new or no longer masked can therefore stay hidden from viewers until the node's clock has passed the time
-  of its older reports (7 days at most). Nothing of a forgotten node's zones is shown. If a deletion may have taken the
-  camera's newest report, its zones are hidden until it reports again. In saved alerts, operators see the zones of the
-  newest report by the node's clock. Their map shows every zone that one of the reports names that may be the newest, marked as
-  not certain if these differ.
+  what this camera saw there. In doubt the zone is hidden. Only the order in which the reports reached the server counts,
+  not the node's clock: after a report without the zone, it stays hidden until the reports have named it for 2 hours, so
+  that an older report that arrives late cannot bring it back. A zone that is new, renamed or no longer masked therefore
+  appears to viewers after about 2 hours. After a deletion that took zone reports, all zones wait as long, counted from
+  the last report that was deleted. Nothing of a forgotten node's zones is shown. In saved alerts, operators see the zones
+  of the newest report by the node's clock. Their map marks the zones as not certain while the reports contradict each
+  other.
 - A viewer's list of system problems that are over is read from the sensors' health reports only. The node's status
   reports are for operators, and the end of a silence would tell when one came. So a viewer reads that no sensor of a node
   was reporting, where an operator reads whether the node itself was silent. For a problem that stands and is about a node or

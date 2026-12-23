@@ -137,16 +137,6 @@ EQUIVALENT: dict[str, str] = {
         "a longer text with the same beginning is not less than the shorter one either",
     "alertrules:AlertRules.past:const:1#2":
         "one group more is cut off with the others at the end",
-    "alertrules:_Report.add:cmp:row > self.last#1":
-        "no two events have one arrival number",
-    "alertrules:_newest:cmp:report.last > after#1":
-        "no two events have one arrival number",
-    "alertrules:AlertRules.zones_shown:cmp:stamp < at#1":
-        "a report stamped in the very instant of the deletion was received by then too",
-    "alertrules:AlertRules.zones_shown:const:19#2":
-        "a longer text with the same beginning is not less than the shorter one either",
-    "alertrules:AlertRules._deleted:const:19#1":
-        "a deletion in the very second from which on reports count: every report left is later",
     "problems:_Spans.__init__:cmp:s < e#1":
         "a span without length adds nothing",
     "problems:_Spans.overlap:cmp:a < b#1":

@@ -143,26 +143,61 @@ def test_a_mask_holds_when_part_of_an_older_report_arrives_after_it_and_its_cloc
     assert seen(core, at(minutes=4)) == (0, 0, 0)
 
 
-def test_a_mask_holds_when_a_report_from_a_clock_that_was_ahead_is_let_in_after_it(core):
-    """Core puts off what is stamped more than an hour ahead, and takes it when that time comes."""
+@pytest.mark.parametrize("minutes", [31, 91, 119])
+def test_a_mask_holds_when_a_report_from_a_clock_that_was_ahead_comes_after_it(core, minutes):
+    """Before or after the time that it is stamped with (03:30)."""
     report(core, NOW, "Porch")
     rule(core, zone="Porch")
     entered(core, at(minutes=1))
     for hours in (1, 2):
         report(core, at(hours=hours, minutes=30))  # masked, and the clock is right
-    report(core, at(hours=3, minutes=30), "Porch", arrived=at(hours=2, minutes=31))
-    assert seen(core, at(hours=2, minutes=32)) == (0, 0, 0)
-    report(core, at(hours=3, minutes=40), "Porch")
-    assert seen(core, at(hours=3, minutes=41))[0] == 1, "a report by the right clock settles it"
+    report(core, at(hours=3, minutes=30), "Porch", arrived=at(hours=2, minutes=minutes))
+    assert seen(core, at(hours=2, minutes=minutes + 1)) == (0, 0, 0)
 
 
-@pytest.mark.parametrize("ahead,rules", [(300, 1), (301, 0)])
-def test_a_report_settles_what_came_before_if_it_is_no_more_than_five_minutes_ahead(core, ahead, rules):
-    report(core, NOW, "Porch")
+@pytest.mark.parametrize("times,rules", [
+    ((0, 60, 120), 1), ((0, 60, 119), 0),  # two hours of them
+    ((0, 120), 0), ((0, 120, 180), 1),  # a pause counts for one hour
+    ((0, 60, 181, 241), 0), ((0, 60, 181, 241, 301), 1),  # and after a longer one it starts again
+    ((0, 60, 30, 90), 1), ((0, 60, 10, 60), 0)])  # core's clock was set back
+def test_a_zone_that_is_no_longer_masked_is_shown_after_two_hours_of_reports(core, times, rules):
+    report(core, at(minutes=-20), "Porch")
     rule(core, zone="Porch")
-    report(core, at(minutes=5))
-    report(core, at(minutes=10, seconds=ahead), "Porch", arrived=at(minutes=10))
-    assert seen(core, at(minutes=11))[0] == rules
+    report(core, at(minutes=-10))
+    for n, minutes in enumerate(times):
+        report(core, at(minutes=minutes, seconds=n), "Porch", arrived=at(minutes=minutes))
+    assert seen(core, at(minutes=times[-1]))[0] == rules
+
+
+def test_a_new_zone_waits_and_the_others_stay(core):
+    report(core, NOW, "Porch")
+    report(core, at(minutes=5), "Porch", "Drive")
+    assert AlertRules(core).zones_shown(at(minutes=6)) == {("pi", "a-cam", "Porch")}
+    for minutes in (65, 125):
+        report(core, at(minutes=minutes), "Porch", "Drive")
+    assert {z for *_, z in AlertRules(core).zones_shown(at(minutes=126))} == {"Porch", "Drive"}
+
+
+@pytest.mark.parametrize("minutes,rules", [(120, 1), (121, 0)])
+def test_the_first_report_of_a_new_camera_counts_at_once_but_not_that_of_one_that_core_knew(core, minutes, rules):
+    """The reports of a camera that was off for a week have expired, and with them that a zone was masked."""
+    ok(core, NOW)
+    report(core, at(minutes=minutes), "Porch")
+    rule(core, zone="Porch")
+    assert seen(core, at(minutes=minutes))[0] == rules
+
+
+def test_a_mask_reported_with_a_clock_that_is_wrong_by_years_outlives_the_sweep(core):
+    report(core, NOW, "Porch")
+    entered(core, at(minutes=1))
+    for minutes in (2, 3):  # a node without a clock starts in 1970
+        report(core, datetime(1970, 1, 1, 0, minutes, tzinfo=UTC), arrived=at(minutes=minutes))
+    core.apply_retention(at(minutes=30))
+    report(core, NOW + timedelta(seconds=1), "Porch", arrived=at(minutes=31))
+    assert AlertRules(core).zones_shown(at(minutes=32)) == set()
+    assert core.retention_preview({"short": 7}, at(days=6)) == {"short": 0}
+    core.apply_retention(at(days=8))
+    assert core.db.execute("SELECT COUNT(*) FROM events WHERE event_type LIKE 'sensor.%'").fetchone() == (0,)
 
 
 @pytest.mark.parametrize("late,rules", [(0, 1), (1, 0)])
@@ -179,23 +214,6 @@ def test_a_camera_whose_clock_was_set_back_shows_the_zones_that_it_still_reports
     for hours in (1, 2, 3):
         report(core, at(hours=hours - 5), "Porch", arrived=at(hours=hours))
     assert seen(core, at(hours=3, minutes=1))[0] == 1
-
-
-@pytest.mark.parametrize("before,rules", [(0, 1), (1, 0)])
-def test_what_came_last_counts_where_a_report_from_two_hours_before_it_is_still_stored(core, before, rules):
-    report(core, NOW, "Porch")
-    rule(core, zone="Porch")
-    ok(core, at(days=-6, hours=2, seconds=-before), arrived=at(minutes=2))
-    assert seen(core, at(days=1))[0] == rules
-
-
-def test_a_zone_that_is_no_longer_masked_is_shown_again(core):
-    report(core, NOW, "Porch")
-    rule(core, zone="Porch")
-    report(core, at(minutes=5))
-    report(core, at(minutes=10), "Porch")
-    entered(core, at(minutes=11))
-    assert seen(core, at(minutes=12)) == (1, 1, 1)
 
 
 def test_a_camera_that_is_off_keeps_the_zones_it_had_also_after_a_backlog(core):
@@ -228,6 +246,65 @@ def test_the_zones_are_read_through_indexes(core):
     for sql in [s for s in said if "FROM events" in s]:
         plan = " ".join(r[3] for r in core.db.execute("EXPLAIN QUERY PLAN " + sql))
         assert "SEARCH events USING" in plan and "SCAN events" not in plan and "ORDER BY" not in plan, (sql, plan)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_no_masked_zone_is_shown_once_a_report_from_after_the_mask_has_come(seed):
+    """A camera with random masks, starts and clock steps, behind a connection that fails, delays and reorders. What is
+    delivered keeps to one thing: while the edge is connected, its current report comes within 55 minutes of the hour,
+    whatever else comes. Checked after every arrival."""
+    pick, core, minute = random.Random(seed), CoreService(), 0
+    waiting, masked_at, told, shown = [], {}, {}, 0  # told: zone -> core has a report from after its latest masking
+    masks, clock, due, down_until, checks = set(), 0, 0, 0, 0
+    try:
+        while minute < 5 * 1440:
+            now = at(minutes=minute)
+            if pick.random() < 0.002:
+                zone = pick.choice(["Porch", "Drive"])
+                if zone in masks:
+                    masks.discard(zone)
+                    masked_at.pop(zone)
+                else:
+                    masks.add(zone)
+                    masked_at[zone] = minute
+                    told[zone] = False
+                due = minute  # it takes a start of the edge
+            if pick.random() < 0.002:
+                clock = pick.choice([0, 0, -7000, -300, -30, 4, 40, 50, 300, 900])
+            if pick.random() < 0.001 and minute > down_until + 240:
+                down_until = minute + pick.randrange(10, 1500)
+            if minute >= due:
+                due = minute + 60
+                late = pick.choice([0, 0, 1, 20, 55]) if pick.random() < 0.8 else None
+                waiting.append((minute, clock, sorted({"Porch", "Drive"} - masks), late))
+            if minute >= down_until:
+                newest = max((w[0] for w in waiting), default=None)
+                pick.shuffle(waiting)
+                for made in list(waiting):
+                    at_, step, zones, late = made
+                    waited = minute - max(at_, down_until)
+                    current = at_ == newest and waited >= (55 if late is None else late)
+                    if not (current or pick.random() < 0.02):
+                        continue
+                    stamp = at(minutes=at_ + step, microseconds=at_)  # no two are the same
+                    if stamp > now + timedelta(hours=1):
+                        # core puts it off. The edge's clock is ahead now or was: what it reports by a right one comes
+                        if step == clock and current:
+                            clock, due = 0, minute + 1
+                        continue
+                    waiting.remove(made)
+                    report(core, stamp, *zones, arrived=now)
+                    for zone, since in masked_at.items():
+                        told[zone] = told[zone] or at_ >= since
+                    visible = {z for *_, z in AlertRules(core).zones_shown(now)}
+                    wrong = {z for z in visible & masks if told[z]}
+                    assert not wrong, (seed, minute, wrong)
+                    shown += len(visible)
+                    checks += 1
+            minute += 1
+        assert checks > 50 and shown, "not by hiding everything"
+    finally:
+        core.close()
 
 
 # -- what only status reports tell ---------------------------------------------------------------------------------

@@ -26,7 +26,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -48,7 +49,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -59,7 +61,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -81,7 +84,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -92,7 +96,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -104,7 +109,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -126,7 +132,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -137,7 +144,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -149,7 +157,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -161,7 +170,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -183,7 +193,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -194,7 +205,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -206,7 +218,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -218,7 +231,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -230,7 +244,8 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
-     "until": "2026-01-05T09:00:00Z"
+     "until": "2026-01-05T09:00:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -252,7 +267,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -263,7 +279,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -275,7 +292,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -287,7 +305,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -299,7 +318,8 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
-     "until": "2026-01-05T09:00:00Z"
+     "until": "2026-01-05T09:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -310,7 +330,8 @@
      "prefix": false,
      "removed": 2,
      "since": "2026-01-06T06:16:00Z",
-     "until": "2026-01-06T06:25:00Z"
+     "until": "2026-01-06T06:25:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -332,7 +353,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -343,7 +365,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -355,7 +378,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -367,7 +391,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -379,7 +404,8 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
-     "until": "2026-01-05T09:00:00Z"
+     "until": "2026-01-05T09:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -390,7 +416,8 @@
      "prefix": false,
      "removed": 2,
      "since": "2026-01-06T06:16:00Z",
-     "until": "2026-01-06T06:25:00Z"
+     "until": "2026-01-06T06:25:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -402,7 +429,8 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
-     "until": "2026-01-05T06:24:00Z"
+     "until": "2026-01-05T06:24:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -424,7 +452,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -435,7 +464,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -447,7 +477,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -459,7 +490,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -471,7 +503,8 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
-     "until": "2026-01-05T09:00:00Z"
+     "until": "2026-01-05T09:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -482,7 +515,8 @@
      "prefix": false,
      "removed": 2,
      "since": "2026-01-06T06:16:00Z",
-     "until": "2026-01-06T06:25:00Z"
+     "until": "2026-01-06T06:25:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -494,7 +528,8 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
-     "until": "2026-01-05T06:24:00Z"
+     "until": "2026-01-05T06:24:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -505,7 +540,8 @@
      "prefix": false,
      "removed": 299,
      "since": "2026-01-05T10:07:48Z",
-     "until": "2026-01-06T02:54:00Z"
+     "until": "2026-01-06T02:54:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -527,7 +563,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -538,7 +575,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -550,7 +588,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -562,7 +601,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -574,7 +614,8 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
-     "until": "2026-01-05T09:00:00Z"
+     "until": "2026-01-05T09:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -585,7 +626,8 @@
      "prefix": false,
      "removed": 2,
      "since": "2026-01-06T06:16:00Z",
-     "until": "2026-01-06T06:25:00Z"
+     "until": "2026-01-06T06:25:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -597,7 +639,8 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
-     "until": "2026-01-05T06:24:00Z"
+     "until": "2026-01-05T06:24:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -608,7 +651,8 @@
      "prefix": false,
      "removed": 299,
      "since": "2026-01-05T10:07:48Z",
-     "until": "2026-01-06T02:54:00Z"
+     "until": "2026-01-06T02:54:00Z",
+     "zone_reports": null
     }
    ]
   ]
@@ -630,7 +674,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -641,7 +686,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -653,7 +699,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -665,7 +712,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -677,7 +725,8 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
-     "until": "2026-01-05T09:00:00Z"
+     "until": "2026-01-05T09:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -688,7 +737,8 @@
      "prefix": false,
      "removed": 2,
      "since": "2026-01-06T06:16:00Z",
-     "until": "2026-01-06T06:25:00Z"
+     "until": "2026-01-06T06:25:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -700,7 +750,8 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
-     "until": "2026-01-05T06:24:00Z"
+     "until": "2026-01-05T06:24:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -711,7 +762,8 @@
      "prefix": false,
      "removed": 299,
      "since": "2026-01-05T10:07:48Z",
-     "until": "2026-01-06T02:54:00Z"
+     "until": "2026-01-06T02:54:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -740,7 +792,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-04T15:00:00Z",
-     "until": "2026-01-04T23:00:00Z"
+     "until": "2026-01-04T23:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -751,7 +804,8 @@
      "prefix": false,
      "removed": 0,
      "since": "2026-01-05T01:00:00Z",
-     "until": "2026-01-05T01:00:00Z"
+     "until": "2026-01-05T01:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -763,7 +817,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -775,7 +830,8 @@
      "removed": 0,
      "reports": false,
      "since": "2026-01-05T00:00:00Z",
-     "until": "2026-01-08T00:00:00Z"
+     "until": "2026-01-08T00:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -787,7 +843,8 @@
      "removed": 6,
      "reports": false,
      "since": "2026-01-05T03:00:00Z",
-     "until": "2026-01-05T09:00:00Z"
+     "until": "2026-01-05T09:00:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -798,7 +855,8 @@
      "prefix": false,
      "removed": 2,
      "since": "2026-01-06T06:16:00Z",
-     "until": "2026-01-06T06:25:00Z"
+     "until": "2026-01-06T06:25:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -810,7 +868,8 @@
      "removed": 95,
      "reports": false,
      "since": "2026-01-05T00:06:36Z",
-     "until": "2026-01-05T06:24:00Z"
+     "until": "2026-01-05T06:24:00Z",
+     "zone_reports": null
     }
    ],
    [
@@ -821,7 +880,8 @@
      "prefix": false,
      "removed": 299,
      "since": "2026-01-05T10:07:48Z",
-     "until": "2026-01-06T02:54:00Z"
+     "until": "2026-01-06T02:54:00Z",
+     "zone_reports": null
     }
    ],
    [

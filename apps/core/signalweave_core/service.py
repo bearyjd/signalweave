@@ -1148,12 +1148,16 @@ class CoreService:
     def _sweep_where(cat: str, days: int, now: datetime) -> tuple[str, tuple]:
         """The rows the sweep removes for one category: the one definition, used by the sweep and by its preview.
         Health and status reports age from when core received them: a node that boots with no clock stamps 1970,
-        and the needs-attention list must not lose such a node to the sweep."""
+        and the needs-attention list must not lose such a node to the sweep. So do the reports of a camera's zones, or a
+        masked zone would come back to viewers with the report that said so gone (alertrules.py)."""
         when = now - timedelta(days=days)
         # Repeat retention in each branch so SQLite can seek both partial indexes.
-        return ("((retention=? AND ts<? AND event_type NOT IN ('sensor.health', 'node.status')) OR "
-                "(retention=? AND substr(received_at, 1, 19)<? AND event_type IN ('sensor.health', 'node.status')))",
-                (cat, sort_key(format_ts(when)), cat, format_ts(when)[:19]))
+        return ("((retention=? AND ts<? AND event_type NOT IN ('sensor.health', 'node.status') "
+                "AND event_type NOT IN ('sensor.zones', 'sensor.adapter')) OR "
+                "(retention=? AND substr(received_at, 1, 19)<? AND event_type IN ('sensor.health', 'node.status')) OR "
+                "(event_type IN ('sensor.zones', 'sensor.adapter') AND retention=? "
+                "AND substr(received_at, 1, 19)<?))",
+                (cat, sort_key(format_ts(when)), *(cat, format_ts(when)[:19]) * 2))
 
     def retention_preview(self, days: dict[str, int], now: datetime) -> dict[str, int]:
         """How many events a sweep run now with these retention days would remove, per category. Changes nothing."""
@@ -1245,7 +1249,10 @@ class CoreService:
         args = [sort_key(since), sort_key(until)]
         # the record does not repeat a prefix, so it says if no health or status report can be among what was deleted:
         # else the alert history could not tell a silence from a deletion (`problems.py`)
+        # `health`: the same for health reports alone, which are all that a viewer's history is made from
         out_of_reach = {} if any(t.startswith(prefix) for t in ("sensor.health", "node.status")) else {"reports": False}
+        if not out_of_reach and not "sensor.health".startswith(prefix):
+            out_of_reach = {"health": False}
         if prefix:
             where += " AND substr(event_type,1,?)=?"
             args.extend((len(prefix), prefix))
@@ -1256,13 +1263,20 @@ class CoreService:
         with self._delete_cache():
             with self.db:
                 self.storage.begin_write("audit")
+                # which zones a camera has goes by the order of its reports, so the record says up to which arrival
+                # number some are missing (null: none is); SQLite gives the numbers above the last one left again
+                (zone_reports,) = self.db.execute(f"SELECT MAX(rowid) FROM events WHERE {where} AND event_type IN "
+                                                  "('sensor.zones', 'sensor.adapter')", args).fetchone()
                 removed = self._delete_matching([(where, tuple(args))])
+                if zone_reports is not None:
+                    (top,) = self.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()
+                    zone_reports = min(zone_reports, top)
                 if "presence.enrolled_device".startswith(prefix) and not simulated_only:
                     self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
                                     (sort_key(since), sort_key(until)))
                 self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
                                                       "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
-                                                      "removed": removed, **out_of_reach,
+                                                      "removed": removed, "zone_reports": zone_reports, **out_of_reach,
                                                       **({"simulated_only": True} if simulated_only else {})})
             self._truncate_wal_after_delete()
         return removed
