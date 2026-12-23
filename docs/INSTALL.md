@@ -18,8 +18,10 @@ examples use with your own:
 | `user@192.168.1.60` | the account on the Pi, and the Pi's address |
 | `porch` | the node's name: lower-case letters, digits and `-`. It appears on the dashboard |
 
-**Status: experimental.** The Pi steps were run as written on one Raspberry Pi 5 (Raspberry Pi OS on Debian 13), with a
-server on one amd64 Linux computer (rootless podman) and simulated sensors. What was not tried is marked.
+**Status: experimental.** Tried on 2026-12-23 with one Raspberry Pi 5 (Raspberry Pi OS on Debian 13), a server on one amd64
+Linux computer (rootless podman, other port numbers) and simulated sensors: install, update, rollback, sensor changes, a
+stopped and a moved server, a new password, a Pi without the package index, and removal. A Pi fresh from the SD card and a reboot
+of the Pi were not tried.
 
 Contents: [What you need](#1-what-you-need) · [Server](#2-the-server) · [Dashboard](#3-open-the-dashboard) ·
 [Pi](#4-the-pi) · [Real sensors](#5-real-sensors) · [Look after it](#6-look-after-it) ·
@@ -42,7 +44,7 @@ about 300 MB of free space, or 1 GB with a camera, and internet access while it 
 [A Pi without internet](#a-pi-without-internet)).
 
 **Network:** give both a fixed address in your router. The server's address is written into its certificate and into each
-Pi, so a server that changes its address loses its nodes. The Pi has to reach port 8883 on the server. If the server has a
+Pi, so a server that changes its address loses its nodes until you [move them](#the-server-has-a-new-address). The Pi has to reach port 8883 on the server. If the server has a
 firewall, open 8883 and 8443 for your own network only. Never forward them from the internet.
 
 ## 2. The server

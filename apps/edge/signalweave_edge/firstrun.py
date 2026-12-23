@@ -103,8 +103,8 @@ def sensors(text: str) -> list[dict[str, Any]]:
 
 def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None = None) -> str:
     """The config with the adapter `sensor_id` replaced by one of type `kind` (same id), everything else untouched.
-    Settings of the old block are dropped, because they belonged to another adapter type, except a camera's zones and its
-    privacy masks, which nobody would miss until it was too late."""
+    Settings of the old block are dropped, because they belonged to another adapter type. A camera's zones and privacy
+    masks are kept: nobody would miss a mask until it was too late."""
     if kind not in _registry():
         raise FirstRunError(f"unknown adapter type {kind!r}; known: {', '.join(sorted(_registry()))}")
     if kind == "isolated":
