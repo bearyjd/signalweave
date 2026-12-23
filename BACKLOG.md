@@ -835,8 +835,15 @@
   listed, not repeated.
 - Limit: if the old version cannot check the database after a failed upgrade, the server stays stopped (exit status 3) until a person runs the
   `rollback` command it prints.
-- [ ] Close the gap of a few instructions between the backup and the switch of an upgrade, in which a signal would leave the server stopped (seen in
-  the code, not reproduced).
+- [x] Close the gap of a few instructions between the backup and the switch of an upgrade. Signals are only noted by their handlers now and acted on
+  between commands, never on the way back. Tested with a signal at every step of backup, upgrade, rollback and restore (faked podman).
+- [x] Found and fixed in the third outside review: a signal while an upgrade said that it was going back left the failed version running, with "the server
+  is as it was". That sentence is printed only after the containers and the settings file were compared with before; otherwise exit status 3.
+- [x] Found and fixed in the third outside review: a restore, upgrade, rollback or `signalweave_init.py --stack full` did not notice an edge in the same
+  stack that did not start, and going back could leave that edge out.
+- [x] Found and fixed in the third outside review: a failed look at the containers left an empty backup directory; `--check --json` printed plain text for
+  an unusable time zone, retention or profile (now `error` in the document); the edge drills did not notice a spool that drops events without a word.
+- Limit: whether the edge runs is read once. One that starts and crashes again right away can pass.
 - [ ] Owner decision: the rootless stack does not start after a host reboot. podman's `podman-restart.service` starts only the policy `always`, and
   compose uses `unless-stopped`. Documented. The example user unit is untested.
 - [x] Found and fixed in two outside reviews: `recover` passed a cut-off end of the `-wal` file as an ordinary unfinished write. Any frame after the last
