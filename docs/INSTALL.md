@@ -158,8 +158,8 @@ ones stay. If the device does not answer, the command shows what the node says a
 **Weather** has no real type. Remove the simulated one: `sensor remove wx`.
 
 The real sensors below are `hardware-dependent` or `experimental`: read [Hardware](HARDWARE.md) for what was measured. The
-switch commands were tried on the Pi with simulated types and with a radio whose driver was missing. They were not tried
-there with a working GPS, radio or camera.
+switch commands were tried on the Pi with simulated types and with a radio whose driver was missing. The GPS was
+also switched to a real receiver indoors: the node read it and reported "no fix". A fix, a radio and a camera were not tried there.
 
 ### GPS
 

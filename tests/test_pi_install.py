@@ -451,11 +451,25 @@ def test_a_sensor_change_that_was_cut_off(installer, monkeypatch):
     assert (root / "edge.toml").read_bytes() == kept
     monkeypatch.setattr(pi, "validate", check)
     pi.install(args)
-    (root / pi.STARTED).write_text("something else")  # as if killed before the restart
+    assert not (root / "sensor-change").exists()
+    (root / "sensor-change").write_text(json.dumps(["remove", "wx"]))  # as if killed before the restart
+    args.words = ["remove", "wxx"]
     calls.clear()
-    with pytest.raises(ValueError, match="no sensor 'wx'.*was started again"):  # finished, and never called a success
+    with pytest.raises(ValueError, match="no sensor 'wxx'"):  # a slip of the finger is no repeat
         pi.install(args)
-    assert ("restart", "signalweave-edge-sample.service") in calls
+    assert not calls
+    (root / "sensor-change").write_text(json.dumps(["remove", "wx"]))
+    args.words = ["remove", "wx"]
+    pi.install(args)
+    assert ("restart", "signalweave-edge-sample.service") in calls and not (root / "sensor-change").exists()
+    kept = (root / "edge.toml").read_text()
+    (root / "edge.toml").write_text(kept + "\n[[adapter]]\nid = 'wx'\ntype = 'sim-weather'\n")  # by hand, in between
+    (root / "sensor-change").write_text(json.dumps(["remove", "wx"]))
+    calls.clear()
+    with pytest.raises(ValueError):  # still configured: never called removed
+        pi.install(args)
+    assert not calls
+    (root / "edge.toml").write_text(kept)
     calls.clear()
     with pytest.raises(ValueError, match="no sensor 'wx'"):
         pi.install(args)
