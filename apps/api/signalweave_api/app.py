@@ -1028,6 +1028,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             batches = history.batches(c, sel)
             head = next(batches, None)  # a store that cannot be read is an error answer, not a cut-off file
             c.audit(now(), "data.export_started", what)
+        except history.EventsDeleted as exc:
+            c.close()
+            raise HTTPException(409, str(exc)) from None
         except BaseException:
             c.close()
             raise

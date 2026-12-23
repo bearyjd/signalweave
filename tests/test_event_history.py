@@ -203,6 +203,8 @@ def test_every_filter_reads_in_order_from_an_index_that_ends_in_the_time():
         list(history.batches(core, sel))
         mine = [(q, index) for q in seen if q.startswith("SELECT")]
         assert len(mine) >= 8, kw
+        # one row by its number
+        mine = [(q, i) for q, i in mine if not re.search(r"AND rowid=\d+$", q) and " WHERE node_id=" not in q[:80]]
         queries += mine
     core.db.set_trace_callback(None)
     for q, index in queries:
@@ -586,7 +588,62 @@ def test_a_reader_between_pages_holds_nothing_open(tmp_path):
         assert core.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0  # not busy
     assert core.delete_events(DAY + timedelta(days=1), "me", since=format_ts(DAY + timedelta(minutes=10)),
                               until=ALL.until) == 10
-    assert [e["event_id"] for b in batches for e in b] == [f"event-{i:03d}" for i in range(5, 10)]
+    assert [e["event_id"] for e in next(batches)] == [f"event-{i:03d}" for i in range(5, 10)]
+    with pytest.raises(history.EventsDeleted):  # ten of them were never read
+        next(batches)
+
+
+@pytest.mark.parametrize("how", ["unread", "replaced", "swept", "read", "late"])
+def test_an_export_that_lost_unread_events_to_a_deletion_does_not_end_as_a_whole_one(tmp_path, how):
+    db = str(tmp_path / "core.db")
+    core, reader = CoreService(db), CoreService(db, backfill=False)
+    store(core, *[ev(DAY + timedelta(minutes=i), eid=f"event-{i:03d}") for i in range(6)])
+    batches = history.batches(reader, ALL, 2)
+    assert len(next(batches)) == 2
+    if how in ("unread", "replaced"):
+        assert core.delete_events(DAY, "me", since=format_ts(DAY + timedelta(minutes=2)), until=ALL.until) == 4
+    if how == "swept":
+        core.apply_retention(DAY + timedelta(days=90, minutes=4))
+    if how == "read":
+        assert core.delete_events(DAY, "me", since=ALL.since, until=format_ts(DAY + timedelta(minutes=2))) == 2
+    if how in ("replaced", "late"):  # SQLite gives these the numbers of the deleted ones: the count is right again
+        store(core, *[ev(DAY + timedelta(minutes=30 + i), eid=f"later-{i:03d}") for i in range(4)],
+              now=DAY + timedelta(hours=1))
+    if how in ("read", "late"):  # nothing was lost
+        assert [i for b in batches for i in ids(b)] == [f"event-{i:03d}" for i in range(2, 6)]
+    else:
+        with pytest.raises(history.EventsDeleted):
+            list(batches)
+    core.close()
+    reader.close()
+
+
+def test_an_export_with_a_deletion_in_it_breaks_off_and_is_recorded_as_incomplete(tmp_path, monkeypatch):
+    monkeypatch.setattr(history.batches, "__defaults__", (1,))
+    db = str(tmp_path / "core.db")
+    core = CoreService(db, check_same_thread=False)
+    store(core, *[ev(DAY + timedelta(minutes=i), eid=f"event-{i:03d}") for i in range(3)])
+    a, read, calls = client(db, tmp_path, "admin"), history._read, []
+
+    def delete_before(call):
+        def reading(*args):
+            calls.append(1)
+            if len(calls) == call:
+                core.delete_events(DAY, "me", since=ALL.since, until=ALL.until)
+            return read(*args)
+        calls.clear()
+        monkeypatch.setattr(history, "_read", reading)
+
+    delete_before(2)  # the first event has left
+    with pytest.raises(history.EventsDeleted):
+        a.get("/api/export?day=2026-03-03")
+    assert [(k, d.get("rows"), d.get("complete")) for k, d in exports(db)] == [
+        ("data.export_started", None, None), ("data.exported", 1, False)]
+    store(core, ev(DAY, eid="event-new"))
+    delete_before(1)
+    r = a.get("/api/export?day=2026-03-03")
+    assert r.status_code == 409 and "export again" in r.json()["detail"] and len(exports(db)) == 2
+    core.close()
 
 
 # -- the browser's half: times and addresses
