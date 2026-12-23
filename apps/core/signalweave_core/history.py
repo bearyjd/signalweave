@@ -136,7 +136,7 @@ def batches(c: CoreService, sel: Selection, size: int = BATCH) -> Iterator[list[
     q, args = sel.where()
     with c.db:  # one state for both, and closed again before the first event leaves
         c.storage.begin_snapshot()
-        *want, high = c.db.execute("SELECT COUNT(*), COALESCE(SUM(rowid), 0), COALESCE(SUM("
+        *want, high = c.db.execute("SELECT COUNT(*), COALESCE(SUM(rowid % 1000000007), 0), COALESCE(SUM("
                                    "(rowid % 1000003) * (rowid % 1000003) % 1000003), 0), MAX(rowid) "
                                    f"FROM events WHERE {q}", args).fetchone()
         newest = high and c.db.execute(f"SELECT node_id, event_id, rowid, received_at FROM events WHERE {q} "
@@ -147,7 +147,7 @@ def batches(c: CoreService, sel: Selection, size: int = BATCH) -> Iterator[list[
     while True:
         rows = _read(c, sel, at, size, False)
         for _, row, _ in rows:
-            got = [got[0] + 1, got[1] + row, got[2] + _mix(row)]
+            got = [got[0] + 1, got[1] + row % 1_000_000_007, got[2] + _mix(row)]
         if rows:
             at = at._replace(ts=rows[-1][0], row=rows[-1][1])
             yield [json.loads(body) for _, _, body in rows]
