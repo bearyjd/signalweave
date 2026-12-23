@@ -202,7 +202,7 @@ class Config:
 def command_env(env: dict[str, str] | None) -> dict[str, str] | None:
     """The environment of a command that gets settings: these, and no SW_ variable of the shell. To compose the shell
     counts for as much as they do, and then it would act on another image or directory than was checked."""
-    return {**{k: v for k, v in os.environ.items() if not k.startswith("SW_")}, **env} if env else None
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("SW_")}, **env} if env is not None else None
 
 
 class Host:
@@ -677,7 +677,10 @@ def kept_ports(path: Path) -> dict[str, int]:
 def not_used(root: Path, env: dict[str, str], path: Path) -> str:
     """A line for settings of compose that the shell or a file .env has, and the settings file has not or otherwise."""
     dotenv = root / ".env"
-    given = (read_env(dotenv) if dotenv.is_file() else {}) | os.environ
+    try:
+        given = read_env(dotenv) | os.environ
+    except (OSError, UnicodeDecodeError):  # none, or not ours to read: it is not used in any case
+        given = dict(os.environ)
     known = re.findall(r"\$\{(SW_\w+)", (root / "compose.secure.yml").read_text())
     names = sorted({k for k in known if k in given and given[k] != env.get(k)})
     return "" if not names else (f"  Not used: {', '.join(names)}, set in this shell or in {dotenv}. Only {path} "

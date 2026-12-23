@@ -873,7 +873,8 @@ A restore goes into a project, secrets directory and settings file that do not e
 5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
    nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep port 8883 closed
-   in the firewall until it is done.
+   in the firewall until it is done. An edge in the same stack does not go through that port: start with `--profile server` instead of
+   `full` until then.
 
 If a restore is interrupted, or the server does not get healthy, after the data was put in place, it ends with status 3. The restored
 volume, secrets and settings file stay; the output names them and gives the commands to start or to remove them. Before that point

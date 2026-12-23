@@ -1408,9 +1408,23 @@ def test_the_settings_of_the_shell_do_not_reach_compose(server, tmp_path, monkey
     code, text = cli(server, "upgrade", "--image", NEW)
     assert code == 0 and "Not used: SW_HOMEASSISTANT, SW_IMAGE" in text
     assert [a[1:3] for a in server.argv if a[0] == "podman-compose"] == [["--env-file", "/dev/null"]]
-    code, text = su.Host().run([sys.executable, "-c", "import os; print({k: v for k, v in os.environ.items() if "
-                                "k[:3] == 'SW_'})"], env={"SW_API_PORT": "1"})
-    assert text == "{'SW_API_PORT': '1'}\n"
+    for host, env in ((su.Host(), {"SW_API_PORT": "1"}), (su.Host(), {}), (su.si.Host(), {})):  # {}: only comments
+        code, text = host.run([sys.executable, "-c", "import os; print({k: v for k, v in os.environ.items() if "
+                                                     "k[:3] == 'SW_'})"], env=env)
+        assert text == f"{env}\n"
+
+
+@pytest.mark.parametrize("content", [None, b"SW_IMAGE=\xff\n"])
+def test_a_dotenv_file_that_cannot_be_read_is_no_matter(tmp_path, monkeypatch, content):
+    monkeypatch.setenv("SW_IMAGE", "signalweave:1-abc")
+    (tmp_path / "compose.secure.yml").write_text("image: ${SW_IMAGE:-x}\n")
+    (tmp_path / ".env").write_bytes(content or b"SW_IMAGE=y\n")
+
+    def refused(path):
+        raise PermissionError
+    if content is None:
+        monkeypatch.setattr(su.si, "read_env", refused)
+    assert "Not used: SW_IMAGE" in su.si.not_used(tmp_path, {}, tmp_path / "signalweave.env")
 
 
 @pytest.mark.parametrize("name", ["acl", "api.crt"])
