@@ -75,6 +75,17 @@ def test_a_killed_edge_whose_spool_forgets_an_event_fails_the_drill(tmp_path, dr
     assert "the spool lost an event it had taken" in capsys.readouterr().out
 
 
+def test_a_quarantine_that_empties_the_spool_fails_the_drill(tmp_path, drills, monkeypatch, capsys):
+    class Emptied(drills.Spool):
+        def __init__(self, path):
+            super().__init__(path)
+            for kept in Path(path).parent.glob("*.damaged-1"):
+                kept.write_bytes(b"")
+    monkeypatch.setattr(drills, "Spool", Emptied)
+    assert drills.main(["--only", "edge-spool-damaged", "--dir", str(tmp_path)]) == 1
+    assert "events that the damaged file still held are gone" in capsys.readouterr().out
+
+
 def test_a_drill_that_breaks_does_not_stop_the_others(tmp_path, drills, monkeypatch, capsys):
     def broken(tmp, count):
         raise OSError("no such thing")

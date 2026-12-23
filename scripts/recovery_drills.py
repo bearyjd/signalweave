@@ -472,6 +472,12 @@ def edge_child(path: str, round_no: int, mode: str) -> None:
         pause.wait(0.05)
 
 
+def readable_events(path: Path, ids: set[str]) -> set[str]:
+    """Which of these events are in a damaged spool or its journal, as text: its tables cannot be asked any more."""
+    raw = b"".join(p.read_bytes() for p in (path, Path(f"{path}-wal")) if p.exists())
+    return {i for i in ids if f'"event_id":"{i}"'.encode() in raw}
+
+
 def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
     """A spool that fails while the edge runs and the network is down: it goes on, and everything it still has reaches
     core once the fault is over."""
@@ -497,6 +503,8 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
     else:
         spool.db.close()
         damage(path, "spool")  # what a restart finds
+        left = readable_events(path, before)
+        check(bool(left), "the damage left no event, so the drill proves nothing")
         spool = node.spool = record(Spool(str(path)), c.offered.add)
         ticks(60)
     held = spool.held
@@ -513,7 +521,9 @@ def edge_spool_fault(tmp: Path, c: Count, fault: str) -> None:
         kept = Path(f"{path}.damaged-1")
         check(kept.stat().st_mode & 0o777 == 0o600, "the damaged file is not private")
         check(c.offered - c.stored <= before, "an event from after the damage is missing")
-        c.note = f"the edge kept running on a new file; {len(before)} events stay in the damaged one, which is kept"
+        check(readable_events(kept, before) == left, "events that the damaged file still held are gone")
+        c.note = (f"the edge kept running on a new file; the damaged one is kept, with {len(left)} of its "
+                  f"{len(before)} events still in it")
         return
     check(c.stored == c.offered, "core does not hold every event")
     c.note = f"the edge kept running; {held} events held in memory, all delivered"

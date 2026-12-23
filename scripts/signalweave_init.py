@@ -950,6 +950,27 @@ def choices(a: argparse.Namespace):
     return sp.merge(base, given)
 
 
+class UnknownZone(ValueError):
+    def __str__(self) -> str:
+        return ("Unknown time zone. Use a name of the time zone database, such as Europe/Berlin or America/New_York "
+                "(timedatectl list-timezones lists them). Nothing was changed.")
+
+
+def configure(a: argparse.Namespace) -> tuple[sp.Profile, Config]:
+    """What the command line, the setup profile and, for a reissue, the settings file ask for. ProfileError or
+    UnknownZone if it cannot be used."""
+    chosen = choices(a)
+    if chosen.timezone is not None and not timezone_known(chosen.timezone):
+        raise UnknownZone
+    kept = kept_ports(a.env_file or ROOT / "signalweave.env") if a.reissue_certs else {}
+    return chosen, Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=chosen.hosts, nodes=chosen.nodes,
+                          api_port=chosen.api_port or kept.get("SW_API_PORT", 8443),
+                          mqtt_port=chosen.mqtt_port or kept.get("SW_MQTT_PORT", 8883),
+                          profile=chosen.stack or "server", project=a.project, camera=a.camera, core_db=a.core_db,
+                          check_only=a.check, allow_public_bind=a.allow_public_bind, retention=chosen.retention,
+                          timezone=chosen.timezone)
+
+
 def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
     a = parse(argv)
     host = host or Host()
@@ -959,20 +980,14 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         out.write((to_json([], why) if a.json else why) + "\n")
         return 1
     try:
-        chosen = choices(a)
-    except sp.ProfileError as exc:
+        chosen, cfg = configure(a)
+        results = preflight(host, cfg) if a.check else []
+    except (sp.ProfileError, UnknownZone) as exc:
         return refuse(str(exc))
-    if chosen.timezone is not None and not timezone_known(chosen.timezone):
-        return refuse("Unknown time zone. Use a name of the time zone database, such as Europe/Berlin or "
-                      "America/New_York (timedatectl list-timezones lists them). Nothing was changed.")
-    kept = kept_ports(a.env_file or ROOT / "signalweave.env") if a.reissue_certs else {}
-    cfg = Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=chosen.hosts, nodes=chosen.nodes,
-                 api_port=chosen.api_port or kept.get("SW_API_PORT", 8443),
-                 mqtt_port=chosen.mqtt_port or kept.get("SW_MQTT_PORT", 8883), profile=chosen.stack or "server",
-                 project=a.project, camera=a.camera, core_db=a.core_db, check_only=a.check,
-                 allow_public_bind=a.allow_public_bind, retention=chosen.retention, timezone=chosen.timezone)
+    except Exception:  # noqa: BLE001 - whatever it is, no check was made, and its text can hold a path
+        return refuse("The check could not be made, or a file that was given could not be read. Look at the paths "
+                      "given with --env-file, --secrets, --profile and --core-db. Nothing was changed.")
     if a.check:
-        results = preflight(host, cfg)
         if a.json:
             out.write(to_json(results) + "\n")
         else:
