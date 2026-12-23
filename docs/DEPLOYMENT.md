@@ -428,6 +428,10 @@ nodes". A command that is not answered within an hour expires.
   key to the node.
 - The node keeps what it was told in `/data/remote.json` (its `edge-data` volume) and applies it again after a
   restart. Delete that file on the node to go back to what `edge.toml` says.
+- **"It is not certain which zones ... has now":** what is sent replaces all zones of the camera, so the server refuses it
+  while the camera's reports disagree, for example when an older one arrived late or the newest was deleted. Wait for the
+  next report (at most an hour) or restart the edge, then open the editor again. If the node's clock is or was wrong,
+  correct it; then it takes two hours.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
 

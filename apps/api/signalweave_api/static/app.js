@@ -50,7 +50,7 @@ async function api(path, { as, ...options } = {}) {
     }
     // every response body is read: an unread one leaves the request open in the browser
     if (r.status === 401 && path !== "/api/login") { await r.text(); if (mine === session) showLogin(); throw new SignedOut(); }
-    if (!r.ok) throw new LoadError(refusal(r, await r.json().catch(() => ({}))));
+    if (!r.ok) throw Object.assign(new LoadError(refusal(r, await r.json().catch(() => ({})))), { status: r.status });
     if (as === "blob") return await r.blob();
     return await ((r.headers.get("content-type") || "").includes("json") ? r.json() : r.text());
   } catch (e) {
@@ -122,7 +122,7 @@ function drawZones(zones) {
   zones.filter((z) => z.polygon.length >= 3).forEach((z, i) => {
     s.append(svg("polygon", { points: z.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: `zone z${i % 4}` }));
     const label = svg("text", { x: z.polygon[0][0] * W + 6, y: z.polygon[0][1] * H + 16 });
-    label.textContent = z.zone; s.append(label);
+    label.textContent = z.uncertain ? `${z.zone} (not certain)` : z.zone; s.append(label);
   });
   if (zoneDraft && backdrop && $("#zoneboxes").checked) {  // latest detections: a box and a class name, nothing else
     detBoxes.filter((b) => KINDS.includes(b.kind) && b.box.length === 4 && b.box.every(unit)).forEach((b) => {
@@ -281,7 +281,12 @@ $("#zoneedit").onclick = () => {
   Promise.all([api("/api/zones"), zonePresets.length ? zonePresets : api("/api/zones/presets")]).then(([all, presets]) => {
     if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
     zonePresets = presets; fillPresets(); $("#zonecam").value = camera;
-    zoneDraft = { node, sensor, points: [], zones: all.filter((z) => z.node_id === node && z.sensor_id === sensor)
+    const now = all.filter((z) => z.node_id === node && z.sensor_id === sensor);
+    if (now.some((z) => z.uncertain)) {  // what is sent replaces every zone, so it must not start from these
+      $("#zonemsg").textContent = `It is not certain which zones ${camera} has now, so they cannot be changed. Wait for its next report (at most an hour) or restart the edge, then start again. If the node's clock is or was wrong, correct it; then this takes two hours.`;
+      return;
+    }
+    zoneDraft = { node, sensor, points: [], zones: now
       .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
     resetExtras(); $("#zonemsg").textContent = ""; showDraft();
   }).catch((e) => { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = `Could not open the editor: ${e.message}`; });
@@ -310,6 +315,7 @@ $("#zoneoverlay").onchange = () => { if (zoneDraft) showDraft(); };
 $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
 $("#zonecancel").onclick = () => { closeDraft(); $("#zonemsg").textContent = ""; load("Overview"); };
 $("#zonesend").onclick = async () => {
+  if (zoneDraft.outdated) { $("#zonemsg").textContent = zoneDraft.outdated; return; }
   if (!zoneDraft.zones.length) { $("#zonemsg").textContent = "Add at least one zone."; return; }
   const draft = zoneDraft, zones = () => JSON.stringify({ zones: { [draft.sensor]: draft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } });
   const body = zones();
@@ -320,7 +326,12 @@ $("#zonesend").onclick = async () => {
     $("#zonemsg").textContent = `Sent for ${draft.node}/${draft.sensor} (command ${out.seq})${out.pushes === "off"
       ? ", but this node has settings pushes switched off." : ". The map updates when the node confirms."}${
       changed ? " Zones changed since then are not sent." : ""}`;
-  } catch (e) { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = e.message; }
+  } catch (e) {
+    if (e instanceof SignedOut) return;
+    // the camera may have other zones than the editor was opened with: this draft is not sent later either
+    if (e.status === 409) draft.outdated = `${e.message} What is drawn here cannot be sent: press Cancel first.`;
+    $("#zonemsg").textContent = draft.outdated || e.message;
+  }
 };
 
 // "Needs attention": fixed wording from the server, written with textContent only. Redrawn only when it changed, so

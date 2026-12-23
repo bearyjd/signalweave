@@ -137,16 +137,22 @@ EQUIVALENT: dict[str, str] = {
         "a longer text with the same beginning is not less than the shorter one either",
     "alertrules:AlertRules.past:const:1#2":
         "one group more is cut off with the others at the end",
+    "alertrules:_Report.add:cmp:row < self.first#1":
+        "no two events have one arrival number",
     "alertrules:_Report.add:cmp:row > self.last#1":
         "no two events have one arrival number",
-    "alertrules:_newest:cmp:report.last > after#1":
-        "no two events have one arrival number",
-    "alertrules:AlertRules.zones_shown:cmp:stamp < at#1":
-        "a report stamped in the very instant of the deletion was received by then too",
-    "alertrules:AlertRules.zones_shown:const:19#2":
-        "a longer text with the same beginning is not less than the shorter one either",
+    "alertrules:_held:ret:return False#1":
+        "None is as false, and nothing else is asked of it",
+    "alertrules:AlertRules._reports:const:19#1":
+        "7 days ago to the second: it matters only for a report of that very second",
     "alertrules:AlertRules._deleted:const:19#1":
-        "a deletion in the very second from which on reports count: every report left is later",
+        "7 days ago to the second: it matters only for a deletion of that very second",
+    "alertrules:AlertRules._may_follow:const:19#2":
+        "a longer text with the same beginning is not less than the shorter one either",
+    "alertrules:AlertRules._said:bool:e['event_type'] == 'sensor.zones' and e['zone']#1":
+        "core refuses a zone report without a zone, and a description has none",
+    "alertrules:AlertRules._fast:const:19#1":
+        "7 days ago to the second: it matters only for a record of that very second",
     "problems:_Spans.__init__:cmp:s < e#1":
         "a span without length adds nothing",
     "problems:_Spans.overlap:cmp:a < b#1":

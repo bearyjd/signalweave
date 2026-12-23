@@ -83,9 +83,9 @@ def readable_from(core: CoreService, since: datetime, now: datetime) -> tuple[da
     return health, status
 
 
-def _audited(core: CoreService, since: datetime) -> tuple[dict[tuple[str, str], list[Span]], list[Span]]:
+def _audited(core: CoreService, since: datetime, viewer: bool) -> tuple[dict[tuple[str, str], list[Span]], list[Span]]:
     """(maintenance of each node or sensor, ranges of deleted events) as the audit log has them. Maintenance lasts a
-    day at most, so one that began earlier is over."""
+    day at most, so one that began earlier is over. `viewer`: only the ranges that may have held a health report."""
     maint: dict[tuple[str, str], list[Span]] = {}
     gone: list[Span] = []
     for at, kind, detail in core.db.execute(
@@ -96,6 +96,8 @@ def _audited(core: CoreService, since: datetime) -> tuple[dict[tuple[str, str], 
         if kind == "data.deleted":
             # `reports`: whether it could reach them. Records without it: a prefix that is no whole type is not named
             if not d.get("reports", isinstance(d["prefix"], bool) or d["prefix"] in REPORTS):
+                continue
+            if viewer and (d["prefix"] == "node.status" or not d.get("health", True)):
                 continue
             start, end = max(parse_ts(d["since"]), FIRST), min(parse_ts(d["until"]), LAST)
             gone.append((start - EDGE, end + EDGE))
@@ -119,7 +121,7 @@ def past_problems(core: CoreService, since: datetime, now: datetime, standing: l
     since, statuses_from = readable_from(core, since, now)
     if viewer:
         statuses_from = LAST  # as if all had expired
-    maint, deleted = _audited(core, since)
+    maint, deleted = _audited(core, since, viewer)
     gone = _Spans(deleted)
     still = {i["id"]: parse_ts(i["first_seen"]) for i in standing if i["first_seen"]}
     out: list[dict[str, Any]] = []
