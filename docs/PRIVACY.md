@@ -64,8 +64,8 @@ before the capability is enabled.
   zone that is new or no longer masked can therefore stay hidden from viewers until the node's clock has passed the time
   of its older reports (7 days at most). Nothing of a forgotten node's zones is shown. If a deletion may have taken the
   camera's newest report, its zones are hidden until it reports again. In saved alerts, operators see the zones of the
-  newest report by the node's clock. Their map and zone editor choose the report as for viewers, and leave out a zone while
-  that is not certain; a settings change sent meanwhile cannot be reverted.
+  newest report by the node's clock. Their map shows every zone that one of the reports names that may be the newest, marked as
+  not certain if these differ.
 - A viewer's list of system problems that are over is read from the sensors' health reports only. The node's status
   reports are for operators, and the end of a silence would tell when one came. So a viewer reads that no sensor of a node
   was reporting, where an operator reads whether the node itself was silent. For a problem that stands and is about a node or

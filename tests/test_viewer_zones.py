@@ -305,34 +305,123 @@ def mapped(site):
     return {(z["sensor_id"], z["zone"]): z["polygon"][0][0] for z in site.client("operator").get("/api/zones").json()}
 
 
-def test_the_map_shows_the_newest_report_whatever_the_edge_clock_says(site):
-    site.report(60, "Porch", "Drive")
-    site.report(90, "Drive", arrived=50, polygon=[0.2, *SQUARE[1:]])  # masked, and the clock is set back
-    assert mapped(site) == {("a-cam", "Drive"): 0.2}
-    site.report(300, "Drive", arrived=45)  # set back so far that its reports are too old for the map
-    assert mapped(site) == {}
-    site.report(40, "Porch", "Drive")
-    assert mapped(site) == {("a-cam", "Drive"): 0.1, ("a-cam", "Porch"): 0.1}
-    site.report(35)  # all are masked: nothing but the description comes
-    assert mapped(site) == {}
+OTHER = [0.2, *SQUARE[1:]]
+GATE = {"zones": {"a-cam": [{"name": "Gate", "polygon": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]]}]}}
 
 
-def test_a_push_can_be_undone_only_if_the_zones_before_it_are_certain(site):
-    site.status(1)
-    push = {"zones": {"a-cam": [{"name": "Gate", "polygon": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]]}]}}
+def uncertain(site):
+    """What the editor is told, after a check that the server holds to it: a push, a walk test."""
+    said = {z.get("uncertain", False) for z in site.client("operator").get("/api/zones").json()
+            if z["sensor_id"] == "a-cam"}
     admin = site.client("admin")
+    push = admin.post("/api/nodes/pi/settings", json=GATE, headers=H)
+    if push.status_code == 200:
+        site.core.fail_command("pi", push.json()["seq"], "test", site.now)
+    else:
+        assert push.status_code == 409 and "not certain" in push.json()["detail"], push.text
+        assert "Wait for its next report" in push.json()["detail"]
+    walk = admin.post("/api/walktests", json={"node": "pi", "sensor": "a-cam"}, headers=H).status_code
+    if said:
+        assert said == {push.status_code == 409} and walk == (409 if push.status_code == 409 else 200)
+    return push.status_code == 409
 
-    def previous():
-        r = admin.post("/api/nodes/pi/settings", json=push, headers=H)
-        assert r.status_code == 200, r.text
-        (value,) = site.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?",
-                                        (r.json()["seq"],)).fetchone() or (None,)
-        site.core.fail_command("pi", r.json()["seq"], "test", site.now)
-        return value and [z["name"] for z in json.loads(value)["zones"]["a-cam"]]
+
+def previous(site):
+    """The zones that a push saves, to be put back by a revert."""
+    r = site.client("admin").post("/api/nodes/pi/settings", json=GATE, headers=H)
+    assert r.status_code == 200, r.text
+    (value,) = site.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?",
+                                    (r.json()["seq"],)).fetchone() or (None,)
+    site.core.fail_command("pi", r.json()["seq"], "test", site.now)
+    return value and [z["name"] for z in json.loads(value)["zones"]["a-cam"]]
+
+
+def test_a_late_older_report_stops_the_editing_until_the_next_report(site):
     site.report(60, "Porch", "Drive")
-    assert previous() == ["Drive", "Porch"]
-    site.report(90, "Drive", arrived=50)
-    assert previous() is None
+    assert not uncertain(site) and previous(site) == ["Drive", "Porch"]
+    site.report(90, "Drive", arrived=50, polygon=OTHER)
+    assert uncertain(site)
+    assert mapped(site) == {("a-cam", "Drive"): 0.1, ("a-cam", "Porch"): 0.1}, "all, the later stamp wins"
+    site.report(40, "Porch", "Drive")
+    assert not uncertain(site) and previous(site) == ["Drive", "Porch"]
+
+
+def test_a_late_report_that_says_the_same_changes_nothing(site):
+    site.report(60, "Porch", "Drive")
+    site.report(90, "Porch", "Drive", arrived=50)
+    assert not uncertain(site) and previous(site) == ["Drive", "Porch"]
+
+
+@pytest.mark.parametrize("zones,polygon", [(("Porch",), OTHER), (("Porch", "Drive"), SQUARE), ((), SQUARE)])
+def test_any_difference_counts(site, zones, polygon):
+    """A shape, one more zone, none at all."""
+    site.report(60, "Porch")
+    site.report(90, *zones, arrived=50, polygon=polygon)
+    assert uncertain(site) and ("a-cam", "Porch") in mapped(site)
+
+
+def test_a_backlog_in_order_is_uncertain_only_while_it_is_older_than_the_map_shows(site):
+    for minutes in (400, 340, 280):
+        site.report(minutes, "Porch", arrived=10)
+    assert uncertain(site) and mapped(site) == {("a-cam", "Porch"): 0.1}, "a newer one may be on its way"
+    site.report(9, "Porch", "Drive")
+    assert not uncertain(site) and previous(site) == ["Drive", "Porch"]
+
+
+def test_a_clock_that_was_set_back_and_then_corrected(site):
+    site.report(60, "Porch", "Drive")
+    site.report(1500, "Drive", arrived=50)
+    assert uncertain(site), "a day back"
+    site.report(1440, "Drive", arrived=5)
+    assert uncertain(site)
+    site.report(4, "Drive")
+    assert not uncertain(site) and mapped(site) == {("a-cam", "Drive"): 0.1}
+
+
+def test_a_clock_that_stays_a_day_behind_is_never_taken_for_no_zones(site):
+    for minutes in (70, 10):
+        site.report(1440 + minutes, "Porch", arrived=minutes)
+    assert uncertain(site) and mapped(site) == {("a-cam", "Porch"): 0.1}
+
+
+def test_a_camera_that_masks_every_zone_has_none_on_the_map(site):
+    site.report(60, "Porch")
+    site.report(40)
+    assert mapped(site) == {} and not uncertain(site)
+
+
+def test_a_camera_that_is_off_is_not_on_the_map_and_takes_a_push_as_before(site):
+    site.report(200, "Porch")
+    assert mapped(site) == {} and not uncertain(site) and previous(site) is None
+
+
+def test_a_camera_that_is_uncertain_does_not_stop_the_others_or_the_switches(site):
+    site.report(60, "Porch")
+    site.report(60, "Porch", sensor="b-cam")
+    site.report(90, arrived=50)
+    assert uncertain(site)
+    admin = site.client("admin")
+    gate = GATE["zones"]["a-cam"]
+    both = admin.post("/api/nodes/pi/settings", json={"zones": {"a-cam": gate, "b-cam": gate}}, headers=H)
+    assert both.status_code == 409 and "a-cam" in both.json()["detail"] and "b-cam" not in both.json()["detail"]
+    for body in ({"zones": {"b-cam": gate}}, {"adapters": {"a-cam": {"enabled": False}}}):
+        assert admin.post("/api/nodes/pi/settings", json=body, headers=H).status_code == 200
+
+
+@pytest.mark.parametrize("prefix,simulated,stops", [("", False, True), ("sensor.zones", False, True),
+                                                     ("vision.vehicle.entered", False, False), ("", True, False)])
+def test_a_deletion_of_the_newest_report_stops_the_editing(site, prefix, simulated, stops):
+    site.report(100, "Porch")
+    site.report(60, "Porch", "Drive")
+    site.visit(59, "Porch", "t1")
+    site.report(61, sensor="sim-cam")
+    site.core.db.execute("UPDATE events SET synthetic=1 WHERE sensor_id='sim-cam'")
+    site.core.db.commit()
+    site.core.delete_events(site.ago(minutes=30), "admin", since=format_ts(site.ago(minutes=70)),
+                            until=format_ts(site.ago(minutes=50)), prefix=prefix, simulated_only=simulated)
+    assert uncertain(site) is stops
+    site.report(20, "Porch", "Drive")
+    assert not uncertain(site)
 
 
 # -- a deletion that takes the newest report ------------------------------------------------------------------------

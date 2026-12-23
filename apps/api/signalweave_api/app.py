@@ -56,7 +56,7 @@ from signalweave_core.attention import (
 )
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.checklist import checklist
-from signalweave_core.service import TooManyCommands, Unrevertable, sort_key
+from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
 from signalweave_core.suggest import NOTE as SUGGEST_NOTE
@@ -598,9 +598,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if z["node_id"] == node:
                 reported.setdefault(z["sensor_id"], []).append({"name": z["zone"], "polygon": z["polygon"]})
         reported.update({s: zs for s, zs in sent["zones"].items() if s in reported})
-        said = AlertRules(c).zones_described(reference(c))
         for sensor in settings.get("zones", {}):
-            if sensor not in reported or not said[node, sensor][2]:  # none, or not certain which report is the newest
+            if sensor not in reported:
                 return None
             prev.setdefault("zones", {})[sensor] = reported[sensor]
         return None if validate_settings(prev) else prev
@@ -628,7 +627,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.post("/api/nodes/{node}/settings")
     def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
-        Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones."""
+        Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones (409 while it is
+        not certain which it has: what is sent replaces them all)."""
         if not NODE_ID.fullmatch(node) or not c.node_known(node):  # only ids that can hold a command key
             raise HTTPException(404, "unknown node")
         problem = validate_settings(settings)
@@ -640,7 +640,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, "unknown sensor on that node")
         try:
             out = {"seq": c.queue_command(node, settings, now(), who["name"],
-                                          previous=previous_settings(c, node, settings)), "state": "pending"}
+                                          previous=previous_settings(c, node, settings),
+                                          guard=lambda: certain_zones(c, node, settings.get("zones", {}))),
+                   "state": "pending"}
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
         # Only said, never enforced: acting on a report that may be out of date could lock an admin out.
@@ -852,25 +854,33 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     def current_zones(c: CoreService) -> list[dict]:
         # Only the newest report of each camera, and only recent ones: a zone that was removed, masked or
-        # replaced must not linger.
-        since, forgotten = window(c, 2), c.forgotten_nodes()
-        said, latest = AlertRules(c).zones_described(reference(c)), {}
-        for e in c.events("sensor.zones", since=since):
-            stamp, names, _ = said.get((e["node_id"], e["sensor_id"]), ("", (), True))
-            if e["zone"] in names and sort_key(e["timestamp"]) == stamp and e["node_id"] not in forgotten:
-                latest[e["node_id"], e["sensor_id"], e["zone"]] = e
-        out = []
-        for (node, sensor, name), e in sorted(latest.items()):
+        # replaced must not linger. `uncertain`: which report is the newest is not known, so these may not be its zones.
+        forgotten, out = c.forgotten_nodes(), []
+        rows = sorted((node, sensor, e["zone"], certain, e)
+                      for (node, sensor), (zones, certain) in AlertRules(c).zones_described(reference(c)).items()
+                      if node not in forgotten for e in zones)
+        for node, sensor, name, certain, e in rows:
             flat = e["metadata"]["polygon"]
             if len(flat) < 6:
                 continue
             out.append({"node_id": node, "sensor_id": sensor, "zone": name, "described": e["timestamp"],
-                        "polygon": [flat[i:i + 2] for i in range(0, len(flat) - 1, 2)]})
+                        "polygon": [flat[i:i + 2] for i in range(0, len(flat) - 1, 2)],
+                        **({} if certain else {"uncertain": True})})
         return out
+
+    def certain_zones(c: CoreService, node: str, sensors: list[str] | dict) -> None:
+        """409 if it is not certain which zones one of these cameras has now."""
+        said = AlertRules(c).zones_described(reference(c))
+        for sensor in sorted(sensors):
+            if not said.get((node, sensor), ([], True))[1]:
+                raise HTTPException(409, f"It is not certain which zones {node}/{sensor} has now, so they cannot be "
+                                         "changed or tested. Wait for its next report (at most an hour) or restart the "
+                                         "edge, then start again. If this stays, check the node's clock.")
 
     @app.get("/api/zones")
     def zones(who=Depends(operator), c: CoreService = Depends(core)):
-        """Property zones as last reported by each camera. Privacy masks are never reported."""
+        """Property zones as last reported by each camera. Privacy masks are never reported. `uncertain`, only there if
+        true: the camera may have other zones now, and the server refuses to change them."""
         return current_zones(c)
 
     @app.get("/api/zones/presets")
@@ -902,6 +912,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         names = walk_reported(c).get((node, sensor))
         if not names:
             raise HTTPException(404, "that camera reports no zones")
+        certain_zones(c, node, [sensor])
         WalkTests(c).start(node, sensor, names, reference(c), who["name"], now())
         return {"tests": WalkTests(c).results(reference(c), walk_reported(c)), "note": WALK_NOTE,
                 "walk_seconds": WALK_SECONDS}

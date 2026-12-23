@@ -1046,6 +1046,11 @@ who moved where, with a retention, a deletion and an export of its own.
    (422, load it again) instead of leaving a gap in it.
    A deletion that may have taken a zone report (its record says up to when it reached and if it was of another type)
    counts against every report that is not later than it.
+   The operators' map and zone editor use the same candidates. A push replaces every zone of a camera, so it may only
+   start from a set that is certain: the reports that may be the newest agree in every zone and shape, none was deleted
+   after them, and none is over 2 hours old that has only just come. Otherwise `/api/zones` marks the rows `uncertain`,
+   and the API refuses a push of zones and a walk test for that camera (409), checked in the transaction that queues the
+   command. The next report settles it, unless the node's clock was set back: then the clock has to be corrected.
 
 **Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
 owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or

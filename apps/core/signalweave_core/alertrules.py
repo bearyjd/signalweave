@@ -305,29 +305,49 @@ class AlertRules:
                 if parse_ts(received) - parse_ts(latest.received) <= REPORT_LAG \
                         and ts >= sort_key(format_ts(start + REPORT_LAG)) \
                         and not any(stamp < until and (stamp < at or latest.received[:19] <= at[:19])
-                                    for at, until in deleted):
+                                    for at, until, _ in deleted):
                     out |= {(node, sensor, zone) for zone in zones}
         forgotten = self.core.forgotten_nodes()
         return {z for z in out if z[0] not in forgotten}
 
-    def _deleted(self, start: datetime) -> list[tuple[str, str]]:
-        """(when, up to which event time) of the deletions from `start` on that may have taken a zone report. The record
-        names a type only if it is a whole one."""
+    def _deleted(self, start: datetime) -> list[tuple[str, str, bool]]:
+        """(when, up to which event time, whether of simulated events only) of the deletions from `start` on that may
+        have taken a zone report. The record names a type only if it is a whole one."""
         found = [(at, json.loads(detail)) for at, detail in self.db.execute(
             "SELECT at, detail FROM audit WHERE kind='data.deleted' AND at>=?", (format_ts(start)[:19],))]
-        return [(sort_key(at), sort_key(d["until"])) for at, d in found
+        return [(sort_key(at), sort_key(d["until"]), "simulated_only" in d) for at, d in found
                 if d["removed"] and (isinstance(d["prefix"], bool) or d["prefix"] in ZONE_REPORTS)]
 
-    def zones_described(self, now: datetime) -> dict[tuple[str, str], tuple[str, set[str], bool]]:
-        """What each camera says of its zones, for the operators' map and editor: (the stamp of the newest report, its
-        zones, whether that is certain). The newest is chosen as in `zones_shown`: of those that may be, the last to
-        arrive, less the zones that another of them does not name."""
-        out = {}
-        for key, by_time in self._reports(self._zones_from(now)).items():
+    def zones_described(self, now: datetime) -> dict[tuple[str, str], tuple[list[dict], bool]]:
+        """What each camera says of its zones, for the operators' map and editor: (its zone events, whether that is what
+        it has now). A push replaces all zones of a camera, so it may only start from a set that is certain: the reports
+        that may be the newest (as in `zones_shown`) agree in every zone and shape, none may have been deleted after
+        them, and they are not old ones that have only just come. If it is not certain, the events are all that any of
+        them names, each as in the one with the latest stamp. One silent for `REPORT_LAG` by both clocks has none."""
+        start, since = self._zones_from(now), now - REPORT_LAG
+        reports, out = self._reports(start), {}
+        deleted = self._deleted(start) if reports else []
+        for (node, sensor), by_time in reports.items():
             newest = _newest(by_time)
-            stamp, _ = max(newest.items(), key=lambda r: r[1].last)
-            zones = _agreed(newest.values())
-            out[key] = stamp, zones, all(r.zones == zones for r in newest.values())
+            sets: list[dict[str, dict]] = []  # by stamp, the latest last
+            simulated = False
+            for ts in sorted(newest):
+                sets.append({})
+                for body, synthetic in self.db.execute(
+                        "SELECT body, synthetic FROM events WHERE node_id=? AND sensor_id=? AND ts=? "
+                        "AND event_type IN ('sensor.zones', 'sensor.adapter') ORDER BY rowid", (node, sensor, ts)):
+                    event, simulated = json.loads(body), bool(synthetic)
+                    if event["event_type"] == "sensor.zones" and event["zone"]:
+                        sets[-1][event["zone"]] = event
+            shapes = [{zone: e["metadata"]["polygon"] for zone, e in zones.items()} for zones in sets]
+            stamp, latest = max(newest.items(), key=lambda r: r[1].last)
+            recent = parse_ts(max(newest)) >= since
+            came = any(parse_ts(r.received) >= since for r in newest.values())
+            certain = (all(s == shapes[0] for s in shapes) and (recent or not came)
+                       and not any(stamp < until and (stamp < at or latest.received[:19] <= at[:19])
+                                   and (simulated or not only) for at, until, only in deleted))
+            events = {zone: e for zones in sets for zone, e in zones.items()} if recent or came else {}
+            out[node, sensor] = list(events.values()), certain
         return out
 
     def _zones(self, now: datetime, viewer: bool) -> tuple[set[tuple[str, str, str]] | None, set[str]]:
