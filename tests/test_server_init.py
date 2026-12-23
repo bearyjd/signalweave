@@ -332,6 +332,29 @@ def test_json_has_a_closed_schema(tmp_path):
     assert doc["counts"] == {s: sum(c["status"] == s for c in doc["checks"]) for s in si.STATUSES}
 
 
+@pytest.mark.parametrize("extra", [["--timezone", "Invalid/Zone"], ["--retention", "standard=soon"],
+                                   ["--retention", "nothing=5"], ["--profile", "/nowhere/setup.toml"]])
+def test_json_stays_json_when_the_choices_cannot_be_used(tmp_path, extra):
+    h, out = FakeHost(tmp_path), Tty(False)
+    assert si.main(["--check", "--json", "--secrets", str(tmp_path / "s"), *extra], host=h, out=out) == 1
+    doc = json.loads(out.getvalue())
+    assert set(doc) == {"schema", "ok", "counts", "checks", "error"} and doc["ok"] is False and doc["checks"] == []
+    assert doc["counts"] == dict.fromkeys(si.STATUSES, 0) and not any(x in out.getvalue() for x in extra[1:])
+    plain = Tty(False)
+    assert si.main(["--check", "--secrets", str(tmp_path / "s"), *extra], host=h, out=plain) == 1
+    assert plain.getvalue() == doc["error"] + "\n"
+
+
+@needs_openssl
+def test_a_full_stack_whose_edge_does_not_run_is_not_a_success(tmp_path):
+    h = FakeHost(tmp_path)
+    run = h.run
+    h.run = lambda cmd, *a, **kw: (0, "") if any("service=edge" in x for x in cmd) else run(cmd, *a, **kw)
+    code, text = init_cli(h, tmp_path, "--stack", "full")
+    assert code == 1 and "the edge beside it does not" in text and "SignalWeave is running" not in text
+    assert init_cli(h, tmp_path)[0] == 0
+
+
 def test_every_failing_or_warning_wording_has_one_fix_step_and_no_placeholder():
     for cid, per in si.MESSAGES.items():
         assert set(per) <= set(si.STATUSES)
