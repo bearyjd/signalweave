@@ -19,7 +19,13 @@ def installer(tmp_path, monkeypatch):
     import pi_install as pi
 
     calls = []
-    monkeypatch.setattr(pi, "systemctl", lambda *args: calls.append(args))
+    home = tmp_path / ".local/share/signalweave/sample"
+
+    def systemctl(*args):
+        calls.append(args)
+        if args[0] in ("restart", "start", "enable") and (home / "current").exists():
+            pi.replace(home / pi.STARTED, pi.fingerprint(home).encode())  # as `run` does
+    monkeypatch.setattr(pi, "systemctl", systemctl)
     monkeypatch.setattr(pi.time, "sleep", lambda seconds: None)
     keys = tmp_path / "keys"
     keys.mkdir()
@@ -295,7 +301,7 @@ def test_remove_keeps_unconfirmed_events_unless_told(installer):
     calls.clear()
     with pytest.raises(pi.Undelivered, match="1 events"):
         pi.install(args)
-    assert root.is_dir() and unit.exists() and not calls
+    assert root.is_dir() and unit.exists() and {c[0] for c in calls} <= {"start"}
     with sqlite3.connect(root / "spool.db") as db:
         db.execute("UPDATE spool SET sent=1")
     db.close()
@@ -305,6 +311,11 @@ def test_remove_keeps_unconfirmed_events_unless_told(installer):
     with pytest.raises(pi.Undelivered, match="1 events"):
         pi.install(args)
     assert root.is_dir() and calls[-1] == ("start", unit.name)
+    calls.clear()  # cut off while it was stopped: started again, or it could never deliver
+    pi.systemctl = stop
+    with pytest.raises(pi.Undelivered):
+        pi.install(args)
+    assert ("start", unit.name) in calls
     pi.systemctl = stop
     args.discard = True
     assert pi.install(args)["removed"] and not root.exists() and not unit.exists()
@@ -326,7 +337,6 @@ def test_changed_credentials_need_a_word(installer):
     with pytest.raises(ValueError, match="--stage-only"):
         pi.install(args)
     args.stage_only = False
-    pi.started_at = lambda service: pi.time.time() - 60  # the running process has the old one
     calls.clear()
     pi.install(args)
     assert ("restart", "signalweave-edge-sample.service") in calls
@@ -441,11 +451,51 @@ def test_a_sensor_change_that_was_cut_off(installer, monkeypatch):
     assert (root / "edge.toml").read_bytes() == kept
     monkeypatch.setattr(pi, "validate", check)
     pi.install(args)
-    monkeypatch.setattr(pi, "started_at", lambda service: pi.time.time() - 60)  # as if killed before the restart
+    (root / pi.STARTED).write_text("something else")  # as if killed before the restart
+    calls.clear()
+    pi.install(args)  # finished, and no complaint that it is gone
+    assert ("restart", "signalweave-edge-sample.service") in calls
     calls.clear()
     with pytest.raises(ValueError, match="no sensor 'wx'"):
         pi.install(args)
-    assert ("restart", "signalweave-edge-sample.service") in calls
+    args.words = ["use", "sdr", "sdr"]
+    monkeypatch.setattr(pi, "validate", lambda *a: (_ for _ in ()).throw(pi.BadConfig("no")))
+    with pytest.raises(pi.BadConfig):
+        pi.install(args)
+    assert not calls  # a refused change does not disturb the running node
+
+
+def test_a_preparation_that_was_cut_off_is_done_again(installer):
+    pi, args, root, calls = installer
+    pi.install(args)
+    (root / "releases/v1/runtime.json").unlink()
+    (root / "releases/v1/half").touch()
+    active(pi, args)
+    assert not (root / "releases/v1/half").exists()
+    (root / "releases/v1/runtime.json").unlink()  # the active one is damaged: never deleted
+    with pytest.raises(OSError):
+        pi.install(args)
+    assert (root / "releases/v1").is_dir()
+
+
+def test_a_prepared_version_gives_the_active_one_no_key(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    (args.credentials / "sample.key").write_text("k" * 64)
+    args.release, args.stage_only = "v2", True
+    pi.install(args)
+    assert not (root / "command.key").exists()
+    active(pi, args)
+    assert (root / "command.key").exists()
+
+
+def test_the_camera_packages_need_a_newer_python(installer, monkeypatch):
+    pi, args, root, calls = installer
+    args.python, args.vision = None, True
+    monkeypatch.setattr(pi.sys, "version_info", (3, 11, 2))
+    assert any(state == "stop" and "--vision" in do for state, _, do in pi.check(args))
+    args.vision = False
+    assert not any("camera" in text for _, text, _ in pi.check(args))
 
 
 def test_a_bad_file_does_not_stop_the_running_node(installer):

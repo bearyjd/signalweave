@@ -868,7 +868,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                       f"-p {cfg.project} -f compose.secure.yml --profile {cfg.profile} restart\n")
             return 1
     elif due.exists():  # a broker that ran already would refuse them
-        again = compose(host, eng, cfg, "restart", "mqtt", env=env)
+        broker = container_id(host, eng[0], "mqtt", cfg.project)  # not by compose, which hides a failure
+        again = host.run([eng[0], "restart", broker], timeout=120) if broker else None
         if not again or again[0] != 0:
             out.write("The new accounts were made, but the broker did not restart, so it refuses them. Restart it: "
                       f"podman-compose --env-file {shlex.quote(str(cfg.env_path.absolute()))} "

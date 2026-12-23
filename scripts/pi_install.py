@@ -40,6 +40,7 @@ NEEDS = ("attrs", "jsonschema", "jsonschema-specifications", "paho-mqtt", "refer
 VISION = ("flatbuffers", "numpy", "onnxruntime", "opencv-python-headless", "packaging", "protobuf")
 MODEL = "yolox_nano.onnx"
 NOT_CONNECTED = 3  # exit status: installed and running, but the server has not confirmed an event yet
+STARTED = "started-with"  # the fingerprint of what the running process was started with
 RAN = "ran"  # an empty file in each version that has been active
 DELIVERY_S = 60
 SENSOR_S = 10
@@ -240,6 +241,9 @@ def stage(root, args):
     wanted = packages(args)
     if wanted:
         cfg["packages"] = hashlib.sha256(wanted.encode()).hexdigest()
+    if dest.is_dir() and not (dest / "runtime.json").exists() and args.release not in (
+            selected(root, "current"), selected(root, "previous")):
+        shutil.rmtree(dest)  # a preparation that was cut off: that file is written last
     if dest.exists():
         if json.loads((dest / "runtime.json").read_text()) != cfg:
             raise ValueError("release already exists with different content or settings")
@@ -310,6 +314,9 @@ def check(args, cafile=None):
         out.append(("ok" if good else otherwise, text, "" if good else do))
     item(sys.version_info >= (3, 11), f"Python {platform.python_version()}", "Python 3.11 or later is needed: use "
          "Raspberry Pi OS of 2023 (Bookworm) or later")
+    if args.vision and not args.python:
+        item(sys.version_info >= (3, 12), "Python for the camera packages", "they need Python 3.12 or later, which is "
+             "in Raspberry Pi OS of 2025 (Trixie). Without --vision this Pi can be a node for the other sensors")
     item(quiet("systemctl", "--user", "show-environment")[0] == 0, "service manager for this account",
          "sign in over SSH as the account itself, not through su or sudo")
     if not args.python:
@@ -382,17 +389,26 @@ def started_at(service):
     return float(said[1:]) if re.fullmatch(r"@[0-9]+", said) else None
 
 
-def outdated(root, service):
-    """Whether a file that the node reads at its start is newer than the running process, as after a command that was
-    cut off."""
-    began = started_at(service)
-    return began is not None and any((root / name).is_file() and (root / name).stat().st_mtime >= began + 1
-                                     for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key"))
+def fingerprint(root):
+    """Of the active version and everything else that the node reads at its start."""
+    parts = [str(selected(root, "current")).encode()]
+    for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key"):
+        parts.append((root / name).read_bytes() if (root / name).is_file() else b"")
+    return hashlib.sha256(b"".join(hashlib.sha256(part).digest() for part in parts)).hexdigest()
+
+
+def outdated(root):
+    """Whether the process was started with something else than what is there now, as after a command that was cut off.
+    `run` keeps the mark; a version from before that keeps none, and is started once more."""
+    try:
+        return (root / STARTED).read_text() != fingerprint(root)
+    except OSError:
+        return True
 
 
 def confirmed_since(root, since):
-    """Whether the server has stored an event that was sent after `since`. A refused event is finished too, but is no
-    proof; versions before 2026-12 kept no outcome."""
+    """Whether the server said that it has an event that was sent after `since`. A refused event is finished too, but
+    proves nothing; versions before 2026-12 kept no outcome."""
     with contextlib.closing(sqlite3.connect(f"{(root / 'spool.db').as_uri()}?mode=ro", uri=True, timeout=10)) as db:
         return db.execute("SELECT 1 FROM spool WHERE sent=1 AND published_at>=? AND COALESCE(outcome, 'accepted') IN "
                           "('accepted', 'duplicate') LIMIT 1", (since,)).fetchone() is not None
@@ -501,17 +517,22 @@ def change_sensor(root, node, service, words, settings):
         return done.stdout.rstrip()
     if words == ["list"]:
         return firstrun()
-    if outdated(root, service):  # an earlier change was cut off before the restart
+    since, done = time.time(), False
+    if outdated(root):  # an earlier change was cut off before the restart
         validate(root, current, node)
         restart(service)
-    before, since = config.read_bytes(), time.time()
+        done = words[0] == "remove" and words[1] not in {a["id"] for a in configured(root)}
+    before, tried = config.read_bytes(), False
     try:
-        firstrun()
-        validate(root, current, node)
-        restart(service)
+        if not done:
+            firstrun()
+            validate(root, current, node)
+            tried = True
+            restart(service)
     except BaseException:
         if config.read_bytes() != before:
             replace(config, before)
+        if tried:
             restart(service)
         raise
     time.sleep(SENSOR_S)  # a device that is not there is noticed when it is first used
@@ -530,7 +551,13 @@ def remove(root, service, path, discard):
         aside = len(list(root.glob("spool.db.damaged-*")))
         kept = f" and {aside} damaged queue files are kept" if aside else ""
         return "" if not waiting and not aside else f"{waiting} events are not confirmed by the server{kept}"
-    ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
+
+    def start():  # so that it can deliver them
+        if path.exists():
+            with contextlib.suppress(subprocess.CalledProcessError):
+                systemctl("start", service)
+    if not discard and left():
+        start()
     for _ in range(5):  # a running node often has an event or two on their way
         if discard or not left():
             break
@@ -540,8 +567,8 @@ def remove(root, service, path, discard):
         if not why and path.exists():
             systemctl("stop", service)  # only now nothing can be added any more
             why = left()
-            if why and ran:
-                systemctl("start", service)
+            if why:
+                start()
         if why:
             raise Undelivered(f"{why}. Bring the server back and try again, or add --discard to delete them")
     if path.exists():
@@ -594,6 +621,7 @@ def install(args):
             raise ValueError("no active release")
         validate(root, current, node)
         python, env = runtime(root, current, node)
+        replace(root / STARTED, fingerprint(root).encode())
         os.chdir(root)
         os.execve(python, [python, "-P", "-m", "signalweave_edge.main", str(root / "edge.toml")], env)
     with (root / "install.lock").open("a") as lock:
@@ -641,8 +669,8 @@ def install(args):
                                          "node, add --replace-credentials")
                     if changed and args.stage_only:
                         raise ValueError("--replace-credentials cannot be combined with --stage-only")
-                    if changed or not local.exists():
-                        material[local] = data
+                    if changed or not local.exists() and not (old and args.stage_only):
+                        material[local] = data  # a prepared version gives the active one no key
                 elif not local.is_file():
                     raise ValueError("first install requires enrollment")
             if material:
@@ -682,7 +710,7 @@ def install(args):
                 replace(path, unit(node).encode())
             systemctl("daemon-reload")
             ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
-            fresh = old != target or not ran or outdated(root, service)
+            fresh = old != target or not ran or outdated(root)
             if old != target:
                 switched = True
                 point(root, "current", target)
@@ -797,7 +825,8 @@ def main():
                                    "--no-pager", "-n", str(args.lines), *follow]).returncode
         got = install(args)
         print(json.dumps(got) if args.json else said(args.action, got))
-        silent = "release" in got and not got.get("restarted", True) and (got["confirmed_s_ago"] or 1e9) > 2 * QUIET_S
+        age = got.get("confirmed_s_ago")
+        silent = got.get("restarted") is False and (age is None or age > 2 * QUIET_S)
         if got.get("not_connected") or silent:
             return NOT_CONNECTED
         return 0 if got.get("ok", True) else 1

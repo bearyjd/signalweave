@@ -410,3 +410,14 @@ def test_a_node_that_described_no_sensor(core):
     step = got(core)[1]
     assert step["step"] == "real_sensor"
     assert step["command"] == "python3 scripts/pi_deploy.py sensor list --host user@pi"
+
+
+def test_the_last_simulated_sensor_of_a_node_is_not_removed_alone(core):
+    now = datetime.now(timezone.utc)
+    put(core, "shed-gps", "gps.fix", {"fix": "3d"}, node="shed")
+    put(core, "porch-wx", "sensor.adapter", {"adapter": "sim-weather", "synthetic": True}, at=now, synthetic=True)
+    put(core, "porch-wx", "weather.observation", {"temp_c": 1.0}, at=now, synthetic=True)
+    core.set_retention({"standard": 30}, now, "ann")
+    step = got(core)[1]
+    assert step["step"] == "simulated_data"
+    assert step["command"] == "python3 scripts/pi_deploy.py remove --node porch --host user@pi"

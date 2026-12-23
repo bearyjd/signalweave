@@ -40,7 +40,7 @@ On **Ubuntu** also do [the one step for the broker](DEPLOYMENT.md#ubuntu-hosts-a
 or the broker cannot be stopped.
 
 **Pi:** Raspberry Pi OS, 64-bit, 2023 (Bookworm) or later. Turn SSH on in Raspberry Pi Imager when you write the card. It needs
-about 300 MB of free space, or 1 GB with a camera, and internet access while it is installed (without it, see
+about 300 MB of free space, or 1 GB with a camera (which needs the 2025 system, Trixie, or later), and internet access while it is installed (without it, see
 [A Pi without internet](#a-pi-without-internet)).
 
 **Network:** give both a fixed address in your router. The server's address is written into its certificate and into each
@@ -218,7 +218,8 @@ never runs without it. The corners are parts of the width and height, from the t
     --set 'masks=[{"name": "neighbour", "polygon": [[0,0], [0.2,0], [0.2,1], [0,1]]}]'
 ```
 
-Later switches of this camera keep its masks and zones. Check the result on the dashboard's preview.
+Later switches of this camera keep its masks and zones. The dashboard cannot show the picture of a camera on another machine, so
+check a mask by walking through the masked part: nothing may be counted.
 
 ## 6. Look after it
 
@@ -255,10 +256,11 @@ changes nothing, and running it again after it was cut off finishes it.
 
 `server_upkeep.py backup` writes a directory below `backups/` with the events, the accounts and all secrets. Copy it to
 another disk and protect it like the server itself. [Restoring](DEPLOYMENT.md#restore) is in the reference; try it once before
-you need it. The only thing on a Pi worth keeping is `edge.toml`, if you changed it:
+you need it. On a Pi, `edge.toml` has the sensors, and `remote.json` what was changed from the dashboard, if anything was:
 
 ```sh
-scp user@192.168.1.60:.local/share/signalweave/porch/edge.toml porch-edge.toml
+scp user@192.168.1.60:.local/share/signalweave/porch/edge.toml .
+scp user@192.168.1.60:.local/share/signalweave/porch/remote.json .      # "No such file" if nothing was
 ```
 
 ### After a power cut
@@ -324,7 +326,7 @@ The node keeps a copy of the installer, so the Pi can be looked after without th
 
 ```sh
 cd ~/.local/share/signalweave/porch
-python3 -I current/scripts/pi_install.py status        # also: logs, sensor, rollback, remove
+python3 -I current/scripts/pi_install.py status --node porch    # also: logs, sensor, rollback, remove
 ```
 
 | File | What it is |
@@ -333,6 +335,7 @@ python3 -I current/scripts/pi_install.py status        # also: logs, sensor, rol
 | `spool.db` and the files beside it | events and counters: do not delete them |
 | `releases/`, `current`, `previous` | the installed versions |
 | `mqtt.password`, `command.key` | this node's secrets |
+| `remote.json` | what was changed from the dashboard |
 
 ## 8. Remove it
 

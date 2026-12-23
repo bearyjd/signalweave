@@ -123,7 +123,7 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
         had = tomllib.loads(body)["adapter"][0]
     except tomllib.TOMLDecodeError as exc:
         raise FirstRunError(f"the block of {sensor_id} is not valid TOML ({exc}); nothing was written") from None
-    keep = {"camera": ("zones", "masks"), "sim-vision": ("masks",)}.get(kind, ())
+    keep = ("zones", "masks") if kind in ("camera", "sim-vision") else ()
     merged = {**PRESETS.get(kind, {}), **{k: had[k] for k in keep if k in had}, **(settings or {})}
     trailing = body[len(body.rstrip("\n")):]  # keep the blank line before the next block
     chunks[found[0]] = block(kind, sensor_id, merged) + trailing + tail

@@ -118,6 +118,10 @@ def _next_simulated(c, sensors: list[dict], n: int, first: str, last: str, tz: t
             if s["type"] == "camera" and any(o["real"] and o["node"] == s["node"] and o["type"] == "camera"
                                              for o in sensors):  # `use` takes the first camera of the computer
                 how += " (another camera there is real already, so add --set source=1, or the number of this one)"
+        elif not any(o["node"] == s["node"] and o is not s for o in sensors):
+            return {"text": f"{s['node']} has only the simulated sensor {s['id']}. Give it a real one, or remove the "
+                            f"node: run this in the server's SignalWeave folder, with your Pi's address for {PI}.",
+                    "command": f"python3 scripts/pi_deploy.py remove --node {s['node']} --host {PI}"}
         else:
             command, how = _sensor(s["node"], f"remove {s['id']}"), "It has no real type, so remove it"
         return {"text": f"The sensor {s['id']} on {s['node']} is still simulated. {how}: run this in the server's "

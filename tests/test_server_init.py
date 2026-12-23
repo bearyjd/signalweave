@@ -82,6 +82,8 @@ class FakeHost(si.Host):
             return (0, "known\n") if cmd[-1] in self.image_zones else (1, "")
         if c.startswith("podman image inspect"):
             return 0, "{}"
+        if c.startswith("podman restart"):
+            return 0, ""
         if c.startswith("podman inspect"):
             return 0, "healthy\n"
         if "signalweave_api.users add" in c:
@@ -516,15 +518,15 @@ def test_a_node_added_to_a_running_server_can_sign_in(tmp_path):
     h = FakeHost(tmp_path)
 
     def restarts():
-        return [a[-2:] for a in h.argv if a[0] == "podman-compose" and "restart" in a]
+        return [a for a in h.argv if a[:2] == ["podman", "restart"]]
     init_cli(h, tmp_path)
     assert restarts() == []  # it had not run before
     code, text = init_cli(h, tmp_path, "--node", "shed")
-    assert code == 0 and "new node accounts:        shed" in text and restarts() == [["restart", "mqtt"]]
+    assert code == 0 and "new node accounts:        shed" in text and len(restarts()) == 1
     code, text = init_cli(h, tmp_path, "--node", "shed")
     assert code == 0 and "new node accounts" not in text and len(restarts()) == 1
     run = h.run
-    h.run = lambda cmd, *a, **kw: (1, "") if cmd[-2:] == ["restart", "mqtt"] else run(cmd, *a, **kw)
+    h.run = lambda cmd, *a, **kw: (1, "") if cmd[:2] == ["podman", "restart"] else run(cmd, *a, **kw)
     code, text = init_cli(h, tmp_path, "--node", "attic")
     assert code == 1 and "the broker did not restart" in text and "SignalWeave is running" not in text
     h.run = run
