@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import json
 import secrets
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 from zoneinfo import ZoneInfo
 
 from signalweave_events import format_ts, parse_ts
@@ -237,6 +238,17 @@ class AlertRules:
         self._change(wall, change)
 
     # -- zones -----------------------------------------------------------------------------------------
+    @contextmanager
+    def _one_state(self) -> Iterator[None]:
+        """Several reads that see one state: a deletion between them would leave reports without the note that they are
+        gone. Within a transaction of the caller (a push has the write lock) that one is used."""
+        if self.db.in_transaction:
+            yield
+            return
+        with self.db:
+            self.core.storage.begin_snapshot()
+            yield
+
     def _reports(self, start: datetime, *, arrived: bool = False) -> dict[tuple[str, str], dict[str, _Report]]:
         """What each (node, sensor) said of its zones from `start` on (by core's clock if `arrived`), by the time the
         edge stamped it with. A camera with every zone masked sends no zone report at all, only its hourly
@@ -289,6 +301,11 @@ class AlertRules:
         return out
 
     def zones_shown(self, now: datetime) -> set[tuple[str, str, str]]:
+        """See `_zones_shown`."""
+        with self._one_state():
+            return self._zones_shown(now)
+
+    def _zones_shown(self, now: datetime) -> set[tuple[str, str, str]]:
         """(node, sensor, zone) whose events a viewer may know of: stricter than `zones_in_use`, because a masked zone
         must not come back when the edge's clock was set, or when what it had kept arrives late. Only the order in which
         core received the reports counts. After one that does not name the zone (or may not have: one that is gone) the
@@ -343,6 +360,11 @@ class AlertRules:
             "SELECT detail FROM audit WHERE kind='defer.future_timestamp' AND at>=?", (format_ts(start)[:19],))}
 
     def zones_described(self, now: datetime) -> dict[tuple[str, str], tuple[list[dict], bool]]:
+        """See `_zones_described`."""
+        with self._one_state():
+            return self._zones_described(now)
+
+    def _zones_described(self, now: datetime) -> dict[tuple[str, str], tuple[list[dict], bool]]:
         """What each camera says of its zones, for the operators' map and editor: (its zone events, whether that is what
         it has now). A push replaces all zones of a camera, so it may only start from a set that is certain. A report
         settles it if it came when it was made (it has the latest stamp, core received it within `LIVE` of that, and the

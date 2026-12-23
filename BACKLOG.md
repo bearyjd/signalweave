@@ -943,6 +943,8 @@
 - Limit: when simulated reports were deleted, a time in which the server received nothing is listed in the alert history as each real node's own silence.
 - [ ] An alert history that a viewer has open keeps what it listed of a zone that is masked since, until it is loaded again, if a rule for any zone matched it
   (the server no longer sends it).
+- [ ] `tests/test_server_upkeep.py` forks the test process for its container steps; with threads left by other tests in the same run Python warns of a
+  possible deadlock (none seen).
 - Limit: a switch of an alert rule can undo an edit saved just before, if a poll from before the edit is answered after it and the refresh fails.
 - Limit: when answers overlap while the server's clock is corrected near midnight, History can open on yesterday until the next answer.
 - [x] Fourth outside review: after a deletion or a sweep that took zone reports, a late one no longer counts as a camera's first (list `zone_reports_gone`, per

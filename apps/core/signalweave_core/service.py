@@ -338,8 +338,11 @@ class CoreService:
         return self.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
 
     def _put_gone(self, gone: dict) -> None:
-        """An arrival number is never above the last one in use, because SQLite gives the numbers above it again."""
-        top, every = self._top(), gone["every"]
+        """On SQLite an arrival number here is never above the last one in use, because it gives the numbers above it
+        again. PostgreSQL does not, and there the full number tells a reader that has just read those reports, without
+        a snapshot, that they are gone."""
+        every = gone["every"]
+        top = self._top() if self.storage.name == "sqlite" else sys.maxsize
         sensors = {(node, sensor): min(row, top) for node, sensor, row in gone["sensors"]}
         if len(sensors) > MAX_GONE:
             every, sensors = max(every or 0, *sensors.values()), {}

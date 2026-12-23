@@ -250,9 +250,37 @@ def test_very_many_sensors_with_missing_reports_are_kept_as_one_entry_for_all(co
         report(core, at(minutes=n), "Porch", sensor=f"{n}-cam")
     core.delete_events(at(minutes=4), "admin", since="2026-03-11T11:00:00Z", until="2026-03-11T13:00:00Z")
     (value,) = core.db.execute("SELECT value FROM settings WHERE key='zone_reports_gone'").fetchone()
-    assert json.loads(value) == {"every": 0, "sensors": []}  # no event is left: any later one is above it
+    assert json.loads(value) == {"every": 0 if core.storage.name == "sqlite" else 6, "sensors": []}
     report(core, at(minutes=5), "Porch")
     assert AlertRules(core).zones_shown(at(minutes=6)) == set()
+
+
+@pytest.mark.parametrize("read", ["zones_shown", "zones_described"])
+def test_a_deletion_while_the_reports_are_read_does_not_bring_a_masked_zone_back(tmp_path, monkeypatch, read):
+    """The API reads while another connection deletes: what is read is the state before or after, never of both."""
+    core, api = CoreService(str(tmp_path / "core.db")), CoreService(str(tmp_path / "core.db"), backfill=False)
+    try:
+        entered(core, at(minutes=-1))
+        for m in range(0, 126, 25):
+            report(core, at(minutes=m), "Porch")
+        now, real = at(minutes=131), AlertRules._reports
+
+        def reports(self, *args, **kw):
+            out = real(self, *args, **kw)
+            if self.core is api:
+                report(core, at(minutes=130))  # Porch is masked
+                core.delete_events(now, "admin", since=format_ts(NOW), until=format_ts(now), prefix="sensor.")
+            return out
+        before = getattr(AlertRules(api), read)(now)
+        monkeypatch.setattr(AlertRules, "_reports", reports)
+        during = getattr(AlertRules(api), read)(now)
+        monkeypatch.setattr(AlertRules, "_reports", real)
+        after = getattr(AlertRules(api), read)(now)
+        assert before != after and during in (before, after)
+        assert not api.db.in_transaction
+    finally:
+        api.close()
+        core.close()
 
 
 @pytest.mark.parametrize("kind", ["vision.vehicle.entered", "presence.enrolled_device"])
