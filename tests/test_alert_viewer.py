@@ -307,6 +307,74 @@ def test_no_masked_zone_is_shown_once_a_report_from_after_the_mask_has_come(seed
         core.close()
 
 
+# -- what an operator may start an edit from ------------------------------------------------------------------------
+def described(core, now, node="pi"):
+    """(names of the zones on the map, whether that is what the camera has)"""
+    zones, certain = AlertRules(core).zones_described(now)[node, "a-cam"]
+    return sorted(z["zone"] for z in zones), certain
+
+
+@pytest.mark.parametrize("ahead,certain", [(300, True), (301, False)])
+def test_a_clock_that_was_ahead_makes_the_next_change_wait_for_two_hours(core, ahead, certain):
+    report(core, at(seconds=ahead), "Porch", arrived=NOW)
+    report(core, at(minutes=10), "Drive")
+    assert described(core, at(minutes=11)) == (["Drive"] if certain else ["Drive", "Porch"], certain)
+    for minutes in (70, 130):
+        assert described(core, at(minutes=minutes - 1))[1] is certain
+        report(core, at(minutes=minutes), "Drive")
+    assert described(core, at(minutes=131)) == (["Drive"], True)
+
+
+@pytest.mark.parametrize("node", ["pi", "n" * 70])
+def test_so_does_an_event_that_core_put_off(core, node):
+    e = make_event(event_type="sensor.health", when=at(hours=2), sensor_id="a-cam", node_id=node, adapter="test",
+                   synthetic=False, retention_category="standard", metadata={"state": "ok"})
+    report(core, at(minutes=-20), "Porch", node=node)
+    assert core.ingest(json.dumps(e.to_dict()), NOW) == "deferred"
+    report(core, at(minutes=1), "Drive", node=node)
+    assert described(core, at(minutes=2), node) == (["Drive", "Porch"], False)
+
+
+@pytest.mark.parametrize("late,certain", [(300, True), (301, False)])
+def test_a_report_settles_it_only_if_it_came_when_it_was_made(core, late, certain):
+    report(core, at(hours=-1), "Porch")
+    report(core, NOW, "Drive", arrived=at(seconds=late))
+    assert described(core, at(minutes=10))[1] is certain
+
+
+@pytest.mark.parametrize("seconds,names", [(0, ["Porch"]), (1, [])])
+def test_the_map_forgets_a_camera_after_two_hours(core, seconds, names):
+    report(core, NOW, "Porch")
+    assert described(core, at(hours=2, seconds=seconds)) == (names, True)
+
+
+@pytest.mark.parametrize("before,names", [(0, ["Drive", "Gate"]), (1, ["Gate"])])
+def test_an_uncertain_map_shows_the_last_two_hours_of_reports_and_the_one_with_the_latest_stamp(core, before, names):
+    report(core, at(minutes=1), "Hall")
+    report(core, at(hours=-6), "Drive", arrived=at(hours=1, seconds=-before))
+    report(core, at(hours=-5), "Gate", arrived=at(hours=3))
+    assert described(core, at(hours=3)) == (sorted([*names, "Hall"]), False)
+
+
+def test_what_was_stored_last_does_not_settle_it_if_the_report_after_it_was_deleted(core):
+    report(core, NOW)
+    report(core, at(minutes=5), "Porch")
+    core.delete_events(at(minutes=6), "admin", since="2026-03-11T12:05:00Z", until="2026-03-11T12:06:00Z")
+    assert described(core, at(minutes=7)) == ([], False)
+
+
+def test_a_sensor_without_a_health_report_does_not_make_a_viewers_alert_real(core):
+    for m in range(-60, -29, 5):
+        store(core, "sensor.health", at(minutes=m), sensor="b-cam", state="ok")
+    core.db.execute("UPDATE events SET synthetic=1")
+    core.db.commit()
+    entered(core, at(minutes=-30), None)
+    AlertRules(core).save(SYSTEM, NOW, NOW, "op")
+    for viewer, simulated in ((True, 1), (False, 0)):
+        [alert] = AlertRules(core).current(NOW, UTC, viewer=viewer, hidden=HIDDEN if viewer else ())["alerts"]
+        assert (alert["count"], alert["simulated"]) == (1, simulated)
+
+
 # -- what only status reports tell ---------------------------------------------------------------------------------
 def status(core, when, node="pi", **kw):
     store(core, "node.status", when, node=node, sensor=f"{node}-supervisor", retention="short", remote_settings=False,
