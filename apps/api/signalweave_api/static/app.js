@@ -16,7 +16,8 @@ let me = null, tab = "Overview", timer = null, poll = null;
 let session = 0, shown = 0;  // bumped at each sign-out and each tab shown, so older work can tell it is stale
 
 // Times are shown in the site's time zone, or in UTC if the viewer asks for it (a choice kept in the address).
-let utcTimes = false, clockSkew = 0;  // clockSkew: the server's clock minus this browser's, from its answers
+let utcTimes = false;
+let clockSkew = 0, clockAsked = 0;  // the server's clock minus this browser's, and when the newest answer that told it was asked for
 const shownZone = () => (utcTimes ? "UTC" : me?.timezone || "UTC");
 const zoneArg = () => (utcTimes ? "&tz=UTC" : "");
 const serverNow = () => Date.now() + clockSkew;
@@ -38,12 +39,15 @@ function refusal(r, body) {
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
 async function api(path, { as, ...options } = {}) {
-  const mine = session;
+  const mine = session, asked = performance.now();
   try {
     const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
     const at = Date.parse(r.headers.get("date"));  // to the second
-    if (at) clockSkew = Math.abs(at - Date.now()) > 2000 ? at - Date.now() : 0;
+    if (at && asked >= clockAsked) {  // an answer that a newer one overtook may be from before the server's clock was set
+      clockAsked = asked;
+      clockSkew = skewAfter(clockSkew, at, Date.now(), performance.now() - asked);
+    }
     // every response body is read: an unread one leaves the request open in the browser
     if (r.status === 401 && path !== "/api/login") { await r.text(); if (mine === session) showLogin(); throw new SignedOut(); }
     if (!r.ok) throw new LoadError(refusal(r, await r.json().catch(() => ({}))));

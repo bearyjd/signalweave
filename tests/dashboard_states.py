@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from email.utils import formatdate
 from pathlib import Path
 
 PASSWORD = "correct horse battery"
@@ -267,6 +268,44 @@ def late_answers(page) -> None:
     page.wait_for_function("() => !document.querySelector('#attention').textContent.includes('In maintenance')")
 
 
+def server_time(page) -> None:
+    """The page's idea of the server's time, from the times the answers are stamped with (made up here)."""
+    midnight = 1_800_057_600  # 2027-01-16 00:00:00 UTC
+    held = hold(page, "**/api/range?**")
+    # nothing else may tell the time meanwhile
+    page.evaluate("() => { clearInterval(timer); clearInterval(alertTimer); clearTimeout(frTimer); }")
+    page.wait_for_timeout(1000)
+
+    def ask() -> None:
+        n = len(held)
+        page.evaluate("() => { api('/api/range?'); }")
+        came(page, held, n + 1)
+
+    def stamped(route, at: int) -> float:
+        """Seconds after midnight on the page's clock, once this answer is in."""
+        route.fulfill(content_type="application/json", body="{}", headers={"date": formatdate(at, usegmt=True)})
+        page.wait_for_timeout(100)
+        return round(page.evaluate("() => serverNow()") / 1000 - midnight, 1)
+
+    ask()
+    late = held[-1]
+    ask()
+    now = stamped(held[-1], midnight + 12)
+    check("server time: it follows the server's clock", 11 <= now <= 15, now)
+    now = stamped(late, midnight - 3)
+    check("server time: an answer overtaken by a newer one does not turn it back over midnight", now >= 11, now)
+    ask()
+    page.wait_for_timeout(4000)
+    now = stamped(held[-1], midnight + int(now))
+    check("server time: a slow answer does not turn it back", now >= 15, now)
+    ask()
+    now = stamped(held[-1], midnight - 3600)
+    check("server time: a clock that was set back is followed", -3602 <= now <= -3597, now)
+    page.unroute("**/api/range?**")
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
+
+
 NOT_STORED = "No arrivals are stored for the last 90 days."
 
 
@@ -320,6 +359,7 @@ def simulated(page, shot) -> None:
     below_banners(page)
     quiet_form(page)
     late_answers(page)
+    server_time(page)
 
 
 def real(page, shot) -> None:
