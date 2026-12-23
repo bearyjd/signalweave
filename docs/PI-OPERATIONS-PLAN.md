@@ -12,7 +12,8 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
   third-party payload decoding, saved camera frames, identifying datasets or links between unknown devices
   and people. Preserve masking, consent, withdrawal, deletion, audit and restart protections.
 - Keep alerts in the authenticated dashboard. Provide configurable local rules, quiet hours, grouping,
-  cooldowns, clear and maintenance behavior. No cloud delivery. LAN discovery is opt-in and cannot grant trust.
+  cooldowns, clear and maintenance behavior. No cloud delivery. (Since 2026-12-23 delivery on the site's own network is
+  approved, off by default, and not built: [limits](../ROADMAP.md#limits-for-alerts-outside-the-dashboard).) LAN discovery is opt-in and cannot grant trust.
 - An administrator provisions each node through an already authenticated SSH connection. Keep the CA key
   and other clients' credentials off the node. Use per-node MQTT TLS accounts, manual broker fallback,
   explicit node replacement and revocation. Remote settings remain opt-in. No anonymous pairing endpoint.
@@ -41,7 +42,8 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
   copies, revoked credentials, duplicate identity, process death, invalid config exit 78 and restart backoff.
 - [ ] Test explicit upgrades and rollback on the Pi. Check that credentials, policy, zones, spool, instance
   and audit history survive. Verify the new version before removing any known-good release.
-  Only the server side was done (2026-12-22, `scripts/server_upkeep.py`), on amd64 with a simulated edge.
+  Done so far: the edge service on the Pi once, with simulated adapters (2026-12-21, benchmark log, B10), and the
+  server (2026-12-22, `scripts/server_upkeep.py`), on amd64 with a simulated edge. Open: the checks above in full.
 
 ## 3. Validate real sensing
 

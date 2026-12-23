@@ -1,20 +1,84 @@
 # Roadmap
 
-See the [Pi deployment and reliability plan](docs/PI-OPERATIONS-PLAN.md) for the current rollout and acceptance checks.
+What SignalWeave needs to become a finished product, in order. Revised 2026-12-23 after a comparison with about 26 other
+products. Details and small items are in the [backlog](BACKLOG.md), hardware steps in the
+[Pi deployment and reliability plan](docs/PI-OPERATIONS-PLAN.md). An item is not a promise, and has no date.
 
-## Smallest useful MVP
-One Pi (or any Linux box) with a **real webcam**, the core, API and dashboard: daily arrivals and
-dwell with sensor health. The software exists; it has not met a camera.
+## The aim
+A small site can count activity with **counts it can trust**: every number says whether the sensors were watching. Only
+events are kept by default, no video, and everything works on the site's own network.
 
-| Phase | Done in software | Needs hardware or a decision |
+## Where it stands
+
+| Area | Built and tested in software | Still open |
 |---|---|---|
-| 0 Research | Architecture, ADRs, threat model, PIA, survey (licences/activity checked) | ARM64 and resource verification; legal review |
-| 1 Edge foundations | Supervisor, spool that survives a full or damaged disk (experimental), acknowledgements, gpsd adapter, config, TLS, offline backup and recovery | Real GPS, device discovery, udev rules, Pi 5 run |
-| 2 Property observation | Camera pipeline, masks, zones, tracking, storage, dashboard with a setup checklist and phone layout, event history and export, saved alerts (experimental) | Camera, detector accuracy on your scene, zone setup |
-| 3 RF awareness | Aggregate spectrum, waterfall | bladeRF + SoapySDR, throughput benchmarks, calibration |
-| 4 Analytics | Baselines, occupancy, anomalies, completeness, weekly totals, rain/dry comparison | Weeks of real data; seasonality |
-| 5 Controlled research | Consent store, synthetic experiments, isolated container | Authorised test devices; legal review before biometrics |
-| 6 Distributed | Per-node credentials, multi-node attribution, server/edge profiles, one-command server backup, restore, upgrade and rollback (experimental) | Two-host test, acceleration, config management; server upkeep with a real edge, a host reboot and arm64 |
+| Edge | Supervisor, spool that survives a full or damaged disk (experimental), acknowledgements, TLS, service install, upgrade and rollback rehearsed once on the Pi with simulated sensors | GPS with a fix, cable pull and power cycle, long runs |
+| Camera | Pipeline, masks, zones, tracking, zone editor, walk test | Accuracy. One person was counted live, in one trial; the detection rate and false counts are unmeasured |
+| Dashboard | Setup checklist, phone layout, event history and export, needs-attention list, saved alerts (experimental) | Alerts are seen only while the dashboard is open |
+| Analytics | Typical hours, anomalies, incomplete periods, weekly totals, rain comparison | Weeks of real data; tested on synthetic data only |
+| Server | One-command backup, restore, upgrade and rollback (experimental, SQLite only); separate server and edge | Upgrade with a real edge in the same stack, a host reboot, arm64 |
+| Radio | Aggregate spectrum, waterfall (experimental, receive-only) | Calibration; 30 MSPS overflowed in the strict check |
 
-## Exit criteria for "proven"
-A dated entry in research/HARDWARE-BENCHMARKS.md (device, firmware, OS, method, result).
+## Next, in order
+The order is a judgement: value to the person running a site first, then what others build on.
+
+| # | Item | Today | Done when |
+|---|---|---|---|
+| 1 | **Alerts outside the dashboard**, on the site's own network | Banners in an open dashboard; what was missed is listed in the alert history afterwards | A saved rule reaches an address the admin set up, with the dashboard closed. See the limits below |
+| 2 | **"Was it watching?" with every count** | The analytics mark incomplete periods; not every chart and export does | Every count, chart, API answer and export says which part of its period was not watched, and when zones or settings changed |
+| 3 | **Setup and updates from a phone or browser** | Command line, with a checklist in the dashboard | A new site gets to its first real event, and to a new version and back, without a terminal after the first install |
+| 4 | **Count check** | The walk test shows that a zone sees someone; it compares nothing | A person tallies passes by hand, and the dashboard shows hits, misses and false counts for that camera and zone |
+| 5 | **Camera view checks**: frozen, blocked or moved | A camera that stops sending pictures is reported. One that repeats the same picture, is covered or was moved is not | Each fault is reported as a health problem, and the affected counts are marked (item 2). Masks and zones are never changed by themselves |
+| 6 | **Line crossing with direction** | Zones, and the way a track moved in the picture (left, right, up, down) | A line drawn in the editor counts in and out, and turning back on it counts as neither |
+| 7 | **Daily and weekly CSV reports** | Exports hold raw events | A download with totals per zone and period, the time zone and the coverage (item 2) |
+| 8 | **Two-step sign-in and read-only API tokens** | Password and role; one fixed token for the Prometheus metrics | An admin can require a second step; a token can only read, expires, can be revoked and is audited |
+| 9 | **Install without internet** | The detector model is downloaded from GitHub | One bundle, checked by hash, installs and restores a server and an edge with no connection |
+| 10 | **Access per site or zone** | Viewer, operator and admin. Viewers see nothing from masked zones, but all viewers see the same | An account sees only the zones it was given, on every route and in every export |
+
+### Limits for alerts outside the dashboard
+Decided by the owner on 2026-12-23: alerts may leave the dashboard. Not built yet; an ADR comes first.
+- Off by default. Only an admin turns it on and sets the address, and each change is audited.
+- Only addresses on the site's own network. The address is checked at each connection, not only when it is saved, because
+  a name can later point elsewhere. Redirects are not followed.
+- No cloud service, so no phone push through one. That would be a new decision.
+- A message carries no more than a viewer may see: nothing from masked zones, no identifiers and no enrolled devices.
+- A receiver that fails or hangs never delays core, and the dashboard shows that delivery fails.
+
+## Alongside: proof on real hardware
+Software cannot replace these. Until they are measured, the claims stay `experimental` or `hardware-dependent`.
+1. Camera accuracy on a real scene, by day and in poor light, with timed passes (item 4 makes this a dashboard task).
+2. A 24-hour and then a 72-hour run on the Pi with camera and radio, with every event reconciled.
+3. A cold boot, cable pull and power cycle of the Pi, and a reboot of the server.
+4. GPS with a sky view.
+5. The possible event loss after an edge restart: not reproduced in 72 restarts, cause unknown.
+
+"Proven" needs a dated entry in [the benchmark log](research/HARDWARE-BENCHMARKS.md): device, firmware, OS, method, result.
+
+## Later, if someone needs it
+Finding network cameras by themselves (ONVIF; an RTSP address is accepted today, but was never tried with a real camera), AI accelerators, radar or thermal sensors for
+places where a camera is not welcome, other languages, seasonal patterns, PostgreSQL beyond experimental.
+
+## Not planned, on purpose
+- Face or plate recognition, or following people or vehicles between cameras.
+- Video archives, or clips kept by default.
+- Decoding radio signals, identifying devices by radio, or transmitting.
+- A required vendor account or cloud service.
+
+The rules behind this are in [AGENTS.md](AGENTS.md) and [docs/PRIVACY.md](docs/PRIVACY.md). Isolated lab experiments with
+consenting test devices stay separate from the product (ADR-0007).
+
+## Waiting for an owner decision
+- Pairing a new node from the dashboard instead of over SSH (part of item 3).
+- What "deleted" means to a person who deletes data, given backups and journals.
+- Whether the server starts by itself after a reboot, without anyone signing in.
+- Whether damaged edge spools that were set aside are deleted after a time.
+- Whether signed-out people are told of a storage failure, and whether there is a notice page without sign-in.
+- Whether feedback on unusual hours is stored, and which clock decides when a gap needs attention.
+- Whether display names may be typed freely.
+
+## The comparison
+[Traffic Monitor](https://github.com/glossyio/traffic-monitor/releases) (open source, on a Pi) is closest: its 0.8.0 added
+phone setup, browser updates and a log of when each sensor was watching. [Agent DVR](https://www.ispyconnect.com/buy?src=occupancy-counter)
+sells counting and occupancy, and [Axis](https://help.axis.com/en-us/what-is-new-in-axis-camera-station-pro) is the commercial
+benchmark, with alerts for a degraded picture. Those three were checked at the source on 2026-12-22. The evidence of demand is
+thin for some items. No evidence was found that buyers look for radio sensing, so it does not lead this list.

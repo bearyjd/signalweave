@@ -308,6 +308,8 @@ W1 before W4, W5 card text, W11. W3 before W8. W2 before W6. Owner decisions on 
 
 ## Proposed update to ROADMAP.md (not applied)
 
+Replaced by the roadmap of 2026-12-23. Most of this table has been built since.
+
 Add a "Friction removal" track after the phase table:
 
 | Item | Status | Needs |

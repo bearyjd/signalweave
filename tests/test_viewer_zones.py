@@ -15,6 +15,7 @@ from signalweave_core.walktest import WalkTests
 from signalweave_events import format_ts, make_event
 
 pytest.importorskip("fastapi")
+import signalweave_api.app as api_app  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from signalweave_api.app import create_app  # noqa: E402
 from signalweave_api.auth import AuthStore  # noqa: E402
@@ -163,15 +164,27 @@ def test_a_list_that_a_mask_changes_has_to_be_loaded_again(masked):
     assert viewer.get("/api/history", params=more).status_code == 422
 
 
-def test_no_figure_for_a_viewer_depends_on_what_a_masked_zone_held(tmp_path):
+def stop_clock(monkeypatch, now):
+    """The API answers as of `now`. Two installs that are compared are asked seconds apart: without this a quarter or a
+    full hour that ends in between changes the timeline and the digest."""
+    class Stopped(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+    monkeypatch.setattr(api_app, "datetime", Stopped)
+
+
+def test_no_figure_for_a_viewer_depends_on_what_a_masked_zone_held(tmp_path, monkeypatch):
     """Two installs that differ only in that."""
+    now = datetime.now(UTC)
+    stop_clock(monkeypatch, now + timedelta(seconds=1))  # a visit of exactly 7 days ago is out of the 7 days
     urls = ["/api/summary?days=7", "/api/summary?days=7&source=real", "/api/digest", "/api/digest?hours=72",
             "/api/progress", "/api/first-run", "/api/attention", "/api/alerts", "/api/alerts/history",
             "/api/sensors/timeline", "/api/sensors"]
 
     def answers(name, role, hidden):
         (tmp_path / name).mkdir()
-        s = Site(tmp_path / name)
+        s = Site(tmp_path / name, now)
         try:
             s.report(300, "Porch", "Drive")
             for day in range(2, 40):
@@ -190,7 +203,7 @@ def test_no_figure_for_a_viewer_depends_on_what_a_masked_zone_held(tmp_path):
         finally:
             s.core.close()
 
-    def same(a, b, url):  # times of the wall clock differ between the two
+    def same(a, b, url):  # without what is made anew each time, and the times that the two may be told differently
         drop = ("generated", "since", "start", "first", "last", "first_seen", "last_seen", "rule", "rules", "id",
                 "from", "until", "window")
         if url == "/api/sensors":
@@ -247,6 +260,7 @@ def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, monkeypatch,
     come at any time, also after an outage ahead of the reports, or long before the first. In every second run the edge
     has only just come back, and nothing but such events has arrived yet."""
     now, just_back = datetime.now(UTC).replace(microsecond=0), seed % 2 == 1
+    stop_clock(monkeypatch, now + timedelta(seconds=10))  # after the last report, which comes 6 s after `now`
 
     def answers(name, hidden):
         (tmp_path / name).mkdir()
