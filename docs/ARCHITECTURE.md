@@ -1027,6 +1027,14 @@ who moved where, with a retention, a deletion and an export of its own.
    plugin has to implement `describe_zones` for its zones to be used in rules. A sensor that has no zones to report (a
    door contact) keeps its zone for 7 days after its last event, or for as long as short-term data is kept if that is
    less, so masking one takes that long to hide.
+   For a viewer a zone belongs to one sensor of one node, so a second camera with the same zone name shows nothing of the
+   first. Which report is the newest is not left to the edge's clock, which may be set, nor to arrival alone, because
+   reports may arrive late: every report that no other follows by both counts as perhaps the newest, and a zone has to
+   be in all of them. A report stamped over 5 minutes ahead of its receipt does not settle anything about earlier
+   arrivals (core may have put it off). A zone is hidden too if a report was due by either clock and is missing, if what
+   the sensor sent last is stamped so long ago that its report has expired, and if the node is forgotten. The price: after
+   a clock was set back, a new zone can stay hidden from viewers until the clock has caught up. Operators are shown the
+   newest report by the edge's clock.
 
 **Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
 owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or

@@ -46,8 +46,14 @@ before the capability is enabled.
   about itself at every start and once an hour, so a mask hides the zone's rule and matches as soon as the edge that was
   restarted with it has reached the server. An edge older than this release may take up to an hour more, and a node that
   never comes back keeps the zones it last reported for 7 days (or as long as short-term data is kept, if that is less).
-  A zone that is also used by a sensor without zones of its own, such as a door contact, stays visible for up to that
-  long after the sensor's last event there.
+  A sensor without zones of its own, such as a door contact, shows its zone for up to that long after its last event
+  there.
+  This is decided for each camera: another sensor that uses the same zone name keeps the name visible, but shows nothing of
+  what this camera saw there. In doubt the zone is hidden. If the node's clock was set or its events arrived late, so that
+  the server cannot tell which report is the camera's newest, a viewer sees only the zones that all those reports name. A
+  zone that is new or no longer masked can therefore stay hidden from viewers until the node's clock has passed the time
+  of its older reports (7 days at most). Nothing of a forgotten node's zones is shown. Operators see the zones of the newest
+  report by the node's clock.
 - Automatic hourly retention sweep with `secure_delete`; export and deletion by time range (admin, audited).
 - An export (JSON lines or CSV, of all events or of a filtered selection) writes two audit records:
   `data.export_started` before the first event leaves, and `data.exported` at its end with the number of rows and

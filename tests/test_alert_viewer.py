@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from signalweave_core import CoreService, problems
 from signalweave_core.alertrules import AlertRules
+from signalweave_core.attention import Attention
 from signalweave_core.problems import past_problems
 from signalweave_events import make_event
 
@@ -65,6 +66,160 @@ def seen(core, now, viewer=True):
     out, history = rules.current(now, UTC, **view), rules.past(now - timedelta(days=7), now, UTC, **view)
     assert [r["id"] for r in out["rules"]] == [r["id"] for r in history["rules"]]
     return len(out["rules"]), sum(a["count"] for a in out["alerts"]), sum(e["count"] for e in history["entries"])
+
+
+# -- masked zones --------------------------------------------------------------------------------------------------
+def test_one_cameras_zone_does_not_show_what_another_saw_where_it_masks_it_now(core):
+    report(core, NOW, "Porch")
+    report(core, NOW, "Porch", sensor="b-cam")
+    rule(core)
+    entered(core, at(minutes=1))
+    kept = entered(core, at(minutes=2), sensor="b-cam")
+    assert seen(core, at(minutes=3)) == (1, 2, 2)
+    report(core, at(minutes=4))  # a-cam masks it
+    assert seen(core, at(minutes=5)) == (1, 1, 1) and seen(core, at(minutes=5), viewer=False) == (1, 2, 2)
+    [alert] = AlertRules(core).current(at(minutes=5), UTC, viewer=True, hidden=HIDDEN)["alerts"]
+    assert alert["keys"] == [kept]
+
+
+def test_a_door_contact_in_the_zone_does_not_show_what_the_camera_saw_there(core):
+    report(core, NOW, "Porch")
+    store(core, "contact.state", NOW, sensor="door", zone="Porch", name="front", open=True)
+    rule(core, zone="Porch")
+    entered(core, at(minutes=1))
+    report(core, at(minutes=4))
+    assert seen(core, at(minutes=5)) == (1, 0, 0), "the name is still known from the door"
+
+
+@pytest.mark.parametrize("back", [timedelta(minutes=5), timedelta(hours=5), timedelta(days=3)])
+def test_a_mask_holds_when_the_edge_clock_is_set_back_with_it(core, back):
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    entered(core, at(minutes=1))
+    report(core, at(minutes=2) - back, arrived=at(minutes=2))
+    assert seen(core, at(minutes=3)) == (0, 0, 0)
+    assert AlertRules(core).zones_in_use(at(minutes=3)) == {("pi", "Porch")}, "operators: as before"
+
+
+def test_a_mask_holds_when_the_edge_clock_was_set_back_so_far_that_the_new_report_counts_no_more(core):
+    """What the camera sent last is older than any report that is kept, so the one before may not be its newest."""
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    entered(core, at(minutes=1))
+    for minutes in (2, 3):
+        report(core, at(days=-5, minutes=minutes), arrived=at(minutes=minutes))
+        ok(core, at(days=-5, minutes=minutes), arrived=at(minutes=minutes))
+    for days in (1, 2, 3, 6):
+        core.apply_retention(at(days=days))
+        assert seen(core, at(days=days)) == (0, 0, 0), days
+
+
+def test_a_camera_that_sends_no_report_after_its_clock_was_set_back_has_no_zone_after_two_hours(core):
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    entered(core, at(minutes=1))
+    ok(core, at(hours=-3), arrived=at(hours=2))
+    assert seen(core, at(hours=2))[0] == 1
+    ok(core, at(hours=-2), arrived=at(hours=2, seconds=1))
+    assert seen(core, at(hours=2, seconds=1)) == (0, 0, 0)
+
+
+def test_a_mask_holds_when_older_reports_arrive_after_it(core):
+    """The edge was cut off, and the report of its last start was stored before what it had kept."""
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    report(core, at(hours=5))
+    for hours in (1, 2, 3, 4):
+        report(core, at(hours=hours), "Porch", arrived=at(hours=5, minutes=hours))
+        entered(core, at(hours=hours), arrived=at(hours=5, minutes=hours))
+    assert seen(core, at(hours=5, minutes=10)) == (0, 0, 0)
+
+
+def test_a_mask_holds_when_part_of_an_older_report_arrives_after_it_and_its_clock_was_set_back(core):
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    report(core, at(minutes=-10), arrived=at(minutes=2))
+    store(core, "sensor.zones", NOW, arrived=at(minutes=3), zone="Drive", polygon=SQUARE)
+    assert seen(core, at(minutes=4)) == (0, 0, 0)
+
+
+def test_a_mask_holds_when_a_report_from_a_clock_that_was_ahead_is_let_in_after_it(core):
+    """Core puts off what is stamped more than an hour ahead, and takes it when that time comes."""
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    entered(core, at(minutes=1))
+    for hours in (1, 2):
+        report(core, at(hours=hours, minutes=30))  # masked, and the clock is right
+    report(core, at(hours=3, minutes=30), "Porch", arrived=at(hours=2, minutes=31))
+    assert seen(core, at(hours=2, minutes=32)) == (0, 0, 0)
+    report(core, at(hours=3, minutes=40), "Porch")
+    assert seen(core, at(hours=3, minutes=41))[0] == 1, "a report by the right clock settles it"
+
+
+@pytest.mark.parametrize("ahead,rules", [(300, 1), (301, 0)])
+def test_a_report_settles_what_came_before_if_it_is_no_more_than_five_minutes_ahead(core, ahead, rules):
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    report(core, at(minutes=5))
+    report(core, at(minutes=10, seconds=ahead), "Porch", arrived=at(minutes=10))
+    assert seen(core, at(minutes=11))[0] == rules
+
+
+@pytest.mark.parametrize("late,rules", [(0, 1), (1, 0)])
+def test_a_report_that_is_due_by_the_edge_clock_alone_hides_the_zones_too(core, late, rules):
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    ok(core, at(hours=2, seconds=late), arrived=at(hours=1, minutes=30))
+    assert seen(core, at(hours=1, minutes=31))[0] == rules
+
+
+@pytest.mark.parametrize("before,rules", [(0, 1), (1, 0)])
+def test_what_came_last_counts_where_a_report_from_two_hours_before_it_is_still_stored(core, before, rules):
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    ok(core, at(days=-6, hours=2, seconds=-before), arrived=at(minutes=2))
+    assert seen(core, at(days=1))[0] == rules
+
+
+def test_a_zone_that_is_no_longer_masked_is_shown_again(core):
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    report(core, at(minutes=5))
+    report(core, at(minutes=10), "Porch")
+    entered(core, at(minutes=11))
+    assert seen(core, at(minutes=12)) == (1, 1, 1)
+
+
+def test_a_camera_that_is_off_keeps_the_zones_it_had_also_after_a_backlog(core):
+    for hours in (0, 1, 2, 3):
+        report(core, at(hours=hours), "Porch", arrived=at(hours=6))
+        ok(core, at(hours=hours, minutes=30), arrived=at(hours=6))
+    rule(core, zone="Porch")
+    assert seen(core, at(days=5))[0] == 1
+
+
+def test_a_forgotten_node_shows_a_viewer_no_zone(core):
+    report(core, NOW, "Porch")
+    store(core, "contact.state", NOW, sensor="door", zone="Hall", name="front", open=True)
+    rule(core)
+    entered(core, at(minutes=1))
+    Attention(core).forget("pi", at(minutes=20), "admin")
+    assert seen(core, at(minutes=21)) == (1, 0, 0) and seen(core, at(minutes=21), viewer=False) == (1, 1, 1)
+    assert AlertRules(core).zones_shown(at(minutes=21)) == set()
+
+
+def test_the_zones_are_read_through_indexes(core):
+    if core.storage.name != "sqlite":
+        pytest.skip("reads SQLite's query plan")
+    report(core, NOW, "Porch")
+    ok(core, at(minutes=1))
+    said = []
+    core.db.set_trace_callback(said.append)
+    AlertRules(core).zones_shown(at(minutes=2))
+    core.db.set_trace_callback(None)
+    for sql in [s for s in said if "FROM events" in s]:
+        plan = " ".join(r[3] for r in core.db.execute("EXPLAIN QUERY PLAN " + sql))
+        assert "SEARCH events USING" in plan and "SCAN events" not in plan and "ORDER BY" not in plan, (sql, plan)
 
 
 # -- the cost of reading back --------------------------------------------------------------------------------------
