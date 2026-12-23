@@ -137,7 +137,9 @@ only reports; it changes nothing about connecting (ADR-0016). Run it on the serv
 Pi it says not checked. `--json` (with `--check`) prints one document: `{"schema": 1, "ok": bool, "counts": {pass, warn, fail, not_checked},
 "checks": [{"id", "status", "text", "fix", "data"}]}`. `id` and `status` come from the closed sets above; `text` and `fix` are fixed
 wording from the script; `data` holds numbers, booleans and the validated LAN address only. No host name, device name or path is in it
-(the human output may show local paths in brackets).
+(the human output may show local paths in brackets). If a setup profile, a retention or a time zone cannot be used, no check is made:
+`ok` is false, `checks` is empty, and `error` holds a fixed sentence with the reason (the key is there only then). A command line that is
+itself wrong (an unknown option, a port out of range) ends with status 2 and a message on standard error, without a document.
 
 ## Manual setup (reference)
 What `signalweave_init.py` does, step by step. Use it to understand or repair an install.
@@ -801,6 +803,10 @@ Every command takes `--dry-run`: it prints the steps and changes nothing. If the
 settings file, add `--project` and `--env-file`.
 
 Exit status 0: done. 1: refused, failed or interrupted, and the server is as it was. 3: the server needs a person; the last lines say why.
+Ctrl-C, SIGTERM or a lost SSH session at any moment ends in one of these three: a signal is acted on only between two commands, and never
+cuts short a way back that has begun. "The server is as it was" is printed only after the containers and the settings file were compared
+with those from before. An edge or broker that ran in the same stack has to run again too; otherwise an upgrade goes back, and a restore or
+rollback ends with status 3.
 
 ### Back up
 1. `python3 scripts/server_upkeep.py backup --dry-run`, then the same without `--dry-run`.

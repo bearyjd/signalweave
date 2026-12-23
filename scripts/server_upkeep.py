@@ -115,22 +115,56 @@ class Interrupted(BaseException):
     """Ctrl-C, SIGTERM or SIGHUP (a lost SSH session)."""
 
 
-def no_more_signals() -> None:
-    """From here on to the end of the command, a signal changes nothing."""
-    for s in SIGNALS:
-        signal.signal(s, lambda *_: None)
+class Signals:
+    """A signal is only noted when it comes. Nothing is raised from a handler, so none can strike between two steps:
+    `check` acts on it, before and after each command that is run. That happens once; what follows is the way back,
+    which a second signal must not stop."""
 
+    def __init__(self):
+        self.came = self.over = False
+        self.holding = 0
 
-def interrupt(*_) -> None:
-    """Only the first signal counts: what follows it is the way back, which a second one must not stop."""
-    no_more_signals()
-    raise Interrupted
+    def note(self, *_) -> None:
+        if self.holding and not self.came and not self.over:
+            try:
+                os.write(2, b"\nInterrupted: this step is finished first.\n")
+            except OSError:
+                pass
+        self.came = True
+
+    def pending(self) -> bool:
+        return self.came and not self.holding and not self.over
+
+    def check(self) -> None:
+        if self.pending():
+            self.over = True
+            raise Interrupted
+
+    @contextmanager
+    def held(self):
+        """What must not stop halfway. A signal that comes meanwhile counts at the next `check` after it."""
+        self.holding += 1
+        try:
+            yield
+        finally:
+            self.holding -= 1
+
+    def whole(self, do):
+        """Run `do` to its end, and only then act on a signal. A killed `podman start` or `stop` leaves containers in
+        a state that the next command can fail on."""
+        with self.held():
+            result = do()
+        self.check()
+        return result
 
 
 class Host(si.Host):
+    interrupted = staticmethod(lambda: False)  # asked while a command runs; true ends it early
+
     def run(self, cmd, timeout=15, input=None, env=None, cwd=None):
         """As in signalweave_init, but the command gets its own session. Ctrl-C then reaches only this script, and a
-        timeout ends the helpers of podman-compose too, which would otherwise wait on for ever."""
+        timeout ends the helpers of podman-compose too, which would otherwise wait on for ever. None also if a signal
+        ended it."""
         if self.which(cmd[0]) is None:
             return None
         try:
@@ -139,56 +173,26 @@ class Host(si.Host):
                                  env={**os.environ, **env} if env else None, start_new_session=True)
         except OSError:
             return None
+        end = time.monotonic() + timeout
         try:
-            out, _ = p.communicate(input, timeout=timeout)
-        except BaseException as exc:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            p.communicate()
-            if isinstance(exc, subprocess.TimeoutExpired):
-                return None
-            raise
-        return p.returncode, out or ""
+            while True:
+                try:
+                    out, _ = p.communicate(input, timeout=max(0.0, min(0.3, end - time.monotonic())))
+                    return p.returncode, out or ""
+                except subprocess.TimeoutExpired:
+                    input = None  # it was given with the first call
+                    if time.monotonic() >= end or self.interrupted():
+                        return None
+        finally:
+            if p.returncode is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.communicate()
 
     def monotonic(self) -> float:
         return time.monotonic()
-
-
-@contextmanager
-def undisturbed(last: bool = False):
-    """Finish what must not stop halfway. Yields a list that is not empty once a signal has come. A handler, not
-    SIG_IGN: an ignored signal would be inherited by the containers started here. `last`: only the result is left to
-    say afterwards, and a signal must not turn it into "the server is as it was"."""
-    came: list[int] = []
-
-    def note(number, _):
-        if not came:
-            try:
-                os.write(2, b"\nInterrupted: this step is finished first.\n")
-            except OSError:
-                pass
-        came.append(number)
-    before = [signal.signal(s, note) for s in SIGNALS]
-    try:
-        yield came
-    finally:
-        if last:
-            no_more_signals()
-        else:
-            for s, h in zip(SIGNALS, before, strict=True):
-                signal.signal(s, h)
-
-
-def whole(do):
-    """Run `do` to its end, and only then act on a signal that came meanwhile. A killed `podman start` or `stop` leaves
-    containers in a state that the next command can fail on."""
-    with undisturbed() as came:
-        result = do()
-    if came:
-        interrupt()
-    return result
 
 
 def sha256(path: Path) -> str:
@@ -229,6 +233,9 @@ class Upkeep:
         self.stamp = f"{host.now():%Y%m%dT%H%M%SZ}"
         self.boxes = 0
         self.journal_kept = False
+        self.signals = Signals()
+        host.interrupted = self.signals.pending
+        self.before: tuple[list[tuple], bytes] | None = None  # `state` before anything was done
 
     # -- talking ---------------------------------------------------------------------------------------
     def say(self, text: str) -> None:
@@ -244,8 +251,14 @@ class Upkeep:
         return planned if self.dry else do()
 
     # -- asking podman ---------------------------------------------------------------------------------
+    def run(self, cmd: list[str], **kw) -> tuple[int, str] | None:
+        self.signals.check()
+        got = self.host.run(cmd, **kw)
+        self.signals.check()
+        return got
+
     def ask(self, *cmd: str, timeout: float = 60) -> str | None:
-        got = self.host.run(["podman", *cmd], timeout=timeout)
+        got = self.run(["podman", *cmd], timeout=timeout)
         return got[1].strip() if got and got[0] == 0 else None
 
     def containers(self, *services: str) -> list[dict]:
@@ -322,15 +335,16 @@ class Upkeep:
                "CHOWN", "--security-opt", "no-new-privileges", "--workdir", "/tmp"]
         for source, target, mode in mounts:
             cmd += ["-v", f"{source}:{target}:{mode}"]
+        self.signals.check()
+        got = None
         try:
             got = self.host.run([*cmd, image, *argv], timeout=timeout)
-        except BaseException:
-            self.host.run(["podman", "rm", "-f", name], timeout=60)
-            raise
-        if got is None:
-            self.host.run(["podman", "rm", "-f", name], timeout=60)
-            return 1, NO_ANSWER
-        return got
+        finally:
+            if got is None:  # it may run on, on the data
+                with self.signals.held():
+                    self.host.run(["podman", "rm", "-f", name], timeout=60)
+        self.signals.check()
+        return got or (1, NO_ANSWER)
 
     def probe(self, image: str) -> dict:
         if image not in self.probes:
@@ -389,6 +403,7 @@ class Upkeep:
         secrets = self.secrets_dir(env)
         if self.ask("volume", "inspect", self.volume) is None:
             raise Stop(f"There is no volume {self.volume}. Is the project name right (--project)? Nothing was changed.")
+        self.before = self.state()
         return env, secrets
 
     @contextmanager
@@ -432,6 +447,19 @@ class Upkeep:
             raise Stop(f"podman {cmd[0]} failed.")
         return got
 
+    # -- what "as it was" means ------------------------------------------------------------------------
+    def state(self) -> tuple[list[tuple], bytes]:
+        """The containers, their images, which of them run, and the settings file."""
+        return (sorted((c["service"] or "", c["id"], c["image_id"], c["running"]) for c in self.containers()),
+                self.env_file.read_bytes())
+
+    def as_it_was(self) -> bool | None:
+        """None: podman does not say."""
+        try:
+            return self.before is None or self.state() == self.before
+        except (Stop, OSError):
+            return None
+
     # -- stop and start --------------------------------------------------------------------------------
     def stop(self) -> None:
         found = [c["id"] for c in self.containers(*USING)]
@@ -455,7 +483,19 @@ class Upkeep:
         return False
 
     def profile(self) -> str:
-        return "full" if any(c["service"] == "edge" for c in self.containers()) else "server"
+        """With an edge in the same stack or not, now or before: a start that failed can have left it out."""
+        there = {c["service"] for c in self.containers()} | {row[0] for row in (self.before or ([],))[0]}
+        return "full" if "edge" in there else "server"
+
+    def needed(self, profile: str | None = None) -> set[str]:
+        """The services that have to run in the end: those of the profile, or those that ran before."""
+        ran = {"edge"} if profile == "full" else {row[0] for row in (self.before or ([],))[0] if row[3]}
+        return {*USING, *({"mqtt"} if profile else ()), *(ran & {"mqtt", "edge"})}
+
+    def absent(self, services: set[str], *, running: bool = True) -> str:
+        """Which of them have no container (that runs), as text. Compose starts what it can and goes on."""
+        there = {c["service"] for c in self.containers() if c["running"] or not running}
+        return " and ".join(sorted(services - there))
 
     def compose_line(self, profile: str) -> str:
         """The compose command for a person to type, up to the action."""
@@ -465,18 +505,19 @@ class Upkeep:
     def up(self, env: dict[str, str], *extra: str) -> bool:
         """Whether compose says that it worked. With a start this is no proof either way: a version that never gets
         healthy keeps it waiting, and containers that it could not replace may run on. So the caller has to look at
-        the health and at the image (`other_image`)."""
+        the health, at the image (`other_image`) and for what is missing (`absent`)."""
         full = self.profile() == "full" or env.get("_profile") == "full"
         env = {k: v for k, v in env.items() if k != "_profile"} | {"SW_IMAGE": si.image_of(env)}
-        got = self.host.run(["podman-compose", "-p", self.project, "-f", str(self.root / "compose.secure.yml"),
-                             "--profile", "full" if full else "server", "up", "-d", "--no-build", *extra],
-                            timeout=self.wait_s, env=env, cwd=self.root)
+        got = self.run(["podman-compose", "-p", self.project, "-f", str(self.root / "compose.secure.yml"),
+                        "--profile", "full" if full else "server", "up", "-d", "--no-build", *extra],
+                       timeout=self.wait_s, env=env, cwd=self.root)
         return got is not None and got[0] == 0
 
     def other_image(self, ident: str | None) -> bool:
-        """Whether core or the dashboard has a container of another image than this one, or none at all."""
-        found = self.containers(*USING)
-        return {c["service"] for c in found} != set(USING) or any(c["image_id"] != ident for c in found)
+        """Whether core, the dashboard or an edge beside them has a container of another image than this one, or core
+        or the dashboard none at all."""
+        found = self.containers(*USING, "edge")
+        return not {c["service"] for c in found} >= set(USING) or any(c["image_id"] != ident for c in found)
 
     # -- backup ----------------------------------------------------------------------------------------
     def read_secrets(self, secrets: Path) -> list[tuple[str, int, bytes]]:
@@ -557,11 +598,10 @@ class Upkeep:
         if not info["core"]:
             raise Stop("There is no database in the volume yet, so there is nothing to back up. Nothing was changed.")
         files = self.read_secrets(secrets)
-        active = self.active()
+        active, profile = self.active(), self.profile()
         target = self.new_backup_dir(parent, self.room_for(info))
         manifest = {"format": FORMAT, "created": self.stamp, "project": self.project, "image": image,
-                    "image_id": ident, "schema": info["schema"],
-                    "profile": self.profile()}
+                    "image_id": ident, "schema": info["schema"], "profile": profile}
         complete, stopped, trouble = False, False, None
         try:
             def keep_files():
@@ -573,18 +613,19 @@ class Upkeep:
             self.change(f"copy {len(files)} secret files and the settings file", keep_files)
             stopped = True
             self.change("stop core and the dashboard (the broker keeps running; nodes keep what is not confirmed)",
-                        lambda: whole(self.stop))
+                        lambda: self.signals.whole(self.stop))
             manifest |= self.change("copy the events and the accounts in a container without network",
                                     lambda: self.copy_out(image, target), {"events": 0, "accounts": 0})
             if not then:
-                with undisturbed() as came:
+                with self.signals.held():
                     try:
                         self.start_again(active)
                     except NeedsPerson as exc:  # the copy may be the more useful for it: finish that first
                         trouble = exc
                     stopped = False
-                if came:
-                    raise trouble or Interrupted
+                if trouble and self.signals.pending():
+                    raise trouble
+                self.signals.check()
             self.change("check the copies", lambda: self.check_copy(image, target, manifest))
 
             def finish():
@@ -597,7 +638,7 @@ class Upkeep:
             self.change(f"write {MANIFEST}, which marks the backup as complete", finish)
             complete = True
         except BaseException as exc:
-            with undisturbed():
+            with self.signals.held():
                 if isinstance(exc, Stop):
                     self.say(f"  Failed: {exc}")
                 if not complete and not self.dry:
@@ -655,8 +696,8 @@ class Upkeep:
             return image
 
         def do():
-            got = self.host.run(["podman", "build", "-t", image, "--build-arg", f"SW_VERSION={version}", "-f",
-                                 "infrastructure/docker/Dockerfile.python", "."], timeout=3600, cwd=self.root)
+            got = self.run(["podman", "build", "-t", image, "--build-arg", f"SW_VERSION={version}", "-f",
+                            "infrastructure/docker/Dockerfile.python", "."], timeout=3600, cwd=self.root)
             if not got or got[0] != 0:
                 raise Stop("The image could not be built. Nothing was changed. To see why: podman build -f "
                            "infrastructure/docker/Dockerfile.python .")
@@ -677,6 +718,8 @@ class Upkeep:
             return f"core or the dashboard did not get healthy in {self.wait_s:.0f} seconds"
         if self.other_image(self.image_id(image)):
             return "the containers do not run the new image"
+        if missing := self.absent(self.needed()):
+            return f"{missing} ran before and does not run now"
         says, expected = self.running_version(), self.image_version(image)
         if says is None:
             return "the dashboard service does not answer the version question"
@@ -717,14 +760,15 @@ class Upkeep:
     def switch(self, target: Path, manifest: dict, secrets: Path, old: str, new: str) -> int:
         try:
             self.change("add secret files that the new version needs and that are missing (none is replaced)",
-                        lambda: whole(lambda: init_secrets.init(secrets, [], [])))
-            self.change(f"write SW_IMAGE={new} to {self.env_file}", lambda: whole(lambda: self.set_image(new)))
+                        lambda: self.signals.whole(lambda: init_secrets.init(secrets, [], [])))
+            self.change(f"write SW_IMAGE={new} to {self.env_file}",
+                        lambda: self.signals.whole(lambda: self.set_image(new)))
             self.change("start the new version (all containers of the project are made again)",
-                        lambda: whole(lambda: self.up(self.settings())))
+                        lambda: self.signals.whole(lambda: self.up(self.settings())))
             why = self.change(f"wait up to {self.wait_s:.0f} seconds for it to be healthy, and ask it for its version",
                               lambda: self.why_unhealthy(new))
             if why is None:
-                no_more_signals()  # the switch is done: there is nothing left to go back from
+                self.signals.over = True  # the switch is done: there is nothing left to go back from
         except BaseException as exc:
             why = "it was interrupted" if isinstance(exc, KeyboardInterrupt | Interrupted) else \
                 str(exc) if isinstance(exc, Stop) else f"a step failed ({type(exc).__name__})"
@@ -738,7 +782,7 @@ class Upkeep:
                      + self.same_flags() + "\n  The old image is kept; remove it by hand when it is no longer needed.")
             return 0
         self.say(f"\nThe new version is not in order: {why}. Going back to {old}.")
-        with undisturbed(last=True):
+        with self.signals.held():
             self.go_back(target, manifest, old)
         self.say(f"\nThe upgrade failed, and the server runs {old} again. The logs of the new version are in "
                  f"{target}.")
@@ -796,6 +840,9 @@ class Upkeep:
                 raise Stop(f"The settings file names {old}, but the containers that run are of another image: "
                            "podman-compose did not replace them. Look at podman ps -a, then in the source tree: "
                            f"{self.compose_line(self.profile())} up -d --force-recreate")
+            if not self.dry and (missing := self.absent(self.needed())):
+                raise Stop(f"{old} runs, but {missing} ran before and does not run now. Look at podman ps -a, then in "
+                           f"the source tree: {self.compose_line(self.profile())} up -d")
         except Exception as exc:
             what = str(exc) if isinstance(exc, Stop) else f"{type(exc).__name__}."
             if not changed:
@@ -900,7 +947,7 @@ class Upkeep:
                            "Nothing was changed.")
             old = self.keep_image(manifest["image"], manifest["image_id"])
             self.need_space(source, self.room_for(self.probe(manifest["image_id"])), advice)
-            with undisturbed(last=True):
+            with self.signals.held():
                 self.go_back(source, manifest, old, self.active())
         self.say("Dry run: nothing was changed." if self.dry else f"\nRollback complete. The server runs {old}. The "
                  "source tree is still the newer one; upgrade only from a version that works.")
@@ -960,24 +1007,24 @@ class Upkeep:
         made: list = []
         try:
             self.change(f"put the secrets into {secrets}",
-                        lambda: whole(lambda: self.put_secrets(source, secrets, manifest, made)))
+                        lambda: self.signals.whole(lambda: self.put_secrets(source, secrets, manifest, made)))
 
             def put_env():
                 self.env_file.parent.mkdir(parents=True, exist_ok=True)
                 write_new(self.env_file, ("# Written by scripts/server_upkeep.py restore. Holds no secret.\n" + "".join(
                     f"{k}={v}\n" for k, v in env.items())).encode())
                 made.append(self.env_file)  # not before: another restore may have made that file meanwhile
-            self.change(f"write the settings to {self.env_file}", lambda: whole(put_env))
+            self.change(f"write the settings to {self.env_file}", lambda: self.signals.whole(put_env))
 
             def make_volume():
                 self.must("volume", "create", "--label", f"io.podman.compose.project={self.project}", "--label",
                           f"com.docker.compose.project={self.project}", self.volume)
                 made.append(self.volume)
-            self.change(f"make the volume {self.volume}", lambda: whole(make_volume))
+            self.change(f"make the volume {self.volume}", lambda: self.signals.whole(make_volume))
             self.change("put the events and the accounts into it and compare them with the backup",
                         lambda: self.put_data(source, manifest, image, has_tool))
         except BaseException as exc:
-            with undisturbed():
+            with self.signals.held():
                 if isinstance(exc, Stop):
                     self.say(f"  Failed: {exc}")
                 self.undo(made)
@@ -986,17 +1033,20 @@ class Upkeep:
         try:
             if not start:
                 done = self.change("make the containers, not started (--no-start)",
-                                   lambda: whole(lambda: self.up(env, "--no-start")), True)
-                if not done or not self.dry and self.other_image(self.image_id(image)):
+                                   lambda: self.signals.whole(lambda: self.up(env, "--no-start")), True)
+                if not done or not self.dry and (self.other_image(self.image_id(image)) or self.absent(
+                        self.needed(env["_profile"]), running=False)):
                     raise Stop("The containers could not be made.")
             else:
-                self.change("start the server", lambda: whole(lambda: self.up(env)))
+                self.change("start the server", lambda: self.signals.whole(lambda: self.up(env)))
                 if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
                     raise Stop(f"Core or the dashboard is not healthy after {self.wait_s:.0f} seconds. Look at: podman "
                                f"logs of the core and api containers of {self.project}.")
                 if not self.dry and self.other_image(self.image_id(image)):
                     raise Stop(f"The containers do not run {image}.")
-            no_more_signals()
+                if not self.dry and (missing := self.absent(self.needed(env["_profile"]))):
+                    raise Stop(f"Core and the dashboard run, but {missing} does not.")
+            self.signals.over = True  # done and verified
         except (Exception, KeyboardInterrupt, Interrupted) as exc:
             what = str(exc) if isinstance(exc, Stop) else f"Failed: {type(exc).__name__}." if isinstance(
                 exc, Exception) else "Interrupted."
@@ -1069,6 +1119,27 @@ class Upkeep:
             self.say("  What this run had made (secrets, settings, volume) was removed again.")
 
 
+    # -- the end of a command that was not done ----------------------------------------------------------
+    def ended(self, exc: BaseException, restoring: bool) -> int:
+        """Says that the server is as it was only after looking."""
+        stopped = isinstance(exc, KeyboardInterrupt | Interrupted)
+        text = "Interrupted." if stopped else str(exc) if isinstance(exc, Stop) else \
+            f"Failed: {type(exc).__name__} ({exc.strerror})."  # its text can name a path below the secrets directory
+        if restoring:  # `undo` has looked
+            self.say(f"\n{text}" + (" Nothing of this restore is left." if stopped else ""))
+            return 1
+        same = self.as_it_was()
+        if same is False or same is None and stopped:
+            self.say(f"\nTHE SERVER NEEDS ATTENTION. {text} " + (
+                "Podman did not say whether the server is as it was." if same is None else
+                "The server is not as it was: other containers run than before, or the settings file was changed.")
+                + f" Look at podman ps -a. To start it, in the source tree: {self.compose_line('<profile>')} up -d "
+                  "(<profile>: server, or full with an edge in the same stack)")
+            return 3
+        self.say(f"\n{text}" + (" The server is as it was." if stopped else ""))
+        return 1
+
+
 # ---------------------------------------------------------------- command line
 
 def parse(argv: list[str] | None) -> argparse.Namespace:
@@ -1115,8 +1186,8 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     a = parse(argv)
     out = out or sys.stdout
     before = os.umask(0o077)
-    handlers = {s: signal.signal(s, interrupt) for s in SIGNALS}
     work = Upkeep(host or Host(), out, project=a.project, env_file=a.env_file, wait_s=a.wait, dry=a.dry_run)
+    handlers = {s: signal.signal(s, work.signals.note) for s in SIGNALS}
     try:
         if a.action == "backup":
             return work.backup(a.to)
@@ -1128,19 +1199,12 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
                  "SW_MQTT_PORT": a.mqtt_port}
         return work.restore(a.backup, a.secrets, a.image, {k: str(v) for k, v in moved.items() if v is not None},
                             not a.no_start)
-    except Stop as exc:
-        work.say(f"\n{exc}")
-        return 1
     except NeedsPerson as exc:
         work.say(f"\nTHE SERVER NEEDS ATTENTION. {exc}")
         return 3
-    except OSError as exc:  # its text can name a path below the secrets directory, not a content
-        work.say(f"\nFailed: {type(exc).__name__} ({exc.strerror}).")
-        return 1
-    except (KeyboardInterrupt, Interrupted):
-        work.say("\nInterrupted. " + ("Nothing of this restore is left." if a.action == "restore" else
-                                     "The server is as it was."))
-        return 1
+    except (Stop, OSError, KeyboardInterrupt, Interrupted) as exc:
+        work.signals.over = True
+        return work.ended(exc, a.action == "restore")
     finally:
         os.umask(before)
         for s, h in handlers.items():
