@@ -941,7 +941,12 @@
 - [ ] A zone report cut off half way (the connection drops between its events) looks like removed zones, also to the zone editor.
 - [ ] A zone draft is not compared with a newer zone set of the camera when it is sent.
 - Limit: when answers overlap while the server's clock is corrected near midnight, History can open on yesterday until the next answer.
-- Limit: deleting simulated events can hide real cameras' zones from viewers for up to 2 hours.
+- [x] Fourth outside review: after a deletion or a sweep that took zone reports, a late one no longer counts as a camera's first (list `zone_reports_gone`, per
+  sensor). Hidden events no longer affect what a viewer sees of other zones. The revert target of a push and the zones of a walk test come from the
+  reading that was checked. Deleting one camera's reports no longer affects another.
+- [ ] PostgreSQL: a zone report stored between the reading and the delete of one deletion is removed without being noted (from the code, not reproduced).
+- [ ] Any event from a forgotten node, also one hidden from viewers, lists the node again (from the code).
+- Limit: if an edge delivers only old reports for 2 hours, a masked zone can come back to viewers (ADR-0027).
 - [x] Third outside review: finishing an interrupted set-aside never replaces another damaged spool, also after an older version ran in between; a node's
   loss report and the loss are stored in one commit, so a last report cannot be confirmed without its loss.
 - [x] Fourth outside review: a damaged spool that has its final name counts as set aside even if the empty marker that reserved the number cannot be removed.
