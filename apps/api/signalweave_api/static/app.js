@@ -165,6 +165,7 @@ function dropPreview() {  // no frame to show or to draw behind the editor
 }
 
 function showDraft() {
+  $("#zonecam").disabled = !!zoneDraft;  // it names the camera that is being edited
   $("#zonedraft").hidden = !zoneDraft;
   if (!zoneDraft) return;
   // /api/preview is one frame from one camera, with no node or sensor: offer it only when there is one camera to edit
@@ -273,11 +274,13 @@ function zoneTools(zones) {
 // Real cameras that report no zone yet: known from the setup checklist, so only to an admin, who can draw the first one.
 const bareCameras = () => (setupList?.cameras || []).filter((c) => !c.zones).map((c) => `${c.node_id}/${c.sensor_id}`);
 
-let zonePresets = [];  // the closed list of ready-made shapes, from the server
+function closeDraft() { zoneDraft = null; zoneOpening++; resetExtras(); showDraft(); }
+let zonePresets = [], zoneOpening = 0;  // the closed list of ready-made shapes, from the server; Edit clicks and closings
 $("#zoneedit").onclick = () => {
-  const [node, sensor] = $("#zonecam").value.split("/");
+  const camera = $("#zonecam").value, [node, sensor] = camera.split("/"), n = ++zoneOpening;
   Promise.all([api("/api/zones"), zonePresets.length ? zonePresets : api("/api/zones/presets")]).then(([all, presets]) => {
-    zonePresets = presets; fillPresets();
+    if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
+    zonePresets = presets; fillPresets(); $("#zonecam").value = camera;
     zoneDraft = { node, sensor, points: [], zones: all.filter((z) => z.node_id === node && z.sensor_id === sensor)
       .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
     resetExtras(); $("#zonemsg").textContent = ""; showDraft();
@@ -305,16 +308,18 @@ $("#zoneadd").onclick = () => {
 };
 $("#zoneoverlay").onchange = () => { if (zoneDraft) showDraft(); };
 $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
-$("#zonecancel").onclick = () => { zoneDraft = null; resetExtras(); $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; load("Overview"); };
+$("#zonecancel").onclick = () => { closeDraft(); $("#zonemsg").textContent = ""; load("Overview"); };
 $("#zonesend").onclick = async () => {
   if (!zoneDraft.zones.length) { $("#zonemsg").textContent = "Add at least one zone."; return; }
+  const draft = zoneDraft, zones = () => JSON.stringify({ zones: { [draft.sensor]: draft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } });
+  const body = zones();
   try {
-    const out = await api(`/api/nodes/${encodeURIComponent(zoneDraft.node)}/settings`, { method: "POST", body: JSON.stringify({
-      zones: { [zoneDraft.sensor]: zoneDraft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } }) });
-    zoneDraft = null; resetExtras(); $("#zonedraft").hidden = true;
-    $("#zonemsg").textContent = out.pushes === "off"
-      ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
-      : `Sent (command ${out.seq}). The map updates when the node confirms.`;
+    const out = await api(`/api/nodes/${encodeURIComponent(draft.node)}/settings`, { method: "POST", body });
+    const changed = zones() !== body;  // while it was sent: the editor stays open with that
+    if (zoneDraft === draft && !changed) closeDraft();
+    $("#zonemsg").textContent = `Sent for ${draft.node}/${draft.sensor} (command ${out.seq})${out.pushes === "off"
+      ? ", but this node has settings pushes switched off." : ". The map updates when the node confirms."}${
+      changed ? " Zones changed since then are not sent." : ""}`;
   } catch (e) { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = e.message; }
 };
 
@@ -1212,7 +1217,7 @@ function consentButtons(days, r, label) {
     try {
       const out = await api("/api/privacy/consent", { method: "POST",
         body: JSON.stringify({ node_id: r.node_id, sensor_id: r.sensor_id, days: Number(sel.value) }) });
-      $("#consentmsg").textContent = `Consent for ${r.sensor_id} now ends ${when(out.ends)}.`;
+      $("#consentmsg").textContent = `Consent for ${r.sensor_id} on ${r.node_id} now ends ${when(out.ends)}.`;
     } catch (e) { if (!(e instanceof SignedOut)) $("#consentmsg").textContent = e.message; }
     drawPrivacyControls().catch(consentsFailed);
   };
@@ -1220,8 +1225,8 @@ function consentButtons(days, r, label) {
   if (r.state) {
     const x = el("button", "Remove deadline", "quiet"); x.type = "button";
     x.onclick = async () => {
-      if (!confirm(`Remove the consent deadline for ${r.sensor_id}? Collection then carries on with no end date.`)) return;
-      try { await api("/api/privacy/consent/clear", { method: "POST", body: JSON.stringify({ node_id: r.node_id, sensor_id: r.sensor_id }) }); $("#consentmsg").textContent = "Deadline removed."; }
+      if (!confirm(`Remove the consent deadline for ${r.sensor_id} on ${r.node_id}? Collection then carries on with no end date.`)) return;
+      try { await api("/api/privacy/consent/clear", { method: "POST", body: JSON.stringify({ node_id: r.node_id, sensor_id: r.sensor_id }) }); $("#consentmsg").textContent = `Deadline for ${r.sensor_id} on ${r.node_id} removed.`; }
       catch (e) { if (!(e instanceof SignedOut)) $("#consentmsg").textContent = e.message; }
       drawPrivacyControls().catch(consentsFailed);
     };
@@ -1508,7 +1513,7 @@ function forget(keepAddress) {
   $("#data").reset();
   $("#forgetform").reset(); forgetReset();
   $("#privacycard").hidden = true;
-  zoneDraft = null;
+  zoneDraft = null; $("#zonecam").disabled = false;
 }
 
 // keepAddress: nobody has signed out as far as this page knows. The address and the number of its sign-in stay, so that
@@ -1537,12 +1542,14 @@ function signedIn(user) {
 $("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => go(name); return b; }));
 $("#login").onsubmit = async (ev) => {
   ev.preventDefault();
-  const f = new FormData(ev.target);
+  const f = new FormData(ev.target), button = ev.target.querySelector("button");
+  button.disabled = true;  // of two sign-ins at once, the page could show one user and the session be the other's
   try {
     await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
     ev.target.reset(); $("#loginerror").textContent = "";
     signedIn(await api("/api/me"));
   } catch (e) { $("#loginerror").textContent = e.message; }
+  finally { button.disabled = false; }
 };
 $("#logout").onclick = async () => {
   let failed = false;
@@ -1561,7 +1568,8 @@ $("#logout").onclick = async () => {
 };
 // Both ways to keep data for less time, the days per category and the level, ask first what the next sweep would delete,
 // by its own rule, and send that count back with the confirmation; the server refuses anything else. `what` opens the
-// sentence shown. Returns the server's answer, or null if the person did not confirm.
+// sentence shown and names what is sent: the form can be changed while the count runs. Returns the
+// server's answer, or null if the person did not confirm.
 async function confirmRetention(path, word, change, what, msg) {
   const put = (extra) => api(path, { method: "PUT", body: JSON.stringify({ ...change, ...extra }) });
   const plan = await put({ dry_run: true });
@@ -1577,12 +1585,13 @@ $("#retention").onsubmit = async (ev) => {
   // only what was changed here: another admin may have changed the rest since this form was drawn
   const edited = [...form.querySelectorAll("input")].filter((i) => i.value !== i.defaultValue);
   if (!edited.length) { msg.textContent = "Nothing to save: no number was changed."; return; }
+  const change = Object.fromEntries(edited.map((i) => [i.name, Number(i.value)]));
+  const what = Object.entries(change).map(([k, v]) => `${plainName("category", k)}: ${v} day${v === 1 ? "" : "s"}`).join(", ");
   try {
-    const done = await confirmRetention("/api/retention", "retention",
-      Object.fromEntries(edited.map((i) => [i.name, Number(i.value)])), "This change", msg);
+    const done = await confirmRetention("/api/retention", "retention", change, `This change (${what})`, msg);
     if (!done) return;
-    msg.textContent = done.deleted === null ? "Saved. Nothing is deleted by this."
-      : `Saved. At the next sweep older data is deleted (${done.deleted} records counted); it does not come back.`;
+    msg.textContent = done.deleted === null ? `Saved (${what}). Nothing is deleted by this.`
+      : `Saved (${what}). At the next sweep older data is deleted (${done.deleted} records counted); it does not come back.`;
     form.replaceChildren();  // the form is drawn again with what is stored now
     load("Admin");
   } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `Not saved: ${e.message}`; }
@@ -1657,10 +1666,10 @@ for (const [id, format] of Object.entries(EXPORTS)) {
 }
 $("#delete").onclick = async () => {
   $("#datamsg").textContent = "";  // what an earlier export or delete said
+  const only = $("#data").simulated.checked;
   let r;
   try { r = await range(); }
   catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = `Nothing was deleted: ${e.message}.`; return; }
-  const only = $("#data").simulated.checked;
   if (!r || !confirm(only ? `Permanently delete the simulated events from ${when(r.since)} up to ${when(r.until)}? Real events are kept.`
     : `Permanently delete all events, real ones too, from ${when(r.since)} up to ${when(r.until)}?`)) return;
   // a delete waits for readers of the database (up to its 10 s busy timeout), so it says it is working

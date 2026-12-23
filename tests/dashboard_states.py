@@ -212,6 +212,81 @@ def get(page, path: str):
     return page.request.get(page.url.split("#")[0] + path).json()
 
 
+def alert_form(page) -> None:
+    """Edit is clicked on one rule while the form still shows another."""
+    api, own = page.url.split("#")[0] + "api/alerts/rules", {"x-signalweave": "1"}
+    every = {"kind": "activity", "type": "vision.person.entered", "zone": None, "days": [0], "start": 0, "end": 60,
+             "source": "real", "cooldown": 30, "enabled": True}
+    for rule in (every, {"kind": "system", "level": "error", "cooldown": 30, "enabled": True}):
+        r = page.request.post(api, headers=own, data=rule)
+        assert r.ok, r.text()
+    ids = {r["kind"]: r["id"] for r in get(page, "api/alerts")["rules"]}
+    page.evaluate("() => pollAlerts()")
+    page.click("#alertbox > summary")
+    sent: list = []
+    page.on("request", lambda r: r.method == "PUT" and sent.append((r.url.rsplit("/", 1)[1], r.post_data_json)))
+    first, second = (page.locator("#alertlist li", has_text=t) for t in ("Person arrived", "System problems"))
+
+    def edit(rule) -> None:
+        rule.locator("button:text-is('Edit')").click()
+
+    def save() -> tuple[str, dict]:
+        n = len(sent)
+        with page.expect_response(lambda r: r.request.method == "PUT"):
+            page.click("#alertsave")
+        page.wait_for_timeout(300)
+        return sent[n]
+
+    edit(first)
+    page.wait_for_function("() => document.querySelector('#alertform').checkVisibility()")
+    held = hold(page, "**/api/alerts/choices")
+    edit(second)
+    came(page, held)
+    to, body = save()
+    check("alert form: Save goes to the rule the form shows while another is being opened",
+          to == ids["activity"] and body["kind"] == "activity", (to == ids["activity"], body["kind"]))
+    held[0].continue_()
+    page.wait_for_function("() => document.querySelector('#alertkind').value === 'system'")
+    check("alert form: the other rule then opens", page.locator("#alertform").is_visible())
+
+    slow = hold(page, "**/api/alerts/rules/*", "PUT")
+    page.click("#alertsave")
+    came(page, slow)
+    edit(first)
+    came(page, held, 2)
+    held[1].continue_()
+    page.wait_for_function("() => document.querySelector('#alertkind').value === 'activity'")
+    with page.expect_response(lambda r: r.request.method == "PUT"):
+        slow[0].continue_()
+    page.wait_for_timeout(400)
+    check("alert form: the end of a save does not close the form of another rule",
+          page.locator("#alertform").is_visible())
+    page.unroute("**/api/alerts/rules/*")
+
+    edit(second)
+    came(page, held, 3)
+    held[2].abort()
+    page.wait_for_function("() => document.querySelector('#alertmsg').textContent.includes('could not be loaded')")
+    n = len(sent)
+    page.click("#alertsave")
+    page.wait_for_timeout(500)
+    check("alert form: when another rule cannot be opened, the form is still for the rule it shows",
+          [s[0] for s in sent[n:]] == [ids["activity"]] and len(get(page, "api/alerts")["rules"]) == 2, sent[n:])
+    page.unroute("**/api/alerts/choices")
+
+    edit(first)
+    page.wait_for_function("() => document.querySelector('#alertform').checkVisibility()")
+    first.locator("button:text-is('Switch off')").click()
+    first.locator("text=Switched off").wait_for()
+    save()
+    check("alert form: Save does not switch a rule on again that was switched off in the list",
+          [r["enabled"] for r in get(page, "api/alerts")["rules"] if r["kind"] == "activity"] == [False])
+    for rule in get(page, "api/alerts")["rules"]:
+        page.request.delete(f"{api}/{rule['id']}", headers=own)
+    page.evaluate("() => pollAlerts()")
+    page.click("#alertbox > summary")
+
+
 def old_report(page) -> None:
     """A banner is due from a check that worked, not from the last report while the server cannot be asked."""
     asked = get(page, "api/alerts")
@@ -238,6 +313,85 @@ def old_report(page) -> None:
           page.locator(error).count() == 0 and page.locator(".alertbanner").count() == 1)
     page.unroute("**/api/alerts")
     page.evaluate("() => pollAlerts()")
+
+
+def zone_editor(page) -> None:
+    """Two cameras (made up): what is drawn is for, and goes to, the camera that the form names."""
+    shape = [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]]
+    zones = [{"node_id": n, "sensor_id": "cam", "zone": z, "polygon": shape} for n, z in (("one", "A"), ("two", "B"))]
+    page.route("**/api/zones", lambda r: answer(r, zones))
+    pushes = hold(page, "**/api/nodes/*/settings", "POST")
+    page.click("#reload")
+    page.wait_for_function("() => [...document.querySelector('#zonecam').options].some((o) => o.value === 'two/cam')")
+    pick = page.locator("#zonecam")
+    pick.select_option("one/cam")
+    page.unroute("**/api/zones")
+    held = hold(page, "**/api/zones")
+    page.click("#zoneedit")
+    came(page, held)
+    pick.select_option("two/cam")
+    for r in held:
+        answer(r, zones)
+    page.wait_for_selector("#zonedraft:not([hidden])")
+    listed = text(page, "#zonelist li")
+    check("zone editor: it names the camera whose zones it shows, and that cannot be changed while they are edited",
+          listed.startswith("A") and pick.input_value() == "one/cam" and pick.is_disabled(),
+          (listed, pick.input_value(), pick.is_disabled()))
+    page.unroute("**/api/zones")
+    page.route("**/api/zones", lambda r: answer(r, zones))
+    page.click("#zonesend")
+    came(page, pushes)
+    page.click("#zonelist button")
+    answer(pushes[0], {"seq": 7})
+    page.wait_for_function("() => document.querySelector('#zonemsg').textContent.startsWith('Sent')")
+    said = text(page, "#zonemsg")
+    check("zone editor: the answer names the camera, and a change made meanwhile is not taken for sent",
+          "one/cam" in said and "not sent" in said and page.locator("#zonedraft").is_visible(), said)
+    page.click("#zonecancel")
+    check("zone editor: closing it frees the choice of the camera", pick.is_enabled())
+    for pattern in ("**/api/zones", "**/api/nodes/*/settings"):
+        page.unroute(pattern)
+
+
+def admin_forms(page) -> None:
+    """What is confirmed is what the form held at the click, by name, whatever happens to the form meanwhile."""
+    tab(page, "Admin", "#audit td")
+    asked: list[str] = []
+    page.fill("#data input[name=since]", "2020-01-01")
+    page.fill("#data input[name=until]", "2020-01-02")
+    page.check("#data input[name=simulated]")
+    held = hold(page, "**/api/range?**")
+    page.click("#delete")
+    came(page, held)
+    page.uncheck("#data input[name=simulated]")
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    held[0].continue_()
+    page.wait_for_timeout(500)
+    check("delete: a box changed after the click does not make it a deletion of real events",
+          len(asked) == 1 and "simulated events" in asked[0] and "Real events are kept" in asked[0], asked)
+    page.unroute("**/api/range?**")
+
+    asked.clear()
+    field = "#retention input[name=short]"
+    was = get(page, "api/retention")
+    page.fill(field, "3")
+    held = hold(page, "**/api/retention", "PUT")
+    page.click("#retention button")
+    came(page, held)
+    page.fill(field, "5")
+    page.once("dialog", lambda d: (asked.append(d.message), d.accept()))
+    held[0].continue_()
+    came(page, held, 2)
+    sent = held[1].request.post_data_json
+    held[1].continue_()
+    page.wait_for_function("() => document.querySelector('#retentionmsg').textContent.startsWith('Saved')")
+    page.wait_for_function("(f) => document.querySelector(f)?.value === '3'", arg=field)
+    check("retention: the confirmation names the days that are then saved, not what the form says by now",
+          len(asked) == 1 and "Short-term data: 3 days" in asked[0] and sent["short"] == 3
+          and get(page, "api/retention") == {**was, "short": 3}, asked)
+    check("retention: the result names them too, and the form shows what is stored",
+          "Short-term data: 3 days" in text(page, "#retentionmsg"), text(page, "#retentionmsg"))
+    page.unroute("**/api/retention")
 
 
 def late_answers(page) -> None:
@@ -334,6 +488,20 @@ def server_time(page) -> None:
     page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
 
 
+def one_sign_in(browser, url: str) -> None:
+    page = browser.new_context().new_page()
+    held = hold(page, "**/api/login", "POST")
+    page.goto(url + "/")
+    page.fill("input[name=username]", "admin")
+    page.fill("input[name=password]", PASSWORD)
+    page.click("#login button")
+    came(page, held)
+    check("sign-in: a second one cannot be sent while one is under way", page.locator("#login button").is_disabled())
+    held[0].continue_()
+    page.wait_for_selector("#whoname:not(:empty)")
+    page.context.close()
+
+
 NOT_STORED = "No arrivals are stored for the last 90 days."
 
 
@@ -386,7 +554,10 @@ def simulated(page, shot) -> None:
           text(page, "#anomalies td").startswith("Not ready yet"), text(page, "#anomalies td"))
     below_banners(page)
     quiet_form(page)
+    alert_form(page)
     old_report(page)
+    zone_editor(page)
+    admin_forms(page)
     late_answers(page)
     server_time(page)
 
@@ -519,6 +690,7 @@ def main() -> int:
                 globals()[kind](page, shot)
                 if kind == "simulated":
                     keyboard(browser, url)
+                    one_sign_in(browser, url)
                     for role in ("operator", "viewer"):
                         other = browser.new_context().new_page()
                         asked: list[str] = []

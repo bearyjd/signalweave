@@ -52,7 +52,7 @@ function alertBanners() {
 // ---- the page ----------------------------------------------------------------------------------------------------
 let alertState = null, alertTimer = null, alertGen = 0, alertDone = 0, alertAsOf = null, alertShown = null, alertPastGen = 0;
 let banners = alertBanners(), alertDue = [], alertProblem = null;  // the banners of the last good check; why the latest failed
-let alertEditing = null;  // the rule in the form, {} for a new one
+let alertEditing = null, alertOpening = 0;  // the rule in the form, {} for a new one; Edit and Cancel clicks
 
 function resetAlerts() {  // at sign-out: nothing of this user's rules, matches or history stays
   clearInterval(alertTimer);
@@ -225,15 +225,16 @@ function deleteRule(rule, button) {
 }
 const alertMinute = (field) => { const [h, m] = $(field).value.split(":").map(Number); return h * 60 + m; };
 async function editRule(rule) {
-  const mine = alertEditing = rule || {};
+  const n = ++alertOpening;  // until the choices are here the form keeps the rule it shows
   $("#alertmsg").textContent = "";
   let choices;
   try { choices = await api("/api/alerts/choices"); }
   catch (e) {
-    if (!(e instanceof SignedOut)) { alertEditing = null; $("#alertmsg").textContent = `The choices could not be loaded: ${e.message}`; }
+    if (!(e instanceof SignedOut) && n === alertOpening) { $("#alertmsg").textContent = `The choices could not be loaded: ${e.message}`; }
     return;
   }
-  if (mine !== alertEditing) return;
+  if (n !== alertOpening) return;
+  alertEditing = rule || {};
   const fill = (id, items, value) => {
     $(id).replaceChildren(...items.map(([v, t]) => Object.assign(el("option", t), { value: v })));
     $(id).value = value;
@@ -267,12 +268,14 @@ function closeRule() {
 async function saveRule(ev) {
   ev.preventDefault();
   const days = [...document.querySelectorAll("#alertdays input:checked")].map((box) => Number(box.value));
-  const kind = $("#alertkind").value, cooldown = Number($("#alertcooldown").value), enabled = alertEditing?.enabled ?? true;
+  const editing = alertEditing, kind = $("#alertkind").value, cooldown = Number($("#alertcooldown").value);
+  // the form does not show the switch: it may have been used in the list since
+  const enabled = (alertState?.rules.find((r) => r.id === editing.id) ?? editing).enabled ?? true;
   if (kind === "activity" && !days.length) { $("#alertmsg").textContent = "Choose at least one day."; return; }
   const rule = kind === "system" ? { kind, level: $("#alertlevel").value, cooldown, enabled }
     : { kind, type: $("#alerttype").value, zone: $("#alertzone").value.slice(1) || null, days, start: alertMinute("#alertstart"),
       end: alertMinute("#alertend"), source: $("#alertsource").value, cooldown, enabled };
-  if (await sendRule({ ...rule, id: alertEditing?.id }, $("#alertsave"))) { closeRule(); $("#alertadd").focus(); }
+  if (await sendRule({ ...rule, id: editing.id }, $("#alertsave")) && editing === alertEditing) { closeRule(); $("#alertadd").focus(); }
 }
 async function saveQuiet(ev) {
   ev.preventDefault();
@@ -326,7 +329,7 @@ function setUpAlerts() {  // called once by app.js
     return label;
   }));
   $("#alertadd").onclick = () => editRule(null);
-  $("#alertcancel").onclick = () => { closeRule(); $("#alertmsg").textContent = ""; $("#alertadd").focus(); };
+  $("#alertcancel").onclick = () => { alertOpening++; closeRule(); $("#alertmsg").textContent = ""; $("#alertadd").focus(); };
   $("#alertkind").onchange = alertKind;
   $("#alertform").onsubmit = saveRule;
   $("#alertquiet").onsubmit = saveQuiet;

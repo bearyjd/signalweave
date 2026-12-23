@@ -446,6 +446,10 @@ def privacy_panel(page, tab, role: str) -> None:
           posts[-1][:3])
     check("admin privacy: an expired consent is renewed explicitly, and says it does not switch on",
           "does not switch on" in page.locator("#consents tr:has(td)").nth(1).inner_text())
+    asks: list = []
+    page.once("dialog", lambda d: (asks.append(d.message), d.dismiss()))
+    page.locator("#consents tr:has(td)").first.locator("button", has_text="Remove deadline").click()
+    check("admin privacy: removing a deadline names the sensor and its node", asks and "gps on edge-1" in asks[0], asks)
     # forget: count first, nothing deleted until a confirmed second request
     check("admin forget: the Forget button is off until a count has been made", page.locator("#forgetgo").is_disabled())
     page.fill("#forgetform input[name=sensor]", "cam1")
@@ -2487,9 +2491,11 @@ def shorten_retention(page) -> None:
           stored() == was and len(asked) == 1 and re.search(r"\d+ records now", asked[0]), asked)
     page.once("dialog", lambda d: d.accept())
     page.click("#retention button")
-    expect(page.locator("#retentionmsg")).to_contain_text("Saved. At the next sweep", timeout=20000)
+    expect(page.locator("#retentionmsg")).to_contain_text("At the next sweep older data is deleted (", timeout=20000)
     check("write: the confirmed change is saved, and only that", stored() == {**was, "short": 5}, stored())
     expect(page.locator("#retention input[name=short]")).to_have_value("5")
+    check("write: the confirmation and the result name the days", "Short-term data: 5 days" in asked[0]
+          and "Short-term data: 5 days" in page.inner_text("#retentionmsg"), asked[0])
     page.fill("#retention input[name=short]", "6")
     page.click("#retention button")  # no dialog handler: a confirmation here would be dismissed and save nothing
     expect(page.locator("#retentionmsg")).to_contain_text("Nothing is deleted by this", timeout=20000)
