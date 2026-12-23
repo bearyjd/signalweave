@@ -16,7 +16,8 @@ let me = null, tab = "Overview", timer = null, poll = null;
 let session = 0, shown = 0;  // bumped at each sign-out and each tab shown, so older work can tell it is stale
 
 // Times are shown in the site's time zone, or in UTC if the viewer asks for it (a choice kept in the address).
-let utcTimes = false, clockSkew = 0;  // clockSkew: the server's clock minus this browser's, from its answers
+let utcTimes = false;
+let clockSkew = 0, clockAsked = 0;  // the server's clock minus this browser's, and when the newest answer that told it was asked for
 const shownZone = () => (utcTimes ? "UTC" : me?.timezone || "UTC");
 const zoneArg = () => (utcTimes ? "&tz=UTC" : "");
 const serverNow = () => Date.now() + clockSkew;
@@ -26,7 +27,7 @@ class SignedOut extends Error { constructor() { super("signed out"); } }
 const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
 const rethrowSignedOut = (e) => { if (e instanceof SignedOut) throw e; };  // for a failure the caller shows itself
 
-// A newer load of the same view has started, and this one drew nothing: it says nothing about how current the view is.
+// A newer load of the same view speaks for it, and this one stopped drawing: it says nothing about how current the view is.
 class Superseded extends Error { constructor() { super("a newer load has started"); } }
 
 // The server refused, failed or could not be reached. Its message is fit to show.
@@ -38,12 +39,15 @@ function refusal(r, body) {
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
 async function api(path, { as, ...options } = {}) {
-  const mine = session;
+  const mine = session, asked = performance.now();
   try {
     const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
     const at = Date.parse(r.headers.get("date"));  // to the second
-    if (at) clockSkew = Math.abs(at - Date.now()) > 2000 ? at - Date.now() : 0;
+    if (at && asked >= clockAsked) {  // an answer that a newer one overtook may be from before the server's clock was set
+      clockAsked = asked;
+      clockSkew = skewAfter(clockSkew, at, Date.now(), performance.now() - asked);
+    }
     // every response body is read: an unread one leaves the request open in the browser
     if (r.status === 401 && path !== "/api/login") { await r.text(); if (mine === session) showLogin(); throw new SignedOut(); }
     if (!r.ok) throw new LoadError(refusal(r, await r.json().catch(() => ({}))));
@@ -161,6 +165,7 @@ function dropPreview() {  // no frame to show or to draw behind the editor
 }
 
 function showDraft() {
+  $("#zonecam").disabled = !!zoneDraft;  // it names the camera that is being edited
   $("#zonedraft").hidden = !zoneDraft;
   if (!zoneDraft) return;
   // /api/preview is one frame from one camera, with no node or sensor: offer it only when there is one camera to edit
@@ -248,7 +253,8 @@ async function walkCall(path, node, sensor) {
   try {
     await api(path, { method: "POST", body: JSON.stringify({ node, sensor }) });
     $("#walkmsg").textContent = "";
-    drawWalk(await api("/api/walktests"));
+    const n = ++overviewGen, out = await api("/api/walktests");
+    if (newest("walk", n)) drawWalk(out);
   } catch (e) { if (!(e instanceof SignedOut)) $("#walkmsg").textContent = e.message; }
 }
 $("#walkstart").onclick = () => {
@@ -268,11 +274,13 @@ function zoneTools(zones) {
 // Real cameras that report no zone yet: known from the setup checklist, so only to an admin, who can draw the first one.
 const bareCameras = () => (setupList?.cameras || []).filter((c) => !c.zones).map((c) => `${c.node_id}/${c.sensor_id}`);
 
-let zonePresets = [];  // the closed list of ready-made shapes, from the server
+function closeDraft() { zoneDraft = null; zoneOpening++; resetExtras(); showDraft(); }
+let zonePresets = [], zoneOpening = 0;  // the closed list of ready-made shapes, from the server; Edit clicks and closings
 $("#zoneedit").onclick = () => {
-  const [node, sensor] = $("#zonecam").value.split("/");
+  const camera = $("#zonecam").value, [node, sensor] = camera.split("/"), n = ++zoneOpening;
   Promise.all([api("/api/zones"), zonePresets.length ? zonePresets : api("/api/zones/presets")]).then(([all, presets]) => {
-    zonePresets = presets; fillPresets();
+    if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
+    zonePresets = presets; fillPresets(); $("#zonecam").value = camera;
     zoneDraft = { node, sensor, points: [], zones: all.filter((z) => z.node_id === node && z.sensor_id === sensor)
       .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
     resetExtras(); $("#zonemsg").textContent = ""; showDraft();
@@ -300,16 +308,18 @@ $("#zoneadd").onclick = () => {
 };
 $("#zoneoverlay").onchange = () => { if (zoneDraft) showDraft(); };
 $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
-$("#zonecancel").onclick = () => { zoneDraft = null; resetExtras(); $("#zonedraft").hidden = true; $("#zonemsg").textContent = ""; load("Overview"); };
+$("#zonecancel").onclick = () => { closeDraft(); $("#zonemsg").textContent = ""; load("Overview"); };
 $("#zonesend").onclick = async () => {
   if (!zoneDraft.zones.length) { $("#zonemsg").textContent = "Add at least one zone."; return; }
+  const draft = zoneDraft, zones = () => JSON.stringify({ zones: { [draft.sensor]: draft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } });
+  const body = zones();
   try {
-    const out = await api(`/api/nodes/${encodeURIComponent(zoneDraft.node)}/settings`, { method: "POST", body: JSON.stringify({
-      zones: { [zoneDraft.sensor]: zoneDraft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } }) });
-    zoneDraft = null; resetExtras(); $("#zonedraft").hidden = true;
-    $("#zonemsg").textContent = out.pushes === "off"
-      ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
-      : `Sent (command ${out.seq}). The map updates when the node confirms.`;
+    const out = await api(`/api/nodes/${encodeURIComponent(draft.node)}/settings`, { method: "POST", body });
+    const changed = zones() !== body;  // while it was sent: the editor stays open with that
+    if (zoneDraft === draft && !changed) closeDraft();
+    $("#zonemsg").textContent = `Sent for ${draft.node}/${draft.sensor} (command ${out.seq})${out.pushes === "off"
+      ? ", but this node has settings pushes switched off." : ". The map updates when the node confirms."}${
+      changed ? " Zones changed since then are not sent." : ""}`;
   } catch (e) { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = e.message; }
 };
 
@@ -331,7 +341,7 @@ function attentionStatus(failed) {
 }
 async function ignoreIssue(path, id, button) {
   button.disabled = true;
-  try { await api(path, { method: "POST", body: JSON.stringify({ id, hours: 24 }) }); attentionShown = null; await drawAttention(); }
+  try { await api(path, { method: "POST", body: JSON.stringify({ id, hours: 24 }) }); attentionShown = null; await refreshAttention(); }
   catch (e) { rethrowSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
 }
 // Commands for a shell on the server are for an admin only.
@@ -355,7 +365,7 @@ function attentionItem(i) {
 // states, whatever it raises is left out of the list above, and it ends by itself.
 async function endMaintenance(m, button) {
   button.disabled = true;
-  try { await api("/api/attention/maintenance/end", { method: "POST", body: JSON.stringify({ node: m.node, sensor: m.sensor }) }); attentionShown = null; await drawAttention(); }
+  try { await api("/api/attention/maintenance/end", { method: "POST", body: JSON.stringify({ node: m.node, sensor: m.sensor }) }); attentionShown = null; await refreshAttention(); }
   catch (e) { rethrowSignedOut(e); button.disabled = false; $("#attention").prepend(el("p", `Could not change that: ${e.message}`, "error")); }
 }
 function maintenanceItem(m) {
@@ -393,7 +403,7 @@ async function startMaintenance() {
   const [node, sensor] = JSON.parse($("#maintnode").value);
   try {
     await api("/api/attention/maintenance", { method: "POST", body: JSON.stringify({ node, sensor, minutes: Number($("#maintminutes").value) }) });
-    attentionShown = null; await drawAttention();
+    attentionShown = null; await refreshAttention();
   } catch (e) { rethrowSignedOut(e); msg.textContent = `Could not change that: ${e.message}`; }
 }
 $("#maintstart").onclick = startMaintenance;
@@ -454,8 +464,13 @@ function renderAttention(a) {
     box.append(d);
   }
 }
-async function drawAttention(data) {
-  const a = data || await api("/api/attention");
+async function refreshAttention(n = ++overviewGen) {
+  const a = await api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; });
+  if (!newest("attention", n)) return;
+  if (a) drawAttention(a);
+  else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
+}
+function drawAttention(a) {
   attentionAsOf = a.generated;
   attentionStatus(false);
   const key = me.role + shownZone() + JSON.stringify([a.nodes_seen, a.status, a.checking, a.nodes, a.maintenance, a.advisories]);
@@ -489,7 +504,7 @@ const NEXT_STEP_OTHERS = {
 // activitySource, rfSource: which data the Activity charts and the Radio page show (null: not decided yet);
 // *Chosen: the viewer picked it, so real data appearing later does not move it
 // *Drawn: which source the figures on the page are of (null: none drawn)
-let frTimer = null, activitySource = null, rfSource = null, activityChosen = false, rfChosen = false;
+let frTimer = null, frGen = 0, activitySource = null, rfSource = null, activityChosen = false, rfChosen = false;
 let activityDrawn = null, rfDrawn = null, activityGen = 0, rfGen = 0;
 
 const simBadge = () => el("span", "SIMULATED", "simbadge");
@@ -518,11 +533,13 @@ function drawFirstRun(fr) {
 const FIRST_RUN_MS = 60000;
 async function refreshFirstRun() {
   if (!me) return;
-  const mine = session;  // a refresh that outlives its sign-in must neither draw nor start another round
+  const mine = session, n = ++frGen;  // a refresh that outlives its sign-in must neither draw nor start another round
   clearTimeout(frTimer);
   const list = refreshSetup().catch(unlessSignedOut);
-  try { drawFirstRun(await api("/api/first-run")); answering(null); }
-  catch (e) { if (!(e instanceof SignedOut)) answering(e.message); }  // the banner keeps what it showed
+  try {
+    const fr = await api("/api/first-run");
+    if (n === frGen) { drawFirstRun(fr); answering(null); }
+  } catch (e) { if (!(e instanceof SignedOut) && n === frGen) answering(e.message); }  // the banner keeps what it showed
   await list;
   if (mine === session) {  // calls overlap (every tab click starts one): only the last timer set may live
     clearTimeout(frTimer);
@@ -658,7 +675,15 @@ function sideCard(box, ok) {
   box.closest(".card").classList.toggle("stale", !ok && box.childElementCount > 0);
   if (!ok && !box.childElementCount) box.append(el(box.tagName === "UL" ? "li" : "p", "This could not be loaded.", "error"));
 }
-let overviewGen = 0, overviewDrawn = 0;  // loads of the Overview started, and the newest one whose list of problems came
+// Each click and each refresh starts a load of the Overview, and some buttons ask for a part of it again. Each part is
+// drawn as its answer comes, but never from an older request than what it shows.
+let overviewGen = 0;  // loads and such requests started
+const overviewDrawn = {};  // part -> the number of the request it was last drawn from
+function newest(part, n) {
+  if (n < (overviewDrawn[part] ?? 0)) return false;
+  overviewDrawn[part] = n;
+  return true;
+}
 async function overview() {
   const n = ++overviewGen;
   const main = Promise.all([
@@ -667,24 +692,24 @@ async function overview() {
   main.catch(() => {});  // awaited below, after the list of problems: that one is shown whatever else fails
   const side = api("/api/sensors/timeline").catch((e) => { rethrowSignedOut(e); return null; });
   side.catch(() => {});
-  const attention = await api("/api/attention").catch((e) => { rethrowSignedOut(e); return null; });
-  // each click and each refresh starts a load: a list that a newer one overtook is not drawn over it
-  const newest = n > overviewDrawn;
-  if (newest) overviewDrawn = n;
-  if (!newest) { /* what the newer load drew stays */ }
-  else if (attention) await drawAttention(attention);
-  else attentionStatus(true);  // keeps what was drawn before, marked as possibly out of date
+  await refreshAttention(n);
   const strips = await side;
-  if (strips) drawTimeline(strips);
-  sideCard($("#timeline"), !!strips);
-  api("/api/privacy").then((p) => { drawPrivacy(p); return true; }, (e) => e instanceof SignedOut)
-    .then((ok) => { if (me) { $("#privacycard").hidden = false; sideCard($("#privacy"), ok); } });
+  if (newest("timeline", n)) {
+    if (strips) drawTimeline(strips);
+    sideCard($("#timeline"), !!strips);
+  }
+  api("/api/privacy").catch((e) => { rethrowSignedOut(e); return null; }).then((p) => {
+    if (!newest("privacy", n)) return;
+    if (p) drawPrivacy(p);
+    $("#privacycard").hidden = false; sideCard($("#privacy"), !!p);
+  }).catch(unlessSignedOut);
   const [sensors, vision, health, audits, firstSummary] = await main;
+  // real and simulated data are never added together here: with both, the figures are the real data's, and say so
+  const summary = firstSummary.provenance.mixed ? await api("/api/summary?days=1&source=real") : firstSummary;
+  if (!newest("figures", n)) throw new Superseded();  // the newer load speaks for the view
   $("#maintenancetools").hidden = me.role !== "admin" || !Object.keys(sensors).length;
   if (me.role === "admin") drawMaintenanceTools(sensors);
   const list = Object.entries(sensors);
-  // real and simulated data are never added together here: with both, the figures are the real data's, and say so
-  const summary = firstSummary.provenance.mixed ? await api("/api/summary?days=1&source=real") : firstSummary;
   const only = firstSummary.provenance.mixed ? " (real only)" : "";
   const present = summary.vehicles_present;
   const cards = [
@@ -705,12 +730,17 @@ async function overview() {
   loadState("Overview").part = true;
   if (me.role !== "viewer") {
     const zones = await api("/api/zones");
-    if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
-    zoneTools(zones);
-    drawWalk(await api("/api/walktests"));
+    if (newest("zones", n)) {
+      if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
+      zoneTools(zones);
+    }
+    const walk = await api("/api/walktests");
+    if (newest("walk", n)) drawWalk(walk);
     const home = await api("/api/presence");
-    $("#presencecard").hidden = !home.length;
-    table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]), "");
+    if (newest("presence", n)) {
+      $("#presencecard").hidden = !home.length;
+      table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]), "");
+    }
     // the generation is taken before the request: of two overlapping refreshes only the later one may set the frame
     const mine = session, gen = ++previewGen;
     let r = null, frame = null;
@@ -748,7 +778,7 @@ function framed(drawing, above, below) {
 // `open(day)`: what a click on a day does. One day is in the tab order; arrow keys move, Enter opens.
 function bars(node, entries, open) {
   if (!entries.length) { node.replaceChildren(el("p", "No arrivals are stored for the last 90 days.", "muted")); return; }
-  const W = 1000, H = 180, max = Math.max(1, ...entries.map(([, v]) => v)), w = W / Math.max(1, entries.length);
+  const W = 1000, H = 180, most = Math.max(...entries.map(([, v]) => v)), max = Math.max(1, most), w = W / Math.max(1, entries.length);
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "group", "aria-label": "Arrivals per day" });
   const held = node.querySelector(".day:focus")?.dataset.day;  // a periodic refresh must not lose the keyboard's place
   const at = entries.findIndex(([k]) => k === held), stop = at >= 0 ? at : entries.length - 1;
@@ -773,7 +803,7 @@ function bars(node, entries, open) {
     const next = days[Math.max(0, Math.min(days.length - 1, to))];
     ev.target.setAttribute("tabindex", -1); next.setAttribute("tabindex", 0); next.focus();
   };
-  node.replaceChildren(...framed(s, [`most in a day: ${max}`], [entries[0][0], entries.at(-1)[0]]));
+  node.replaceChildren(...framed(s, [`most in a day: ${most}`], [entries[0][0], entries.at(-1)[0]]));
   if (at >= 0) s.querySelector('.day[tabindex="0"]').focus({ preventScroll: true });
 }
 
@@ -920,7 +950,7 @@ async function radio() {
     card.append(coded("h2", "band", band));
     if (points.length) {
       const chart = el("div", null, "chart"); chart.append(...line(points));
-      card.append(chart, el("p", `Signal level. At the latest reading the band was busy ${Math.round(points.at(-1)[3] * 100)} % of the time.`, "muted"));
+      card.append(chart, el("p", `Signal level. In the latest reading ${Math.round(points.at(-1)[3] * 100)} % of the band was busy.`, "muted"));
     }
     const rows = data.spectrum[band];
     if (rows?.length) card.append(el("p", "Waterfall: signal level across the band, brighter is stronger, newest at the top.", "muted"), waterfall(rows));
@@ -938,8 +968,11 @@ $("#rfpick").onchange = async (ev) => {
   if (!(await load("Radio")) && rfDrawn) rfSource = ev.target.value = rfDrawn;
 };
 
+let adminGen = 0, controlsGen = 0, diagnosticGen = 0;
 async function admin() {
   if (!me) return;
+  const n = ++adminGen;
+  clearTimeout(poll);  // this asks for the same, and starts it again
   $("#lab").textContent = me.profile === "lab"
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
@@ -948,6 +981,7 @@ async function admin() {
     api("/api/nodes")]);
   const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
     api("/api/nodes/forgotten")]);
+  if (n !== adminGen) throw new Superseded();
   const nodeData = (id) => {  // simulated if any of the node's sensors is; "real" only when all are known and real
     const mine = adapters.filter((a) => a.node_id === id), sim = mine.filter((a) => a.synthetic).length;
     if (!mine.length) return "unknown";
@@ -1019,6 +1053,7 @@ async function admin() {
   if (me.role !== "admin") return;
   await drawPrivacyControls();
   const log = await api("/api/audit?limit=100");
+  if (n !== adminGen) throw new Superseded();
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
   $("#chain").className = log.chain_intact ? "good" : "bad";
   table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => {
@@ -1034,14 +1069,15 @@ async function forgetNode(node) {
   await changeForgotten("/api/nodes/forget", node);
 }
 async function showDiagnostic(node) {
-  const box = $("#diagnostic");
+  const box = $("#diagnostic"), n = ++diagnosticGen;
   $("#nodemsg").textContent = "";
   try {
     const d = await api(`/api/nodes/${encodeURIComponent(node)}/diagnostic`);
+    if (n !== diagnosticGen) return;  // another node was asked about since
     const ul = el("ul");
     d.lines.forEach((l) => ul.append(el("li", timesIn(l.text, shownZone()))));
     box.replaceChildren(el("h3", `What core can see about ${d.node}`), ul);
-  } catch (e) { rethrowSignedOut(e); $("#nodemsg").textContent = `Could not look: ${e.message}`; }
+  } catch (e) { rethrowSignedOut(e); if (n === diagnosticGen) $("#nodemsg").textContent = `Could not look at ${node}: ${e.message}`; }
 }
 async function changeForgotten(path, node) {
   const msg = $("#nodemsg");
@@ -1099,18 +1135,19 @@ function drawCommandTables(nodes, commands, pushes) {
 }
 
 // While a command waits for its node, ask only for the commands, pushes and nodes (not the storage, adapters, privacy
-// and audit that admin() reads). When none is pending any more, admin() draws the whole view again.
+// and audit that admin() reads). When none is pending any more, the whole view is loaded again.
 async function pollPending() {
   if (tab !== "Admin" || !me) return;
-  const mine = session;
+  const mine = session, n = adminGen;
   try {
     const [commands, pushes, nodes] = await Promise.all([api("/api/commands"), api("/api/pushes"), api("/api/nodes")]);
-    if (tab !== "Admin" || !me || mine !== session) return;  // a tab click or sign-out came while the requests ran
-    if (!commands.some((c) => c.state === "pending")) { await admin(); return; }
+    // a tab click, a sign-out or a newer load of the view came while the requests ran
+    if (tab !== "Admin" || !me || mine !== session || n !== adminGen) return;
+    if (!commands.some((c) => c.state === "pending")) { await load("Admin"); return; }
     drawCommandTables(nodes, commands, pushes);
     clearTimeout(poll);
     poll = setTimeout(pollPending, 3000);
-  } catch (e) { if (!(e instanceof SignedOut) && tab === "Admin") answering(e.message); }  // the poll stops; the view says so
+  } catch (e) { if (!(e instanceof SignedOut) && tab === "Admin" && n === adminGen) answering(e.message); }  // the poll stops; the view says so
 }
 
 async function revertPush(c) {
@@ -1141,7 +1178,9 @@ function drawPrivacy(p) {
 }
 
 async function drawPrivacyControls() {
+  const n = ++controlsGen;
   const [p, c] = await Promise.all([api("/api/privacy"), api("/api/privacy/consents")]);
+  if (n !== controlsGen) return;  // asked for again since, by a load or after a change
   const pick = $("#levelpick");
   if (!$("#levelform").contains(document.activeElement)) {
     pick.replaceChildren(...p.levels.map((l) => Object.assign(el("option", plainName("level", l)), { value: l })));
@@ -1178,7 +1217,7 @@ function consentButtons(days, r, label) {
     try {
       const out = await api("/api/privacy/consent", { method: "POST",
         body: JSON.stringify({ node_id: r.node_id, sensor_id: r.sensor_id, days: Number(sel.value) }) });
-      $("#consentmsg").textContent = `Consent for ${r.sensor_id} now ends ${when(out.ends)}.`;
+      $("#consentmsg").textContent = `Consent for ${r.sensor_id} on ${r.node_id} now ends ${when(out.ends)}.`;
     } catch (e) { if (!(e instanceof SignedOut)) $("#consentmsg").textContent = e.message; }
     drawPrivacyControls().catch(consentsFailed);
   };
@@ -1186,8 +1225,8 @@ function consentButtons(days, r, label) {
   if (r.state) {
     const x = el("button", "Remove deadline", "quiet"); x.type = "button";
     x.onclick = async () => {
-      if (!confirm(`Remove the consent deadline for ${r.sensor_id}? Collection then carries on with no end date.`)) return;
-      try { await api("/api/privacy/consent/clear", { method: "POST", body: JSON.stringify({ node_id: r.node_id, sensor_id: r.sensor_id }) }); $("#consentmsg").textContent = "Deadline removed."; }
+      if (!confirm(`Remove the consent deadline for ${r.sensor_id} on ${r.node_id}? Collection then carries on with no end date.`)) return;
+      try { await api("/api/privacy/consent/clear", { method: "POST", body: JSON.stringify({ node_id: r.node_id, sensor_id: r.sensor_id }) }); $("#consentmsg").textContent = `Deadline for ${r.sensor_id} on ${r.node_id} removed.`; }
       catch (e) { if (!(e instanceof SignedOut)) $("#consentmsg").textContent = e.message; }
       drawPrivacyControls().catch(consentsFailed);
     };
@@ -1417,7 +1456,8 @@ function addPage(page) {
   list.next = page.next;
   $("#histexport").hidden = me.role !== "admin" || !list.listed;
   const stored = list.choices.types.length > 0;
-  $("#histstatus").textContent = list.listed ? `${many(list.total)}, ${list.listed === list.total ? "all listed" : `${list.listed} listed`}.`
+  $("#histstatus").textContent = page.more && list.listed === list.total ? `${many(list.listed)} listed, and there are more.`
+    : list.listed ? `${many(list.total)}, ${list.listed === list.total ? "all listed" : `${list.listed} listed`}.`
     : stored ? "No events of this day match the filters." : "Nothing is stored for this day: nothing was recorded, or it is older than the data that is kept.";
   $("#histmore").hidden = false;
   $("#histmore").textContent = page.more ? "Load more" : "Check for events that arrived since";
@@ -1474,7 +1514,7 @@ function forget(keepAddress) {
   $("#data").reset();
   $("#forgetform").reset(); forgetReset();
   $("#privacycard").hidden = true;
-  zoneDraft = null;
+  zoneDraft = null; $("#zonecam").disabled = false;
 }
 
 // keepAddress: nobody has signed out as far as this page knows. The address and the number of its sign-in stay, so that
@@ -1503,12 +1543,14 @@ function signedIn(user) {
 $("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => go(name); return b; }));
 $("#login").onsubmit = async (ev) => {
   ev.preventDefault();
-  const f = new FormData(ev.target);
+  const f = new FormData(ev.target), button = ev.target.querySelector("button");
+  button.disabled = true;  // of two sign-ins at once, the page could show one user and the session be the other's
   try {
     await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
     ev.target.reset(); $("#loginerror").textContent = "";
     signedIn(await api("/api/me"));
   } catch (e) { $("#loginerror").textContent = e.message; }
+  finally { button.disabled = false; }
 };
 $("#logout").onclick = async () => {
   let failed = false;
@@ -1527,7 +1569,8 @@ $("#logout").onclick = async () => {
 };
 // Both ways to keep data for less time, the days per category and the level, ask first what the next sweep would delete,
 // by its own rule, and send that count back with the confirmation; the server refuses anything else. `what` opens the
-// sentence shown. Returns the server's answer, or null if the person did not confirm.
+// sentence shown and names what is sent: the form can be changed while the count runs. Returns the
+// server's answer, or null if the person did not confirm.
 async function confirmRetention(path, word, change, what, msg) {
   const put = (extra) => api(path, { method: "PUT", body: JSON.stringify({ ...change, ...extra }) });
   const plan = await put({ dry_run: true });
@@ -1543,12 +1586,13 @@ $("#retention").onsubmit = async (ev) => {
   // only what was changed here: another admin may have changed the rest since this form was drawn
   const edited = [...form.querySelectorAll("input")].filter((i) => i.value !== i.defaultValue);
   if (!edited.length) { msg.textContent = "Nothing to save: no number was changed."; return; }
+  const change = Object.fromEntries(edited.map((i) => [i.name, Number(i.value)]));
+  const what = Object.entries(change).map(([k, v]) => `${plainName("category", k)}: ${v} day${v === 1 ? "" : "s"}`).join(", ");
   try {
-    const done = await confirmRetention("/api/retention", "retention",
-      Object.fromEntries(edited.map((i) => [i.name, Number(i.value)])), "This change", msg);
+    const done = await confirmRetention("/api/retention", "retention", change, `This change (${what})`, msg);
     if (!done) return;
-    msg.textContent = done.deleted === null ? "Saved. Nothing is deleted by this."
-      : `Saved. At the next sweep older data is deleted (${done.deleted} records counted); it does not come back.`;
+    msg.textContent = done.deleted === null ? `Saved (${what}). Nothing is deleted by this.`
+      : `Saved (${what}). At the next sweep older data is deleted (${done.deleted} records counted); it does not come back.`;
     form.replaceChildren();  // the form is drawn again with what is stored now
     load("Admin");
   } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `Not saved: ${e.message}`; }
@@ -1623,10 +1667,10 @@ for (const [id, format] of Object.entries(EXPORTS)) {
 }
 $("#delete").onclick = async () => {
   $("#datamsg").textContent = "";  // what an earlier export or delete said
+  const only = $("#data").simulated.checked;
   let r;
   try { r = await range(); }
   catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = `Nothing was deleted: ${e.message}.`; return; }
-  const only = $("#data").simulated.checked;
   if (!r || !confirm(only ? `Permanently delete the simulated events from ${when(r.since)} up to ${when(r.until)}? Real events are kept.`
     : `Permanently delete all events, real ones too, from ${when(r.since)} up to ${when(r.until)}?`)) return;
   // a delete waits for readers of the database (up to its 10 s busy timeout), so it says it is working

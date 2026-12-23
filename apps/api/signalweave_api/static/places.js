@@ -24,6 +24,11 @@ function timeIn(t, zone) {
   return `${p.year.padStart(4, "0")}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}${p.timeZoneName.slice(3) || "+00:00"}`;
 }
 
+// The server's clock minus this device's, corrected by an answer: stamped `at` (to the second, by a stamp that may be a
+// second old), read at `now` on this device, `waited` ms after it was asked for. It was stamped somewhere in that time,
+// so an estimate that fits is kept: a slow answer does not move it, a clock that was really set does.
+const skewAfter = (skew, at, now, waited) => Math.min(Math.max(skew, at - now), at + 2000 - (now - waited));
+
 const dayIn = (t, zone) => timeIn(t, zone).slice(0, 10);
 const realDay = (day) => /^\d{4}-\d\d-\d\d$/.test(day) && !Number.isNaN(Date.parse(day))
   && new Date(Date.parse(day)).toISOString().slice(0, 10) === day;

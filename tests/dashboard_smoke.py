@@ -446,6 +446,10 @@ def privacy_panel(page, tab, role: str) -> None:
           posts[-1][:3])
     check("admin privacy: an expired consent is renewed explicitly, and says it does not switch on",
           "does not switch on" in page.locator("#consents tr:has(td)").nth(1).inner_text())
+    asks: list = []
+    page.once("dialog", lambda d: (asks.append(d.message), d.dismiss()))
+    page.locator("#consents tr:has(td)").first.locator("button", has_text="Remove deadline").click()
+    check("admin privacy: removing a deadline names the sensor and its node", asks and "gps on edge-1" in asks[0], asks)
     # forget: count first, nothing deleted until a confirmed second request
     check("admin forget: the Forget button is off until a count has been made", page.locator("#forgetgo").is_disabled())
     page.fill("#forgetform input[name=sensor]", "cam1")
@@ -1150,7 +1154,8 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
     hidden = ("presence.", "sensor.zones", "sensor.adapter", "node.")
     offered = page.locator("#histtype option").evaluate_all("(o) => o.map((x) => x.value)")
     if role != "admin":
-        check(f"{role} history: no operator-only kind is offered", not any(o.startswith(hidden) for o in offered),
+        check(f"{role} history: no operator-only kind is offered", len(offered) > 1
+              and not any(o.startswith(hidden) for o in offered),
               offered)
         page.evaluate("(d) => { location.hash = `#/history?day=${d}&type=node.status`; }", day)
         expect(page.locator("#histstatus")).to_contain_text("No events of this day match")
@@ -1272,8 +1277,10 @@ def failed_loads(page, tab, bad_responses: list[tuple[int, str]], page_errors: l
     for name in ("Overview", "Activity"):
         page.click(f"#tabs button:text-is('{name}')")
         expect(state).to_contain_text("Could not load this view: broken.")
+        marks = old_marks(name)
         check(f"summary 500: {name} says so, with the last good load, and marks old figures",
-              "it was last updated 20" in state.inner_text() and all("out of date" in m for m in old_marks(name)))
+              "it was last updated 20" in state.inner_text() and marks and all("out of date" in m for m in marks),
+              len(marks))
     for name in ("History", "Radio", "Admin"):  # these do not use it
         tab(name)
         expect(page.locator("#loadedat")).to_contain_text("Updated ")
@@ -1379,6 +1386,26 @@ def overtaken_loads(page, tab) -> None:
     page.unroute("**/api/attention")
     page.click("#reload")
     expect(page.locator("#attention h3", has_text="Worth a look")).to_have_count(0)
+
+    # and its figures: the time of the last update is the newer load's
+    real = {**answers(page, "/api/summary?days=1"), "source": "all"}
+    real["provenance"] = {**real["provenance"], "mixed": False}
+    held.clear()
+    page.route("**/api/summary?days=1", held.append)
+    page.click("#reload")
+    page.click("#reload")
+    wait_for(2)
+    held[1].fulfill(content_type="application/json", body=json.dumps({**real, "arrivals_by_day": {"2026-01-01": 2222}}))
+    expect(page.locator("#stats")).to_contain_text("2222")
+    held[0].fulfill(content_type="application/json", body=json.dumps({**real, "arrivals_by_day": {"2026-01-01": 1111}}))
+    page.wait_for_timeout(700)
+    check("overtaken: the Overview keeps the newer figures when an older answer comes late",
+          "2222" in page.inner_text("#stats"), " ".join(page.inner_text("#stats").split()))
+    page.unroute("**/api/summary?days=1")
+    for route in held[2:]:
+        route.continue_()
+    page.click("#reload")
+    expect(page.locator("#stats")).not_to_contain_text("2222")
 
 
 def reload_without_an_answer(page, tab, bad_responses: list[tuple[int, str]]) -> None:
@@ -2467,9 +2494,11 @@ def shorten_retention(page) -> None:
           stored() == was and len(asked) == 1 and re.search(r"\d+ records now", asked[0]), asked)
     page.once("dialog", lambda d: d.accept())
     page.click("#retention button")
-    expect(page.locator("#retentionmsg")).to_contain_text("Saved. At the next sweep", timeout=20000)
+    expect(page.locator("#retentionmsg")).to_contain_text("At the next sweep older data is deleted (", timeout=20000)
     check("write: the confirmed change is saved, and only that", stored() == {**was, "short": 5}, stored())
     expect(page.locator("#retention input[name=short]")).to_have_value("5")
+    check("write: the confirmation and the result name the days", "Short-term data: 5 days" in asked[0]
+          and "Short-term data: 5 days" in page.inner_text("#retentionmsg"), asked[0])
     page.fill("#retention input[name=short]", "6")
     page.click("#retention button")  # no dialog handler: a confirmation here would be dismissed and save nothing
     expect(page.locator("#retentionmsg")).to_contain_text("Nothing is deleted by this", timeout=20000)
@@ -2505,8 +2534,8 @@ def main() -> None:
             page.click(f"#tabs button:text-is('{name}')")
             page.wait_for_selector(TABS[name])
 
-        def rows(selector: str) -> int:
-            return page.locator(f"{selector} tr:has(td)").count()
+        def rows(selector: str) -> int:  # not the row that says that there is nothing
+            return page.locator(f"{selector} tr:has(td:not(.empty))").count()
 
         for path in ("/api/summary", "/api/events", "/api/audit", "/api/export"):
             status = page.request.get(URL + path).status

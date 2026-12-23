@@ -10,6 +10,7 @@ screenshots.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from email.utils import formatdate
 from pathlib import Path
 
 PASSWORD = "correct horse battery"
@@ -188,6 +190,356 @@ def quiet_form(page) -> None:
     page.click("#alertbox > summary")
 
 
+def hold(page, pattern: str, method: str = "GET") -> list:
+    """The requests of this kind from now on, unanswered until the test answers them. `page.unroute` ends it."""
+    held: list = []
+    page.route(pattern, lambda r: held.append(r) if r.request.method == method else r.fallback())
+    return held
+
+
+def came(page, held: list, n: int = 1) -> None:
+    for _ in range(300):
+        if len(held) >= n:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"{len(held)} of {n} requests came")
+
+
+def answer(route, body: object) -> None:
+    route.fulfill(content_type="application/json", body=json.dumps(body))
+
+
+def get(page, path: str):
+    return page.request.get(page.url.split("#")[0] + path).json()
+
+
+def alert_form(page) -> None:
+    """Edit is clicked on one rule while the form still shows another."""
+    api, own = page.url.split("#")[0] + "api/alerts/rules", {"x-signalweave": "1"}
+    every = {"kind": "activity", "type": "vision.person.entered", "zone": None, "days": [0], "start": 0, "end": 60,
+             "source": "real", "cooldown": 30, "enabled": True}
+    for rule in (every, {"kind": "system", "level": "error", "cooldown": 30, "enabled": True}):
+        r = page.request.post(api, headers=own, data=rule)
+        assert r.ok, r.text()
+    ids = {r["kind"]: r["id"] for r in get(page, "api/alerts")["rules"]}
+    page.evaluate("() => pollAlerts()")
+    page.click("#alertbox > summary")
+    sent: list = []
+    page.on("request", lambda r: r.method == "PUT" and sent.append((r.url.rsplit("/", 1)[1], r.post_data_json)))
+    first, second = (page.locator("#alertlist li", has_text=t) for t in ("Person arrived", "System problems"))
+
+    def edit(rule) -> None:
+        rule.locator("button:text-is('Edit')").click()
+
+    def save() -> tuple[str, dict]:
+        n = len(sent)
+        with page.expect_response(lambda r: r.request.method == "PUT"):
+            page.click("#alertsave")
+        page.wait_for_timeout(300)
+        return sent[n]
+
+    edit(first)
+    page.wait_for_function("() => document.querySelector('#alertform').checkVisibility()")
+    held = hold(page, "**/api/alerts/choices")
+    edit(second)
+    came(page, held)
+    to, body = save()
+    check("alert form: Save goes to the rule the form shows while another is being opened",
+          to == ids["activity"] and body["kind"] == "activity", (to == ids["activity"], body["kind"]))
+    held[0].continue_()
+    page.wait_for_function("() => document.querySelector('#alertkind').value === 'system'")
+    check("alert form: the other rule then opens", page.locator("#alertform").is_visible())
+
+    slow = hold(page, "**/api/alerts/rules/*", "PUT")
+    page.click("#alertsave")
+    came(page, slow)
+    edit(first)
+    came(page, held, 2)
+    held[1].continue_()
+    page.wait_for_function("() => document.querySelector('#alertkind').value === 'activity'")
+    with page.expect_response(lambda r: r.request.method == "PUT"):
+        slow[0].continue_()
+    page.wait_for_timeout(400)
+    check("alert form: the end of a save does not close the form of another rule",
+          page.locator("#alertform").is_visible())
+    page.unroute("**/api/alerts/rules/*")
+
+    edit(second)
+    came(page, held, 3)
+    held[2].abort()
+    page.wait_for_function("() => document.querySelector('#alertmsg').textContent.includes('could not be loaded')")
+    n = len(sent)
+    page.click("#alertsave")
+    page.wait_for_timeout(500)
+    check("alert form: when another rule cannot be opened, the form is still for the rule it shows",
+          [s[0] for s in sent[n:]] == [ids["activity"]] and len(get(page, "api/alerts")["rules"]) == 2, sent[n:])
+    page.unroute("**/api/alerts/choices")
+
+    edit(first)
+    page.wait_for_function("() => document.querySelector('#alertform').checkVisibility()")
+    first.locator("button:text-is('Switch off')").click()
+    first.locator("text=Switched off").wait_for()
+    save()
+    check("alert form: Save does not switch a rule on again that was switched off in the list",
+          [r["enabled"] for r in get(page, "api/alerts")["rules"] if r["kind"] == "activity"] == [False])
+    for rule in get(page, "api/alerts")["rules"]:
+        page.request.delete(f"{api}/{rule['id']}", headers=own)
+    page.evaluate("() => pollAlerts()")
+    page.click("#alertbox > summary")
+
+
+def old_report(page) -> None:
+    """A banner is due from a check that worked, not from the last report while the server cannot be asked."""
+    asked = get(page, "api/alerts")
+    rule = {"id": "sys", "kind": "system", "level": "all", "cooldown": 0.02, "enabled": True}  # 1.2 seconds
+    match = {"rule": "sys", "count": 1, "simulated": 0, "keys": ["k"], "nodes": [{"node": "porch", "count": 1}]}
+    body = {**asked, "rules": [rule], "alerts": [match], "quiet": None, "quiet_now": False}
+    page.route("**/api/alerts", lambda r: answer(r, body))
+    page.evaluate("() => pollAlerts()")
+    page.click(".alertbanner button:text-is('Dismiss')")
+    page.unroute("**/api/alerts")
+    page.route("**/api/alerts", lambda r: r.abort())
+    page.wait_for_timeout(1500)
+    page.evaluate("() => pollAlerts()")
+    error = "#alertbanners .error"
+    check("alerts: a failed check does not bring back a dismissed banner from the old report",
+          page.locator(error).count() == 1 and page.locator(".alertbanner").count() == 0, text(page, "#alertbanners"))
+    page.evaluate("() => alertsRezoned()")
+    check("alerts: another time zone does not hide that they could not be checked", page.locator(error).count() == 1
+          and page.locator(".alertbanner").count() == 0, text(page, "#alertbanners"))
+    page.unroute("**/api/alerts")
+    page.route("**/api/alerts", lambda r: answer(r, body))
+    page.evaluate("() => pollAlerts()")
+    check("alerts: a check that works shows the problem again when it still stands",
+          page.locator(error).count() == 0 and page.locator(".alertbanner").count() == 1)
+    page.unroute("**/api/alerts")
+    page.evaluate("() => pollAlerts()")
+
+
+def zone_editor(page) -> None:
+    """Two cameras (made up): what is drawn is for, and goes to, the camera that the form names."""
+    shape = [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]]
+    zones = [{"node_id": n, "sensor_id": "cam", "zone": z, "polygon": shape} for n, z in (("one", "A"), ("two", "B"))]
+    page.route("**/api/zones", lambda r: answer(r, zones))
+    pushes = hold(page, "**/api/nodes/*/settings", "POST")
+    page.click("#reload")
+    page.wait_for_function("() => [...document.querySelector('#zonecam').options].some((o) => o.value === 'two/cam')")
+    pick = page.locator("#zonecam")
+    pick.select_option("one/cam")
+    page.unroute("**/api/zones")
+    held = hold(page, "**/api/zones")
+    page.click("#zoneedit")
+    came(page, held)
+    pick.select_option("two/cam")
+    for r in held:
+        answer(r, zones)
+    page.wait_for_selector("#zonedraft:not([hidden])")
+    listed = text(page, "#zonelist li")
+    check("zone editor: it names the camera whose zones it shows, and that cannot be changed while they are edited",
+          listed.startswith("A") and pick.input_value() == "one/cam" and pick.is_disabled(),
+          (listed, pick.input_value(), pick.is_disabled()))
+    page.unroute("**/api/zones")
+    page.route("**/api/zones", lambda r: answer(r, zones))
+    page.click("#zonesend")
+    came(page, pushes)
+    page.click("#zonelist button")
+    answer(pushes[0], {"seq": 7})
+    page.wait_for_function("() => document.querySelector('#zonemsg').textContent.startsWith('Sent')")
+    said = text(page, "#zonemsg")
+    check("zone editor: the answer names the camera, and a change made meanwhile is not taken for sent",
+          "one/cam" in said and "not sent" in said and page.locator("#zonedraft").is_visible(), said)
+    page.click("#zonecancel")
+    check("zone editor: closing it frees the choice of the camera", pick.is_enabled())
+    for pattern in ("**/api/zones", "**/api/nodes/*/settings"):
+        page.unroute(pattern)
+
+
+def admin_forms(page) -> None:
+    """What is confirmed is what the form held at the click, by name, whatever happens to the form meanwhile."""
+    tab(page, "Admin", "#audit td")
+    asked: list[str] = []
+    page.fill("#data input[name=since]", "2020-01-01")
+    page.fill("#data input[name=until]", "2020-01-02")
+    page.check("#data input[name=simulated]")
+    held = hold(page, "**/api/range?**")
+    page.click("#delete")
+    came(page, held)
+    page.uncheck("#data input[name=simulated]")
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    held[0].continue_()
+    page.wait_for_timeout(500)
+    check("delete: a box changed after the click does not make it a deletion of real events",
+          len(asked) == 1 and "simulated events" in asked[0] and "Real events are kept" in asked[0], asked)
+    page.unroute("**/api/range?**")
+
+    asked.clear()
+    field = "#retention input[name=short]"
+    was = get(page, "api/retention")
+    page.fill(field, "3")
+    held = hold(page, "**/api/retention", "PUT")
+    page.click("#retention button")
+    came(page, held)
+    page.fill(field, "5")
+    page.once("dialog", lambda d: (asked.append(d.message), d.accept()))
+    held[0].continue_()
+    came(page, held, 2)
+    sent = held[1].request.post_data_json
+    held[1].continue_()
+    page.wait_for_function("() => document.querySelector('#retentionmsg').textContent.startsWith('Saved')")
+    page.wait_for_function("(f) => document.querySelector(f)?.value === '3'", arg=field)
+    check("retention: the confirmation names the days that are then saved, not what the form says by now",
+          len(asked) == 1 and "Short-term data: 3 days" in asked[0] and sent["short"] == 3
+          and get(page, "api/retention") == {**was, "short": 3}, asked)
+    check("retention: the result names them too, and the form shows what is stored",
+          "Short-term data: 3 days" in text(page, "#retentionmsg"), text(page, "#retentionmsg"))
+    page.unroute("**/api/retention")
+
+
+def late_answers(page) -> None:
+    """Two requests for the same part of a view, answered in the wrong order."""
+    def pair(path: str, ask, newer: object, older: object) -> None:
+        held = hold(page, path)
+        ask()
+        came(page, held)
+        ask()
+        came(page, held, 2)
+        answer(held[1], newer)
+        page.wait_for_timeout(500)
+        answer(held[0], older)
+        page.wait_for_timeout(500)
+        page.unroute(path)
+        for r in held[2:]:
+            r.continue_()
+
+    tab(page, "Admin", "#audit td")
+    page.wait_for_function("() => { const v = loadState(tab); return v.started === v.done; }")
+    days = get(page, "api/retention")
+    pair("**/api/retention", lambda: page.click("#reload"), {**days, "long": 333}, {**days, "long": 222})
+    shown = page.input_value("#retention input[name=long]")
+    check("late answer: Admin keeps what the newer load drew", shown == "333", shown)
+    first = get(page, "api/first-run")
+    silent = {**first, "state": "silent", "next_step": "check_edge"}
+    pair("**/api/first-run", lambda: page.evaluate("() => { refreshFirstRun(); }"), silent, first)
+    shown = text(page, "#simbanner")
+    check("late answer: the line about the kind of data is the newer one", "No sensor has reported" in shown, shown)
+    held = hold(page, "**/api/nodes/*/diagnostic")
+    page.evaluate("() => { showDiagnostic('one'); showDiagnostic('two'); }")
+    came(page, held, 2)
+    for r in reversed(held):
+        answer(r, {"node": r.request.url.split("/")[-2], "lines": []})
+        page.wait_for_timeout(200)
+    page.unroute("**/api/nodes/*/diagnostic")
+    check("late answer: What can I see is about the node asked last", text(page, "#diagnostic").endswith("two"),
+          text(page, "#diagnostic"))
+    tab(page, "Overview", "#feed td")
+    page.wait_for_function("() => { const v = loadState(tab); return v.started === v.done; }")
+    page.evaluate("() => clearInterval(timer)")  # only the loads asked for here
+    before = get(page, "api/attention")
+    held = hold(page, "**/api/attention")
+    page.click("#reload")
+    came(page, held)
+    page.click("#maintstart")
+    came(page, held, 2)
+    held[1].continue_()
+    page.wait_for_function("() => document.querySelector('#attention').textContent.includes('In maintenance')")
+    answer(held[0], before)
+    page.wait_for_timeout(500)
+    page.unroute("**/api/attention")
+    check("late answer: a list from before a change here is not drawn over the one from after it",
+          "In maintenance" in text(page, "#attention"), text(page, "#attention")[:120])
+    page.click("#attention button:text-is('End maintenance')")
+    page.wait_for_function("() => !document.querySelector('#attention').textContent.includes('In maintenance')")
+
+
+def server_time(page) -> None:
+    """The page's idea of the server's time, from the times the answers are stamped with (made up here)."""
+    midnight = 1_800_057_600  # 2027-01-16 00:00:00 UTC
+    held = hold(page, "**/api/range?**")
+    # nothing else may tell the time meanwhile
+    page.evaluate("() => { clearInterval(timer); clearInterval(alertTimer); clearTimeout(frTimer); }")
+    page.wait_for_timeout(1000)
+
+    def ask() -> None:
+        n = len(held)
+        page.evaluate("() => { api('/api/range?'); }")
+        came(page, held, n + 1)
+
+    def stamped(route, at: int) -> float:
+        """Seconds after midnight on the page's clock, once this answer is in."""
+        route.fulfill(content_type="application/json", body="{}", headers={"date": formatdate(at, usegmt=True)})
+        page.wait_for_timeout(100)
+        return round(page.evaluate("() => serverNow()") / 1000 - midnight, 1)
+
+    ask()
+    late = held[-1]
+    ask()
+    now = stamped(held[-1], midnight + 12)
+    check("server time: it follows the server's clock", 11 <= now <= 15, now)
+    now = stamped(late, midnight - 3)
+    check("server time: an answer overtaken by a newer one does not turn it back over midnight", now >= 11, now)
+    ask()
+    page.wait_for_timeout(4000)
+    now = stamped(held[-1], midnight + int(now))
+    check("server time: a slow answer does not turn it back", now >= 15, now)
+    ask()
+    now = stamped(held[-1], midnight - 3600)
+    check("server time: a clock that was set back is followed", -3602 <= now <= -3597, now)
+    page.unroute("**/api/range?**")
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
+
+
+def said_right(page) -> None:
+    """Sentences about counts and shares, with answers made up where the data does not have the case."""
+    tab(page, "Radio", "#rf .card")
+    said = text(page, "#rf")
+    check("radio: the busy share is a share of the band, not of the time",
+          re.search(r"\d % of the band was busy", said) and "of the time" not in said, said[:200])
+    page.route("**/api/summary?**", lambda r: answer(r, {**(got := r.fetch().json()),
+               "arrivals_by_day": {day: 0 for day in got["arrivals_by_day"]}}))
+    tab(page, "Activity", "#anomalies td")
+    page.click("#reload")
+    page.wait_for_timeout(500)
+    said = page.locator("#arrivals .axis").first.inner_text()
+    check("activity: days without arrivals have 0 as the most in a day", said == "most in a day: 0", said)
+    page.unroute("**/api/summary?**")
+
+    today = page.evaluate("() => dayIn(serverNow(), 'UTC')")
+    base = get(page, f"api/history?day={today}&limit=1")
+    if not base["events"]:  # just after midnight: the day before has some
+        today = page.evaluate("(d) => addDays(d, -1)", today)
+        base = get(page, f"api/history?day={today}&limit=1")
+
+    def history(route) -> None:
+        late = "cursor=" in route.request.url
+        answer(route, {**base, "events": base["events"] * (100 if late else 1), "total": None if late else 1,
+                       "more": late, "late": late})
+
+    page.route("**/api/history?**", history)
+    page.evaluate("(d) => { location.hash = `#/history?day=${d}`; }", today)
+    page.wait_for_function("() => document.querySelector('#histstatus').textContent === '1 event, all listed.'")
+    page.click("#histmore")
+    page.wait_for_function("() => document.querySelector('#histmore').textContent === 'Load more'")
+    said = text(page, "#histstatus")
+    check("history: with more to load it does not say that all are listed", "101 events" in said
+          and "all listed" not in said, said)
+    page.unroute("**/api/history?**")
+
+
+def one_sign_in(browser, url: str) -> None:
+    page = browser.new_context().new_page()
+    held = hold(page, "**/api/login", "POST")
+    page.goto(url + "/")
+    page.fill("input[name=username]", "admin")
+    page.fill("input[name=password]", PASSWORD)
+    page.click("#login button")
+    came(page, held)
+    check("sign-in: a second one cannot be sent while one is under way", page.locator("#login button").is_disabled())
+    held[0].continue_()
+    page.wait_for_selector("#whoname:not(:empty)")
+    page.context.close()
+
+
 NOT_STORED = "No arrivals are stored for the last 90 days."
 
 
@@ -240,6 +592,13 @@ def simulated(page, shot) -> None:
           text(page, "#anomalies td").startswith("Not ready yet"), text(page, "#anomalies td"))
     below_banners(page)
     quiet_form(page)
+    alert_form(page)
+    old_report(page)
+    zone_editor(page)
+    admin_forms(page)
+    late_answers(page)
+    server_time(page)
+    said_right(page)
 
 
 def real(page, shot) -> None:
@@ -300,12 +659,37 @@ def real(page, shot) -> None:
     check("real: it stays away after a reload", page.locator("#setupcard").is_hidden())
 
 
-# how the focused control is drawn: a day of the chart draws it on its bar, a date field on the part that is edited (by
-# the browser itself). And the form controls on the page that have no name.
-FOCUS = """() => { const n = document.activeElement, s = getComputedStyle(n);
-  if (n.matches(".day")) return [n.tagName, "bar", parseFloat(getComputedStyle(n.querySelector(".hit")).strokeWidth)];
-  if (n.matches("input[type=date], input[type=time]")) return [n.tagName, "native", 1];
-  return [n.tagName, s.outlineStyle, parseFloat(s.outlineWidth)]; }"""
+# How many pixels the focus changes: pictures of the control and a margin around it, with the focus and without.
+# A style can be set and still show nothing: no colour, the colour of the background, or drawn on another part.
+AROUND = """() => { const r = document.activeElement.getBoundingClientRect(), m = 6;
+  const x = Math.max(0, r.x - m), y = Math.max(0, r.y - m);
+  return { x, y, width: Math.min(innerWidth, r.right + m) - x, height: Math.min(innerHeight, r.bottom + m) - y }; }"""
+CHANGED = """async (shots) => { const [a, b] = await Promise.all(shots.map(async (s) => {
+    const png = new Blob([Uint8Array.from(atob(s), (c) => c.charCodeAt(0))]), map = await createImageBitmap(png);
+    const c = new OffscreenCanvas(map.width, map.height).getContext("2d");
+    c.drawImage(map, 0, 0); return c.getImageData(0, 0, map.width, map.height).data; }));
+  let n = 0;
+  for (let i = 0; i < a.length; i += 4) n += [0, 1, 2].some((k) => Math.abs(a[i + k] - b[i + k]) > 60);
+  return n; }"""
+SEEN_PX = 40
+
+
+def focus_pixels(page) -> int:
+    clip = page.evaluate(AROUND)
+    if clip["width"] < 1 or clip["height"] < 1:
+        return 0  # out of sight
+
+    def picture() -> str:
+        return base64.b64encode(page.screenshot(clip=clip)).decode()
+
+    focused = picture()
+    page.evaluate("() => { window.wasFocused = document.activeElement; wasFocused.blur(); }")
+    plain = picture()
+    page.evaluate("() => wasFocused.focus({ preventScroll: true })")
+    return page.evaluate(CHANGED, [focused, plain])
+
+
+# the form controls on the page that have no name
 UNNAMED = """() => [...document.querySelectorAll("button, input, select")].filter((n) => n.checkVisibility())
   .filter((n) => !n.labels?.length && !n.getAttribute("aria-label") && !n.textContent.trim())
   .map((n) => n.outerHTML.slice(0, 90))"""
@@ -316,24 +700,32 @@ def keyboard(browser, url: str) -> None:
     for scheme in ("light", "dark"):
         page = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme=scheme).new_page()
         sign_in(page, url, "admin")
-        unnamed, faint, seen = [], [], 0
+        unnamed, faint, seen, hidden_day = [], [], 0, None
         for name, ready in (("Overview", "#feed td"), ("Activity", "#anomalies td"), ("History", "#histstatus"),
                             ("Admin", "#audit td")):
             tab(page, name, ready)
             page.wait_for_timeout(200)
+            # what is redrawn meanwhile would count as drawn by the focus
+            page.evaluate("() => { clearInterval(timer); clearInterval(alertTimer); clearTimeout(frTimer); }")
             unnamed += page.evaluate(UNNAMED)
             page.evaluate("() => document.activeElement.blur()")
-            for _ in range(25):
+            for _ in range(60):
                 page.keyboard.press("Tab")
-                tag, style, width = page.evaluate(FOCUS)
-                if tag == "BODY":
+                what = page.evaluate("() => document.activeElement.id || document.activeElement.outerHTML.slice(0, 60)")
+                if page.evaluate("() => document.activeElement === document.body"):
                     break
                 seen += 1
-                if style == "none" or width < 1:
-                    faint.append((name, tag, style, width))
+                if (drawn := focus_pixels(page)) < SEEN_PX:
+                    faint.append((name, what, drawn))
+                if hidden_day is None and page.evaluate("() => document.activeElement.matches('.day')"):
+                    page.evaluate("""() => { const s = document.activeElement.querySelector(".hit").style;
+                        s.stroke = "none"; s.fill = "transparent"; }""")
+                    hidden_day = focus_pixels(page)
         check(f"{scheme}: every control has a name", not unnamed, unnamed)
         check(f"{scheme}: the keyboard's focus is drawn on every control it reaches", seen > 40 and not faint,
               (seen, faint[:3]))
+        check(f"{scheme}: this check notices a day of the chart whose focus is not drawn",
+              hidden_day is not None and hidden_day < SEEN_PX, hidden_day)
         page.context.close()
 
 
@@ -370,6 +762,7 @@ def main() -> int:
                 globals()[kind](page, shot)
                 if kind == "simulated":
                     keyboard(browser, url)
+                    one_sign_in(browser, url)
                     for role in ("operator", "viewer"):
                         other = browser.new_context().new_page()
                         asked: list[str] = []

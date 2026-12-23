@@ -51,13 +51,14 @@ function alertBanners() {
 
 // ---- the page ----------------------------------------------------------------------------------------------------
 let alertState = null, alertTimer = null, alertGen = 0, alertDone = 0, alertAsOf = null, alertShown = null, alertPastGen = 0;
-let banners = alertBanners(), alertEditing = null;  // alertEditing: the rule in the form, {} for a new one
+let banners = alertBanners(), alertDue = [], alertProblem = null;  // the banners of the last good check; why the latest failed
+let alertEditing = null, alertOpening = 0;  // the rule in the form, {} for a new one; Edit and Cancel clicks
 
 function resetAlerts() {  // at sign-out: nothing of this user's rules, matches or history stays
   clearInterval(alertTimer);
-  alertState = alertTimer = alertAsOf = alertShown = alertEditing = quietFilled = null;
+  alertState = alertTimer = alertAsOf = alertShown = alertEditing = quietFilled = alertProblem = null;
   alertPastGen++;
-  banners = alertBanners();
+  banners = alertBanners(); alertDue = [];
   ["#alertbanners", "#alertsummary", "#alertlist", "#alertmsg", "#alertquietnow", "#alerttype", "#alertzone", "#alertcooldown",
     "#alertpast", "#alertpastnote", "#alertsite"].forEach((s) => $(s).replaceChildren());
   ["#alertform", "#alertquiet", "#alertpastrange"].forEach((s) => $(s).reset());
@@ -71,19 +72,20 @@ function startAlerts() {
 }
 async function pollAlerts() {
   const n = ++alertGen;
-  let problem = null;
   try {
     const report = await api("/api/alerts");
     if (n < alertDone) return;  // a later one has been answered already
     alertState = report;
     alertAsOf = report.generated;
+    alertProblem = null;
+    alertDue = banners.update(report, performance.now());
   } catch (e) {
     rethrowSignedOut(e);
     if (n < alertDone) return;
-    problem = `Alerts could not be checked: ${e.message}.${alertAsOf ? ` They were last checked at ${when(alertAsOf)}.` : ""}`;
+    alertProblem = e.message;  // the banners stay as they are: an old report cannot tell which are due now
   }
   alertDone = n;
-  drawBanners(problem);
+  drawBanners();
   drawAlertRules();
 }
 function alertsRezoned() {  // the times on the page are shown in another zone now
@@ -104,15 +106,15 @@ function bannerText(rule, match) {
   const zones = rule.zone === null && match.zones.length ? ` in ${match.zones.join(", ")}` : "";
   return ` received in the last ${alertSpan(rule.cooldown)}${zones}, latest at ${when(match.latest)}`;
 }
-function drawBanners(problem = null) {
+function drawBanners() {
   const box = $("#alertbanners"), have = new Map([...box.querySelectorAll("[data-rule]")].map((n) => [n.dataset.rule, n]));
-  const due = alertState ? banners.update(alertState, performance.now()) : [];
+  const problem = alertProblem && `Alerts could not be checked: ${alertProblem}.${alertAsOf ? ` They were last checked at ${when(alertAsOf)}.` : ""}`;
   const said = box.querySelector(".error");
   if (said?.textContent !== (problem ?? undefined)) {
     said?.remove();
     if (problem) box.prepend(el("p", problem, "error"));
   }
-  for (const { rule, match } of due) {
+  for (const { rule, match } of alertDue) {
     let node = have.get(rule.id);
     have.delete(rule.id);
     const text = JSON.stringify([rule, match, shownZone()]);
@@ -124,7 +126,7 @@ function drawBanners(problem = null) {
         dismiss = el("button", "Dismiss", "quiet");
       open.type = dismiss.type = "button";
       open.onclick = () => openAlert(rule.id);
-      dismiss.onclick = () => { banners.dismiss(rule.id); node.remove(); };
+      dismiss.onclick = () => { banners.dismiss(rule.id); alertDue = alertDue.filter((d) => d.rule.id !== rule.id); node.remove(); };
       node.append(say, open, dismiss);
       box.append(node);
     }
@@ -223,15 +225,16 @@ function deleteRule(rule, button) {
 }
 const alertMinute = (field) => { const [h, m] = $(field).value.split(":").map(Number); return h * 60 + m; };
 async function editRule(rule) {
-  const mine = alertEditing = rule || {};
+  const n = ++alertOpening;  // until the choices are here the form keeps the rule it shows
   $("#alertmsg").textContent = "";
   let choices;
   try { choices = await api("/api/alerts/choices"); }
   catch (e) {
-    if (!(e instanceof SignedOut)) { alertEditing = null; $("#alertmsg").textContent = `The choices could not be loaded: ${e.message}`; }
+    if (!(e instanceof SignedOut) && n === alertOpening) { $("#alertmsg").textContent = `The choices could not be loaded: ${e.message}`; }
     return;
   }
-  if (mine !== alertEditing) return;
+  if (n !== alertOpening) return;
+  alertEditing = rule || {};
   const fill = (id, items, value) => {
     $(id).replaceChildren(...items.map(([v, t]) => Object.assign(el("option", t), { value: v })));
     $(id).value = value;
@@ -265,12 +268,14 @@ function closeRule() {
 async function saveRule(ev) {
   ev.preventDefault();
   const days = [...document.querySelectorAll("#alertdays input:checked")].map((box) => Number(box.value));
-  const kind = $("#alertkind").value, cooldown = Number($("#alertcooldown").value), enabled = alertEditing?.enabled ?? true;
+  const editing = alertEditing, kind = $("#alertkind").value, cooldown = Number($("#alertcooldown").value);
+  // the form does not show the switch: it may have been used in the list since
+  const enabled = (alertState?.rules.find((r) => r.id === editing.id) ?? editing).enabled ?? true;
   if (kind === "activity" && !days.length) { $("#alertmsg").textContent = "Choose at least one day."; return; }
   const rule = kind === "system" ? { kind, level: $("#alertlevel").value, cooldown, enabled }
     : { kind, type: $("#alerttype").value, zone: $("#alertzone").value.slice(1) || null, days, start: alertMinute("#alertstart"),
       end: alertMinute("#alertend"), source: $("#alertsource").value, cooldown, enabled };
-  if (await sendRule({ ...rule, id: alertEditing?.id }, $("#alertsave"))) { closeRule(); $("#alertadd").focus(); }
+  if (await sendRule({ ...rule, id: editing.id }, $("#alertsave")) && editing === alertEditing) { closeRule(); $("#alertadd").focus(); }
 }
 async function saveQuiet(ev) {
   ev.preventDefault();
@@ -324,7 +329,7 @@ function setUpAlerts() {  // called once by app.js
     return label;
   }));
   $("#alertadd").onclick = () => editRule(null);
-  $("#alertcancel").onclick = () => { closeRule(); $("#alertmsg").textContent = ""; $("#alertadd").focus(); };
+  $("#alertcancel").onclick = () => { alertOpening++; closeRule(); $("#alertmsg").textContent = ""; $("#alertadd").focus(); };
   $("#alertkind").onchange = alertKind;
   $("#alertform").onsubmit = saveRule;
   $("#alertquiet").onsubmit = saveQuiet;

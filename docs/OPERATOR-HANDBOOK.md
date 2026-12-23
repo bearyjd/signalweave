@@ -17,6 +17,7 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **Names.** Events, radio bands, retention categories and audit actions are shown in plain words. History, Storage, Radio, the retention form and the audit log show the internal name small beside them: use that one for a type prefix, the API or a report. A name without plain words is shown as it is. In the audit log, **Show the records as they are stored** switches to the stored text.
 - **Finish setting up** (admins, Overview) lists each setup step as done or not done, computed from stored data, and gives the next command or a button to the right place. It pairs no node and changes no setting, and goes away once every step is done.
 - **Roles.** A viewer has no Admin view. An operator sees storage, nodes, sensors and retention there without the controls. Shell commands are shown to admins only.
+- **Radio.** "Busy" is the part of the band's frequencies that were above the noise in one reading. It is not a share of time.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
 
 ## Respond to an alert
@@ -35,7 +36,8 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 
 A banner names a rule and how many events or problems match it. **Show events** opens the first place to look; **Dismiss** hides
 the banner on this page until the cooldown is over. A match says that a sensor reported something, not who or what it was.
-A **SIMULATED** badge means the event did not come from a real sensor.
+A **SIMULATED** badge means the event did not come from a real sensor. While alerts cannot be checked, the page says so and since when,
+and the banners stay as they were at the last check.
 
 For planned work, an admin selects the node or sensor and duration, then **Put in maintenance**. End it when work finishes. Outstanding issues return immediately. **Ignore for 24 hours** acknowledges one issue and expires earlier if the cause clears. Neither action stops collection.
 
@@ -43,7 +45,7 @@ For planned work, an admin selects the node or sensor and duration, then **Put i
 
 Use an admin account. Record the approved scope and UTC interval without copying event bodies. Check **Storage** and **Audit log** first.
 
-- **Retention level** and **How long data is kept, in days** change future policy. Both follow one rule: keeping any category for less time first counts what the next sweep would delete, and nothing changes until you confirm that count. If the data changed meanwhile, or 15 minutes passed, the server refuses and you count again. Keeping data for longer is saved at once and brings nothing back. Review the preview by category before confirming. Health and node status age from receipt time. Review consent deadlines separately.
+- **Retention level** and **How long data is kept, in days** change future policy. Both follow one rule: keeping any category for less time first counts what the next sweep would delete, and nothing changes until you confirm that count. The confirmation names the days or the level it is for: a number changed after **Save** is not part of it. If the data changed meanwhile, or 15 minutes passed, the server refuses and you count again. Keeping data for longer is saved at once and brings nothing back. Review the preview by category before confirming. Health and node status age from receipt time. Review consent deadlines separately.
 - **Forget** removes matching non-operational, non-audit events. Enter the narrowest applicable sensor, zone or time range, then **Count**. Either event time or receipt time can qualify. If the count changes, repeat the preview and review it again before confirming. A count alone cannot establish that the same rows still match.
 - **Delete** uses event time and a literal type prefix. The start is inclusive and the end exclusive. A blank prefix covers every type in range, including operational events. Check the interval and prefix before confirming. **Delete simulated events only** keeps every real event of the range. Without it, a range that includes today also removes what the sensors said about themselves: the sensor lists and zones are then empty until the nodes describe their sensors again, which takes up to an hour.
 

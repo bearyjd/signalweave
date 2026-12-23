@@ -155,7 +155,7 @@ const NAMES = {
     "lowers": "keeps data for less time",
     "minutes": "minutes",
     "node": "node",
-    "occupancy": "busy (0 to 1)",
+    "occupancy": "part of the band busy (0 to 1)",
     "poll_ms": "reading time (ms)",
     "power_dbm": "level (dBm)",
     "pps": "exact time signal",
@@ -250,7 +250,7 @@ const moving = (m) => (known(m.direction) ? (m.direction === "stationary" ? "sta
 const SAY = {
   "gps.fix": (m) => (m.fix === "none" ? joined("no position", facts(m, ["fix"])) : facts(m)),
   "rf.band_power": (m) => joined(plainName("band", m.band), `${Math.round(m.power_dbm)} dBm`,
-    `busy ${Math.round(m.occupancy * 100)} % of the time`),
+    `${Math.round(m.occupancy * 100)} % of the band busy`),
   "rf.spectrum": (m) => joined(plainName("band", m.band), `${m.bins_dbm.length} points`),
   "weather.observation": (m) => joined(`${m.temp_c} °C`, m.raining && "rain",
     typeof m.humidity_pct === "number" && `humidity ${m.humidity_pct} %`),
