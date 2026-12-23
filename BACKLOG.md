@@ -926,6 +926,7 @@
   count, and deleting a status report no longer removes an outage from a viewer's history.
 - [ ] A zone report cut off half way (the connection drops between its events) looks like removed zones, also to the zone editor.
 - [ ] A zone draft is not compared with a newer zone set of the camera when it is sent.
+- Limit: when answers overlap while the server's clock is corrected near midnight, History can open on yesterday until the next answer.
 - Limit: deleting simulated events can hide real cameras' zones from viewers for up to 2 hours.
 - [x] Third outside review: finishing an interrupted set-aside never replaces another damaged spool, also after an older version ran in between; a node's
   loss report and the loss are stored in one commit, so a last report cannot be confirmed without its loss.

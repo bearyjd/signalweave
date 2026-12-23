@@ -215,12 +215,13 @@ async function alertChange(path, options, button, done) {
     return false;
   } finally { if (button) button.disabled = false; }
 }
-let ruleSent = null;  // the latest change of a rule, until the list that follows it is here
+let ruleSent = null;  // settled once every change of a rule sent so far is, each with the list that follows it
 function sendRule({ id, zone_reported: _, ...rule }, button) {
-  const sent = ruleSent = alertChange(`/api/alerts/rules${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", body: JSON.stringify(rule) }, button, () => {
+  const sent = alertChange(`/api/alerts/rules${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", body: JSON.stringify(rule) }, button, () => {
     const known = alertState?.rules.find((r) => r.id === id);
     if (known) known.enabled = rule.enabled;  // also if the list cannot be loaded now
   }).catch(unlessSignedOut);
+  ruleSent = Promise.allSettled([ruleSent, sent]);
   return sent;
 }
 function deleteRule(rule, button) {
