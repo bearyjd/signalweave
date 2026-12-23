@@ -78,7 +78,8 @@ def retention_change_preview(c, days: dict[str, int], now: datetime) -> dict[str
 def counted_at(as_of: str | None, now: datetime) -> datetime:
     """The time a confirmed count is repeated for. Events pass their age limit all the time, so on a busy server a
     count for a later `now` differs from the one the person confirmed although nothing changed. The preview says
-    when it counted, and the confirmation counts for that time again: it then differs only if the data did."""
+    when it counted, and the confirmation counts for that time again: it then differs only if the data did.
+    None: no time was given, which `change_retention` refuses for a change that shortens."""
     if as_of is None:
         return now
     at = parse_ts(as_of)
@@ -91,8 +92,8 @@ def change_retention(c, days: dict[str, int], now: datetime, actor: str, *, conf
                      expect: int | None = None, as_of: str | None = None, level: str | None = None) -> dict[str, Any]:
     """The one way a person changes how long data is kept, by category or by `level`. Applies at the next sweep. Data
     the old setting already deleted is not brought back. Keeping any category for less time (data that is still there
-    will be deleted) needs `confirm` and `expect` equal to the previewed count; keeping it for longer does not. The
-    count is repeated under the write lock, and the setting and its audit records are one commit."""
+    will be deleted) needs `confirm`, `expect` equal to the previewed count and its `as_of`; keeping it for longer
+    does not. The count is repeated under the write lock, and the setting and its audit records are one commit."""
     counted = counted_at(as_of, now)
     prev: dict[str, Any] = {}
 
@@ -101,6 +102,8 @@ def change_retention(c, days: dict[str, int], now: datetime, actor: str, *, conf
         if prev["lowers"]:
             if not confirm:
                 raise LevelNeedsConfirm(prev, "this level" if level else "keeping data for less time")
+            if as_of is None:  # else a count of any age would do
+                raise ForgetChanged("as_of, the time of the count, is missing: count again")
             if expect != prev["count"]:
                 raise ForgetChanged(f"the data changed since the count: now {prev['count']}")
         who = {"by": redact(actor)[:64]}

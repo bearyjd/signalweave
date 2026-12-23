@@ -36,10 +36,13 @@ def core():
     c.close()
 
 
+NOW = format_ts(T0)  # when a count that is confirmed at T0 was made
+
+
 def lower(core, level, now):
     """Lowering needs the dry-run count and a confirmation, like forget."""
     expect = ps.level_preview(core, level, now)["count"]
-    return ps.set_retention_level(core, level, now, "ann", confirm=True, expect=expect)
+    return ps.set_retention_level(core, level, now, "ann", confirm=True, expect=expect, as_of=format_ts(now))
 
 
 def d(days=0, hours=0, minutes=0):
@@ -646,9 +649,9 @@ def test_lowering_the_level_shows_a_count_from_the_sweep_code_and_needs_confirma
         ps.set_retention_level(core, "minimal", T0, "ann")
     assert err.value.preview["count"] == total and ps.retention_level(core) == "standard"
     with pytest.raises(ps.ForgetChanged):
-        ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=total - 1)
+        ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=total - 1, as_of=NOW)
     assert ps.retention_level(core) == "standard"
-    out = ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=total)
+    out = ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=total, as_of=NOW)
     assert out["lowers"] and out["to_delete"] == total and count(core) == total  # nothing deleted until the sweep
     assert core.apply_retention(T0) == total  # the preview was exactly what the sweep removed
     lvl = [x for _, k, x in core.audit_log() if k == "retention.level"][-1]
@@ -664,7 +667,7 @@ def test_raising_the_level_needs_no_confirmation_and_deletes_nothing(core):
 def test_lowering_with_nothing_to_delete_still_needs_the_confirmation(core):
     with pytest.raises(ps.LevelNeedsConfirm):
         ps.set_retention_level(core, "minimal", T0, "ann")
-    assert ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=0)["to_delete"] == 0
+    assert ps.set_retention_level(core, "minimal", T0, "ann", confirm=True, expect=0, as_of=NOW)["to_delete"] == 0
 
 
 def test_the_preview_changes_nothing(core):
@@ -710,9 +713,9 @@ def test_shortening_one_category_is_counted_by_the_sweep_rule_and_needs_that_cou
     with pytest.raises(ps.LevelNeedsConfirm, match="keeping data for less time"):
         ps.change_retention(core, {"standard": 30}, T0, "ann")
     with pytest.raises(ps.ForgetChanged, match="now 4"):
-        ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=3)
+        ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=3, as_of=NOW)
     assert core.retention.days["standard"] == 90 and not [k for _, k, _ in core.audit_log() if "retention" in k]
-    out = ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=4)
+    out = ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=4, as_of=NOW)
     assert out["to_delete"] == 4 and out["days"]["standard"] == 30 and out["days"]["long"] == 730
     assert core.apply_retention(T0) == 4
     assert [x for _, k, x in core.audit_log() if k == "retention.shortened"] == [
@@ -731,7 +734,7 @@ def test_shortening_the_audit_log_counts_its_records_and_the_sweep_removes_as_ma
     core.audit(T0, "auth.login", {"user": "ann"})
     pre = ps.retention_change_preview(core, {"audit": 100}, T0)
     assert pre["by_category"] == {"audit": 5}
-    ps.change_retention(core, {"audit": 100}, T0, "ann", confirm=True, expect=5)
+    ps.change_retention(core, {"audit": 100}, T0, "ann", confirm=True, expect=5, as_of=NOW)
     core.apply_retention(T0)
     assert [x for _, k, x in core.audit_log() if k == "audit.pruned"] == [{"removed": 5}] and core.verify_audit()
 
@@ -747,13 +750,24 @@ def test_a_count_stays_valid_while_events_pass_their_age_limit_but_not_when_the_
     pre = ps.retention_change_preview(core, {"standard": 30}, T0)
     later = T0 + timedelta(seconds=20)
     assert ps.retention_change_preview(core, {"standard": 30}, later)["count"] > pre["count"] == 3
-    with pytest.raises(ps.ForgetChanged):
-        ps.change_retention(core, {"standard": 30}, later, "ann", confirm=True, expect=pre["count"])
+    with pytest.raises(ps.ForgetChanged, match="now 7"):
+        ps.change_retention(core, {"standard": 30}, later, "ann", confirm=True, expect=pre["count"],
+                            as_of=format_ts(later))
     at_the_limit(-4)  # a late event: the data did change
     with pytest.raises(ps.ForgetChanged):
         ps.change_retention(core, {"standard": 30}, later, "ann", confirm=True, expect=3, as_of=pre["as_of"])
     assert ps.change_retention(core, {"standard": 30}, later, "ann", confirm=True, expect=4,
                                as_of=pre["as_of"])["to_delete"] == 4
+
+
+def test_a_count_without_its_time_is_not_accepted_for_keeping_data_for_less_time(core):
+    aged(core)
+    for change in (lambda **kw: ps.change_retention(core, {"standard": 30}, T0, "ann", **kw),
+                   lambda **kw: ps.set_retention_level(core, "minimal", T0, "ann", **kw)):
+        with pytest.raises(ps.ForgetChanged, match="as_of"):
+            change(confirm=True, expect=4)  # the right count, of nobody knows when
+    assert ps.retention_level(core) == "standard" and not core.audit_log()
+    ps.change_retention(core, {"standard": 91}, T0, "ann")  # keeping it for longer needs none
 
 
 @pytest.mark.parametrize("off", [timedelta(minutes=-16), timedelta(seconds=1)])
@@ -767,7 +781,7 @@ def test_a_failed_audit_undoes_a_retention_change(core):
     before = state(core)
     break_audit(core)
     with pytest.raises(AuditDown):
-        ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=0)
+        ps.change_retention(core, {"standard": 30}, T0, "ann", confirm=True, expect=0, as_of=NOW)
     assert state(core) == before and core.retention.days["standard"] == 90
 
 

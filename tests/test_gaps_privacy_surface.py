@@ -521,7 +521,7 @@ def test_a_level_that_is_the_current_one_lowers_nothing_and_a_bad_one_is_refused
 
 def test_a_level_change_records_who_with_a_cut_name_and_what_it_will_delete(core):
     aged_events(core, 60)
-    out = ps.set_retention_level(core, "minimal", T0, "a" * 70, confirm=True, expect=4)
+    out = ps.set_retention_level(core, "minimal", T0, "a" * 70, confirm=True, expect=4, as_of=format_ts(T0))
     assert out == {"level": "minimal", "days": ps.LEVELS["minimal"], "applies": "next sweep", "lowers": True,
                    "to_delete": 4}
     (detail,) = [dd for _, k, dd in core.audit_log() if k == "retention.level"]

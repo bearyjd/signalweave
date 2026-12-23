@@ -18,6 +18,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
+from signalweave_events import format_ts
 from signalweave_sim import Scenario, run_scenario
 
 pytestmark = pytest.mark.sqlite_only("each fuzz case copies the seeded SQLite file and snapshots tables via sqlite3")
@@ -298,10 +299,12 @@ SEEDS = [
     ("POST", "/api/walktests/stop", {"node": "node-a", "sensor": "node-a-cam"}),
     ("PUT", "/api/retention", {"standard": 120, "audit": 400}),
     ("PUT", "/api/retention", {"standard": 30, "dry_run": True}),
-    ("PUT", "/api/retention", {"standard": 30, "audit": 400, "confirm": "retention", "expect": 0}),
+    ("PUT", "/api/retention", {"standard": 30, "audit": 400, "confirm": "retention", "expect": 0,
+                                "as_of": format_ts(datetime.now(timezone.utc))}),
     ("POST", "/api/delete", {"confirm": "delete", "since": D0, "until": D1, "prefix": "rf."}),
     ("PUT", "/api/privacy/level", {"level": "standard", "dry_run": True}),
-    ("PUT", "/api/privacy/level", {"level": "minimal", "confirm": "level", "expect": 0}),
+    ("PUT", "/api/privacy/level", {"level": "minimal", "confirm": "level", "expect": 0,
+                                    "as_of": format_ts(datetime.now(timezone.utc))}),
     ("POST", "/api/privacy/consent", {"node_id": "node-a", "sensor_id": "node-a-cam", "days": 30}),
     ("POST", "/api/privacy/consent/clear", {"node_id": "node-a", "sensor_id": "node-a-cam"}),
     ("POST", "/api/privacy/forget", {"since": D0, "until": D1, "sensor": "node-a-sdr", "zone": "driveway"}),
