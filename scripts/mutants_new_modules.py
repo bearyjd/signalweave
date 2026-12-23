@@ -103,7 +103,8 @@ TARGETS: dict[str, Target] = {
                            "tests/test_gaps_node_care.py"),
                           ("forgotten_nodes", "forgotten_since", "_heard_again", "_clear_forgotten",
                            "turned_away_since")),
-    "storagewatch": Target("apps/core/signalweave_core/storagewatch.py", ("tests/test_storage_faults.py",)),
+    "storagewatch": Target("apps/core/signalweave_core/storagewatch.py",
+                           ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
 }
 
@@ -310,10 +311,10 @@ EQUIVALENT: dict[str, str] = {
         "None is as false as False to both callers",
     "storagewatch:LossClock.__init__:const:0.0#1":
         "the first look sets it before it is read",
+    "storagewatch:current_issues:drop:core.db.rollback()#1":
+        "a failed read leaves nothing open on SQLite; PostgreSQL refuses every query until the rollback",
     "storagewatch:LossClock._move:drop:self.core.storage.begin_write('audit')#1":
-        "one statement: SQLite takes the write lock with it, and only core writes this row",
-    "storagewatch:LossClock._move:swap:self.core.storage.begin_write('audit')#1":
-        "one statement: SQLite takes the write lock with it, and only core writes this row",
+        "SQLite takes the write lock with the first of the writes, and only core writes these rows",
     "losses:<module>:const:128#1":
         "the fixed size of the file: any size that holds the numbers does",
     "losses:LossRecord.__init__:const:0.0#1":

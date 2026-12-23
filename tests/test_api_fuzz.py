@@ -300,16 +300,21 @@ SEEDS = [
     ("PUT", "/api/retention", {"standard": 120, "audit": 400}),
     ("PUT", "/api/retention", {"standard": 30, "dry_run": True}),
     ("PUT", "/api/retention", {"standard": 30, "audit": 400, "confirm": "retention", "expect": 0,
-                                "as_of": format_ts(datetime.now(timezone.utc))}),
+                                "as_of": "NOW"}),
     ("POST", "/api/delete", {"confirm": "delete", "since": D0, "until": D1, "prefix": "rf."}),
     ("PUT", "/api/privacy/level", {"level": "standard", "dry_run": True}),
     ("PUT", "/api/privacy/level", {"level": "minimal", "confirm": "level", "expect": 0,
-                                    "as_of": format_ts(datetime.now(timezone.utc))}),
+                                    "as_of": "NOW"}),
     ("POST", "/api/privacy/consent", {"node_id": "node-a", "sensor_id": "node-a-cam", "days": 30}),
     ("POST", "/api/privacy/consent/clear", {"node_id": "node-a", "sensor_id": "node-a-cam"}),
     ("POST", "/api/privacy/forget", {"since": D0, "until": D1, "sensor": "node-a-sdr", "zone": "driveway"}),
     ("POST", "/api/privacy/forget", {"since": D0, "until": D1, "confirm": "forget", "expect": 3}),
 ]
+
+
+def fresh(good: dict) -> dict:
+    """A seed with the time of its count: read when the test runs, not at import."""
+    return {**good, "as_of": format_ts(datetime.now(timezone.utc))} if "as_of" in good else good
 
 
 def mutate(rng: random.Random, value):
@@ -345,7 +350,7 @@ def test_near_valid_bodies(master, tmp_path, seed):
     db, clients = session(master, tmp_path)
     rng = random.Random(f"{SEED}{method}{path}{sorted(good)}")
     for _ in range(CALLS):
-        body = mutate(rng, good)
+        body = mutate(rng, fresh(good))
         before = table_dump(db)
         r, took = fire(clients["admin"], method, path, {}, body)
         label = f"{method} {path} body={json.dumps(body, default=str)[:300]}"
@@ -359,7 +364,7 @@ def test_seeds_are_accepted_when_unmutated(master, tmp_path):
     db, clients = session(master, tmp_path)
     ok = 0
     for method, path, good in SEEDS:
-        r, _ = fire(clients["admin"], method, path, {}, good)
+        r, _ = fire(clients["admin"], method, path, {}, fresh(good))
         assert r.status_code < 500, (path, r.text[:200])
         ok += r.status_code < 300
     assert ok >= 10
