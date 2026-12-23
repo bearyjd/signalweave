@@ -843,6 +843,13 @@
   stack that did not start, and going back could leave that edge out.
 - [x] Found and fixed in the third outside review: a failed look at the containers left an empty backup directory; `--check --json` printed plain text for
   an unusable time zone, retention or profile (now `error` in the document); the edge drills did not notice a spool that drops events without a word.
+- [x] Found and fixed in the fourth outside review: a journal frame is taken for an older journal's only if its salts can be older; a rollback of a stack that
+  was taken down follows the profile in the backup; an unhealthy server always means status 3, with every failure named; a restore uses the recorded image
+  under any name; the damaged-spool drill counts the events in the file that is set aside; `--check --json` answers with a document whatever fails first.
+  Combinations of containers, backup and arguments, and pairs of failures, are tested with a faked podman only.
+- [ ] Run `tests/server_upkeep_smoke.sh` with a rollback after `down` of a full stack and a restore whose image name has moved.
+- [ ] A tool that brings the events of a damaged spool back into the queue.
+- Limit: a last journal frame damaged in its page and its salts so that it looks one generation older cannot be recognised without the `-shm` file.
 - Limit: whether the edge runs is read once. One that starts and crashes again right away can pass.
 - [ ] Owner decision: the rootless stack does not start after a host reboot. podman's `podman-restart.service` starts only the policy `always`, and
   compose uses `unless-stopped`. Documented. The example user unit is untested.
