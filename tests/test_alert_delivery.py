@@ -511,7 +511,7 @@ def test_another_problem_is_another_message_though_it_looks_the_same(site):
 
 def test_quiet_hours_hold_activity_back_for_good_and_problems_until_they_end(site):
     site.use(RULE, SYSTEM)
-    site.rules.set_quiet({"start": 12 * 60, "end": 13 * 60}, site.now, "op", ZoneInfo("UTC"))
+    site.rules.set_quiet({"start": 12 * 60, "end": 13 * 60}, site.now, "op")
     site.now += timedelta(minutes=1)
     site.store(**CAR)
     site.problem("new")
@@ -527,14 +527,46 @@ def test_quiet_hours_hold_activity_back_for_good_and_problems_until_they_end(sit
 
 def test_what_was_in_quiet_hours_stays_there_when_they_are_changed(site):
     site.use(RULE)
-    site.rules.set_quiet({"start": 12 * 60, "end": 13 * 60}, site.now, "op", ZoneInfo("UTC"))
+    site.rules.set_quiet({"start": 12 * 60, "end": 13 * 60}, site.now, "op")
     site.after(minutes=1)
     site.store(**CAR)  # and core does not look before the change
     site.sender._drop()
     site.restart()
     site.now += timedelta(milliseconds=1)
-    site.rules.set_quiet(None, site.now, "op", ZoneInfo("UTC"))
+    site.rules.set_quiet(None, site.now, "op")
     assert site.after(minutes=1) == []
+
+
+def test_quiet_hours_of_yesterday_count_after_a_change_today(site):
+    site.use(RULE)
+    site.rules.set_quiet({"start": 12 * 60, "end": 13 * 60}, site.now, "op")
+    site.now += timedelta(minutes=55)
+    site.store(**CAR)
+    site.now += timedelta(hours=23, minutes=10)  # 12:05 on the next day; core was off since
+    site.rules.set_quiet(None, site.now, "op")
+    site.now += timedelta(minutes=1)
+    site.store(at=site.now - timedelta(hours=23, minutes=30), **CAR)  # happened in them, and arrives only now
+    assert site.after(minutes=1) == []
+    site.store(**CAR)
+    [message] = site.after(minutes=1)
+    assert message["alerts"][0]["count"] == 1
+
+
+def test_what_happened_before_sending_was_on_is_not_sent_though_it_arrives_later(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(at=site.now - timedelta(minutes=30), **CAR)
+    assert site.after(minutes=1) == []
+
+
+def test_what_arrives_right_after_the_clock_was_set_back_is_sent(site):
+    site.use(RULE)
+    site.now += timedelta(hours=5)
+    site.after()
+    site.now -= timedelta(hours=1)
+    site.store(**CAR)
+    site.now += timedelta(seconds=4)  # and core looks only now
+    assert len(site.after(seconds=30)) == 1
 
 
 def test_a_masked_zone_is_not_sent(site, monkeypatch):
@@ -636,6 +668,48 @@ def test_a_store_that_fails_while_the_message_is_made_is_not_the_receivers_fault
     assert not got
 
 
+def test_a_store_that_does_not_answer_is_asked_once_for_the_fault(site, monkeypatch):
+    site.use(SYSTEM)
+    site.after()
+    asked = []
+
+    def broken(*_a):
+        asked.append(site.now)
+        raise sqlite3.DatabaseError("no answer")
+    monkeypatch.setattr(delivery, "_load", broken)
+    site.fault = "damaged"
+    assert len(site.after()) == 1 and len(asked) == 1
+
+
+def test_a_test_whose_result_could_not_be_stored_is_sent_once_and_told_later(site, monkeypatch):
+    site.use(RULE)
+    site.settings.test(site.now, "root")
+    real = delivery._store
+
+    def locked(*_a):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(delivery, "_store", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        site.sender.tick()
+    monkeypatch.setattr(delivery, "_store", real)
+    site.sender.tick()
+    report = site.settings.report(site.now)
+    assert len(site.sent) == 1 and not report["testing"] and report["result"]["test"]
+
+
+def test_lookups_that_hang_do_not_pile_up(monkeypatch):
+    monkeypatch.setattr(delivery, "DEADLINE_S", 0.05)
+    release, calls = threading.Event(), []
+
+    def look():
+        calls.append(1)
+        release.wait(10)
+    assert [delivery._in_time(look) for _ in range(4)] == [None] * 4 and len(calls) == 1
+    release.set()
+    delivery._looking[0].join(5)
+    assert delivery._in_time(lambda: "found") == "found"
+
+
 def test_a_lookup_that_hangs_is_left_behind(loopback, monkeypatch):
     monkeypatch.setattr(delivery, "DEADLINE_S", 0.2)
     release = threading.Event()
@@ -643,6 +717,7 @@ def test_a_lookup_that_hangs_is_left_behind(loopback, monkeypatch):
     began = time.monotonic()
     assert post(conf(80, host="ha.lan"), lambda: b"{}") == ("name", None) and time.monotonic() - began < 2
     release.set()
+    delivery._looking[0].join(5)
 
 
 def test_a_result_that_cannot_be_stored_does_not_send_again(site, monkeypatch):

@@ -61,7 +61,7 @@ function resetAlerts() {  // at sign-out: nothing of this user's rules, matches 
   banners = alertBanners(); alertDue = [];
   ["#alertbanners", "#alertsummary", "#alertlist", "#alertmsg", "#alertquietnow", "#alerttype", "#alertzone", "#alertcooldown",
     "#alertpast", "#alertpastnote", "#alertsite", "#deliverystate", "#deliveryrules", "#deliverymsg"].forEach((s) => $(s).replaceChildren());
-  deliveryGen++; deliveryFilled = deliveryDrawn = deliveryTokenFor = null;
+  deliveryGen++; deliveryFilled = deliveryDrawn = deliveryDraft = null;
   ["#alertform", "#alertquiet", "#alertpastrange", "#deliveryform"].forEach((s) => $(s).reset());
   ["#alertform", "#alertquiet", "#alertadd", "#delivery", "#deliveryform"].forEach((s) => { $(s).hidden = true; });
   $("#alertbox").open = false;
@@ -309,7 +309,8 @@ async function saveQuiet(ev) {
 }
 
 // ---- sending alerts (operators choose the rules, admins set the address) -----------------------------------------
-let deliveryGen = 0, deliveryAsks = 0, deliveryTokenFor = null;  // the address that the token was typed for
+let deliveryGen = 0, deliveryAsks = 0, deliverySaving = false;
+let deliveryDraft = null;  // what was stored when a person began to change the form: that is what they mean to change
 let deliveryFilled = null, deliveryDrawn = null;  // what the form and the list of rules were last given
 const DELIVERY_REASONS = {
   name: "the name of the address was not found", address: "the address is not one on the site's own network, or it is this server's",
@@ -367,8 +368,18 @@ function drawDelivery(d) {
   if (!deliveryFilled || format.value === deliveryFilled.format) format.value = stored.format;
   if (!deliveryFilled || on.checked === deliveryFilled.on) on.checked = stored.on;
   deliveryFilled = stored;
+  if (!deliverySaving) dropOldDraft();
   $("#deliveryaddress").placeholder = d.configured ? `${d.receiver}/… (leave empty to keep it)` : "the whole address, with its path";
   $("#deliverytoken").placeholder = d.token ? "(leave empty to keep it)" : "(none)";
+}
+function dropOldDraft() {  // someone else set another address, or switched sending on: a token or tick may not go to it
+  if (!deliveryDraft || deliveryDraft.version === deliveryFilled.version) return;
+  $("#deliveryaddress").value = $("#deliverytoken").value = "";
+  $("#deliverynotoken").checked = false;
+  $("#deliveryformat").value = deliveryFilled.format;
+  $("#deliveryon").checked = deliveryFilled.on;
+  deliveryDraft = null;
+  $("#deliverymsg").textContent = "Someone else changed the address or switched sending on meanwhile, so what you had entered here was cleared.";
 }
 async function deliveryChange(path, options, button) {
   const mine = session;
@@ -389,16 +400,18 @@ async function saveDelivery(ev) {
   const typed = [$("#deliveryaddress"), $("#deliverytoken")].map((field) => [field, field.value]);
   const token = $("#deliverynotoken").checked ? "" : $("#deliverytoken").value || null;
   const body = { address: $("#deliveryaddress").value.trim() || null, token, format: $("#deliveryformat").value, enabled: $("#deliveryon").checked,
-    version: (token ? deliveryTokenFor : deliveryFilled)?.version ?? null };
-  if (await deliveryChange("/api/alerts/delivery", { method: "PUT", body: JSON.stringify(body) }, $("#deliverysave"))) {
+    version: (deliveryDraft ?? deliveryFilled)?.version ?? null };
+  deliverySaving = true;
+  let ok;
+  try { ok = await deliveryChange("/api/alerts/delivery", { method: "PUT", body: JSON.stringify(body) }, $("#deliverysave")); }
+  finally { deliverySaving = false; }
+  if (!deliveryFilled) return;  // signed out meanwhile
+  if (ok) {
     typed.forEach(([field, value]) => { if (field.value === value) field.value = ""; });  // not what was typed meanwhile
     if (token === "") $("#deliverynotoken").checked = false;
-  }
-  if (deliveryTokenFor && deliveryTokenFor.version !== deliveryFilled?.version && $("#deliverytoken").value) {
-    $("#deliverytoken").value = "";  // it was meant for the address of before
-    $("#deliverymsg").textContent += " The token was cleared: enter it again if it is meant for this address.";
-  }
-  deliveryTokenFor = $("#deliverytoken").value ? deliveryFilled : null;
+    deliveryDraft = $("#deliveryaddress").value || $("#deliverytoken").value || $("#deliverynotoken").checked
+      || $("#deliveryformat").value !== deliveryFilled.format || $("#deliveryon").checked !== deliveryFilled.on ? deliveryFilled : null;
+  } else dropOldDraft();
 }
 
 // ---- alert history -----------------------------------------------------------------------------------------------
@@ -454,7 +467,7 @@ function setUpAlerts() {  // called once by app.js
   $("#alertpastrange").onsubmit = (ev) => { ev.preventDefault(); loadAlertPast().catch(unlessSignedOut); };
   $("#alertpastdays").onchange = () => loadAlertPast().catch(unlessSignedOut);
   $("#deliveryform").onsubmit = saveDelivery;
-  $("#deliverytoken").oninput = () => { deliveryTokenFor = $("#deliverytoken").value ? deliveryTokenFor ?? deliveryFilled : null; };
+  $("#deliveryform").oninput = () => { deliveryDraft ??= deliveryFilled; };
   $("#deliverytest").onclick = (ev) => deliveryChange("/api/alerts/delivery/test", { method: "POST" }, ev.currentTarget);
   $("#deliveryremove").onclick = (ev) => {
     if (!confirm("Remove the address? Nothing is sent any more, and which rules were chosen is forgotten.")) return;

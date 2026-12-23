@@ -17,7 +17,8 @@ SignalWeave shows [saved alerts](PI-OPERATIONS.md#saved-alerts) as banners in an
 2. Enter the address, the token if the receiver wants one, and the format (below). Leave **Send alerts** off for now and save.
 3. Press **Send a test**, and look at the receiver, not only at the page. The page can say only that the receiver answered.
 4. Tick the rules that are to be sent. An **operator** can do this too.
-5. Switch **Send alerts** on and save. Nothing from before that moment is sent.
+5. Switch **Send alerts** on and save. Nothing that happened before that moment is sent, also
+   if a sensor reports it later.
 
 ### Home Assistant
 Make an automation with a webhook trigger, and choose a long random webhook id: whoever knows it can call it.
@@ -71,7 +72,8 @@ deleting events, ending a consent or masking a zone does not reach a message tha
 ## When something is sent
 - About 15 to 20 seconds after the event reached the server, at most one message in 30 seconds (a test does not wait), and per rule at most one per cooldown. The
   next message then counts everything since the last one, up to 24 hours back.
-- A system problem is sent when it appears, not again while it stands.
+- A system problem is sent when it appears, not again while it stands. It counts while it is on core's list: deleting a report does
+  not take a problem off the list before core's next check.
 - Quiet hours hold back both. A problem that still stands is sent when they end; activity that happened or arrived in them is only in
   the alert history.
 - Activity in a new or renamed zone is not sent until the camera has reported the zone for about 2 hours, because until then it could

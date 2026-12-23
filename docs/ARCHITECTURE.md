@@ -1140,7 +1140,8 @@ can be made to connect to other things.
 6. *When.* A chosen rule is due if something arrived since it was last sent and its cooldown is over. A system problem
    is sent when a new one appears, not again while it stands. Everything due goes in one message, at most one in
    30 seconds. Quiet hours hold as for banners; a problem that still stands is sent when they end, activity in them
-   stays in the history only. Turning delivery on sends nothing from before.
+   stays in the history only. Turning delivery on sends nothing that happened before.
+   Quiet hours that were changed still count for the time they were in force.
 7. *What is stored,* in rows of `settings` of their own: the address, token, format, switch and chosen rule ids; and, per
    rule, when it was last sent and hashes of the problems that were told, with the result of the last attempt. The
    rules themselves do not change, so going back to an older version loses nothing. The time also marks from where on events are
@@ -1151,8 +1152,8 @@ can be made to connect to other things.
    and shared (100.64/10, which some VPNs use) addresses are refused, and so are those of the server's own services
    (looked up by their names in the stack; their ports on the host come from the compose file, and are not known if they are bound to 0.0.0.0).
    The connection goes to the address that was checked, while TLS is still verified for the name (public authorities and
-   the site's own `ca.crt`; no switch to skip it). Proxy settings are ignored. A redirect is a failure. The answer's body
-   is not read. After 10 seconds the socket is closed, however slowly the receiver answers. A private address is a sign
+   the site's own `ca.crt`; no switch to skip it). Proxy settings are ignored. A redirect is a failure. A complete status line is
+   the answer; the rest is not needed and the body is not read. After 10 seconds the socket is closed, however slowly the receiver answers. A private address is a sign
    of the site's network, not a proof: a VPN or a provider may route such ranges.
 9. *The path is a secret* (whoever knows a webhook's path can call it), like the token. Neither is shown again, logged or audited;
    both are in the database and its backups. Over `http` they and the message can be read on the network, which the page says.

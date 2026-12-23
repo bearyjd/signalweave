@@ -143,8 +143,14 @@ def _plain(ip: str) -> str:
         return ip
 
 
+_looking: list[threading.Thread] = []  # the latest lookup
+
+
 def _in_time(look: Callable[[], Any]) -> Any:
-    """`look`, but no longer than the deadline: a lookup of a name cannot be interrupted, only left behind."""
+    """`look`, but no longer than the deadline: a lookup of a name cannot be interrupted, only left behind. Until the
+    one that was left behind ends there is no other, so they do not pile up."""
+    if _looking and _looking[0].is_alive():
+        return None
     out: list[Any] = []
 
     def run() -> None:
@@ -153,6 +159,7 @@ def _in_time(look: Callable[[], Any]) -> Any:
         except (OSError, UnicodeError):
             pass
     thread = threading.Thread(target=run, name="alerts-lookup", daemon=True)
+    _looking[:] = [thread]
     thread.start()
     thread.join(DEADLINE_S)
     return out[0] if out else None
@@ -441,7 +448,7 @@ class Sender:
         self._next = 0.0
         self._last: tuple[dict, bool, list | None] | None = None  # (settings, whether problems are sent, quiet hours)
         self._fault_told = False
-        self._tested: str | None = None
+        self._tested: tuple[str, dict | None] | None = None  # the latest test and its result
 
     # -- the thread --------------------------------------------------------------------------------------
     def run(self, stop: threading.Event) -> None:
@@ -492,7 +499,7 @@ class Sender:
         if conf is None:
             self._on = None
             return
-        if test and test["id"] != self._tested:
+        if test:
             result = None
 
             def make_test() -> bytes | None:
@@ -500,10 +507,11 @@ class Sender:
                     self.core.storage.begin_snapshot()
                     same = _load(self.core, DELIVERY_KEY) == conf and _load(self.core, TEST_KEY) == test
                 return message(conf, [], self.tz, test=True) if same else None
-            if timedelta() <= self._wall() - parse_ts(test["at"]) < TEST_WAITS:
-                result = self._attempt(conf, make_test, test=True)
-            self._tested = test["id"]
-            self._record(conf, None, result, test["id"])
+            if self._tested is None or self._tested[0] != test["id"]:  # else only its result could not be stored
+                if timedelta() <= self._wall() - parse_ts(test["at"]) < TEST_WAITS:
+                    result = self._attempt(conf, make_test, test=True)
+                self._tested = test["id"], result
+            self._record(conf, None, self._tested[1], test["id"])
             return
         if not conf["enabled"]:
             return
@@ -544,7 +552,7 @@ class Sender:
                 mark = {"of": of, "at": start["since"], "sent": False,
                         "told": start["stood"] if rule["kind"] == "system" else []}
             if parse_ts(mark["at"]) > now:  # core's clock was set back
-                mark = {**mark, "at": format_ts(now)}
+                mark = {**mark, "at": format_ts(now - 2 * SETTLE)}  # what arrived since then is not lost
             marks[rule["id"]] = dict(mark)
             begun = parse_ts(mark["at"]) - (SETTLE if mark["sent"] else timedelta())
             since[rule["id"]] = max(begun, now - max(LONGEST, timedelta(minutes=rule["cooldown"])) - 2 * SETTLE)
@@ -553,7 +561,12 @@ class Sender:
         found = rules.unsent(chosen, since, now - SETTLE, now, self.tz)
         local = now.astimezone(self.tz)
         quiet = rules.quiet_at(state, local.hour * 60 + local.minute)
-        before = [(parse_ts(first), parse_ts(last)) for first, last in conf.get("quiet", [])]  # since changed
+        before = [(parse_ts(until), {"quiet": q}) for until, q in conf.get("quiet", [])]  # quiet hours of before
+        clock = site_clock(self.tz)
+
+        def was_quiet(at: str) -> bool:
+            then = next((s for until, s in before if parse_ts(at) < until), state)
+            return rules.quiet_at(then, clock(at)[1])
         key = rules.problems_stored()
         for mark in marks.values():  # not only what is shown: one in maintenance or behind a silent node is not over
             mark["told"] = [k for k in mark["told"] if k in key.values()]
@@ -571,11 +584,9 @@ class Sender:
                                "simulated": sum(bool(i["simulated"]) for i in matches)})
                 after[rule["id"]]["told"] = sorted(standing | set(mark["told"]))
             else:
-                clock = site_clock(self.tz)
-                matches = [e for e in matches if not rules.quiet_at(state, clock(e.ts)[1])
-                           and not rules.quiet_at(state, clock(e.received)[1])
-                           and not any(first <= parse_ts(t) < last for t in (e.ts, e.received)
-                                       for first, last in before)]
+                begun = parse_ts(conf["rules"][rule["id"]]["since"])  # what happened before it and arrived late
+                matches = [e for e in matches if not was_quiet(e.ts) and not was_quiet(e.received)
+                           and (parse_ts(e.ts) >= begun or begun > now)]
                 if quiet or not over or not matches:
                     continue
                 alerts.append({"kind": "activity", "type": rule["type"], "count": len(matches),
@@ -619,16 +630,17 @@ class Sender:
         """One message while the store fails, from memory: nothing that was stored is in it."""
         if self._fault_told or self._clock() < self._next or not self._may_say_fault():
             return
-        conf = self._last[0]
+        conf, readable = self._last[0], self.core is not None
         alert = {"kind": "storage", "count": 1, "error": True, "simulated": 0}
 
         def make() -> bytes | None:
-            return message(conf, [alert], self.tz) if self._may_say_fault() and self._last[0] == conf else None
+            # a store that did not answer is not asked again: that could take all the time there is
+            return message(conf, [alert], self.tz) if self._may_say_fault(readable) and self._last[0] == conf else None
         result = self._attempt(conf, make)
         self._fault_told = result is not None and result["reason"] is None
 
-    def _may_say_fault(self) -> bool:
-        if not self._fault() or not self._know():
+    def _may_say_fault(self, look: bool = True) -> bool:
+        if not self._fault() or (look and not self._know()):
             return False
         _, problems, quiet = self._last
         local = self._wall().astimezone(self.tz)

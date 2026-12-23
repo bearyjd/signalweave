@@ -781,7 +781,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if set(body) != {"quiet"}:
             raise HTTPException(422, "send quiet and nothing else")
         try:
-            AlertRules(c).set_quiet(body["quiet"], now(), who["name"], tz)
+            AlertRules(c).set_quiet(body["quiet"], now(), who["name"])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         return {"quiet": body["quiet"]}

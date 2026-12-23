@@ -3,7 +3,6 @@ every limit, and what is left out of the problems read back from the reports."""
 import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 import pytest
 from signalweave_core import CoreService, alertrules, privacy_surface
@@ -105,7 +104,7 @@ def test_new_is_exactly_the_cooldown_of_each_rule_and_one_minute_ahead(core):
 
 
 def test_quiet_hours_are_told_to_the_minute_even_without_rules(core):
-    AlertRules(core).set_quiet({"start": 700, "end": 735}, NOW, "op", ZoneInfo("UTC"))
+    AlertRules(core).set_quiet({"start": 700, "end": 735}, NOW, "op")
     assert current(core)["quiet"] == {"start": 700, "end": 735}
     assert current(core)["quiet_now"] is True
     assert current(core, NOW + timedelta(minutes=14))["quiet_now"] is True

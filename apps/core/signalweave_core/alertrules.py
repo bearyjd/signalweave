@@ -258,26 +258,23 @@ class AlertRules:
                 del held["rules"][rule_id]
                 self.db.execute(self.core.storage.upsert_setting_sql, (key, json.dumps(held, sort_keys=True)))
 
-    def _note_quiet(self, quiet: list[int] | None, wall: datetime, tz: ZoneInfo) -> None:
-        """What was in quiet hours is not sent because they are changed: delivery keeps the latest ones as they were."""
+    def _note_quiet(self, quiet: list[int] | None, wall: datetime) -> None:
+        """What was in quiet hours is not sent because they are changed: delivery keeps which held until when."""
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (DELIVERY_KEY,)).fetchone()
-        if quiet is None or row is None:
+        if row is None:
             return
-        local, held = wall.astimezone(tz), json.loads(row[0])
-        ago = timedelta(minutes=(local.hour * 60 + local.minute - quiet[0]) % 1440, seconds=wall.second,
-                        microseconds=wall.microsecond)
-        ended = min(wall, wall - ago + timedelta(minutes=(quiet[1] - quiet[0]) % 1440))
-        kept = [s for s in held.get("quiet", []) if wall - parse_ts(s[1]) < timedelta(days=2)][-9:]
-        held["quiet"] = [*kept, [format_ts(wall - ago), format_ts(ended)]]
+        held = json.loads(row[0])
+        kept = [s for s in held.get("quiet", []) if wall - parse_ts(s[0]) < timedelta(hours=2 * LATE_H)][-49:]
+        held["quiet"] = [*kept, [format_ts(wall), quiet]]
         self.db.execute(self.core.storage.upsert_setting_sql, (DELIVERY_KEY, json.dumps(held, sort_keys=True)))
 
-    def set_quiet(self, value: Any, wall: datetime, actor: str, tz: ZoneInfo) -> None:
+    def set_quiet(self, value: Any, wall: datetime, actor: str) -> None:
         quiet = check_quiet(value)
 
         def change(state: dict) -> tuple[str, dict] | None:
             if state["quiet"] == quiet:
                 return None
-            self._note_quiet(state["quiet"], wall, tz)
+            self._note_quiet(state["quiet"], wall)
             state["quiet"] = quiet
             return "alert.quiet_changed", {"by": actor, "quiet": quiet}
 

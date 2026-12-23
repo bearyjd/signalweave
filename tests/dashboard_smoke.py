@@ -1054,6 +1054,15 @@ def delivery_settings(page) -> None:
         check(f"sending alerts: it fits {width}px", over <= 0, over)
         snapshot(page, f"alerts-delivery-{width}")
     page.set_viewport_size({"width": 1100, "height": 900})
+    page.fill("#deliverytoken", "meant-for-the-first")
+    page.check("#deliveryon")
+    status = page.evaluate("""async () => (await api("/api/alerts/delivery", { method: "PUT", body: JSON.stringify({
+      address: "http://192.168.77.78:8123/other", token: null, format: "json", enabled: false,
+      version: (await api("/api/alerts/delivery")).version }) })).configured""")
+    expect(state).to_contain_text("http://192.168.77.78:8123", timeout=30000)
+    check("sending alerts: what was entered for one address is not kept when another admin sets a different one",
+          status and page.input_value("#deliverytoken") == "" and not page.is_checked("#deliveryon")
+          and "cleared" in page.inner_text("#deliverymsg"), page.inner_text("#deliverymsg"))
     page.once("dialog", lambda d: d.accept())
     page.click("#deliveryremove")
     expect(state).to_contain_text("No alert is sent anywhere")
