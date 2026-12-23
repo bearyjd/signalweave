@@ -485,6 +485,72 @@ def test_a_damaged_journal_is_never_a_clean_result(killed, where):
     assert mod.snapshot(target)[0] < 32 and mod.recover(left, target.with_name("again.db"))[1]
 
 
+FRAME = 24 + 4096
+
+
+def last_transaction(wal):
+    """The frames after the last but one commit in a journal."""
+    raw = wal.read_bytes()
+    ends = [n for n in range((len(raw) - 32) // FRAME) if raw[32 + n * FRAME + 4:32 + n * FRAME + 8] != bytes(4)]
+    return raw, ends[-2] + 1, ends[-1]
+
+
+@pytest.mark.parametrize("cut", [1, 16, 4096, FRAME - 10, FRAME - 4])
+def test_a_cut_off_commit_is_never_a_clean_result(killed, cut):
+    """The header of the last frame says that it ends a transaction, or is too short to say: maybe a confirmed one."""
+    mod, snap, left, wal, target = killed
+    wal.write_bytes(wal.read_bytes()[:-cut])
+    for args in (("recover", left, target), ("changes", snap, left)):
+        done = run(*args)
+        assert done.returncode == 1 and "INCOMPLETE: the journal (-wal) or its end cannot be read" in done.stdout
+
+
+def test_the_index_of_the_journal_tells_a_commit_that_was_cut_off_from_one_that_was_never_written(files, tmp_path):
+    """After a full disk or a kill the -shm file is still there, and SQLite notes in it what was committed."""
+    mod, source, _ = files
+    core, left = CoreService(str(source), profile="lab"), tmp_path / "left.db"
+    wal, index = Path(f"{left}-wal"), Path(f"{left}-shm")
+
+    def keep():
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{left}{suffix}").write_bytes(Path(f"{source}{suffix}").read_bytes())
+    for n in range(3):
+        core.ingest(weather(n), NOW + timedelta(minutes=n))
+    keep()
+    earlier = index.read_bytes()
+    assert mod.recover(left, tmp_path / "0.db")[1:] == ([], [])
+    core.ingest(weather(3), NOW + timedelta(minutes=3))
+    keep()
+    core.close()
+    raw, first, last = last_transaction(wal)
+    assert last > first  # several pages
+    wal.write_bytes(raw[:-16])
+    _, doubts, _ = mod.recover(left, tmp_path / "1.db")
+    assert doubts  # the index knows of it: it was confirmed
+    index.write_bytes(earlier)  # as if it had been interrupted before the commit was done
+    result, doubts, notes = mod.recover(left, tmp_path / "2.db")
+    assert result[0] == 4 and doubts == [] and "not finished" in notes[0]
+    index.write_bytes(bytes(48) + earlier[48:])  # an index that cannot be trusted settles nothing
+    assert mod.recover(left, tmp_path / "3.db")[1]
+    index.write_bytes(earlier)
+    for size in (32 + first * FRAME + 100, 32 + last * FRAME):  # in the middle, and exactly before the last frame
+        wal.write_bytes(raw[:size])
+        assert mod.recover(left, tmp_path / f"{size}.db")[1] == []
+
+
+def test_the_index_shows_a_transaction_that_is_missing_as_a_whole(files, tmp_path):
+    mod, source, _ = files
+    core, left = CoreService(str(source), profile="lab"), tmp_path / "left.db"
+    for n in range(3):
+        core.ingest(weather(n), NOW + timedelta(minutes=n))
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{left}{suffix}").write_bytes(Path(f"{source}{suffix}").read_bytes())
+    core.close()
+    raw, first, _ = last_transaction(Path(f"{left}-wal"))
+    Path(f"{left}-wal").write_bytes(raw[:32 + first * FRAME])
+    assert mod.recover(left, tmp_path / "out.db")[1]
+
+
 def test_a_journal_that_is_gone_without_a_trace_is_mentioned(killed):
     _, snap, left, wal, target = killed
     wal.unlink()
@@ -575,6 +641,74 @@ def test_carry_adds_what_was_stored_since_with_its_receipt_time(files, tmp_path)
         "restore.carried", '{"events": 3, "refused": 0}')
     core.close()
     assert run("carry", source, restored).stdout.startswith("0 events carried over")  # again adds nothing
+
+
+@pytest.fixture
+def many(files, tmp_path):
+    """(module, a database with 200 events that the restored snapshot lacks, that snapshot)"""
+    mod, source, target = files
+    restored = two_states(mod, source, target, tmp_path)
+    core = CoreService(str(source), node_rate=0)
+    core.throwaway_data()
+    for n in range(200):
+        assert core.ingest(weather(n), NOW + timedelta(minutes=n)) == "accepted"
+    core.set_retention({"standard": 365}, NOW, "ann")
+    core.close()
+    return mod, source, restored
+
+
+@pytest.mark.parametrize("pages", [0, 8])
+def test_carry_fails_when_the_target_cannot_be_written(many, monkeypatch, capsys, pages):
+    """Part of the events with a doubt would be taken for all that could be read, and put in place of the original."""
+    mod, source, restored = many
+
+    class Small(CoreService):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            self.db.execute(f"PRAGMA max_page_count={self.db.execute('PRAGMA page_count').fetchone()[0] + pages}")
+    monkeypatch.setattr(mod, "CoreService", Small)
+    monkeypatch.setattr(sys, "argv", ["core_snapshot.py", "carry", str(source), str(restored)])
+    with pytest.raises(SystemExit) as end:
+        mod.main()
+    out = capsys.readouterr()
+    assert end.value.code == 1 and "carried over" not in out.out
+    assert "Snapshot failed (OperationalError)" in out.err
+
+
+def test_carry_takes_a_damaged_page_of_the_source_for_a_doubt(many):
+    mod, source, restored = many
+    with closing(sqlite3.connect(source)) as db:
+        (page,) = db.execute("SELECT max(pageno) FROM dbstat WHERE name='events' AND pagetype='leaf'").fetchone()
+    with source.open("r+b") as f:
+        f.seek((page - 1) * 4096)
+        f.write(b"\xff" * 4096)
+    done = run("carry", source, restored)
+    assert done.returncode == 1 and "INCOMPLETE: part of the events of the replaced database" in done.stdout
+    assert 1 < mod.snapshot(restored)[0] < 201
+
+
+@pytest.mark.parametrize("code, doubt", [(sqlite3.SQLITE_CORRUPT, True), (sqlite3.SQLITE_IOERR_READ, True),
+                                         (sqlite3.SQLITE_FULL, False), (sqlite3.SQLITE_CANTOPEN, False),
+                                         (sqlite3.SQLITE_IOERR_WRITE, False), (sqlite3.SQLITE_IOERR_SHMSIZE, False)])
+def test_a_fault_of_the_working_copy_is_not_a_fault_of_the_source(files, code, doubt):
+    """With a journal beside it a copy of the source is read, on the disk of the target: it can be that disk."""
+    exc = sqlite3.OperationalError("x")
+    exc.sqlite_errorcode = code
+
+    class Broken:
+        def execute(self, *_):
+            raise exc
+    doubts: list[str] = []
+    if doubt:
+        assert list(files[0]._stored_events(Broken(), doubts)) == [] and len(doubts) == 1
+        with pytest.raises(ValueError):
+            files[0]._longer_retention(Broken(), None)
+    else:
+        for use in (lambda: list(files[0]._stored_events(Broken(), doubts)),
+                    lambda: files[0]._longer_retention(Broken(), None)):
+            with pytest.raises(sqlite3.OperationalError):
+                use()
+        assert doubts == []
 
 
 def test_carry_erases_again_what_a_withdrawal_erased(files, tmp_path):

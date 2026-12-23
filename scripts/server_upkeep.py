@@ -115,10 +115,15 @@ class Interrupted(BaseException):
     """Ctrl-C, SIGTERM or SIGHUP (a lost SSH session)."""
 
 
-def interrupt(*_) -> None:
-    """Only the first signal counts: what follows it is the way back, which a second one must not stop."""
+def no_more_signals() -> None:
+    """From here on to the end of the command, a signal changes nothing."""
     for s in SIGNALS:
         signal.signal(s, lambda *_: None)
+
+
+def interrupt(*_) -> None:
+    """Only the first signal counts: what follows it is the way back, which a second one must not stop."""
+    no_more_signals()
     raise Interrupted
 
 
@@ -152,9 +157,10 @@ class Host(si.Host):
 
 
 @contextmanager
-def undisturbed():
+def undisturbed(last: bool = False):
     """Finish what must not stop halfway. Yields a list that is not empty once a signal has come. A handler, not
-    SIG_IGN: an ignored signal would be inherited by the containers started here."""
+    SIG_IGN: an ignored signal would be inherited by the containers started here. `last`: only the result is left to
+    say afterwards, and a signal must not turn it into "the server is as it was"."""
     came: list[int] = []
 
     def note(number, _):
@@ -168,8 +174,11 @@ def undisturbed():
     try:
         yield came
     finally:
-        for s, h in zip(SIGNALS, before, strict=True):
-            signal.signal(s, h)
+        if last:
+            no_more_signals()
+        else:
+            for s, h in zip(SIGNALS, before, strict=True):
+                signal.signal(s, h)
 
 
 def whole(do):
@@ -188,13 +197,18 @@ def sha256(path: Path) -> str:
 
 
 def write_new(path: Path, data: bytes, mode: int = 0o600) -> None:
-    """Never over an existing file."""
+    """Never over an existing file. One that could not be written to its end is removed again, here and not by the
+    caller: only this function knows that the file is its own."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    path.chmod(mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        path.chmod(mode)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def sync_dir(path: Path) -> None:
@@ -440,13 +454,29 @@ class Upkeep:
                 self.host.sleep(5)
         return False
 
-    def up(self, env: dict[str, str], *extra: str) -> None:
-        """Whether it worked shows in the health checks. A version that never gets healthy would keep it waiting."""
-        full = any(c["service"] == "edge" for c in self.containers()) or env.get("_profile") == "full"
+    def profile(self) -> str:
+        return "full" if any(c["service"] == "edge" for c in self.containers()) else "server"
+
+    def compose_line(self, profile: str) -> str:
+        """The compose command for a person to type, up to the action."""
+        return (f"podman-compose --env-file {self.env_file} -p {self.project} -f compose.secure.yml --profile "
+                f"{profile}")
+
+    def up(self, env: dict[str, str], *extra: str) -> bool:
+        """Whether compose says that it worked. With a start this is no proof either way: a version that never gets
+        healthy keeps it waiting, and containers that it could not replace may run on. So the caller has to look at
+        the health and at the image (`other_image`)."""
+        full = self.profile() == "full" or env.get("_profile") == "full"
         env = {k: v for k, v in env.items() if k != "_profile"} | {"SW_IMAGE": si.image_of(env)}
-        self.host.run(["podman-compose", "-p", self.project, "-f", str(self.root / "compose.secure.yml"), "--profile",
-                       "full" if full else "server", "up", "-d", "--no-build", *extra],
-                      timeout=self.wait_s, env=env, cwd=self.root)
+        got = self.host.run(["podman-compose", "-p", self.project, "-f", str(self.root / "compose.secure.yml"),
+                             "--profile", "full" if full else "server", "up", "-d", "--no-build", *extra],
+                            timeout=self.wait_s, env=env, cwd=self.root)
+        return got is not None and got[0] == 0
+
+    def other_image(self, ident: str | None) -> bool:
+        """Whether core or the dashboard has a container of another image than this one, or none at all."""
+        found = self.containers(*USING)
+        return {c["service"] for c in found} != set(USING) or any(c["image_id"] != ident for c in found)
 
     # -- backup ----------------------------------------------------------------------------------------
     def read_secrets(self, secrets: Path) -> list[tuple[str, int, bytes]]:
@@ -531,7 +561,7 @@ class Upkeep:
         target = self.new_backup_dir(parent, self.room_for(info))
         manifest = {"format": FORMAT, "created": self.stamp, "project": self.project, "image": image,
                     "image_id": ident, "schema": info["schema"],
-                    "profile": "full" if any(c["service"] == "edge" for c in self.containers()) else "server"}
+                    "profile": self.profile()}
         complete, stopped, trouble = False, False, None
         try:
             def keep_files():
@@ -645,8 +675,7 @@ class Upkeep:
         """None if the server runs `image`, is healthy and says so itself."""
         if not self.wait_healthy(USING, self.wait_s):
             return f"core or the dashboard did not get healthy in {self.wait_s:.0f} seconds"
-        ident = self.image_id(image)
-        if any(c["image_id"] != ident for c in self.containers(*USING)):
+        if self.other_image(self.image_id(image)):
             return "the containers do not run the new image"
         says, expected = self.running_version(), self.image_version(image)
         if says is None:
@@ -694,6 +723,8 @@ class Upkeep:
                         lambda: whole(lambda: self.up(self.settings())))
             why = self.change(f"wait up to {self.wait_s:.0f} seconds for it to be healthy, and ask it for its version",
                               lambda: self.why_unhealthy(new))
+            if why is None:
+                no_more_signals()  # the switch is done: there is nothing left to go back from
         except BaseException as exc:
             why = "it was interrupted" if isinstance(exc, KeyboardInterrupt | Interrupted) else \
                 str(exc) if isinstance(exc, Stop) else f"a step failed ({type(exc).__name__})"
@@ -707,7 +738,7 @@ class Upkeep:
                      + self.same_flags() + "\n  The old image is kept; remove it by hand when it is no longer needed.")
             return 0
         self.say(f"\nThe new version is not in order: {why}. Going back to {old}.")
-        with undisturbed():
+        with undisturbed(last=True):
             self.go_back(target, manifest, old)
         self.say(f"\nThe upgrade failed, and the server runs {old} again. The logs of the new version are in "
                  f"{target}.")
@@ -761,6 +792,10 @@ class Upkeep:
             self.change("start that version", lambda: self.up(self.settings()))
             if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
                 raise Stop(f"{old} did not get healthy in {self.wait_s:.0f} seconds.")
+            if not self.dry and self.other_image(manifest["image_id"]):
+                raise Stop(f"The settings file names {old}, but the containers that run are of another image: "
+                           "podman-compose did not replace them. Look at podman ps -a, then in the source tree: "
+                           f"{self.compose_line(self.profile())} up -d --force-recreate")
         except Exception as exc:
             what = str(exc) if isinstance(exc, Stop) else f"{type(exc).__name__}."
             if not changed:
@@ -836,7 +871,10 @@ class Upkeep:
         if not carried:
             raise Stop(f"Adding the events stored since failed: {self.reason(text)}")
         longer = re.search(r"^Note: (Retention: [a-z0-9 ,]+)", text, re.M)  # the next start sweeps by it
-        _, changed = self.tool(old, "changes", f"/backup/{name}", kept, mounts=mounts[1:])
+        listed, changed = self.tool(old, "changes", f"/backup/{name}", kept, mounts=mounts[1:])
+        if listed and not re.search(r"^INCOMPLETE\b", changed, re.M):  # with that word, the list is there too
+            changed = (f"THE LIST COULD NOT BE MADE: {self.reason(changed)} Make it before you go on: see \"After a "
+                       f"restore\" in docs/PI-OPERATIONS.md, with {target / name} and {aside / name}.")
         return [f"The snapshot is in place. {carried[1]} events that were stored after it were added.",
                 *([f"{longer[1]}."] if longer else []),
                 *([f"{self.reason(text)} The replaced database is kept in {aside}."] if code else []),
@@ -862,7 +900,7 @@ class Upkeep:
                            "Nothing was changed.")
             old = self.keep_image(manifest["image"], manifest["image_id"])
             self.need_space(source, self.room_for(self.probe(manifest["image_id"])), advice)
-            with undisturbed():
+            with undisturbed(last=True):
                 self.go_back(source, manifest, old, self.active())
         self.say("Dry run: nothing was changed." if self.dry else f"\nRollback complete. The server runs {old}. The "
                  "source tree is still the newer one; upgrade only from a version that works.")
@@ -925,10 +963,10 @@ class Upkeep:
                         lambda: whole(lambda: self.put_secrets(source, secrets, manifest, made)))
 
             def put_env():
-                made.append(self.env_file)
                 self.env_file.parent.mkdir(parents=True, exist_ok=True)
                 write_new(self.env_file, ("# Written by scripts/server_upkeep.py restore. Holds no secret.\n" + "".join(
                     f"{k}={v}\n" for k, v in env.items())).encode())
+                made.append(self.env_file)  # not before: another restore may have made that file meanwhile
             self.change(f"write the settings to {self.env_file}", lambda: whole(put_env))
 
             def make_volume():
@@ -947,18 +985,22 @@ class Upkeep:
         env["_profile"] = manifest.get("profile", "server")
         try:
             if not start:
-                self.change("make the containers, not started (--no-start)",
-                            lambda: whole(lambda: self.up(env, "--no-start")))
+                done = self.change("make the containers, not started (--no-start)",
+                                   lambda: whole(lambda: self.up(env, "--no-start")), True)
+                if not done or not self.dry and self.other_image(self.image_id(image)):
+                    raise Stop("The containers could not be made.")
             else:
                 self.change("start the server", lambda: whole(lambda: self.up(env)))
                 if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
                     raise Stop(f"Core or the dashboard is not healthy after {self.wait_s:.0f} seconds. Look at: podman "
                                f"logs of the core and api containers of {self.project}.")
+                if not self.dry and self.other_image(self.image_id(image)):
+                    raise Stop(f"The containers do not run {image}.")
+            no_more_signals()
         except (Exception, KeyboardInterrupt, Interrupted) as exc:
             what = str(exc) if isinstance(exc, Stop) else f"Failed: {type(exc).__name__}." if isinstance(
                 exc, Exception) else "Interrupted."
-            compose = (f"podman-compose --env-file {self.env_file} -p {self.project} -f compose.secure.yml --profile "
-                       f"{env['_profile']}")
+            compose = self.compose_line(env["_profile"])
             raise NeedsPerson(
                 f"{what}\nThe data was restored completely and is still there: the volume {self.volume}, the secrets "
                 f"in {secrets} (every key of the server) and the settings file {self.env_file}. The containers may be "

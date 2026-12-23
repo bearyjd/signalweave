@@ -89,8 +89,11 @@ class Podman(su.Host):
         if cmd[0] == "git":
             return 0, self.git[cmd[3]] + "\n"
         if cmd[0] == "podman-compose":
+            image = self.ident(env["SW_IMAGE"])
             if "--no-start" not in cmd:
-                self.begin(self.ident(env["SW_IMAGE"]))
+                self.begin(image)
+            else:
+                self.services = {s: {"running": False, "image": image} for s in ("core", "api")}
             return 0, ""
         assert cmd[0] == "podman", cmd
         verb = cmd[1] if cmd[1] not in ("image", "volume") else " ".join(cmd[1:3])
@@ -642,6 +645,73 @@ def test_a_new_version_that_reports_another_version_is_not_accepted(server):
     assert code == 1 and "reports another version" in text and server.services["api"]["image"] == OLD
 
 
+@pytest.mark.parametrize("action", ["upgrade", "rollback"])
+def test_going_back_is_no_success_while_the_newer_image_still_runs(server, action):
+    """podman-compose could not remove the newer containers, and started those again."""
+    def keep(h):
+        for c in h.services.values():
+            c["running"] = True
+        return 125, "Error: container is in use"
+    if action == "rollback":
+        assert cli(server, "upgrade", "--image", NEW)[0] == 0
+        server.fail["podman-compose"] = keep
+        code, text = cli(server, "rollback", backups(server)[0])
+    else:
+        server.fail["podman-compose"] = lambda h: keep(h) if h.services["core"]["image"] == NEW else None
+        server.fail["build_info"] = lambda h: (0, "version other\n")
+        code, text = cli(server, "upgrade", "--image", NEW)
+    assert server.services["core"]["image"] == NEW
+    assert code == 3 and "containers that run are of another image" in text and "--force-recreate" in text
+    assert "Rollback complete" not in text and f"the server runs {OLD}" not in text
+
+
+@pytest.mark.parametrize("action", ["upgrade", "failed upgrade", "rollback"])
+def test_a_signal_after_the_switch_does_not_say_that_nothing_changed(server, action, monkeypatch):
+    say, pressed = su.Upkeep.say, []
+
+    def press(*_):
+        pressed.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    def saying(self, text):
+        if re.search(r"complete\. The server runs|upgrade failed, and", text):
+            press()
+        say(self, text)
+    if action == "rollback":
+        cli(server, "upgrade", "--image", NEW)
+    monkeypatch.setattr(su.Upkeep, "say", saying)
+    if action == "upgrade":  # also while the image is asked for the version to print
+        version = su.Upkeep.image_version
+        monkeypatch.setattr(su.Upkeep, "image_version", lambda self, name: (
+            press() if self.running_said else None, version(self, name))[1])
+        monkeypatch.setattr(su.Upkeep, "running_said", False, raising=False)
+        why = su.Upkeep.why_unhealthy
+
+        def checked(self, image):
+            result = why(self, image)
+            self.running_said = True
+            return result
+        monkeypatch.setattr(su.Upkeep, "why_unhealthy", checked)
+    elif action == "failed upgrade":
+        newer(server, range(5, 7), None)
+    before = [signal.getsignal(s) for s in su.SIGNALS]
+    code, text = cli(server, *(("rollback", backups(server)[0]) if action == "rollback" else (
+        "upgrade", "--image", NEW)))
+    assert pressed and code == (action == "failed upgrade") and "as it was" not in text, text
+    assert server.services["core"]["image"] == (NEW if action == "upgrade" else OLD)
+    assert [signal.getsignal(s) for s in su.SIGNALS] == before
+
+
+@pytest.mark.parametrize("answer, listed", [((1, "Refused: integrity check failed.\nTraceback: x"), False),
+                                            ((1, "2026 deletion: all\nINCOMPLETE: a record cannot be read\n"), True)])
+def test_a_list_of_changes_that_could_not_be_made_is_said(server, answer, listed):
+    newer(server, range(5, 12), 99)
+    server.fail["core_snapshot.py changes "] = lambda _: answer
+    code, text = cli(server, "upgrade", "--image", NEW)
+    assert code == 1 and "Traceback" not in text and ("2026 deletion" in text) == listed
+    assert ("THE LIST COULD NOT BE MADE: Refused: integrity check failed" in text) != listed
+
+
 def test_an_interrupted_upgrade_goes_back(server):
     def stop(h):
         h.fail.clear()
@@ -756,6 +826,53 @@ def test_a_failed_restore_removes_only_what_it_made(server, made):
     assert not (server.tmp / "s2").exists() and not (server.tmp / "new.env").exists()
 
 
+def test_a_lost_race_for_the_settings_file_leaves_the_file_of_the_other_process(server, made, monkeypatch):
+    env, put = server.tmp / "new.env", su.Upkeep.put_secrets
+
+    def race(*args):  # after the check that the file does not exist
+        put(*args)
+        env.write_text("of another restore\n")
+    monkeypatch.setattr(su.Upkeep, "put_secrets", race)
+    code, text = restore(server, made)
+    assert code == 1 and "FileExistsError" in text and env.read_text() == "of another restore\n"
+    assert not (server.tmp / "s2").exists() and server.volumes == {"signalweave_core-data"}
+
+
+def test_a_new_file_that_cannot_be_written_to_its_end_is_removed_and_an_existing_one_is_not(tmp_path, monkeypatch):
+    def full(_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(su.os, "fsync", full)
+    path = tmp_path / "x"
+    with pytest.raises(OSError):
+        su.write_new(path, b"1")
+    assert not path.exists()
+    path.write_bytes(b"other")
+    with pytest.raises(FileExistsError):
+        su.write_new(path, b"1")
+    assert path.read_bytes() == b"other"
+
+
+@pytest.mark.parametrize("answer", [(125, "Error: no"), (0, "")])
+def test_a_restore_without_a_start_says_when_the_containers_were_not_made(server, made, answer):
+    """Older versions of podman-compose do not report it, so the containers are looked for too."""
+    server.fail["podman-compose"] = lambda _: answer
+    code, text = restore(server, made, "--no-start")
+    assert code == 3 and "containers could not be made" in text and "Restore complete" not in text
+    assert ids(server.volume / "core.db") == expected(*range(5)) and "up -d" in text
+    assert (server.tmp / "new.env").exists()
+
+
+def test_a_restore_without_a_start_makes_the_containers(server, made):
+    code, text = restore(server, made, "--no-start")
+    assert code == 0 and "not started" in text and set(server.services) == {"core", "api"} and not running(server)
+
+
+def test_a_restore_that_runs_another_image_is_not_complete(server, made):
+    server.fail["podman-compose"] = lambda h: (h.begin(NEW), (0, ""))[1]
+    code, text = restore(server, made)
+    assert code == 3 and f"do not run {OLD}" in text and "Restore complete" not in text
+
+
 @pytest.mark.parametrize("step", ["podman-compose", "podman inspect"])
 @pytest.mark.parametrize("extra", [[], ["--no-start"]])
 def test_an_interrupted_restore_says_what_is_there_and_what_to_do_with_it(server, made, step, extra):
@@ -803,6 +920,14 @@ def test_git_ignores_the_secrets_and_settings_of_a_documented_second_project():
     if done.returncode == 128:
         pytest.skip("not a git checkout")
     assert set(done.stdout.split()) == set(paths)
+
+
+def test_the_documented_compose_commands_name_the_project():
+    """Init makes the project `signalweave`. Without -p compose takes the name of the directory: `down` would miss the
+    server that is meant, and `up` would start a second, empty one."""
+    found = [ln for doc in ("DEPLOYMENT", "OPERATOR-HANDBOOK") for ln in (
+        ROOT / f"docs/{doc}.md").read_text().splitlines() if "podman-compose --env-file" in ln]
+    assert len(found) >= 5 and not [ln for ln in found if f"-p {su.si.PROJECT} " not in ln]
 
 
 def test_a_timeout_ends_the_helpers_of_the_command_too(tmp_path):

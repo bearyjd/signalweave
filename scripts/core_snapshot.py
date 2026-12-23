@@ -173,10 +173,26 @@ def _wal_sum(data: bytes, order: str, a: int, b: int) -> tuple[int, int]:
     return a, b
 
 
-def read_wal(path: Path) -> tuple[int, int | None, bool]:
+def _wal_index(path: Path | None, salts: bytes) -> int | None:
+    """How many frames of the journal with these salts were committed, by the header of its index (-shm). SQLite
+    writes it after the last frame of a transaction and before it reports the commit. None if it does not say."""
+    try:
+        with path.open("rb") as f:
+            head, again = f.read(48), f.read(48)
+    except (OSError, AttributeError):
+        return None
+    if len(head) < 48 or head != again or head[32:40] != salts or \
+            _wal_sum(head[:40], "=", 0, 0) != struct.unpack("=2I", head[40:]):
+        return None
+    return struct.unpack_from("=I", head, 16)[0]
+
+
+def read_wal(path: Path, index: Path | None = None) -> tuple[int, int | None, bool]:
     """(transactions SQLite will bring in, finished ones it will leave out or None if it cannot tell, whether an
     unfinished one is at the end). SQLite drops everything from the first bad checksum on and says nothing
-    (https://www.sqlite.org/fileformat2.html#the_write_ahead_log)."""
+    (https://www.sqlite.org/fileformat2.html#the_write_ahead_log). A last frame that is cut off and ends a transaction
+    was either never written whole (a full disk, a kill), and then nobody was told that it is stored, or it was cut
+    off later. Only `index`, the -shm file, can tell the two apart."""
     with path.open("rb") as f:
         head = f.read(32)
         if not head:
@@ -188,9 +204,12 @@ def read_wal(path: Path) -> tuple[int, int | None, bool]:
         total = _wal_sum(head[:24], order, 0, 0)
         if magic & ~1 != 0x377F0682 or total != tuple(stated) or not 512 <= size <= 65536 or size & (size - 1):
             return 0, None, False
-        good, kept, lost, unfinished = True, 0, 0, False
+        good, kept, lost, unfinished, torn, number, last = True, 0, 0, False, False, 0, 0
         while frame := f.read(24 + size):
+            number += 1
             if len(frame) < 24 + size:
+                old = len(frame) >= 16 and frame[8:12] != head[16:20] and frame[12:16] != head[20:24]
+                torn = not old and (len(frame) < 8 or frame[4:8] != bytes(4))
                 unfinished = True
                 break
             page, commit, s1, s2, *stated = struct.unpack(">6I", frame[:24])
@@ -199,8 +218,12 @@ def read_wal(path: Path) -> tuple[int, int | None, bool]:
                 good = page > 0 and (s1, s2) == (salt1, salt2) and total == tuple(stated)
             if good:
                 kept, unfinished = kept + (commit > 0), commit == 0
+                last = number if commit else last
             elif s1 == salt1 or s2 == salt2:  # else it is left from before the journal was last started over
                 lost, unfinished = lost + (commit > 0), unfinished or commit == 0
+    stored = _wal_index(index, head[16:24])
+    if not lost and (torn and stored != last or stored is not None and stored > last):
+        lost = None
     return kept, lost, unfinished
 
 
@@ -215,9 +238,9 @@ def work_copy(path: Path, tmp: Path) -> tuple[Path, list[str], list[str]]:
         part.touch(mode=0o600)
         shutil.copyfile(str(path) + suffix, part)
     if "-wal" in present:
-        _, lost, unfinished = read_wal(Path(str(copy) + "-wal"))
+        _, lost, unfinished = read_wal(Path(str(copy) + "-wal"), Path(str(path) + "-shm"))
         if lost is None:
-            doubts.append("the journal (-wal) cannot be read: what was stored last may be missing")
+            doubts.append("the journal (-wal) or its end cannot be read: what was stored last may be missing")
         elif lost:
             doubts.append(f"the journal (-wal) is damaged: {lost} transactions that were stored in it are missing")
         elif unfinished:
@@ -432,12 +455,35 @@ def changes(taken: Path, source: Path, *, full: bool = False) -> tuple[list[str]
     return lines, list(dict.fromkeys(doubts)), notes
 
 
+# What SQLite says when the file it reads is at fault: damaged, or without the table that is asked for. Any other error
+# (a full disk, no memory, no access) says nothing about the data, so it must not pass for "this part is unreadable".
+DAMAGE = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR, sqlite3.SQLITE_IOERR_READ,
+          sqlite3.SQLITE_IOERR_SHORT_READ, sqlite3.SQLITE_IOERR_CORRUPTFS}
+
+
+def is_damage(exc: sqlite3.DatabaseError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)  # none: Python itself could not convert a value
+    return code is None or code in DAMAGE or code & 0xFF in DAMAGE
+
+
+def _stored_events(db, doubts: list[str]):
+    """(node, event id, received, body) of every event that can be read, oldest first."""
+    try:
+        yield from db.execute("SELECT node_id, event_id, received_at, body FROM events ORDER BY rowid")
+    except sqlite3.DatabaseError as exc:
+        if not is_damage(exc):
+            raise
+        doubts.append("part of the events of the replaced database cannot be read")
+
+
 def _longer_retention(db, core) -> dict[str, int]:
     """The categories that the database `db` keeps for more days than `core` does. ValueError if it cannot be read."""
     try:
         row = db.execute("SELECT value FROM settings WHERE key='retention_days'").fetchone()
         theirs = {k: n for k, n in json.loads(row[0]).items() if k in DEFAULT_RETENTION} if row else {}
     except (sqlite3.DatabaseError, TypeError, AttributeError) as exc:
+        if isinstance(exc, sqlite3.DatabaseError) and not is_damage(exc):
+            raise
         raise ValueError from exc
     if any(type(n) is not int or not 1 <= n <= 3650 for n in theirs.values()):
         raise ValueError
@@ -454,6 +500,9 @@ def carry(source: Path, target: Path) -> tuple[dict[str, int], dict[str, int], l
     The setting is how long data is kept. Core sweeps as soon as it starts, so with an older, shorter setting it would
     delete events that were just added before anyone could change it. The longer of the two is kept for each category;
     a setting that was shortened since is left for a person to repeat, like every other change.
+
+    What cannot be read from `source` is a doubt. A fault while `target` is written is raised: `target` then has only
+    part of the events and must not be used.
     (counts, the retention days taken over, doubts, what the verification of the result found)"""
     snapshot(target)
     counts = {"accepted": 0, "duplicate": 0, "rejected": 0, "deferred": 0}
@@ -463,19 +512,16 @@ def carry(source: Path, target: Path) -> tuple[dict[str, int], dict[str, int], l
         try:
             core.throwaway_data()  # flushed once, below
             try:
-                if longer := _longer_retention(db, core):
-                    core.set_retention(longer, datetime.now(timezone.utc), "core_snapshot.py")
+                longer = _longer_retention(db, core)
             except ValueError:
                 doubts.append("how long the replaced database kept data cannot be read, so the snapshot's setting "
                               "applies: if it was made longer since, core deletes the older events when it starts")
-            try:
-                for node, event, received, body in db.execute(
-                        "SELECT node_id, event_id, received_at, body FROM events ORDER BY rowid"):
-                    if not core.db.execute("SELECT 1 FROM events WHERE node_id=? AND event_id=?",
-                                           (node, event)).fetchone():
-                        counts[core.ingest(body, parse_ts(received))] += 1
-            except sqlite3.DatabaseError:
-                doubts.append("part of the events of the replaced database cannot be read")
+            if longer:
+                core.set_retention(longer, datetime.now(timezone.utc), "core_snapshot.py")
+            for node, event, received, body in _stored_events(db, doubts):
+                if not core.db.execute("SELECT 1 FROM events WHERE node_id=? AND event_id=?",
+                                       (node, event)).fetchone():
+                    counts[core.ingest(body, parse_ts(received))] += 1
             left_out = counts["rejected"] + counts["deferred"]
             if left_out:
                 doubts.append(f"core refused {left_out} of the events")

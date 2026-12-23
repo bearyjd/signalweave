@@ -63,7 +63,8 @@ with `--dry-run` first.
 
 **Restore on a new or repaired machine**
 
-1. Stop the old server if it still runs.
+1. Stop the old server if it still runs, and check with `podman ps` that it has stopped
+   ([command](DEPLOYMENT.md#restore), with the project name after `-p`).
 2. `python3 scripts/server_upkeep.py restore <backup>`. It refuses to write over an existing install.
 3. Sign in and check the audit chain. Repeat the deletions, withdrawals, and account and retention changes made since the backup.
 4. Check that every node reports. Record that events confirmed after the backup are lost.
@@ -84,7 +85,8 @@ with `--dry-run` first.
 
 **After a host reboot** the server does not start by itself.
 
-1. `podman-compose --env-file signalweave.env -f compose.secure.yml --profile server up -d`
+1. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`, with your own
+   name after `-p` if the install was made with `--project`. Without `-p` a directory with another name would start a second, empty server.
 2. `podman ps`: three containers, all `healthy` after about a minute. Then check that the nodes report and their backlogs fall.
 
 **Do not press Ctrl-C twice or close the window** while a command runs: it first brings the server back, which can take some minutes.
@@ -100,7 +102,7 @@ running: they keep the events that the server has not confirmed (up to 100,000 e
 
 1. Stop core and the API. Copy the whole data directory to a private place before anything else.
 2. Run `core_snapshot.py recover COPY NEW_FILE`. It includes the journal. If it ends without `INCOMPLETE`, use the new file.
-   `INCOMPLETE` means that confirmed events are lost and that later deletions or withdrawals may be missing: record it and
+   `INCOMPLETE` means that confirmed events are lost, or that the tool cannot rule it out, and that later deletions or withdrawals may be missing: record it and
    follow the full steps before you use that file.
 3. If it is refused, verify the newest snapshot and restore it to a new path. Never over the original.
 4. Continue with the restore steps below.
