@@ -40,8 +40,10 @@ NEEDS = ("attrs", "jsonschema", "jsonschema-specifications", "paho-mqtt", "refer
 VISION = ("flatbuffers", "numpy", "onnxruntime", "opencv-python-headless", "packaging", "protobuf")
 MODEL = "yolox_nano.onnx"
 NOT_CONNECTED = 3  # exit status: installed and running, but the server has not confirmed an event yet
+RAN = "ran"  # an empty file in each version that has been active
 DELIVERY_S = 60
 SENSOR_S = 10
+QUIET_S = 300  # a node reports about itself at least this often
 MOVED = ("refusing to redirect an enrolled node: it was installed for another server address or port. If the same "
          "server moved, add --server-moved")
 NO_VISION = "Install this node again with --vision (docs/INSTALL.md, Camera)"
@@ -335,14 +337,13 @@ def shown(items):
     return "\n".join(mark[state] + text + (f": {do}" if do else "") for state, text, do in items)
 
 
-def spool_state(root):
-    """(newest row, rows not confirmed, newest confirmed row) of the node's queue; zeros if there is none."""
+def waiting_events(root):
+    """How many events of the node's queue the server has not confirmed."""
     path = root / "spool.db"
     if not path.is_file():
-        return 0, 0, 0
+        return 0
     with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=10)) as db:
-        return tuple(n or 0 for n in db.execute(
-            "SELECT MAX(seq), SUM(sent=0), MAX(CASE WHEN sent=1 THEN seq END) FROM spool").fetchone())
+        return db.execute("SELECT COUNT(*) FROM spool WHERE sent=0").fetchone()[0]
 
 
 def last_confirmed(root):
@@ -366,25 +367,43 @@ def troubles(service, lines, since=None):
 
 
 def prune(root):
-    """Delete versions older than the one before the active one: with the camera packages each takes 250 MB. A version
-    that was staged since stays."""
+    """Delete versions that ran before the previous one: with the camera packages each takes 250 MB. One that was
+    prepared and never ran has no mark, and stays."""
     keep = {selected(root, "current"), selected(root, "previous")}
-    if None in keep:
-        return
-    age = (root / "releases" / selected(root, "previous")).stat().st_mtime
     for old in (root / "releases").iterdir():
-        if old.name not in keep and RELEASE.fullmatch(old.name) and not old.is_symlink() and old.stat().st_mtime < age:
+        if old.name not in keep and RELEASE.fullmatch(old.name) and not old.is_symlink() and (old / RAN).is_file():
             shutil.rmtree(old)
 
 
-def delivered(root, service, before, since, started, wait=DELIVERY_S):
-    """Wait until the server has confirmed an event made after `before`; if the node was not `started` anew, nothing
-    waiting is enough, because a quiet node reports only every 5 minutes. None, or what is known about why not."""
+def started_at(service):
+    """When the running process was started, in seconds since 1970; None if it does not run or systemd does not say."""
+    said = quiet("systemctl", "--user", "show", "-p", "ExecMainStartTimestamp", "--value", "--timestamp=unix",
+                 service)[1]
+    return float(said[1:]) if re.fullmatch(r"@[0-9]+", said) else None
+
+
+def outdated(root, service):
+    """Whether a file that the node reads at its start is newer than the running process, as after a command that was
+    cut off."""
+    began = started_at(service)
+    return began is not None and any((root / name).is_file() and (root / name).stat().st_mtime >= began + 1
+                                     for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key"))
+
+
+def confirmed_since(root, since):
+    """Whether the server has stored an event that was sent after `since`. A refused event is finished too, but is no
+    proof; versions before 2026-12 kept no outcome."""
+    with contextlib.closing(sqlite3.connect(f"{(root / 'spool.db').as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+        return db.execute("SELECT 1 FROM spool WHERE sent=1 AND published_at>=? AND COALESCE(outcome, 'accepted') IN "
+                          "('accepted', 'duplicate') LIMIT 1", (since,)).fetchone() is not None
+
+
+def delivered(root, service, since, wait=DELIVERY_S):
+    """Wait until the server has confirmed an event sent after `since`. None, or what is known about why not."""
     due = time.monotonic() + wait
     while time.monotonic() < due:
         with contextlib.suppress(sqlite3.Error):
-            _, waiting, confirmed = spool_state(root)
-            if confirmed > before or confirmed and not waiting and not started:
+            if confirmed_since(root, since):
                 return None
         time.sleep(2)
     said = troubles(service, 50, since)
@@ -395,15 +414,24 @@ def configured(root):
     """The sensors in edge.toml, as far as it can be read."""
     with contextlib.suppress(OSError, ValueError):
         import tomllib
-        return [{"id": a.get("id"), "type": a.get("type")}
-                for a in tomllib.loads((root / "edge.toml").read_text()).get("adapter", [])]
+        found = tomllib.loads((root / "edge.toml").read_text()).get("adapter", [])
+        return [{"id": a.get("id"), "type": a.get("type")} for a in found if isinstance(a, dict)] \
+            if isinstance(found, list) else []
     return []
+
+
+def takes_commands(root, release):
+    """Whether the active version hands the key to the edge: a version from before --remote-settings does not."""
+    with contextlib.suppress(OSError, TypeError):
+        return (root / "command.key").is_file() and "SW_COMMAND_KEY_FILE" in (
+            root / "releases" / release / "scripts/pi_install.py").read_text()
+    return False
 
 
 def status(root, node, service):
     current, waiting = selected(root, "current"), None
     with contextlib.suppress(sqlite3.Error):
-        waiting = spool_state(root)[1]
+        waiting = waiting_events(root)
     lines, problem = troubles(service, 200), None
     running = quiet("systemctl", "--user", "is-active", service)[1] == "active"
     if current and not running:
@@ -415,7 +443,7 @@ def status(root, node, service):
             "running": running, "problem": problem,
             "since": quiet("systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", service)[1],
             "waiting": waiting, "confirmed_s_ago": last_confirmed(root), "sensors": configured(root),
-            "remote_settings": (root / "command.key").exists(),
+            "remote_settings": takes_commands(root, current),
             "damaged_spools": len(list(root.glob("spool.db.damaged-*"))), "last_warning": lines[-1] if lines else None,
             **probe()}
 
@@ -459,23 +487,32 @@ def change_sensor(root, node, service, words, settings):
     if words[0] == "use" and words[2] == "camera" and subprocess.run(
             [python, "-P", "-c", "import cv2"], env=env, cwd=root, capture_output=True, timeout=60).returncode:
         raise ValueError(f"the camera packages are missing. {NO_VISION}")
-    command = [python, "-P", "-m", "signalweave_edge.firstrun", "status" if words == ["list"] else words[0], *words[1:],
-               "--config", str(config)]
+    command = ["status" if words == ["list"] else words[0], *words[1:], "--config", str(config)]
     for given in settings or []:
         command += ["--set", given]
-    before = config.read_bytes()
-    done = subprocess.run(command, env=env, cwd=root, capture_output=True, text=True, timeout=60)
-    if done.returncode:
-        raise ValueError((done.stderr.strip().splitlines() or ["the change was refused"])[-1].removeprefix("error: "))
-    if words == ["list"]:
+
+    def firstrun():  # by standard input: a setting can be a camera's address with its password
+        done = subprocess.run([python, "-P", "-c", "import json, sys; from signalweave_edge.firstrun import main; "
+                               "sys.exit(main(json.load(sys.stdin)))"], input=json.dumps(command), env=env, cwd=root,
+                              capture_output=True, text=True, timeout=60)
+        if done.returncode:
+            why = (done.stderr.strip().splitlines() or ["the change was refused"])[-1]
+            raise ValueError(why.removeprefix("error: "))
         return done.stdout.rstrip()
-    since = time.time()
+    if words == ["list"]:
+        return firstrun()
+    if outdated(root, service):  # an earlier change was cut off before the restart
+        validate(root, current, node)
+        restart(service)
+    before, since = config.read_bytes(), time.time()
     try:
+        firstrun()
         validate(root, current, node)
         restart(service)
     except BaseException:
-        replace(config, before)
-        restart(service)
+        if config.read_bytes() != before:
+            replace(config, before)
+            restart(service)
         raise
     time.sleep(SENSOR_S)  # a device that is not there is noticed when it is first used
     said = troubles(service, 50, since)
@@ -485,19 +522,28 @@ def change_sensor(root, node, service, words, settings):
 
 def remove(root, service, path, discard):
     """Stop the node and delete what the installer made. Refuses while events are waiting, unless `discard`."""
-    for _ in range(5):  # a running node always has an event or two on their way
+    def left():
         try:
-            waiting = spool_state(root)[1]
+            waiting = waiting_events(root)
         except sqlite3.Error:
             waiting = "an unknown number of"
-        if not waiting or discard:
+        aside = len(list(root.glob("spool.db.damaged-*")))
+        kept = f" and {aside} damaged queue files are kept" if aside else ""
+        return "" if not waiting and not aside else f"{waiting} events are not confirmed by the server{kept}"
+    ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
+    for _ in range(5):  # a running node often has an event or two on their way
+        if discard or not left():
             break
         time.sleep(2)
-    aside = len(list(root.glob("spool.db.damaged-*")))
-    if (waiting or aside) and not discard:
-        kept = f" and {aside} damaged queue files are kept" if aside else ""
-        raise Undelivered(f"{waiting} events are not confirmed by the server{kept}. Bring the server back and try "
-                          "again, or add --discard to delete them")
+    if not discard:
+        why = left()
+        if not why and path.exists():
+            systemctl("stop", service)  # only now nothing can be added any more
+            why = left()
+            if why and ran:
+                systemctl("start", service)
+        if why:
+            raise Undelivered(f"{why}. Bring the server back and try again, or add --discard to delete them")
     if path.exists():
         systemctl("disable", "--now", service)
         path.unlink()
@@ -552,7 +598,7 @@ def install(args):
         os.execve(python, [python, "-P", "-m", "signalweave_edge.main", str(root / "edge.toml")], env)
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        old, was = selected(root, "current"), None  # was: the address before, when the server has moved
+        old = selected(root, "current")
         if args.action == "status":
             return status(root, node, service)
         if path.is_symlink() or path.exists() and path.read_text() != unit(node):
@@ -561,7 +607,8 @@ def install(args):
             remove(root, service, path, args.discard)
             return {"node": node, "removed": True}
         if args.action == "sensor":
-            return {"node": node, "text": change_sensor(root, node, service, args.words, args.set)}
+            settings = json.loads(args.settings.read_text()) if args.settings else []
+            return {"node": node, "text": change_sensor(root, node, service, args.words, (args.set or []) + settings)}
         if args.action == "rollback":
             target = selected(root, "previous")
             if not target:
@@ -575,12 +622,11 @@ def install(args):
             if (old or binding.exists()) and not (root / "edge.toml").is_file():
                 raise ValueError("missing sensor policy, restore edge.toml before upgrading")
             moved = binding.exists() and json.loads(binding.read_text()) != address
+            if old:  # the two differ after a move that was cut off: repeating it repairs that
+                before = json.loads((root / "releases" / old / "runtime.json").read_text())
+                moved = moved or any(before[key] != value for key, value in address.items())
             if moved and not (args.server_moved and same_server(root, args)):
                 raise ValueError(MOVED)
-            if old and not moved:
-                before = json.loads((root / "releases" / old / "runtime.json").read_text())
-                if any(before[key] != value for key, value in address.items()):
-                    raise ValueError(MOVED)
             material = {}
             for name, source in (("ca.crt", "ca.crt"), ("mqtt.password", node + ".password"),
                                  ("command.key", node + ".key")):
@@ -593,6 +639,8 @@ def install(args):
                     if not data.strip() or changed and not args.replace_credentials:
                         raise ValueError("refusing empty or changed credentials. If the server made new ones for this "
                                          "node, add --replace-credentials")
+                    if changed and args.stage_only:
+                        raise ValueError("--replace-credentials cannot be combined with --stage-only")
                     if changed or not local.exists():
                         material[local] = data
                 elif not local.is_file():
@@ -605,9 +653,6 @@ def install(args):
             if any(state == "stop" for state, _, _ in found) and not args.no_check:
                 raise ValueError("this machine or the server is not ready, and nothing was changed.\n" + shown(found))
             stage(root, args)
-            if args.model:
-                (root / "models").mkdir(exist_ok=True)
-                replace(root / "models" / MODEL, args.model.read_bytes())
             for local, data in material.items():
                 replace(local, data)
             if not (root / "edge.toml").exists():
@@ -618,56 +663,56 @@ def install(args):
                                capture_output=True, timeout=45)
             if not binding.exists():
                 replace(binding, json.dumps(address).encode())
-            if moved:
-                was = binding.read_bytes()
-                replace(binding, json.dumps(address).encode())
-        try:
-            validate(root, target, node)
-        except BaseException:
-            if was:
-                replace(root / "broker.json", was)
-            raise
         if args.stage_only:
+            validate(root, target, node)
             return {"staged": target, "active": old}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            replace(path, unit(node).encode())
-        systemctl("daemon-reload")
-        if args.action == "install" and not probe()["linger"]:
-            quiet("loginctl", "enable-linger")  # allowed without root on some systems; `status` says how it stands
-        before, since = 0, time.time()
-        with contextlib.suppress(sqlite3.Error):  # a damaged queue must not stop an update: the edge sets it aside
-            before = spool_state(root)[0]
-
-        def result(started=True):
-            why = None if args.no_wait else delivered(root, service, before, since, started)
-            return {"node": node, "release": target, "unit": service, "active": True, "not_connected": why, **probe()}
-        if old == target:
-            ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
-            systemctl("enable", "--now", service)
-            if args.action == "install" and material:
-                restart(service)
-            systemctl("is-active", "--quiet", service)
-            return result(started=bool(not ran or material))
-        point(root, "current", target)
+        kept, switched = (root / "broker.json").read_bytes(), False
         try:
+            if args.action == "install":
+                if json.loads(kept) != address:
+                    replace(root / "broker.json", json.dumps(address).encode())
+                if args.model:
+                    (root / "models").mkdir(exist_ok=True)
+                    if not (root / "models" / MODEL).is_file() or (
+                            root / "models" / MODEL).read_bytes() != args.model.read_bytes():
+                        replace(root / "models" / MODEL, args.model.read_bytes())
+            validate(root, target, node)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                replace(path, unit(node).encode())
+            systemctl("daemon-reload")
+            ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
+            fresh = old != target or not ran or outdated(root, service)
+            if old != target:
+                switched = True
+                point(root, "current", target)
             systemctl("enable", service)
-            restart(service)
+            if fresh:
+                restart(service)
         except BaseException:
-            if was:
-                replace(root / "broker.json", was)
-            if old:
+            if (root / "broker.json").read_bytes() != kept:
+                replace(root / "broker.json", kept)
+            if switched and old:
                 point(root, "current", old)
                 restart(service)
-            else:
-                (root / "current").unlink()
+            elif switched:
+                (root / "current").unlink(missing_ok=True)
                 systemctl("disable", "--now", service)
             raise
+        (root / "releases" / target / RAN).touch()
         if old and old != target:
+            (root / "releases" / old / RAN).touch()
             point(root, "previous", old)
         if args.action == "install":
             prune(root)
-        return result()
+            if not probe()["linger"]:
+                quiet("loginctl", "enable-linger")  # allowed without root on some systems; `status` says how it stands
+        got = {"node": node, "release": target, "unit": service, "active": True, "restarted": fresh,
+               "waited": fresh and not args.no_wait, "not_connected": None,
+               "confirmed_s_ago": last_confirmed(root), **probe()}
+        if got["waited"]:
+            got["not_connected"] = delivered(root, service, started_at(service) or time.time() - 3)
+        return got
 
 
 def only_node():
@@ -699,6 +744,7 @@ def parser():
     ap.add_argument("--no-check", action="store_true", help="install although a check says stop")
     ap.add_argument("--no-wait", action="store_true", help="do not wait until the server confirms an event")
     ap.add_argument("--set", action="append", metavar="KEY=VALUE", help="for sensor use: a setting of the new type")
+    ap.add_argument("--settings", type=Path, help=argparse.SUPPRESS)  # a JSON list of what --set would have
     ap.add_argument("--discard", action="store_true", help="for remove: delete events the server never confirmed")
     ap.add_argument("--lines", type=int, default=50, help="for logs")
     ap.add_argument("--follow", action="store_true", help="for logs")
@@ -718,7 +764,12 @@ def said(action, got):
     if "staged" in got:
         return f"{got['staged']} is ready, and not switched on. Active: {got['active'] or 'none'}."
     out = f"{got['node']} runs {got['release']}"
-    if got["not_connected"]:
+    if not got["waited"]:
+        age = got["confirmed_s_ago"]
+        out += ("" if got["restarted"] else ". Nothing had to be restarted") + (
+            ". The server has not confirmed anything yet." if age is None else
+            f". The last event that the server confirmed was sent {ago(age)}.")
+    elif got["not_connected"]:
         out += (f", but the server has not confirmed any data yet. The node keeps trying and loses nothing.\n"
                 f"  Its log says: {got['not_connected']}")
     else:
@@ -746,7 +797,8 @@ def main():
                                    "--no-pager", "-n", str(args.lines), *follow]).returncode
         got = install(args)
         print(json.dumps(got) if args.json else said(args.action, got))
-        if got.get("not_connected"):
+        silent = "release" in got and not got.get("restarted", True) and (got["confirmed_s_ago"] or 1e9) > 2 * QUIET_S
+        if got.get("not_connected") or silent:
             return NOT_CONNECTED
         return 0 if got.get("ok", True) else 1
     except KeyboardInterrupt:

@@ -1,5 +1,6 @@
 """First run on simulated sensors and the one-step switch to a real one (signalweave_edge.firstrun)."""
 import json
+import tomllib
 from datetime import datetime, timezone
 
 import pytest
@@ -207,3 +208,32 @@ def test_commands_find_the_file_through_sw_edge_config_and_the_error_says_how(tm
     assert firstrun.main(["status"]) == 0
     out = capsys.readouterr().out
     assert "gps" in out and "wx" not in out
+
+
+def test_a_camera_keeps_its_masks_when_it_is_switched(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "porch")
+    mask = [{"name": "neighbour", "polygon": [[0, 0], [0.2, 0], [0.2, 1]]}]
+    path.write_text(path.read_text().replace("visits_per_day = 1000", f"masks = {firstrun.fmt(mask)}"))
+
+    def cam():
+        return next(a for a in tomllib.loads(path.read_text())["adapter"] if a["id"] == "cam")
+    firstrun.use(path, "cam", "camera", {"zones": []})
+    assert cam()["masks"] == mask
+    firstrun.use(path, "cam", "camera", {"detector": "yolox", "model": "m.onnx"})
+    assert cam()["masks"] == mask and cam()["zones"] == [] and cam()["detector"] == "yolox"
+    firstrun.use(path, "cam", "sim-vision", {})
+    firstrun.use(path, "cam", "camera", {"masks": []})  # only on demand
+    assert cam()["masks"] == []
+
+
+def test_the_last_sensor_is_not_removed(tmp_path):
+    """Without any, the node would start the simulated ones that it has built in."""
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "porch")
+    for sid in ("gps", "sdr", "cam"):
+        firstrun.remove(path, sid)
+    before = path.read_text()
+    with pytest.raises(firstrun.FirstRunError, match="only sensor"):
+        firstrun.remove(path, "wx")
+    assert path.read_text() == before

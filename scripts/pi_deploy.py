@@ -17,8 +17,10 @@ Exit status: 0 done, 1 not done, 3 installed and running but the server has not 
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import io
+import json
 import re
 import shlex
 import subprocess
@@ -26,9 +28,11 @@ import sys
 import tarfile
 from pathlib import Path
 
+import fetch_model
 import pi_install
 
 ROOT = Path(__file__).resolve().parents[1]
+MODEL = ROOT / "models" / pi_install.MODEL
 HOST = re.compile(r"(?:[a-z_][a-z0-9_-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*")
 SSH = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 LOCAL = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "")
@@ -96,11 +100,30 @@ def bundle(node: str, credentials: Path | None, *, remote_settings: bool = False
     return data.getvalue()
 
 
-def only_installer() -> bytes:
+def only_installer(settings: list[str]) -> bytes:
+    """The settings travel as a file: a camera's address can hold its password, and others can see command lines."""
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz", dereference=True) as tar:
         tar.add(ROOT / "scripts/pi_install.py", arcname="scripts/pi_install.py")
+        if settings:
+            info, text = tarfile.TarInfo("settings.json"), json.dumps(settings).encode()
+            info.size, info.mode = len(text), 0o600
+            tar.addfile(info, io.BytesIO(text))
     return data.getvalue()
+
+
+def asked(given: str) -> str:
+    """KEY=? asks for the value without showing it, so that it is not in the shell's history either."""
+    key, _, value = given.partition("=")
+    return f"{key}={getpass.getpass(f'{key} (not shown): ')}" if value == "?" else given
+
+
+def detector_model(path: Path) -> Path:
+    if not path.is_file():
+        raise ValueError(f"the detector model {path} is missing. Get it with: python3 scripts/fetch_model.py")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != fetch_model.SHA256:
+        raise ValueError(f"{path} is damaged or another model. Delete it and run: python3 scripts/fetch_model.py")
+    return path
 
 
 def on_the_pi(host: str, sent: bytes, arguments: list[str]) -> int:
@@ -131,9 +154,10 @@ def run(args) -> int:
         for name in ("discard", "follow", "json", "no_wait"):
             if getattr(args, name):
                 given.append("--" + name.replace("_", "-"))
-        for value in args.set or []:
-            given += ["--set", value]
-        return on_the_pi(args.host, only_installer(), [*given, "--lines", str(args.lines)])
+        settings = [asked(value) for value in args.set or []]
+        if settings:
+            given += ["--settings", "settings.json"]
+        return on_the_pi(args.host, only_installer(settings), [*given, "--lines", str(args.lines)])
     if not args.node:
         raise ValueError("name the node with --node, for example --node porch")
     fill_in(args)
@@ -144,9 +168,8 @@ def run(args) -> int:
             raise ValueError(f"--{option} takes an absolute path on the Pi")
         if path:
             given += ["--" + option, path]
-    if args.vision and args.action == "install":
-        if not args.model.is_file():
-            raise ValueError(f"the detector model {args.model} is missing. Get it with: python3 scripts/fetch_model.py")
+    model = detector_model(MODEL) if args.vision and args.action == "install" else None
+    if model:
         given += ["--model", pi_install.MODEL]
     for name in ("vision", "stage_only", "no_check", "no_wait", "replace_credentials", "server_moved", "json"):
         if getattr(args, name):
@@ -159,7 +182,7 @@ def run(args) -> int:
         print(f"Installing {args.node} on {args.host} for the server {args.broker}:{args.port}. The first time takes a "
               "few minutes.", file=sys.stderr)
     return on_the_pi(args.host, bundle(args.node, args.credentials, remote_settings=args.remote_settings,
-                                       model=args.model if "--model" in given else None), given)
+                                       model=model), given)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -178,14 +201,14 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--replace-credentials", action="store_true", help="after the server made new ones for this node")
     ap.add_argument("--server-moved", action="store_true", help="the same server has another address or port now")
     ap.add_argument("--vision", action="store_true", help="also install what a camera needs, with the detector model")
-    ap.add_argument("--model", type=Path, default=ROOT / "models" / pi_install.MODEL)
     ap.add_argument("--release", help="a name for this version (default: made from its content)")
     ap.add_argument("--python", help="an interpreter on the Pi that has the packages, instead of installing them")
     ap.add_argument("--wheels", help="a directory on the Pi with the packages, for a Pi without internet")
     ap.add_argument("--stage-only", action="store_true", help="prepare the version, but do not switch to it")
     ap.add_argument("--no-check", action="store_true", help="install although a check says stop")
     ap.add_argument("--no-wait", action="store_true", help="do not wait until the server confirms data")
-    ap.add_argument("--set", action="append", metavar="KEY=VALUE", help="for sensor use")
+    ap.add_argument("--set", action="append", metavar="KEY=VALUE",
+                    help="for sensor use; KEY=? asks for a value that others must not see")
     ap.add_argument("--discard", action="store_true", help="for remove: delete events the server never confirmed")
     ap.add_argument("--lines", type=int, default=50, help="for logs")
     ap.add_argument("--follow", action="store_true", help="for logs")

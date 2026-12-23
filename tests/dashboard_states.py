@@ -717,7 +717,7 @@ def simulated(page, shot) -> None:
     check("simulated: a node has connected and nothing else is done; the command switches the camera to a real one",
           steps(page) == [True] + [False] * 5
           and text(page, "#setupnext pre") == "python3 scripts/pi_deploy.py sensor use cam camera "
-                                              "--node porch --host user@pi", text(page, "#setupnext"))
+                                              "--node node-a --host user@pi", text(page, "#setupnext"))
     shot("overview")
     tab(page, "Activity", "#anomalies td")
     check("simulated: one day of data is not ready to be judged, and is not called usual",

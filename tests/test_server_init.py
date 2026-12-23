@@ -527,6 +527,10 @@ def test_a_node_added_to_a_running_server_can_sign_in(tmp_path):
     h.run = lambda cmd, *a, **kw: (1, "") if cmd[-2:] == ["restart", "mqtt"] else run(cmd, *a, **kw)
     code, text = init_cli(h, tmp_path, "--node", "attic")
     assert code == 1 and "the broker did not restart" in text and "SignalWeave is running" not in text
+    h.run = run
+    n = len(restarts())
+    assert init_cli(h, tmp_path, "--node", "attic")[0] == 0 and len(restarts()) == n + 1  # made up for
+    assert init_cli(h, tmp_path, "--node", "attic")[0] == 0 and len(restarts()) == n + 1
 
 
 @needs_openssl

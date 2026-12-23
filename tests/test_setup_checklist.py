@@ -402,3 +402,11 @@ def test_the_command_to_set_up_a_detector_is_only_told_to_an_admin(tmp_path):
         assert len(said) == 4
         assert all(("pi_deploy.py sensor use" in t) == (role == "admin") for t in said), role
         assert all("An admin can set up" in t for t in said) == (role != "admin"), role
+
+
+def test_a_node_that_described_no_sensor(core):
+    put(core, "porch-supervisor", "node.status", {"remote_settings": False, "commands_refused": 0})
+    core.db.execute("DELETE FROM events WHERE event_type LIKE 'sensor.%'")
+    step = got(core)[1]
+    assert step["step"] == "real_sensor"
+    assert step["command"] == "python3 scripts/pi_deploy.py sensor list --host user@pi"

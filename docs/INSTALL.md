@@ -205,11 +205,18 @@ python3 scripts/pi_deploy.py sensor use cam camera --set detector=yolox --set mo
     --host user@192.168.1.60
 ```
 
-Without the two `--set` options it reports movement only and counts no vehicles. For a second camera on the same Pi add
-`--set source=1`. Then draw the zones on the dashboard; **Finish setting up** on its first page leads through what is left.
+Without the two `--set` options it reports movement only and counts no vehicles. If the Pi has more than one camera,
+`--set source=1` takes the second instead of the first. (To use both, add a second block to `edge.toml` by hand.) For a network
+camera write `--set "source=?"`: the command then asks for the address without showing it, because it can hold a password. Then draw the zones on the dashboard; **Finish setting up** on its first page leads through what is left.
 
-If a part of the picture must never be looked at (a neighbour's window), add a mask to `edge.toml` on the Pi before you switch the
-camera: [Real sensors in the reference](DEPLOYMENT.md#real-sensors).
+If a part of the picture must never be looked at (a neighbour's window), give a mask **in the same command**, so that the camera
+never runs without it. The corners are parts of the width and height, from the top left. This one covers the left fifth:
+
+```sh
+    --set 'masks=[{"name": "neighbour", "polygon": [[0,0], [0.2,0], [0.2,1], [0,1]]}]'
+```
+
+Later switches of this camera keep its masks and zones. Check the result on the dashboard's preview.
 
 ## 6. Look after it
 
@@ -240,7 +247,7 @@ python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch      # with -
 
 The server's upgrade makes a backup first and goes back by itself if the new version is not healthy. On the Pi your settings and
 waiting events stay, the version before is kept for `rollback`, and older ones are deleted. Running the command twice
-changes nothing.
+changes nothing, and running it again after it was cut off finishes it.
 
 ### Back up
 
@@ -342,7 +349,7 @@ on the dashboard under Admin, Export or delete. **Forget** in the Nodes table ta
 **The server, with all its data. This cannot be undone:**
 
 ```sh
-podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server down -v
+podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile full down -v
 ```
 
 Then delete the folder, your backups, and the CA certificate from your browsers and phones.

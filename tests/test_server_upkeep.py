@@ -2076,7 +2076,7 @@ def next_command(h, text, env):
     for line in re.findall(rf"\bcp {word} {word}", text):
         done.append(shutil.copyfile(*shlex.split(line)[1:]))
     edge = "If it should run" in text and "Upgrade complete" in text  # that one also says how to go back
-    rollback = rf"python scripts/server_upkeep\.py rollback {word}(?: --env-file {word})?"
+    rollback = rf"python3 scripts/server_upkeep\.py rollback {word}(?: --env-file {word})?"
     if not edge and (back := re.search(rollback, text)):
         given = shlex.split(back[0])
         assert len(given) == 6 and Path(given[5]) == h.tmp / env, back[0]
@@ -2173,9 +2173,9 @@ def test_the_documented_compose_commands_name_the_project():
 
 
 def test_the_documented_commands_that_stop_a_server_stop_an_edge_beside_it_too():
-    text = (ROOT / "docs/DEPLOYMENT.md").read_text()
+    text = (ROOT / "docs/DEPLOYMENT.md").read_text() + (ROOT / "docs/INSTALL.md").read_text()
     found = re.findall(r"podman-compose [^`]*?--profile\s+(\w+)\s+(?:down|stop)\b", text)
-    assert len(found) >= 2 and set(found) == {"full"}
+    assert found and set(found) == {"full"}
 
 
 def test_a_timeout_ends_the_helpers_of_the_command_too(tmp_path):

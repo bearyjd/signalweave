@@ -751,6 +751,9 @@ def image_trouble(host: Host, engine: str, cfg: Config, image: str, outcome: str
     return None
 
 
+RESTART_DUE = ".broker-restart"  # in the secrets directory while the running broker may not know every account
+
+
 def logins(secrets_dir: Path) -> list[bytes | None]:
     """What the broker reads only when it starts: who may sign in, and to what."""
     return [p.read_bytes() if (p := secrets_dir / name).is_file() else None for name in ("passwd", "acl")]
@@ -794,10 +797,14 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if reissue:
         for n in ("broker.crt", "broker.key", "api.crt", "api.key"):
             (cfg.secrets_dir / n).unlink(missing_ok=True)
-    known = logins(cfg.secrets_dir)
+    known, due = logins(cfg.secrets_dir), cfg.secrets_dir / RESTART_DUE
     fresh = [n for n in nodes if not (cfg.secrets_dir / f"{n}.password").exists()]
+    waits = due.exists()  # an earlier run was cut off, or the broker did not restart
+    if before != "none" and not waits:
+        due.touch(0o600)
     init_secrets.init(cfg.secrets_dir, nodes, names)
-    new_logins = before != "none" and logins(cfg.secrets_dir) != known
+    if before != "none" and not waits and logins(cfg.secrets_dir) == known:
+        due.unlink()
     did = {"none": "created", "partial": "completed", "complete": "kept"}[before]
     if reissue and before != "none":
         did = "certificates reissued, secrets kept"
@@ -860,13 +867,14 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                       f"use. Restart it: podman-compose --env-file {shlex.quote(str(cfg.env_path.absolute()))} "
                       f"-p {cfg.project} -f compose.secure.yml --profile {cfg.profile} restart\n")
             return 1
-    elif new_logins:  # a broker that ran already would refuse them
+    elif due.exists():  # a broker that ran already would refuse them
         again = compose(host, eng, cfg, "restart", "mqtt", env=env)
         if not again or again[0] != 0:
             out.write("The new accounts were made, but the broker did not restart, so it refuses them. Restart it: "
                       f"podman-compose --env-file {shlex.quote(str(cfg.env_path.absolute()))} "
                       f"-p {cfg.project} -f compose.secure.yml --profile {cfg.profile} restart mqtt\n")
             return 1
+    due.unlink(missing_ok=True)
     out.write("  stack:                    started (or already running)\n")
     cid = wait_api(host, eng[0], cfg.project)
     if not cid:

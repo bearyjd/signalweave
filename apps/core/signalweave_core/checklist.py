@@ -36,8 +36,8 @@ STEPS = {
 }
 
 
-def _sensor(node: str, rest: str) -> str:
-    return f"python3 scripts/pi_deploy.py sensor {rest} --node {node} --host {PI}"
+def _sensor(node: str | None, rest: str) -> str:
+    return f"python3 scripts/pi_deploy.py sensor {rest}" + (f" --node {node}" if node else "") + f" --host {PI}"
 
 
 def _use(s: dict[str, Any]) -> str:
@@ -144,8 +144,9 @@ def _next_real_sensor(sensors: list[dict]) -> dict[str, Any]:
         return {"text": f"{name} has not delivered anything yet: see Needs attention for what to do."}
     ready = [s for s in sensors if s["type"]]
     if not ready:
-        return {"text": "Every sensor is simulated and none of them has a real type. List what the node has:",
-                "command": _sensor(min(s["node"] for s in sensors), "list")}
+        return {"text": "Every sensor is simulated and none of them has a real type. List what the node has:" if sensors
+                else "The node has not described any sensor yet. List what it has:",
+                "command": _sensor(min((s["node"] for s in sensors), default=None), "list")}
     s = min(ready, key=lambda s: (s["stale"], list(REAL_TYPE.values()).index(s["type"]), s["node"]))
     return {"text": f"Every sensor is simulated. Connect the device to {s['node']} and run this in the "
                     f"server's SignalWeave folder, with your Pi's address for {PI} (docs/INSTALL.md, Real sensors).",
