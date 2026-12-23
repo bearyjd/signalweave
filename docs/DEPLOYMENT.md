@@ -851,6 +851,8 @@ A restore goes into a project, secrets directory and settings file that do not e
    the backup is used if it is there, also if its name was given to another one since; otherwise one is built from the source tree.
    **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
    `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
+   A path in the settings file that lay in the old secrets directory, such as `SW_COMMAND_KEY`, points into the new one afterwards. Any other
+   path is kept, and the output names it: that file is not in the backup.
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
    name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
    with the same `--project`, `--env-file` and `--secrets`) and change the address on each node. This keeps the ports and the other lines
