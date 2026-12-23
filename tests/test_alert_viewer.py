@@ -10,7 +10,7 @@ from signalweave_core import CoreService, problems
 from signalweave_core.alertrules import AlertRules
 from signalweave_core.attention import Attention
 from signalweave_core.problems import past_problems
-from signalweave_events import make_event
+from signalweave_events import format_ts, make_event
 
 UTC = timezone.utc
 NOW = datetime(2026, 3, 11, 12, 0, tzinfo=UTC)
@@ -187,6 +187,97 @@ def test_the_first_report_of_a_new_camera_counts_at_once_but_not_that_of_one_tha
     assert seen(core, at(minutes=minutes))[0] == rules
 
 
+@pytest.mark.parametrize("since,until", [(-1, 200), (4, 6)])
+def test_a_late_report_is_no_first_one_after_the_others_were_deleted(core, since, until):
+    """Porch, a visit, then masked. The reports go, all or that of the mask; then one from before comes."""
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    entered(core, at(minutes=1))
+    report(core, at(minutes=5))
+    span = {"since": format_ts(at(minutes=since)), "until": format_ts(at(minutes=until))}
+    core.delete_events(at(minutes=6), "admin", prefix="sensor.", **span)
+    report(core, at(seconds=30), "Porch", arrived=at(minutes=30))
+    assert seen(core, at(minutes=31)) == (0, 0, 0) and seen(core, at(minutes=31), viewer=False) == (1, 1, 1)
+    for hours, rules in ((1, 0), (2, 0), (3, 1)):  # the edge does watch it: two hours of reports say so
+        report(core, at(hours=hours), "Porch")
+        assert seen(core, at(hours=hours))[0] == rules, hours
+
+
+def test_a_late_report_is_no_first_one_after_the_others_expired(core):
+    """Also when nothing but the visit is left of the camera, and however long ago that was."""
+    report(core, NOW, "Porch")
+    rule(core, zone="Porch")
+    entered(core, at(minutes=1))
+    report(core, at(minutes=5))
+    core.apply_retention(at(days=8))
+    report(core, at(seconds=30), "Porch", arrived=at(days=8, hours=1))
+    assert seen(core, at(days=8, hours=1))[0] == 0
+
+
+def test_a_late_report_is_no_first_one_after_the_node_was_forgotten_and_restored(core):
+    report(core, NOW, "Porch")
+    entered(core, at(minutes=1))
+    report(core, at(minutes=5))
+    Attention(core).forget("pi", at(minutes=30), "admin")
+    core.apply_retention(at(days=8))
+    Attention(core).restore("pi", at(days=8), "admin")
+    report(core, at(seconds=30), "Porch", arrived=at(days=8, hours=1))
+    assert AlertRules(core).zones_shown(at(days=8, hours=1)) == set()
+
+
+def test_the_reports_of_one_camera_that_were_deleted_say_nothing_of_another(core):
+    report(core, NOW, "Porch")
+    report(core, at(minutes=2), "Gate", sensor="b-cam")
+    core.delete_events(at(minutes=3), "admin", since="2026-03-11T12:01:00Z", until="2026-03-11T12:03:00Z")
+    assert described(core, at(minutes=4)) == (["Porch"], True)
+    assert AlertRules(core).zones_shown(at(minutes=4)) == {("pi", "a-cam", "Porch")}
+    assert "b-cam" not in json.dumps(core.audit_log())
+
+
+def test_a_sensors_missing_reports_do_not_outlive_their_arrival_numbers(core):
+    """SQLite gives the numbers above the last event left again: what is new then is not what was deleted."""
+    for minutes in range(9):
+        report(core, at(minutes=minutes), "Porch")
+    for since in ("2026-03-11T12:08:00Z", "2026-03-11T11:00:00Z"):
+        core.delete_events(at(minutes=9), "admin", since=since, until="2026-03-11T13:00:00Z")
+    report(core, at(minutes=10), "Porch")
+    assert described(core, at(minutes=11)) == (["Porch"], True)
+
+
+def test_very_many_sensors_with_missing_reports_are_kept_as_one_entry_for_all(core, monkeypatch):
+    monkeypatch.setattr("signalweave_core.service.MAX_GONE", 2)
+    for n in range(3):
+        report(core, at(minutes=n), "Porch", sensor=f"{n}-cam")
+    core.delete_events(at(minutes=4), "admin", since="2026-03-11T11:00:00Z", until="2026-03-11T13:00:00Z")
+    (value,) = core.db.execute("SELECT value FROM settings WHERE key='zone_reports_gone'").fetchone()
+    assert json.loads(value) == {"every": 0 if core.storage.name == "sqlite" else 6, "sensors": []}
+    report(core, at(minutes=5), "Porch")
+    assert AlertRules(core).zones_shown(at(minutes=6)) == set()
+
+
+@pytest.mark.parametrize("kind", ["vision.vehicle.entered", "presence.enrolled_device"])
+@pytest.mark.parametrize("before", [False, True])
+def test_no_event_that_a_viewer_is_not_told_of_hides_another_zone(core, kind, before):
+    """Neither one that comes hours after the last report nor one from days before the first."""
+    more = {"track_id": "t9"} if kind.startswith("vision") else {"enrollment_ref": "tablet", "present": True}
+    if before:
+        store(core, kind, at(days=-3), zone="Porch", **more)
+    report(core, NOW, "Drive")
+    rule(core, zone="Drive")
+    entered(core, at(minutes=1), zone="Drive")
+    if not before:
+        store(core, kind, at(minutes=-5), arrived=at(hours=5), zone="Porch", **more)
+        store(core, kind, at(hours=5), zone="Porch", **more)
+    assert seen(core, at(hours=5)) [0::2] == (1, 1)
+
+
+def test_no_presence_event_shows_a_viewer_the_name_of_a_zone(core):
+    store(core, "presence.enrolled_device", NOW, sensor="ble", zone="Hall", enrollment_ref="tablet", present=True)
+    rule(core, zone="Hall")
+    assert seen(core, at(minutes=1))[0] == 0 and seen(core, at(minutes=1), viewer=False)[0] == 1
+    assert AlertRules(core).zones_in_use(at(minutes=1)) == {("pi", "Hall")}
+
+
 def test_a_mask_reported_with_a_clock_that_is_wrong_by_years_outlives_the_sweep(core):
     report(core, NOW, "Porch")
     entered(core, at(minutes=1))
@@ -249,13 +340,17 @@ def test_the_zones_are_read_through_indexes(core):
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_no_masked_zone_is_shown_once_a_report_from_after_the_mask_has_come(seed):
-    """A camera with random masks, starts and clock steps, behind a connection that fails, delays and reorders. What is
-    delivered keeps to one thing: while the edge is connected, its current report comes within 55 minutes of the hour,
-    whatever else comes. Checked after every arrival."""
-    pick, core, minute = random.Random(seed), CoreService(), 0
+def test_no_masked_zone_is_shown_once_a_report_from_after_the_mask_has_come(seed, tmp_path):
+    """A camera with random masks, starts and clock steps, behind a connection that fails, delays and reorders, and a
+    server on which reports are deleted (a range, all, of one type, with those of another camera), expire after a day or
+    a week, and which starts again. What is delivered keeps to one thing: while the edge is connected, its current
+    report comes within 55 minutes of when one was due, whatever else comes. Checked after every arrival."""
+    pick, path, minute = random.Random(seed), str(tmp_path / "core.db"), 0
+    core = CoreService(path)
+    core.throwaway_data()
+    core.set_retention({"short": pick.choice([1, 7])}, NOW, "admin")
     waiting, masked_at, told, shown = [], {}, {}, 0  # told: zone -> core has a report from after its latest masking
-    masks, clock, due, down_until, checks = set(), 0, 0, 0, 0
+    masks, clock, due, down_until, checks, latest = set(), 0, 0, 0, 0, -1  # latest: when the newest that came was made
     try:
         while minute < 5 * 1440:
             now = at(minutes=minute)
@@ -269,9 +364,25 @@ def test_no_masked_zone_is_shown_once_a_report_from_after_the_mask_has_come(seed
                     masked_at[zone] = minute
                     told[zone] = False
                 due = minute  # it takes a start of the edge
+            if pick.random() < 0.001:
+                due = minute  # a start of the edge
+            late_ones = any(told[z] and w[0] < since for z, since in masked_at.items() for w in waiting)
+            if pick.random() < (0.02 if late_ones else 0.0008):  # more often while it matters most
+                since, until = sorted(pick.randrange(-200, minute + 200) for _ in range(2))
+                if pick.random() < 0.4:
+                    since, until = -10 * 1440, minute + 1440
+                core.delete_events(now, "admin", since=format_ts(at(minutes=since)), until=format_ts(at(minutes=until)),
+                                   prefix=pick.choice(["", "sensor.", "sensor.zones", "sensor.adapter"]))
+            if minute % 60 == 30:
+                core.apply_retention(now)
+                report(core, now, "Gate", sensor="b-cam", retention="short")
+            if pick.random() < 0.0005:
+                core.close()
+                core = CoreService(path)
+                core.throwaway_data()
             if pick.random() < 0.002:
                 clock = pick.choice([0, 0, -7000, -300, -30, 4, 40, 50, 300, 900])
-            if pick.random() < 0.001 and minute > down_until + 240:
+            if pick.random() < 0.001 and minute > down_until + 240 and not any(w[0] > latest for w in waiting):
                 down_until = minute + pick.randrange(10, 1500)
             if minute >= due:
                 due = minute + 60
@@ -279,10 +390,11 @@ def test_no_masked_zone_is_shown_once_a_report_from_after_the_mask_has_come(seed
                 waiting.append((minute, clock, sorted({"Porch", "Drive"} - masks), late))
             if minute >= down_until:
                 newest = max((w[0] for w in waiting), default=None)
+                owed = min((w[0] for w in waiting if w[0] > latest), default=0)  # a start does not begin the wait anew
                 pick.shuffle(waiting)
                 for made in list(waiting):
                     at_, step, zones, late = made
-                    waited = minute - max(at_, down_until)
+                    waited = minute - max(owed, down_until)
                     current = at_ == newest and waited >= (55 if late is None else late)
                     if not (current or pick.random() < 0.02):
                         continue
@@ -293,10 +405,13 @@ def test_no_masked_zone_is_shown_once_a_report_from_after_the_mask_has_come(seed
                             clock, due = 0, minute + 1
                         continue
                     waiting.remove(made)
+                    latest = max(latest, at_)
                     report(core, stamp, *zones, arrived=now)
+                    if pick.random() < 0.1:
+                        entered(core, stamp, arrived=now)
                     for zone, since in masked_at.items():
                         told[zone] = told[zone] or at_ >= since
-                    visible = {z for *_, z in AlertRules(core).zones_shown(now)}
+                    visible = {z for _, sensor, z in AlertRules(core).zones_shown(now) if sensor == "a-cam"}
                     wrong = {z for z in visible & masks if told[z]}
                     assert not wrong, (seed, minute, wrong)
                     shown += len(visible)

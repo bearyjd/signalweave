@@ -148,7 +148,6 @@ def test_following_the_last_step_on_the_day_of_the_set_up_undoes_no_other_step(c
     assert out["cameras"] == [{"node_id": "porch", "sensor_id": "porch-cam", "zones": True}]
     assert core.audit_log()[-1][1:] == ("data.deleted", {
         "by": "ann", "since": "2026-03-02T00:00:00Z", "until": "2026-03-03T00:00:00Z", "prefix": False, "removed": 3,
-        "zone_reports": 1,
         "simulated_only": True}) and core.verify_audit()
 
 

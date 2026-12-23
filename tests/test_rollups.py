@@ -151,8 +151,7 @@ def test_deleting_a_day_through_the_api_removes_its_buckets(tmp_path):
     assert [b[:10] for b, _, _ in stored(core)] == ["2026-01-05"] * 2 + ["2026-01-07"] * 2
     assert core.verify_rollups() and core.verify_audit()
     record = [detail for _, kind, detail in core.audit_log() if kind == "data.deleted"]
-    assert record == [{"by": "admin", "since": since, "until": until, "prefix": False, "removed": 3,
-                       "zone_reports": None}]
+    assert record == [{"by": "admin", "since": since, "until": until, "prefix": False, "removed": 3}]
 
 
 def per_day(events, tz):

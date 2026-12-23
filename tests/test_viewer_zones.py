@@ -11,6 +11,7 @@ from signalweave_core.alertrules import AlertRules
 from signalweave_core.attention import Attention
 from signalweave_core.history import Selection, batches
 from signalweave_core.privacy_surface import recorded_filters
+from signalweave_core.walktest import WalkTests
 from signalweave_events import format_ts, make_event
 
 pytest.importorskip("fastapi")
@@ -240,17 +241,19 @@ VIEWER_ROUTES = [
     "/api/alerts/history?days=7", "/api/rf", "/api/privacy"]
 
 
-@pytest.mark.parametrize("seed", range(6))
-def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, seed):
-    """Random data, stored with and without the events of a zone that is masked now and those for operators only."""
-    now = datetime.now(UTC).replace(microsecond=0)
+@pytest.mark.parametrize("seed", range(10))
+def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, monkeypatch, seed):
+    """Random data, stored with and without the events of a zone that is masked now and those for operators only. They
+    come at any time, also after an outage ahead of the reports, or long before the first. In every second run the edge
+    has only just come back, and nothing but such events has arrived yet."""
+    now, just_back = datetime.now(UTC).replace(microsecond=0), seed % 2 == 1
 
     def answers(name, hidden):
         (tmp_path / name).mkdir()
         s, pick = Site(tmp_path / name, now), random.Random(seed)
         rows = []
         for sensor in ("a-cam", "b-cam"):
-            rows += [(m, "report", sensor) for m in range(2 * 1440, 0, -60)]
+            rows += [(m + (0.3 if sensor == "a-cam" else 0.2), "report", sensor) for m in range(2 * 1440, 0, -60)]
             state = "ok"
             for m in range(2 * 1440, -1, -5):
                 if pick.random() < 0.03:
@@ -260,24 +263,41 @@ def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, seed):
             m, ahead = pick.randrange(2, 2 * 1440) + n / 1000, pick.choice([0, 0, -50, 300])
             sensor, zone = pick.choice([("a-cam", "Porch"), ("a-cam", "Drive"), ("b-cam", "Porch"), ("a-cam", None)])
             rows.append((m, "seen", (sensor, zone, ahead, f"t{n}", pick.random() < 0.3)))
-        rows += [(pick.randrange(1, 2 * 1440), "home", pick.random() < 0.5) for _ in range(20)]
-        for m, what, of in sorted(rows, key=lambda r: -r[0]):
+        rows += [(pick.randrange(1, 2 * 1440) + n / 100, "home", pick.random() < 0.5) for n in range(20)]
+        rows += [(pick.randrange(3, 20) * 1440 + n, "seen", ("a-cam", "Porch", 0, f"o{n}", False)) for n in range(3)]
+        outages = [(pick.randrange(1100, 2700), pick.randrange(200, 1000), pick.random() < 0.5)]
+        if just_back:
+            outages.append((pick.randrange(125, 180), 0, False))
+        came = []
+        for m, what, of in rows:
+            arrived = m
+            for begin, end, kept in outages:
+                if end < m < begin:  # it was off, or it kept what it made: that comes in any order
+                    secret = what == "home" or what == "seen" and of[:2] == ("a-cam", "Porch")
+                    arrived = end + pick.random() * 0.1 if secret or kept else None
+            if arrived is not None:
+                came.append((arrived, m, what, of))
+        for arrived, m, what, of in sorted(came, key=lambda r: -r[0]):
             if what == "report":
                 masked = of == "a-cam" and m < 1000
-                s.report(m, *(["Drive"] if masked else ["Porch", "Drive"]), sensor=of)
+                s.report(m, *(["Drive"] if masked else ["Porch", "Drive"]), sensor=of, arrived=arrived)
             elif what == "health":
-                s.store("sensor.health", m, sensor=of[0], state=of[1], simulated=of[2])
+                s.store("sensor.health", m, sensor=of[0], state=of[1], simulated=of[2], arrived=arrived)
             elif what == "home" and hidden:
-                s.store("presence.enrolled_device", m, sensor="a-cam", enrollment_ref="tablet", present=of)
+                s.store("presence.enrolled_device", m, sensor="a-cam" if of else "ble", zone="Hall",
+                        enrollment_ref="tablet", present=of, arrived=arrived)
             elif what == "seen" and (hidden or of[:2] != ("a-cam", "Porch")):
-                s.store("vision.vehicle.entered", m + of[2], arrived=m, sensor=of[0], zone=of[1], track_id=of[3],
+                s.store("vision.vehicle.entered", m + of[2], arrived=arrived, sensor=of[0], zone=of[1], track_id=of[3],
                         simulated=of[4])
-        s.store("sensor.health", 0, sensor="a-cam", state="failed", simulated=True)
-        s.store("sensor.health", -0.1, sensor="b-cam", state="ok")
-        for rule in (SYSTEM, {"kind": "activity", "type": "vision.vehicle.entered", "zone": None,
-                              "days": list(range(7)), "start": 0, "end": 0, "source": "all", "cooldown": 1440,
-                              "enabled": True}):
-            AlertRules(s.core).save(rule, now, now, "op")
+        if not just_back:
+            s.store("sensor.health", 0, sensor="a-cam", state="failed", simulated=True)
+            s.store("sensor.health", -0.1, sensor="b-cam", state="ok")
+        for rule in (SYSTEM, *({"kind": "activity", "type": "vision.vehicle.entered", "zone": zone,
+                                "days": list(range(7)), "start": 0, "end": 0, "source": "all", "cooldown": 1440,
+                                "enabled": True} for zone in (None, "Drive", "Hall"))):
+            with monkeypatch.context() as m:  # an operator saved them when both were in use
+                m.setattr(AlertRules, "zones_in_use", lambda *a: {("pi", "Drive"), ("pi", "Hall")})
+                AlertRules(s.core).save(rule, now, now, "op")
         c, span = s.client("viewer"), f"since={format_ts(s.ago(days=3))}&until={format_ts(s.ago(hours=-2))}&limit=1000"
         try:
             return {u: c.get(u.replace("RANGE", span)).json() for u in VIEWER_ROUTES}
@@ -292,6 +312,7 @@ def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, seed):
         return [plain(v) for v in value] if isinstance(value, list) else value
     with_, without = answers("a", True), answers("b", False)
     assert "Porch" in json.dumps(with_["/api/history?RANGE"]) and with_["/api/alerts"]["alerts"]
+    assert "Drive" in with_["/api/history/choices?RANGE"]["zones"]
     for url in VIEWER_ROUTES:
         a, b = (json.dumps(plain(x[url]), sort_keys=True, indent=1).splitlines() for x in (with_, without))
         assert not list(unified_diff(a, b, lineterm="", n=2))[:12], url
@@ -436,6 +457,29 @@ def previous(site):
     return value and [z["name"] for z in json.loads(value)["zones"]["a-cam"]]
 
 
+@pytest.mark.parametrize("path,body", [("/api/nodes/pi/settings", GATE),
+                                       ("/api/walktests", {"node": "pi", "sensor": "a-cam"})])
+def test_what_is_checked_is_what_is_used(site, monkeypatch, path, body):
+    """The report that settles it is stored as soon as the server has read the zones and lets others write."""
+    site.report(60, "Porch", "Drive")
+    site.report(20, "Drive", polygon=OTHER, arrived=1)
+    read, came = AlertRules.zones_described, []
+
+    def described(self, now):
+        said = read(self, now)
+        if not came and not self.db.in_transaction:
+            mine, site.core = site.core, CoreService(site.db)  # this is the thread of the request
+            came.append(site.report(0, "Drive", polygon=OTHER))
+            site.core.close()
+            site.core = mine
+        return said
+    monkeypatch.setattr(AlertRules, "zones_described", described)
+    r = site.client("admin").post(path, headers=H, json=body)
+    assert r.status_code == 409, "what was read first was not certain"
+    assert site.core.db.execute("SELECT COUNT(*) FROM node_command_meta").fetchone() == (0,)
+    assert WalkTests(site.core).walked(site.now + timedelta(days=1)) == set()
+
+
 def test_a_late_older_report_stops_the_editing_until_the_next_report(site):
     site.report(60, "Porch", "Drive")
     assert not uncertain(site) and previous(site) == ["Drive", "Porch"]
@@ -544,11 +588,11 @@ def test_deleting_the_report_of_a_mask_does_not_bring_the_zone_back(site, prefix
 
 
 @pytest.mark.parametrize("since,until,prefix", [
-    (70, 50, "vision.vehicle.entered"), (200, 125, ""), (70, 65, "")])
+    (70, 50, "vision.vehicle.entered"), (340, 310, ""), (70, 65, "")])
 def test_a_deletion_that_took_no_newer_report_hides_nothing(site, since, until, prefix):
-    """Of another type, of an earlier time, of nothing at all."""
-    site.report(150, "Porch")
-    site.report(120, "Porch")
+    """Of another type, of an earlier time (the reports after it go on for two hours), of nothing at all."""
+    for minutes in (330, 300, 240, 180) if until == 310 else (120,):
+        site.report(minutes, "Porch")
     site.visit(61, "Porch", "t1")
     site.core.delete_events(site.ago(minutes=30), "admin", since=format_ts(site.ago(minutes=since)),
                             until=format_ts(site.ago(minutes=until)), prefix=prefix)
@@ -564,18 +608,36 @@ def test_a_report_from_the_end_of_the_deleted_range_on_is_the_newest(site, stamp
     assert (AlertRules(site.core).zones_shown(site.now) != set()) is shown
 
 
-@pytest.mark.parametrize("prefix,removed,shown", [
-    (True, 3, False), ("sensor.zones", 3, False), ("vision.vehicle.entered", 3, True), (True, 0, True)])
-def test_a_deletion_recorded_by_an_older_version_counts_if_it_may_have_taken_a_zone_report(
-        site, prefix, removed, shown):
-    site.report(60, "Porch")
+@pytest.mark.parametrize("deleted", [False, True])
+def test_a_store_of_an_older_version_does_not_know_which_reports_are_gone(site, deleted):
+    """Then no camera is a new one, and after any deletion only what comes from now on counts."""
+    site.report(300, "Porch")
     with site.core.db:
-        site.core.storage.begin_write("audit")
-        site.core._audit_row(site.ago(minutes=60), "data.deleted", {
-            "by": "admin", "since": format_ts(site.ago(minutes=90)), "until": format_ts(site.now), "prefix": prefix,
-            "removed": removed})
-    assert (AlertRules(site.core).zones_shown(site.now) != set()) is shown
-    assert uncertain(site) is not shown
+        if deleted:
+            site.core._audit_row(site.ago(minutes=290), "data.deleted", {"by": "admin", "prefix": True, "removed": 3})
+        site.core.db.execute("DELETE FROM settings WHERE key='zone_reports_gone'")
+    for backfill in (False, True):  # the API may come first: it does not know either
+        again = CoreService(site.db, backfill=backfill)
+        assert AlertRules(again).zones_shown(site.ago(minutes=299)) == set()
+        again.close()
+    for minutes in (240, 180, 120, 60, 1):
+        site.report(minutes, "Porch")
+        shown = minutes <= (120 if deleted else 180)
+        assert (AlertRules(site.core).zones_shown(site.ago(minutes=minutes)) != set()) is shown, minutes
+    site.report(1, "Porch", sensor="new-cam")
+    assert (("pi", "new-cam", "Porch") in AlertRules(site.core).zones_shown(site.now)) is not deleted
+    assert not uncertain(site)
+
+
+def test_the_last_report_before_an_older_store_is_taken_over_does_not_count_either(site):
+    site.store("sensor.zones", 120, zone="Porch", polygon=SQUARE)  # the last event there is
+    with site.core.db:
+        site.core._audit_row(site.ago(minutes=110), "data.deleted", {"by": "admin", "prefix": True, "removed": 3})
+        site.core.db.execute("DELETE FROM settings WHERE key='zone_reports_gone'")
+    CoreService(site.db).close()
+    for minutes, shown in ((60, False), (0, False), (-60, True)):
+        site.report(max(minutes, -50), "Porch", arrived=minutes)
+        assert (AlertRules(site.core).zones_shown(site.ago(minutes=minutes)) != set()) is shown, minutes
 
 
 def test_a_deletion_by_a_prefix_that_no_zone_report_has_hides_nothing(site):
@@ -591,7 +653,8 @@ def test_deleting_everything_starts_afresh(site):
     site.report(60, "Porch")
     site.core.delete_events(site.ago(minutes=30), "admin", since=format_ts(site.ago(days=9)), until=format_ts(site.now))
     site.report(20, "Porch")
-    assert AlertRules(site.core).zones_shown(site.now) == {("pi", "a-cam", "Porch")} and not uncertain(site)
+    assert not uncertain(site)
+    assert AlertRules(site.core).zones_shown(site.now) == set(), "it may be a late one from before a mask"
 
 
 def test_a_report_from_a_clock_that_is_ahead_does_not_outrun_a_deletion(site):

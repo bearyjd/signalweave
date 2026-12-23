@@ -1041,15 +1041,23 @@ who moved where, with a retention, a deletion and an export of its own.
    later and names it was made before the masking and is late. For such reports to bring the zone back, they have to
    arrive over 2 hours with no current one among them. But an edge that delivers anything is running, and makes a report
    at every start and every hour, which lacks the zone. So the rule holds as long as a current report gets through within
-   2 hours while the edge is delivering. A randomised test (masks, starts, clock steps, outages, delays, any order)
-   checks it after every arrival. What is left: a connection that for 2 hours lets only old reports through.
+   2 hours while the edge is delivering. A randomised test (masks, starts, clock steps, outages, delays, any order,
+   deletions, expiry) checks it after every arrival. What is left: a connection that for 2 hours lets only old reports through.
    *What is gone.* Zone reports expire by when core received them, not by their stamp, so a mask that was reported with a
-   clock at 1970 is not swept. The record of a deletion says up to which arrival number zone reports are missing
-   (`zone_reports`), which counts like a report that names nothing; older records count if they may have taken one. The
-   first report at all counts at once, but not if core has an event of the sensor from over 2 hours before the first
-   report that is stored: then others have expired. A camera of which nothing at all is stored is a new one.
+   clock at 1970 is not swept. A sensor of which core has every report that ever came is shown at once. Whether that is so
+   cannot be read from the events that are left, so every deletion and every sweep that takes a zone report notes, in its
+   own transaction, for that sensor the arrival number up to which some are missing (setting `zone_reports_gone`: node,
+   sensor, number; over 1000 sensors, one number for all). A report up to that number counts like one that names nothing,
+   and a sensor in the list never counts as new again: its zones wait for 2 hours of reports, also after everything was
+   deleted. The operators' map uses the same numbers. A store that an older version wrote does not have the list. Core
+   makes it at its first start: every sensor it knows, and after any deletion on record all reports up to that moment.
+   *Nothing hidden has a part in it.* Whether a report is overdue, or a sensor was there before its first one, is read from
+   health reports, which viewers may see, and never from other events: a queued event from a masked zone must not make
+   another zone vanish. A second randomised test compares every viewer route with and without the hidden events, which
+   arrive at any time, also after outages.
    *Others.* Two installs with the same node and sensor id contradict each other all the time, and what either masks stays
-   hidden. A zone is hidden too if a report was due by either clock and is missing, and if the node is forgotten.
+   hidden. A zone is hidden too if health reports show, by either clock, that a report was due and is
+   missing, and if the node is forgotten.
    *The price.* A zone that is new, renamed or no longer masked appears to viewers after about 2 hours, with what
    happened in it meanwhile. Operators are shown the newest report by the edge's clock.
    Earlier system problems are read back for a viewer from `sensor.health` alone, as if every `node.status` had expired:
@@ -1064,7 +1072,8 @@ who moved where, with a retention, a deletion and an export of its own.
    of it, the node's clock was not ahead in the stored time (by its reports, or by events that core put off), and all that
    came later say the same, shapes included. Else all have to have said the same for 2 hours. Otherwise `/api/zones` marks
    the rows `uncertain`, and the API refuses a push of zones and a walk test for that camera (409), checked in the
-   transaction that queues the command. The next report settles it, or 2 hours of them after a wrong clock. What is left:
+   transaction that queues the command. What a revert would put back is taken from the reading that was checked. The
+   next report settles it, or 2 hours of them after a wrong clock. What is left:
    a report made with a fast clock while the edge was cut off, that arrives within 5 minutes of its stamp, counts until
    the next one.
 
