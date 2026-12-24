@@ -105,9 +105,11 @@ def weekly(daily: dict[str, int], again: dict[str, int] | None = None) -> dict[s
     `visits_over_midnight`); within a week they count once."""
     out: dict[str, int] = {}
     for day, n in daily.items():
-        year, week, weekday = date.fromisoformat(day).isocalendar()
+        on = date.fromisoformat(day)
+        year, week, weekday = on.isocalendar()
+        counted_before = weekday > 1 and (on - timedelta(1)).isoformat() in daily  # else it is in no sum of this week
         key = f"{year}-W{week:02d}"
-        out[key] = out.get(key, 0) + n - ((again or {}).get(day, 0) if weekday > 1 else 0)
+        out[key] = out.get(key, 0) + n - ((again or {}).get(day, 0) if counted_before else 0)
     return out
 
 

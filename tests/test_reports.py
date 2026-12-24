@@ -411,6 +411,20 @@ def test_a_visit_over_midnight_is_one_of_each_day_and_one_of_the_week(site, firs
     assert [told[r["period"]] for r in weeks if r["zone"] is None] == want
 
 
+def test_a_visit_is_not_taken_off_the_week_if_the_day_before_is_not_in_the_figures(site):
+    """Where midnight comes twice, a window from the second Sunday 00:00:10 on also holds the end of Saturday."""
+    tz = ZoneInfo("America/St_Johns")
+    now = datetime(2010, 11, 8, 2, 30, 10, tzinfo=UTC)
+    saturday, sunday = datetime(2010, 11, 7, 2, 31, 50, tzinfo=UTC), datetime(2010, 11, 7, 2, 30, 30, tzinfo=UTC)
+    assert [t.astimezone(tz).day for t in (sunday, saturday)] == [7, 6]
+    see(site, "vehicle.entered", sunday, "t1", "Drive")
+    see(site, "vehicle.entered", saturday, "t1", "Porch")
+    seen = arrivals(site.core, now - D, now, tz, False)
+    assert seen.daily["2010-11-07"] == 1 and "2010-11-06" not in seen.daily
+    assert weekly(seen.daily, visits_over_midnight(seen.events, tz)) == {"2010-W44": 1}
+    assert weekly({"2026-12-02": 1}, {"2026-12-02": 1}) == {"2026-W49": 1}
+
+
 def test_a_simulator_that_is_restarted_uses_no_number_for_a_visit_at_another_time():
     """Else two visits of one day of UTC are taken for one that goes on past a local midnight."""
     begins, day = {}, datetime(2026, 12, 1, tzinfo=UTC)
