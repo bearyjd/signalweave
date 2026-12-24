@@ -70,7 +70,7 @@ dashboard, where the CA certificate is, and the **password of the first admin, o
 
 If the computer already has a server image from an earlier try, it is **kept**, even if this folder is newer. The check and
 the install then say `server_image` WARN. For a first install, add `--rebuild` to the command: the image is built anew. A
-server that is in use gets the new version with the [update](#update), which makes a backup first.
+server that has data, also a stopped one, gets the new version with the [update](#update), which makes a backup first.
 
 The folder now has `signalweave.env` (settings) and `secrets/` (keys and passwords). Keep `secrets/` private, and keep the
 folder: updates and the Pi commands use it.
@@ -337,7 +337,7 @@ Start with `check` and `status`. They name most of these themselves.
 | the log says the login was refused | The password was changed on the server: install again with `--replace-credentials` |
 | `running  NO`, with a reason | Mostly a slip in `edge.toml`. Correct it, then on the Pi: `systemctl --user restart signalweave-edge-porch` |
 | `server_image` WARN, or `ATTENTION, the server may run other code` | The server image is from another version of this folder. First install: add `--rebuild`. Server in use: `python3 scripts/server_upkeep.py upgrade` |
-| a sensor is `degraded` | `logs` names the reason, for example a missing driver or an unplugged device |
+| a sensor is `degraded` or `failed` | `logs` names the reason, for example a missing driver, an unplugged device, or a setting in `edge.toml` that this sensor cannot use |
 | `Another command is working on this node` | Wait until the other one is done |
 | Nothing helps | [When a node does not report](DEPLOYMENT.md#when-a-node-does-not-report) goes through every link of the chain |
 

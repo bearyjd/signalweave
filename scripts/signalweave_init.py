@@ -139,8 +139,8 @@ MESSAGES: dict[str, dict[str, tuple[str, str | None]]] = {
                  "which: the server may run other code.",
                  "On a server that is in use: python3 scripts/server_upkeep.py upgrade. For a first install add "
                  "--rebuild to the init command, which builds the image anew."),
-        "not_checked": ("Not checked: there is no container engine, the image is gone, or this folder has changes that "
-                        "are not committed, or no git history, to compare with.", None),
+        "not_checked": ("Not checked: there is no container engine, it did not answer, the image is gone, or "
+                        "this folder has changes that are not committed, or no git history, to compare with.", None),
     },
     "camera_device": {
         "pass": ("The camera device exists and can be read.", None),
@@ -534,7 +534,9 @@ def image_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> R
     if not eng:
         return Result("server_image", "not_checked")
     if not image_exists(host, eng[0], image):
-        return Result("server_image", "pass" if image == IMAGE else "not_checked", "no image yet")
+        answers = host.run([eng[0], "image", "ls", "-q"])  # an engine that refuses us is no missing image
+        known = image == IMAGE and answers and answers[0] == 0
+        return Result("server_image", "pass" if known else "not_checked", "no image yet" if known else "")
     try:
         has, source = image_version(host, eng[0], image), source_version(host, cfg.root)
     except OSError:  # no source tree
@@ -543,7 +545,7 @@ def image_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> R
         return Result("server_image", "pass", source)
     # a build with uncommitted changes carries the time after the commit, so two of one commit cannot be told apart
     _, commit, *_ = source.split("-")
-    unsure = has is not None and (commit == "nogit" or has.split("-")[1:2] in ([commit], ["nogit"]))
+    unsure = commit == "nogit" or has is not None and has.split("-")[1:2] in ([commit], ["nogit"])
     return Result("server_image", "not_checked" if unsure else "warn",
                   f"{image} says {has or 'nothing about its source'}, this folder is {source}")
 
@@ -827,8 +829,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
     before = secrets_state(cfg.secrets_dir)
     image = image_of(read_env(cfg.env_path) if cfg.env_path.exists() else {})
-    if rebuild and eng and (image != IMAGE or has_containers(host, eng[0], cfg.project)):
-        out.write("  --rebuild is for a first install. This server is in use: python3 scripts/server_upkeep.py upgrade "
+    if rebuild and eng and (image != IMAGE or in_use(host, eng[0], cfg.project)):
+        out.write("  --rebuild is for a first install. This server has data: python3 scripts/server_upkeep.py upgrade "
                   "builds the new version, and makes a backup first. Nothing was changed.\n")
         return 1
     if start and eng and not rebuild and (
@@ -873,7 +875,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
 
     env = read_env(cfg.env_path)  # from here on this counts: it can be another file than the one looked at above
     image = image_of(env)
-    if trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started"):
+    if not rebuild and (trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started")):
         out.write(trouble)
         return 1
     if env_state == "differs":  # the kept file decides what compose binds, so it decides the address shown too
@@ -978,10 +980,13 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     return 0
 
 
-def has_containers(host: Host, engine: str, project: str) -> bool:
-    """Also stopped ones. True if the engine does not say."""
-    got = host.run([engine, "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"])
-    return not got or got[0] != 0 or bool(got[1].strip())
+def in_use(host: Host, engine: str, project: str) -> bool:
+    """Whether the project has containers, also stopped ones, or a volume. True if the engine does not say."""
+    boxes = host.run([engine, "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"])
+    volumes = host.run([engine, "volume", "ls", "-q"])
+    if not boxes or not volumes or boxes[0] != 0 or volumes[0] != 0:
+        return True
+    return bool(boxes[1].strip()) or any(v.startswith(f"{project}_") for v in volumes[1].split())
 
 
 def image_version(host: Host, engine: str, image: str) -> str | None:

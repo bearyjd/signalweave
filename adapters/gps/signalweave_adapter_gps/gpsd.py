@@ -20,6 +20,14 @@ WATCH = b'?WATCH={"enable":true,"json":true,"pps":true};\n'
 MAX_BUFFER = 256 * 1024
 
 
+def sends_position(config: dict) -> bool:
+    """The setting `position`. Anything but true or false is refused: a slip must not send what was to stay here."""
+    wanted = config.get("position", True)
+    if not isinstance(wanted, bool):
+        raise ValueError("position takes true or false")
+    return wanted
+
+
 class GpsdGps(SensorAdapter):
     """config: host, port, period_s (min seconds between events), stale_after_s, retry_s (wait after a failed
     connect), position (false: latitude and longitude are left out, and only fix, time quality and satellites are sent).
@@ -29,8 +37,7 @@ class GpsdGps(SensorAdapter):
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
-        if not isinstance(self.config.get("position", True), bool):  # a slip must not send what was to stay here
-            raise ValueError("position takes true or false")
+        self._sends_position = sends_position(self.config)
         self._sock: socket.socket | None = None
         self._attempt: dict | None = None  # {"thread", "sock", "error", "cancel"} of a connect in progress
         self._failed_at: datetime | None = None  # the last failed connect
@@ -157,7 +164,7 @@ class GpsdGps(SensorAdapter):
         mode = tpv.get("mode", 0)
         locked = mode >= 2 and "time" in tpv  # without a fix the receiver's time may be random
         meta: dict = {"fix": {2: "2d", 3: "3d"}.get(mode, "none"), "pps": self._pps is not None}
-        if locked and self.config.get("position", True):
+        if locked and self._sends_position:
             meta.update({k: tpv[k] for k in ("lat", "lon") if k in tpv})
         if self._satellites is not None:
             meta["satellites"] = self._satellites

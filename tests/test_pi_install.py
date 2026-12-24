@@ -2,11 +2,14 @@
 
 import io
 import json
+import logging
+import os
 import socket
 import sqlite3
 import subprocess
 import sys
 import tarfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -367,22 +370,94 @@ def test_switching_a_sensor(installer, monkeypatch):
     assert (root / "edge.toml").read_bytes() == kept
 
 
+def closed_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def edge_log(root):
+    """What the edge itself writes to its log with the node's present settings, until a sensor fails."""
+    from signalweave_edge.config import build_adapters, load
+    from signalweave_edge.main import LOG_FORMAT
+    from signalweave_edge.node import EdgeNode
+    from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
+    from signalweave_edge.spool import Spool
+    from signalweave_edge.transport import MemoryTransport
+    out, cfg = io.StringIO(), load(str(root / "edge.toml"), {})
+    handler = logging.StreamHandler(out)
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    log = logging.getLogger("signalweave")
+    log.addHandler(handler)
+    node = EdgeNode(cfg.node_id, build_adapters(cfg, strict=False), PrivacyFilter(PrivacyPolicy(), cfg.node_id),
+                    Spool(":memory:"), MemoryTransport())
+    try:
+        node.start()
+        now = datetime(2026, 1, 5, tzinfo=timezone.utc)
+        for n in range(100):
+            node.tick(now + timedelta(seconds=n))
+            if " failed: " in out.getvalue():
+                break
+        node.stop(now)
+    finally:
+        log.removeHandler(handler)
+    return out.getvalue()
+
+
 def test_a_sensor_whose_device_does_not_answer_is_not_a_success(installer, monkeypatch, capsys):
     pi, args, root, calls = installer
     active(pi, args)
-    log = ["2026-01-01 00:00:00,1 edge WARNING adapter sdr failed: ImportError: no driver"]
-    monkeypatch.setattr(pi, "log_lines", lambda *a, **k: "\n".join(log))
-    command = [pi.__file__, "sensor", "use", "gps", "gpsd", "--node", "sample"]
-    monkeypatch.setattr(sys, "argv", command)
-    assert pi.main() == 0  # another sensor's trouble is told, and is not this one's
-    said = capsys.readouterr().out
-    assert "gps is switched to gpsd" in said and "no fault of this sensor" in said and "no driver" in said
-    log.append("2026-01-01 00:00:01,1 edge WARNING adapter gps failed: ConnectionRefusedError: refused")
-    assert pi.main() == pi.NOT_YET == 3
-    said = capsys.readouterr().out
-    assert "does not work yet" in said and "ConnectionRefusedError" in said
-    monkeypatch.setattr(sys, "argv", [pi.__file__, "sensor", "list", "--node", "sample"])
-    assert pi.main() == 0
+    monkeypatch.setattr(pi, "log_lines", lambda *a, **k: edge_log(root))
+
+    def sensor(*words):
+        monkeypatch.setattr(sys, "argv", [pi.__file__, "sensor", *words, "--node", "sample"])
+        return pi.main(), capsys.readouterr().out
+    code, said = sensor("use", "gps", "gpsd", "--set", f"port={closed_port()}")
+    assert code == pi.NOT_YET == 3 and "does not work yet" in said and "adapter sample-gps failed: Connection" in said
+    code, said = sensor("use", "cam", "sim-vision")  # another sensor's trouble is told, and is not this one's
+    assert code == 0 and "no fault of this sensor" in said and "adapter sample-gps failed" in said
+    assert sensor("list")[0] == 0
+
+
+def test_a_sensor_that_cannot_be_made_does_not_stop_the_node(installer):
+    pi, args, root, calls = installer
+    args.port = closed_port()
+    active(pi, args)
+    policy = root / "edge.toml"
+    policy.write_text(policy.read_text().replace('type = "sim-gps"', 'type = "gpsd"\nposition = "False"'))
+    with pytest.raises(pi.BadConfig, match="position"):  # a command refuses it and says why
+        pi.validate(root, "v1", "sample")
+    node = subprocess.Popen([sys.executable, "-I", pi.__file__, "run", "--node", "sample"], stderr=subprocess.PIPE,
+                            text=True)
+    try:
+        lines = iter(node.stderr.readline, "")
+        assert any("adapter sample-gps failed: ValueError" in line for line in lines) and node.poll() is None
+    finally:
+        node.terminate()
+        node.communicate(timeout=30)
+    with sqlite3.connect(root / "spool.db") as db:
+        kept = " ".join(row[0] for row in db.execute("SELECT payload FROM spool"))
+    db.close()
+    assert "weather.observation" in kept and "gps.fix" not in kept
+
+
+def test_the_start_is_known_to_a_fraction_of_a_second(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    monkeypatch.setattr(pi, "started_at", lambda service: 1000.0)  # systemd gives whole seconds
+    os.utime(root / pi.STARTED, (1000.75, 1000.75))
+    assert pi.last_start(root, "x") == 1000.75
+    os.utime(root / pi.STARTED, (900, 900))  # of an earlier process: the running version makes no mark
+    assert pi.last_start(root, "x") == 1000.0
+
+
+def test_the_log_is_read_from_that_moment(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import pi_install as pi
+    asked = []
+    monkeypatch.setattr(pi, "quiet", lambda *c, **k: asked.append(c) or (0, ""))
+    pi.log_lines("x", 5, 1000.75)
+    assert "@1000.750000" in asked[0]
 
 
 def test_status_does_not_show_a_warning_from_before_the_start(installer, monkeypatch):

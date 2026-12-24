@@ -49,6 +49,7 @@ class FakeHost(si.Host):
         self.devices: set[str] = set()
         self.fps: float | None = 12.0
         self.started = False
+        self.volumes: list[str] = []
         self.admins = 0
         self.retention_calls = 0
         self.image_zones = {"UTC", "Europe/Berlin", "America/New_York"}
@@ -78,6 +79,10 @@ class FakeHost(si.Host):
             return 0, self.rootless + "\n"
         if c.startswith("podman ps"):
             return 0, "cid-api\n" if self.started else ""
+        if c.startswith("podman volume ls"):
+            return 0, "\n".join(self.volumes)
+        if c.startswith("podman image ls"):
+            return 0, ""
         if c.startswith("podman run") and "zoneinfo" in c:
             return (0, "known\n") if cmd[-1] in self.image_zones else (1, "")
         if c.startswith("podman image inspect"):
@@ -258,11 +263,40 @@ def test_an_image_from_another_source_is_noticed(tmp_path, version, changes, sta
 def test_an_image_is_not_judged_without_git_or_engine_and_a_missing_one_is_built(tmp_path):
     h = with_image(FakeHost(tmp_path), "1-abc", commit="")
     assert one(h, cfg(tmp_path), "server_image").status == "not_checked"
+    h = with_image(FakeHost(tmp_path), None, commit="")
+    assert one(h, cfg(tmp_path), "server_image").status == "not_checked"
     assert one(FakeHost(tmp_path, tools=set()), cfg(tmp_path), "server_image").status == "not_checked"
     h = FakeHost(tmp_path)
     run = h.run
     h.run = lambda cmd, *a, **kw: (1, "") if cmd[1:3] == ["image", "inspect"] else run(cmd, *a, **kw)
     assert one(h, cfg(tmp_path), "server_image").status == "pass"
+    h.run = lambda cmd, *a, **kw: (1, "permission denied") if cmd[1] == "image" else run(cmd, *a, **kw)
+    assert one(h, cfg(tmp_path), "server_image").status == "not_checked"  # the engine does not let us in
+
+
+@needs_openssl
+def test_a_rebuild_never_starts_new_code_on_data_that_is_there(tmp_path):
+    h = with_image(FakeHost(tmp_path), "1-bbbbbbbbbbbb")
+    h.volumes = ["other_core-data", "signalweave_core-data"]  # `compose down` leaves them
+    code, text = init_cli(h, tmp_path, "--rebuild")
+    assert code == 1 and "server_upkeep.py upgrade" in text and "Nothing was changed" in text
+    assert not (tmp_path / "secrets").exists() and not any("build" in a or "up" in a for a in h.argv)
+    h.volumes = ["other_core-data"]
+    assert init_cli(h, tmp_path, "--rebuild")[0] == 0
+
+
+@needs_openssl
+def test_a_rebuild_does_not_ask_the_old_image_for_the_time_zone(tmp_path):
+    h = with_image(FakeHost(tmp_path, image_zones=set()), "1-bbbbbbbbbbbb")
+    run = h.run
+
+    def build(cmd, *a, **kw):
+        if "build" in cmd:
+            h.image_zones = {"Europe/Berlin"}
+        return run(cmd, *a, **kw)
+    h.run = build
+    code, text = init_cli(h, tmp_path, "--rebuild", "--timezone", "Europe/Berlin")
+    assert code == 0 and "does not know" not in text
 
 
 @needs_openssl

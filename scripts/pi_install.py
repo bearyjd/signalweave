@@ -174,7 +174,9 @@ def runtime(root, release, node, *, initial_address=None):
     return python, env
 
 
-def validate(root, release, node):
+def validate(root, release, node, *, sensors=True):
+    """Whether the node would start and, with `sensors`, each of them can be made. A node that starts does not ask for
+    the second: there a sensor that cannot be made fails alone."""
     python, env = runtime(root, release, node)
     ssl.create_default_context(cafile=env["SW_MQTT_CAFILE"])
     if not (root / "mqtt.password").read_bytes().strip():
@@ -186,9 +188,11 @@ from signalweave_edge.main import main
 cfg = load(sys.argv[1], {})
 if cfg.node_id != sys.argv[2] or cfg.clock != 'real' or cfg.profile != 'production':
     raise ValueError('node identity, real clock and production privacy are required')
-build_adapters(cfg)
+if sys.argv[3] == 'sensors':
+    build_adapters(cfg)
 """
-    done = subprocess.run([python, "-P", "-c", code, str(root / "edge.toml"), node], cwd=root, env=env,
+    done = subprocess.run([python, "-P", "-c", code, str(root / "edge.toml"), node,
+                           "sensors" if sensors else "-"], cwd=root, env=env,
                           capture_output=True, text=True, timeout=90)
     if done.returncode:
         why = (done.stderr.strip().splitlines() or ["no reason given"])[-1]
@@ -366,7 +370,7 @@ def last_confirmed(root):
 
 def log_lines(service, lines, since=None):
     """The node's log. `journalctl --user` shows nothing on Raspberry Pi OS, whose journal is kept in memory."""
-    when = ["--since", f"@{since:.0f}"] if since else []
+    when = ["--since", f"@{since:.6f}"] if since else []
     return quiet("journalctl", f"_SYSTEMD_USER_UNIT={service}", "-o", "cat", "--no-pager", "-n", str(lines), *when)[1]
 
 
@@ -390,6 +394,15 @@ def started_at(service):
     said = quiet("systemctl", "--user", "show", "-p", "ExecMainStartTimestamp", "--value", "--timestamp=unix",
                  service)[1]
     return float(said[1:]) if re.fullmatch(r"@[0-9]+", said) else None
+
+
+def last_start(root, service):
+    """The same to a fraction of a second, if this version's `run` made its mark just before the edge began: so that
+    what the process before it said in the same second is not taken for this one's."""
+    began = started_at(service)
+    with contextlib.suppress(OSError):
+        return began and max(began, (root / STARTED).stat().st_mtime)
+    return began
 
 
 def fingerprint(root):
@@ -453,7 +466,7 @@ def status(root, node, service):
         waiting = waiting_events(root)
     problem = None
     running = quiet("systemctl", "--user", "is-active", service)[1] == "active"
-    began = started_at(service) if running else None
+    began = last_start(root, service) if running else None
     lines = troubles(service, 200, began)  # of a running node only what this process said
     if current and not running:
         try:
@@ -547,8 +560,9 @@ def change_sensor(root, node, service, words, settings):
     if words[0] == "remove":
         return f"{words[1]} is removed. The node runs again without it.", True
     time.sleep(SENSOR_S)  # a device that is not there is noticed when it is first used
-    said = troubles(service, 50, started_at(service) or since)
-    against = [line for line in said if re.search(rf" adapter {re.escape(words[1])} (?:failed|did not start): ", line)]
+    said = troubles(service, 50, last_start(root, service) or since)
+    ours = re.compile(rf" adapter {node}-{re.escape(words[1])} (?:failed|did not start): ")  # as edge/node.py says it
+    against = [line for line in said if ours.search(line)]
     if against:
         return (f"{words[1]} is switched to {words[2]} and the node runs again, but this sensor does not work yet. The "
                 f"node keeps trying, and the other sensors go on.\n  The log says: {against[-1]}"), False
@@ -641,7 +655,7 @@ def install(args):
         current = selected(root, "current")
         if not current:
             raise ValueError("no active release")
-        validate(root, current, node)
+        validate(root, current, node, sensors=False)
         python, env = runtime(root, current, node)
         replace(root / STARTED, fingerprint(root).encode())
         os.chdir(root)

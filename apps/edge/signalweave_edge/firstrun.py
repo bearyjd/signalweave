@@ -17,6 +17,7 @@ weather sensor, which is the only way to reach a first-run state with real senso
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import setup_profile
-from .config import _registry, load
+from .config import _registry, build_adapters, load
 
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # what scripts/init_secrets.py allows
 SIMULATED = (("sim-gps", "gps", {}), ("sim-sdr", "sdr", {}),
@@ -177,8 +178,11 @@ def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None
     tmp = path.with_name(path.name + ".check")
     tmp.write_text(out)
     try:
-        load(str(tmp), {})  # the node's own reading of the file, before it replaces the old one
-    except (ValueError, KeyError) as exc:
+        cfg = load(str(tmp), {})  # the node's own reading of the file, before it replaces the old one
+        cfg.adapters = [a for a in cfg.adapters if a.get("id") == sensor_id]
+        with contextlib.suppress(ImportError, OSError):  # a package or file that this machine lacks: the node may not
+            build_adapters(cfg)  # opens no device
+    except (ValueError, KeyError, TypeError) as exc:
         raise FirstRunError(f"the node would not accept the result ({exc}); nothing was changed") from None
     finally:
         tmp.unlink()

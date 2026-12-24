@@ -285,9 +285,33 @@ def test_an_error_that_names_the_radio_is_raised_without_its_serial_number(monke
 
 
 @pytest.mark.parametrize("text", ["tuning to 915000000 Hz failed", "bladerf_sync_rx() returned Operation timed out",
-                                  "rate 20000000.000000 is out of range"])
+                                  "rate 20000000.000000 is out of range", "USB serial permission denied",
+                                  "bladerf_get_serial() returned -7"])
 def test_an_ordinary_driver_message_stays_as_it_is(text):
     assert spectrum.without_serials(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Radio serial number is 01234567", "serial=PORCH", "serial: 01234567", "USB serial no. 0123", "[serial 0123-4567]",
+    "calibration file serial (0123ab) does not match device serial (4567cd)", "opened 0x0123456789abcdef",
+    "serials differ: wanted 01234567, found 89012345"])
+def test_a_serial_number_is_found_however_the_driver_words_it(text):
+    left = spectrum.without_serials(text)
+    assert "[removed]" in left and not any(x in left for x in ("0123", "4567", "89012", "PORCH"))
+
+
+def test_the_serial_number_of_the_radio_in_use_is_removed_wherever_it_stands(monkeypatch):
+    monkeypatch.setattr(spectrum, "_known", set())
+
+    class Device(FakeDevice):
+        def getHardwareInfo(self):
+            return {"serial": "ROOFTOP7"}
+    fake_soapy(monkeypatch, Device)
+    assert "rooftop7" in spectrum.without_serials("device rooftop7 went away")
+    SoapyIq()
+    SoapyIq("driver=x,serial=BASEMENT,y=1")
+    assert spectrum.without_serials("device rooftop7 went away, basement too") == (
+        "device [removed] went away, [removed] too")
 
 
 def test_a_driver_in_a_directory_of_its_own(monkeypatch, tmp_path):
@@ -543,7 +567,7 @@ def test_rate_check_script_reports_the_structure_and_no_samples(monkeypatch, cap
     assert strict[0]["missing_samples"] is None and not strict[0]["clean_read"]
     used = {name for name, _ in FakeDevice.calls}
     assert used <= {"setSampleRate", "setFrequency", "setupStream", "activateStream", "deactivateStream",
-                    "closeStream"}
+                    "closeStream", "getHardwareInfo"}
 
 
 def clipped_tone(period, n=300_000, amplitude=20.0):

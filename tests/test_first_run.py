@@ -5,8 +5,12 @@ from datetime import datetime, timezone
 
 import pytest
 from signalweave_edge import firstrun
-from signalweave_edge.config import build_adapters, load
+from signalweave_edge.config import EdgeConfig, build_adapters, load
 from signalweave_edge.firstrun import FirstRunError
+from signalweave_edge.node import EdgeNode
+from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
+from signalweave_edge.spool import Spool
+from signalweave_edge.transport import MemoryTransport
 
 
 def test_first_run_profile_is_all_simulated_and_loads(tmp_path):
@@ -210,6 +214,34 @@ def test_commands_find_the_file_through_sw_edge_config_and_the_error_says_how(tm
     assert firstrun.main(["status"]) == 0
     out = capsys.readouterr().out
     assert "gps" in out and "wx" not in out
+
+
+def test_a_value_that_the_sensor_refuses_is_not_saved(tmp_path, capsys):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "n1")
+    before = path.read_bytes()
+    for words in (["use", "gps", "gpsd", "--set", "position=False"], ["use", "gps", "sim-gps", "--set", "position=no"]):
+        assert firstrun.main(["--config", str(path), *words]) == 1
+        assert "true or false" in capsys.readouterr().err and path.read_bytes() == before
+    assert firstrun.main(["--config", str(path), "use", "gps", "gpsd", "--set", "position=false"]) == 0
+
+
+def test_a_sensor_that_cannot_be_made_fails_alone(caplog):
+    secret = "rtsp://me:hunter2@cam"
+    cfg = EdgeConfig(node_id="n", adapters=[
+        {"type": "sim-gps", "id": "gps", "position": secret}, {"type": "nonsense", "id": "x"},
+        {"type": "sim-weather", "id": "wx"}])
+    with pytest.raises(ValueError):
+        build_adapters(cfg)
+    node = EdgeNode("n", build_adapters(cfg, strict=False), PrivacyFilter(PrivacyPolicy(), "n"), Spool(":memory:"),
+                    MemoryTransport())
+    node.start()
+    for _ in range(6):
+        node.tick(datetime(2026, 1, 5, tzinfo=timezone.utc))
+    states = {name: a["state"] for name, a in node.status()["adapters"].items()}
+    assert states == {"n-gps": "failed", "n-x": "failed", "n-wx": "running"}
+    assert "adapter n-gps failed: ValueError" in caplog.text and "hunter2" not in caplog.text
+    node.stop(datetime(2026, 1, 5, tzinfo=timezone.utc))
 
 
 def test_a_gps_that_keeps_its_position_to_itself_stays_so(tmp_path):

@@ -59,11 +59,15 @@ DEFAULT_BANDS = [{"name": "wifi_2g4", "center_hz": 2.437e9, "sample_rate": 20e6}
                  {"name": "ism_433", "center_hz": 433.92e6, "sample_rate": 2e6}]
 STUCK_S = 30.0  # beyond a read's own deadline: then the driver is taken to be stuck
 STOP_WAIT_S = 2.0  # how long `stop` waits for a measurement to be abandoned
-# what a driver may say about which radio it is: the word after "serial", and long or shortened hexadecimal numbers
-SERIAL = re.compile(r"(?i)(serial(?:[ _]*(?:number|no\b\.?))?[^a-z0-9]{0,6})[a-z0-9][\w.-]*"
+# what a driver may say about which radio it is, besides the numbers that are known: what is given as `serial=`, the
+# first word with a digit after "serial" (and "number", "is", ...), and long or shortened hexadecimal numbers
+SERIAL = re.compile(r"(?i)(serial(?:\(\))?\s?=\s?|serial(?:[\W_]|number|num|nr|no|is|was)*(?=[\w.-]*\d))"
+                    r"[\w.-]+"
                     r"|\b(?:0x)?[0-9a-f]{12,}\b"
                     r"|\b[0-9a-f]{4,}\.\.+[0-9a-f]{4,}\b"
                     r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4,}){3,}\b")
+NUMBERED = re.compile(r"\b(?=\w*\d)\w{6,}\b")  # in a message about serials, any longer word with a digit can be one
+_known: set[str] = set()  # the serial numbers of the radios used, in memory only, to take them out of messages
 _quieted: object = None  # the SoapySDR module whose log goes through `quiet_soapy`
 _quieting = threading.Lock()
 
@@ -73,8 +77,20 @@ def read_deadline(n: int, sample_rate: float) -> float:
     return max(2.0, 4 * n / sample_rate + 1.0)
 
 
+def _remember_serial(serial) -> None:
+    serial = str(serial or "").strip()
+    if len(serial) >= 4:  # shorter ones would tear up ordinary numbers
+        _known.add(serial)
+        if len(serial) >= 16:  # also shown shortened
+            _known.update((serial[:8], serial[-8:]))
+
+
 def without_serials(text: str) -> str:
-    return SERIAL.sub(lambda m: (m[1] or "") + "[removed]", text)
+    for serial in sorted(_known, key=len, reverse=True):
+        text = re.sub(re.escape(serial), "[removed]", text, flags=re.IGNORECASE)
+    about = "serial" in text.lower()
+    text = SERIAL.sub(lambda m: (m[1] or "") + "[removed]", text)
+    return NUMBERED.sub("[removed]", text) if about else text
 
 
 def _to_raise_later(exc: Exception) -> Exception:
@@ -172,7 +188,13 @@ class SoapyIq:
 
         self.cancelled = threading.Event()  # set: give up the read in progress
         self._s = SoapySDR
+        if given := re.search(r"serial=([^,]+)", args):
+            _remember_serial(given[1])
         self._dev = SoapySDR.Device(args)
+        try:
+            _remember_serial(self._dev.getHardwareInfo()["serial"])
+        except Exception:  # noqa: BLE001 - not every radio has one; the patterns still apply
+            pass
         if gain_db is not None:
             self._dev.setGain(SoapySDR.SOAPY_SDR_RX, 0, float(gain_db))
 

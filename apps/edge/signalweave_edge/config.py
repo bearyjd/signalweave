@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
-from signalweave_sdk import SensorAdapter
+from signalweave_sdk import Capabilities, SensorAdapter
 
 
 def _registry() -> dict[str, type[SensorAdapter]]:
@@ -67,17 +68,44 @@ def load(path: str | None, env: dict[str, str]) -> EdgeConfig:
     return cfg
 
 
-def build_adapters(cfg: EdgeConfig, instance: int = 0) -> list[SensorAdapter]:
-    """`instance`: this install's number (ADR-0016). Simulated adapters put it in their event ids."""
+class UnusableAdapter(SensorAdapter):
+    """Stands for a sensor that could not be made. It fails like a device that is not there, and the others go on."""
+
+    adapter_name = "unusable"
+    ready = False
+
+    def __init__(self, sensor_id: str, node_id: str, synthetic: bool, exc: Exception):
+        super().__init__(sensor_id, node_id)
+        self.synthetic = synthetic
+        # the message of `exc` can repeat a setting, such as a camera's address with its password, and this is logged
+        self._error, self._why = ((ImportError, "a Python package that this sensor needs is missing")
+                                  if isinstance(exc, ImportError) else
+                                  (ValueError, f"the settings of this sensor cannot be used ({type(exc).__name__})"))
+
+    def capabilities(self) -> Capabilities:
+        raise self._error(self._why)
+
+    def poll(self, now: datetime) -> list:
+        raise self._error(self._why)
+
+
+def build_adapters(cfg: EdgeConfig, instance: int = 0, *, strict: bool = True) -> list[SensorAdapter]:
+    """`instance`: this install's number (ADR-0016). Simulated adapters put it in their event ids. `strict`: raise if a
+    sensor cannot be made, to check a configuration; a node that starts takes an UnusableAdapter for it instead."""
     registry, out = _registry(), []
     for spec in cfg.adapters:
         spec = dict(spec)
         kind, sid = spec.pop("type"), spec.pop("id")
         if sid == "supervisor":  # "<node>-supervisor" is how the server knows the node's own reports
             raise ValueError("adapter id 'supervisor' is reserved")
-        if kind not in registry:
-            raise ValueError(f"unknown adapter type {kind!r}")
-        if instance and kind.startswith("sim-"):
+        if instance and str(kind).startswith("sim-"):
             spec["id_salt"] = str(instance)
-        out.append(registry[kind](f"{cfg.node_id}-{sid}", cfg.node_id, spec))
+        try:
+            if kind not in registry:
+                raise ValueError(f"unknown adapter type {kind!r}")
+            out.append(registry[kind](f"{cfg.node_id}-{sid}", cfg.node_id, spec))
+        except Exception as exc:  # noqa: BLE001 - one adapter must never keep the others from starting
+            if strict:
+                raise
+            out.append(UnusableAdapter(f"{cfg.node_id}-{sid}", cfg.node_id, str(kind).startswith("sim-"), exc))
     return out
