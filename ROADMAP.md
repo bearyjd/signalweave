@@ -26,7 +26,7 @@ The order is a judgement: value to the person running a site first, then what ot
 |---|---|---|---|
 | 1 | **Alerts outside the dashboard**, on the site's own network | Core sends chosen rules to one HTTP address ([guide](docs/ALERTS.md)) | A saved rule reaches a phone through a real Home Assistant, with the dashboard closed; then mail through a server on the network. See the limits below |
 | 2 | **"Was it watching?" with every count** | Built, experimental (ADR-0029): the dashboard, history, exports, alerts and messages, walk test, radio, metrics and Home Assistant say it. Tested with made-up data; not tried with a running Home Assistant or a real camera that failed | Every count, chart, API answer and export says which part of its period was not watched, and when zones or settings changed |
-| 3 | **Setup and updates from a phone or browser** | Two commands on the server and a [guide](docs/INSTALL.md), with a checklist in the dashboard | A new site gets to its first real event, and to a new version and back, without a terminal after the first install |
+| 3 | **Setup and updates from a phone or browser** | Two commands on the server and a [guide](docs/INSTALL.md), with a checklist in the dashboard. Sensors that were prepared at the install can be chosen in the dashboard, and `pi_deploy.py add` adds a Pi in one command (experimental, ADR-0031, not tried on a Pi). Updates still need a terminal | A new site gets to its first real event, and to a new version and back, without a terminal after the first install |
 | 4 | **Count check** | Built, experimental (ADR-0030): an admin taps for each one that enters a zone, and the Overview shows hits, misses and false counts. Tested with made-up data; not tried at a real camera | A person tallies passes by hand, and the dashboard shows hits, misses and false counts for that camera and zone |
 | 5 | **Camera view checks**: frozen, blocked or moved | A camera that stops sending pictures is reported. One that repeats the same picture is reported if the check is switched on for it (experimental, off by default, ADR-0032): the time is then not watched. Missing: a measurement on a real camera, and any check for a camera that is covered or was moved | Each fault is reported as a health problem, and the affected counts are marked (item 2). Masks and zones are never changed by themselves |
 | 6 | **Line crossing with direction** | Zones, and the way a track moved in the picture (left, right, up, down) | A line drawn in the editor counts in and out, and turning back on it counts as neither |
@@ -70,7 +70,16 @@ consenting test devices stay separate from the product (ADR-0007).
 ## Waiting for an owner decision
 - Whether a real GPS sends its exact coordinates by default. Today it does, and the server keeps them for 90 days; `position = false`
   leaves them out ([guide](docs/INSTALL.md#gps)).
-- Pairing a new node from the dashboard instead of over SSH (part of item 3).
+- Setup and updates from a browser (item 3). The first part, choosing a prepared sensor, is built and off by default (ADR-0031). Open:
+  - Whether that part goes in at all: it widens what an admin session can do (ADR-0010). Recommended: yes.
+  - Whether item 3 counts as done if the first install, a new Pi and what is written in `edge.toml` still need a terminal. Recommended: yes.
+  - What the guide recommends to offer. Recommended: GPS and radio; a camera only when it is named, because any admin could then start it. The
+    guide says so today; this can be changed.
+  - A helper with the account's rights on the server that updates it from the dashboard, and starting the server at boot. Recommended: yes, limited to
+    prepared versions.
+  - Pairing a new node by a code or an SD card image, which needs a new network address on the server. Recommended: no, keep SSH.
+  - Who holds a signing key for releases, where, and how it is replaced. Recommended: the owner, offline; nothing that needs it before it exists.
+  - Whether the server fetches new versions from the internet by itself. Recommended: no, upload only.
 - What "deleted" means to a person who deletes data, given backups and journals.
 - Whether the server starts by itself after a reboot, without anyone signing in.
 - Whether damaged edge spools that were set aside are deleted after a time.

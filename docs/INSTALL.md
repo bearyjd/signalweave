@@ -144,11 +144,41 @@ rights. Python packages come from the package index (PyPI) in fixed versions, ch
 folder. The system's own packages are not touched.
 
 **More Pis:** `python3 scripts/signalweave_init.py --node garden`, then the same commands with `--node garden`. Each Pi needs its
-own name. Never use one name on two machines.
+own name. Never use one name on two machines. In one step, from the server's folder, with the same options as an install:
+
+```sh
+python3 scripts/pi_deploy.py add --host user@192.168.1.61 --node garden
+```
+
+This looks for slips in the command and whether the Pi answers, then makes the login if there is none, which restarts the server's containers for a moment, and then installs the Pi. (If you gave the server
+a `--project` name of its own, use the two commands.)
 
 **Let the dashboard change this node** (switch its sensors on and off, draw camera zones): add `--remote-settings` to the install
 command, now or later. Without it, the node takes no settings from the server.
-To take it back, delete `command.key` in the node's directory on the Pi and restart the service.
+To take it back, delete `command.key` in the node's directory on the Pi and restart the service. The node then starts with the
+sensors of `edge.toml`; the masks of prepared choices (below) still count.
+
+**Prepare the real sensors, so that you can switch to them in the dashboard** (experimental: tested in software, not yet on a
+Raspberry Pi). Add `--offer` with what you will connect:
+
+```sh
+python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --remote-settings --offer gps=gpsd,sdr=sdr,wx=absent
+```
+
+Nothing changes yet: the sensors stay simulated. In the dashboard, **Finish setting up** and Admin, **What a sensor is**, then have a
+button for each. The server never learns the settings, only the names; `wx=absent` stands for "there is no weather sensor".
+Starting a real sensor asks for your password again.
+
+- A camera needs `--vision` and `cam=camera` as well. **Offer one only if an admin may start it at any time**: whoever has an
+  admin's password can. Set its mask first, on the Pi's side:
+  `python3 scripts/pi_deploy.py sensor offer cam camera --set 'masks=[...]' --set detector=yolox --set model=models/yolox_nano.onnx --host ...`
+  ([how a mask is written](#camera)). Every mask of a sensor applies to each of its choices, if it is written correctly. If you edit
+  `edge.toml` by hand and one block has a slip, no choice of that sensor is offered; look at `logs`, because a mask with a slip hides nothing.
+- Give a choice a name with `sensor offer gps gpsd roof`, take it back with `sensor withdraw gps roof` (that also
+  deletes `edge.toml.bak`, which could still hold its settings; other changes keep that file, with the same access rights). Do not put an address
+  or a person's name in it: operators see it.
+- `sensor use` in the terminal always wins: it ends what was chosen in the dashboard.
+- If the node keeps crashing after a choice, it goes back to what was installed and says so.
 
 ## 5. Real sensors
 
@@ -277,6 +307,7 @@ With more than one node on a Pi, add `--node porch` to these commands. `$PI` sta
 | see how a node is | `python3 scripts/pi_deploy.py status --host $PI` |
 | read its log | `python3 scripts/pi_deploy.py logs --host $PI` (`--follow` goes on until Ctrl-C) |
 | go back to the version before | `python3 scripts/pi_deploy.py rollback --host $PI` |
+| prepare a choice for the dashboard | `python3 scripts/pi_deploy.py sensor offer gps gpsd --host $PI` |
 | back up the server | `python3 scripts/server_upkeep.py backup` |
 
 **Status** shows how many events wait for the server, and how long ago it last confirmed one: at most about five minutes. A
@@ -385,7 +416,8 @@ python3 -I current/scripts/pi_install.py status --node porch    # also: logs, se
 | `spool.db` and the files beside it | events and counters: do not delete them |
 | `releases/`, `current`, `previous` | the installed versions |
 | `mqtt.password`, `command.key` | this node's secrets |
-| `remote.json` | what was changed from the dashboard |
+| `remote.json` | what was changed or chosen from the dashboard |
+| `remote.json.unreadable` | only if that file could not be read once: the node then switched its real sensors off. If only its owner or rights were wrong, stop the service, put them right, rename it back and start the service. What was changed from the dashboard since then is undone, so look at the sensors in Admin afterwards. To start afresh, delete both files |
 
 ## 8. Remove it
 

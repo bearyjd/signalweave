@@ -12,7 +12,8 @@ class SensorAdapter(abc.ABC):
     remote_settings = frozenset()               # names the server may change, e.g. {"zones"} (ADR-0010)
     def check_remote(self, key, value)          # raise ValueError if not acceptable; nothing is applied yet
     def apply_remote(self, key, value)          # apply what check_remote accepted; must not raise for it
-    def poll(self, now) -> list[Event]          # may raise; supervisor isolates failures
+    def poll(self, now) -> list[Event]          # may raise; supervisor isolates failures; the log repeats the
+                                                # text only of ConnectionError(Reason("...")), `Reason` is in the SDK
     fault_pending = False                       # True: this poll's events came with a fault the next one raises
     health: AdapterHealth                       # state, last_error, consecutive_failures, events_emitted, resource
 ```
