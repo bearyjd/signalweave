@@ -98,7 +98,7 @@ class Machine:
         if args[0] == "stop" and self.running:  # its last words
             self.spool("INSERT INTO spool(sent, published_at) VALUES (0, 1)")
             self.running = None
-        if args[0] == "start":
+        if args[0] == "start" and not self.running:  # one that runs goes on as it is
             self.boot()
 
     def boot(self):
@@ -106,6 +106,7 @@ class Machine:
         release = pi.selected(self.root, "current")
         assert (self.root / "releases" / release / "runtime.json").is_file()
         self.starts.append(release)
+        self.waits = (self.root / "spool.db.restarts").exists()  # it would wait before it starts
         pi.replace(self.root / pi.STARTED, pi.fingerprint(self.root).encode())
         self.running = None if self.does[release] == "crashes" else release
         if self.does[release] == "crashes":
@@ -160,8 +161,10 @@ class Machine:
 def test_a_version_that_delivers_stays_and_the_one_before_is_kept(root, monkeypatch):
     m = Machine(root, monkeypatch)
     m.ask()
-    m.go()
-    assert m.ended() == ("done", None) and m.starts == [NEW]
+    ended = m.go()
+    assert m.ended() == ("done", None) and m.starts == [NEW] and not m.waits
+    assert pi.last_switch(root) == {"from": OLD, "to": NEW, "state": "done", "reason": None}
+    assert ended["to"] == NEW  # for what is said on the terminal
     m.check()
     assert all((root / "releases" / r / pi.RAN).is_file() for r in (OLD, NEW))
     assert m.go() is None and m.starts == [NEW]  # the unit runs at each start of the machine, and then does nothing
@@ -179,7 +182,7 @@ def test_a_version_that_does_not_work_goes_back_and_says_why(root, monkeypatch, 
     m = Machine(root, monkeypatch, **{NEW: does})
     m.ask()
     m.go()
-    assert m.ended() == ("went_back", why) and m.starts == [NEW, OLD]
+    assert m.ended() == ("went_back", why) and m.starts == [NEW, OLD] and not m.waits
     assert m.mono - 1000 <= within and (why == "not_started" or m.mono - 1000 >= pi.SWITCH_S)
     m.check()
     assert not (root / "spool.db.restarts").exists()  # its crashes would make the old one wait before it starts
@@ -295,7 +298,7 @@ def test_a_version_that_may_not_run_is_refused_and_nothing_stops(root, monkeypat
     spoil(root)
     before = pi.selected(root, "current")
     m.ask()
-    m.go()
+    assert m.go()["reason"] == "refused"
     assert m.ended() == ("went_back", "refused") and not m.starts and ("stop",) not in [c[:1] for c in m.calls]
     assert pi.selected(root, "current") == before and m.running == OLD
 
@@ -322,6 +325,7 @@ def test_a_version_that_would_not_start_is_refused_without_repeating_a_password(
 def test_a_journal_that_says_nothing_changes_nothing(root, monkeypatch, text):
     m = Machine(root, monkeypatch)
     (root / pi.SWITCH).write_text(text)
+    assert pi.last_switch(root) is None or "done" in text
     assert m.go() is None and not m.calls and pi.selected(root, "current") == OLD
 
 
@@ -471,6 +475,9 @@ def test_what_a_person_changed_during_the_trial_stays(root, monkeypatch):
 @pytest.mark.parametrize("before, now, after", [
     (None, {"last_seq": 0}, {"last_seq": 0}),  # nothing was set before
     ({"last_seq": 7}, None, {"last_seq": 7}),  # it was lost, and every "off" with it
+    ({"adapters": {"a": False}}, None, {"adapters": {"a": False}}),
+    ({"adapters": {}}, {"last_seq": 1, "adapters": {"a": False}},  # the first command ever
+     {"last_seq": 1, "adapters": {"a": False}}),
     ({"last_seq": 7, "options": {"a": {**CHOICE, "state": "fallback"}}}, {"last_seq": 8, "options": {"a": CHOICE}},
      {"last_seq": 8, "options": {"a": CHOICE}}),  # a person chose it again
     ({"last_seq": 7, "options": {"a": CHOICE}}, {"last_seq": 8, "options": {"a": {**CHOICE, "name": "yard"}}},
@@ -488,7 +495,7 @@ def test_which_settings_come_back(root, before, now, after):
     assert (now if got is None else json.loads(got)) == after
 
 
-def test_a_full_disk_does_not_keep_the_node_from_running(root, monkeypatch):
+def test_a_full_disk_does_not_keep_the_node_from_running(root, monkeypatch, capsys):
     m = Machine(root, monkeypatch, **{NEW: "crashes"})
     m.ask()
     real = pi.replace
@@ -500,6 +507,7 @@ def test_a_full_disk_does_not_keep_the_node_from_running(root, monkeypatch):
     monkeypatch.setattr(pi, "replace", replace)
     m.go()
     assert m.running == OLD and m.ended() == ("went_back", "not_started")
+    assert "are not back: OSError" in capsys.readouterr().err
 
 
 # -- a person's own commands -----------------------------------------------------------------------------

@@ -176,6 +176,20 @@ EQUIVALENT: dict[str, str] = {
     "software:<module>:const:60.0#1": "how often it is tried again, not a promise",
     "software:start_unit:const:10#1": "how long systemd may take, not a promise",
     "software:Software._usable:ret:return False#1": "None is as false for the caller",
+    "software_switch:journal:const:0#1":
+        "a journal without a count is one that was only asked, and its count is set then",
+    "software_switch:can_switch:ret:return False#1": "None is as false for the caller",
+    "software_switch:confirmed_after:ret:return False#1": "None is as false for the caller",
+    "software_switch:newest_event:const:10#1": "how long to wait for a locked file, not a promise",
+    "software_switch:confirmed_after:const:10#1": "how long to wait for a locked file, not a promise",
+    "software_switch:try_version:const:2#1": "how often it looks; a crash shows for five seconds",
+    "software_switch:try_version:cmp:time.monotonic() >= due#1": "the two differ in one instant",
+    "software_switch:try_version:swap:forget_crashes(root)#1":
+        "the order of two steps while the node is stopped; after a cut between them both are done again",
+    "software_switch:refuse_switch:swap:runtime(root, s['from'], node)#1":
+        "the order of two checks that change nothing",
+    "software_switch:switch_version:swap:print(f\"Not switched to {s['to']}: {why}\", file=sys.stderr)#1":
+        "whether the log or the journal says it first",
     "software_node:EdgeNode._versions:guard:if not self.software:     return []#1":
         "without it the fault that follows is caught, and the answer is the same",
     "options_core:CoreService.due_commands:drop:self.storage.begin_write('commands')#1":
