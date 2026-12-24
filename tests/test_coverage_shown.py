@@ -19,6 +19,7 @@ from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
 from signalweave_core import CoreService, cameras, delivery, homeassistant
 from signalweave_core import alertrules as rules_module
+from signalweave_core import coverage as coverage_module
 from signalweave_core.alertrules import AlertRules
 from signalweave_core.attention import Attention
 from signalweave_core.coverage import ADAPTERS, EVERYTHING, Scope, coverage
@@ -844,6 +845,36 @@ def test_the_summary_of_a_zone_says_what_its_history_says(site):
         assert stretches == site.ask(24, 48, zone=zone).site, zone
     states = {zone: site.ask(26, 48, zone=zone).times.state for zone in ("Gate", "Drive", "Yard")}
     assert states == {"Gate": "unknown", "Drive": "watched", "Yard": "watched"}
+
+
+def test_a_viewer_is_not_told_when_a_masked_camera_was_first_described(site):
+    """Core takes note of a first description once something later came, which may be for operators only."""
+    site.beats(0, 5)
+    site.beats(0, 5, sensor="sim", synthetic=True)
+    for hour in (0, 5):
+        site.describe(hour, "Gate", sensor="sim", synthetic=True)
+    AlertRules(site.core).save({**RULE, "zone": "Gate"}, at(5), at(5), "ann")
+    site.look(5)
+    before = alerts(site, 5, viewer=True)["cameras_now"]
+    site.describe(1)
+    site.look(5)
+    [entry] = [e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch"]
+    assert entry["described"]
+    assert before == alerts(site, 5, viewer=True)["cameras_now"] == "unknown"
+
+
+def test_a_removed_simulated_camera_costs_the_summary_nothing(site, monkeypatch):
+    site.running(48, *(f"z{n}" for n in range(12)))
+    site.beats(0, 1, sensor="sim", synthetic=True)
+    site.describe(0, "z1", sensor="sim", synthetic=True)
+    site.look(48)
+    readers = []
+    real = coverage_module._Reader.read
+    monkeypatch.setattr(coverage_module._Reader, "read", lambda self: readers.append(1) or real(self))
+    assert len(site.ask(24, 48).zones) == 12 and len(readers) == 2  # one zone that it names
+    cameras.remove(site.core, "n1", "sim", None, at(48), "ann")
+    readers.clear()
+    assert len(site.ask(49, 50).zones) == 12 and len(readers) == 1
 
 
 def test_many_rules_read_the_audit_log_as_often_as_one(site):

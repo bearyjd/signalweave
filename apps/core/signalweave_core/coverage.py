@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Hashable, Iterable, Sequence
+from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
@@ -443,9 +444,9 @@ class _Reader:
         self.core, self.since, self.until, self.now, self.scope = core, since, until, now, scope
         self.of_cameras = scope.sensors is None and (
             not scope.others or any(t.startswith(("vision", "sensor", "audit", "node")) for t in scope.types))
-        self.forgotten = core.forgotten_since()
+        self.forgotten = self._once(("forgotten",), core.forgotten_since)
         # a viewer is told nothing of a forgotten node: it is as if it had never been there
-        self.names: dict[Key, Key] = {named(*pair): pair for pair in core._sensors()
+        self.names: dict[Key, Key] = {named(*pair): pair for pair in self._once(("sensors",), core._sensors)
                                       if not (self.viewer and pair[0] in self.forgotten)}
         self.listed = cameras.load(core)
         self.found: dict[Key, _Sensor] = {}
@@ -532,7 +533,7 @@ class _Reader:
                 # simulated cameras stand in only while there is no real one, other sensors only while nothing is real
                 # (a real camera of another zone does not stand for the one that looks at this zone)
                 real = [(e, when) for key, (e, simulated, when) in wanted.items()
-                        if not simulated and key not in self.unsure and self._may_cover(key, e)]
+                        if not simulated and key not in self.unsure and self._may_cover(key, e, self.scope.zone)]
                 free = {cams: _rest(Spans(s for e, when in real if e or not cams for s in when.spans))
                         for cams in (True, False)}
                 wanted = {key: (e, simulated, Spans(s for a, b in free[bool(e)].spans for s in when.clipped(a, b))
@@ -607,14 +608,16 @@ class _Reader:
                                      self.forgotten.get(self.names[key][0], LAST))])
 
     def _sensor(self, key: Key, entry: dict | None, simulated: bool, expected: Spans) -> _Sensor:
-        def heard() -> tuple[list[Report], list[Stretch]]:
+        def heard() -> tuple[_Sensor, list[Stretch]]:
             reports = self.core.health_reports(*self.names[key], self.since, self.until, synthetic=simulated) \
                 if key in self.names else []
-            return reports, replay(reports, self.since, self.until, self.now, judge_clock=not simulated)
-        reports, said = self._once(("replayed", key, simulated), heard)
-        s = _Sensor(key, entry, simulated, expected, reports)
+            return (_Sensor(key, entry, simulated, expected, reports),
+                    replay(reports, self.since, self.until, self.now, judge_clock=not simulated))
+        s, said = self._once(("replayed", key, simulated), heard)
+        s = copy(s)  # the same reports, for this question
+        s.entry, s.expected = entry, expected
         s.hidden = self.viewer and entry is not None and not self._heard_lately(key)
-        if entry and reports:  # expected, and a report came since: what was sent before it has come as well
+        if entry and s.reports:  # expected, and a report came since: what was sent before it has come as well
             said = [t._replace(state=NOT_WATCHED, reason="silent") if t.reason == "not_heard" and t.end <= s.stamps[0]
                     else t for t in said]
         s.said = said
@@ -665,18 +668,28 @@ class _Reader:
     def _names_zone(s: _Sensor, zone: str) -> Spans:
         return s.history.when(lambda setup: zone in setup["zones"])[0]
 
-    def _may_cover(self, key: Key, entry: dict | None) -> bool:
-        """Whether this camera looks, or once looked, at the zone that is asked for, or never said at which it does."""
-        if self.scope.zone is None or entry is None or not entry["described"]:
+    def _may_cover(self, key: Key, entry: dict | None, zone: str | None) -> bool:
+        """Whether this camera looks, or once looked, at this zone (None: at any), or never said at which it does. For
+        a viewer it said so only if they are shown a zone of it: when core took note of it may tell what else came."""
+        if zone is None or entry is None:
             return True
-        zone = redact(self.scope.zone)[:64]
+        zone = redact(zone)[:64]
         if self.viewer:
-            return any(named(n, s) == key and z == zone for n, s, z in self.scope.viewer_zones)
+            zones = {z for n, s, z in self.scope.viewer_zones if named(n, s) == key}
+            return not zones or zone in zones
+        if not entry["described"]:
+            return True
         return bool(self._history(key, entry).when(lambda setup: zone in setup["zones"])[0].spans)
 
     def _of_zone(self, name: str) -> list[SiteStretch]:
         """The total of one zone. Which simulated cameras stand in differs from zone to zone."""
-        if self.scope.synthetic is None and any(e["simulated"] for e in (self.listed or {"cameras": []})["cameras"]):
+        def may_stand_in(e: dict) -> bool:
+            key = e["node"], e["sensor"]
+            if not e["simulated"] or not self._named_by_filter(key) or not self._may_cover(key, e, name):
+                return False
+            return any(a < b for a, b in self._expected_in(e).clipped(self.since, self.until))
+
+        if self.scope.synthetic is None and any(map(may_stand_in, (self.listed or {"cameras": []})["cameras"])):
             return _Reader(self.core, self.since, self.until, self.now, replace(self.scope, zone=name),
                            self.shared).read().site
         return self._site(name)[0]

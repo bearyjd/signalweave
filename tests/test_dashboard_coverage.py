@@ -336,6 +336,8 @@ assert.equal(step(["00:10", "00:11", "22:10"], undefined), 60000);
 // one radio is down all the time, and the other samples every 20 minutes
 const refused = radio(gap(T("00:00"), T("23:59"), "unknown", "refused", front));  // that one may have sent both
 assert.equal(step(two, refused), 60000);
+const edges = ["00:32", "21:55"];  // the readings of the radio that was out, at the edges of the outage
+assert.equal(step(edges, radio(out(front))), 60000);
 const slow = ["10:00", "10:20", "10:40", "11:00"], one = radio(out(front));
 assert.equal(step(slow, one), 1200000);
 assert.ok(!isGap(t("10:20"), t("10:40"), step(slow, one), one));
