@@ -225,6 +225,66 @@ def test_a_description_whose_choice_is_still_on_its_way_ends_no_advisory(site):
     assert advised(23.6 + 90 * s) == ["view_moved"]
 
 
+def causes(site, when):
+    return [a["cause"] for a in advisories.views(site.core, set(), set(), at(when))]
+
+
+def test_the_chosen_one_counts_wherever_it_is_in_the_list(site):
+    watched_camera(site)
+    site.describe(23, "Drive")
+    offered(site, 23, "front")
+    say(site, 23.5, "moved", 20)
+    site.describe(23.6, "Drive")
+    offered(site, 23.6, "installed")  # the first of the two
+    assert causes(site, 23.7) == []
+    say(site, 23.8, "moved", 20)
+    site.describe(23.9, "Drive")
+    for name in ("front", "installed"):  # and the last
+        site.put("sensor.option", 23.9, {"option": name, "adapter": "camera", "synthetic": False,
+                                         "chosen": name == "installed", "fallback": False})
+    assert causes(site, 24) == ["view_moved"]
+    say(site, 24.1, "moved", 20)
+    site.describe(24.2, "Drive")
+    offered(site, 24.2, "front")
+    say(site, 24.3, "moved", 20)
+    site.describe(24.4, "Drive")
+    for name in ("front", "installed"):  # the chosen one first, and then another
+        site.put("sensor.option", 24.4, {"option": name, "adapter": "camera", "synthetic": False,
+                                         "chosen": name == "front", "fallback": False})
+    assert causes(site, 24.4 + 5 / 3600) == causes(site, 24.5) == ["view_moved"]
+
+
+def test_a_description_is_whole_a_minute_after_its_last_part_came(site):
+    watched_camera(site)
+    site.describe(23, "Drive")
+    offered(site, 23, "front")
+    say(site, 23.5, "moved", 20)
+    sent = at(23) + timedelta(minutes=36)
+    site.put("sensor.adapter", sent, {"adapter": "vision", "version": "1.0", "synthetic": False,
+                                      "vision_events": True, "vehicle_events": True}, came=sent)
+    assert causes(site, sent + timedelta(seconds=59)) == ["view_moved"]
+    assert causes(site, sent + timedelta(seconds=60)) == []
+
+
+def test_a_description_of_the_moment_of_the_report_is_of_the_same_camera(site):
+    watched_camera(site)
+    for h, name in ((23, "front"), (23.5, "installed"), (23.6, "installed")):
+        site.describe(h, "Drive")
+        offered(site, h, name)
+    say(site, 23.5, "blocked", 0)
+    assert causes(site, 23.7) == ["view_blocked"]
+
+
+def test_a_start_counts_from_the_very_moment_after_the_report(site):
+    watched_camera(site)
+    second = at(23.5)
+    say(site, second, "blocked", 0)
+    site.health(second, started=True)
+    assert causes(site, 23.6) == ["view_blocked"], "both in one round of the node: the one that started says it"
+    site.health(second + timedelta(seconds=0.5), started=True)
+    assert causes(site, 23.6) == []
+
+
 def test_a_simulated_camera_ends_the_advisory_before_its_choice_has_come(site):
     watched_camera(site)
     say(site, 23.5, "moved", 20)

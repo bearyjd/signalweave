@@ -168,7 +168,10 @@ TARGETS: dict[str, Target] = {
                           ("_new_frozen", "_look", "_new_view", "_view_report", "_look_broke")),
     "view_advisories": Target("apps/core/signalweave_core/advisories.py",
                               ("tests/test_view_notes.py", "tests/test_view_swap.py"),
-                              ("views", "for_viewer")),
+                              ("views", "for_viewer", "_started_since")),
+    "view_swap": Target("apps/core/signalweave_core/cameras.py",
+                        ("tests/test_view_swap.py", "tests/test_view_notes.py"),
+                        ("swapped",)),
     "view_coverage": Target("apps/core/signalweave_core/coverage.py",
                             ("tests/test_view_notes.py", "tests/test_view_swap.py", "tests/test_coverage.py"),
                             ("_notes", "_views", "_noted", "_begun", "_views_taken", "notes_in",
@@ -182,6 +185,12 @@ EQUIVALENT: dict[str, str] = {
         "less than a second of the 75 minutes",
     "view_advisories:views:guard:if not newest:     return []#1":
         "saves reading the list of cameras",
+    "view_swap:swapped:const:2#1":
+        "a camera describes itself every hour, so the last one before the report is in both",
+    "view_swap:swapped:const:19#1":
+        "less than a second of the two hours",
+    "view_swap:swapped:cmp:parse_ts(ts) > parse_ts(since)#1":
+        "one of the same moment is the last of `before`, and does not differ from itself",
     "view_coverage:_whole_hours:guard:if not core.db.execute(\"SELECT 1 FROM events WHERE event_type='sensor.#1":
         "saves reading the rest of the hours where no camera says anything of its view",
     "view_coverage:_whole_hours:minmax:min(until, cov.now)#1":

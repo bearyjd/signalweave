@@ -217,11 +217,11 @@ def views(core: Any, quiet: set[str], resting: set[tuple[str, str]], now: dateti
 
 
 def _started_since(core: Any, node: str, sensor: str, ts: str) -> bool:
-    """Whether the sensor said after `ts`, by the clock of its node, that it had just been started."""
-    return any(parse_ts(at) > parse_ts(ts) and conforming("sensor.health", json.loads(body)["metadata"])["started"]
-               for at, body in core.db.execute(
-                   "SELECT ts, body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
-                   "AND ts>=?", (node, sensor, ts[:19])))
+    """Whether the sensor said after `ts`, by the clock of its node, that it had just been started. `ts` as it is
+    stored: there the order of the text is that of time."""
+    return any(conforming("sensor.health", json.loads(body)["metadata"])["started"] for body, in core.db.execute(
+        "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' AND ts>?",
+        (node, sensor, ts)))
 
 
 def for_viewer(items: list[dict[str, Any]], zones: Iterable[tuple[str, str, str]]) -> list[dict[str, Any]]:

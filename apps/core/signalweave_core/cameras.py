@@ -350,7 +350,7 @@ def swapped(core: Any, node: str, sensor: str, since: str, now: datetime) -> boo
     for ts, kind, simulated, came, body in core.db.execute(
             "SELECT ts, event_type, synthetic, received_at, body FROM events WHERE node_id=? AND sensor_id=? AND ts>=? "
             "AND event_type IN ('sensor.adapter', 'sensor.option') ORDER BY ts, rowid",
-            (node, sensor, format_ts(parse_ts(since) - 2 * timedelta(hours=1))[:19])):
+            (node, sensor, format_ts(parse_ts(since) - timedelta(hours=2))[:19])):
         name = found[ts][0] if ts in found else None
         if kind == "sensor.option":
             meta = conforming(kind, json.loads(body)["metadata"])
