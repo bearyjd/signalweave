@@ -309,6 +309,7 @@ class Coverage:
     to_list: tuple[str, ...]  # the zones that a list by zone names, also if nothing was counted in them
     _zone_names: tuple[str, ...] | None
     _of_zone: Callable[[str], list[SiteStretch]]
+    pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
 
     def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
         return over(self.site, periods)
@@ -642,15 +643,15 @@ class _Reader:
             self.since, self.until, self.now, site, parts, self._changes(there, zone), self._losses(there),
             self.known_from if self.known_from > self.since else None, max(self.since, exact),
             self._changes_from(there),
-            any(self._unsettled(s) for s in there.values()),
+            any(map(self._unsettled, there.values())),
             tuple(sorted(shown)) if names is None else names, names,
-            lambda name: self._site(name)[0])
+            lambda name: self._site(name)[0], Spans(x for s in there.values() for x in self._unsettled(s)))
 
-    def _unsettled(self, s: _Sensor) -> bool:
-        """Whether the node may still hold reports of the end of the period back."""
+    def _unsettled(self, s: _Sensor) -> list[Span]:
+        """The time at the end of the period of which the node may still hold reports back."""
         last = s.stamps[bisect_right(s.stamps, self.now) - 1] if s.stamps and s.stamps[0] <= self.now else FIRST
-        return not s.hidden and self.now - last > GAP and any(
-            a < b for a, b in s.expected.clipped(max(last, self.since), self.until))
+        return [] if s.hidden or self.now - last <= GAP else [
+            (a, b) for a, b in s.expected.clipped(max(last, self.since), self.until) if a < b]
 
     def _changes_from(self, there: dict[Key, _Sensor]) -> datetime | None:
         late = [s.history.began for s in there.values() if s.history

@@ -1631,7 +1631,7 @@ function forget(keepAddress) {
   forgetFirstRun();
   forgetPlaces(keepAddress);
   resetAlerts();
-  $("#reportform").reset(); reportPicked = false; $("#reportmsg").textContent = "";
+  $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
@@ -1801,17 +1801,17 @@ $("#reportform").onchange = (ev) => { if (ev.target.type === "date") reportPicke
 $("#reportform").onsubmit = async (ev) => {
   ev.preventDefault();
   const mine = session, f = ev.target, msg = $("#reportmsg"), button = f.querySelector("button"), q = new URLSearchParams(new FormData(f));
-  const name = `signalweave-${f.by.value === "week" ? "weekly" : "daily"}-${f.since.value}-to-${addDays(f.until.value, -1)}.csv`;
+  const kind = f.by.value === "week" ? "weekly" : "daily";
   button.disabled = true;
   msg.textContent = "Making the report…";
   try {
     const file = await api(`/api/report?${q}${zoneArg()}`, { as: "blob" });
-    const empty = (await file.text()).trim().split("\n").length < 2;
+    const periods = (await file.text()).trim().split("\n").slice(1).map((row) => row.split(",", 1)[0]);
     if (mine !== session) return;
-    msg.textContent = empty ? "No file was saved: none of these days has begun yet."
-      : `Saved ${keep(file, name)}. The columns state and reasons say when nobody was watching.`;
+    msg.textContent = !periods.length ? "No file was saved: none of these days has begun yet."
+      : `Saved ${keep(file, `signalweave-${kind}-${periods[0]}-to-${periods.at(-1)}.csv`)}. The columns state and reasons say when nobody was watching.`;
   } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `The report failed, no file was saved: ${e.message}.`; }
-  finally { button.disabled = false; }
+  finally { if (mine === session) button.disabled = false; }  // else it is the next user's
 };
 // An export is fetched and then saved, so a refusal or a break half-way is shown here and the page stays.
 // `cover`: the file begins with rows that say when nobody was watching.

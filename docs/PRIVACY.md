@@ -94,7 +94,7 @@ before the capability is enabled.
 - The rows an export can begin with hold names of nodes, sensors and zones, and times of gaps: no events. The audit record counts the events only.
 - A report (`GET /api/report`, every signed-in account) holds totals by day or week, for the site and each zone: no node, sensor, track or
   time of an event. A viewer's holds no zone that is masked and says `limited` whether or not one is. Nothing of it is kept on the server but the audit record
-  `data.report` (who, which days, by day or week, real or simulated). **A saved file cannot be taken back:** it outlives the retention, a deletion and a
+  `data.report` (who, which days of which time zone, by day or week, real or simulated). **A saved file cannot be taken back:** it outlives the retention, a deletion and a
   zone that is masked later. Delete old files yourself.
 - An alert that is sent says in one word whether the time since a given moment was watched, as a viewer is told. Home Assistant gets one word
   for the day, made from all real cameras, like the count beside it.

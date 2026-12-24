@@ -996,6 +996,9 @@
   is synchronised, and its detector's model, threshold and frame rate.
 - [x] Daily and weekly CSV reports (experimental, ROADMAP item 7): `GET /api/report`, `arrivals.totals`, a card on the Activity view.
   `tests/test_reports.py` checks that they say what the dashboard says of the same day.
+- [ ] Coverage and reports: a camera only says whether it can tell vehicles. One that can tell people but no vehicles (none of ours) reads `motion_only`, so
+  its people are counted but a 0 stays empty. The node would have to report which kinds its detector can tell.
+- [ ] Reports and `/api/summary` read all camera events of the period into memory; count them in parts if a site with 400 days of data needs it.
 - [ ] Reports: try one with data of a real camera and in the spreadsheet programs people use (some locales expect semicolons, as for the raw export).
 - [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
 

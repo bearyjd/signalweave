@@ -2303,7 +2303,10 @@ def reports(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
             since, until = (form.locator(f"[name={n}]").input_value() for n in ("since", "until"))
             with page.expect_download() as info:
                 form.locator("button").click()
-            name = f"signalweave-{word}-{since}-to-{date.fromisoformat(until) - timedelta(days=1)}.csv"
+            last = date.fromisoformat(until) - timedelta(days=1)
+            named = [since, str(last)] if by == "day" else ["{}-W{:02}".format(*d.isocalendar()[:2])
+                                                            for d in (date.fromisoformat(since), last)]
+            name = f"signalweave-{word}-{'-to-'.join(named)}.csv"
             expect(page.locator("#reportmsg")).to_have_text(
                 f"Saved {name}. The columns state and reasons say when nobody was watching.")
             rows = list(csv.DictReader(Path(info.value.path()).read_text().splitlines()))
@@ -2326,6 +2329,37 @@ def reports(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
     page.evaluate("() => activity()")  # a periodic refresh
     check(f"{role} report: a refresh keeps the dates that were picked",
           form.locator("[name=since]").input_value() == "2099-01-01")
+
+
+def report_left_waiting(page, tab, signed_out: list[bool]) -> None:
+    """A report that the server never answers does not take the button from whoever signs in next."""
+    held: list = []
+    page.route("**/api/report**", held.append)
+    sign_in(page, USER, PASSWORD)
+    signed_out[0] = False
+    tab("Activity")
+    button = page.locator("#reportform button")
+    button.click()
+    expect(page.locator("#reportmsg")).to_have_text("Making the report…")
+    check("report: the button waits for the answer", button.is_disabled())
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+    sign_in(page, VIEWER, VIEWER_PASSWORD)
+    signed_out[0] = False
+    tab("Activity")
+    check("report: the next user can ask for one while the last user's still waits", button.is_enabled())
+    button.click()
+    held[0].abort()
+    page.wait_for_timeout(300)
+    check("report: the end of the last user's leaves the next user's alone",
+          button.is_disabled() and page.inner_text("#reportmsg") == "Making the report…", page.inner_text("#reportmsg"))
+    held[1].continue_()
+    expect(page.locator("#reportmsg")).to_contain_text("Saved ")
+    page.unroute("**/api/report**")
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
 
 
 def first_run(page, tab, role: str) -> None:
@@ -2895,6 +2929,7 @@ def main() -> None:
             expect(page.locator("#login")).to_be_visible()
             role_handover(page, tab, signed_out)
             another_user_goes_back(page, tab, signed_out)
+            report_left_waiting(page, tab, signed_out)
         else:
             print("skip handover to a viewer: SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")
 

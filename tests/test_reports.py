@@ -297,6 +297,45 @@ def test_a_period_may_change_until_its_last_minutes_have_arrived(site):
     assert [ask(site, 0, 1, DAY + minutes / 60)[0]["may_change"] for minutes in (0, 14, 15)] == [True, True, False]
 
 
+def test_a_week_counts_no_visit_of_a_day_that_has_not_begun(site):
+    """A camera whose clock is a little fast, just before midnight. The dashboard leaves the event out until then."""
+    site.running(DAY - 0.02)
+    now = DAY - 0.02
+    site.car(DAY + 0.01, "Drive", came=now)
+    [week] = ask(site, 0, 7, now, "week")
+    assert (week["vehicles"], week["zone"]) == (0, None) and counted(ask(site, 0, 7, now)) == [0]
+    assert weekly(arrivals(site.core, at(0), at(now), UTC, False).daily) == {week["period"]: 0}
+    assert counted(ask(site, 0, 7, DAY + 0.02, "week")) == [1]
+
+
+def test_a_week_is_the_sum_of_its_days_as_on_the_dashboard(site):
+    """A visit over midnight is one of each day."""
+    site.running(2 * DAY)
+    see(site, "vehicle.entered", DAY - 0.1, "t1", "Drive")
+    see(site, "vehicle.entered", DAY + 0.1, "t1", "Porch")
+    [week] = of(ask(site, 0, 2, 2 * DAY, "week")).values()
+    assert week["vehicles"] == 2 == sum(counted(ask(site, 0, 2, 2 * DAY)))
+    assert weekly(arrivals(site.core, at(0), at(2 * DAY), UTC, False).daily) == {week["period"]: 2}
+
+
+@pytest.mark.parametrize("zones", [None, ()], ids=["operator", "viewer"])
+def test_a_deletion_does_not_hide_that_a_silent_node_may_still_send(site, zones):
+    site.beats(0, DAY + 6)
+    site.describe(0)
+    site.look(DAY + 6)
+    for hour in (4, DAY + 5):
+        site.car(hour)
+    site.core.delete_events(at(DAY + 10), "ann", since=stamp(3), until=stamp(5), prefix="vision.")
+    site.core.delete_events(at(2 * DAY + 5), "ann", since=stamp(DAY + 4), until=stamp(2 * DAY), prefix="vision.")
+    first, second = ask(site, 0, 2, 3 * DAY, zones=zones)
+    why = "deleted" if zones is None else "other"
+    assert (first["reasons"], first["may_change"]) == ([why], False), "that day had arrived"
+    assert why in second["reasons"] and second["may_change"]
+    assert ask(site, 1, 2, 3 * DAY, zones=zones) == [second], "whatever was asked for"
+    site.car(DAY + 20, came=3 * DAY)
+    assert counted(ask(site, 1, 2, 3 * DAY, zones=zones)) == [1]
+
+
 def test_a_late_backlog_changes_the_file(site):
     site.beats(0, 12)
     site.describe(0)
@@ -521,8 +560,17 @@ def test_the_route_gives_a_file_by_role_and_records_who_took_it(served):
     assert [(r["data"], r["vehicles"]) for r in simulated] == [("simulated", n) for n in ("3", "0", "0")]
     log = [d for _, kind, d in served.core.audit_log(100) if kind == "data.report"]
     assert [json.loads(d) if isinstance(d, str) else d for d in log] == [
-        {"by": who, **RANGE, "period": by, "source": source}
-        for who, by, source in (("admin", "day", "real"), ("viewer", "week", "real"), ("admin", "day", "simulated"))]
+        {"by": who, **RANGE, "timezone": zone, "period": by, "source": source}
+        for who, by, source, zone in (("admin", "day", "real", "UTC"), ("viewer", "week", "real", "Europe/Berlin"),
+                                      ("admin", "day", "simulated", "UTC"))]
+
+
+def test_the_name_of_a_file_says_what_is_in_it(served):
+    def named(**params):
+        return served(**params).headers["content-disposition"].split("=")[1]
+    assert named(since=str(day(1)), until=str(day(2)), by="week") == "signalweave-weekly-2026-W49-to-2026-W49.csv"
+    assert named(since=str(day(1)), until=str(day(9))) == f"signalweave-daily-{day(1)}-to-{day(3)}.csv"
+    assert named(since=str(day(8)), until=str(day(9))) == "signalweave-daily.csv"  # nothing has begun
 
 
 @pytest.mark.parametrize("role", ["admin", "viewer"])

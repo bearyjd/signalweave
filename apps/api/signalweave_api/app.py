@@ -1216,9 +1216,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, f"until must be 1 to {REPORT_DAYS} days after since")
         with c.snapshot():
             rows = totals(c, asked, at, z, bool(SOURCES[source]), allowed(c, who)["zones"])
-        c.audit(now(), "data.report", {"by": who["name"], "since": since, "until": until, "period": by,
-                                       "source": source})
-        name = f"signalweave-{'weekly' if by == 'week' else 'daily'}-{first}-to-{end - timedelta(days=1)}.csv"
+        c.audit(now(), "data.report", {"by": who["name"], "since": since, "until": until, "timezone": str(z),
+                                       "period": by, "source": source})
+        name = "-".join(["signalweave", "weekly" if by == "week" else "daily",
+                         *([asked[0].name, "to", asked[-1].name] if asked else [])]) + ".csv"
         return Response(report_csv(rows, format_ts(now())), media_type=FORMATS["csv"],
                         headers={"Content-Disposition": f"attachment; filename={name}"})
 

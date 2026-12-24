@@ -82,6 +82,7 @@ def _week_name(monday: date) -> str:
 
 # -- reports ----------------------------------------------------------------------------------------------
 DAY = timedelta(days=1)
+HIDES = {"deleted", "refused", "clock", "other"}  # these stand before "not_heard" ("other": for a viewer)
 COUNTS = {"vehicles": "vehicle", "people": "person", "animals": "animal", "packages": "package"}
 
 
@@ -117,7 +118,8 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
     with core.snapshot():
         # from the first instant of the first date to the last of the last one, also where midnight comes twice
         since = local_midnight(asked[0].days[0], tz, until=True)
-        until = local_midnight(asked[-1].days[-1] + DAY, tz)
+        # but nothing of tomorrow, which a clock that is fast may name, as on the dashboard
+        until = local_midnight(min(asked[-1].days[-1], now.astimezone(tz).date()) + DAY, tz)
         cov = coverage(core, since, until, now, Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones))
         visits = visits_by_day(core.events(prefix="vision.", since=format_ts(cov.counted_from), until=format_ts(until),
                                            synthetic=synthetic, zones=viewer_zones), tz)
@@ -141,6 +143,7 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
                 "state": times[p.name].state, **lasted, "reasons": sorted(why),
                 "setup_changes": sorted({c["what"] for c in changes if zone in (None, c["zone"])}),
                 # what a node saw in the last minutes, or while it was not heard, may still come
-                "may_change": now - p.end < GAP or "not_heard" in why,
+                "may_change": now - p.end < GAP or "not_heard" in why or (
+                    bool(why & HIDES) and cov.pending.hits(p.start, p.end)),
                 "figures": "all" if viewer_zones is None else "limited"})
     return out
