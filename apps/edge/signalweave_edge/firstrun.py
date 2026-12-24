@@ -210,7 +210,7 @@ def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None
         settings = {**settings, "revision": (had if type(had) is int else 0) + 1}
     if kind == "gpsd" and "position" not in settings and any(
             o.get("type") == "gpsd" and o.get("position") is True for o in options(text, sensor_id)) and not any(
-            s["id"] == sensor_id and s["type"] == "gpsd" for s in sensors(text)):
+            a.get("id") == sensor_id and a.get("type") == "gpsd" for a in tomllib.loads(text).get("adapter", [])):
         # which choice is in use is not written here, and neither answer may be given without a word
         raise FirstRunError(f"a choice that is prepared for {sensor_id} sends where it is. Say whether this one is to: "
                             "add --set position=true or --set position=false")

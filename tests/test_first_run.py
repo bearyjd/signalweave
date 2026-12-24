@@ -310,6 +310,8 @@ def test_a_place_that_a_prepared_choice_sends_is_neither_ended_nor_taken_over_wi
         firstrun.use(path, "gps", "gpsd", {"port": 2})  # it is real now, and goes on as it is
         gps = next(a for a in tomllib.loads(path.read_text())["adapter"] if a["id"] == "gps")
         assert gps["position"] is wanted and gps["port"] == 2
+    path.write_text(path.read_text().replace('type = "gpsd"', "type = 'gpsd'"))
+    firstrun.use(path, "gps", "gpsd", {"port": 3})
     path.write_bytes(before)
     firstrun.use(path, "gps", "sim-gps", {})
 

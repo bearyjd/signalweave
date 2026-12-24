@@ -207,7 +207,7 @@ several minutes and needs a view of the sky. Then, on the server:
 python3 scripts/pi_deploy.py sensor use gps gpsd --host user@192.168.1.60
 ```
 
-**This does not send where the Pi is, if the GPS was simulated until now.** Only the fix, its time, the time quality and the number of
+**This does not send where the Pi is, if the GPS was simulated until now** and you never set `position=true` for it. Only the fix, its time, the time quality and the number of
 satellites are sent. A GPS that is real in `edge.toml` already goes on as it was, with or without the place. The command says which it is.
 If it says nothing about the place, the node has an older version, which sends it: update the node first. If you need the place as well, ask for it:
 
