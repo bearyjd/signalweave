@@ -143,6 +143,10 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "view_advisories:views:const:19#1":
+        "less than a second of the 75 minutes",
+    "view_advisories:views:guard:if not newest:     return []#1":
+        "saves reading the list of cameras",
     "spans:_touching:const:1#1":
         "looks at one stretch more, which ended before",
     "view:Frozen.__init__:const:0#2":

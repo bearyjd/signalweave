@@ -4,10 +4,10 @@ import csv
 import io
 import json
 import random
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from coverage_site import T0, VEHICLES, D, H, M, Site, at
+from coverage_site import T0, VEHICLES, D, H, M, Site, at, stamp
 from signalweave_analytics import view_lines
 from signalweave_analytics.spans import Spans, ViewReport, noted
 from signalweave_core import advisories, cameras
@@ -107,6 +107,7 @@ def test_only_time_that_was_watched_is_noted():
     watched = Spans([(T0, T0 + 95 * M), (T0 + 120 * M, T0 + 130 * M)])
     assert run([(100, "blocked", 10)], watched) == {"blocked": [(90, 95), (120, 130)]}
     assert run([(100, "blocked", 10)], Spans([(T0, T0 + 90 * M)])) == {}
+    assert run([(100, "blocked", 10)], Spans([(T0 + 95 * M, T0 + 95 * M)])) == {}, "a moment is no time"
 
 
 # -- beside the counts ------------------------------------------------------------------------------------------------
@@ -245,6 +246,35 @@ def test_a_moved_view_that_was_taken_as_right_is_a_change(site, before, taken, l
     assert "view_taken" not in json.dumps(site.ask(5, 24, viewer_zones=zones).as_json())
 
 
+def test_when_a_view_was_taken_as_right_belongs_to_one_period_and_never_to_a_wrong_clock(site):
+    camera(site)
+    say(site, 10, "moved")
+    say(site, 16, "ok", 0, "person")
+
+    def taken(a, b):
+        return [c["at"] for c in site.ask(a, b, 24).as_json()["changes"] if c["what"] == "view_taken"]
+    assert taken(16, 24) == taken(15, 24) == [stamp(16)] and taken(10, 16) == []
+    reader_sees = site.core.view_reports
+    asked = []
+    site.core.view_reports = lambda n, s, since, until, **kw: asked.append(until - since) or reader_sees(
+        n, s, since, until, **kw)
+    taken(15, 24)
+    assert timedelta(days=7) in asked, "a camera that was dark for days is still known to have been moved"
+
+
+@pytest.mark.parametrize("edge,taken", [("from", False), ("to", True)])
+def test_a_view_taken_as_right_by_a_wrong_clock_is_no_change(site, edge, taken):
+    site.beats(0, 5, started=True)
+    site.describe(0, "Drive")
+    site.beats(6, 8, started=True, off=-3.0)
+    site.beats(8.5, 12, started=True)
+    site.look(12)
+    gap = next(g for g in site.ask(0, 12).as_json()["gaps"] if g["reason"] == "clock")
+    say(site, 0.5, "moved")
+    say(site, datetime.fromisoformat(gap[edge].replace("Z", "+00:00")), "ok", 0, "person", came=12)
+    assert [c["at"] for c in site.ask(0, 12).as_json()["changes"] if c["what"] == "view_taken"] == [gap[edge]] * taken
+
+
 # -- viewers ----------------------------------------------------------------------------------------------------------
 def test_a_viewer_reads_a_note_only_of_a_camera_that_shows_them_a_zone(site):
     camera(site, zones=("Drive",))
@@ -312,6 +342,31 @@ def test_a_report_that_came_late_is_no_news(site):
     camera(site)
     say(site, 20, "moved", 10, came=23.9)
     assert not advised(site, 24)
+    say(site, 23.95, "moved", 10, came=23.9)  # by a node whose clock is ahead
+    assert advised(site, 23.9 + 1.25) and advised(site, 23.91 + 1.25) == []
+
+
+def test_a_camera_that_is_on_no_list_yet_has_its_advisory(site):
+    site.health(23.5)
+    say(site, 23.9, "moved", 10)
+    assert cameras.load(site.core) is None and advised(site, 24) == [("n1", "porch", "view_moved")]
+
+
+def test_the_id_of_an_advisory_is_like_the_others_and_stays(site):
+    camera(site)
+    say(site, 23.9, "moved", 10)
+    ((a,), (b,)) = (advisories.views(site.core, set(), set(), at(h)) for h in (24, 24.5))
+    assert a == b and len(a["id"]) == len(advisories.alert_delivery((3, "timeout"))[0]["id"])
+
+
+def test_which_advisories_a_viewer_is_given():
+    def item(cause, node=None, sensor=None):
+        return {"cause": cause, "node": node, "sensor": sensor}
+
+    server, mine, other, lost = (item("server_storage"), item("view_moved", "n1", "porch"),
+                                 item("view_moved", "n1", "hidden"), item("events_lost", "n1"))
+    assert advisories.for_viewer([server, mine, other, lost], [("n1", "porch", "Drive")]) == [server, mine]
+    assert advisories.for_viewer([server, mine, other, lost], []) == [server]
 
 
 def test_two_cameras_of_a_node_have_their_own_advisory_and_no_alert(site):
@@ -362,6 +417,7 @@ def test_the_digest_has_one_line(site):
         say(site, h, "blocked", 0)
         say(site, h + 1, "ok", 0)
     (line,) = view_lines(site.ask(0, 24).notes, UTC)
+    assert len(site.ask(0, 24).notes) == 4 and " more" not in view_lines(site.ask(0, 24).notes[:3], UTC)[0]
     assert line.startswith("Views that may not have been right, so that counts may be wrong: n1/porch blocked from "
                            "2026-12-01T12:00:00Z to 2026-12-01T13:00:00Z; ") and line.endswith("; and 1 more.")
 

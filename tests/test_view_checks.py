@@ -603,6 +603,15 @@ def test_no_number_about_the_scene_leaves_the_camera(rig, tmp_path, caplog):
     assert list(tmp_path.iterdir()) == [] and r.cam._view._reference is None
 
 
+def test_a_report_never_says_more_than_a_day(rig):
+    r = rig()
+    r.minutes(vs.look(world(1)), 1)
+    for ago, said in ((86399, 86399), (90000, 86400)):
+        r.cam._view.said, r.cam._view_told = ("blocked", r.clock.now - ago, None), None
+        (e,) = r.cam._view_report(T0)
+        assert e.metadata["for_s"] == said
+
+
 def test_what_is_held_is_an_outline_and_no_picture():
     """Numbers for 160 by 90 cells, averaged over a minute or more: never the brightness of a cell."""
     w = Watch().learned(vs.look(world(1)))

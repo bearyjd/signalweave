@@ -101,7 +101,7 @@ class ViewReport(NamedTuple):
     """What a camera said of its own view (`sensor.view`): how it was at `stamp`, and since when."""
     stamp: datetime
     view: str
-    lasted: timedelta = timedelta(0)
+    lasted: timedelta
     learned: str | None = None
 
 
