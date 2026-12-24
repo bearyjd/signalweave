@@ -9,7 +9,7 @@ from datetime import datetime
 from signalweave_sdk import seconds_since
 
 from .detector import Detection
-from .zones import Zone, near, reaches
+from .zones import Zone, near, reaches, touches
 
 LOWEST = 1 - 1e-6  # just above the lower edge of the picture
 
@@ -96,6 +96,7 @@ class Tracker:
         self.hit_period_s = hit_period_s
         self.min_span_s = max(0, min_hits - 1) * hit_period_s * self.SPAN_SLACK
         self.margin = margin
+        self.protected: frozenset[str] = frozenset()  # zones that are not to be reported: the camera sets them
         self.tracks: list[Track] = []
 
     def _zone_of(self, t: Track) -> str | None:
@@ -104,6 +105,11 @@ class Tracker:
             hit = next((i for i, z in enumerate(self.zones) if reaches(z, x, y - self.margin, y)), None)
             if hit is not None and not t.guessed and t.seen_in - {self.zones[hit].name}:
                 hit = None  # the feet were seen in another zone: no guess takes the track out of it
+            # A track that was lost begins again and does not know where the feet were seen. So whoever may be in a
+            # protected zone is never guessed into another one, even if that means that somebody is not counted.
+            if hit is not None and self.zones[hit].name not in self.protected and any(
+                    z.name in self.protected and touches(z, t.box, self.margin) for z in self.zones):
+                hit = None
         else:
             hit = next((i for i, z in enumerate(self.zones) if z.contains(x, y)), None)
         # its zone, if the feet are in it or within the margin; several polygons may share the name

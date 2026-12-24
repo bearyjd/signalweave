@@ -16,7 +16,7 @@ from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.coverage import box_masked, masked
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
 from signalweave_adapter_vision.tracker import Track, Tracker
-from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, parse_zones
+from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, parse_zones, touches
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
 
@@ -151,6 +151,57 @@ def test_cut_off_feet_go_into_a_private_zone_listed_first():
     assert zones_of([left, frame], walk)[-1] == ("entered", "private")
     assert zones_of([left, frame], [(0.4, 1.0)] * 6) == [("entered", "private")]
     assert zones_of([band, frame], [(0.5, 1.0)] * 4 + [(0.5, 0.99)] * 6) == [("entered", "private")]
+
+
+def _lost_and_found(protected, polygon=None, x=0.25, first=0.94, later=1.0):
+    """Seen in the private zone, away for longer than a track is kept, and then back with the feet cut off."""
+    tr, out = Tracker(parse_zones([{"name": "private", "polygon": polygon or _box(0, 0, 0.5, 0.97)},
+                                   {"name": "frame", "polygon": _box(0, 0, 1, 1)}])), []
+    tr.protected = frozenset(protected)
+    for i in range(30):
+        low = first if i < 5 else later
+        seen = [] if 5 <= i < 15 else [Detection("person", (x - 0.1, 0.3, x + 0.1, low), 0.9)]
+        out += [(e.action, e.zone) for e in tr.update(seen, at(i))]
+    return out
+
+
+def test_who_may_be_in_a_protected_zone_is_never_guessed_into_a_public_one():
+    private, public = [("entered", "private"), ("exited", "private")], ("entered", "frame")
+    assert _lost_and_found({"private"}) == private
+    # seen beside it, and then only the box reaches a little into it: told once, not again when the feet are cut off
+    assert _lost_and_found({"private"}, x=0.59) == [("entered", "frame"), ("exited", "frame")]
+    assert public in _lost_and_found({"private"}, x=0.7)  # wholly beside it
+    assert public in _lost_and_found({"private"}, later=0.99)  # the feet are seen, outside of the zone
+    assert public in _lost_and_found(())  # an ordinary zone, listed first: as for any two zones
+    # wherever the zone is in the box: behind the head, a line across it, all around it
+    for polygon in (_box(0, 0.31, 0.5, 0.35), _box(0, 0.5, 1, 0.5001), _box(0.2, 0.5, 0.21, 0.51), _box(0, 0, 1, 0.97),
+                    [(0, 0), (1, 0.8), (0, 0.9)]):
+        assert public not in _lost_and_found({"private"}, polygon, first=1.0)
+        assert public in _lost_and_found((), polygon, first=1.0) or polygon == _box(0, 0, 1, 0.97)
+
+
+def test_what_a_box_touches():
+    def meets(polygon, box=(0.4, 0.4, 0.6, 0.6), margin=0.02):
+        return touches(parse_zones([{"name": "z", "polygon": polygon}])[0], box, margin)
+
+    assert meets(_box(0, 0, 1, 1)) and meets(_box(0.45, 0.45, 0.5, 0.5)) and meets(_box(0.61, 0.4, 0.9, 0.6))
+    assert not meets([(0.3, 0.45), (0.45, 0.3), (0.3, 0.3)]) and meets([(0.3, 0.6), (0.6, 0.3), (0.3, 0.3)])
+    assert not meets(_box(0.63, 0, 1, 1)) and not meets(_box(0, 0, 1, 0.37)) and not meets(_box(0, 0.63, 1, 1))
+    assert not meets(_box(0, 0, 0.37, 1)) and meets(_box(0, 0, 0.39, 1))
+
+
+def test_the_camera_tells_its_tracker_which_zones_are_protected():
+    cam = CameraAdapter("cam", "n", {"source": "none.mp4", "zones": [
+        {"name": "private", "polygon": _box(0, 0, 0.5, 0.97)}, {"name": "frame", "polygon": _box(0, 0, 1, 1)}]})
+    cam.protected_zones = frozenset({"private"})  # as the node sets it, after the camera was made
+    cam._detector = type("D", (), {"detect": lambda self, frame: [Detection("person", (0.15, 0.3, 0.35, 1.0), 0.9)]})()
+    for i in range(8):
+        cam._process(np.zeros((40, 40, 3), np.uint8), at(i))
+    assert not [e for e in cam._events if e.zone == "frame"]
+    cam.protected_zones = frozenset()
+    for i in range(8, 16):
+        cam._process(np.zeros((40, 40, 3), np.uint8), at(i))
+    assert [e.zone for e in cam._events if e.event_type.endswith("entered")] == ["frame"]
 
 
 @pytest.mark.parametrize("low", [0.9, 0.99, 1.0])
