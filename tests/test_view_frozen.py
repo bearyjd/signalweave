@@ -180,12 +180,12 @@ def test_the_check_is_off_unless_it_is_named():
     assert made("street.mp4", **on)._frozen is None
 
 
-@pytest.mark.parametrize("checks", [["blocked"], ["frozen", "moved"], "frozen", [["frozen"]], None, True])
+@pytest.mark.parametrize("checks", [["covered"], ["frozen", "dark"], "frozen", [["frozen"]], None, True])
 def test_another_word_is_refused_at_the_start_and_the_other_sensors_go_on(caplog, checks):
     cfg = EdgeConfig(node_id="n", adapters=[
         {"type": "camera", "id": "cam", "source": "rtsp://user:secret@camera/1", "view_checks": checks},
         {"type": "sim-weather", "id": "wx"}])
-    with pytest.raises(ValueError, match=re.escape('view_checks must be ["frozen"], or [] for no check')):
+    with pytest.raises(ValueError, match=re.escape('view_checks must be a list of "frozen", "blocked" and "moved"')):
         build_adapters(cfg)
     caplog.clear()
     cam, weather = build_adapters(cfg, strict=False)
