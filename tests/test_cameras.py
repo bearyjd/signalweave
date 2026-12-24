@@ -211,6 +211,16 @@ def test_a_simulator_under_the_name_of_a_real_camera_changes_nothing(core):
     assert expected(camera(core, DAY + HOUR + 60)) == [(stamp(0), stamp(0))]
 
 
+def test_a_real_camera_of_unknown_kind_stays_listed_when_only_a_simulator_has_reports_left(core):
+    health(core, 0)
+    assert camera(core, 300)["kind"] == "unknown"
+    core.delete_events(at(400), "ann", since=stamp(-60), until=stamp(60))
+    health(core, 500, synthetic=True)
+    describe(core, 500, {}, vision=False, vehicles=False, synthetic=True)
+    entry = camera(core, 900)
+    assert entry and not entry["simulated"]
+
+
 def test_an_update_without_news_writes_nothing(core):
     health(core, 0)
     describe(core, 0, {"Porch": SQUARE})

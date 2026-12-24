@@ -218,12 +218,13 @@ def test_the_routes_and_home_assistant_leave_out_the_same_days(served):
     lost = [(midnight - n * D).date().isoformat() for n in (30, 29, 1, 0)]
     s, d = get("/api/summary?days=60&tz=UTC"), get("/api/digest?tz=UTC")
     p, a = get("/api/progress?days=60&tz=UTC"), get("/api/attention")["advisories"]
-    cut = (now - 60 * D).date().isoformat()
-    assert s["incomplete_days"] == [cut, *lost], "the days after the last event are named too"
+    # the period begins in the middle of a day; just after midnight, less than a gap of that day is missing
+    cut = [(now - 60 * D).date().isoformat()] if now - midnight >= timedelta(minutes=15) else []
+    assert s["incomplete_days"] == [*cut, *lost], "the days after the last event are named too"
     assert all(s["arrivals_by_day"][day] == 0 for day in lost)
     assert {s["coverage"]["days"][day]["state"] for day in lost} <= {"not_watched", "unknown"}
-    assert {x["day"] for x in s["anomalies"] if x["status"] == "suppressed_incomplete_data"} == {cut, *lost}
-    assert p["gap_days"] == 4 and sum(p["complete_days_by_weekday"]) == 61 - 5
+    assert {x["day"] for x in s["anomalies"] if x["status"] == "suppressed_incomplete_data"} == {*cut, *lost}
+    assert p["gap_days"] == 3 + len(cut) and sum(p["complete_days_by_weekday"]) == 61 - 4 - len(cut)
     # nobody watched in the last day: that is no quiet day
     assert d["camera_report_hours"] == 0 and d["lines"][0].startswith("Arrivals: not known for the 24 hours")
     assert d["coverage"]["watched_s"] == 0 and d["coverage"]["until"] == d["window"]["end"]

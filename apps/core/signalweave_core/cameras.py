@@ -259,7 +259,9 @@ def update(core: Any, now: datetime) -> None:
             key = named(node, sensor)
             entry = listed.get(key)
             if entry is None or entry["kind"] == "unknown":
-                what = kind(core, node, sensor, _simulated(core, node, sensor))
+                # a real camera stays one, also when its reports were deleted and only a simulator's are left
+                simulated = entry["simulated"] if entry and not entry["simulated"] else _simulated(core, node, sensor)
+                what = kind(core, node, sensor, simulated)
                 if what == "other":
                     listed.pop(key, None)
                     continue
