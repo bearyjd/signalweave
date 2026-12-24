@@ -748,8 +748,8 @@ def keep_version(root, s):
     """The new version runs already. Until `current` is moved, a reboot starts the one before."""
     for release in (s["from"], s["to"]):
         (root / "releases" / release / RAN).touch()
+    point(root, "current", s["to"])  # first: `to` may be what `previous` names, and has to have a name at any moment
     point(root, "previous", s["from"])
-    point(root, "current", s["to"])
     if selected(root, "staged") == s["to"]:
         (root / "staged").unlink()
     note(root, s, state="done", reason=None)

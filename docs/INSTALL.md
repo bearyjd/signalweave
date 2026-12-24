@@ -355,8 +355,8 @@ when it starts, and going back, is then a button.
    (`--also` for each further node; `--vision` as at the install if they have a camera).
 3. In the dashboard, Admin, **Versions**, press **Switch to**. It asks for your password, and for a code if you have a second step. The same card has **Go back to** afterwards.
 
-The node stops for some seconds and starts the new version. If the server gets no event from it within five minutes, the node goes back to the version
-before by itself, and the card says why. Settings, zones and waiting events stay. It does the same if the server cannot be reached
+The node stops for some seconds and starts the new version. If the server gets no event from it within five minutes, or if it stops
+within half a minute after the first one, the node goes back to the version before by itself, and the card says why. Settings, zones and waiting events stay. It does the same if the server cannot be reached
 during that time, so update the server first and switch the nodes when it runs.
 
 A version that keeps its files in another way is not offered there: use the command above. So is every version from before this was

@@ -472,8 +472,11 @@ def whole(root):
 
 @pytest.mark.parametrize("power", [False, True], ids=["kill", "power cut"])
 @pytest.mark.parametrize("does", ["works", "crashes"])
-def test_a_switch_that_is_cut_off_at_any_line_goes_on_and_ends_well(root, monkeypatch, does, power, tmp_path):
+@pytest.mark.parametrize("slot", ["staged", "previous"])
+def test_a_switch_that_is_cut_off_at_any_line_goes_on_and_ends_well(root, monkeypatch, does, power, slot, tmp_path):
     fresh, ends = tmp_path / "fresh", set()
+    if slot == "previous":  # back to the version before
+        (root / "staged").rename(root / "previous")
     shutil.copytree(root, fresh, symlinks=True)
     line = 0
     while True:
@@ -490,7 +493,10 @@ def test_a_switch_that_is_cut_off_at_any_line_goes_on_and_ends_well(root, monkey
                 m.reboot()
                 assert m.running == pi.selected(root, "current")
             m.go()
-            m.check(events)
+            if slot == "staged":
+                m.check(events)
+        links = [pi.selected(root, name) for name in ("current", "previous")]
+        assert slot == "staged" or links == ([NEW, OLD] if m.ended()[0] == "done" else [OLD, NEW]), line
         ends.add(m.ended())
         if not cut:
             break
