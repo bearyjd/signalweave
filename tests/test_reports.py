@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from coverage_site import T0, WIDER, D, H, M, Site, at, stamp
 from signalweave_adapter_vision.sim import SimVision
-from signalweave_analytics import arrivals_by_day, visits_by_day, visits_over_midnight, weekly, zone_counts
+from signalweave_analytics import arrivals_by_day, counted_again, visits_by_day, weekly, zone_counts
 from signalweave_core import CoreService
 from signalweave_core import arrivals as arrivals_module
 from signalweave_core.arrivals import COUNTS, arrivals, coverage_json, periods, totals
@@ -117,7 +117,7 @@ def test_the_report_says_what_the_dashboard_says(site, zone):
     weeks = ask(site, since, until, now, "week", tz)
     assert {k: r["vehicles"] or 0 for k, r in of(days).items()} == seen.daily and sum(seen.daily.values()) > 50
     assert {k: r["vehicles"] or 0 for k, r in of(weeks).items()} == weekly(
-        seen.daily, visits_over_midnight(seen.events, tz))
+        seen.daily, counted_again(seen.events, seen.daily, tz))
     for rows, told in ((days, said["days"]), (weeks, said["weeks"])):
         assert {k: {t: r[t] for t in TIMES} | {"over": r["ended"]} for k, r in of(rows).items()} == told
     assert {r["zone"] for r in days} == {None, *said["zones"]} == {None, "Drive", "Porch"}
@@ -407,8 +407,24 @@ def test_a_visit_over_midnight_is_one_of_each_day_and_one_of_the_week(site, firs
     assert [r["vehicles"] for r in weeks if r["zone"] == "Drive"] == want
     assert sum(r["vehicles"] or 0 for r in weeks if r["zone"] == "Porch") == 1
     seen = arrivals(site.core, at(0), at(now), UTC, False)
-    told = weekly(seen.daily, visits_over_midnight(seen.events, UTC))
+    told = weekly(seen.daily, counted_again(seen.events, seen.daily, UTC))
     assert [told[r["period"]] for r in weeks if r["zone"] is None] == want
+
+
+def test_a_visit_of_many_days_is_one_of_the_week_also_with_days_between(site):
+    """A car that is parked for days and moves now and then: on Tuesday, Wednesday and Friday, then on Monday."""
+    site.running(20 * DAY, "Drive", "Porch")
+    start = (0 - at(0).weekday()) % 7
+    for n, zone in ((1, "Drive"), (2, "Porch"), (4, "Drive"), (7, "Drive")):
+        see(site, "vehicle.entered", (start + n) * DAY + 9, "t1", zone)
+    see(site, "vehicle.entered", (start + 2) * DAY + 10, "t2", "Drive")
+    now = 20 * DAY
+    weeks = ask(site, start, start + 14, now, "week")
+    assert {(r["zone"], n // 3): r["vehicles"] for n, r in enumerate(weeks)} == {
+        (None, 0): 2, ("Drive", 0): 2, ("Porch", 0): 1, (None, 1): 1, ("Drive", 1): 1, ("Porch", 1): 0}
+    seen = arrivals(site.core, at(0), at(now), UTC, False)
+    told = weekly(seen.daily, counted_again(seen.events, seen.daily, UTC))
+    assert [told[r["period"]] for r in weeks if r["zone"] is None] == [2, 1]
 
 
 def test_a_visit_is_not_taken_off_the_week_if_the_day_before_is_not_in_the_figures(site):
@@ -421,20 +437,20 @@ def test_a_visit_is_not_taken_off_the_week_if_the_day_before_is_not_in_the_figur
     see(site, "vehicle.entered", saturday, "t1", "Porch")
     seen = arrivals(site.core, now - D, now, tz, False)
     assert seen.daily["2010-11-07"] == 1 and "2010-11-06" not in seen.daily
-    assert weekly(seen.daily, visits_over_midnight(seen.events, tz)) == {"2010-W44": 1}
-    assert weekly({"2026-12-02": 1}, {"2026-12-02": 1}) == {"2026-W49": 1}
+    assert weekly(seen.daily, counted_again(seen.events, seen.daily, tz)) == {"2010-W44": 1}
 
 
 def test_a_simulator_that_is_restarted_uses_no_number_for_a_visit_at_another_time():
     """Else two visits of one day of UTC are taken for one that goes on past a local midnight."""
     begins, day = {}, datetime(2026, 12, 1, tzinfo=UTC)
-    for start in (day - H, day + 23 * H):
-        cam = SimVision("cam", "n", {"visits_per_day": 1000})
+    for start, seed in ((day - H, 1), (day + 23 * H, 1), (day, 2), (day, 3)):
+        cam = SimVision("cam", "n", {"visits_per_day": 1000, "seed": seed})
         for when in (start, day + 24 * H - timedelta(seconds=1)):
             for e in cam.poll(when):
                 if e.event_type == "vision.vehicle.entered":
-                    begins.setdefault(e.metadata["track_id"], set()).add(e.timestamp)
-    assert len(begins) > 2000 and all(len(times) == 1 for times in begins.values())
+                    begins.setdefault(e.metadata["track_id"], set()).add(
+                        (e.timestamp, e.metadata["category"], e.metadata["color"]))
+    assert len(begins) > 4900 and all(len(times) == 1 for times in begins.values())
 
 
 def test_visits_of_a_simulator_that_was_restarted_do_not_run_together_in_the_week():
@@ -444,7 +460,7 @@ def test_visits_of_a_simulator_that_was_restarted_do_not_run_together_in_the_wee
         events += [e.to_dict() for e in cam.poll(monday + n * D + timedelta(hours=23, minutes=59))]
     for kind in ("vision.vehicle.entered", "vision.vehicle.exited"):
         daily = arrivals_by_day(events, UTC, kind)
-        assert min(daily.values()) > 4 and not visits_over_midnight(events, UTC, kind)
+        assert min(daily.values()) > 4 and not any(counted_again(events, daily, UTC, kind).values())
     again = Counter()
     visits_by_day(events, UTC, again)
     assert not again
