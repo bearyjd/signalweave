@@ -18,7 +18,8 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
-from signalweave_events import format_ts
+from signalweave_core import CoreService
+from signalweave_events import format_ts, make_event
 from signalweave_sim import Scenario, run_scenario
 
 pytestmark = pytest.mark.sqlite_only("each fuzz case copies the seeded SQLite file and snapshots tables via sqlite3")
@@ -117,6 +118,10 @@ ROUTES = [
     ("POST", "/api/cameras/remove", (), ("node", "sensor", "at"), (), "admin"),
     ("POST", "/api/walktests", (), ("node", "sensor"), (), "admin"),
     ("POST", "/api/walktests/stop", (), ("node", "sensor"), (), "admin"),
+    ("POST", "/api/countchecks", (), ("node", "sensor", "zone", "kind"), (), "admin"),
+    ("POST", "/api/countchecks/{check}/taps", (), ("elapsed_ms", "taps", "undo"), ("check",), "admin"),
+    ("POST", "/api/countchecks/{check}/stop", (), ("elapsed_ms", "end_ms", "taps", "undo"), ("check",), "admin"),
+    ("DELETE", "/api/countchecks/{check}", (), (), ("check",), "admin"),
     ("PUT", "/api/retention", (), ("standard", "minimal", "audit", "events", "dry_run", "confirm", "expect",
                                      "as_of"), (), "admin"),
     ("POST", "/api/delete", (), ("confirm", "since", "until", "prefix", "simulated_only"), (),
@@ -298,6 +303,9 @@ SEEDS = [
     ("POST", "/api/attention/maintenance/end", {"node": "node-a", "sensor": "node-a-cam"}),
     ("POST", "/api/walktests", {"node": "node-a", "sensor": "node-a-cam"}),
     ("POST", "/api/walktests/stop", {"node": "node-a", "sensor": "node-a-cam"}),
+    ("POST", "/api/countchecks", {"node": "node-a", "sensor": "node-a-cam", "zone": "driveway", "kind": "person"}),
+    ("POST", "/api/countchecks/CHECK/taps", {"elapsed_ms": 900, "taps": [{"n": 1, "at_ms": 5}], "undo": [2]}),
+    ("POST", "/api/countchecks/CHECK/stop", {"elapsed_ms": 900, "end_ms": 800, "taps": [{"n": 3, "at_ms": 7}]}),
     ("PUT", "/api/retention", {"standard": 120, "audit": 400}),
     ("PUT", "/api/retention", {"standard": 30, "dry_run": True}),
     ("PUT", "/api/retention", {"standard": 30, "audit": 400, "confirm": "retention", "expect": 0,
@@ -311,6 +319,23 @@ SEEDS = [
     ("POST", "/api/privacy/forget", {"since": D0, "until": D1, "sensor": "node-a-sdr", "zone": "driveway"}),
     ("POST", "/api/privacy/forget", {"since": D0, "until": D1, "confirm": "forget", "expect": 3}),
 ]
+
+
+def with_check(path: str, db: str, clients) -> str:
+    """For a count check: the camera reports the zone, and CHECK in the path is a check that was just started."""
+    if "/api/countchecks" not in path:
+        return path
+    e = make_event(sensor_id="node-a-cam", node_id="node-a", event_type="sensor.zones", adapter="t", synthetic=True,
+                   when=datetime.now(timezone.utc), zone="driveway", metadata={"polygon": SQUARE})
+    core = CoreService(db)
+    assert core.ingest(json.dumps(e.to_dict()), datetime.now(timezone.utc)) == "accepted"
+    core.close()
+    if "CHECK" not in path:
+        return path
+    r = clients["admin"].post("/api/countchecks", headers=H, json={
+        "node": "node-a", "sensor": "node-a-cam", "zone": "driveway", "kind": "person"})
+    assert r.status_code == 200, r.text
+    return path.replace("CHECK", r.json()["id"])
 
 
 def fresh(good: dict) -> dict:
@@ -350,6 +375,7 @@ def test_near_valid_bodies(master, tmp_path, seed):
     method, path, good = seed
     db, clients = session(master, tmp_path)
     rng = random.Random(f"{SEED}{method}{path}{sorted(good)}")
+    path = with_check(path, db, clients)
     for _ in range(CALLS):
         body = mutate(rng, fresh(good))
         before = table_dump(db)
@@ -365,7 +391,10 @@ def test_seeds_are_accepted_when_unmutated(master, tmp_path):
     db, clients = session(master, tmp_path)
     ok = 0
     for method, path, good in SEEDS:
-        r, _ = fire(clients["admin"], method, path, {}, fresh(good))
+        r, _ = fire(clients["admin"], method, with_check(path, db, clients), {}, fresh(good))
+        if "/api/countchecks" in path:
+            assert r.status_code == 200, (path, r.text)
+            clients["admin"].delete(f"/api/countchecks/{r.json().get('id') or r.url.path.split('/')[3]}", headers=H)
         assert r.status_code < 500, (path, r.text[:200])
         ok += r.status_code < 300
     assert ok >= 10

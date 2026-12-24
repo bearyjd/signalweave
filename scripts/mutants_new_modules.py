@@ -83,6 +83,10 @@ TARGETS: dict[str, Target] = {
     "walktest": Target("apps/core/signalweave_core/walktest.py",
                        ("tests/test_walktest.py", "tests/test_gaps_walktest.py", "tests/test_setup_checklist.py",
                         "tests/test_coverage_shown.py")),
+    "accuracy": Target("packages/analytics/signalweave_analytics/accuracy.py", ("tests/test_accuracy.py",
+                                                                                 "tests/test_gaps_countcheck.py")),
+    "countcheck": Target("apps/core/signalweave_core/countcheck.py", ("tests/test_countcheck.py",
+                                                                             "tests/test_gaps_countcheck.py")),
     "checklist": Target("apps/core/signalweave_core/checklist.py", ("tests/test_setup_checklist.py",)),
     "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
                               ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
@@ -375,6 +379,20 @@ EQUIVALENT: dict[str, str] = {
         "the delete and the audit row are one transaction and the count was taken before",
     "privacy_surface:_clock:const:0#3": "the branch above takes every step up to a week, so a positive step here is "
                                         "above a week anyway",
+    "accuracy:judge:arith:i - 1#2":
+        "only how many there are is used, and the later taps with the ones after them are as many as with those before",
+    "accuracy:wilson:const:1.0#1":
+        "the end of the range is never above 1 but for rounding, and is not for any tally a check can hold (tested)",
+    "countcheck:CountChecks.start.add:swap:checks.append(check)#1":
+        "the row and the audit record are one transaction: the order is not visible",
+    "countcheck:CountChecks.delete.remove:swap:checks.remove(check)#1":
+        "the row and the audit record are one transaction: the order is not visible",
+    "countcheck:CountChecks.tidy.expire:cmp:parse_ts(c['started']) > now#1":
+        "one that started now is not old, so it never gets here",
+    "countcheck:CountChecks._settle:ret:return False#1": "None is as false as False to the caller",
+    "countcheck:CountChecks._judged:const:1#1":
+        "nothing before the start is judged but the first 5 seconds: any lead above that does",
+    "countcheck:_redrawn:const:64#1": "a zone name is at most 32 characters (ZONE), so the cut never applies",
     "restart_guard:RestartGuard._ok:ret:return False#1": "None (the mutant's value) is as falsy as False",
     "nodecare:<module>:const:4#1": "failed is already the highest rank: 5 keeps the order",
     "nodecare:timeline:const:19#2":

@@ -13,7 +13,7 @@ events are kept by default, no video, and everything works on the site's own net
 | Area | Built and tested in software | Still open |
 |---|---|---|
 | Edge | Supervisor, spool that survives a full or damaged disk (experimental), acknowledgements, TLS, one command to install, update, check and remove a node ([guide](docs/INSTALL.md)), rehearsed on the Pi with simulated sensors | GPS with a fix, cable pull and power cycle, long runs |
-| Camera | Pipeline, masks, zones, tracking, zone editor, walk test | Accuracy. One person was counted live, in one trial; the detection rate and false counts are unmeasured |
+| Camera | Pipeline, masks, zones, tracking, zone editor, walk test, count check (experimental) | Accuracy. One person was counted live, in one trial; the detection rate and false counts are unmeasured |
 | Dashboard | Setup checklist, phone layout, event history and export, needs-attention list, saved alerts, sending them to an address on the site's network ([guide](docs/ALERTS.md)) (experimental) | Sending to a real Home Assistant; mail |
 | Analytics | Typical hours, anomalies, incomplete periods, weekly totals, rain comparison | Weeks of real data; tested on synthetic data only |
 | Server | One-command backup, restore, upgrade and rollback (experimental, SQLite only); separate server and edge | Upgrade with a real edge in the same stack, a host reboot, arm64 |
@@ -27,7 +27,7 @@ The order is a judgement: value to the person running a site first, then what ot
 | 1 | **Alerts outside the dashboard**, on the site's own network | Core sends chosen rules to one HTTP address ([guide](docs/ALERTS.md)) | A saved rule reaches a phone through a real Home Assistant, with the dashboard closed; then mail through a server on the network. See the limits below |
 | 2 | **"Was it watching?" with every count** | Built, experimental (ADR-0029): the dashboard, history, exports, alerts and messages, walk test, radio, metrics and Home Assistant say it. Tested with made-up data; not tried with a running Home Assistant or a real camera that failed | Every count, chart, API answer and export says which part of its period was not watched, and when zones or settings changed |
 | 3 | **Setup and updates from a phone or browser** | Two commands on the server and a [guide](docs/INSTALL.md), with a checklist in the dashboard | A new site gets to its first real event, and to a new version and back, without a terminal after the first install |
-| 4 | **Count check** | The walk test shows that a zone sees someone; it compares nothing | A person tallies passes by hand, and the dashboard shows hits, misses and false counts for that camera and zone |
+| 4 | **Count check** | Built, experimental (ADR-0030): an admin taps for each one that enters a zone, and the Overview shows hits, misses and false counts. Tested with made-up data; not tried at a real camera | A person tallies passes by hand, and the dashboard shows hits, misses and false counts for that camera and zone |
 | 5 | **Camera view checks**: frozen, blocked or moved | A camera that stops sending pictures is reported. One that repeats the same picture, is covered or was moved is not | Each fault is reported as a health problem, and the affected counts are marked (item 2). Masks and zones are never changed by themselves |
 | 6 | **Line crossing with direction** | Zones, and the way a track moved in the picture (left, right, up, down) | A line drawn in the editor counts in and out, and turning back on it counts as neither |
 | 7 | **Daily and weekly CSV reports** | Exports hold raw events | A download with totals per zone and period, the time zone and the coverage (item 2) |
@@ -72,6 +72,9 @@ consenting test devices stay separate from the product (ADR-0007).
 - What "deleted" means to a person who deletes data, given backups and journals.
 - Whether the server starts by itself after a reboot, without anyone signing in.
 - Whether damaged edge spools that were set aside are deleted after a time.
+- Count check (ADR-0030), built with these defaults: only admins run one, operators read the results and viewers see nothing of it;
+  only the totals are kept, as long as standard data (90 days), never the single taps; a range is given from 10 judged passes on, and
+  the guide advises 20; a count may come 5 seconds before to 10 seconds after a tap.
 - Whether signed-out people are told of a storage failure, and whether there is a notice page without sign-in.
 - Whether feedback on unusual hours is stored, and which clock decides when a gap needs attention.
 - Whether display names may be typed freely.

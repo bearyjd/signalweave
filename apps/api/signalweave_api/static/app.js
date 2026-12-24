@@ -27,6 +27,10 @@ class SignedOut extends Error { constructor() { super("signed out"); } }
 const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
 const rethrowSignedOut = (e) => { if (e instanceof SignedOut) throw e; };  // for a failure the caller shows itself
 
+// Nothing but the count check is asked for or handed out while a person taps for one (countcheck.js). Treated like
+// SignedOut: whoever asked leaves the page as it is and says nothing.
+class HeldBack extends SignedOut {}
+
 // A newer load of the same view speaks for it, and this one stopped drawing: it says nothing about how current the view is.
 class Superseded extends Error { constructor() { super("a newer load has started"); } }
 
@@ -40,6 +44,7 @@ function refusal(r, body) {
 }
 async function api(path, { as, ...options } = {}) {
   const mine = session, asked = performance.now();
+  if (countHides(path)) throw new HeldBack();
   try {
     const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
@@ -60,6 +65,7 @@ async function api(path, { as, ...options } = {}) {
   } finally {
     // signed out since the request was made: its answer, good or bad, must not reach the next user's page
     if (mine !== session) throw new SignedOut();
+    if (countHides(path)) throw new HeldBack();
   }
 }
 
@@ -807,6 +813,8 @@ async function overview() {
     }
     const walk = await api("/api/walktests");
     if (newest("walk", n)) drawWalk(walk);
+    const counts = await api("/api/countchecks");
+    if (newest("counts", n)) drawCounts(counts, zones);
     const home = await api("/api/presence");
     if (newest("presence", n)) {
       $("#presencecard").hidden = !home.length;
@@ -1630,6 +1638,7 @@ function forget(keepAddress) {
   forgetFirstRun();
   forgetPlaces(keepAddress);
   resetAlerts();
+  resetCount();
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",

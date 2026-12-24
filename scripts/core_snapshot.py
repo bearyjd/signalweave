@@ -118,6 +118,17 @@ def drop_sign_ins(db):
     db.execute("VACUUM")  # and nothing deleted before the copy lingers in its free pages
 
 
+def drop_tallies(db):
+    """The single taps of a count check may not be kept for a day (ADR-0030), and a copy may be. Its result stays."""
+    db.execute("PRAGMA secure_delete=ON")
+    row = db.execute("SELECT value FROM settings WHERE key='countchecks'").fetchone()
+    checks = json.loads(row[0]) if row else []
+    if any("taps" in c for c in checks):
+        db.execute("UPDATE settings SET value=? WHERE key='countchecks'",
+                   (json.dumps([c for c in checks if "taps" not in c], sort_keys=True),))
+        db.commit()
+
+
 def leftovers(*directories: Path) -> list[Path]:
     """Working copies that a killed run left behind. Reported, never deleted: another run may be using one."""
     return sorted({p for d in directories for p in d.glob(STAGING + "*")})
@@ -146,6 +157,8 @@ def snapshot(source: Path, target: Path | None = None, *, accounts: bool = False
                 dest.execute("PRAGMA journal_mode=DELETE")
                 if accounts:
                     drop_sign_ins(dest)
+                else:
+                    drop_tallies(dest)
                 if change:
                     change(dest)
                 if check(dest) != result:

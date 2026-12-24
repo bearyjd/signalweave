@@ -1375,3 +1375,43 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 **Tests it needs.** See the plan: each row of the table of states, each old false zero, a camera dead for 91 days, a viewer who must not be able to tell a mask from a removed zone or from none, both clock changes, a deletion during a request, and that all consumers give the same state for the same period.
 
 **Cost of reversing.** Low for the function and the fields. The setup records stay in the audit log until they expire, and the list is one row that older code ignores. Learning starts to leave out more hours than before, so some typical values may show "learning" again.
+
+### ADR-0030: A count check compares a person's taps with the camera's counts, and the taps do not outlive the result
+
+**Accepted** (2026-12-24), built, experimental: `signalweave_analytics/accuracy.py`, `signalweave_core/countcheck.py`,
+`static/countcheck.js`. Waiting for the owner: the choices marked in ROADMAP.md.
+
+**Context.** Nothing says how many of those who pass a camera are counted. A walk test shows only that a zone sees somebody.
+A person who stands there and taps can tell, but a list of taps is a list of the times at which somebody passed.
+
+**Decision.**
+1. *Rule 1 of matching.* A count belongs to a tap if it is stamped from 5 seconds before to 10 seconds after it: the
+   tracker needs about 2 seconds to report an entry, and people tap a little late. Taps and counts are paired one to one,
+   in order of time. All windows are equally long, so no other pairing finds more hits. A camera's count is a visit as in the site's totals
+   (`zone_counts`): one track is counted once per zone, and motion is no visit. Each result keeps the number of the rule.
+2. *Not everything is judged.* A pass whose window touches time that is not known to have been watched (ADR-0029) is left
+   out, hit or miss. A count without a tap is false only if its whole possible time lies in the check and was watched.
+   There is no result if the node's clock is out by more than 3 seconds, if the zone was redrawn during the check, or if
+   nothing could be judged.
+3. *The phone's clock is not used.* Core stamps the start; the page sends the time since then, and core believes it only
+   while its own clock agrees within 2 seconds. Each tap has a number, so a repeated or late request changes nothing. After
+   2 minutes without contact, or an hour, the check is over.
+4. *The camera's count would steer the person.* Until the result is there, no answer of these routes holds it, and
+   the page that taps asks the server for nothing else. Another screen, or another tab, can still show it.
+5. *The taps are deleted* when the result is fixed: once the camera has reported from after the end, usually within minutes. Without
+   such a report they go 23 hours after the start, and the check has no result. They go at once with the check, with the
+   events of that time (delete, forget) or with the node. A snapshot (`core_snapshot.py`) leaves unfinished checks out. The
+   totals stay as long as standard data, at most 200 results.
+6. *What is said.* "18 of 20 passes counted", never a percentage, a score or "proven". From 10 judged passes on, a 95 % range
+   (Wilson) in words. One place, one time, one person.
+7. *Everything is one row of `settings`*, written under the `audit` lock that deletions hold as well, so none can miss a check.
+
+**Rejected.** Taps stored as events: they would be kept, exported and sent like sensor data. Nearest-first pairing: it can
+find fewer hits. Correcting the node's clock by its reports: an offset cannot be told from a slow delivery. A result while
+the check runs.
+
+**Limits.** Core deletes the taps, so while core is stopped they stay, until its next start. A copy of the database made
+by other means can hold them. Who taps can be wrong; the range covers only chance, and it assumes that passes are independent.
+
+**Cost of reversing.** Low: drop the routes, the page part and the settings row. Changing the rule makes older results
+incomparable, so its number must be raised.

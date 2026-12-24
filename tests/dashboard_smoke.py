@@ -89,7 +89,8 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates, a tick
 LEFTOVERS = """() => [
-  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
+  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
+      "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
@@ -97,8 +98,8 @@ LEFTOVERS = """() => [
       "watchgone", "watchmsg", "histwatched", "histtitle", "histstatus", "histnote", "histrows", "histmsg",
       "histtype", "histzone", "histnode", "histsensor", "loaderror"]
       .filter((id) => document.getElementById(id).textContent),
-  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
-                                   + "#maintenancetools, #setupcard, .admin")]
+  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #countbox, "
+                                   + "#previewcard, #maintenancetools, #setupcard, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.textContent.slice(0, 40))),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
@@ -2216,6 +2217,86 @@ def zone_presets_and_walk_test(page, tab, role: str) -> None:
         not_run("walk test: a real start and stop", "SW_WRITE_TESTS is not set (it writes an audit record)")
 
 
+COUNT_DONE = {"id": "aa", "node_id": "edge-1", "sensor_id": "cam", "zone": "Porch", "kind": "person", "by": "me",
+              "started": "2026-12-24T14:00:00Z", "ended": "2026-12-24T14:20:00Z", "state": "done", "reason": None,
+              "passes": 20, "hits": 18, "misses": 2, "false": 1, "not_judged": 0, "close": 0, "range": [69, 98],
+              "watched_s": 1200, "redrawn": None, "simulated": False, "rule": 1, "experimental": True}
+
+
+def count_check(page, tab, role: str) -> None:
+    """The count check (ADR-0030). The results are made up here. With SW_WRITE_TESTS a whole check is made on the
+    server at phone width, from the start to the deletion; only core can work its result out, so that part is in
+    tests/dashboard_states.py."""
+    if role != "admin":
+        refused = [page.request.get(URL + "/api/countchecks").status,
+                   page.request.post(URL + "/api/countchecks", data={}, headers={"x-signalweave": "1"}).status]
+        check(f"count check ({role}): refused and not shown", refused == [403, 403]
+              and page.locator("#countbox").is_hidden(), refused)
+        return
+    bad = "<img src=x onerror=window.pwned=1>"
+    void = {**{k: v for k, v in COUNT_DONE.items() if k not in ("hits", "misses", "false", "range")},
+            "id": "bb", "state": "void", "reason": "clock", "zone": bad, "by": bad}
+    more = [{**COUNT_DONE, "id": f"c{i}"} for i in range(5)]
+    page.route("**/api/countchecks", lambda r: r.fulfill(content_type="application/json", body=json.dumps(
+        {"checks": [COUNT_DONE, void, *more], "note": "Experimental. A note."})))
+    tab("Activity")
+    with page.expect_response("**/api/countchecks"):
+        tab("Overview")
+    box = page.locator("#countlist")
+    expect(box).to_contain_text("18 of 20 passes counted, 2 missed, 1 false count in 20 min.")
+    said = box.inner_text()
+    check("count check: a result is passes, a range in words and its limits, never a percentage",
+          "between about 69 and 98 of 100" in said and "One place, one time" in said and "%" not in said, said[:400])
+    check("count check: without a result the reason is told, and text from the server is shown as text",
+          "No result: a clock was wrong" in said and page.locator("#countlist img").count() == 0
+          and not page.evaluate("window.pwned"))
+    check("count check: the older ones are folded away", page.locator("#countlist details .countcheck").count() == 2
+          and page.locator("#countlist summary").inner_text() == "2 older")
+    check("count check: labelled experimental", "experimental" in page.inner_text("#countbox h3").lower())
+    page.unroute("**/api/countchecks")
+    if not WRITE:
+        not_run("count check: a whole one on a phone", "SW_WRITE_TESTS is not set (it writes an audit record)")
+        return
+    size = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 844})
+    tab("Activity")
+    with page.expect_response("**/api/countchecks"):
+        tab("Overview")
+    page.click("#countstart")
+    page.wait_for_selector(".tallytap")
+    asked: list[str] = []
+    page.on("request", lambda r: asked.append(r.url[len(URL):]))
+    for _ in range(3):
+        page.click(".tallytap")
+    page.click(".tallyrow button:text-is('Undo last')")
+    page.keyboard.press("Space")
+    expect(page.locator(".tallycount")).to_have_text("3 tapped")
+    snapshot(page, "count-tapping")
+    with page.expect_response(lambda r: r.url.endswith("/taps")) as sent:
+        pass
+    while not sent.value.json()["passes"]:  # the first one goes out at once, before a tap
+        with page.expect_response(lambda r: r.url.endswith("/taps")) as sent:
+            pass
+    check("count check: the server has every tap once", sent.value.json() == {
+        "state": "running", "taken": True, "passes": 3}, sent.value.text())
+    others = [a for a in asked if not a.startswith("/api/countchecks/")]
+    check("count check: the page asks for nothing else meanwhile", not others, others)
+    page.click(".tallyrow button:text-is('Stop')")
+    expect(page.locator("#countmsg")).to_contain_text("Stopped with 3 passes.")
+    expect(box).to_contain_text("3 passes tapped. Waiting for what the camera counted")
+    over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+    check("count check: the card fits a phone", over <= 0, over)
+    page.locator("#countbox").scroll_into_view_if_needed()
+    snapshot(page, "count-card")
+    page.once("dialog", lambda d: d.accept())
+    page.locator("#countlist button:text-is('Delete')").first.click()
+    expect(box).not_to_contain_text("3 passes tapped")
+    check("count check: it can be deleted", True)
+    page.set_viewport_size(size)
+    tab("Activity")
+    tab("Overview")
+
+
 def analytics_cards(page, tab, role: str) -> None:
     """The 24-hour digest card and the 7x24 baseline grid say what the API says, for each data source the page offers;
     the grid is readable without colour (a number or ? in every cell) and walks with the arrow keys."""
@@ -2689,6 +2770,7 @@ def main() -> None:
         preview_editor(page, tab, signed_out)
         overlay_and_suggestions(page, tab, signed_out, bad_responses)
         zone_presets_and_walk_test(page, tab, "admin")
+        count_check(page, tab, "admin")
 
         tab("Activity")
         if arrivals:

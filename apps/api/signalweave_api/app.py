@@ -66,6 +66,9 @@ from signalweave_core.attention import (
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.cameras import OPERATOR_TYPES
 from signalweave_core.checklist import checklist
+from signalweave_core.countcheck import KINDS as COUNT_KINDS
+from signalweave_core.countcheck import NOTE as COUNT_NOTE
+from signalweave_core.countcheck import Busy, CountChecks, NotYours
 from signalweave_core.coverage import Scope, coverage
 from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
@@ -1020,6 +1023,50 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def walktest_stop(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         node, sensor = camera_of(body)
         return {"stopped": WalkTests(c).stop(node, sensor, reference(c), who["name"])}
+
+    # -- count checks (ADR-0030): none of these answers says what the camera counted while a check runs -------------
+    def count_change(change):
+        try:
+            return change()
+        except KeyError:
+            raise HTTPException(404, "no such count check") from None
+        except NotYours:
+            raise HTTPException(403, "only the person who started a count check can tap for it") from None
+        except Busy as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/countchecks")
+    def countchecks(who=Depends(operator), c: CoreService = Depends(core)):
+        return {"checks": CountChecks(c).results(now(), walk_reported(c)), "note": COUNT_NOTE}
+
+    @app.post("/api/countchecks")
+    def countcheck_start(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = camera_of(body)
+        zone_name, kind = body.get("zone"), body.get("kind")
+        if not isinstance(zone_name, str) or kind not in tuple(COUNT_KINDS):
+            raise HTTPException(422, "zone must be a zone, and kind one of " + ", ".join(COUNT_KINDS))
+        if zone_name not in walk_reported(c, certain_zones(c, node, [sensor])).get((node, sensor), ()):
+            raise HTTPException(404, "that camera does not report this zone")
+        if c.latest_sensor_adapters().get((node, sensor), {}).get("metadata", {}).get("vehicle_events") is False:
+            raise HTTPException(409, "This camera only sees motion, so it counts nothing yet. Switch its detector on.")
+        return count_change(lambda: CountChecks(c).start(node, sensor, zone_name, kind, now(), who["name"]))
+
+    @app.post("/api/countchecks/{check_id}/taps")
+    def countcheck_taps(check_id: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Every 5 s, also without taps: `{elapsed_ms, taps: [{n, at_ms}], undo: [n]}`. Sending it again is harmless."""
+        return count_change(lambda: CountChecks(c).contact(check_id, body, now(), who["name"]))
+
+    @app.post("/api/countchecks/{check_id}/stop")
+    def countcheck_stop(check_id: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """The same body with the last taps, and `end_ms`, when it stopped; or `{}`: it ended at the last contact."""
+        return count_change(lambda: CountChecks(c).stop(check_id, body, now(), who["name"]))
+
+    @app.delete("/api/countchecks/{check_id}")
+    def countcheck_delete(check_id: str, who=Depends(admin), c: CoreService = Depends(core)):
+        count_change(lambda: CountChecks(c).delete(check_id, now(), who["name"]))
+        return {"deleted": True}
 
     @app.get("/api/rf")
     def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),

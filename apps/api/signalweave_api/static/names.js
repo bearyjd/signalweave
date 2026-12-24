@@ -114,6 +114,9 @@ const NAMES = {
     "retention.sweep": "Removed data past its age limit",
     "restore.carried": "Took over events stored since the backup",
     "sensor.setup": "A camera's zones or software changed",
+    "countcheck.started": "Started a count check",
+    "countcheck.stopped": "Stopped a count check",
+    "countcheck.deleted": "Deleted a count check",
     "walktest.started": "Started a walk test",
     "walktest.stopped": "Stopped a walk test"
   },

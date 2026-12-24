@@ -144,7 +144,14 @@
         <p id="zonemsg" class="muted"></p>
       </div>
       <div id="walkbox" hidden><h3>Walk test <span class="muted">(experimental)</span></h3>
-        <p class="muted" id="walknote"></p><div id="walklist"></div><p id="walkmsg" class="muted"></p></div></div>
+        <p class="muted" id="walknote"></p><div id="walklist"></div><p id="walkmsg" class="muted"></p></div>
+      <div id="countbox" hidden><h3>Count check <span class="muted">(experimental)</span></h3>
+        <p class="muted">Does the camera count everybody? Watch one zone yourself and tap for each one that enters it. At least 20 passes make a useful result. Do one by day and another in poor light.</p>
+        <div id="counttools" class="row" hidden><label>Zone <select id="countplace"></select></label>
+          <label>Count <select id="countkind"><option value="person">people</option><option value="vehicle">vehicles</option>
+            <option value="animal">animals</option><option value="package">packages</option></select></label>
+          <button id="countstart" type="button">Start count check</button></div>
+        <p id="countmsg" role="status"></p><div id="countlist"></div><p id="countnote" class="muted"></p></div></div>
     <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
       <ul id="privacy" aria-labelledby="privacytitle"></ul>
       <p class="muted">Computed from this server's own settings. Retention is applied by a sweep, so data can outlive its limit by a short while.</p></div>
@@ -274,6 +281,7 @@
 <script src="/static/places.js"></script>
 <script src="/static/names.js"></script>
 <script src="/static/coverage.js"></script>
+<script src="/static/countcheck.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

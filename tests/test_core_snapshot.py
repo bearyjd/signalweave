@@ -52,6 +52,21 @@ def test_roundtrip(files, tmp_path):
     core.close()
 
 
+def test_a_copy_has_no_single_taps_of_a_count_check(files):
+    """They may not be kept for a day, and a copy may be. The results are kept."""
+    mod, source, target = files
+    done = {"id": "aa", "passes": 3, "hits": 3}
+    open_ = {"id": "bb", "contact": "2026-12-24T00:00:00Z", "taps": {"1": 654321, "2": None}}
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("INSERT INTO settings VALUES ('countchecks', ?)", (json.dumps([done, open_]),))
+        db.commit()
+    assert b"654321" in source.read_bytes()
+    mod.snapshot(source, target)
+    with closing(sqlite3.connect(target)) as db:
+        assert json.loads(db.execute("SELECT value FROM settings WHERE key='countchecks'").fetchone()[0]) == [done]
+    assert b"654321" not in target.read_bytes() and b"654321" in source.read_bytes()
+
+
 @pytest.mark.parametrize("damage", ["UPDATE audit SET kind='other'", "DELETE FROM rollup_weather",
                                      "DROP TABLE presence_withdrawals", "DELETE FROM settings"])
 def test_refuse_inconsistent_copy(files, damage):
