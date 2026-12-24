@@ -33,7 +33,7 @@ from signalweave_sdk import Capabilities, SensorAdapter, not_after, seconds_sinc
 from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
 from .tracker import Tracker, Transition
-from .zones import apply_masks, parse_zones
+from .zones import Blackout, parse_zones
 
 FRAME_STALE_S = 10.0
 MAX_FPS = 8.0  # see docs/HARDWARE.md for what it costs on a Pi 5
@@ -168,6 +168,7 @@ class CameraAdapter(SensorAdapter):
     def __init__(self, *a, detector=None, **kw):
         super().__init__(*a, **kw)
         self.masks = parse_zones(self.config.get("masks", []))
+        self._blackout = Blackout()
         zones = parse_zones(self.config.get("zones", [{"name": "frame",
                                                        "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}]))
         self.tracker = Tracker(zones, min_hits=int(self.config.get("min_hits", 3)),
@@ -375,7 +376,7 @@ class CameraAdapter(SensorAdapter):
                 self._detector = self._make_detector()
 
     def _process(self, frame, when: datetime, cancel: threading.Event | None = None) -> None:
-        masked = apply_masks(frame, self.masks)
+        masked = self._blackout(frame, self.masks)
         # a file is processed a frame a tick, however long the tick: its frames count, they are not timed
         timed = getattr(self._detector, "wants_time", False) and self._is_live()
         detections = self._detector.detect(masked, when=when) if timed else self._detector.detect(masked)
