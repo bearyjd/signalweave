@@ -792,7 +792,7 @@ enrollments = "/data/enrollments.json" # python -m signalweave_adapter_env.prese
 A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and tracked on a thread of its own, at the
 camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped
 with the frame's time. Tracking matches boxes between consecutive detections, so a low `max_fps` misses people who
-move fast, and a higher one costs CPU. `min_hits` frames must also span time: they once arrived a second apart, so a track is confirmed (and a zone
+move fast (also since ADR-0036: the first two boxes of somebody must overlap), and a higher one costs CPU. `min_hits` frames must also span time: they once arrived a second apart, so a track is confirmed (and a zone
 change accepted) only after `min_hits` sightings covering at least `(min_hits - 1) * hit_period_s` seconds
 (default `hit_period_s = 1`, 90% of it allowed for timing jitter: about 1.8 s for `min_hits = 3`), whatever the
 frame rate. That also means something in view for under that time is not reported, which at 8 fps is more than

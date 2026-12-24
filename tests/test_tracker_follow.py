@@ -1,0 +1,250 @@
+"""A track goes on where its own speed takes it (ADR-0036). Made-up tracks only: nothing here says how well a real
+camera counts. The whole comparison is `scripts/tracker_cases.py`; a small part of it runs here."""
+import importlib.util
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("numpy")
+pytest.importorskip("cv2")
+
+from coverage_site import Site
+from signalweave_adapter_vision import tracker
+from signalweave_adapter_vision.camera import CameraAdapter
+from signalweave_adapter_vision.detector import Detection
+from signalweave_adapter_vision.tracker import Tracker
+from signalweave_adapter_vision.zones import parse_zones
+from signalweave_core.service import CoreService
+
+spec = importlib.util.spec_from_file_location(
+    "tracker_cases", Path(__file__).resolve().parent.parent / "scripts/tracker_cases.py")
+tc = importlib.util.module_from_spec(spec)
+sys.modules["tracker_cases"] = tc
+spec.loader.exec_module(tc)
+
+ZONE = {"name": "frame", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+
+def at(s):
+    return tc.T0 + timedelta(seconds=s)
+
+
+def person(x, y=0.9, kind="person", w=0.1):
+    return Detection(kind, (x, y - 0.4, x + w, y), 0.9)
+
+
+def follow(*seen):
+    """A tracker that saw one person at each (time, x)."""
+    tr = Tracker(parse_zones([ZONE]))
+    for t, x in seen:
+        tr.update([person(x)], at(t))
+    return tr
+
+
+WALK = [(i / 8, 0.1 + 0.05 * i) for i in range(5)]  # 0.4 of the picture a second; last seen at 0.5 s and x = 0.3
+
+
+def test_one_missed_picture_does_not_lose_somebody_who_walks_sideways():
+    tr = follow(*WALK)
+    first = tr.tracks[0].track_id
+    tr.update([], at(0.625))
+    tr.update([person(0.4)], at(0.75))  # a whole box further on: nothing overlaps the last box
+    assert [t.track_id for t in tr.tracks] == [first] and tr.tracks[0].hits == 6
+
+
+@pytest.mark.parametrize("later, x, same", [
+    (1.0, 0.7, True), (1.5, 0.7, True),  # moved on by one second's walk, and not by more
+    (1.5, 0.78, False), (1.51, 0.7, False),  # nobody is looked for there after a second and a half
+    (1.51, 0.3, True), (4.9, 0.3, True),  # the last box counts for five seconds, as before
+])
+def test_how_far_and_how_long_it_looks_ahead(later, x, same):
+    tr = follow(*WALK)
+    tr.update([person(x)], at(0.5 + later))
+    assert (len(tr.tracks) == 1) is same
+
+
+def test_the_overlap_that_is_needed_is_the_same_ahead_as_at_the_last_box():
+    for x, same in ((0.7 + 0.0665, True), (0.7 + 0.0667, False)):  # two thirds of the width: an overlap of 0.2
+        tr = follow(*WALK)
+        tr.update([person(x)], at(1.5))
+        assert (len(tr.tracks) == 1) is same, x
+
+
+def test_the_speed_is_the_mean_of_the_old_one_and_the_last_step_both_ways():
+    tr = Tracker([])
+    for t, x, y in ((0, 0.1, 0.5), (0.5, 0.15, 0.52), (1, 0.15, 0.56)):
+        tr.update([person(x, y)], at(t))
+    assert tr.tracks[0].speed == pytest.approx((0.05, 0.06))
+    tr = Tracker([])
+    tr.update([person(0.1)], at(0))
+    assert tr.tracks[0].speed is None  # one sighting says nothing
+    tr.update([person(0.1, w=0.12)], at(0.5))  # the middle counts, not one side
+    assert tr.tracks[0].speed == pytest.approx((0.02, 0))
+
+
+def test_two_pictures_at_almost_the_same_time_or_a_clock_set_back_give_no_speed():
+    tr = follow((0, 0.1), (0.019, 0.12))
+    assert tr.tracks[0].speed is None and tr.tracks[0].box[0] == 0.12
+    assert follow((0, 0.1), (0.02, 0.12)).tracks[0].speed == pytest.approx((1.0, 0))
+    for back in (0.3, 30):
+        tr = follow(*WALK)
+        was = tr.tracks[0].speed
+        tr.update([person(0.35)], at(0.5 - back))
+        assert tr.tracks[0].speed == was and len(tr.tracks) == 1  # goes on with the speed it had
+        tr.update([person(0.45)], at(0.75 - back))
+        assert len(tr.tracks) == 1
+
+
+def test_two_who_meet_at_the_same_height_are_not_swapped():
+    for cls, ways in ((tc.Before, ["stationary", "stationary"]), (Tracker, ["left", "right"])):
+        tr, out = cls(parse_zones([ZONE])), []
+        for i in range(33):
+            a, b = 0.05 + 0.025 * i, 0.86 - 0.025 * i
+            out += tr.update([person(a), person(b)], at(i / 8))
+        out += tr.update([], at(20))
+        assert [m.action for m in out] == ["entered", "entered", "exited", "exited"]
+        assert sorted(m.direction for m in out[2:]) == ways, cls
+
+
+def test_a_person_ahead_does_not_take_over_a_car_or_a_track_that_is_still_seen():
+    tr = follow(*WALK)
+    first = tr.tracks[0].track_id
+    tr.update([person(0.4, kind="vehicle")], at(0.75))
+    assert len(tr.tracks) == 2
+    tr = follow(*WALK)
+    tr.update([person(0.42), person(0.35)], at(0.625))  # the walker is where expected; the other is somebody new
+    assert {t.box[0]: t.track_id == first or t.hits > 1 for t in tr.tracks} == {0.35: True, 0.42: False}
+
+
+def test_it_looks_ahead_upwards_and_downwards_too():
+    for sign in (1, -1):
+        tr = Tracker([])
+        for i in range(5):
+            tr.update([Detection("animal", (0.4, 0.5 + sign * 0.05 * i, 0.5, 0.6 + sign * 0.05 * i), 0.9)], at(i / 8))
+        y = 0.5 + sign * 0.3
+        tr.update([Detection("animal", (0.4, y, 0.5, y + 0.1), 0.9)], at(0.75))
+        assert len(tr.tracks) == 1, sign
+
+
+def test_a_track_takes_one_box_and_an_overlap_of_just_the_limit_is_enough():
+    tr = follow((0, 0.1))
+    tr.update([person(0.11), person(0.13)], at(0.125))
+    assert sorted((t.box[0], t.hits) for t in tr.tracks) == [(0.11, 2), (0.13, 1)]
+    a, b = person(0.1), person(0.15)
+    tr = Tracker([], min_iou=tracker.iou(a.box, b.box))
+    tr.update([a], at(0))
+    tr.update([b], at(0.125))
+    assert len(tr.tracks) == 1
+
+
+def test_what_did_not_change_the_clearest_view_the_five_seconds_and_a_clock_set_back_while_hidden():
+    tr = Tracker(parse_zones([ZONE]))
+    for i, (score, color) in enumerate(((0.5, "red"), (0.9, "blue"), (0.4, "white"), (0.9, "green"))):
+        tr.update([Detection("vehicle", (0.1, 0.5, 0.4, 0.8), score, "car", color)], at(i))
+    assert tr.tracks[0].color == "green"
+    assert tr.update([], at(8)) == [] and [m.action for m in tr.update([], at(8.01))] == ["exited"]
+    tr = follow(*[(i / 2, 0.1) for i in range(9)])
+    assert tr.update([], at(-60)) == []
+    [left] = tr.update([], at(-50))
+    assert (left.at, left.dwell_s) == (at(-60), 0)
+    tr = Tracker([], max_age_s=0.5)
+    tr.update([person(0.1)], at(0))
+    tr.update([], at(-60))
+    assert len(tr.tracks) == 1
+
+
+def test_dwell_and_direction_of_a_fast_walker_with_gaps():
+    tr, out = Tracker(parse_zones([ZONE])), []
+    for i in range(20):  # 2.4 s, every third picture is missing
+        out += tr.update([] if i % 3 == 2 else [person(0.02 + 0.046 * i)], at(i / 8))
+    out += tr.update([], at(12))
+    assert [(m.action, m.direction) for m in out] == [("entered", "right"), ("exited", "right")]
+    assert out[0].at == at(15 / 8) and out[1].at == at(19 / 8) and out[1].dwell_s == 0.5
+
+
+def test_the_speed_never_leaves_the_tracker():
+    cam = CameraAdapter("cam", "n", {"source": 0, "zones": [ZONE], "hit_period_s": 0.1}, detector=object())
+    for t, x in WALK:
+        for m in cam.tracker.update([person(x)], at(t)):
+            event = cam._event(m)
+            assert set(event.metadata) == {"track_id", "direction"}
+            assert event.provenance["adapter_version"] == "0.0.2" and "speed" not in repr(event.to_dict())
+    assert cam.tracker.tracks[0].speed and "speed" not in repr(cam.tracker.tracks[0])
+
+
+def test_the_dashboard_is_told_that_the_software_changed():
+    """Every camera said 0.0.1 before. coverage.js says "Counts before and after may differ" for `software`."""
+    site = Site(CoreService(":memory:"))
+    site.running(30, "Porch")
+    site.describe(0, "Porch", version="0.0.1")
+    site.describe(10, "Porch", version=CameraAdapter.adapter_version)
+    site.look(30)
+    assert [c["what"] for c in site.ask(5, 30).changes] == ["software"]
+
+
+# --- the made-up cases ------------------------------------------------------------------------------------------------
+RUNS = 12
+
+
+@pytest.mark.parametrize("name, fps, level, before, now", [  # runs with every count right: at most, at least
+    ("walk_fast", 8, "easy", 8, 11),
+    ("walk_fast", 8, "hard", 4, 9),
+    ("walk_slow", 5, "hard", 9, 12),
+    ("behind_close", 8, "hard", 8, 12),
+    ("pass_at_other_heights", 8, "hard", 9, 12),
+    ("one_stops", 8, "easy", 6, 12),
+    ("hidden_1s", 8, "easy", 3, 12),
+    ("bursts", 8, "hard", 9, 10),
+    ("person_before_parked_car", 5, "hard", 6, 10),
+    ("zones_that_touch", 5, "hard", 5, 10),
+    ("other_just_ahead", 8, "easy", 2, 7),
+    ("false_box_ahead", 8, "easy", 5, 11),
+])
+def test_cases_that_are_better_now(name, fps, level, before, now):
+    was, new = (tc.total(x, name, RUNS, fps, level) for x in (tc.Before, Tracker))
+    assert was.exact <= before and new.exact >= now, (was, new)
+
+
+@pytest.mark.parametrize("fps", [8, 5, 2, 1])
+def test_who_stands_or_walks_towards_the_camera_is_counted_as_before(fps):
+    for name in ("walk_towards", "stand", "stand_where_zones_touch"):
+        was, new = (tc.total(x, name, RUNS, fps, "easy") for x in (tc.Before, Tracker))
+        assert new.exact >= was.exact >= RUNS - 3, (name, was, new)
+
+
+def test_over_all_cases_fewer_are_missed_doubled_and_mixed():
+    was, new = tc.Result(), tc.Result()
+    for name in tc.CASES:  # `run` also checks that every entry has its exit, with a dwell time that is not below 0
+        for level in tc.LEVELS:
+            was.add(tc.total(tc.Before, name, 4, 8, level))
+            new.add(tc.total(Tracker, name, 4, 8, level))
+    assert new.clean > 1.5 * was.clean
+    assert new.missed < 0.6 * was.missed and new.double < 0.6 * was.double and new.mixed < 0.5 * was.mixed
+
+
+def test_the_same_seeds_give_the_same_numbers():
+    assert tc.total(Tracker, "crowd", 3, 8, "hard") == tc.total(Tracker, "crowd", 3, 8, "hard")
+
+
+def test_fifty_tracks_cost_little():
+    """A few milliseconds were measured; the limit is wide, for a busy machine."""
+    import time
+
+    tr, best = Tracker(parse_zones([ZONE])), 9.0
+    for i in range(30):
+        seen = [person(0.09 * (k % 10) + 0.002 * i, 0.5 + 0.1 * (k // 10)) for k in range(50)]
+        began = time.perf_counter()
+        tr.update(seen, at(i / 8))
+        best = min(best, time.perf_counter() - began)
+    assert len(tr.tracks) == 50 and best < 0.05
+
+
+def test_the_script_prints_its_table(capsys):
+    tc.main(["--runs", "2", "--fps", "8", "--level", "easy", "--case", "walk_fast"])
+    assert "walk_fast" in capsys.readouterr().out
+
+
+def test_the_limits_are_those_of_the_adr():
+    assert (tracker.AHEAD_S, tracker.GUESS_S, tracker.MIN_STEP_S) == (1.0, 1.5, 0.02)

@@ -24,6 +24,8 @@ Use this for a shift check, planned downtime or a data removal request. For inst
   covered or frozen camera still reports. *Not watched* means that a camera had a fault, was off, restarted or was silent; the real number may be
   higher. *Not known* means that nothing more was heard, or that the data expired, was deleted or refused, or the node's clock was wrong. Late reports
   can still turn "not known" into "watched".
+- **After the update to camera software 0.0.2, counts can go up**, because fewer people and cars that pass sideways are lost. It does not mean that more
+  came. Compare with the time before only with care, and do a new count check. For that day the dashboard says that the software of the camera changed.
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.
 - **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.

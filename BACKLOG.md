@@ -100,6 +100,12 @@
   that did not move (a static false positive, which fits the vehicle/person detections seen earlier) or people who moved
   less than 0.05 of the frame. Unconfirmed: the real run's per-event data was deleted with the database; rerun
   `pi_quickstart.py --camera` (it now keeps `camera-events.jsonl`) with timed walk-bys and `camera_report.py`.
+  Since ADR-0036 a track is also looked for where its own speed leads, so one missed detection no longer ends it. The first two boxes must still overlap.
+- [ ] Camera: do count checks at a real camera with people who pass sideways, before and after ADR-0036 (camera software 0.0.1 and 0.0.2). Zone counts are
+  expected to go up. Only made-up tracks were tried (`scripts/tracker_cases.py`). Measure the cost with many tracks on a Pi too.
+- [ ] Camera: when the clock is set back by more than a moment while somebody is in a zone, the exit can carry a dwell time below 0, or be missing
+  (found with made-up tracks, `clock_back` in `scripts/tracker_cases.py`; the tracker did so before ADR-0036 too). `Tracker.update` restarts the
+  timers only of tracks that are not seen in that picture.
 - [x] Camera: the detector turns off onnxruntime's idle-thread spinning (2026-12-15, Pi 5, `max_fps` 8, three 60 s runs
   each way: 162% to about 103% of one core at 7.5 fps, 180% to about 116% at 30 fps; median detection 36-38 ms to
   43-45 ms, processed rate unchanged). Dark room; not measured with objects in view.

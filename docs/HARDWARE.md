@@ -55,7 +55,8 @@ for the 30 fps column `exposure_dynamic_framerate` was set to 0 and restored aft
 Why 8 (calculation, not measured): the tracker matches two boxes of one size only if the second has moved less than
 two thirds of the box width. Someone 0.5 m wide walking across at 1.4 m/s needs a detection about every 0.24 s. A cap
 of 5 on a 7.5 fps camera leaves gaps of 0.13 and 0.27 s in turn; 8 leaves 0.13 s. A lower cap saves CPU and misses
-faster movement.
+faster movement. Since ADR-0036 this holds for the first two detections of somebody only: after that the tracker also
+looks where the person's own speed leads.
 
 The first try without spinning, at `max_fps = 5`, took 68 to 74% of a core instead of 109 to 116%, and a detection 40
 to 47 ms instead of 36 to 38 ms.

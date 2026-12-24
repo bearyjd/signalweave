@@ -137,11 +137,22 @@ TARGETS: dict[str, Target] = {
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py", ("tests/test_view_frozen.py",)),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py", ("tests/test_view_frozen.py",),
                           ("_new_frozen", "_look")),
+    "tracker": Target("adapters/vision/signalweave_adapter_vision/tracker.py",
+                      ("tests/test_tracker_follow.py", "tests/test_vision.py", "tests/test_review_correctness.py"),
+                      ("ahead", "move", "_pairs", "update")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "tracker:Track.move:arith:k + 2#1":
+        "a box has four numbers, so k - 2 counted from the end is the same one",
+    "tracker:Track.move:arith:k + 2#2":
+        "a box has four numbers, so k - 2 counted from the end is the same one",
+    "tracker:Tracker._pairs:swap:used_t.add(i)#1":
+        "two notes about one pair, in either order",
+    "tracker:Tracker._pairs:swap:used_d.add(j)#1":
+        "a note about a pair and the pair itself, in either order",
     "spans:_touching:const:1#1":
         "looks at one stretch more, which ended before",
     "view:Frozen.__init__:const:0#2":
