@@ -138,16 +138,90 @@ def test_a_guess_is_judged_after_a_quarter_of_a_box_and_by_half_of_the_way():
         None, None, True, False]
 
 
-def test_a_guess_ends_with_the_track_it_is_about():
-    tr = Tracker([], max_age_s=0.2)
-    for t, x in WALK:
-        tr.update([person(x)], at(t))
-    tr.update([person(0.4)], at(0.7))
-    guess = tr.tracks[-1]
-    assert guess.after
-    tr.update([person(0.4)], at(0.71))
-    tr.update([person(0.4)], at(0.72))
-    assert guess.after is None and tr.tracks == [guess]
+def gone_in(later=1.0, zones=(ZONE,), **kw):
+    """One walked to the right for 2 s and was seen last at x = 0.5, at 2 s; `later` seconds of empty pictures."""
+    tr = Tracker(parse_zones(list(zones)), **kw)
+    for i in range(17):
+        tr.update([person(0.1 + 0.025 * i)], at(i / 8))
+    for i in range(1, round(later * 8)):
+        tr.update([], at(2 + i / 8))
+    return tr
+
+
+@pytest.mark.parametrize("step, tracks", [
+    (-0.025, 2),  # comes out and walks back: somebody else
+    (0.025, 1),  # goes on the same way: taken for the same one, as before
+    (0, 1), (0.001, 1), (-0.001, 1),  # stands there: the same one, who stopped
+])
+def test_who_is_where_one_walked_out_of_sight_is_judged_by_what_he_does(step, tracks):
+    tr = gone_in()
+    goes_on(tr, 3, 0.5, step, pictures=10)
+    assert len(tr.tracks) == tracks and all(t.after is None for t in tr.tracks)
+
+
+def test_in_at_a_door_and_out_of_it_are_two_visits_with_their_own_times():
+    tr = gone_in(4.75)
+    first = tr.tracks[0]
+    out = goes_on(tr, 6.75, 0.5, -0.025, pictures=18) + tr.update([], at(30))
+    assert [(m.action, m.track is first, m.direction) for m in out] == [
+        ("exited", True, "right"), ("entered", False, "left"), ("exited", False, "left")]
+    assert out[0].at == at(2) and out[2].at == at(6.75 + 17 / 8)
+
+
+def test_who_stopped_out_of_sight_is_one_visit_also_if_it_is_known_only_after_the_five_seconds():
+    tr = gone_in(4.75)
+    first = tr.tracks[0]
+    assert goes_on(tr, 6.75, 0.5, 0, pictures=12) == []
+    assert tr.tracks == [first] and first.hits == 17 + 12
+
+
+@pytest.mark.parametrize("empty, guess", [(5, False), (6, True)])
+def test_it_is_a_guess_only_after_pictures_without_him_for_most_of_a_second(empty, guess):
+    tr = gone_in((empty + 1) / 8)
+    tr.update([person(0.5)], at(2 + (empty + 1) / 8))
+    assert any(t.after for t in tr.tracks) is guess
+
+
+def test_a_stream_that_stopped_or_a_clock_that_was_set_is_no_absence():
+    for t in (6, -30):
+        tr = gone_in(0)
+        tr.update([person(0.5)], at(t))
+        assert len(tr.tracks) == 1 and tr.tracks[0].after is None
+
+
+def test_who_did_not_walk_is_the_same_one_at_once():
+    tr = Tracker([])
+    for i in range(17):
+        tr.update([person(0.5 + 0.001 * (i % 2))], at(i / 8))
+    for i in range(17, 30):
+        tr.update([], at(i / 8))
+    tr.update([person(0.5)], at(30 / 8))
+    assert len(tr.tracks) == 1
+
+
+def test_the_limits_of_the_guess_at_the_last_box():
+    def judge(seconds, gone, down=0.0, speed=(0.5, 0.0)):
+        old = tracker.Track("person", (0, 0, 0.5, 1), at(0), at(0), speed=speed)
+        t = tracker.Track("person", (gone, down, 0.5 + gone, 1 + down), at(1), at(1), start=(0.0, 0.0, 0.5, 1.0),
+                          after=old, still=True)
+        return t.goes_on(at(1 + seconds))
+
+    assert [judge(0.9, 0), judge(1, 0), judge(0.5, 0.125), judge(0.5, 0.126), judge(0.5, -0.126)] == [
+        None, True, None, True, False]
+    assert judge(0.5, 0, 0.25) is None  # in heights of the box, not in widths
+    assert [judge(0.5, 0, y, (0.0, -0.5)) for y in (0.26, -0.26)] == [False, True]
+
+    assert judge(0.5, 0, 0.26) is False  # neither the same way nor back
+
+    tr = gone_in(0)
+    tr.update([], at(2.7))
+    tr.update([person(0.5)], at(2.8))
+    assert tr.tracks[1].after is tr.tracks[0]  # 0.7 s without him is enough
+
+    def brisk(speed):
+        return tracker.Track("person", (0, 0, 0.5, 1), at(0), at(0), speed=speed).brisk()
+    assert [brisk(v) for v in (None, (0.125, 0.25), (0.126, 0), (-0.126, 0), (0, 0.26), (0, -0.26))] == [
+        False, False, True, True, True, True]
 
 
 def test_while_one_is_perhaps_found_again_the_next_in_the_row_does_not_become_him():
@@ -296,6 +370,9 @@ RUNS = 12
     ("other_just_ahead", 8, "easy", 2, 11),
     ("other_just_ahead_soon", 8, "easy", 4, 10),
     ("false_box_ahead", 8, "easy", 5, 11),
+    ("door_1s", 8, "hard", 1, 10),
+    ("door_2.5s", 8, "hard", 1, 10),
+    ("door_4s", 8, "easy", 1, 10),
 ])
 def test_cases_that_are_better_now(name, fps, level, before, now):
     was, new = (tc.total(x, name, RUNS, fps, level) for x in (tc.Before, Tracker))
@@ -342,4 +419,5 @@ def test_the_script_prints_its_table(capsys):
 
 
 def test_the_limits_are_those_of_the_adr():
+    assert (tracker.BRISK, tracker.GONE_S, tracker.WAIT_S, tracker.FAR) == (0.25, 0.7, 1.0, 0.25)
     assert (tracker.AHEAD_S, tracker.GUESS_S, tracker.MIN_STEP_S, tracker.PROOF) == (1.0, 1.5, 0.1, 0.25)

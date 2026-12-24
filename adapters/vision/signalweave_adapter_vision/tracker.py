@@ -14,6 +14,10 @@ from .zones import Zone, near
 AHEAD_S = 1.0  # a box is moved on by its speed for at most this long
 GUESS_S = 1.5  # not seen for longer than this: only the last box counts
 MIN_STEP_S = 0.1  # speed is measured over at least this long: a shaking box in quick pictures looks fast
+BRISK = 0.25  # this many box sizes a second is walking on, not swaying
+GONE_S = 0.7  # one who walked, and was not seen for this long, may have gone through a door
+WAIT_S = 1.0  # who then stays at the same place for this long is the same one
+FAR = 0.25  # who moves on by this share of a box is judged by the way
 PROOF = 0.25  # a guess is judged once the object should have gone on by this share of its box
 
 
@@ -27,6 +31,11 @@ def iou(a, b) -> float:
 def _gone(a, b) -> tuple[float, float]:
     """How far the middle of a box went."""
     return (b[0] + b[2] - a[0] - a[2]) / 2, (b[1] + b[3] - a[1] - a[3]) / 2
+
+
+def _in_boxes(way, box) -> tuple[float, float]:
+    """A way in widths and heights of a box, or height would outweigh width."""
+    return way[0] / (box[2] - box[0]), way[1] / (box[3] - box[1])
 
 
 @dataclass(eq=False)
@@ -50,6 +59,7 @@ class Track:
     speed: tuple[float, float] | None = field(default=None, repr=False)  # a second; only to pair boxes, never sent
     mark: tuple[tuple[float, float, float, float], datetime] | None = field(default=None, repr=False)  # speed since
     start: tuple[float, float, float, float] = field(default=(0.0, 0.0, 0.0, 0.0), repr=False)  # its first box
+    still: bool = field(default=False, repr=False)  # found at the last box of `after`, not where that one was going
     after: Track | None = field(default=None, repr=False)  # perhaps the same object as this track: not yet known
 
     def ahead(self, seconds: float) -> tuple[float, float, float, float]:
@@ -72,12 +82,18 @@ class Track:
         if d.score >= self.score:  # keep the attributes from the clearest view
             self.score, self.category, self.color = d.score, d.category, d.color
 
+    def brisk(self) -> bool:
+        return self.speed is not None and max(abs(v) for v in _in_boxes(self.speed, self.box)) > BRISK
+
     def goes_on(self, now: datetime) -> bool | None:
-        """Is this the object of the track `after`, found again where that one's speed led? It is if it also moves on
-        like that. None: too early to say."""
-        size = self.start[2] - self.start[0], self.start[3] - self.start[1]
-        way = [v / s for v, s in zip(self.after.speed, size, strict=True)]  # in boxes, or height would outweigh width
-        gone = [v / s for v, s in zip(_gone(self.start, self.box), size, strict=True)]
+        """Is this the object of the track `after`? Found where that one's speed led: if it also moves on like that.
+        Found at its last box: if it stays there, or leaves the way that one was going; who turns round came out where
+        the other went in. None: too early to say."""
+        way, gone = _in_boxes(self.after.speed, self.start), _in_boxes(_gone(self.start, self.box), self.start)
+        if self.still:
+            if max(abs(v) for v in gone) > FAR:
+                return gone[0] * way[0] + gone[1] * way[1] > 0
+            return True if seconds_since(now, self.first_seen) >= WAIT_S else None
         square, seconds = way[0] ** 2 + way[1] ** 2, seconds_since(now, self.first_seen)
         if square * seconds ** 2 < PROOF ** 2:
             return None
@@ -130,6 +146,7 @@ class Tracker:
         self.min_span_s = max(0, min_hits - 1) * hit_period_s * self.SPAN_SLACK
         self.margin = margin
         self.tracks: list[Track] = []
+        self._looked: datetime | None = None  # the time of the picture before this one
 
     def _zone_of(self, t: Track) -> str | None:
         hit = next((i for i, z in enumerate(self.zones) if z.contains(*t.foot)), None)
@@ -161,9 +178,10 @@ class Tracker:
         steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
         return seen if first_entry or steady else t.zone
 
-    def _pairs(self, detections: list[Detection], now: datetime) -> list[tuple[int, int, bool]]:
-        """Which track goes on with which detection: the best overlap first, each used once. True: only a guess,
-        because nothing but the way it was going speaks for it."""
+    def _pairs(self, detections: list[Detection], now: datetime) -> list[tuple[int, int, str]]:
+        """Which track goes on with which detection: the best overlap first, each used once. And why, if it is only
+        a guess: `ahead`, nothing but the way it was going speaks for it; `still`, it walked, is gone for a while, and
+        somebody is where it was last."""
         found = []
         # who is perhaps found again takes no other box meanwhile: it could be that of the next one in a row
         waiting = {id(t.after) for t in self.tracks if t.after}
@@ -171,6 +189,8 @@ class Tracker:
             if id(t) in waiting:
                 continue
             quiet = seconds_since(now, t.last_seen)
+            # by the pictures without it: a clock that was set ahead, or a stream that stopped, is no absence
+            gone = t.brisk() and seconds_since(self._looked or now, t.last_seen) >= GONE_S
             ahead = t.ahead(min(quiet, AHEAD_S)) if t.speed and quiet <= GUESS_S else None
             for j, d in enumerate(detections):
                 if t.kind == d.kind:
@@ -178,8 +198,9 @@ class Tracker:
                     if ahead:
                         score = max(score, iou(ahead, d.box))
                     if score >= self.min_iou:
-                        found.append((score, i, j, last < self.min_iou and t.after is None))
-        pairs: list[tuple[int, int, bool]] = []
+                        guess = "" if t.after else "ahead" if last < self.min_iou else "still" if gone else ""
+                        found.append((score, i, j, guess))
+        pairs: list[tuple[int, int, str]] = []
         used_t: set[int] = set()
         used_d: set[int] = set()
         for _, i, j, guess in sorted(found, reverse=True):
@@ -193,8 +214,8 @@ class Tracker:
         """A guess becomes the track it was thought to be, or one of its own."""
         for t in [t for t in self.tracks if t.after]:
             old = t.after
-            if old not in self.tracks or seconds_since(now, t.first_seen) > GUESS_S:
-                t.after = None  # the other one is over, or it took too long
+            if seconds_since(now, t.first_seen) > GUESS_S:
+                t.after = None  # it took too long
             elif t.last_seen == now and (same := t.goes_on(now)) is not None:
                 if same:
                     old.see(Detection(t.kind, t.box, t.score, t.category, t.color), now, t.hits)
@@ -203,7 +224,7 @@ class Tracker:
 
     def update(self, detections: list[Detection], now: datetime) -> list[Transition]:
         pairs = self._pairs(detections, now)
-        after = {j: self.tracks[i] for i, j, guess in pairs if guess}
+        after = {j: (self.tracks[i], guess == "still") for i, j, guess in pairs if guess}
         for i, j, guess in pairs:
             if not guess:
                 self.tracks[i].see(detections[j], now)
@@ -213,9 +234,12 @@ class Tracker:
                 t = Track(d.kind, d.box, now, now, d.category, d.color, d.score, mark=(d.box, now), start=d.box)
                 t.origin = t.foot
                 if j in after:
-                    t.after, t.speed = after[j], after[j].speed
+                    t.after, t.still = after[j]
+                    t.speed = None if t.still else t.after.speed
                 self.tracks.append(t)
         self._settle(now)
+        self._looked = now
+        waiting = {id(t.after) for t in self.tracks if t.after}
 
         out: list[Transition] = []
         keep: list[Track] = []
@@ -224,7 +248,7 @@ class Tracker:
             if quiet == float("inf"):  # clock stepped back: restart this track's timers
                 t.last_seen, quiet = now, 0.0
                 t.entered = min(t.entered, now) if t.entered else None
-            expired = quiet > self.max_age_s
+            expired = quiet > self.max_age_s and id(t) not in waiting
             if expired:
                 zone = None
             else:  # only frames that actually show the object count towards a zone change

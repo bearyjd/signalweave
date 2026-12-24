@@ -141,7 +141,7 @@ TARGETS: dict[str, Target] = {
                           ("_new_frozen", "_look")),
     "tracker": Target("adapters/vision/signalweave_adapter_vision/tracker.py",
                       ("tests/test_tracker_follow.py", "tests/test_vision.py", "tests/test_review_correctness.py"),
-                      ("_gone", "ahead", "see", "goes_on", "_pairs", "_settle", "update")),
+                      ("_gone", "_in_boxes", "ahead", "see", "brisk", "goes_on", "_pairs", "_settle", "update")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
