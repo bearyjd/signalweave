@@ -132,8 +132,11 @@ TARGETS: dict[str, Target] = {
                            ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
-    "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_api_tokens.py", "tests/test_api.py"),
-                       ("confirm", "login", "session", "delete_user")),
+    "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
+                                                            "tests/test_api.py"),
+                       ("confirm", "login", "session", "delete_user", "attempt", "set_user", "open_session",
+                        "password_of", "forget_step")),
+    "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",)),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py", ("tests/test_view_frozen.py",)),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py", ("tests/test_view_frozen.py",),
                           ("_new_frozen", "_look")),
@@ -523,10 +526,30 @@ EQUIVALENT: dict[str, str] = {
         "None is no confirmation either",
     "accounts:AuthStore.confirm:swap:db.execute('DELETE FROM failures WHERE key=?', (_name_key(ip, name),))#1":
         "the two delete different rows, in one transaction",
-    "accounts:AuthStore.login:const:32#1":
+    "accounts:AuthStore.open_session:const:32#1":
         "a byte more or less of a random token",
-    "accounts:AuthStore.login:swap:db.execute('DELETE FROM sessions WHERE expires<?', (time.time(),))#1":
-        "the new session is not over, so it does not matter which comes first",
+    "accounts:AuthStore.set_user:drop:db.execute('BEGIN IMMEDIATE')#1":
+        "the first change begins a transaction anyway: only an account made or deleted in that instant matters",
+    "accounts:AuthStore.set_user:swap:db.execute('DELETE FROM code_tries WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.set_user:swap:db.execute('DELETE FROM second_step_started WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.set_user:swap:db.execute('INSERT OR REPLACE INTO users VALUES (?,?,?,?)', (name, rol#1":
+        "different tables, in one transaction",
+    "second_step:<module>:const:20#3":
+        "how many used steps are kept: any number above the three that are taken",
+    "second_step:Wrong.__init__:drop:super().__init__(text)#1":
+        "an exception keeps its first argument as its text without it",
+    "second_step:SecondStep._writing:swap:db.execute('PRAGMA secure_delete=ON')#1":
+        "the pragma holds for the connection, inside a transaction or not",
+    "second_step:SecondStep.turning_on:swap:db.execute('INSERT INTO second_step VALUES (?,?,?)', (name, row[0], no#1":
+        "different tables, in one transaction",
+    "second_step:SecondStep.only_session:swap:db.execute('DELETE FROM sessions WHERE name=? AND token_hash<>?', (nam#1":
+        "the two change different rows, in one transaction",
+    "second_step:SecondStep.tidy:swap:db.execute('DELETE FROM code_tries WHERE at<? OR at>?', (now - max((s #1":
+        "different tables, in one transaction",
+    "second_step:SecondStep.tidy:swap:db.execute('DELETE FROM second_step_started WHERE abs(at-?)>=?', (now,#1":
+        "different tables, in one transaction",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

@@ -376,6 +376,29 @@ def test_the_count_ends_by_itself_after_a_day(site):
     assert site.login("ada", site.code(key)).status_code == 200
 
 
+def test_five_wrong_codes_hold_for_five_minutes_to_the_second(site):
+    _, key, _ = site.turn_on()
+    for _ in range(5):
+        site.login("ada", site.code(key, 9))
+    site.clock.now += 299
+    assert site.login("ada", site.code(key)).status_code == 429
+    site.clock.now += 1
+    assert site.login("ada", site.code(key)).status_code == 200
+
+
+def test_an_account_that_does_not_exist_has_no_second_step_and_needs_none(site):
+    about = site.second.about("nobody here")
+    assert site.second.state("nobody here") == "off" and not about["on"] and not about["required"]
+
+
+def test_an_account_needs_a_known_role_and_a_password_of_twelve_characters(site):
+    for password, role in ((PW, "owner"), ("x" * 11, "viewer")):
+        with pytest.raises(ValueError):
+            site.auth.set_user("new", password, role)
+    site.auth.set_user("new", "x" * 12, "viewer")
+    assert site.login("new", password="x" * 12).status_code == 200
+
+
 def test_the_owner_is_told_of_many_wrong_codes_and_not_of_a_few(site):
     _, key, _ = site.turn_on()
     for _ in range(3):
@@ -948,6 +971,32 @@ def test_the_file_has_recovery_codes_as_hashes_and_nothing_once_it_is_off(site):
     assert r.status_code == 200
     held = Path(site.file).read_bytes()
     assert raw(key) not in held and not [h for h in old if h in held]
+
+
+def test_a_key_is_overwritten_in_the_file_when_the_account_goes_or_another_phone_comes(site):
+    page, old, codes = site.turn_on()
+    _, theirs, _ = site.turn_on("bob")
+    hashes = [h.encode() for name, h in site.rows("recovery_codes") if name == "ada"]
+    new = page.post("/api/account/second-step", json={"password": PW, "code": site.code(old)}, headers=H).json()["key"]
+    r = page.post("/api/account/second-step/confirm", json={"code": site.code(new)}, headers=H)
+    assert r.status_code == 200, r.text
+    held = Path(site.file).read_bytes()
+    assert raw(new) in held and raw(theirs) in held and raw(old) not in held and not [h for h in hashes if h in held]
+    site.auth.delete_user("bob")
+    held = Path(site.file).read_bytes()
+    assert raw(new) in held and raw(theirs) not in held
+
+
+def test_what_was_never_finished_and_codes_that_were_replaced_are_overwritten_too(site):
+    page, key, _ = site.turn_on()
+    hashes = [h.encode() for _, h in site.rows("recovery_codes")]
+    begun = raw(site.second.begin("vic")["key"])
+    assert begun in Path(site.file).read_bytes()
+    r = page.post("/api/account/recovery-codes", json={"password": PW, "code": site.code(key)}, headers=H)
+    assert r.status_code == 200 and not [h for h in hashes if h in Path(site.file).read_bytes()]
+    site.clock.now += secondstep.SETUP_S
+    site.second.tidy()
+    assert begun not in Path(site.file).read_bytes()
 
 
 # -- copies and other versions -------------------------------------------------------------------------------------
