@@ -462,8 +462,6 @@ EQUIVALENT: dict[str, str] = {
         "the start of the period is a cut anyway",
     "spans:_pieces:cmp:since < t < until#2":
         "the end of the period is a cut anyway",
-    "spans:_touching:const:1#1":
-        "the stretch before ends where the period starts, or sooner, and is left out by its end",
     "spans:_touching:cmp:s.end > start#1":
         "it adds a length of zero",
     "spans:hours_of_week:const:1#1":
