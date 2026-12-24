@@ -127,10 +127,11 @@ URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert"
         "/api/countchecks/{check_id}": "/api/countchecks/0123456789ab",
         "/api/tokens/{token_id}/revoke": "/api/tokens/01234567/revoke",
         "/api/alerts/delivery/rules/{rule_id}": "/api/alerts/delivery/rules/0123456789abcdef"}
-# a body the route cannot accept, so a call that gets past the role check never changes anything
+# what asks for the password again: this is checked before anything else of the body
 ASK_THE_PASSWORD = {("POST", "/api/account/second-step"), ("POST", "/api/account/second-step/off"),
                     ("POST", "/api/account/recovery-codes"), ("PUT", "/api/accounts/second-step-rule"),
                     ("POST", "/api/accounts/second-step-reset")}
+# a body the route cannot accept, so a call that gets past the role check never changes anything
 BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/privacy/consent": {},
           "/api/privacy/consent/clear": {}, "/api/privacy/level": {}, "/api/retention": {"standard": 0},
           "/api/walktests": {}, "/api/walktests/stop": {}, "/api/attention/ignore": {}, "/api/tokens": {},

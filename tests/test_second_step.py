@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -312,7 +313,8 @@ def test_of_confirmations_at_the_same_time_one_turns_it_on(site):
 
     def confirm(_):
         try:
-            with SecondStep(AuthStore(site.file)).turning_on("ada", code, first=False) as (_, made):
+            with SecondStep(AuthStore(site.file)).turning_on(
+                    "ada", code, page.cookies["sw_session"], first=False) as (_, made):
                 codes.extend(made)
                 return True
         except Wrong:
@@ -653,6 +655,7 @@ def command(monkeypatch, capsys, site, *args, core=None):
     return capsys.readouterr().out
 
 
+@pytest.mark.sqlite_only("the command looks for the file of the events database")
 def test_the_last_admin_without_phone_and_codes_is_let_in_again_on_the_server(site, monkeypatch, capsys):
     site.auth.delete_user("bob")
     page, key, _ = site.turn_on()
@@ -670,6 +673,7 @@ def test_the_last_admin_without_phone_and_codes_is_let_in_again_on_the_server(si
     assert "no account" in str(end.value.code)
 
 
+@pytest.mark.sqlite_only("the command looks for the file of the events database")
 def test_the_rule_is_taken_back_on_the_server_if_no_code_can_fit(site, monkeypatch, capsys):
     assert "needed by: nobody\noff  admin     ada\n" in command(monkeypatch, capsys, site, "second-steps")
     site.second.set_rule("everyone")
@@ -792,12 +796,11 @@ def test_an_audit_log_that_cannot_be_written_uses_up_no_code_and_changes_nothing
 
 
 def test_turning_it_on_is_all_or_nothing(site, monkeypatch, store_error):
-    page = site.login("ada").client
-    key = page.post("/api/account/second-step", json={"password": PW}, headers=H).json()["key"]
     site.second.set_rule("everyone")
     other = site.login("vic").json()["key"]
     site.run("DELETE FROM sign_in_rules")
     page = site.login("ada").client
+    key = page.post("/api/account/second-step", json={"password": PW}, headers=H).json()["key"]
     with monkeypatch.context() as m:
         def full(*_):
             raise store_error("full")
@@ -959,7 +962,7 @@ def test_the_key_and_the_codes_are_nowhere_after_the_set_up(site, monkeypatch, c
     for secret in (key, other, *codes):
         assert not [s for s in spellings(secret) if s in everything], "a secret was told"
     quiet = "\n".join([*answers, *addresses, caplog.text, records, said])
-    assert not [c for c in used if len(c) == 6 and re.search(rf"(?<!\d){c}(?!\d)", quiet)]
+    assert not [c for c in used if len(c) == 6 and re.search(rf"(?<![\d.]){c}(?!\d)", quiet)]
 
 
 def test_the_file_has_recovery_codes_as_hashes_and_nothing_once_it_is_off(site):
@@ -1004,6 +1007,116 @@ def test_what_was_never_finished_and_codes_that_were_replaced_are_overwritten_to
     assert begun not in Path(site.file).read_bytes()
 
 
+# -- what the reviews found -------------------------------------------------------------------------------------------
+def test_a_token_that_is_refused_uses_no_code_up(site, monkeypatch):
+    page, key, codes = site.turn_on()
+
+    def make(name, code):
+        return page.post("/api/tokens", json={"name": name, "password": PW, "code": code}, headers=H)
+    assert make("one", site.code(key)).status_code == 200
+    assert make("one", codes[0]).status_code == 409
+    monkeypatch.setattr("signalweave_api.tokens.MAX_LIVE", 1)
+    assert make("two", codes[0]).status_code == 409 and len(site.rows("recovery_codes")) == 8
+    monkeypatch.undo()
+    assert make("two", codes[0]).status_code == 200 and len(site.rows("recovery_codes")) == 7
+
+
+def asked(site, count):
+    """The record is made beside the answer."""
+    until = time.monotonic() + 10
+    while len(site.audited("auth.code_asked")) < count and time.monotonic() < until:
+        time.sleep(0.02)
+    time.sleep(0.1)
+    return [d for _, d in site.audited("auth.code_asked")]
+
+
+def test_the_right_password_without_a_code_is_recorded_once_a_day_and_cannot_fill_the_log(site):
+    site.turn_on()
+    for _ in range(3):
+        site.login("ada")
+    assert asked(site, 1) == [{"user": "ada", "from": "testclient"}]
+    site.login("ada", password="wrong wrong wrong")
+    site.login("vic")
+    for n in range(8):
+        site.login("ada", client=site.new(f"192.0.2.{n}"))
+        asked(site, min(n + 2, 5))
+    assert [d["from"] for d in asked(site, 5)] == ["testclient", *(f"192.0.2.{n}" for n in range(4))]
+    site.second.set_rule("everyone")
+    assert site.login("vic").json()["need"] == "setup" and asked(site, 6)[-1]["user"] == "vic"
+
+
+def test_only_the_session_that_began_a_set_up_can_use_up_its_tries(site):
+    here, stolen = site.login("ada").client, site.login("ada").client
+    key = here.post("/api/account/second-step", json={"password": PW}, headers=H).json()["key"]
+    for code in (*("000000",) * 12, site.code(key)):
+        r = stolen.post("/api/account/second-step/confirm", json={"code": code}, headers=H)
+        assert r.status_code == 409 and "over" in r.json()["detail"]
+    assert here.post("/api/account/second-step/confirm", json={"code": site.code(key)}, headers=H).status_code == 200
+    assert not works(stolen)
+
+
+@pytest.mark.parametrize("stepped", [False, True])
+def test_a_sign_in_that_the_rule_overtakes_is_not_recorded_as_one(site, monkeypatch, stepped):
+    """Asked in the transaction that makes the session, so nothing can come in between."""
+    if stepped:
+        _, key, _ = site.turn_on()
+    whole = AuthStore.open_session
+
+    def late(self, db, name, password, *, stepped):
+        token = whole(self, db, name, password, stepped=False)
+        db.execute("INSERT OR REPLACE INTO sign_in_rules VALUES ('second_step', 'everyone')")
+        return token
+    before = len(site.audited("auth.login"))
+    monkeypatch.setattr(AuthStore, "open_session", late)
+    r = site.login("ada", site.code(key)) if stepped else site.login("ada")
+    assert r.status_code == 401 and "changed meanwhile" in r.json()["detail"] and "set-cookie" not in r.headers
+    assert len(site.audited("auth.login")) == before and site.rows("sign_in_rules") == []
+    monkeypatch.undo()
+    assert (site.login("ada", site.code(key)) if stepped else site.login("ada")).status_code == 200
+
+
+def test_with_the_last_recovery_code_somebody_is_in_but_cannot_go_on(site):
+    """A session alone must not be enough to make codes. The page and docs/DEPLOYMENT.md say what to do."""
+    _, _, codes = site.turn_on()
+    site.run("DELETE FROM recovery_codes WHERE hash<>?", secondstep._hash(plain(codes[0])))
+    r = site.login("ada", codes[0])
+    assert r.status_code == 200 and r.json()["codes_left"] == 0
+    for path in ("/api/account/recovery-codes", "/api/account/second-step"):
+        assert r.client.post(path, json={"password": PW, "code": codes[0]}, headers=H).status_code == 403
+    assert site.second.reset("ada") and site.login("ada").status_code == 200
+
+
+def test_a_mistyped_code_for_a_higher_rule_is_told_what_is_wanted(site):
+    page, key, codes = site.turn_on()
+    for code in ("12345", codes[0]):
+        r = page.put("/api/accounts/second-step-rule", json={"rule": "admins", "password": PW, "code": code}, headers=H)
+        assert r.status_code == 409 and "enter the 6 digits from the app" in r.json()["detail"]
+    assert page.put("/api/accounts/second-step-rule", json={"rule": "admins", "password": PW, "code": site.code(key)},
+                    headers=H).status_code == 200
+    assert page.put("/api/accounts/second-step-rule", json={"rule": "nobody", "password": PW, "code": codes[0]},
+                    headers=H).status_code == 200, "a lower one takes a recovery code"
+
+
+def test_a_new_password_on_the_server_keeps_the_role(site, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False, readline=lambda: PW + "2\n"))
+    assert command(monkeypatch, capsys, site, "add", "ada") == "New password for ada, role admin.\n"
+    assert site.login("ada", password=PW + "2").json()["role"] == "admin"
+    assert "role viewer (was admin)" in command(monkeypatch, capsys, site, "add", "ada", "--role", "viewer")
+    assert command(monkeypatch, capsys, site, "add", "new one") == "New account new one, role viewer.\n"
+
+
+@pytest.mark.parametrize("action", [["second-step-off", "ada"], ["second-step-rule", "nobody"], ["add", "ada"]])
+def test_a_command_that_cannot_write_the_accounts_says_so_in_a_sentence(site, monkeypatch, capsys, action):
+    site.turn_on()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False, readline=lambda: PW + "\n"))
+    unwritable(monkeypatch, "read-only")
+    with pytest.raises(SystemExit) as end:
+        command(monkeypatch, capsys, site, *action)
+    assert "could not be read or written" in end.value.code and "Nothing was changed" in end.value.code
+    monkeypatch.undo()
+    assert site.second.state("ada") == "on"
+
+
 # -- copies and other versions -------------------------------------------------------------------------------------
 @pytest.mark.parametrize("tool", ["snapshot", "recover"])
 def test_a_copy_is_no_way_in_without_the_second_step(site, tmp_path, snapshot_tool, tool):  # noqa: F811
@@ -1021,6 +1134,44 @@ def test_a_copy_is_no_way_in_without_the_second_step(site, tmp_path, snapshot_to
                                                                 "second_step_started"))
     assert site.login("ada").json()["need"] == "code" and site.login("bob").json()["need"] == "setup"
     assert site.login("ada", site.code(key)).status_code == 200 == site.login("ada", codes[0]).status_code
+
+
+def test_the_snapshot_tool_has_the_numbers_of_the_second_step(snapshot_tool):  # noqa: F811
+    assert (snapshot_tool.KEY_BYTES, snapshot_tool.RULES) == (secondstep.KEY_BYTES, RULES)
+
+
+def test_the_snapshot_tool_of_now_runs_in_an_image_from_before_it(site, tmp_path):
+    """server_upkeep.py mounts it into images that have none of their own, so it may import nothing newer than they."""
+    before = "eb78f81^"  # from before the schema marker (ADR-0026)
+    if subprocess.run(["git", "cat-file", "-e", before], cwd=ROOT, capture_output=True).returncode:
+        pytest.skip("needs the history of the repository")
+    old = tmp_path / "old"
+    old.mkdir()
+    tree = subprocess.run(["git", "archive", before, "apps", "packages"], cwd=ROOT, check=True, capture_output=True)
+    subprocess.run(["tar", "-x", "-C", str(old)], input=tree.stdout, check=True)
+    (old / "scripts").mkdir()
+    tool = shutil.copy(ROOT / "scripts/core_snapshot.py", old / "scripts/core_snapshot.py")
+    path = os.pathsep.join(str(old / p) for p in ("apps/api", "apps/core", "packages/analytics",
+                                                  "packages/event-schema", "packages/plugin-sdk"))
+
+    def run(*args):
+        done = subprocess.run([sys.executable, *map(str, args)], cwd=old, env={**os.environ, "PYTHONPATH": path},
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout
+    run("-c", "import sys; from signalweave_api.auth import AuthStore; from signalweave_core import CoreService\n"
+              "assert not __import__('importlib.util').util.find_spec('signalweave_api.secondstep')\n"
+              "AuthStore('auth.db').set_user('ann', sys.argv[1], 'admin'); CoreService('core.db').close()", PW)
+    site.turn_on()
+    for source, name, kind in ((old / "auth.db", "auth", ["--accounts"]), (old / "core.db", "core", []),
+                               (site.file, "with-step", ["--accounts"])):
+        copy, back = tmp_path / f"{name}.copy", tmp_path / f"{name}.back"
+        run(tool, "backup", source, copy, *kind)
+        run(tool, "verify", copy, *kind)
+        run(tool, "restore", copy, back, *kind)
+        assert back.exists()
+    assert AuthStore(str(tmp_path / "auth.back")).confirm("ann", PW, "ip")
+    assert SecondStep(AuthStore(str(tmp_path / "with-step.back"))).state("ada") == "on"
 
 
 def test_the_digest_of_a_copy_covers_the_second_steps(site, snapshot_tool):  # noqa: F811

@@ -190,14 +190,19 @@ function showCodes(codes, after) {
 }
 
 // ---- your own ----
+const NO_CODES = "No recovery code is left. New ones, and a change to another phone, take a code from the app. Without the phone, ask another admin to reset your second step, or have it turned off on the server (docs/DEPLOYMENT.md, Lost phone).";
+const LAST_CODE = "Only one recovery code is left. Without the phone, use it now to change to another phone: signing in again would use it up, and then only an admin or the server can help. With the phone, make new ones.";
+const fewCodes = (left) => (left === 0 ? NO_CODES : left === 1 ? LAST_CODE : left < FEW_CODES ? "Make new recovery codes now, so that you can still get in without the phone." : "");
 async function openOwn(said = "") {
-  const n = ++stepGen, a = await api("/api/account");
+  const n = stepGen, a = await api("/api/account");
   if (n !== stepGen) return;
+  stepGen++;
+  if (me) me.second_step = a.on;  // it may have been changed in another tab
   showStep("home", "Your sign-in");
   codeFields(a.on);
   const lines = [a.on ? `The second step is on since ${when(a.since)}. ${a.codes_left} recovery code${a.codes_left === 1 ? " is" : "s are"} left.`
     : "The second step is off: your password alone signs you in."];
-  if (a.on && a.codes_left < FEW_CODES) lines.push("Make new recovery codes now, so that you can still get in without the phone.");
+  if (a.on) lines.push(fewCodes(a.codes_left) || "If you do not have them on paper, make new ones.");
   if (a.required) lines.push("This server asks for it, so it cannot be turned off.");
   if (a.wrong_codes) lines.push(wrongCodes(a.wrong_codes));
   $("#stepsaid").textContent = lines.join(" ");
@@ -205,6 +210,14 @@ async function openOwn(said = "") {
   $("#stepoff").hidden = !a.on || a.required;
   $("#stepmsg").textContent = said;
 }
+function ownFailed(e, said = "") {
+  if (e instanceof SignedOut) return;
+  stepGen++;
+  showStep("home", "Your sign-in");
+  document.querySelectorAll("#stephome button").forEach((b) => (b.hidden = true));
+  $("#stepmsg").textContent = `${said} Your sign-in could not be loaded: ${e.message}. Close this and open it again.`.trim();
+}
+const ownAgain = (said) => openOwn(said).catch((e) => ownFailed(e, said));  // after a change, which stands either way
 const wrongCodes = (n) => `Somebody who knows your password entered ${n} wrong codes in the last day. If that was not you, have your password changed on the server.`;
 function beginOwn(title, text) {
   askPerson({ title, text, go: "Continue", path: "/api/account/second-step", then: (got) => {
@@ -213,7 +226,7 @@ function beginOwn(title, text) {
       if (!current()) return;
       if (me) me.second_step = true;
       codeFields(true);
-      showCodes(codes, () => openOwn("The second step is on. Your other devices have been signed out."));
+      showCodes(codes, () => ownAgain("The second step is on. Your other devices have been signed out."));
     });
   } });
 }
@@ -234,7 +247,8 @@ function loginNeeds(e, f) {
     $("#loginerror").textContent = first ? "" : e.message;
     return true;
   }
-  if (e.need !== "setup" || !e.key) return false;
+  if (e.need !== "setup") return false;
+  if (!e.key) { askLoginCode(false); return false; }  // it was reset meanwhile: the next try, without a code, gets a key
   const given = { username: f.get("username"), password: f.get("password") };
   stepGen++; $("#loginerror").textContent = "";
   showKey(e, "Set up your second step", async (form, current) => {
@@ -262,7 +276,7 @@ function loginNeeds(e, f) {
 function noteSignIn(got, code) {  // what a person should know right after signing in
   const said = [], left = got.codes_left;
   if (left !== undefined && (left < FEW_CODES || !/^\d{6}$/.test((code ?? "").replace(/[\s-]/g, "")))) {
-    said.push(`${left} recovery code${left === 1 ? " is" : "s are"} left.${left < FEW_CODES ? " Make new ones." : ""}`);
+    said.push(left < 2 ? fewCodes(left) : `${left} recovery codes are left. ${fewCodes(left)}`.trim());
   }
   if (got.wrong_codes) said.push(wrongCodes(got.wrong_codes));
   if (!said.length) return;
@@ -308,29 +322,23 @@ function ruleText(rule, accounts) {
 }
 
 function setUpSecondStep() {
-  const failed = (e) => {
-    if (e instanceof SignedOut) return;
-    showStep("home", "Your sign-in");
-    document.querySelectorAll("#stephome button").forEach((b) => (b.hidden = true));
-    $("#stepmsg").textContent = `This could not be loaded: ${e.message}.`;
-  };
-  $("#mysignin").onclick = () => openOwn().catch(failed);
+  $("#mysignin").onclick = () => openOwn().catch(ownFailed);
   $("#stepon").onclick = () => beginOwn("Turn on the second step", "Enter your password to begin. Have your phone at hand.");
-  $("#stepphone").onclick = () => beginOwn("Change to another phone", "The old phone works until the new one is confirmed. Then its codes and the old recovery codes are void.");
+  $("#stepphone").onclick = () => beginOwn("Change to another phone", "This uses up one code. If you do not finish within 10 minutes, or close this window, the next try takes another one: have the new phone at hand. The old phone works until the new one is confirmed. Then its codes and the old recovery codes are void.");
   $("#stepcodesnew").onclick = () => askPerson({ title: "New recovery codes", text: "You get eight new codes. The old ones stop working.", go: "Make them",
-    path: "/api/account/recovery-codes", then: ({ codes }) => showCodes(codes, () => openOwn("The new recovery codes are ready to use.")) });
+    path: "/api/account/recovery-codes", then: ({ codes }) => showCodes(codes, () => ownAgain("The new recovery codes are ready to use.")) });
   $("#stepoff").onclick = () => askPerson({ title: "Turn off the second step", text: "Then your password alone signs you in. The recovery codes stop working.", go: "Turn it off",
-    path: "/api/account/second-step/off", then: async () => { if (me) me.second_step = false; codeFields(false); await openOwn("The second step is off. Delete SignalWeave from the app."); } });
+    path: "/api/account/second-step/off", then: async () => { if (me) me.second_step = false; codeFields(false); await ownAgain("The second step is off. Delete SignalWeave from the app."); } });
   $("#stepask").onsubmit = (ev) => { ev.preventDefault(); const run = step?.ask; if (run) stepRun(ev.target, (current) => run(ev.target, current)); };
   $("#stepkey").onsubmit = (ev) => { ev.preventDefault(); const run = step?.confirm; if (run) stepRun(ev.target, (current) => run(ev.target, current)); };
   $("#stepkept").onchange = (ev) => { $("#stepdone").disabled = !ev.target.checked; };
-  $("#stepdone").onclick = () => { const after = step?.after; closeStep(); Promise.resolve(after?.()).catch(failed); };
+  $("#stepdone").onclick = () => { const after = step?.after; closeStep(); Promise.resolve(after?.()).catch(ownFailed); };
   $("#stepclose").onclick = closeStep;
   $("#stepbox").oncancel = (ev) => { if (!$("#stepcodes").hidden && !$("#stepkept").checked) ev.preventDefault(); };
   $("#stepbox").onclose = () => {  // also with the Escape key, which a browser does not let a page refuse twice
     const after = step?.after;
     if (step) closeStep();
-    if (after) Promise.resolve(after()).catch(failed);
+    if (after) Promise.resolve(after()).catch(ownFailed);
   };
   $("#loginagain").onclick = () => { $("#login").reset(); askLoginCode(false); $("#loginerror").textContent = ""; $("#login").username.focus(); };
   $("#ruleform").onsubmit = (ev) => {
@@ -338,8 +346,9 @@ function setUpSecondStep() {
     const rule = ev.target.rule.value;
     $("#accountsmsg").textContent = "";
     if (!accountsNow || rule === accountsNow.rule) { $("#accountsmsg").textContent = "Nothing to change: that is the rule now."; return; }
-    if (rule !== "nobody" && !me?.second_step) { $("#accountsmsg").textContent = "Turn on your own second step first, with Your sign-in at the top. That shows that codes fit this server's clock."; return; }
-    askPerson({ title: "Who must have a second step", text: `${ruleText(rule, accountsNow.accounts)} Use a code from the app here, not a recovery code.`, go: "Change it",
+    const order = Object.keys(RULE_WORDS), asksMore = order.includes(accountsNow.rule) && order.indexOf(rule) > order.indexOf(accountsNow.rule);
+    if (asksMore && !me?.second_step) { $("#accountsmsg").textContent = "Turn on your own second step first, with Your sign-in at the top. That shows that codes fit this server's clock."; return; }
+    askPerson({ title: "Who must have a second step", text: `${ruleText(rule, accountsNow.accounts)}${asksMore ? " Use a code from the app here, not a recovery code." : ""}`, go: "Change it",
       method: "PUT", path: "/api/accounts/second-step-rule", body: { rule }, then: () => accountsChanged(`Changed. A second step is asked of ${RULE_WORDS[rule]}.`) });
   };
   addEventListener("pagehide", closeStep);  // the browser may keep the page, to go back to

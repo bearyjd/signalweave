@@ -3189,6 +3189,39 @@ def second_step(page, tab, signed_out: list[bool]) -> None:
     expect(page.locator("#signinnote")).to_contain_text("7 recovery codes are left")
     check("second step: a recovery code signs in too, and the page says how many are left", True)
     page.click("#signinnote button:text-is('Hide')")
+
+    def account(**more) -> None:
+        body = {"name": USER, "on": True, "since": "2026-01-01T00:00:00Z", "required": False, "codes_left": 8,
+                "wrong_codes": 0, **more}
+        page.route("**/api/account", lambda r: r.fulfill(content_type="application/json", body=json.dumps(body)))
+    for left, text in ((0, "ask another admin"), (1, "use it now to change to another phone"), (2, "Make new recovery"),
+                       (8, "If you do not have them on paper")):
+        account(codes_left=left)
+        page.click("#mysignin")
+        expect(page.locator("#stepsaid")).to_contain_text(text)
+        page.click("#stepclose")
+        page.unroute("**/api/account")
+    check("second step: with few codes left the page says what still works", True)
+    page.evaluate("() => { me.second_step = false; codeFields(false); }")  # as if turned on in another tab
+    page.click("#mysignin")
+    expect(page.locator("#stepoff")).to_be_visible()
+    check("second step: opening the window learns what another tab changed", page.evaluate("me.second_step") is True)
+    # turned off, and then the page about it cannot be loaded (both made up)
+    page.route("**/api/account/second-step/off", lambda r: r.fulfill(content_type="application/json",
+                                                                     body='{"on": false}'))
+    page.route("**/api/account", lambda r: r.fulfill(status=500, content_type="application/json",
+                                                     body='{"detail": "made up"}'))
+    page.click("#stepoff")
+    answer(PASSWORD, "123456")
+    expect(said).to_contain_text("could not be loaded")
+    check("second step: a page that does not load after the change does not hide the change",
+          "The second step is off." in said.inner_text() and page.locator("#stepask").is_hidden()
+          and page.locator("#stepclose").is_enabled(), said.inner_text())
+    page.click("#stepclose")
+    page.unroute("**/api/account/second-step/off")
+    page.unroute("**/api/account")
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
     page.wait_for_function("() => Math.abs(clockSkew) < 30000")
     page.evaluate("() => { clockSkew = 7200000; clockAsked = Infinity; document.querySelector('#mysignin').click(); }")
     expect(page.locator("#stepoff")).to_be_visible()
@@ -3241,6 +3274,12 @@ def second_step(page, tab, signed_out: list[bool]) -> None:
               and page.locator("#accounts tr", has_text=VIEWER).locator("button").count() == 0)
         phone_page.fill("#login input[name=username]", VIEWER)
         phone_page.fill("#login input[name=password]", VIEWER_PASSWORD)
+        phone_page.evaluate("() => askLoginCode(true)")  # as it was: the form still asks for a code of the lost phone
+        phone_page.fill("#logincode input", "123456")
+        phone_page.click("#login button")
+        expect(phone_page.locator("#loginerror")).to_contain_text("Start again")
+        check("second step: a sign-in form from before the reset stops asking for a code",
+              phone_page.locator("#logincode").is_hidden())
         phone_page.click("#login button")
         expect(phone_page.locator("#stepkeytext")).to_be_visible()
         check("second step: and sets up a new one", Phone(phone_page.inner_text("#stepkeytext")).key != theirs.key)
@@ -3578,7 +3617,7 @@ def main() -> None:
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
                     (403, "/api/tokens"),  # the wrong password that api_tokens sees refused
                     (403, "/api/account/second-step"), (403, "/api/account/second-step/confirm"),  # by second_step
-                    (409, "/api/accounts/second-step-rule"),
+                    (409, "/api/accounts/second-step-rule"), (500, "/api/account"),
                     (500, "/api/alerts"),  # made up by saved_alerts
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),

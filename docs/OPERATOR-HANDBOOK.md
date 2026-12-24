@@ -106,12 +106,16 @@ From then on, signing in asks for the password and then for the code. So do maki
 
 - **No code fits?** A clock is wrong. The page says so if it can tell. Sign in with a recovery code and have the server's clock put right.
 - **New phone:** **Your sign-in**, **Change to another phone**. It takes a code from the old one, or a recovery code.
-- **Lost phone:** sign in with a recovery code, then do the same. Without codes, another admin resets it (Admin, **Sign-in**, **Reset**): be sure who asks. If there is no other
-  admin: [on the server](DEPLOYMENT.md#lost-phone).
+  If you do not finish within 10 minutes, or close the window, the next try takes another code.
+- **Lost phone:** this takes **two recovery codes**, one to sign in and one to change to another phone. Do it at once. With fewer, another admin resets it (Admin, **Sign-in**, **Reset**):
+  be sure who asks. If there is no other admin: [on the server](DEPLOYMENT.md#lost-phone).
+- **Few codes left, or none on paper?** Make new ones while you have the phone (**Your sign-in**, **New recovery codes**).
 - **Sign out everywhere or Reset?** *Sign out everywhere* ends your sessions, for example after you used somebody else's computer. The phone's codes stay good. For a
   lost phone that is not enough: change to another phone, or have it reset. Both also sign out the other devices. API tokens go on working after each of
   them: an admin revokes them in Admin.
-- **"Somebody who knows your password entered wrong codes"**: if that was not you, have a new password set on the server.
+- **"Somebody who knows your password entered wrong codes"**: if that was not you, have a new password set
+  [on the server](DEPLOYMENT.md#lost-phone).
+- **You are asked for a code and never turned this on?** Somebody knows your password and did. Tell an admin: you need a new password **and** a reset, then turn on your own.
 - **Type a code only into the page you always use.** It does not protect you from a page that only looks like this one.
 
 An admin can ask it of every admin or of everyone: Admin, **Sign-in**. Turn on your own first. Those without one are signed out and set it up when

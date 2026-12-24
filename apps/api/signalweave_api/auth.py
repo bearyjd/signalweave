@@ -7,6 +7,7 @@ import os
 import secrets
 import sqlite3
 import time
+from contextlib import nullcontext
 
 ROLES = ("viewer", "operator", "admin")  # each includes the ones before it
 SESSION_S = 12 * 3600
@@ -63,7 +64,7 @@ class AuthStore:
                 "CREATE TABLE IF NOT EXISTS second_step (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
                 " since REAL NOT NULL);"
                 "CREATE TABLE IF NOT EXISTS second_step_started (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
-                " at REAL NOT NULL, tries INTEGER NOT NULL);"
+                " at REAL NOT NULL, tries INTEGER NOT NULL, session TEXT NOT NULL);"
                 "CREATE TABLE IF NOT EXISTS used_codes (name TEXT NOT NULL, step INTEGER NOT NULL,"
                 " PRIMARY KEY (name, step));"
                 "CREATE TABLE IF NOT EXISTS recovery_codes (name TEXT NOT NULL, hash TEXT NOT NULL,"
@@ -156,11 +157,12 @@ class AuthStore:
         with self._db() as db:
             return self.open_session(db, name, now, stepped=False)
 
-    def session(self, token: str) -> tuple[str, str] | None:
+    def session(self, token: str, db: sqlite3.Connection | None = None) -> tuple[str, str] | None:
         """(name, role) for a live session. Role is read fresh so demotion applies at once. The one place that decides
         whether a session counts: with a second step, or a rule that asks for one, only one that was made with it. So it
-        does not matter who made the others, and when: an older version, or this one before that."""
-        with self._db() as db:
+        does not matter who made the others, and when: an older version, or this one before that. `db`: to ask inside a
+        transaction."""
+        with nullcontext(db) if db else self._db() as db:
             return db.execute(
                 "SELECT u.name, u.role FROM sessions s JOIN users u ON u.name=s.name "
                 "WHERE s.token_hash=? AND s.expires>? "

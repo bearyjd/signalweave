@@ -21,6 +21,7 @@ from signalweave_api.auth import AuthStore
 from signalweave_core import CoreService
 from signalweave_events import format_ts, make_event
 from signalweave_sim import Scenario, run_scenario
+from test_route_roles import ASK_THE_PASSWORD
 
 pytestmark = pytest.mark.sqlite_only("each fuzz case copies the seeded SQLite file and snapshots tables via sqlite3")
 
@@ -417,7 +418,8 @@ def test_non_finite_json_is_a_422_not_a_500(master, tmp_path):
         for raw in NON_FINITE:
             before = table_dump(db)
             r = clients[role].request(method, path, content=raw, headers={**H, "content-type": "application/json"})
-            missing = r.status_code == 403 and "Not confirmed." in r.text  # the password, which these ask for first
+            missing = (r.status_code == 403 and "Not confirmed." in r.text  # the password, which these ask for first
+                       and (method, path) in ASK_THE_PASSWORD)
             none_begun = r.status_code == 409 and path == "/api/account/second-step/confirm"
             assert missing or none_begun or r.status_code in (401, 404, 422), (
                 method, path, raw, r.status_code, r.text[:200])

@@ -185,27 +185,31 @@ class SecondStep:
                    {"n": name, "kept": USED_KEPT})
 
     # -- setting it up ------------------------------------------------------------------------------------
-    def begin(self, name: str) -> dict:
-        """A new key, which voids one that was begun before. What the account has now stays until `turning_on`."""
+    def begin(self, name: str, session: str = "") -> dict:
+        """A new key, which voids one that was begun before. What the account has now stays until `turning_on`, which
+        takes the same `session` (a token): another one, stolen perhaps, cannot use up its tries. None at sign-in."""
         key = secrets.token_bytes(KEY_BYTES)
         with self._writing() as db:
-            db.execute("INSERT OR REPLACE INTO second_step_started VALUES (?,?,?,0)", (name, key, time.time()))
+            db.execute("INSERT OR REPLACE INTO second_step_started VALUES (?,?,?,0,?)",
+                       (name, key, time.time(), session_key(session)))
         return {"key": shown(base64.b32encode(key).decode()), "link": link(name, key)}
 
     @contextmanager
-    def turning_on(self, name: str, given: str, *, first: bool) -> Iterator[tuple[sqlite3.Connection, list[str]]]:
+    def turning_on(self, name: str, given: str, session: str = "", *, first: bool
+                   ) -> Iterator[tuple[sqlite3.Connection, list[str]]]:
         """(the transaction, the new recovery codes) if the code is one of the key that was begun, else Wrong. A begun
         key has few tries of its own, so nobody can use up those of the account here. `first`: only for an account that
         has none yet; to put another in its place takes a code of the one it has."""
         now = time.time()
         with self._writing() as db:
-            if not db.execute("UPDATE second_step_started SET tries=tries+1 WHERE name=? AND tries<? AND abs(at-?)<?",
-                              (name, SETUP_TRIES, now, SETUP_S)).rowcount:
+            if not db.execute("UPDATE second_step_started SET tries=tries+1 WHERE name=? AND session=? AND tries<? "
+                              "AND abs(at-?)<?", (name, session_key(session), SETUP_TRIES, now, SETUP_S)).rowcount:
                 raise Wrong("This set-up is over. Start again, and use the new key.", wait=True)
         with self._writing() as db:
             if first and db.execute("SELECT 1 FROM second_step WHERE name=?", (name,)).fetchone():
                 raise Wrong("This account has a second step now. Sign in again.", wait=True)
-            row = db.execute("SELECT secret FROM second_step_started WHERE name=?", (name,)).fetchone()
+            row = db.execute("SELECT secret FROM second_step_started WHERE name=? AND session=?",
+                             (name, session_key(session))).fetchone()
             step = step_of(row[0], plain(given), time.time()) if row else None
             if step is None:
                 raise Wrong("This code does not fit the key. Use the one that the app shows now, for the key you "

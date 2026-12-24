@@ -493,13 +493,16 @@ After the password the page asks for a code from an authenticator app on the pho
 - The server's clock and the phone's may differ by about half a minute. Recovery codes do not depend on a clock.
 - 5 wrong codes in 5 minutes, or 20 in a day, stop the app's codes of that account for that time. A recovery code still works, and a new password set on the server ends it.
 - API tokens go on when a second step is turned on. Look through the list then, and revoke what you do not know.
+- The audit log has "Right password, and a code was asked for" with the account and the address: once a day for each address, at most 5 addresses. Your own sign-ins make it too. From an
+  address that you do not know, with no "Signed in" after it, it means that somebody has the password.
 - While core cannot write its audit log, nobody can sign in, as before. No code is used up by trying.
 - It does not protect against a false page that passes the code on at once. Look at the address, and trust the CA certificate instead of clicking a warning away.
 
 ### Lost phone
 From the easiest to the last resort. Nobody is locked out for good as long as somebody can use a shell on the server.
 
-1. A recovery code instead of the code. Then **Your sign-in**, **Change to another phone**.
+1. **Two** recovery codes: one to sign in, one more for **Your sign-in**, **Change to another phone**. A change that is not finished within 10 minutes, or whose window is closed, takes one more.
+   With only one left, signing in alone leads nowhere: you are in, but new codes and another phone need a code. If you are signed in somewhere, use the last one there for the change. Else go on with 2 or 3.
 2. Another admin: Admin, **Sign-in**, **Reset**. It ends the sessions of that account, so the lost phone is signed out too. API tokens that the account made go on
    working: revoke them if whoever has the phone may have seen one. **Sign out everywhere** alone is not enough: the app on the lost phone still shows good codes.
 3. On the server, for the first admin: `python3 scripts/signalweave_init.py --reset-second-step`. For any account (the container's name may differ: `podman ps`):
@@ -511,7 +514,16 @@ podman exec signalweave_api_1 python -m signalweave_api.users second-step-rule n
 ```
 
 The last one is for a server whose clock is wrong and cannot be put right now, while the rule keeps out everybody who has none. The audit log gets a record of both, or the command says that it
-could not. If the disk is full, make room first: turning it off has to write too. A new password (`users add` for the same name) does **not** remove the second step.
+could not. If the disk is full, make room first: turning it off has to write too. If the command says that the accounts cannot be written, nothing was changed.
+
+A new password for an account that exists. It keeps the role, and it does **not** remove the second step:
+
+```sh
+podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME
+```
+
+**Somebody else turned on a second step for your account.** Whoever knows a password can do that while the account has none, also if nobody has to have one. You then cannot sign in, or are
+signed out. Do both, in this order: the new password above, then `second-step-off NAME` (or **Reset** by another admin), and turn on your own at once.
 
 **After a stolen backup or accounts file** a new password is not enough: the file has the keys of the apps. For everybody a new password, and **Change to another phone** or
 `second-step-off`.

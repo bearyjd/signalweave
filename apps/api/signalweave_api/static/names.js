@@ -76,6 +76,7 @@ const NAMES = {
     "attention.maintenance_started": "Started maintenance",
     "attention.unignored": "Stopped ignoring an attention item",
     "audit.pruned": "Removed audit records past their age limit",
+    "auth.code_asked": "Right password, and a code was asked for",
     "auth.code_failed": "Wrong code of a second step",
     "auth.confirm_failed": "Wrong password when asked again",
     "auth.failed": "Failed sign-in",

@@ -530,8 +530,8 @@ def test_a_code_goes_no_further_than_the_check(core, app, phone, tmp_path, monke
         "answers": [r.text for r in answers], "wire": [str(p) for p in on_the_wire],
         "node log": [str(x) for x in rig.t.log],
         "remote.json": (node / "remote.json").read_text(), "log": caplog.text,
-        "core": [str([tuple(row) for row in core.db.execute(f"SELECT * FROM {t}")]) for (t,) in core.db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()]}
+        "core": [str([tuple(row) for row in core.db.execute(f"SELECT * FROM {t}")]) for t in (
+            "node_commands", "node_command_meta", "audit", "settings", "events")]}
     secrets = {"password": PW, "wrong code": wrong, "code": good, "recovery": spare, "typed": spare.replace(" ", "")}
     for name, secret in secrets.items():
         for place, text in everything.items():

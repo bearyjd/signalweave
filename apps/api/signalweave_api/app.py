@@ -397,17 +397,22 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         said, state = {}, second.state(name)
         if state == "off":
             with auth._db() as db:
-                token = auth.open_session(db, name, known, stepped=False)
-            if token:
-                c.audit(now(), "auth.login", {"user": name})
+                token, role = signed_in(db, name, known, stepped=False)
+            c.audit(now(), "auth.login", {"user": name})
         else:
-            token, said = step_up(name, known, code_in(body), state, ip, c)
-        who = token and auth.session(token)
-        if not who:  # the password or the rule was changed since it was looked at
-            raise HTTPException(401, "your account was changed meanwhile; sign in again")
+            token, role, said = step_up(name, known, code_in(body), state, ip, c)
         response.set_cookie(COOKIE, token, max_age=SESSION_S, httponly=True, samesite="strict",
                             secure=secure_cookie, path="/")
-        return {"name": name, "role": who[1], **said}
+        return {"name": name, "role": role, **said}
+
+    def signed_in(db: sqlite3.Connection, name: str, known: bytes | None, *, stepped: bool) -> tuple[str, str]:
+        """(a session token that counts, the role). Else 401, which takes back the transaction it is asked in: the
+        password, the role or the rule was changed since it was looked at."""
+        token = auth.open_session(db, name, known, stepped=stepped)
+        who = token and auth.session(token, db)
+        if not who:
+            raise HTTPException(401, "your account was changed meanwhile; sign in again")
+        return token, who[1]
 
     def code_in(body: dict) -> str:
         """As text only: a number has lost its first zeros."""
@@ -415,10 +420,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return code[:64] if isinstance(code, str) else ""
 
     def step_up(name: str, known: bytes | None, code: str, state: str, ip: str, c: CoreService
-                ) -> tuple[str | None, dict]:
-        """(a session made with a second step, what the page is told with it), or CodeNeeded. The session, the use of
-        the code and the audit records are one: if one of them fails there is none, and the code is still good."""
-        changed = HTTPException(401, "your account was changed meanwhile; sign in again")
+                ) -> tuple[str, str, dict]:
+        """(a session made with a second step, the role, what the page is told with it), or CodeNeeded. If an audit
+        record cannot be written there is no session, and the code is still good. The records are in another database
+        and are saved first: a crash just then can leave one of a sign-in that did not happen, never the reverse."""
+        if not code:  # somebody has the password. The page asks this way too, so once a day for an account and address
+            api_tokens.try_once_a_day(f"code asked:{name}", ip,
+                                      lambda: record("auth.code_asked", {"user": name, "from": ip}))
         if state == "due":
             if not code:
                 raise CodeNeeded(401, "This server asks for a second step. Set it up now.", "setup",
@@ -426,21 +434,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             try:
                 with second.turning_on(name, code, first=True) as (db, codes):
                     db.execute("DELETE FROM sessions WHERE name=?", (name,))
-                    if not (token := auth.open_session(db, name, known, stepped=True)):
-                        raise changed
+                    token, role = signed_in(db, name, known, stepped=True)
                     c.audit(now(), "auth.second_step_on", {"user": name, "from": ip})
                     c.audit(now(), "auth.login", {"user": name})
-                    return token, {"codes": codes}
+                    return token, role, {"codes": codes}
             except Wrong as exc:
                 # without the key: the page still has it. `restart`: that one is void
                 raise CodeNeeded(401, str(exc), "setup", **({"restart": "1"} if exc.wait else {})) from None
         if not code:
             raise CodeNeeded(401, "Enter the code from your authenticator app, or a recovery code.")
         with proving(name, code, ip, c, 401) as (db, _):
-            if not (token := auth.open_session(db, name, known, stepped=True)):
-                raise changed
+            token, role = signed_in(db, name, known, stepped=True)
             c.audit(now(), "auth.login", {"user": name})
-        return token, {k: v for k, v in second.about(name).items() if k in ("codes_left", "wrong_codes")}
+        return token, role, {k: v for k, v in second.about(name).items() if k in ("codes_left", "wrong_codes")}
 
     @contextmanager
     def proving(name: str, code: str, ip: str, c: CoreService, status: int):
@@ -523,9 +529,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def second_step_begin(request: Request, body: dict = Body(...), who=Depends(viewer),
                           c: CoreService = Depends(core)):
         """`{password, code}`: a new key, shown here and never again. What the account has now stays until a code of the
-        new one is confirmed."""
+        new one is confirmed, by the same session."""
         confirm_person(request, who, body.get("password"), c, "to set up a second step", code_in(body))
-        return second.begin(who["name"])
+        return second.begin(who["name"], request.cookies.get(COOKIE, ""))
 
     @app.post("/api/account/second-step/confirm")
     def second_step_confirm(request: Request, body: dict = Body(...), who=Depends(viewer),
@@ -533,8 +539,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """`{code}` of the new key. It switches the second step on, ends the other sessions of the account, and returns
         the recovery codes, once."""
         try:
-            with second.turning_on(who["name"], code_in(body), first=False) as (db, codes):
-                second.only_session(db, who["name"], request.cookies.get(COOKIE, ""))
+            here = request.cookies.get(COOKIE, "")
+            with second.turning_on(who["name"], code_in(body), here, first=False) as (db, codes):
+                second.only_session(db, who["name"], here)
                 on_account("auth.second_step_on", who, request, c)()
         except Wrong as exc:
             raise HTTPException(409 if exc.wait else 403, str(exc)) from None
@@ -579,8 +586,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if second.state(who["name"]) != "on":
                 raise HTTPException(409, "turn on your own second step first")
             if code and not is_app_code(code):
-                raise HTTPException(409, "use a code from your app here, not a recovery code: it shows that the clock "
-                                         "of the server is right")
+                raise HTTPException(409, "enter the 6 digits from the app here, not a recovery code: they show that "
+                                         "the clock of the server is right")
         confirm_person(request, who, body.get("password"), c, "to change who needs a second step", code)
         try:
             second.set_rule(rule, who["name"], on_account("auth.second_step_rule", who, request, c, rule=rule))
@@ -627,8 +634,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, "view must be viewer or operator, events true or false, and days one of "
                                      + ", ".join(map(str, TOKEN_DAYS)))
         maker = api_tokens.maker(who["name"])
-        confirm_person(request, who, body.get("password"), c, "to make a token", code_in(body))
         try:
+            api_tokens.room(name)  # a code is good once: not for something that is refused then
+            confirm_person(request, who, body.get("password"), c, "to make a token", code_in(body))
             return api_tokens.make(name, view, events, days, maker, lambda token_id: c.audit(
                 now(), "token.created", {"by": who["name"], "id": token_id, "name": name, "view": view,
                                          "events": events, "days": days}))

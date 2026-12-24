@@ -1692,9 +1692,11 @@ way to send a message.
    locked everybody out for a year after a clock that was a year ahead, and with an exception for that, a clock that is put back would have made used codes good again.
 6. *Tries are counted for each account*: 5 wrong codes in 5 minutes, 20 in a day, stored before anything is compared. The right password does not touch the count.
    Recovery codes are not held up by it, so whoever knows the password can block the app's codes, but not the owner. A new password clears the count.
-7. *All or nothing.* The use of a code, the session and the audit records are one transaction of the accounts: if the log or the disk is full, there is no session, and
-   the code is still good. So no recovery code is lost to a full disk. The price: while such a sign-in waits for core, other sign-ins wait too, 10 seconds at most.
+7. *No session without its record.* The use of a code and the session are one transaction of the accounts, and the audit records are written before it is saved: if the log or the disk is
+   full, there is no session, and the code is still good. So no recovery code is lost to a full disk. They are two databases, and core saves first: a crash just then can leave a record of
+   something that did not happen, never the reverse. The price: while such a sign-in waits for core, other sign-ins wait too, about 20 seconds at most.
 8. *Whatever asks for the password again asks for a code too* (`confirm_person`): tokens, all changes to second steps, and a choice or a revert that starts a real sensor (ADR-0031). A caller that passes no code is refused.
+   What can be refused for another reason, such as the name of a token, is looked at before.
    Whether the sensor's change can be queued is tried before, so that a refused one uses up no code. The code is taken out of the request there, as the password is.
 9. *Raising the rule takes an admin whose own code from the app fits.* That shows that the server's clock is right and that one admin gets in.
 10. *Ways back*: a recovery code; another admin; `second-step-off` and `second-step-rule` on the server, where the databases can be read anyway. A new password
@@ -1706,7 +1708,9 @@ library, for something done once per person. Encrypting the keys: the key for th
 session after the password: an older version would take it for a whole one. Days of grace after the rule is raised: it would look active and not be.
 
 **Limits.** It does not resist a false page that passes the code on at once. The server can read the keys, so whoever copies `auth.db` has the second step, but still needs the
-password. Who has to have one and has none: whoever knows the password first sets it up. **An older version does not know it and takes the password alone**; the rollback
+password. **An account without one can be taken over by whoever knows its password, by turning it on**, whatever the rule; before, knowing the password was the same as having the account, but the
+owner could still get in. The way back is a new password and then a reset. A lost phone takes two recovery codes, one to sign in and one to change: signed in with the last one, a person cannot
+make new ones, because a session alone must not be enough for that. **An older version does not know it and takes the password alone**; the rollback
 says so. API tokens have no second step and go on when it is turned on. A session that is open already is not asked again until it ends.
 
 **Cost of reversing.** Low: `second-step-rule nobody`, drop the module, the window and the seven tables.
