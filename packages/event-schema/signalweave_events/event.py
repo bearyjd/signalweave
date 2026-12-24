@@ -16,7 +16,9 @@ def format_ts(dt: datetime) -> str:
     """Format an aware datetime as RFC 3339 UTC with a 'Z' suffix."""
     if dt.tzinfo is None:
         raise ValueError("naive datetime; timestamps must be timezone-aware")
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
+    dt = dt.astimezone(timezone.utc)
+    # strftime does not pad a year before 1000 everywhere, and then `parse_ts` could not read it
+    return dt.strftime(f"{dt.year:04d}-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
 
 
 def parse_ts(s: str) -> datetime:

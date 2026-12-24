@@ -36,7 +36,7 @@
   expected, reports those checks as not run. `SW_MASKED_ZONE` names a zone the one camera masks (the editor check
   that it never shows; else not run). Needs one camera with zones, or the editor checks fail. Restart the API between batches of about 10 runs (login limit).
   `python tests/dashboard_states.py` (no server needed; `SW_CORE_PYTHON` if Playwright is in another environment) checks a new, a
-  simulated and a real-marked install. Plain names for new event types, bands and audit actions go in `static/names.js` (tested).
+  simulated and a real-marked install, one with gaps and one whose camera failed (names of kinds as arguments run only those). Plain names for new event types, bands and audit actions go in `static/names.js` (tested).
 - The CI workflow runs on GitHub (bearyjd/signalweave); the same steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
 - Mutation check of the W4-W11 modules: `.venv/bin/python scripts/mutants_new_modules.py [target ...]` (about 10 min for all on a busy

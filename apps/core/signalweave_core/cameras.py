@@ -29,6 +29,7 @@ SETTLED_S = 60  # a description is several events: this long after the last one,
 HEARD_S = 900  # heard this recently, a camera is still there (as `Thresholds.stale_after_s`)
 ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
 OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "node.status", "node.command")
+OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")  # never for a viewer
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
 
 

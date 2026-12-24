@@ -1243,7 +1243,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    - A listed camera that describes itself as no longer a vision sensor (its id was given to a weather sensor) ends at that stamp, and resumes if it says vision again. An explicit "no vision events" also outranks the `-cam` ending.
    - *Where it begins:* at the stamp of the first report that came live. If none did, at the start of the hour in which core received the first one: its stamp may be from a wrong clock, and the time of receipt itself is not for viewers.
    - *A forgotten node:* its cameras are expected again from the moment it returns or is restored. While an older version of core ran, only the table of forgotten nodes was kept, so `update` compares the list with that table each time.
-   - *Simulated cameras* are expected only for simulated data, or for the time in which no real one was. A simulated sensor that becomes real under the same id starts anew, also with its setup: what the simulator said of itself is not used for the real camera. Never the other way round: a simulator under the name of a real camera changes nothing, or a dead camera would drop out of the totals. A simulator that is to be counted needs a name of its own.
+   - *Simulated cameras* are expected only for simulated data, or for the time in which no real one was: a real radio does not stand for a camera. A simulated sensor that becomes real under the same id starts anew, also with its setup: what the simulator said of itself is not used for the real camera. Never the other way round: a simulator under the name of a real camera changes nothing, or a dead camera would drop out of the totals. A simulator that is to be counted needs a name of its own.
    - A sensor that is on no list, such as a radio, is expected from its first stored report.
 
 4. *A total over several cameras.* `watched` means that all expected cameras were watched. If one was not, the time is `not_watched`; if one is only unknown, `unknown`. `some_s` is the time in which at least one was watched. A 0 with `some_s` 0 is shown as "not known", never as 0. A zone's coverage is that of the cameras that report the zone, while they report it: a camera that no longer names the zone is left out while another one names it, and only otherwise is the time `zone_not_reported`.
@@ -1268,7 +1268,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
 7. *Viewers.*
    - Judged by the same health reports as for others. No time of receipt is shown: where one is the limit, it is rounded to the hour (`known_from`, and the beginning of a camera of which nothing came live). But receipts decide `clock`, `expired` and part of `deleted`. Nothing depends on `node.status` or on lost events.
    - Reasons a viewer may read: `failed`, `off`, `restarted`, `silent`, `not_heard`, `expired`, `motion_only`, `no_camera`, `not_shown`. Any other is `other`. For `refused` a viewer therefore learns at most that something was amiss with that camera on that day.
-   - *Zones:* the coverage of a zone is that of the cameras that show it to the viewer now. Which cameras named it earlier is left out completely, so a zone that was masked for a day looks the same as one that never was. `changes_from` and `zones` are null, and `changes` holds only when a camera first reported or was removed. The page says, always and to every viewer, that zone changes are shown to operators only and that the figures cover what this account may see.
+   - *Zones:* the coverage of a zone is that of the cameras that show it to the viewer now. Which cameras named it earlier is left out completely, so a zone that was masked for a day looks the same as one that never was. `changes_from` and `zones` are null, and `changes` holds only when a camera first reported, was removed or returned. The page says, always and to every viewer, that zone changes are shown to operators only and that the figures cover what this account may see.
    - *What is a camera* must not follow from an event in a zone that is not shown: until it has described itself, a camera is judged for a viewer by its name and by the events they may see. A deletion that removed nothing counts for a viewer like any other, or it would tell whether there had been an event.
    - *`not_shown`:* a camera without a health report for 7 days (or as long as short-term data is kept, if that is less) no longer shows its zones to viewers, so its earlier events are missing from their figures. For a viewer all its time is `not_shown`. This is decided from health reports alone. A camera that reports, with every zone masked or without zones, is judged like any other: the server cannot tell the two apart, and must not hint at it.
    - *Before the first description* the ability to tell vehicles is taken from the stored events that this viewer may see, not from the days on the list, which would tell of others. Until descriptions cover the period, such an event can change a viewer's state there.
@@ -1303,7 +1303,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
  "losses": [], "rule": "..."}
 ```
 - `state` is `watched`, `partly`, `not_watched` or `unknown`: the one state of the whole period, else `partly`. The three times add up to `length_s`. `until` is never later than now. `now` is null for a period that is over, and `known_from` and `changes_from` are null if the whole period is covered. `gaps` holds the newest 100, newest first; sensors with the same start, end and reason share one, so with several cameras they can overlap. `losses` holds `{node_id, lost, damaged}`.
-- `what` is one of `first_report`, `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`.
+- `what` is one of `first_report`, `returned` (it reports again after it was no longer expected), `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`.
 - `/api/summary` adds `coverage.days` and `coverage.weeks` (by the keys of the counts: state, the times, and `over`: false for one still running), `coverage.zones` (by name) and `coverage.hour_of_week` (7 by 24: `watched_s` and `length_s`). The object covers every figure in that answer that is made from camera events, also stays, visits and occupancy.
 - `arrivals_by_day` keeps its integers. Both run up to today. `incomplete_days` holds the days left out by the rule in 2, and today, also after the last event.
 
@@ -1311,9 +1311,11 @@ dashboard's export begins with the coverage rows unless a person unticks the box
 
 | time_utc | time_local | event_type | node_id | sensor_id | zone | data | confidence | metadata |
 |---|---|---|---|---|---|---|---|---|
-| start of the period | same, local | `coverage.summary` | | | | `coverage` | | `until`, `timezone`, the filters, `state`, the times, `known_from`, `changes_from`, `rule` |
+| start of the period | same, local | `coverage.summary` | | | | `coverage` | | `until`, `timezone`, the filters, `state`, the times, `known_from`, `changes_from`, `losses`, `rule` |
 | start of the gap | same, local | `coverage.gap` | node | sensor | | `coverage` | | `until`, `state`, `reason` |
 | time of the change | same, local | `coverage.change` | node | sensor | zone | `coverage` | | `what`, `after` |
+
+The history and the export go by all sensors that report their health, or by those the filters leave. A list of everything is `expired` from where the shortest-kept type in it is, if any of that type is stored; what a sensor says of itself (`sensor.adapter`, `sensor.zones`, `node.status`, `node.command`) is not counted in it.
 
 JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, `sensor_id`, `zone` and `metadata`. They have no `event_id` and no `provenance`, and are not events. No event type begins with `coverage.`. All gaps are written, not only 100.
 
@@ -1323,17 +1325,22 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 |---|---|
 | Watched | "No gap over 15 minutes known." |
 | Watched, but the node reported losses (operators) | "No gap over 15 minutes known, but porch lost 40 events. The real number may be higher." |
-| Partly | "Not watched for 3 h 20 min: porch-front sent no reports. The real number may be higher." |
+| Partly | "Not watched for 3 h 20 min. The real number may be higher.", then a sentence for each reason |
+| Partly, while another camera was watching | "Not every camera was watching for 3 h 20 min. The real number may be higher." |
+| A figure that is not from cameras alone (radio, history of all kinds) | The same of "sensors": "No reports for 3 h 20 min. Something may be missing." |
+| More than 100 gaps | "29 earlier gaps are not listed here, so the reasons above do not explain all of this." |
 | `failed` | "porch-front reported a fault from 02:10 to 05:30. Counts from then may be missing." |
 | Count 0, every camera `not_watched` | "–" and "Not known: no camera was watching." |
 | Count 0, otherwise nothing `watched` | "–" and the text of the reason |
 | `not_heard` | "Nothing more heard from porch-front since 14:05. What it counted may still arrive." |
 | `expired` | "Not known before 24 September: records from then are no longer kept." |
 | `deleted` | "Not known from ... to ...: data from then was deleted." |
-| `refused` | "Not known for 21 December: events of porch-front were refused. The node and the server may have different versions." |
+| `refused` | "Not known for 21 December: events of porch-front were refused. The node and the server may have different versions, or a consent has ended." |
 | `clock` | "Not certain from ... to ...: the clock of porch was wrong or could not be checked." |
 | `not_recorded` | "Not known before 16 December: it was not recorded yet what porch-front could detect." |
 | `other` (viewers) | "Not certain from ... to ...." |
+| `no_camera` | "No camera was set up before 3 December, 18:00."; for other sensors "No sensor for this was known before ..." |
+| Camera back after its removal | "porch-front reported again on 5 December at 04:00. Before that, nothing counted as missing without it." |
 | Long silence (admins) | "old-cam has sent nothing since 3 October. If it was removed, say so here." with a button |
 | Change (operators) | "The zone Porch was redrawn on 21 December at 10:02. Counts before and after are not comparable." |
 | Always (viewers) | "The figures cover what this account may see. Changes to zones are shown to operators only." |

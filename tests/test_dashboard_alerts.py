@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 STATIC = Path(__file__).resolve().parents[1] / "apps/api/signalweave_api/static"
-SCRIPTS = "".join((STATIC / name).read_text() for name in ("alerts.js", "names.js"))
+SCRIPTS = "".join((STATIC / name).read_text() for name in ("alerts.js", "names.js", "coverage.js"))
 
 
 def node(script: str) -> None:
@@ -83,6 +83,20 @@ assert.deepEqual([5, 60, 240].map(alertSpan), ["5 minutes", "hour", "4 hours"]);
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+def test_only_a_rule_about_what_cameras_see_is_told_of_the_cameras():
+    node("""
+const rule = (type, kind = "activity") => ({kind, type});
+assert.ok(needsCamera(rule("vision.vehicle.entered")));
+for (const r of [rule("contact.state"), rule("weather.observation"), rule(undefined, "system")]) {
+  assert.ok(!needsCamera(r));
+}
+const words = (...rules) => alertsSayCameras(rules);
+assert.ok(words(rule("vision.vehicle.entered"), rule(undefined, "system")));
+assert.ok(!words(rule("contact.state")) && !words(rule("contact.state"), rule("vision.vehicle.entered")));
+""")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
 def test_every_kind_a_rule_can_name_has_words():
     from signalweave_core.alertrules import ACTIVITY_TYPES
     node(f"for (const t of {list(ACTIVITY_TYPES)!r}) assert.notEqual(eventName(t), t);")
@@ -92,7 +106,7 @@ def test_every_kind_a_rule_can_name_has_words():
 def test_the_scripts_of_the_page_can_be_loaded_together(tmp_path):
     """They share one scope: a name that two of them declare stops the second from running."""
     names = re.findall(r'<script src="/static/([a-z]+\.js)">', (STATIC / "index.html").read_text())
-    assert {"alerts.js", "names.js", "places.js"} < set(names) and names[-1] == "app.js"
+    assert {"alerts.js", "coverage.js", "names.js", "places.js"} < set(names) and names[-1] == "app.js"
     whole = tmp_path / "all.js"
     whole.write_text("".join((STATIC / name).read_text() for name in names))
     done = subprocess.run(["node", "--check", str(whole)], capture_output=True, text=True, timeout=15)

@@ -133,7 +133,8 @@ def wet_days(rain: dict[str, tuple[int, int]], wet_share: float = 0.25) -> dict[
 
 def weather_effect_by_day(daily: dict[str, int], rain: dict[str, tuple[int, int]], *,
                           skip: set[str] | None = None, wet_share: float = 0.25, min_days: int = 3) -> dict:
-    """`weather_effect` from per-day totals: {local day: (observations, of which raining)}."""
+    """`weather_effect` from per-day totals: {local day: (observations, of which raining)}. `days_left_out`: the days of
+    `daily` that were not compared, because they are in `skip` or have no observation."""
     groups: dict[str, list[int]] = {"wet": [], "dry": []}
     strata = wet_days(rain, wet_share)
     for day, n in daily.items():
@@ -141,6 +142,8 @@ def weather_effect_by_day(daily: dict[str, int], rain: dict[str, tuple[int, int]
             groups["wet" if strata[day] else "dry"].append(n)
     out = {k: {"days": len(v), "median": median(v) if v else None} for k, v in groups.items()}
     out["enough_data"] = all(len(v) >= min_days for v in groups.values())
+    out["days_compared"] = sum(map(len, groups.values()))
+    out["days_left_out"] = len(daily) - out["days_compared"]
     return out
 
 

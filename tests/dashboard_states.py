@@ -1,6 +1,7 @@
-"""Browser test of the dashboard on a new, a simulated and a real install. Not collected by pytest: it needs Playwright.
+"""Browser test of the dashboard on a new, a simulated and a real install, one with gaps and one whose camera failed.
+Not collected by pytest: it needs Playwright.
 
-    python tests/dashboard_states.py
+    python tests/dashboard_states.py [kind ...]
 
 It makes its own databases in a temporary directory and serves each on a port of this machine, so it needs no running
 server and touches no data. All of it is made up: the events of the "real" install are marked as real because that is
@@ -24,7 +25,7 @@ from email.utils import formatdate
 from pathlib import Path
 
 PASSWORD = "correct horse battery"
-KINDS = ("empty", "simulated", "real")
+KINDS = ("empty", "simulated", "real", "gaps", "dark")
 DAYS = 35
 
 
@@ -46,6 +47,9 @@ def seed(kind: str, db: str) -> None:
         run_scenario(Scenario(days=1, start=now - timedelta(days=1), end=now, tick_s=600, period_s=600,
                               db_path=db)).core.close()
         return
+    if kind in ("gaps", "dark"):
+        seed_gaps(kind, db, now)
+        return
     core = CoreService(db)
     if kind == "real":
         n = [0]
@@ -56,7 +60,11 @@ def seed(kind: str, db: str) -> None:
                            synthetic=sensor != "porch-cam", event_id=f"states-{n[0]:08d}", metadata=metadata, zone=zone)
             assert core.ingest(json.dumps(e.to_dict()), at) == "accepted"
 
+        from coverage_site import Site
         noon = now.replace(hour=0, minute=0, second=0)
+        # it reported all the time: a day without reports is not judged
+        site = Site(core)
+        site.beats(noon - timedelta(days=DAYS), now, sensor="porch-cam", node="porch")
         for back in range(DAYS, 0, -1):  # the same three arrivals on every past day: nothing unusual
             for i in range(3):
                 at = noon - timedelta(days=back) + timedelta(hours=10 + i)
@@ -68,8 +76,75 @@ def seed(kind: str, db: str) -> None:
                                       "requires_hardware": True, "vision_events": True, "vehicle_events": True})
         put(start, "sensor.zones", {"polygon": [0.1, 0.5, 0.9, 0.5, 0.9, 0.9, 0.1, 0.9]}, "Drive")
         put(now, "sensor.health", {"state": "ok"})
+        site.look(now)
+        whole_reports(core)
         WalkTests(core).start("porch", "porch-cam", ["Drive"], now - timedelta(seconds=WALK_SECONDS + 5), "admin")
     core.close()
+
+
+def whole_reports(core) -> None:
+    """`Site.beats` stores only what the coverage reads of a report: the History view needs the rest as well."""
+    from signalweave_events import make_event, parse_ts
+
+    with core.db:
+        for event_id, ts, node, sensor, body in core.db.execute(
+                "SELECT event_id, ts, node_id, sensor_id, body FROM events WHERE event_id LIKE 'beat-%'").fetchall():
+            e = make_event(sensor_id=sensor, node_id=node, event_type="sensor.health", when=parse_ts(ts),
+                           adapter="edge-supervisor", synthetic=False, event_id=event_id,
+                           metadata=json.loads(body)["metadata"])
+            core.db.execute("UPDATE events SET body=? WHERE event_id=?", (json.dumps(e.to_dict()), event_id))
+
+
+def seed_gaps(kind: str, db: str, now) -> None:
+    """dark: a camera that reports a fault for two days. gaps: a camera that was silent for two whole days and once for
+    3 h 20 min, and whose zone was redrawn; one that is dead for 12 days; a radio that was silent for 5 hours."""
+    from datetime import timedelta
+
+    from coverage_site import WIDER, Site
+    from signalweave_core import CoreService
+    from signalweave_core.walktest import WALK_SECONDS, WalkTests
+
+    site, day, hour, minute = Site(CoreService(db, node_rate=0)), timedelta(days=1), timedelta(hours=1), \
+        timedelta(minutes=1)
+    midnight = now.replace(hour=0, minute=0, second=0)
+    cam, start = {"sensor": "porch-cam", "node": "porch"}, midnight - 20 * day
+    if kind == "dark":
+        site.beats(start, now - 2 * day, **cam)
+        site.describe(start, "Drive", **cam)
+        for back in range(48 * 12, -1, -1):
+            site.health(now - back * 5 * minute, "failed", **cam)
+        site.look(now)
+        whole_reports(site.core)
+        site.core.close()
+        return
+    quiet = midnight - 5 * day + 2 * hour
+    for a, b in ((start, midnight - 9 * day - 5 * minute), (midnight - 7 * day, quiet),
+                 (quiet + 200 * minute, now)):
+        site.beats(a, b, **cam)
+    site.describe(start, "Drive", "Side", **cam)
+    site.look(start + hour)
+    for back in range(20, 0, -1):
+        if back not in (8, 9):
+            for i in range(3 + back % 2):
+                site.car(midnight - back * day + (10 + i) * hour, "Drive", **cam)
+    # hourly again at the end, as a running camera does: a viewer is shown no zone before that
+    for when in (midnight - 3 * day + 9 * hour, *(now - k * hour - 5 * minute for k in range(4, -1, -1))):
+        site.describe(when, "Drive", "Side", shapes={"Drive": WIDER}, **cam)
+    site.health(now, **cam)
+    site.beats(start, midnight - 12 * day + 9 * hour, sensor="old-cam", node="shed")
+    site.describe(start, sensor="old-cam", node="shed")
+    for back in range(144, -1, -1):
+        at = now - back * 10 * minute
+        if not 60 <= back < 90:
+            site.health(at, sensor="roof-sdr", node="porch")
+            site.put("rf.band_power", at, {"band": "ism_433", "power_dbm": -70.0 + back % 7, "noise_floor_dbm": -90.0,
+                                           "occupancy": 0.1}, sensor="roof-sdr", node="porch")
+            site.put("rf.spectrum", at, {"band": "ism_433", "bins_dbm": [-80.0 + (i * back) % 20 for i in range(32)]},
+                     sensor="roof-sdr", node="porch")
+    site.look(now)
+    whole_reports(site.core)
+    WalkTests(site.core).start("porch", "porch-cam", ["Drive"], now - timedelta(seconds=WALK_SECONDS + 5), "admin")
+    site.core.close()
 
 
 def free_port() -> int:
@@ -738,7 +813,15 @@ def real(page, shot) -> None:
           steps(page) == [True, True, True, True, False, False] and page.locator("#setupnext pre").count() == 0,
           text(page, "#setupnext"))
     shot("overview")
+    tab(page, "Radio", "#rfwatched li")
+    said = lines(page, "#rfwatched")
+    check("real: without a radio the Radio page does not speak of the camera, which works", said == [
+        "Not known for any of this time.", "No sensor for this was known in all this time."], said)
     tab(page, "Activity", "#anomalies td")
+    order = page.locator("section[data-tab=Activity] h2").all_text_contents()
+    check("real: what is said of the 90 days does not stand above the last 24 hours",
+          order.index("Last 24 hours") < order.index("Was it watching? Last 90 days")
+          < order.index("Vehicle arrivals per day"), order)
     said = text(page, "#anomalies td")
     check("real: enough days and none unusual says so with the number of days",
           said.startswith("Nothing unusual in the ") and "judged so far" in said, said)
@@ -789,6 +872,212 @@ def real(page, shot) -> None:
     page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
     page.wait_for_timeout(300)
     check("real: it stays away after a reload", page.locator("#setupcard").is_hidden())
+
+
+def lines(page, selector: str) -> list[str]:
+    return page.locator(f"{selector} li").all_inner_texts()
+
+
+REMOVE = "#watchgone button"
+
+
+def gaps(page, shot) -> None:
+    said = lines(page, "#watchday")
+    check("gaps: a camera that is not heard is named beside the figures", len(said) == 2
+          and said[0].endswith("it is not known whether every camera was watching. The real number may be higher.")
+          and said[1].startswith("Nothing heard from old-cam in all this time."), said)
+    stats = text(page, "#stats")
+    check("gaps: what was counted is shown, and Vehicles present says that it is not certain",
+          "not certain: a camera is not reporting" in stats and "–Not" not in stats, stats)
+    shot("overview")
+    tab(page, "Activity", "#anomalies td")
+    shot("activity")
+    today = page.evaluate("() => dayIn(serverNow(), 'UTC')")
+
+    def day(back: int):
+        return page.locator(f"#arrivals .day[data-day='{page.evaluate('([d, n]) => addDays(d, n)', [today, -back])}']")
+
+    labels = {back: day(back).get_attribute("aria-label") for back in (0, 3, 5, 8, 9, 15)}
+    check("gaps: a day nobody watched is not known, and never 0",
+          all("not known. Not watched for 24 h" in labels[b] and " 0 " not in labels[b] for b in (8, 9)), labels)
+    check("gaps: a day with a gap has its count and says how much was missing",
+          "4 arrivals. Not every camera was watching for 3 h 20 min" in labels[5], labels[5])
+    check("gaps: a watched day has only its count", labels[15].endswith(": 4 arrivals. Open this day"), labels[15])
+    check("gaps: today is counted so far, and a change is told", "so far" in labels[0] and "changed on this day" in
+          labels[3], (labels[0], labels[3]))
+    drawn = [[day(b).locator(f".{c}").count() for c in ("missing", "sofar")] for b in (0, 5, 8, 15)]
+    check("gaps: the same is drawn: striped, outlined, neither", drawn == [[1, 1], [1, 0], [1, 0], [0, 0]], drawn)
+    check("gaps: the two days without a count have a question mark, hidden from a screen reader",
+          page.locator("#arrivals .ask[aria-hidden=true]").count() == 2
+          and page.locator("#arrivals svg text").count() == 0)
+    legend = text(page, "#arrivals .legend")
+    check("gaps: the chart explains its marks in words", all(w in legend for w in (
+        "Striped", "?:", "Outlined", "▼")), legend)
+    weeks = page.locator("#weeks td[data-label=Watched]").all_inner_texts()
+    check("gaps: each week says how much of it was watched, this one so far",
+          len(weeks) >= 3 and weeks[0].endswith(", so far") and any("not by every camera" in w for w in weeks), weeks)
+    zones = [" ".join(z.split()) for z in page.locator("#zones tr:not(.head)").all_inner_texts()]
+    check("gaps: a quiet zone is listed too, with what was watched and what changed", len(zones) == 2
+          and "redrawn on" in zones[0] and zones[1].startswith("Side 0")
+          and all(" of 90 days" in z for z in zones), zones)
+    cell = page.locator("#heatmap td.part").first.get_attribute("aria-label")
+    check("gaps: an hour of the week that was not always watched is marked and says so",
+          page.locator("#heatmap td.part").count() > 0 and ("watched for" in cell or "not known" in cell), cell)
+    note = text(page, "#coverage")
+    check("gaps: Unusual days names the days that were left out", re.search(r": \d+ \w+ to \d+ \w+\.", note), note)
+    note = text(page, "#weathernote")
+    check("gaps: the rain comparison says how many days it left out", re.search(
+        r"0 days were compared, \d+ days were left out", note), note)
+
+    silent = page.evaluate("(d) => addDays(d, -8)", today)
+    page.evaluate("(d) => { location.hash = `#/history?day=${d}`; }", silent)
+    page.wait_for_function("() => document.querySelector('#histwatched li')")
+    said = lines(page, "#histwatched")
+    check("gaps: of a list of all kinds it says that only some of them are gone",
+          any("some kinds of events from then are no longer kept" in x for x in said), said)
+    page.evaluate("(d) => { location.hash = `#/history?day=${d}&type=vision.vehicle.entered&zone=Drive`; }",
+                  silent)
+    page.wait_for_function("() => document.querySelector('#histwatched').textContent.includes('no camera')")
+    said = lines(page, "#histwatched")
+    check("gaps: an empty day in History does not read as a quiet one",
+          "That does not mean that nothing happened." in text(page, "#histstatus")
+          and "Not known: no camera was watching." in said and "porch-cam sent no reports in all this time." in said,
+          (text(page, "#histstatus"), said))
+    shot("history")
+    files = {}
+    for box in (True, False):
+        page.set_checked("#histcover", box)
+        with page.expect_download() as info:
+            page.click("#histcsv")
+        page.wait_for_function("() => document.querySelector('#histmsg').textContent.startsWith('Exported')")
+        files[box] = (Path(info.value.path()).read_text().splitlines(), text(page, "#histmsg"))
+    check("gaps: an empty export begins with rows that say nobody was watching, and the page counts them",
+          sum(",coverage." in row for row in files[True][0]) == len(files[True][0]) - 1 >= 2
+          and f"0 events, after {len(files[True][0]) - 1} rows that say" in files[True][1], files[True])
+    check("gaps: with the box off it holds only events", len(files[False][0]) == 1
+          and files[False][1].endswith(": 0 events."), files[False])
+    tab(page, "Radio", "#rf path")
+    path = page.locator("#rf path").first.get_attribute("d")
+    check("gaps: five hours without a radio reading are a gap in the line", path.count("M") == 2
+          and "with 1 gap" in page.locator("#rf svg").first.get_attribute("aria-label")
+          and any("roof-sdr sent no reports" in x for x in lines(page, "#rfwatched")), lines(page, "#rfwatched"))
+    shot("radio")
+    alert_coverage(page)
+    remove_camera(page)
+
+
+def alert_coverage(page) -> None:
+    """The word for now and the coverage of the history, with a rule that waits for vehicles."""
+    r = page.request.post(page.url.split("#")[0] + "api/alerts/rules", headers={"x-signalweave": "1"}, data={
+        "kind": "activity", "type": "vision.vehicle.entered", "zone": None, "days": [0, 1, 2, 3, 4, 5, 6], "start": 0,
+        "end": 0, "source": "all", "cooldown": 30, "enabled": True})
+    assert r.ok, r.text()
+    tab(page, "Overview", "#feed td")
+    page.wait_for_function("() => document.querySelector('#alertcameras').textContent", timeout=15000)
+    check("gaps: with an activity rule the alerts say that a camera may not be watching",
+          "whether every camera is watching now, so a rule can miss something" in text(page, "#alertcameras")
+          and "watching now" in text(page, "#alertsummary"), (text(page, "#alertcameras"), text(page, "#alertsummary")))
+    said = page.evaluate("""() => {
+        const was = [alertDue, alertState];
+        const due = (id, type) => ({ rule: { ...alertState.rules[0], id, type }, match: {
+            count: 1, simulated: 0, zones: [], latest: alertState.generated } });
+        alertDue = [due("a", "vision.vehicle.entered"), due("b", "contact.state")];
+        drawBanners();
+        const out = [...document.querySelectorAll("#alertbanners .alertbanner")].map((n) => n.innerText);
+        [alertDue, alertState] = was;
+        drawBanners();
+        return out; }""")
+    more = "There may be more: it is not known whether every camera is watching now."
+    check("gaps: a banner says so too, but not that of a door", len(said) == 2 and more in said[0]
+          and "There may be more" not in said[1], said)
+    page.click("#alertbox > summary")
+    page.wait_for_selector("#alertpastwatched li")
+    said = lines(page, "#alertpastwatched")
+    check("gaps: the alert history says what was not watched", any("old-cam" in x for x in said), said)
+    page.click("#alertbox > summary")
+
+
+def remove_camera(page) -> None:
+    tab(page, "Overview", REMOVE)
+    name = page.locator(REMOVE).get_attribute("aria-label")
+    check("gaps: the camera that is silent for days, and no other, can be said to be removed",
+          page.locator(REMOVE).count() == 1 and name == "This camera was removed: old-cam on shed", name)
+    page.evaluate("() => document.querySelector('#watchgone input').focus()")
+    page.evaluate("() => load('Overview')")
+    page.wait_for_timeout(500)
+    check("gaps: a refresh leaves the date and the focus alone",
+          page.evaluate("() => document.activeElement.matches('#watchgone input')"))
+    page.once("dialog", lambda d: d.dismiss())
+    page.click(REMOVE)
+    check("gaps: nothing is noted without a yes", text(page, "#watchmsg") == "" and page.locator(REMOVE).count() == 1)
+    first = page.input_value("#watchgone input")
+    page.evaluate("(d) => { document.querySelector('#watchgone input').value = addDays(d, 1); }", first)
+    asked: list[str] = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.accept()))
+    page.focus(REMOVE)
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => document.querySelector('#watchgone').childElementCount === 0", timeout=15000)
+    want = page.evaluate("(d) => sayDay(addDays(d, 1), dayIn(serverNow(), 'UTC'))", first)
+    check("gaps: a camera can be said to be removed on a day, with the keyboard",
+          text(page, "#watchmsg") == f"Noted: old-cam was removed on {want}." and "old-cam on shed" in asked[0],
+          (asked, text(page, "#watchmsg")))
+    check("gaps: the message has the focus that the button had",
+          page.evaluate("() => document.activeElement.id") == "watchmsg")
+    check("gaps: from then on nothing is missing without it",
+          lines(page, "#watchday") == ["No gap over 15 minutes known."], lines(page, "#watchday"))
+    check("gaps: Vehicles present is certain again", "not certain" not in text(page, "#stats"), text(page, "#stats"))
+
+
+ZONES_READ = "The figures cover what this account may see. Changes to zones are shown to operators only."
+
+
+def gaps_for_a_viewer(page) -> None:
+    """Before the camera is removed. The words must not depend on what is kept from the viewer."""
+    whole = []
+    for name, ready in (("Overview", "#feed td"), ("Activity", "#anomalies td"),
+                        ("History", "#histstatus:not(:empty)")):
+        tab(page, name, ready)
+        page.wait_for_timeout(300)
+        shown = page.inner_text("main")
+        whole.append(shown)
+        check(f"viewer: {name} always says that zone changes are for operators only", ZONES_READ in shown)
+    said = " ".join(whole)
+    check("viewer: no zone change, and no way to remove a camera", "redrawn" not in said and "Side" not in said
+          and "This camera was removed" not in said and page.locator("#zones th").count() == 2,
+          page.locator("#zones th").all_inner_texts())
+    check("viewer: a camera that is no longer shown is not known", "nothing was heard from old-cam for days" in said)
+
+
+def gaps_fit_a_phone(browser, url: str) -> None:
+    page = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark").new_page()
+    sign_in(page, url, "admin")
+    for name, ready in (("Overview", REMOVE), ("Activity", "#anomalies td"), ("History", "#histwatched li"),
+                        ("Radio", "#rf path")):
+        tab(page, name, ready)
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"phone: {name} fits with its sentences", over <= 0, over)
+    page.context.close()
+
+
+def dark(page, shot) -> None:
+    stats = page.locator("#stats .card").all_inner_texts()
+    check("dark: with a camera that only reported a fault, no 0 is shown",
+          all("–" in stats[i] and "Not known: no camera was watching." in stats[i] for i in (1, 2)), stats)
+    said = lines(page, "#watchday")
+    check("dark: the reason is told", said[:2] == ["Not known: no camera was watching.",
+          "porch-cam reported a fault in all this time. Counts from then may be missing."], said)
+    check("dark: a camera that still reports cannot be said to be removed", page.locator(REMOVE).count() == 0)
+    check("dark: an empty list of events is not called quiet",
+          "not every camera is known to have been watching" in page.evaluate("""async () => {
+              const real = api; let out;
+              api = (path, o) => (path.startsWith("/api/events?") ? Promise.resolve([]) : real(path, o));
+              try { await TABS.Overview(); out = $("#feed").textContent; } finally { api = real; }
+              return out; }"""))
+    shot("overview")
+    tab(page, "Activity", "#anomalies td")
+    label = page.locator("#arrivals .day").last.get_attribute("aria-label")
+    check("dark: today is not known", ": not known. Not watched" in label, label)
+    shot("activity")
 
 
 # How many pixels the focus changes: pictures of the control and a margin around it, with the focus and without.
@@ -867,7 +1156,7 @@ def main() -> int:
     python, shots = os.environ.get("SW_CORE_PYTHON", sys.executable), os.environ.get("SW_SHOTS")
     with tempfile.TemporaryDirectory(prefix="sw-states-") as tmp, sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
-        for kind in KINDS:
+        for kind in sys.argv[1:] or KINDS:
             db, port = str(Path(tmp) / f"{kind}.db"), free_port()
             subprocess.run([python, __file__, "--seed", kind, db], check=True)
             url = f"http://127.0.0.1:{port}"
@@ -891,6 +1180,11 @@ def main() -> int:
                     if shots:
                         page.screenshot(path=f"{shots}/state-{kind}-{name}.png", full_page=True)
 
+                if kind == "gaps":  # first, because it ends with the camera removed
+                    other = browser.new_context().new_page()
+                    sign_in(other, url, "viewer")
+                    gaps_for_a_viewer(other)
+                    gaps_fit_a_phone(browser, url)
                 globals()[kind](page, shot)
                 if kind == "simulated":
                     keyboard(browser, url)

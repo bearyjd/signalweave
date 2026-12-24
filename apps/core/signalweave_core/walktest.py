@@ -26,9 +26,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.privacy import EVENT_TYPES
+from signalweave_events.privacy import EVENT_TYPES, redact
 
 from .attention import TEXT, _age
+from .coverage import Scope, coverage
 
 KEY = "walktests"  # row of `settings`: {"<node>/<sensor>": {...}}
 # row of `settings`: {"<node>/<sensor>": when the last test of this real camera started}. The result of a test is
@@ -48,6 +49,11 @@ NOT_SEEN_ALL = (TEXT["no_data"][1], TEXT["no_data"][2])
 # Some other zone saw something, so the camera is alive: the likely causes are the zone or the walk. Fixed text.
 ZONE_EMPTY = ("The camera reported nothing in this zone during the walk.",
               "Check that the zone covers where you walked and that you walked through it, then run the test again.")
+# The camera itself was not watching, or that is not known (ADR-0029): an empty zone then says nothing.
+NOT_WATCHED = "Not known: the camera was not reporting."
+NOT_WATCHED_FIX = ("Nothing can be said about this zone, because no working camera is known for the time of the walk.",
+                   "Look at the camera under Needs attention. Once it reports, wait 10 minutes and run the test again.")
+REDRAWN = "This zone was changed around the time of the test: run it again."
 # An event stamped earlier than the start by more than this is a replay (a spool flush after a reconnect), not the walk.
 MAX_LAG_S = 120
 
@@ -141,14 +147,29 @@ class WalkTests:
         except (ValueError, TypeError):
             return False
 
+    def _watched(self, t: dict, end: datetime, now: datetime) -> tuple[bool, set[str]]:
+        """Whether the camera is known to have watched for any part of the test, and the zones whose shape changed
+        between a report from before its end and one from after its start."""
+        start, end = parse_ts(t["started"]), min(end, now)
+        # a little more than the test, which may have begun this moment
+        seen = coverage(self.core, start - timedelta(minutes=1), now, now,
+                        Scope(("vision.",), sensors=((t["node"], t["sensor"]),)))
+        changed = {c["zone"] for c in seen.changes if c["what"] == "zone_shape"
+                   and parse_ts(c["at"]) > start and parse_ts(c["after"]) < end}
+        if end <= start:  # it began this moment: what the camera is doing now
+            return seen.state_now == "watched", changed
+        return bool(seen.over([("test", start, end)])["test"].watched), changed
+
     def _one(self, t: dict, names: list[str], now: datetime) -> dict[str, Any]:
         age = self._age_of(t, now)
         over = self._over(t, now)
         counts: dict[str, int] = dict.fromkeys(names, 0)
         simulated = False
+        watched, changed = True, set()
         if names:
             start = parse_ts(t["started"])
             end = start + timedelta(seconds=WALK_SECONDS)
+            watched, changed = self._watched(t, parse_ts(t["stopped"]) if t["stopped"] else end, now)
             oldest = start - timedelta(seconds=MAX_LAG_S)
             sql = ("SELECT zone, received_at, synthetic, ts FROM events WHERE rowid>? AND node_id=? AND sensor_id=? "
                    "AND substr(event_type, 1, 7)='vision.' AND zone IS NOT NULL")
@@ -161,13 +182,17 @@ class WalkTests:
                     counts[zone] = min(COUNT_CAP, counts[zone] + 1)
                     simulated = simulated or bool(synthetic)
         zones = []
+        watched = watched or any(counts.values())  # what it saw somewhere shows that it was watching
         nothing_at_all = over and not any(counts.values())
         for name in names:
             seen = counts[name] > 0
             row: dict[str, Any] = {"zone": name, "seen": seen, "count": counts[name],
-                                   "text": SEEN if seen else NOT_SEEN}
+                                   "text": SEEN if seen else NOT_SEEN if watched else NOT_WATCHED}
             if over and not seen:
-                row["what"], row["fix"] = NOT_SEEN_ALL if nothing_at_all else ZONE_EMPTY
+                row["what"], row["fix"] = (NOT_WATCHED_FIX if not watched else NOT_SEEN_ALL if nothing_at_all
+                                           else ZONE_EMPTY)
+            if redact(name)[:64] in changed:
+                row["text"] = f"{row['text'].rstrip('.')}. {REDRAWN}"
             zones.append(row)
         return {"node_id": t["node"], "sensor_id": t["sensor"], "state": "finished" if over else "running",
                 "started": t["started"], "by": t["by"], "seconds_left": 0 if over else max(0, int(WALK_SECONDS - age)),

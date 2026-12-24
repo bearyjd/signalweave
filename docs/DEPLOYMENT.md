@@ -66,6 +66,11 @@ name to the certificates (repeatable; the LAN address is always included); `--no
   events it had yet to read were deleted breaks off too: export again. For very
   large ranges use the API directly: `GET /api/export?since=...&until=...&format=csv`. A CSV cell that a spreadsheet could run as a formula
   starts with an apostrophe.
+- An export made from the dashboard begins with rows that say when nobody was watching, unless you untick the box beside the buttons. They are
+  no events: their type begins with `coverage.` and their `data` column says `coverage`. Leave them out before you count rows. `coverage.summary` has
+  the period, the filters and the seconds watched, not watched and not known; there is one `coverage.gap` for each gap and sensor, and one
+  `coverage.change` when a camera was added or removed or its setup changed. The API adds them only with `coverage=rows`. The answer always has the
+  header `X-SignalWeave-Coverage: partly; watched_s=...; length_s=...`.
 - Every view shows when it was last loaded. If a load fails, it says why, marks what it still shows as out of date, and offers a retry.
 
 ### Saved setup profile (experimental)
@@ -283,11 +288,16 @@ apart, *not watched* when it reported a fault, was switched off, restarted or wa
 or when the data expired, was deleted or was refused, or the node's clock was wrong. A total is watched only while all expected cameras were.
 - An hour of which any part was not watched is *incomplete*: it is never called unusual, and is left out of the typical value of its cell on
   that day only. A day is left out if more than 15 minutes of it are missing. Today is always left out.
-- `/api/summary` and `/api/digest` carry it as `coverage`: the state, seconds watched, not watched and not known, the gaps with their reasons, and
+- `/api/summary`, `/api/digest`, `/api/history` (first page), `/api/alerts/history` (if a rule about activity is on) and `/api/rf` carry it as
+  `coverage`: the state, seconds watched, not watched and not known, the gaps with their reasons, and
   when a camera's zones or software changed; the summary also by day, week, zone and hour of the week.
 - A camera is expected from its first report until an admin says it was removed (`POST /api/cameras/remove` with `node`, `sensor` and optionally
   `at`), or its node is forgotten. **Until then a dead or renamed camera makes every total incomplete.** A camera is recognised by what it says of
   itself or by its events, and otherwise by an id that ends in `-cam`.
+- In the history the filters decide which sensors had to be watched: a type, node, sensor or zone, else all that report their health. A list of
+  everything is known only for as long as all in it is kept: where a radio sends spectra that is 7 days, so filter by type to look further back.
+- `/api/alerts` has `cameras_now` (`watched`, `not_watched` or `unknown`) if a rule that is on waits for something a camera sees. It is read at most
+  every 30 seconds. The rain comparison says how many days it compared and left out (`days_compared`, `days_left_out`; today is in neither).
 - When core starts for the first time after the upgrade it builds an index over the health reports, which stops writing for that time (7 s for
   a synthetic year on a workstation; not measured on a Pi). The record of zone changes begins with the upgrade.
 - Give each node a right clock (NTP). Time stamped by a wrong clock counts as not known.
@@ -420,8 +430,13 @@ The states count real events only: simulated visits and simulated sensors never 
 entity says what the last two days hold (`real`, `simulated only`, `mixed` or `none`), so zeros on a simulated-only
 first run are not read as a quiet street.
 
+**When nobody was watching** (experimental, ADR-0029): `Vehicle arrivals today` is *unknown*, not 0, if nothing arrived and no real camera is known to
+have watched at any time since midnight. `Cameras watched today` says how far to trust the number: `watched`, `partly`, `not_watched` or `unknown`. With
+`partly` the real number may be higher. An automation that compares the number should first check that it is not `unknown`. Except for
+presence, every state becomes *unavailable* 10 minutes after core stops sending. These three were not tried with a running Home Assistant.
+
 ### More states for Home Assistant
-Besides the four above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
+Besides the five above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
 needing attention`), warnings, nodes and sensors in maintenance, nodes restarting in a loop, `Advisories (worth a
 look)` (the count on the dashboard's "Worth a look" list, as an operator sees it), and a
 `Needs attention` binary sensor (device class `problem`, on while any problem, warning or advisory stands, so it
@@ -441,6 +456,8 @@ discovery, retained), as before; nothing is sent to a cloud. Checked against the
 `signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
 (real data, 0 or 1), `signalweave_advisories{node,cause}`, and, only when a baseline exists,
 `signalweave_rf_unusual_bands{node}` (experimental).
+`signalweave_coverage_seconds{state}` (`watched`, `not_watched`, `unknown`; experimental) divides the last 24 hours by whether all real cameras were
+watched. `signalweave_events` counts stored rows: it falls when data expires or is deleted, and says nothing about activity.
 Storage: `signalweave_database_used_bytes` (what `SW_DB_WARN_MB` is about), `signalweave_database_bytes` (the file, which
 never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands), `signalweave_storage_free_warn_bytes`
 and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric: a digest needs notification delivery,

@@ -29,12 +29,12 @@ from signalweave_events.privacy import EVENT_TYPES, ZONE, redact
 
 from .attention import Attention, without_node_times
 from .cameras import LIVE, ZONES_DAYS
+from .coverage import Scope, coverage
 from .problems import past_problems, readable_from
 from .service import CoreService, sort_key
 from .storagewatch import current_issues
 
 DELIVERY_KEY, DELIVERY_STATE_KEY = "alert_delivery", "alert_delivery_state"  # rows of `settings`, see delivery.py
-OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")  # never for a viewer
 KEY = "alert_rules"  # row of `settings`: {"rules": [...], "quiet": [start, end] or null}
 MAX_RULES = 20
 # kinds that say something happened. The others are measurements and reports sent all the time: each would match.
@@ -50,6 +50,7 @@ ZONE_REPORTS = ("sensor.zones", "sensor.adapter")
 KEYS = 20  # matches named to the dashboard, so that it can tell a new one
 ENTRIES = 200  # groups in one answer of the history
 AHEAD = timedelta(minutes=1)
+NOW = timedelta(minutes=15)  # what `cameras_now` looks at
 HELD = timedelta(hours=2)  # reports that say the same for this long are not all late ones: a current one comes hourly
 
 
@@ -501,9 +502,26 @@ class AlertRules:
     def quiet_at(state: dict, minute: int) -> bool:
         return state["quiet"] is not None and in_range(minute, *state["quiet"])
 
-    def current(self, now: datetime, tz: ZoneInfo, *, viewer: bool, hidden: tuple[str, ...]) -> dict[str, Any]:
+    @staticmethod
+    def scope(rules: list[dict], zones: Iterable[tuple[str, str, str]] | None, *, others: bool = True) -> Scope:
+        """What these rules about activity need to have been watched."""
+        sources = {r["source"] for r in rules}
+        only = {r["zone"] for r in rules}
+        return Scope(tuple(sorted({r["type"] for r in rules})), others=others,
+                     zone=only.pop() if len(only) == 1 else None,
+                     synthetic=sources == {"simulated"} if len(sources) == 1 and sources != {"all"} else None,
+                     viewer_zones=None if zones is None else tuple(sorted(zones)))
+
+    def cameras_now(self, now: datetime, scope: Scope) -> str | None:
+        """Whether these cameras are watched now: watched, not_watched or unknown."""
+        return coverage(self.core, now - NOW, now, now, scope).state_now
+
+    def current(self, now: datetime, tz: ZoneInfo, *, viewer: bool, hidden: tuple[str, ...],
+                cameras_now: Callable[[Scope], str | None] | None = None) -> dict[str, Any]:
         """The rules, and for each that matches: how much arrived within its cooldown (activity) or stands now (system).
-        When to show a banner is up to the page, which knows what it has shown."""
+        When to show a banner is up to the page, which knows what it has shown. `cameras_now`, only if a rule waits for
+        something that cameras see: whether they are watched now, in one word (ADR-0029). A caller that asks often can
+        give a `cameras_now` that keeps the word for a while."""
         state = self.load()
         quiet = state["quiet"] and {"start": state["quiet"][0], "end": state["quiet"][1]}
         out: dict[str, Any] = {"timezone": str(tz), "generated": format_ts(now), "quiet": quiet, "quiet_now": False,
@@ -518,6 +536,10 @@ class AlertRules:
         rules = [r for r in out["rules"] if r["enabled"]]
         if not rules:
             return out
+
+        if seen := [r for r in rules if r.get("type", "").startswith("vision.")]:
+            scope = self.scope(seen, zones, others=False)
+            out["cameras_now"] = cameras_now(scope) if cameras_now else self.cameras_now(now, scope)
 
         def second(at: datetime) -> str:
             return format_ts(at)[:19]
@@ -572,12 +594,16 @@ class AlertRules:
              hidden: tuple[str, ...]) -> dict[str, Any]:
         """What the rules that are switched on match in the events from `since` on, newest first. Matches of one rule
         that begin within its cooldown of the first are one entry. `problems_since`: from when on problems that are
-        over could be read back, if that is not the whole time (null)."""
-        state = self.load()
-        zones, names = self._zones(now, viewer)
-        rules = [r for r in self._shown(state, names, viewer, hidden) if r["enabled"]]
-        clock, entries = site_clock(tz), []
-        events = self._events(rules, since)
+        over could be read back, if that is not the whole time (null). `coverage`, only if there is a rule about
+        activity: what was watched of the time by the sensors these rules need (ADR-0029)."""
+        clock, entries, seen = site_clock(tz), [], {}
+        with self.core.snapshot():
+            state = self.load()
+            zones, names = self._zones(now, viewer)
+            rules = [r for r in self._shown(state, names, viewer, hidden) if r["enabled"]]
+            events = self._events(rules, since)
+            if activity := [r for r in rules if r["kind"] == "activity"]:
+                seen["coverage"] = coverage(self.core, since, now, now, self.scope(activity, zones)).as_json()
         for rule in rules:
             if rule["kind"] == "system":
                 continue
@@ -612,4 +638,4 @@ class AlertRules:
         # a problem that stands and whose beginning a viewer is not told comes first
         entries.sort(key=lambda e: sort_key(e["first"] or format_ts(now)), reverse=True)
         return {"timezone": str(tz), "since": format_ts(since), "problems_since": problems_since, "rules": rules,
-                "entries": entries[:ENTRIES], "more": len(entries) > ENTRIES}
+                "entries": entries[:ENTRIES], "more": len(entries) > ENTRIES, **seen}
