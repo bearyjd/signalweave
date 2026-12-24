@@ -679,11 +679,31 @@ class Upkeep:
         """Two copies of both databases: the one that stays, and a working copy of the snapshot tool."""
         return 2 * info["all"] + 64 * 1024 ** 2
 
-    def need_space(self, place: Path, need: int, advice: str) -> None:
+    def need_space(self, place: Path, need: int, advice: str, so_far: str = "Nothing was changed.") -> None:
         free = self.host.free_bytes(si.nearest_existing(place))
         if free is None or free < need:
             raise Stop(f"Not enough free space at {place}: this needs {need // 1024 ** 2 + 1} MiB. {advice} "
-                       "Nothing was changed.")
+                       f"{so_far}")
+
+    def drop_copy(self, left: Path) -> None:
+        """Remove what a killed copy left: it can hold single taps of a count check, which no copy may keep
+        (ADR-0030). One in use stays: the snapshot tool holds a lock on it (`staging` in core_snapshot.py), and one just
+        made may be about to."""
+        def remove():
+            try:
+                fd = os.open(left, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    if time.time() - os.fstat(fd).st_mtime >= 5:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        shutil.rmtree(left)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass  # said below
+            if os.path.lexists(left):
+                self.say(f"    It is still there, in use or not removable: {left}. Remove it within a day: it can hold "
+                         "single taps of a count check.")
+        self.change(f"remove an unfinished copy, unless a run is using it: {left}", remove)
 
     def new_backup_dir(self, parent: Path, need: int) -> Path:
         parent = parent.absolute()
@@ -691,10 +711,15 @@ class Upkeep:
         if re.search(r"[:\n]", str(target)):
             raise Stop("The path of the backup must not contain a colon or a line break. Nothing was changed.")
         for old in sorted(parent.glob(f"{self.project}-*")) if parent.is_dir() else []:
-            if old.is_dir() and not (old / MANIFEST).exists():
+            # not of another project whose name begins the same: its run would not be stopped by `alone`
+            if not old.is_dir() or not re.fullmatch(r"\d{8}T\d{6}Z", old.name[len(self.project) + 1:]):
+                continue
+            if not (old / MANIFEST).exists():
                 self.say(f"  Left by an interrupted run, not a usable backup: {old} (it can hold events and secrets; "
                          "remove it if no other backup is running)")
-        self.need_space(parent, need, "Give another place with --to.")
+            for left in sorted(old.glob("**/.sw-copy-*")):  # also of a check that a rollback was killed in
+                self.drop_copy(left)
+        self.need_space(parent, need, "Give another place with --to.", "No backup was made.")
 
         def make():
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1365,8 +1390,8 @@ class Upkeep:
             return 0
         self.say(f"\nRestore complete: {manifest['events']} events and {manifest['accounts']} accounts as of "
                  f"{manifest['created']}, {'running' if start else 'not started,'} as {image}.\n"
-                 "  Everyone signs in again with the password of that time. Nodes need no new enrolment if they reach "
-                 "the server under the same name or address and port.\n"
+                 "  Everyone signs in again with the password of that time. API tokens are not in it: make new ones.\n"
+                 "  Nodes need no new enrolment if they reach the server under the same name or address and port.\n"
                  "  What was deleted, withdrawn or changed after the backup is NOT known here: repeat it now "
                  "(docs/PI-OPERATIONS.md, After a restore). Events confirmed after the backup are not in it.")
         return 0

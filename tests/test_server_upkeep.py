@@ -338,6 +338,69 @@ def test_no_secret_is_printed_passed_as_an_argument_or_in_the_manifest(server):
     assert len(values) > 8 and not [v for v in values if v in shown]
 
 
+def test_the_next_run_takes_the_unfinished_copies_out_of_killed_runs(server):
+    """A copy can hold single taps of a count check, which may not be kept for a day (ADR-0030). The rest stays."""
+    assert cli(server, "backup")[0] == 0
+    (good,) = backups(server)
+    good = good.rename(good.with_name("signalweave-20260102T000000Z"))  # the next one can be in the same second
+    before = {p for p in good.rglob("*")}
+    killed = server.tmp / "backups" / "signalweave-20260101T000000Z"
+    old, used, new = (killed / f".sw-copy-{name}" for name in ("old", "used", "new"))
+    check = good / "replaced-20260101T000000Z" / ".sw-copy-check"  # of a rollback
+    for d in (old, used, new, check):
+        d.mkdir(parents=True)
+        (d / "core.db").write_bytes(b"x")
+        if d != new:
+            os.utime(d, (d.stat().st_mtime - 60,) * 2)
+    (killed / "secrets").mkdir()
+    fd = os.open(used, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        code, text = cli(server, "backup", "--dry-run")
+        assert code == 0 and f"would: remove an unfinished copy, unless a run is using it: {old}" in text
+        assert old.exists() and check.exists()
+        code, text = cli(server, "backup")
+    finally:
+        os.close(fd)
+    assert code == 0 and text.count("not a usable backup") == 1
+    assert not old.exists() and not check.exists() and used.exists() and new.exists() and (killed / "secrets").exists()
+    assert [d for d in (old, used, new, check) if f"It is still there, in use or not removable: {d}" in text] == [
+        used, new]
+    assert before <= {p for p in good.rglob("*")}
+
+
+def test_the_unfinished_copy_of_another_project_stays(server):
+    left = server.tmp / "backups" / "signalweave-test-20260101T000000Z" / ".sw-copy-a"
+    left.mkdir(parents=True)
+    os.utime(left, (left.stat().st_mtime - 60,) * 2)
+    code, text = cli(server, "backup")
+    assert code == 0 and left.exists() and "signalweave-test" not in text
+
+
+def test_too_little_space_after_a_clean_up_does_not_say_that_nothing_was_changed(server):
+    left = server.tmp / "backups" / "signalweave-20260101T000000Z" / ".sw-copy-a"
+    left.mkdir(parents=True)
+    os.utime(left, (left.stat().st_mtime - 60,) * 2)
+    server.free_bytes = lambda path: 1
+    code, text = cli(server, "backup")
+    assert code == 1 and not left.exists()
+    assert "Not enough free space" in text and "No backup was made." in text and "Nothing was changed" not in text
+
+
+def test_an_unfinished_copy_that_cannot_be_removed_is_named(server, monkeypatch):
+    left = server.tmp / "backups" / "signalweave-20260101T000000Z" / ".sw-copy-a"
+    left.mkdir(parents=True)
+    os.utime(left, (left.stat().st_mtime - 60,) * 2)
+
+    def refuse(path, *a, real=su.shutil.rmtree, **k):
+        if Path(path) == left:
+            raise PermissionError(13, "no")
+        return real(path, *a, **k)
+    monkeypatch.setattr(su.shutil, "rmtree", refuse)
+    code, text = cli(server, "backup")
+    assert code == 0 and f"not removable: {left}" in text
+
+
 def test_a_backup_that_fails_halfway_is_removed_and_the_server_started_again(server):
     with closing(sqlite3.connect(server.volume / "auth.db")) as db:
         db.execute("INSERT INTO users VALUES ('broken', 'viewer', x'00', x'00')")

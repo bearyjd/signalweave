@@ -1,4 +1,5 @@
-"""Browser test of the dashboard on a new, a simulated and a real install, one with gaps and one whose camera failed.
+"""Browser test of the dashboard on a new, a simulated and a real install, one with gaps, one whose camera failed and
+one on which a whole count check is made.
 Not collected by pytest: it needs Playwright.
 
     python tests/dashboard_states.py [kind ...]
@@ -25,7 +26,7 @@ from email.utils import formatdate
 from pathlib import Path
 
 PASSWORD = "correct horse battery"
-KINDS = ("empty", "simulated", "real", "gaps", "dark")
+KINDS = ("empty", "simulated", "real", "gaps", "dark", "count")
 DAYS = 35
 
 
@@ -49,6 +50,16 @@ def seed(kind: str, db: str) -> None:
         return
     if kind in ("gaps", "dark"):
         seed_gaps(kind, db, now)
+        return
+    if kind == "count":
+        from coverage_site import Site
+        site, cam = Site(CoreService(db, node_rate=0)), {"sensor": "porch-cam", "node": "porch"}
+        site.beats(now - timedelta(days=2), now, **cam)
+        for hours in (2, 1):
+            site.describe(now - timedelta(hours=hours, minutes=-5), "Walkway", "Drive", **cam)
+        site.look(now)
+        whole_reports(site.core)
+        site.core.close()
         return
     core = CoreService(db)
     if kind == "real":
@@ -144,6 +155,31 @@ def seed_gaps(kind: str, db: str, now) -> None:
     site.look(now)
     whole_reports(site.core)
     WalkTests(site.core).start("porch", "porch-cam", ["Drive"], now - timedelta(seconds=WALK_SECONDS + 5), "admin")
+    site.core.close()
+
+
+def counted(db: str) -> None:
+    """Runs with the project's Python: what the camera counted during the newest check arrives, all but the second pass,
+    and core works the result out. The stored taps are printed first."""
+    from datetime import timedelta
+
+    from coverage_site import Site
+    from signalweave_core import CoreService
+    from signalweave_core.countcheck import CountChecks
+    from signalweave_events import parse_ts
+
+    site, second = Site(CoreService(db, node_rate=0)), timedelta(seconds=1)
+    cam = {"sensor": "porch-cam", "node": "porch"}
+    site.n = 90000
+    check = json.loads(site.core.db.execute("SELECT value FROM settings WHERE key='countchecks'").fetchone()[0])[-1]
+    print(json.dumps(check))
+    start, end = parse_ts(check["started"]), parse_ts(check["ended"])
+    for i, at in enumerate(v for v in check["taps"].values() if v is not None):
+        if i != 1:
+            site.put("vision.person.entered", start + at / 1000 * second, {"track_id": f"p{i}"}, zone="Walkway", **cam)
+    for minutes in (1, 5):
+        site.health(end + minutes * 60 * second, **cam)
+    CountChecks(site.core).tidy(end + 400 * second)
     site.core.close()
 
 
@@ -1210,6 +1246,247 @@ def keyboard(browser, url: str) -> None:
         page.context.close()
 
 
+def count(browser, url: str, db: str, python: str, shots: str | None) -> None:
+    """A whole count check on a phone: start, tap fast, with the thumb and the keyboard, through a lost connection."""
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True,
+                                  device_scale_factor=2)
+    page, asked, errors = context.new_page(), [], []
+    page.on("request", lambda r: asked.append(r.url[len(url):]))
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    sign_in(page, url, "admin")
+    page.wait_for_selector("#countplace option", state="attached")
+
+    def shot(name: str) -> None:
+        if shots:
+            page.screenshot(path=f"{shots}/state-count-{name}.png")
+
+    def tapped(n: int) -> bool:
+        try:
+            page.wait_for_function("(t) => document.querySelector('.tallycount')?.textContent === t", arg=f"{n} tapped",
+                                   timeout=2000)
+        except Exception:  # noqa: BLE001 - the check below says what it was
+            return False
+        return True
+
+    def begin() -> None:
+        page.locator("#countstart").scroll_into_view_if_needed()
+        page.tap("#countstart")
+        page.wait_for_selector(".tallytap")
+
+    check("count: the card fits a phone", page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0)
+    page.locator("#countbox").scroll_into_view_if_needed()
+    shot("card")
+    places = page.locator("#countplace option").all_inner_texts()
+    check("count: each zone of each camera can be chosen", sorted(places) == ["Drive (porch/porch-cam)",
+          "Walkway (porch/porch-cam)"], places)
+    page.select_option("#countplace", label="Walkway (porch/porch-cam)")
+    page.evaluate("() => { window.slow = api; }")  # requests that were asked for just before the start
+    page.route("**/api/alerts", lambda r: (page.wait_for_timeout(300), r.continue_()))
+    late = """() => { window.said = "nothing"; api("/api/alerts").then(() => { said = "handed out"; },
+        (e) => { said = e.constructor.name; }); }"""
+    page.evaluate(late)
+    begin()
+    page.wait_for_timeout(1000)
+    check("count: an answer that was on its way at the start is not handed out",
+          page.evaluate("said") == "nothing", page.evaluate("said"))
+    page.unroute("**/api/alerts")
+    asked.clear()
+    boxes = {n: page.locator(n).bounding_box() for n in (".tallytap", ".tallyrow button >> nth=0",
+                                                         ".tallyrow button >> nth=1")}
+    low = [b["y"] + b["height"] / 2 > 844 / 2 and b["height"] >= 48 and b["x"] >= 0 and b["x"] + b["width"] <= 390
+           and b["y"] + b["height"] <= 844 for b in boxes.values()]
+    check("count: every button is large, whole and in the lower half, for a thumb", all(low), boxes)
+    check("count: fast taps cannot zoom the page", page.evaluate("""() => [
+        ...document.querySelectorAll("dialog.tally, dialog.tally *")].every(
+            (n) => getComputedStyle(n).touchAction === "manipulation")"""))
+    for _ in range(6):
+        page.touchscreen.tap(195, boxes[".tallytap"]["y"] + 40)
+    check("count: six fast taps are six, and the page is not zoomed",
+          tapped(6) and page.evaluate("visualViewport.scale") == 1, page.inner_text(".tallycount"))
+    page.tap(".tallyrow button:text-is('Undo last')")
+    check("count: the last tap can be undone", tapped(5), page.inner_text(".tallycount"))
+    page.keyboard.press("Space")
+    page.keyboard.press("Enter")
+    check("count: the keyboard taps on, also right after Undo", tapped(7), page.inner_text(".tallycount"))
+    page.keyboard.down("Enter")
+    for _ in range(4):
+        page.keyboard.down("Enter")  # repeats while it is held
+    page.keyboard.up("Enter")
+    check("count: a key that is held down is one tap", tapped(8), page.inner_text(".tallycount"))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+    check("count: Escape does not end it", page.locator(".tallytap").is_visible())
+    page.route("**/api/countchecks/*/taps", lambda r: r.abort())
+    page.wait_for_function("() => document.querySelector('.tallysaid').textContent.includes('No connection')",
+                           timeout=15000)
+    page.tap(".tallytap")
+    check("count: without a connection it goes on and says so", tapped(9))
+    shot("tapping")
+    page.unroute("**/api/countchecks/*/taps")
+    with page.expect_response(lambda r: r.url.endswith("/taps") and r.ok, timeout=15000) as got:
+        pass
+    check("count: what was tapped meanwhile is sent again", got.value.json() == {
+        "state": "running", "taken": True, "passes": 9}, got.value.text())
+    page.wait_for_timeout(11000)  # longer than the overview and the alerts wait between two requests
+    others = sorted({a for a in asked if not a.startswith("/api/countchecks/")})
+    check("count: until it is stopped the page asks for nothing else", not others, others)
+    page.tap(".tallyrow button:text-is('Stop')")
+    page.wait_for_selector(".tally", state="detached")
+    check("count: stopping says how many were tapped, and the button has the focus again",
+          text(page, "#countmsg").startswith("Stopped with 9 passes.")
+          and page.evaluate("document.activeElement.id") == "countstart", text(page, "#countmsg"))
+    check("count: and it is handed out once the tapping is over", page.evaluate("said") == "handed out",
+          page.evaluate("said"))
+    page.wait_for_function("() => /9 passes tapped. Waiting/.test(document.querySelector('#countlist').textContent)")
+    done = subprocess.run([python, __file__, "--counted", db], check=True, capture_output=True, text=True)
+    taps = json.loads(done.stdout)["taps"]
+    stored = [taps[n] for n in sorted(taps, key=int) if taps[n] is not None]
+    check("count: the server had each tap once, in order", len(stored) == 9 and stored == sorted(stored), stored)
+    page.evaluate("() => load('Overview')")
+    page.wait_for_function("() => /passes counted/.test(document.querySelector('#countlist').textContent)")
+    said = text(page, "#countlist")
+    check("count: the result is a number of passes, for one place and time", "8 of 9 passes counted, 1 missed" in said
+          and "Too few passes for a range" in said and "One place, one time" in said and "%" not in said
+          and "people in Walkway" in said, said)
+    check("count: the views go on afterwards", any(a.startswith("/api/alerts") for a in asked)
+          and any(a.startswith("/api/summary") for a in asked))
+    page.locator("#countbox").scroll_into_view_if_needed()
+    shot("result")
+    check("count: the card with a result fits a phone",
+          page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0)
+
+    begin()
+    page.tap(".tallytap")
+    with page.expect_response("**/api/countchecks/*/stop") as got:
+        page.evaluate("""() => { Object.defineProperty(document, "hidden", { value: true, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange")); delete document.hidden; }""")
+    check("count: leaving the page ends it, with its last taps", got.value.json() == {
+        "state": "settling", "taken": True, "passes": 1} and page.locator(".tally").count() == 0, got.value.text())
+    check("count: and says so", "ended when you left" in text(page, "#countmsg"), text(page, "#countmsg"))
+
+    begin()
+    page.reload()
+    page.wait_for_selector("#countlist .countcheck", state="attached")
+    check("count: a reload ends it as well", "Running" not in text(page, "#countlist"), text(page, "#countlist")[:300])
+
+    page.select_option("#countplace", label="Drive (porch/porch-cam)")
+    begin()
+    newest = get(page, "api/countchecks")["checks"][0]["id"]
+    page.request.delete(f"{url}/api/countchecks/{newest}", headers={"x-signalweave": "1"})
+    page.wait_for_selector(".tally", state="detached", timeout=15000)
+    check("count: one that somebody deleted meanwhile is over, and the page says why",
+          text(page, "#countmsg") == "This count check was deleted.", text(page, "#countmsg"))
+    n = page.locator("#countlist .countcheck").count()
+    page.once("dialog", lambda d: d.accept())
+    page.locator("#countlist button:text-is('Delete')").first.click()
+    page.wait_for_function("(n) => document.querySelectorAll('#countlist .countcheck').length === n", arg=n - 1)
+    check("count: a check can be deleted", True)
+
+    page.route("**/api/countchecks", lambda r: (page.wait_for_timeout(2300) if r.request.method == "POST" else None,
+                                                r.continue_()))
+    page.tap("#countstart")
+    page.wait_for_function("() => /too slow/.test(document.querySelector('#countmsg').textContent)", timeout=15000)
+    page.unroute("**/api/countchecks")
+    check("count: over a slow connection nothing is started", page.locator(".tally").count() == 0
+          and all(c["state"] != "running" for c in get(page, "api/countchecks")["checks"]))
+
+    # work that was begun before or during the start goes on
+    starts: list = []
+    page.route("**/api/countchecks", lambda r: starts.append(r) if r.request.method == "POST" else r.continue_())
+    page.tap("#countstart")
+    came(page, starts)
+    page.click("nav button:text-is('History')")
+    try:
+        page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')",
+                               timeout=4000)
+    except Exception:  # noqa: BLE001 - the check below says what it was
+        pass
+    check("count: another view can be opened while a slow start is under way",
+          text(page, "#loadedat").startswith("Updated "), text(page, "#loadedat"))
+    page.wait_for_timeout(2300)
+    starts[0].continue_()
+    page.wait_for_function("() => /too slow/.test(document.querySelector('#countmsg').textContent)", timeout=15000)
+
+    reports: list = []
+    page.route("**/api/report?*", lambda r: reports.append(r))
+    page.click("nav button:text-is('Activity')")
+    page.wait_for_function("() => document.querySelector('#reportform').since.value")
+    page.tap("#reportform button")
+    came(page, reports)
+    page.click("nav button:text-is('Overview')")
+    page.tap("#countstart")
+    came(page, starts, 2)
+    starts[1].continue_()
+    page.wait_for_selector(".tallytap")
+    reports[0].continue_()
+    page.wait_for_timeout(700)
+    during = text(page, "#reportmsg")
+    try:
+        with page.expect_download(timeout=5000) as file:
+            page.tap(".tallyrow button:text-is('Stop')")
+        name = file.value.suggested_filename
+    except Exception as e:  # noqa: BLE001 - the check below says what it was
+        name = type(e).__name__
+    check("count: a report that arrives during a check is saved after it", during == "Making the report…"
+          and name.endswith(".csv") and text(page, "#reportmsg").startswith("Saved "),
+          (during, name, text(page, "#reportmsg")))
+    page.unroute("**/api/countchecks")
+    page.unroute("**/api/report?*")
+
+    # the same, and the request that takes it back is never answered
+    held = []
+    page.route("**/api/countchecks", lambda r: (page.wait_for_timeout(2300) if r.request.method == "POST" else None,
+                                                r.continue_()))
+    page.route("**/api/countchecks/*", lambda r: held.append(r) if r.request.method == "DELETE" else r.fallback())
+    page.tap("#countstart")
+    try:
+        page.wait_for_function("() => /too slow/.test(document.querySelector('#countmsg').textContent)", timeout=12000)
+    except Exception:  # noqa: BLE001 - the check below says what it was
+        pass
+    check("count: a server that goes silent after the start does not keep the page waiting", held
+          and "too slow" in text(page, "#countmsg") and page.locator("#countstart").is_enabled()
+          and page.evaluate("() => !countHides('/api/alerts')"), text(page, "#countmsg"))
+    page.unroute("**/api/countchecks")
+    page.unroute("**/api/countchecks/*")
+    for c in get(page, "api/countchecks")["checks"]:
+        page.request.delete(f"{url}/api/countchecks/{c['id']}", headers={"x-signalweave": "1"})
+    page.reload()
+    page.wait_for_selector("#countplace option", state="attached")
+
+    begin()
+    page.tap(".tallytap")
+    tapped(1)
+    page.wait_for_timeout(500)
+    stops: list = []
+    page.route("**/api/countchecks/*/stop", lambda r: stops.append(r))
+    page.tap(".tallyrow button:text-is('Stop')")
+    came(page, stops)
+    page.wait_for_timeout(2500)
+    page.evaluate("""() => { Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange")); delete document.hidden; }""")
+    came(page, stops, 2)
+    ends = [r.request.post_data_json.get("end_ms") for r in stops]
+    check("count: leaving the page after Stop does not move the end", ends[0] is not None and ends[0] == ends[1], ends)
+    stops[1].continue_()
+    page.unroute("**/api/countchecks/*/stop")
+
+    begin()
+    page.request.post(f"{url}/api/logout", headers={"x-signalweave": "1"})  # signed out in another tab
+    page.wait_for_selector("#login:not([hidden])", timeout=15000)
+    check("count: with the session the tapping page goes too", page.locator(".tally").count() == 0
+          and "".join(text(page, s) for s in ("#countlist", "#countmsg", "#countplace")) == "")
+    for role, card in (("operator", True), ("viewer", False)):
+        other = browser.new_context().new_page()
+        sign_in(other, url, role)
+        other.wait_for_timeout(700)
+        check(f"count: {role}: " + ("reads the results and can start nothing" if card else "sees nothing of it"),
+              other.locator("#countbox").is_visible() == card and other.locator("#counttools").is_hidden()
+              and other.locator("#countlist button").count() == 0)
+        other.context.close()
+    check("count: no script errors on the phone", not errors, errors or "")
+    context.close()
+
+
 def main() -> int:
     from playwright.sync_api import sync_playwright
 
@@ -1245,7 +1522,10 @@ def main() -> int:
                     sign_in(other, url, "viewer")
                     gaps_for_a_viewer(other)
                     gaps_fit_a_phone(browser, url)
-                globals()[kind](page, shot)
+                if kind == "count":
+                    count(browser, url, db, python, shots)
+                else:
+                    globals()[kind](page, shot)
                 if kind == "simulated":
                     keyboard(browser, url)
                     one_sign_in(browser, url)
@@ -1270,5 +1550,7 @@ def main() -> int:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--seed"]:
         seed(*sys.argv[2:])
+    elif sys.argv[1:2] == ["--counted"]:
+        counted(sys.argv[2])
     else:
         sys.exit(main())

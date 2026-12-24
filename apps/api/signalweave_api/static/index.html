@@ -144,7 +144,14 @@
         <p id="zonemsg" class="muted"></p>
       </div>
       <div id="walkbox" hidden><h3>Walk test <span class="muted">(experimental)</span></h3>
-        <p class="muted" id="walknote"></p><div id="walklist"></div><p id="walkmsg" class="muted"></p></div></div>
+        <p class="muted" id="walknote"></p><div id="walklist"></div><p id="walkmsg" class="muted"></p></div>
+      <div id="countbox" hidden><h3>Count check <span class="muted">(experimental)</span></h3>
+        <p class="muted">Does the camera count everybody? Watch one zone yourself and tap for each one that enters it. At least 20 passes make a useful result. Do one by day and another in poor light.</p>
+        <div id="counttools" class="row" hidden><label>Zone <select id="countplace"></select></label>
+          <label>Count <select id="countkind"><option value="person">people</option><option value="vehicle">vehicles</option>
+            <option value="animal">animals</option><option value="package">packages</option></select></label>
+          <button id="countstart" type="button">Start count check</button></div>
+        <p id="countmsg" role="status"></p><div id="countlist"></div><p id="countnote" class="muted"></p></div></div>
     <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
       <ul id="privacy" aria-labelledby="privacytitle"></ul>
       <p class="muted">Computed from this server's own settings. Retention is applied by a sweep, so data can outlive its limit by a short while.</p></div>
@@ -275,6 +282,31 @@
         <button type="button" id="delete" class="danger">Delete</button>
       </form>
       <p id="datamsg" class="muted" aria-live="polite"></p></div>
+    <div class="card admin" id="tokencard"><h2 id="tokentitle">API tokens <span class="muted">(experimental)</span></h2>
+      <p class="muted">For a tool of your own on this network, such as Home Assistant or a script. A token only reads. It ends on its date, when it is
+        revoked, or when whoever made it gets a new password, is no longer an admin or is deleted.</p>
+      <div class="scroll"><table id="tokens" class="stack" aria-labelledby="tokentitle"></table></div>
+      <h3>Make a token</h3>
+      <form id="tokenform" class="row" autocomplete="off">
+        <label>Name <input name="name" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]*" title="Letters, digits, spaces, dots, _ or -" autocomplete="off" required></label>
+        <label>Sees what <select name="view"><option value="viewer">a viewer sees</option><option value="operator">an operator sees</option></select></label>
+        <label>Ends after <select name="days"><option value="7">7 days</option><option value="30">30 days</option>
+          <option value="90" selected>90 days</option><option value="365">365 days</option></select></label>
+        <label><input type="checkbox" name="events"> Also single events, not only figures and states</label>
+        <p class="muted">Without single events a tool reads totals, and how the sensors and the server are. With them it can copy everything its view shows, with the time of each event. With an operator's view as well, it reads who is at home and where the site is.</p>
+        <label>Your password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+        <button>Make the token</button>
+      </form>
+      <p id="tokenmsg" role="status"></p>
+      <div id="tokennew" tabindex="-1" role="group" aria-label="The new token" hidden>
+        <p><b>Copy the token now. It is not shown again.</b></p>
+        <pre id="tokentext"></pre>
+        <p><button id="tokencopy" type="button">Copy</button> <button id="tokendone" type="button" class="quiet">Done, hide it</button> <span id="tokencopied" role="status"></span></p>
+        <p>Use it in a header, never in an address. Put this one line into a file that only the tool can read:</p>
+        <pre>Authorization: Bearer (the token)</pre>
+        <p>With that file, here called token-header, a script asks like this:</p>
+        <pre id="tokencurl"></pre>
+        <p>If ca.crt is named there: it is the file secrets/ca.crt of the server. Copy it to where the script runs.</p></div></div>
     <div class="card admin"><h2>Audit log</h2><p id="chain"></p>
       <p><label><input type="checkbox" id="auditraw"> Show the records as they are stored</label></p>
       <div class="scroll tall"><table id="audit" class="stack"></table></div></div>
@@ -285,6 +317,8 @@
 <script src="/static/places.js"></script>
 <script src="/static/names.js"></script>
 <script src="/static/coverage.js"></script>
+<script src="/static/countcheck.js"></script>
+<script src="/static/signin.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

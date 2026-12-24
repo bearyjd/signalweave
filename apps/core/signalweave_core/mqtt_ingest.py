@@ -27,6 +27,7 @@ from . import cameras, delivery, homeassistant, privacy_surface
 from .advisories import disk_warn_bytes
 from .attention import Attention
 from .attention import reference as attention_reference
+from .countcheck import CountChecks
 from .service import MAX_PAYLOAD, CoreService
 from .storage import SchemaTooNew
 from .storagewatch import LossClock, StorageWatch
@@ -227,6 +228,10 @@ def run() -> None:
                 Attention(core).evaluate(attention_reference(core, datetime.now(timezone.utc)))
             except Exception:  # noqa: BLE001 - a side list must not stop ingest
                 failed("could not update the needs-attention list")
+            try:  # the results of the count checks; it also deletes the single taps in time
+                CountChecks(core).tidy(datetime.now(timezone.utc))
+            except Exception:  # noqa: BLE001 - as above
+                failed("could not work out the count checks")
             next_attention = time.monotonic() + ATTENTION_EVERY_S
         if time.monotonic() >= next_cameras and not watch.fault:
             try:

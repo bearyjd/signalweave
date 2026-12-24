@@ -90,6 +90,10 @@ TARGETS: dict[str, Target] = {
     "walktest": Target("apps/core/signalweave_core/walktest.py",
                        ("tests/test_walktest.py", "tests/test_gaps_walktest.py", "tests/test_setup_checklist.py",
                         "tests/test_coverage_shown.py")),
+    "accuracy": Target("packages/analytics/signalweave_analytics/accuracy.py", ("tests/test_accuracy.py",
+                                                                                 "tests/test_gaps_countcheck.py")),
+    "countcheck": Target("apps/core/signalweave_core/countcheck.py", ("tests/test_countcheck.py",
+                                                                             "tests/test_gaps_countcheck.py")),
     "checklist": Target("apps/core/signalweave_core/checklist.py", ("tests/test_setup_checklist.py",)),
     "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
                               ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
@@ -128,6 +132,9 @@ TARGETS: dict[str, Target] = {
     "storagewatch": Target("apps/core/signalweave_core/storagewatch.py",
                            ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
+    "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
+    "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_api_tokens.py", "tests/test_api.py"),
+                       ("confirm", "login", "session", "delete_user")),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
                    ("tests/test_view_rules.py", "tests/test_view_frozen.py", "tests/test_view_checks.py")),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
@@ -444,6 +451,23 @@ EQUIVALENT: dict[str, str] = {
         "the delete and the audit row are one transaction and the count was taken before",
     "privacy_surface:_clock:const:0#3": "the branch above takes every step up to a week, so a positive step here is "
                                         "above a week anyway",
+    "accuracy:judge:arith:i - 1#2":
+        "only how many there are is used, and the later taps with the ones after them are as many as with those before",
+    "accuracy:wilson:const:1.0#1":
+        "the end of the range is never above 1 but for rounding, and is not for any tally a check can hold (tested)",
+    "countcheck:CountChecks.start.add:swap:checks.append(check)#1":
+        "the row and the audit record are one transaction: the order is not visible",
+    "countcheck:CountChecks.delete.remove:swap:checks.remove(check)#1":
+        "the row and the audit record are one transaction: the order is not visible",
+    "countcheck:CountChecks._settle:ret:return False#1": "None is as false as False to the caller",
+    "countcheck:CountChecks._judged:const:1#1":
+        "nothing before the start is judged but the first 5 seconds: any lead above that does",
+    "countcheck:_sound:ret:return False#1": "None is as false as False to every caller",
+    "countcheck:_sound:ret:return False#2": "None is as false as False to every caller",
+    "countcheck:_sound:cmp:TOTALS <= set(check)#1": "a record always has an id as well, so the two are never equal",
+    "countcheck:CountChecks._due:ret:return False#1": "None is as false as False to both callers",
+    "countcheck:CountChecks._judged:const:0#1": "any number that is not below -3 seconds says that there is no report",
+    "countcheck:_redrawn:const:64#1": "a zone name is at most 32 characters (ZONE), so the cut never applies",
     "restart_guard:RestartGuard._ok:ret:return False#1": "None (the mutant's value) is as falsy as False",
     "nodecare:<module>:const:4#1": "failed is already the highest rank: 5 keeps the order",
     "nodecare:timeline:const:19#2":
@@ -535,6 +559,30 @@ EQUIVALENT: dict[str, str] = {
         "every failed write sets it before it is read",
     "losses:LossRecord.retry:cmp:time.monotonic() >= self._retry_at#1":
         "one instant of the clock",
+    "tokens:Tokens.make:swap:record(token_id)#1":
+        "both happen before the commit, and a record that fails takes the token back",
+    "tokens:Tokens.once_a_day:const:1#1":
+        "how long one waits for the record of another: any second or two",
+    "tokens:Tokens._due:cmp:len(seen) < ADDRESSES#1":
+        "only saves a try: `_once` counts again before it marks",
+    "tokens:Tokens.tidy:swap:db.execute('DELETE FROM tokens WHERE COALESCE(revoked, expires)<? AND #1":
+        "in one transaction, and the second leaves the marks that the first asks for",
+    "tokens:Tokens.wait:ret:return 0#1":
+        "None is no wait either: the route only asks whether there is one",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM users WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.confirm:const:16#1":
+        "the salt for a name that does not exist: any gives the same work and no match",
+    "accounts:AuthStore.confirm:ret:return False#1":
+        "None is no confirmation either",
+    "accounts:AuthStore.confirm:swap:db.execute('DELETE FROM failures WHERE key=?', (_name_key(ip, name),))#1":
+        "the two delete different rows, in one transaction",
+    "accounts:AuthStore.login:const:32#1":
+        "a byte more or less of a random token",
+    "accounts:AuthStore.login:swap:db.execute('DELETE FROM sessions WHERE expires<?', (time.time(),))#1":
+        "the new session is not over, so it does not matter which comes first",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

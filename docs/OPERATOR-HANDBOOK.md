@@ -28,6 +28,15 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.
 - **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
+- **Count check** (experimental, admins start one, operators read it). It tells how many of those who entered a zone the camera counted.
+  1. Stand where you see the whole zone, with a phone. Under **Property zones** choose the zone and what to count, then **Start count check**.
+  2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. Leave the screen on: another page, a locked phone or two
+     minutes without a connection end the check.
+  3. Count at least 20 passes, in at most an hour, then **Stop**. The result comes after the camera's next report, usually within minutes.
+  4. Do one by day and one in poor light. They are two results: do not add them up.
+
+  "18 of 20 passes counted" is about that place and that time. Do not look at another screen of the dashboard while you tap, and do not test while
+  the node's clock is wrong: there is then no result.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
 
 ### Daily and weekly reports
@@ -40,7 +49,7 @@ Anyone who can sign in can make one, and each download is in the audit log.
   [Architecture](ARCHITECTURE.md).
 - **Choose `site` or `zone` in the column `area` before you add anything up.** The first row of each period is the whole site. A visit through two zones counts in
   both, and one outside every zone only for the site, so the zones do not add up to it.
-- **A week is whole**, whatever days were asked for, and is the sum of its days: a visit that goes on past midnight is one of each day, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
+- **A week is whole**, whatever days were asked for, and counts each visit once. One that was seen on several days is one of each of them, so the days can add up to a little more than the week, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
 - **A later file can differ.** If `may_change` is `yes`, the period is not over or a node may still hold something back. A deletion changes it too.
   `made_utc` says when the file was made.
 - **Download in time.** Events are kept for 90 days unless that was changed. Days from before that stay in the file, with empty numbers and the reason `expired`.
@@ -84,6 +93,19 @@ Use an admin account. Record the approved scope and UTC interval without copying
 
 During deletion, let active readers finish. SQLite journal cleanup can wait for readers. If a request times out, check the audit record and remaining count before retrying. Check the audit chain after the operation. A passing chain check alone cannot detect a missing tail. Escalate a failed check and preserve the database for review. Do not edit the audit table.
 
+## Give a tool read access
+
+Experimental. An admin can make a token with which a tool of the site reads figures. It cannot change anything.
+
+1. On the Admin view, under **API tokens**, enter a name that says which tool it is for. Leave the other choices as they are unless the tool needs
+   more. An operator's view together with single events shows the tool who is at home and where the site is.
+2. Enter your password and choose **Make the token**. Copy it now: it is not shown again.
+3. Put it into a file that only the tool can read ([example](DEPLOYMENT.md#api-tokens-for-your-own-tools-experimental)). Do not send it by mail or chat.
+
+Look at the list now and then. **Revoke** what is no longer used, and at once what may have been seen by others. A tool stops when its token ends,
+and when the admin who made it gets a new password, another role or is deleted. The list says which, except that the
+tokens of a deleted account are no longer in it. Make a new token then.
+
 ## Back up, upgrade and restart the server
 
 Tested only with rootless podman on amd64. Details, and what a backup leaves out: [Deployment](DEPLOYMENT.md#back-up-restore-upgrade-and-roll-back-a-server).
@@ -102,6 +124,7 @@ with `--dry-run` first.
    ([command](DEPLOYMENT.md#restore), with the project name after `-p`).
 2. `python3 scripts/server_upkeep.py restore <backup>`. It refuses to write over an existing install.
 3. Sign in and check the audit chain. Repeat the deletions, withdrawals, and account and retention changes made since the backup.
+   Tools need new API tokens: a backup has none.
 4. Check that every node reports. Record that events confirmed after the backup are lost.
 
 **Upgrade**

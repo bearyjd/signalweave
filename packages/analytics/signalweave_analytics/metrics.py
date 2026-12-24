@@ -100,14 +100,34 @@ def sensor_health(events: Iterable[Ev], now: datetime, stale_after: timedelta = 
                   "reported_state": state.get(sid, "ok")} for sid, t in last.items()}
 
 
-def weekly(daily: dict[str, int]) -> dict[str, int]:
-    """ISO-week totals of a daily series."""
+def week_of(day: date) -> str:
+    year, week, _ = day.isocalendar()
+    return f"{year}-W{week:02d}"
+
+
+def weekly(daily: dict[str, int], again: dict[str, int] | None = None) -> dict[str, int]:
+    """ISO-week totals of a daily series. `again`: what the days of a week count more than once (see
+    `counted_again`)."""
     out: dict[str, int] = {}
     for day, n in daily.items():
-        year, week, _ = date.fromisoformat(day).isocalendar()
-        key = f"{year}-W{week:02d}"
+        key = week_of(date.fromisoformat(day))
         out[key] = out.get(key, 0) + n
-    return out
+    return {key: n - (again or {}).get(key, 0) for key, n in out.items()}
+
+
+def counted_again(events: Iterable[Ev], daily: dict[str, int], tz: tzinfo = timezone.utc,
+                  event_type: str = "vision.vehicle.entered") -> dict[str, int]:
+    """By ISO week: how much more the days of `daily` (`arrivals_by_day`) add up to than there were visits, because a
+    visit is counted on each day on which it was seen."""
+    seen: set[tuple] = set()
+    for e in events:
+        if e["event_type"] == event_type and (day := local_time(e, tz).date()).isoformat() in daily:
+            seen.add((e.get("node_id"), e["metadata"].get("track_id") or e.get("event_id"), day))
+    days = Counter((node, track, week_of(day)) for node, track, day in seen)
+    out: Counter[str] = Counter()
+    for (_, _, week), n in days.items():
+        out[week] += n - 1
+    return dict(out)
 
 
 def weather_effect(daily: dict[str, int], events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
@@ -184,25 +204,36 @@ def zone_counts(events: Iterable[Ev]) -> dict[str, int]:
 KINDS = ("vehicle", "person", "animal", "package")
 
 
-def visits_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc) -> Counter[tuple[str, str | None, str]]:
+def visits_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc,
+                  again: Counter[tuple[str, str | None, str]] | None = None) -> Counter[tuple[str, str | None, str]]:
     """Visits by (local day, zone, kind), counted as in `arrivals_by_day` and `zone_counts`; the zone None is the whole
     site. A visit through two zones counts once in each and once for the site, so the zones do not add up to it.
-    `events` can be a year of them, read one after the other: in order of time, but for those of about a day."""
+    `events` can be a year of them, read one after the other: in order of time, but for those of about a day.
+    `again` gets, by (ISO week, zone, kind), how much more the days of the week add up to than there were visits."""
     seen: dict[date, set[tuple]] = {}
+    of_week: dict[str, set[tuple]] = {}
     c: Counter[tuple[str, str | None, str]] = Counter()
     for e in events:
         kind, _, what = e["event_type"].removeprefix("vision.").partition(".")
         if kind not in KINDS or what != "entered" and e["event_type"] != "vision.person.detected":
             continue
         on = local_time(e, tz).date()
+        week = week_of(on)
         if on not in seen:
             seen = {day: keys for day, keys in seen.items() if day >= on - timedelta(3)} | {on: set()}
+        if week not in of_week:
+            near = week_of(on - timedelta(7)), week_of(on + timedelta(7))
+            of_week = {w: keys for w, keys in of_week.items() if w in near} | {week: set()}
         day = on.isoformat()
         visit = e.get("node_id"), e["metadata"].get("track_id") or e.get("event_id")
         for zone in {None, e.get("zone") or None}:
             if (key := (*visit, zone, kind)) not in seen[on]:
                 seen[on].add(key)
                 c[day, zone, kind] += 1
+                if key not in of_week[week]:
+                    of_week[week].add(key)
+                elif again is not None:
+                    again[week, zone, kind] += 1
     return c
 
 

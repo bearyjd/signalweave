@@ -1002,6 +1002,10 @@
 - [ ] Coverage, page: a sighted keyboard user cannot open a single cell of "Arrivals by hour of week" (the marked corner is explained below the table).
 - [ ] Coverage (ADR-0029): a camera that cannot write its preview picture should not count as a faulty camera; the node should report whether its clock
   is synchronised, and its detector's model, threshold and frame rate.
+- [x] Count check (ADR-0030, experimental): `accuracy.py`, `countcheck.py`, `static/countcheck.js`, five routes under `/api/countchecks`. Tested with
+  made-up data; the browser part, with a whole check at phone width, is `tests/dashboard_states.py count`.
+- [ ] Count check: do one at a real camera, by day and in poor light, on a real phone (iOS Safari as well), and record it in the benchmark log.
+- [ ] Count check: the tolerance of 5 s before and 10 s after a tap is reasoned, not measured.
 - [x] Daily and weekly CSV reports (experimental, ROADMAP item 7): `GET /api/report`, `arrivals.totals`, a card on the Activity view.
   `tests/test_reports.py` checks that they say what the dashboard says of the same day.
 - [ ] Coverage: a camera only says whether it can tell vehicles. A report goes by what else it sent, so one that tells people but no vehicles (none of ours)
@@ -1047,3 +1051,11 @@
 - [ ] Remove shell commands from `/api/attention` for non-admins on the server, as the digest and progress routes do. Today only the page hides them.
 - [ ] The checklist step "a real sensor has reported" opens again once every real reading and working report has expired or was deleted.
 - [ ] Owner decision: typed display names for nodes, sensors and zones.
+
+### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
+- [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`
+  walks every route the API has; the browser part is in `tests/dashboard_smoke.py` (`SW_WRITE_TESTS=1`).
+- [ ] Try one with a real tool: Home Assistant (a REST sensor), Grafana.
+- [ ] Look at which address the audit log gets behind rootless podman. If it is always the gateway's, the limit of 5 addresses says nothing.
+- [ ] The copy button and the box with the new token on a real phone.
+- [ ] Second step at sign-in, the other half of ROADMAP item 8.

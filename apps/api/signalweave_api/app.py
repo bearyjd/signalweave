@@ -2,6 +2,7 @@
 X-SignalWeave header (which a cross-site page cannot send) and an adequate role."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
@@ -9,8 +10,9 @@ import os
 import re
 import sqlite3
 import time
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
-from itertools import chain
+from itertools import chain, repeat
 from pathlib import Path
 from statistics import median
 from typing import Annotated
@@ -26,6 +28,7 @@ from signalweave_analytics import (
     arrivals_by_day,
     baseline_drift,
     build_digest,
+    counted_again,
     detect_anomalies,
     dwell_durations,
     hour_of_week_baseline,
@@ -67,6 +70,9 @@ from signalweave_core.attention import (
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.cameras import OPERATOR_TYPES
 from signalweave_core.checklist import checklist
+from signalweave_core.countcheck import KINDS as COUNT_KINDS
+from signalweave_core.countcheck import NOTE as COUNT_NOTE
+from signalweave_core.countcheck import Busy, CountChecks, NotYours
 from signalweave_core.coverage import Scope, coverage
 from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
@@ -82,9 +88,13 @@ from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import tokens as tokens_module
 from .auth import ROLES, SESSION_S, AuthStore
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
+from .tokens import DAYS as TOKEN_DAYS
+from .tokens import MAX_LIVE, VIEWS, Refused, Tokens, carried
+from .tokens import NAME as TOKEN_NAME
 
 COOKIE = "sw_session"
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secrets.py allows
@@ -119,7 +129,10 @@ STORAGE_FAULT = {
 OUTCOME_UNKNOWN = (" What you asked for may have been done all the same: look before you try again. What was deleted "
                    "may stay in the database's journal until the server can write.")
 NOT_NOW = "This is not available now. Try again later, or ask the person who looks after the server."  # not signed in
+NO_TOKEN = "an API token cannot be used for this"  # said of any token, good or not
 OPERATOR_ONLY = OPERATOR_TYPES
+# what says that something happened there, and not how a sensor or a node is
+OBSERVED = tuple(sorted({t.split(".")[0] + "." for t in EVENT_TYPES} - {"sensor.", "node."}))
 # a filter value: compared with stored text, never a pattern
 Text = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
 Zone = Annotated[str | None, Query(alias="zone", max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -159,13 +172,31 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                db_warn_bytes: int = 2_048_000_000,
                disk_warn_bytes: int = advisories.DISK_WARN_MB * 1_000_000) -> FastAPI:
     auth = AuthStore(auth_path)
+    api_tokens = Tokens(auth)
     tz = ZoneInfo(tz_name)
     cursors = Cursors()
     first = CoreService(db_path, profile=profile, backfill=False)  # create schema up front
     store = first.storage  # closed: only asked what its errors mean
     first.close()
+
+    @asynccontextmanager
+    async def tidying(_: FastAPI):
+        """While the API runs: what is past goes, also if nobody asks for anything."""
+        async def tidy() -> None:
+            waits = chain(tokens_module.TIDY_S, repeat(tokens_module.TIDY_S[-1]))
+            while True:
+                try:
+                    await asyncio.to_thread(api_tokens.tidy)
+                except sqlite3.Error as exc:
+                    logging.getLogger("signalweave.api").warning("old tokens were not deleted (%s)", type(exc).__name__)
+                await asyncio.to_thread(tell_revoked)
+                await asyncio.sleep(next(waits))
+        task = asyncio.create_task(tidy())
+        yield
+        task.cancel()
+
     # Interactive docs are off: they load assets from a CDN.
-    app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None, lifespan=tidying)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.exception_handler(UnicodeEncodeError)
@@ -207,8 +238,27 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         finally:
             c.close()
 
+    def record(kind: str, detail: dict) -> None:
+        """An audit record from where a route has no core."""
+        with contextmanager(core)() as c:
+            c.audit(now(), kind, detail)
+
+    def tell_revoked() -> bool:
+        """Whether the audit log now has every revocation of a token. If not, the next look tries again."""
+        try:
+            api_tokens.tell(lambda detail: record("token.revoked", detail))
+        except Exception as exc:  # noqa: BLE001 - the token is revoked all the same, and nothing else may stop for this
+            logging.getLogger("signalweave.api").warning("a revoked token was not recorded (%s)", type(exc).__name__)
+            return False
+        return True
+
+    def address(request: Request) -> str:
+        return request.client.host if request.client else "?"
+
     def require(role: str):
         def check(request: Request):
+            if carried(request.headers):
+                raise HTTPException(401, NO_TOKEN)
             who = auth.session(request.cookies.get(COOKIE, ""))
             if not who:
                 raise HTTPException(401, "not signed in")
@@ -223,6 +273,45 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     viewer, operator, admin = require("viewer"), require("operator"), require("admin")
 
+    def reads(role: str, events: bool = False, unrecorded: bool = False):
+        """As `require`, for the few routes that an API token may read as well (ADR-0033); `events`: single events. A
+        request with a token is judged by that alone, whatever cookie it has, and `signed_in` stays unset.
+        `unrecorded`: also while its first use of the day cannot be recorded."""
+        person = require(role)
+
+        def check(request: Request):
+            header = carried(request.headers)
+            if not header:
+                return person(request)
+            if request.method != "GET":
+                raise HTTPException(401, NO_TOKEN)
+            token, why = api_tokens.check(header)
+            ip = address(request)
+            if not token:
+                api_tokens.try_once_a_day(f"refused:{why.get('id', '')}", ip,
+                                          lambda: record("token.refused", {**why, "from": ip}))
+                raise HTTPException(401, "token not valid")
+            if seconds := api_tokens.wait(token["id"]):
+                raise HTTPException(429, "too many requests with this token", headers={"Retry-After": str(seconds)})
+            use = f"used:{token['id']}", ip, lambda: record(
+                "token.used", {"id": token["id"], "name": token["name"], "from": ip})
+            if unrecorded:
+                api_tokens.try_once_a_day(*use)
+            elif not api_tokens.once_a_day(*use):
+                raise HTTPException(503, NOT_NOW)
+            api_tokens.note_use(token["id"], ip)
+            if ROLES.index(token["view"]) < ROLES.index(role):
+                raise HTTPException(403, f"requires a token with the {role}'s view")
+            if events and not token["events"]:
+                raise HTTPException(403, "requires a token that may read single events")
+            return {"name": f"token:{token['name']}", "role": token["view"], "token": token["id"],
+                    "events": token["events"]}
+        return check
+
+    viewer_or_token, operator_or_token = reads("viewer"), reads("operator")
+    event_reader = reads("viewer", events=True)
+    attention_reader = reads("viewer", unrecorded=True)  # it says that the disk is full, which stops the records
+
     def now() -> datetime:
         return datetime.now(timezone.utc)
 
@@ -234,11 +323,28 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def window(c: CoreService, hours: float) -> str:
         return format_ts(reference(c) - timedelta(hours=hours))
 
+    def window_for(who: dict, c: CoreService, days: int) -> str:
+        """As `window`. For a token without single events it begins with an hour of the site: else a tool that asks each
+        second would see to the second when something of a past day leaves the figures."""
+        start = window(c, days * 24)
+        if who.get("events", True):
+            return start
+        hour = parse_ts(start).astimezone(tz).replace(minute=0, second=0, microsecond=0)
+        return format_ts(hour.astimezone(timezone.utc))
+
     def zone(name: str | None) -> ZoneInfo:
         try:
             return ZoneInfo(name) if name else tz
         except (ZoneInfoNotFoundError, ValueError):
             raise HTTPException(422, "unknown time zone") from None
+
+    def zone_for(who: dict, name: str | None) -> ZoneInfo:
+        """For figures by hour or day. A token without single events gets them in the site's zone only: hours that begin
+        at other minutes would narrow down when something came."""
+        z = zone(name)
+        if not who.get("events", True) and z.key != tz.key:
+            raise HTTPException(403, "a token without single events gets the figures in the site's time zone")
+        return z
 
     def ts(value: str) -> str:
         try:
@@ -255,8 +361,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def login(request: Request, response: Response, body: dict = Body(...), c: CoreService = Depends(core)):
         if request.headers.get("x-signalweave") != "1":
             raise HTTPException(403, "missing X-SignalWeave header")
+        if carried(request.headers):  # nor does one help to get a cookie
+            raise HTTPException(401, NO_TOKEN)
         name, password = str(body.get("username", ""))[:64], str(body.get("password", ""))[:256]
-        ip = request.client.host if request.client else "?"
+        ip = address(request)
         if not auth.attempt(ip, name):
             raise HTTPException(429, "too many attempts; try again later")
         token = auth.login(name, password, ip)
@@ -278,6 +386,58 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def me(who=Depends(viewer)):
         return {**who, "profile": profile, "timezone": tz_name}
 
+    # -- API tokens (ADR-0033) ---------------------------------------------
+    def confirm_person(request: Request, who: dict, password, c: CoreService, why: str) -> None:
+        """Ask for the password again: an open session alone is not enough `why`. One answer for a missing and a wrong
+        one, and the limit on attempts is that of the login."""
+        refused = HTTPException(403, f"Not confirmed. Enter the password of your account {why}.")
+        if not isinstance(password, str) or not 0 < len(password) <= 256:
+            raise refused
+        ip = address(request)
+        if not auth.attempt(ip, who["name"]):
+            raise HTTPException(429, "too many attempts; try again later")
+        if not auth.confirm(who["name"], password, ip):
+            c.audit(now(), "auth.confirm_failed", {"user": who["name"], "from": ip})
+            raise refused
+
+    @app.get("/api/tokens")
+    def tokens(who=Depends(admin)):
+        """The tokens, also those that ended in the last 30 days. Never the secret of one."""
+        def when(at: float | None) -> str | None:
+            return at and format_ts(datetime.fromtimestamp(at, timezone.utc))
+        return {"days": TOKEN_DAYS, "max": MAX_LIVE, "tokens": [
+            {"id": t["id"], "name": t["name"], "view": t["view"], "events": bool(t["events"]), "by": t["maker"],
+             "made": when(t["made"]), "ends": when(t["expires"]), "revoked": when(t["revoked"]), "state": t["state"],
+             "used": when(t["used_at"]), "used_from": t["used_from"]} for t in api_tokens.listed()]}
+
+    @app.post("/api/tokens")
+    def token_make(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`{name, view, events, days, password}`. The answer is the only one that ever has the token."""
+        name, view, days = body.get("name"), body.get("view", "viewer"), body.get("days", 90)
+        events = body.get("events", False)
+        if not isinstance(name, str) or not TOKEN_NAME.fullmatch(name):
+            raise HTTPException(422, "name: up to 40 letters, digits, spaces, dots, _ or -, starting with a letter or "
+                                     "digit")
+        if view not in VIEWS or type(events) is not bool or type(days) is not int or days not in TOKEN_DAYS:
+            raise HTTPException(422, "view must be viewer or operator, events true or false, and days one of "
+                                     + ", ".join(map(str, TOKEN_DAYS)))
+        maker = api_tokens.maker(who["name"])
+        confirm_person(request, who, body.get("password"), c, "to make a token")
+        try:
+            return api_tokens.make(name, view, events, days, maker, lambda token_id: c.audit(
+                now(), "token.created", {"by": who["name"], "id": token_id, "name": name, "view": view,
+                                         "events": events, "days": days}))
+        except Refused as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.post("/api/tokens/{token_id}/revoke")
+    def token_revoke(token_id: str, who=Depends(admin)):
+        """From the next request on. It is revoked before it is recorded: a full disk must not keep a token alive.
+        `recorded`: false if the audit log cannot be written now; the record is then made later."""
+        if api_tokens.revoke(token_id, who["name"]) is None:
+            raise HTTPException(404, "no such token")
+        return {"revoked": True, "recorded": tell_revoked()}
+
     # -- data --------------------------------------------------------------
     def hide_location(events: list[dict], role: str) -> list[dict]:
         if role == "viewer":
@@ -296,6 +456,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return {"exclude": (), "zones": None}
         return {"exclude": OPERATOR_ONLY, "zones": tuple(sorted(AlertRules(c).zones_shown(reference(c))))}
 
+    def heard_by(c: CoreService, who: dict) -> dict:
+        """`allowed`, for what is said of the sensors. A token without single events is told only what they report of
+        themselves: when one was last heard would else be when somebody came home."""
+        may = allowed(c, who)
+        return may if who.get("events", True) else {**may, "exclude": tuple(sorted({*may["exclude"], *OBSERVED}))}
+
     def limited(who: dict) -> dict:
         """What says that a role is given only part of the events. Not whether there are others: that would tell."""
         return {"limited": True} if who["role"] == "viewer" else {}
@@ -304,7 +470,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
                skip_states: str | None = Query(None, pattern=r"^[a-z_]{1,20}(,[a-z_]{1,20}){0,7}$"),
                keep: int | None = Query(None, ge=1, le=1000),
-               who=Depends(viewer), c: CoreService = Depends(core)):
+               who=Depends(event_reader), c: CoreService = Depends(core)):
         """`skip_states` (labels, comma separated) and `keep` apply to the rows `limit` selected, in that order:
         leave out the events whose metadata state is listed, then keep the newest `keep`. The Overview feed shows
         only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser."""
@@ -337,14 +503,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return ts(since), ts(until), z
 
     def selection(type: Text = None, node: Text = None, sensor: Text = None, zone_name: Zone = None,
-                  source: Source = "all", when=Depends(period), who=Depends(viewer),
+                  source: Source = "all", when=Depends(period), who=Depends(event_reader),
                   c: CoreService = Depends(core)) -> history.Selection:
         return history.Selection(when[0], when[1], type or None, node or None, sensor or None, zone_name or None,
                                  SOURCES[source], **allowed(c, who))
 
     @app.get("/api/range")
     def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
-                  who=Depends(viewer)):
+                  who=Depends(viewer_or_token)):
         """The instants a range starts and ends that begins with the day `since` and ends before the day `until`, for
         the forms that take dates. It holds no instant of a day outside, also where midnight comes twice."""
         z = zone(tz_override)
@@ -354,7 +520,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/history")
     def event_history(limit: int = Query(100, ge=1, le=1000), order: str = Query("asc", pattern="^(asc|desc)$"),
                       cursor: str | None = Query(None, max_length=400), sel: history.Selection = Depends(selection),
-                      when=Depends(period), who=Depends(viewer), c: CoreService = Depends(core)):
+                      when=Depends(period), who=Depends(event_reader), c: CoreService = Depends(core)):
         """One page of the events of a day or range, oldest first (`order=desc`: newest first). `next` asks for the
         page after it, with the same filters. Paging until `more` is false gives every matching event once: those
         that arrive meanwhile come at the end, marked `late`, and `next` still finds later ones after that. `limited`
@@ -374,7 +540,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 **limited(who)}
 
     @app.get("/api/history/choices")
-    def history_choices(when=Depends(period), who=Depends(viewer), c: CoreService = Depends(core)):
+    def history_choices(when=Depends(period), who=Depends(event_reader), c: CoreService = Depends(core)):
         """What a day or range can be filtered by. A viewer's lists leave out what only operators may see."""
         return {**history.choices(c, history.Selection(when[0], when[1], **allowed(c, who))), **limited(who)}
 
@@ -385,10 +551,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
 
-    def analysis(c: CoreService, days: int, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None) -> dict:
-        """The arrivals, what was watched, and the rain of one window, shared by the summary, the digest and the
+    def analysis(c: CoreService, since: str, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None) -> dict:
+        """The arrivals, what was watched and the rain from `since` on, shared by the summary, the digest and the
         learning-progress card. Call it within `c.snapshot()` together with the other figures of the answer."""
-        since = window(c, days * 24)
         now_ = reference(c)
         seen = arrivals(c, parse_ts(since), now_, z, synthetic, zones)
         buckets = c.rain_by_bucket(since) if synthetic is None else None  # the rollup does not tell the two apart
@@ -418,13 +583,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                 source: str = Query("all", pattern="^(all|real|simulated)$"),
-                who=Depends(viewer), c: CoreService = Depends(core)):
+                who=Depends(viewer_or_token), c: CoreService = Depends(core)):
         """`source`: all (the default), real or simulated events only. The answer says how many of each kind
         the window holds (`provenance`), so a page that shows both can say so."""
-        z, syn = zone(tz_override), SOURCES[source]
+        z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():  # so that the counts and what was watched are of one state
             zones = allowed(c, who)["zones"]
-            a = analysis(c, days, z, syn, zones)
+            a = analysis(c, window_for(who, c, days), z, syn, zones)
             seen, weather = a["seen"], a["weather"]
             evs, daily, skip = seen.events, seen.daily, seen.skip
             first, last = (date.fromisoformat(day(daily)) for day in (min, max)) if daily else (None, None)
@@ -437,7 +602,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 base = {**base, "all": [[None] * 24 for _ in range(7)]}
             base["measured"] = not nd
             # provenance covers every span a figure uses: the window, and the week `vehicles_present` looks back over
-            since = min(a["since"], window(c, PRESENT_SPAN_DAYS * 24))
+            present_since = window_for(who, c, PRESENT_SPAN_DAYS)
+            since = min(a["since"], present_since)
             counts = c.synthetic_counts(since, zones=zones)
             weather_counts = c.synthetic_counts(since, "weather.")
             total = {k: counts[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
@@ -448,13 +614,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])},
                 "arrivals_by_day": daily,
                 "departures_by_day": departures,
-                "arrivals_by_week": weekly(daily),
-                "departures_by_week": weekly(departures),
+                "arrivals_by_week": weekly(daily, counted_again(evs, daily, z)),
+                "departures_by_week": weekly(departures, counted_again(evs, departures, z, "vision.vehicle.exited")),
                 "weather": weather,
                 "zones": zone_counts(evs),
                 "heatmap": hour_of_week_heatmap(evs, tz=z),
                 "dwell_median_s": median(dwell) if dwell else None,
-                "vehicles_present": c.vehicles_present(a["now"], synthetic=syn, zones=zones),
+                "vehicles_present": c.vehicles_present(a["now"], a["now"] - parse_ts(present_since), syn, zones),
                 "visits": len(dwell),
                 "occupancy": dict(list(occupancy.items())[-48:]),
                 "busiest_hours": sorted(occupancy.items(), key=lambda kv: -kv[1])[:5],
@@ -469,14 +635,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/digest")
     def digest(tz_override: str | None = Query(None, alias="tz"), hours: int = Query(24, ge=1, le=72),
                source: str = Query("all", pattern="^(all|real|simulated)$"),
-               who=Depends(viewer), c: CoreService = Depends(core)):
+               who=Depends(viewer_or_token), c: CoreService = Depends(core)):
         """The last `hours` complete local hours (default a day): arrivals, typical stay, unusual hours with the
         expected range, hours that were not watched throughout, sensors with gaps. Computed on each request,
         from fixed templates; nothing is sent anywhere. Experimental: not checked on real data."""
-        z, syn = zone(tz_override), SOURCES[source]
+        z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
-            a = analysis(c, DIGEST_HISTORY_DAYS, z, syn, zones)
+            a = analysis(c, window_for(who, c, DIGEST_HISTORY_DAYS), z, syn, zones)
             seen = a["seen"]
             nd = needs_detector(c, syn)
             out = (not_measured_digest(z, now=a["now"], hours=hours) if nd else
@@ -500,18 +666,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def progress_for(c: CoreService) -> dict:
         """What the metrics read: real data only, the card's default window."""
         with c.snapshot():
-            return progress_of(c, analysis(c, 35, tz, False), tz, False)
+            return progress_of(c, analysis(c, window(c, 35 * 24), tz, False), tz, False)
 
     @app.get("/api/progress")
     def progress(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                  source: str = Query("all", pattern="^(all|real|simulated)$"),
-                 who=Depends(viewer), c: CoreService = Depends(core)):
+                 who=Depends(viewer_or_token), c: CoreService = Depends(core)):
         """How much history the anomaly baseline, the hour-of-week baseline and the rain comparison have, against
         what each needs, and when each is expected to start. Fixed-template texts only."""
-        z, syn = zone(tz_override), SOURCES[source]
+        z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
-            a = analysis(c, days, z, syn, zones)
+            a = analysis(c, window_for(who, c, days), z, syn, zones)
             out = progress_of(c, a, z, syn)
             out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
             counts = c.synthetic_counts(a["since"], zones=zones)
@@ -544,8 +710,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return checklist(c, reference(c), zone(tz_override))
 
     @app.get("/api/sensors")
-    def sensors(who=Depends(viewer), c: CoreService = Depends(core)):
-        return c.sensor_status(reference(c), **allowed(c, who))
+    def sensors(who=Depends(viewer_or_token), c: CoreService = Depends(core)):
+        return c.sensor_status(reference(c), **heard_by(c, who))
 
     def forget_old(kept: dict, seconds: float) -> None:
         """Of answers kept for a while, as key -> (when, answer)."""
@@ -557,11 +723,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     strips: dict = {}  # what the strip depends on -> (when, value)
 
     @app.get("/api/sensors/timeline")
-    def sensor_timeline(who=Depends(viewer), c: CoreService = Depends(core)):
+    def sensor_timeline(who=Depends(viewer_or_token), c: CoreService = Depends(core)):
         """The last 24 hours of each sensor in 15-minute cells, by when core received (ADR-0024)."""
-        ref, may = reference(c), allowed(c, who)
+        ref, may = reference(c), heard_by(c, who)
         # read once a minute however many viewers refresh; a new cell or a forgotten node reads again at once
-        key = (ref.hour, ref.minute // nodecare.CELL_MIN, frozenset(c.forgotten_nodes()), may["zones"])
+        key = (ref.hour, ref.minute // nodecare.CELL_MIN, frozenset(c.forgotten_nodes()), *may.values())
         forget_old(strips, STRIPS_S)
         if key not in strips:
             strips[key] = time.monotonic(), nodecare.timeline(c, ref, **may)
@@ -595,7 +761,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                  "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items()) if n not in c.forgotten_nodes()]
 
     @app.get("/api/nodes")
-    def nodes(who=Depends(operator), c: CoreService = Depends(core)):
+    def nodes(who=Depends(operator_or_token), c: CoreService = Depends(core)):
         """Each node's last report about itself; null fields mean it never reported."""
         return c.node_status(reference(c), arrived_by=now())
 
@@ -703,7 +869,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return out
 
     @app.get("/api/attention")
-    def attention(who=Depends(viewer), c: CoreService = Depends(core)):
+    def attention(who=Depends(attention_reader), c: CoreService = Depends(core)):
         """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention). A viewer is
         not given the advisories made from what only operators may read, nor since when a node or the server has a
         problem (`first_seen` is null): that tells when a status report came."""
@@ -715,7 +881,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return out
 
     @app.get("/api/rf/baseline")
-    def rf_baseline(who=Depends(operator), c: CoreService = Depends(core)):
+    def rf_baseline(who=Depends(operator_or_token), c: CoreService = Depends(core)):
         """EXPERIMENTAL. Bands that are louder or quieter than usual for this hour, from stored `rf.band_power`
         readings only (real ones, last 21 days; kept up to 5 minutes). Fixed-template texts; no claim about hardware."""
         return slow_checks(c)["rf"]
@@ -761,7 +927,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return rules.current(ref, tz, **alert_view(who), cameras_now=cameras_now)
 
     @app.get("/api/alerts/history")
-    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(viewer), c: CoreService = Depends(core)):
+    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(event_reader), c: CoreService = Depends(core)):
         """What the rules match in the stored data of the last `days` days of the site, today included."""
         ref = reference(c)
         since = local_midnight(ref.astimezone(tz).date() - timedelta(days - 1), tz)
@@ -1024,9 +1190,53 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         node, sensor = camera_of(body)
         return {"stopped": WalkTests(c).stop(node, sensor, reference(c), who["name"])}
 
+    # -- count checks (ADR-0030): none of these answers says what the camera counted while a check runs -------------
+    def count_change(change):
+        try:
+            return change()
+        except KeyError:
+            raise HTTPException(404, "no such count check") from None
+        except NotYours:
+            raise HTTPException(403, "only the person who started a count check can tap for it") from None
+        except Busy as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/countchecks")
+    def countchecks(who=Depends(operator), c: CoreService = Depends(core)):
+        return {"checks": CountChecks(c).results(now(), walk_reported(c)), "note": COUNT_NOTE}
+
+    @app.post("/api/countchecks")
+    def countcheck_start(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = camera_of(body)
+        zone_name, kind = body.get("zone"), body.get("kind")
+        if not isinstance(zone_name, str) or kind not in tuple(COUNT_KINDS):
+            raise HTTPException(422, "zone must be a zone, and kind one of " + ", ".join(COUNT_KINDS))
+        if zone_name not in walk_reported(c, certain_zones(c, node, [sensor])).get((node, sensor), ()):
+            raise HTTPException(404, "that camera does not report this zone")
+        if c.latest_sensor_adapters().get((node, sensor), {}).get("metadata", {}).get("vehicle_events") is False:
+            raise HTTPException(409, "This camera only sees motion, so it counts nothing yet. Switch its detector on.")
+        return count_change(lambda: CountChecks(c).start(node, sensor, zone_name, kind, now(), who["name"]))
+
+    @app.post("/api/countchecks/{check_id}/taps")
+    def countcheck_taps(check_id: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Every 5 s, also without taps: `{elapsed_ms, taps: [{n, at_ms}], undo: [n]}`. Sending it again is harmless."""
+        return count_change(lambda: CountChecks(c).contact(check_id, body, now(), who["name"]))
+
+    @app.post("/api/countchecks/{check_id}/stop")
+    def countcheck_stop(check_id: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """The same body with the last taps, and `end_ms`, when it stopped; or `{}`: it ended at the last contact."""
+        return count_change(lambda: CountChecks(c).stop(check_id, body, now(), who["name"]))
+
+    @app.delete("/api/countchecks/{check_id}")
+    def countcheck_delete(check_id: str, who=Depends(admin), c: CoreService = Depends(core)):
+        count_change(lambda: CountChecks(c).delete(check_id, now(), who["name"]))
+        return {"deleted": True}
+
     @app.get("/api/rf")
     def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),
-           who=Depends(viewer), c: CoreService = Depends(core)):
+           who=Depends(event_reader), c: CoreService = Depends(core)):
         """`source`: all (the default), real or simulated measurements only; `provenance` always counts both.
         `coverage`: when the radios were listening, also one that sent nothing in that time (ADR-0029)."""
         since, syn = window(c, hours), SOURCES[source]
@@ -1056,11 +1266,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "provenance": c.synthetic_counts(since, "rf.")}  # the radio page labels simulated data
 
     @app.get("/api/storage")
-    def storage(who=Depends(operator), c: CoreService = Depends(core)):
+    def storage(who=Depends(operator_or_token), c: CoreService = Depends(core)):
         """`database_bytes`: the file. `used_bytes`: what is in use, which `warn_bytes` is about. `reusable_bytes`:
         freed by deletes and filled first by new events; the file does not shrink. The last and `free_disk_bytes` are
-        null where the store cannot say (PostgreSQL)."""
-        return {**c.storage_stats(), "warn_bytes": db_warn_bytes, "free_warn_bytes": disk_warn_bytes,
+        null where the store cannot say (PostgreSQL). A token without single events is not told how many there are of
+        each kind: whoever asks often would see one come."""
+        stats = c.storage_stats()
+        if not who.get("events", True):
+            del stats["events_by_type"], stats["events_by_source"]
+        return {**stats, "warn_bytes": db_warn_bytes, "free_warn_bytes": disk_warn_bytes,
                 "version": VERSION}
 
     def fresh_preview() -> Path:
@@ -1148,9 +1362,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             lambda given: privacy_surface.change_retention(c, days, now(), who["name"], **given)["days"])
 
     @app.get("/api/export")
-    def export(format: str = Query("jsonl", pattern="^(jsonl|csv)$"), sel: history.Selection = Depends(selection),
-               rows: str | None = Query(None, alias="coverage", pattern="^rows$"), when=Depends(period),
-               who=Depends(admin)):
+    def export(who=Depends(admin), format: str = Query("jsonl", pattern="^(jsonl|csv)$"),
+               sel: history.Selection = Depends(selection), when=Depends(period),
+               rows: str | None = Query(None, alias="coverage", pattern="^rows$")):
         """The events of a day or range that pass the filters, streamed: a year does not have to fit in memory. The
         audit log gets a record before the first event leaves, and one with the row count when the export is over,
         `complete` or not. If events are deleted before they were read, the answer breaks off (409 if none has left
@@ -1204,12 +1418,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/report")
     def report(since: Day, until: Day, by: str = Query("day", pattern="^(day|week)$"),
                source: str = Query("real", pattern="^(real|simulated)$"),
-               tz_override: str | None = Query(None, alias="tz"), who=Depends(viewer),
+               tz_override: str | None = Query(None, alias="tz"), who=Depends(viewer_or_token),
                c: CoreService = Depends(core)):
         """A CSV file of the visits in each day or ISO week from the day `since` up to the day `until`, which is not
         in it: a row for the site and one for each zone, with what was watched (ADR-0029). Weeks are always whole. A
         count that is not known is an empty cell. Real and simulated events are never in one file."""
-        z, at = zone(tz_override), reference(c)
+        z, at = zone_for(who, tz_override), reference(c)
         try:
             first, end = date.fromisoformat(since or ""), date.fromisoformat(until or "")
             asked = periods(first, end, by, at, z) if 0 < (end - first).days <= REPORT_DAYS else None
@@ -1219,8 +1433,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, f"until must be 1 to {REPORT_DAYS} days after since")
         with c.snapshot():
             rows = totals(c, asked, at, z, bool(SOURCES[source]), allowed(c, who)["zones"])
-        c.audit(now(), "data.report", {"by": who["name"], "since": since, "until": until, "timezone": str(z),
-                                       "period": by, "source": source})
+        def told() -> None:
+            c.audit(now(), "data.report", {"by": who["name"], "since": since, "until": until, "timezone": str(z),
+                                           "period": by, "source": source})
+        if "token" in who:  # a script may ask every minute
+            if not api_tokens.once_a_day(f"report:{who['token']}", "", told):
+                raise HTTPException(503, NOT_NOW)
+        else:
+            told()
         name = "-".join(["signalweave", "weekly" if by == "week" else "daily",
                          *([asked[0].name, "to", asked[-1].name] if asked else [])]) + ".csv"
         return Response(report_csv(rows, format_ts(now())), media_type=FORMATS["csv"],
