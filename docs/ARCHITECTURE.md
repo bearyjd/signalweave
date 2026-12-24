@@ -1810,7 +1810,7 @@ So nothing of what is better or worse in this decision holds for such a camera, 
 | The same with 10%: across in 5 s, stands, paces | 28 / 28, 21 / 21, 95 / 95 | 11 / 11, 19 / 19, 137 / 137 |
 
 Across in 2.5 s: none, before and now. If the feet are never seen in the protected zone, nothing tells such a box from somebody in the zone beside it; it is as before. With the names known there was no scene with
-such an entry that had none before (more than 30 000 scenes). An isolated plugin had some, at most 6 of 300 (stands, 3%): it does not know that the zone it holds back is the protected one, so the
+such an entry that had none before (more than 30 000 scenes). An isolated plugin had some, though fewer in all than before (an independent review: up to about 8 in 100 in the worst case tried, 79 of 38 400 in all, with 7889 / 4856 scenes that had such an entry at all): it does not know that the zone it holds back is the protected one, so the
 margin of that zone does not hold the track yet. In all it was fewer there too (205 / 41).
 
 The price, people who are really in a public zone of such a camera and are told of there, of 300, before / now:
@@ -1823,7 +1823,8 @@ The price, people who are really in a public zone of such a camera and are told 
 | Crosses two public zones, 5 s | 280 / 280 | 81 / 81 | 189 / 189 | 32 / 32 |
 | The same, isolated plugin | 280 / 272 | 81 / 48 | 189 / 150 | 32 / 20 |
 
-**Who walks out of the protected zone and is gone within about 3 s is not told of in the zone beside it.** Who stands or paces beside the zone is told of as before. People who pass quickly are still mostly missed there.
+**Who walks out of the protected zone and is gone within about 3 s is not told of in the zone beside it.** Who stands or paces beside the zone is told of as before if the lower edge is found well. If it is
+shaken by 3% fewer are: in the worst case the review tried, 64 instead of 142 of 200 who stand right beside it. People who pass quickly are still mostly missed there.
 
 **Doors far away.** Rule 5 is for doors that are reached sideways. At the back of the picture somebody hardly moves and only grows or shrinks, and it helps little: clean 0 / 14 easy and 0 / 15 hard
 here, 0 / 6 and 1 / 12 in an independent simulation.

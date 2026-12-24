@@ -1109,5 +1109,7 @@
 - [x] A camera with a zone of `masked_zones` does not guess. It does not follow by speed either (ADR-0036): tracks are those of before 0.0.2. Only the first
   zone needs more than the last sighting if the feet were seen in the protected one: who walks out of it and is gone within about 3 s is not told of. Reviews found ever new ways in which a guess told of somebody in
   such a zone under the name of the zone beside it (lost for a while and back with the feet cut off, motion at both sides of a body, the margin).
+- [ ] Tell a camera that runs as an isolated plugin which of its zones are protected. It has to treat every zone as one now: it follows nobody by speed,
+  tells of fewer people who cross two public zones quickly, and holds nobody in the protected zone until the feet were seen there for long enough (ADR-0036).
 - [ ] So somebody whose feet are cut off for the whole visit is still not counted by a camera with such a zone.
 - [ ] How often this happened with a real camera is not known. Compare a count check before and after on the Pi.
