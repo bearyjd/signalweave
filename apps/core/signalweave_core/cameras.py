@@ -186,8 +186,9 @@ def shape_hash(zone: str, polygons: list[list[float]]) -> str:
 def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime, gone: int) -> list[tuple[str, dict]]:
     """(stamp, what it says) of the complete descriptions since the last one that was read, in order of arrival.
 
-    A description is every event with one stamp. The node sends in order, so it is complete once a report that the node
-    made later has come; `SETTLED_S` is for a part that core put off. One that is stamped before the last, or ahead of
+    A description is every event with one stamp. The node sends in order, so it is complete once a health report that
+    the node made later has come (no other kind: what is on the list shows in a viewer's answers, and a viewer may read
+    these); `SETTLED_S` is for a part that core put off. One that is stamped before the last, or ahead of
     its receipt, is not read; nor is one that may have lost a part to a deletion, up to arrival number `gone`: it would
     name fewer zones."""
     simulated, since = entry["simulated"], entry["taken"] or ""
@@ -207,7 +208,7 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
         if rows[0][1] <= gone or not simulated and stamp > min(parse_ts(rows[0][2]), now) + LIVE:
             continue
         if seconds_since(now, parse_ts(rows[-1][2])) < SETTLED_S or not core.db.execute(
-                "SELECT 1 FROM events WHERE event_type IN ('sensor.health', 'sensor.adapter', 'node.status') AND ts>? "
+                "SELECT 1 FROM events WHERE event_type='sensor.health' AND ts>? "
                 "AND node_id||''=? AND synthetic=? AND substr(received_at, 1, 19)>=? LIMIT 1",
                 (ts, node, int(simulated), rows[0][2][:19])).fetchone():
             break  # a later look takes it, and those after it

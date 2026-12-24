@@ -44,15 +44,14 @@ def health(core, s, state="ok", **kw):
 
 def describe(core, s, zones=None, *, vehicles=True, vision=True, version="1.0", adapter="vision", cut=False,
              **kw):
-    """What the edge sends once an hour: the sensor first, then its zones, all with one stamp, and then the state of the
-    node. `cut`: the connection drops before that."""
+    """What the edge sends once an hour: the sensor first, then its zones, all with one stamp, and within
+    minutes its health. `cut`: the connection drops before that."""
     put(core, "sensor.adapter", s, {"adapter": adapter, "version": version, "synthetic": kw.get("synthetic", False),
                                     "vision_events": vision, "vehicle_events": vehicles}, **kw)
     for name, polygon in (zones or {}).items():
         put(core, "sensor.zones", s, {"polygon": polygon}, zone=name, **kw)
     if not cut:
-        put(core, "node.status", s + 1, {"remote_settings": True, "commands_refused": 0},
-            **{"came": s + 1, **kw, "sensor": "n1-supervisor"})
+        health(core, s + 1, **{"came": s + 1, **kw})
 
 
 def look(core, s):
@@ -120,7 +119,7 @@ def test_a_sensor_of_unknown_kind_is_settled_by_its_description(core):
 
 def test_a_supervisor_and_a_sensor_without_health_reports_are_not_listed(core):
     put(core, "node.status", 0, {"remote_settings": True, "commands_refused": 0}, sensor="n1-supervisor")
-    describe(core, 0)
+    describe(core, 0, cut=True)
     assert look(core, 300) == {}
 
 
@@ -206,9 +205,9 @@ def test_a_simulator_under_the_name_of_a_real_camera_changes_nothing(core):
     describe(core, DAY, {"Other": SQUARE}, synthetic=True, version="9")
     assert camera(core, DAY + HOUR) == before and records(core) == []
     # nor does it keep an admin from removing the real one, or bring that back
-    assert cameras.remove(core, "n1", "porch", None, at(DAY + HOUR), "ann") == at(0)
+    assert cameras.remove(core, "n1", "porch", None, at(DAY + HOUR), "ann") == at(1)
     health(core, DAY + HOUR, synthetic=True)
-    assert expected(camera(core, DAY + HOUR + 60)) == [(stamp(0), stamp(0))]
+    assert expected(camera(core, DAY + HOUR + 60)) == [(stamp(0), stamp(1))]
 
 
 def test_a_real_camera_of_unknown_kind_stays_listed_when_only_a_simulator_has_reports_left(core):
