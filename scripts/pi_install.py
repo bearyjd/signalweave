@@ -608,10 +608,10 @@ def change_sensor(root, node, service, words, settings):
         return done.stdout.rstrip()
     if words == ["list"]:
         return firstrun(), True
-    before, since, tried = config.read_bytes(), time.time(), False
+    before, since, tried, told = config.read_bytes(), time.time(), False, ""
     try:
         try:
-            firstrun()
+            told = firstrun()
         except ValueError as exc:
             if not outdated(root):
                 raise
@@ -635,16 +635,19 @@ def change_sensor(root, node, service, words, settings):
         return (f"{(words[3:] or words[2:])[0]} can be chosen for {words[1]} now, and the node runs again as before. "
                 + ("Choose it in the dashboard: Admin, What a sensor is." if (root / "command.key").is_file() else
                    "But this node takes no settings from the dashboard: install it with --remote-settings.")), True
+    # after its first line, which asks for a restart, `use` says whether a GPS sends where it is
+    more = "".join(f"\n  {line}" for line in told.splitlines()[1:])
     time.sleep(SENSOR_S)  # a device that is not there is noticed when it is first used
     said = troubles(service, 50, last_start(root, service) or since)
     ours = re.compile(rf" adapter {node}-{re.escape(words[1])} (?:failed|did not start): ")  # as edge/node.py says it
     against = [line for line in said if ours.search(line)]
     if against:
         return (f"{words[1]} is switched to {words[2]} and the node runs again, but this sensor does not work yet. The "
-                f"node keeps trying, and the other sensors go on.\n  The log says: {against[-1]}"), False
+                f"node keeps trying, and the other sensors go on.\n  The log says: {against[-1]}{more}"), False
     return (f"{words[1]} is switched to {words[2]} and the node runs again. In the first {SENSOR_S} seconds it "
             "reported no fault of this sensor. Whether data arrives shows on the dashboard, under Admin, Sensors and "
             "their adapters."
+            + more
             + (f"\n  The log also says: {said[-1]}" if said else "")), True
 
 

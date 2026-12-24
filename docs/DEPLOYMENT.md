@@ -824,7 +824,7 @@ bladeRF (experimental, docs/HARDWARE.md).
 type = "gpsd"
 id = "gps"
 host = "172.17.0.1"        # gpsd on the host
-# position = false         # send no latitude and longitude, only fix, time quality and satellites
+position = false           # send no latitude and longitude, only fix, time quality and satellites; without this line they are sent
 
 [[adapter]]
 type = "camera"
