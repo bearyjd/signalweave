@@ -668,9 +668,10 @@ def test_a_zone_that_was_redrawn_with_the_new_software_is_the_reason_that_is_sai
     assert settled(site)[0]["reason"] == "redrawn"
 
 
-def test_new_software_before_the_check_does_not_matter(site):
-    site.describe(START - 10 * M, "Walkway", "Drive", version="1.1")
-    site.look(START - 8 * M)
+@pytest.mark.parametrize("before", [10 * M, 0 * M])
+def test_new_software_before_the_check_does_not_matter(site, before):
+    site.describe(START - before, "Walkway", "Drive", version="1.1")
+    site.look(START - before + 2 * M)
     tally(site, [100])
     person(site, 101)
     report(site)
