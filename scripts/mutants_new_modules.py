@@ -398,6 +398,9 @@ EQUIVALENT: dict[str, str] = {
     "countcheck:CountChecks._settle:ret:return False#1": "None is as false as False to the caller",
     "countcheck:CountChecks._judged:const:1#1":
         "nothing before the start is judged but the first 5 seconds: any lead above that does",
+    "countcheck:_sound:ret:return False#1": "None is as false as False to every caller",
+    "countcheck:_sound:ret:return False#2": "None is as false as False to every caller",
+    "countcheck:_sound:cmp:TOTALS <= set(check)#1": "a record always has an id as well, so the two are never equal",
     "countcheck:CountChecks._due:ret:return False#1": "None is as false as False to both callers",
     "countcheck:CountChecks._judged:const:0#1": "any number that is not below -3 seconds says that there is no report",
     "countcheck:_redrawn:const:64#1": "a zone name is at most 32 characters (ZONE), so the cut never applies",

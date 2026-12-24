@@ -592,6 +592,38 @@ def test_a_zone_that_was_redrawn_during_the_check_gives_no_result(site):
     assert (got["state"], got["reason"]) == ("void", "redrawn")
 
 
+@pytest.mark.parametrize("looks", [True, False])
+@pytest.mark.parametrize("shape", [WIDER, SQUARE])
+def test_nor_one_that_was_not_reported_for_a_part_of_the_check(site, shape, looks):
+    """In between it was not counted in, and it can have come back with another shape."""
+    tally(site, [100, 1100])
+    person(site, 101)
+    person(site, 1101)
+    site.describe(START + 5 * M, "Drive")
+    if looks:
+        site.look(START + 7 * M)
+    site.describe(START + 10 * M, "Walkway", "Drive", shapes={"Walkway": shape})
+    if looks:
+        site.look(START + 12 * M)
+    report(site)
+    [got] = settled(site)
+    assert (got["state"], got["reason"]) == ("void", "redrawn") and "hits" not in got
+
+
+@pytest.mark.parametrize("zones, last", [(("Drive",), True), (("Walkway", "Drive"), False)])
+def test_nor_one_that_only_went_or_only_came(site, zones, last):
+    if not last:
+        site.describe(START - 5 * M, "Drive")
+        site.look(START - 3 * M)
+    tally(site, [100, 1100])
+    person(site, 1101)
+    site.describe(START + 5 * M, *zones)
+    report(site)
+    CountChecks(site.core).tidy(START + 30 * M)
+    [got] = json.loads(row(site))
+    assert got["reason"] == "redrawn" and "taps" not in got
+
+
 def test_a_change_of_another_zone_or_from_before_the_check_does_not_matter(site):
     site.describe(START - 10 * M, "Walkway", "Drive", shapes={"Walkway": WIDER})
     site.look(START - 8 * M)

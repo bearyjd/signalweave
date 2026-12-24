@@ -6,6 +6,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -159,22 +160,74 @@ def run(*args):
 
 
 # -- a run that was killed ------------------------------------------------------------------------------
-def test_a_working_copy_left_by_a_killed_run_is_reported_and_kept(files):
+def kill_run(source, target, act):
+    """Kill a run in a process of its own, with its working copy on the disk."""
+    code = ("import sys, os, signal; sys.path.insert(0, sys.argv[1]); import core_snapshot as s; "
+            "s.drop_tallies = lambda *a: os.kill(os.getpid(), signal.SIGKILL); "
+            f"from pathlib import Path; s.{act}(Path(sys.argv[2]), Path(sys.argv[3]))")
+    return subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent), str(source), str(target)],
+                          timeout=120).returncode
+
+
+def aged(left):
+    os.utime(left, (time.time() - 60,) * 2)
+
+
+@pytest.mark.parametrize("act", ["snapshot", "recover"])
+def test_a_working_copy_left_by_a_killed_run_goes_with_the_next_run(files, act):
+    """It holds all of the data, also single taps of a count check (ADR-0030), which may not be kept for a day."""
     _, source, target = files
-    code = ("import sys, os, signal; sys.path.insert(0, sys.argv[1]); import core_snapshot as s; from pathlib import "
-            "Path; s.os.link = lambda *a: os.kill(os.getpid(), signal.SIGKILL); "
-            "s.snapshot(Path(sys.argv[2]), Path(sys.argv[3]))")
-    died = subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent), str(source), str(target)], timeout=120)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("INSERT INTO settings VALUES ('countchecks', ?)", ('[{"taps": {"1": 765432}}]',))
+        db.commit()
+    assert kill_run(source, target, act) == -signal.SIGKILL and not target.exists()
     (left,) = target.parent.glob(".sw-copy-*")
-    held = (left / "core.db").read_bytes()
-    assert died.returncode == -signal.SIGKILL and not target.exists()
-    for args in (("backup", source, target), ("verify", target)):  # said every time, until someone removes it
-        done = run(*args)
-        assert done.returncode == 0, done.stderr
-        assert str(left) in done.stderr and "not deleted" in done.stderr
-    assert (left / "core.db").read_bytes() == held
-    failed = run("backup", source, target)  # also when the run itself is refused
-    assert failed.returncode == 1 and str(left) in failed.stderr
+    assert b"765432" in (left / "core.db").read_bytes(), "nothing was left: this test shows nothing"
+    aged(left)
+    done = run("verify", source)  # any run that looks in this place
+    assert (done.returncode, done.stderr) == (0, "") and not left.exists()
+
+
+def test_a_run_that_is_told_to_stop_takes_its_working_copy_along(files):
+    _, source, target = files
+    code = ("import os, runpy, signal, sys; os.link = lambda *a: os.kill(os.getpid(), signal.SIGTERM); "
+            "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", code, str(SCRIPT), "backup", str(source), str(target)], timeout=120)
+    assert done.returncode == 1 and not target.exists() and not list(target.parent.glob(".sw-copy-*"))
+
+
+def test_a_working_copy_that_another_run_uses_stays_and_is_named(files):
+    mod, source, target = files
+    with mod.staging(target.parent) as used:
+        (used / "core.db").write_bytes(b"x")
+        aged(used)
+        done = run("backup", source, target)
+        assert done.returncode == 0 and str(used) in done.stderr and "still there" in done.stderr
+        assert (used / "core.db").exists()
+        failed = run("backup", source, target)  # also when the run itself is refused
+        assert failed.returncode == 1 and str(used) in failed.stderr
+
+
+def test_one_that_was_just_made_stays_because_its_run_may_not_have_the_lock_yet(files, tmp_path):
+    mod, left, link = files[0], tmp_path / ".sw-copy-a", tmp_path / ".sw-copy-b"
+    left.mkdir()
+    link.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    assert mod.leftovers(tmp_path) == [left, link]
+    aged(left)
+    assert mod.leftovers(tmp_path) == [link]
+
+
+@pytest.mark.parametrize("text", ["{", "null", "7", '[null, "taps", 7]', '{"taps": {"1": 765432}}'])
+def test_checks_that_cannot_be_read_do_not_stop_a_copy(files, text):
+    mod, source, target = files
+    core = CoreService(str(source), profile="lab")
+    with core.db:
+        core.db.execute(core.storage.upsert_setting_sql, ("countchecks", text))
+    core.close()
+    mod.snapshot(source, target)
+    assert b"765432" not in target.read_bytes()
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("SELECT value FROM settings WHERE key='countchecks'").fetchone() == ("[]",)
 
 
 def test_nothing_is_reported_when_nothing_was_left(files):

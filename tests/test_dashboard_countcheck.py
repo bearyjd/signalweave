@@ -124,14 +124,39 @@ assert.equal(MOST_MS, {MAX_SECONDS * 1000});
 def test_the_page_asks_for_nothing_else_while_somebody_taps():
     node("""
 assert.equal(countHides("/api/alerts"), false);
-tally = {};
+tally = { taps: tapList() };  // Start was pressed, and the server has not answered yet
+assert.equal(countHides("/api/history"), false);
+tally.page = {};
+assert.equal(countHides(), true);
 for (const p of ["/api/alerts", "/api/events?prefix=vision.", "/api/summary?days=1", "/api/zones", "/api/history"])
   assert.equal(countHides(p), true, p);
 for (const p of ["/api/countchecks", "/api/countchecks/ab/taps"]) assert.equal(countHides(p), false, p);
 """)
+
+
+def test_who_asks_meanwhile_waits_and_goes_on_afterwards():
+    node("""
+(async () => {
+  const done = [], tick = () => new Promise((go) => setTimeout(go));
+  const ask = (name, path) => countOver(path).then(() => done.push(name));
+  tally = {};
+  await ask("while it starts", "/api/history");
+  tally.page = { close() {}, remove() {} };
+  ask("a", "/api/report"); ask("b", "/api/history"); ask("taps", "/api/countchecks/ab/taps");
+  await tick();
+  assert.deepEqual(done, ["while it starts", "taps"]);
+  globalThis.$ = () => ({}); globalThis.me = null;
+  endTally("over");
+  await tick();
+  assert.deepEqual(done, ["while it starts", "taps", "a", "b"]);
+})().catch((e) => { console.error(e); process.exit(1); });
+""")
     app = (STATIC / "app.js").read_text()
     body = app[app.index("async function api("):app.index("// Tables with the class")]
-    assert body.count("if (countHides(path)) throw new HeldBack();") == 2  # before it is sent, before it is handed out
+    assert body.count("await countOver(path);") == 2  # before it is sent, before it is handed out
+    assert app.count("setInterval(() => { if (!countHides())") == 1  # else an hour of them would wait
+    alerts = (STATIC / "alerts.js").read_text()
+    assert "setInterval(() => { if (!countHides())" in alerts and (app + alerts).count("setInterval(") == 2
 
 
 def test_data_reaches_the_page_as_text_only():

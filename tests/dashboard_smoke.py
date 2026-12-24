@@ -1047,7 +1047,8 @@ def delivery_settings(page) -> None:
     fields = page.input_value("#deliveryaddress") + page.input_value("#deliverytoken")
     check("sending alerts: the path and the token are not shown again",
           fields == "" and "smokesecret" not in page.content() and "smoketoken" not in page.content(), fields)
-    page.locator("#deliveryrules input").first.check()
+    with page.expect_response(lambda r: "/api/alerts/delivery" in r.url and r.request.method != "GET"):
+        page.locator("#deliveryrules input").first.check()
     expect(page.locator("#deliveryrules input").first).to_be_checked()
     check("sending alerts: a chosen rule is stored", len(answers(page, "/api/alerts/delivery")["rules"]) == 1)
     for width in (1100, 390):

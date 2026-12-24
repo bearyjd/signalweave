@@ -1,8 +1,9 @@
 "use strict";
 // Count check (ADR-0030, experimental): a person taps once for each one that enters a zone, and the server compares that
 // with what the camera counted. Loaded before app.js, whose helpers (api, el, $, load) it uses only once that has run.
-// Until the person stops, this page asks the server for nothing else (`countHides`): any other view could show what the
-// camera counted, and that would steer the person.
+// While the tapping page is open, this page asks the server for nothing else and shows no other answer (`countHides`):
+// any other view could show what the camera counted, and that would steer the person. Nothing is lost by it: whoever
+// asked just waits until the tapping page is closed (api() in app.js).
 
 // ---- in words: pure functions ------------------------------------------------------------------------------------
 const COUNT_KINDS = { person: "people", vehicle: "vehicles", animal: "animals", package: "packages" };
@@ -122,7 +123,9 @@ async function loadCounts() {
 // ---- tapping -----------------------------------------------------------------------------------------------------
 const CONTACT_MS = 5000, COUNT_ANSWER_MS = 4000, MOST_MS = 3600000;
 let tally = null;  // from the press of Start until the end: {id, zero, taps, ...}
-const countHides = (path) => !!tally && path !== "/api/logout" && !path.startsWith("/api/countchecks");
+const countHides = (path = "") => !!tally?.page && path !== "/api/logout" && !path.startsWith("/api/countchecks");
+let countWaits = [];
+const countOver = async (path) => { while (countHides(path)) await new Promise((go) => countWaits.push(go)); };
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 async function startTally() {
@@ -240,11 +243,12 @@ function endTally(said) {
   tally = null;
   t.wake?.then((lock) => lock?.release()).catch(() => {});
   if (t.page) { t.page.close(); t.page.remove(); }
+  countWaits.splice(0).forEach((go) => go());
   $("#countstart").disabled = false;
   $("#countmsg").textContent = said;
   if (!me) return;
   $("#countstart").focus();
-  load(tab); pollAlerts().catch(unlessSignedOut);  // what was held back
+  load(tab); pollAlerts().catch(unlessSignedOut);  // these were skipped meanwhile
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) leaveTally(); });
 addEventListener("pagehide", leaveTally);

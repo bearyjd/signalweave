@@ -63,6 +63,10 @@ MAX_RESULTS = 200
 NOTE = ("Experimental. A person's tally of one camera, one zone and one time. "
         f"A count belongs to a tap if it came from {BEFORE_S:.0f} seconds before to {AFTER_S:.0f} seconds after it. "
         "The single taps are deleted once the result is worked out, at the latest after a day.")
+REASONS = ("clock", "not_watched", "redrawn", "deleted", "no_report")
+TOTALS = {"hits", "misses", "false", "close", "not_judged", "range", "watched_s"}
+# A zone that went and came back can have any shape, and in between it was not counted in.
+REDRAWN = ("zone_shape", "zone_added", "zone_not_reported")
 log = logging.getLogger("signalweave.core")
 
 
@@ -112,9 +116,37 @@ def _ended(check: dict[str, Any], now: datetime) -> datetime | None:
     return min(contact, started + timedelta(seconds=MAX_SECONDS))
 
 
-def _load(core: Any) -> list[dict[str, Any]]:
+def _sound(check: Any) -> bool:
+    """One record as this version writes it. Any other is as good as none, and goes at the next look, taps and all: it
+    must not keep the others from their result or from their end."""
+    try:
+        for key in ("started", *(("contact", "seen") if "taps" in check else ("ended",))):
+            parse_ts(check[key]) - TRACK_BACK, parse_ts(check[key]) + TRACK_BACK
+        if check["ended"] is not None:
+            parse_ts(check["ended"]) + TRACK_BACK
+        if not (all(isinstance(check[key], str) for key in ("id", "node", "sensor", "zone", "by"))
+                and check["kind"] in KINDS and isinstance(check["simulated"], bool)):
+            return False
+        if "taps" in check:
+            return all(at is None or type(at) is int for at in check["taps"].values())
+        return type(check["passes"]) is int and "rule" in check and (
+            check["reason"] in REASONS or check["reason"] is None and TOTALS <= set(check))
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return False
+
+
+def _stored(core: Any) -> list[Any]:
+    """The records as they are, sound or not."""
     row = core.db.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
-    return json.loads(row[0]) if row else []
+    try:
+        stored = json.loads(row[0]) if row else []
+    except ValueError:
+        stored = None
+    return stored if isinstance(stored, list) else [stored]
+
+
+def _load(core: Any) -> list[dict[str, Any]]:
+    return [c for c in _stored(core) if _sound(c)]
 
 
 def _save(core: Any, checks: list[dict[str, Any]]) -> None:
@@ -143,11 +175,11 @@ def node_forgotten(core: Any, node: str) -> bool:
 
 
 def _keep(core: Any, wanted: Callable[[dict[str, Any]], bool]) -> bool:
-    checks = _load(core)
-    kept = [c for c in checks if wanted(c)]
-    if len(kept) < len(checks):
+    stored = _stored(core)
+    kept = [c for c in stored if _sound(c) and wanted(c)]
+    if len(kept) < len(stored):
         _save(core, kept)
-    return len(kept) < len(checks)
+    return len(kept) < len(stored)
 
 
 class CountChecks:
@@ -158,8 +190,7 @@ class CountChecks:
         """One reads and writes the row at a time. It is the audit lock, which every deletion holds as well."""
         with self.db:
             self.core.storage.begin_write("audit")
-            checks = _load(self.core)
-            before = json.dumps(checks)
+            checks, before = _load(self.core), json.dumps(_stored(self.core))
             out = change(checks)
             if json.dumps(checks) != before:
                 _save(self.core, checks)
@@ -291,8 +322,10 @@ class CountChecks:
             return True
 
         checks = _load(self.core)
-        gone = any(late(c) or lapsed(c) or expired(c) or set_back(c) or unseen(c)
-                   for c in checks) and self._change(expire)
+        if damaged := len(_stored(self.core)) - len(checks):
+            log.warning("%d count checks cannot be read and are deleted", damaged)
+        gone = (damaged or any(late(c) or lapsed(c) or expired(c) or set_back(c) or unseen(c)
+                               for c in checks)) and self._change(expire)
         due = [c["id"] for c in checks if self._due(c, now)]
         if due:
             cameras.update(self.core, now)  # so that a zone which was redrawn meanwhile is known to be
@@ -348,7 +381,7 @@ class CountChecks:
         # a little more than the check, as for the walk test; up to now, for a change that was reported after it
         seen = coverage(self.core, start - timedelta(minutes=1), now, now, Scope(
             KINDS[check["kind"]], sensors=((check["node"], check["sensor"]),), zone=check["zone"]))
-        if any(c["what"] == "zone_shape" and parse_ts(c["at"]) > start and parse_ts(c["after"]) < end
+        if any(c["what"] in REDRAWN and parse_ts(c["at"]) > start and parse_ts(c["after"]) < end
                for c in seen.changes):
             return "redrawn", None
 

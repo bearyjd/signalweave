@@ -1286,9 +1286,9 @@ def count(browser, url: str, db: str, python: str, shots: str | None) -> None:
         (e) => { said = e.constructor.name; }); }"""
     page.evaluate(late)
     begin()
-    page.wait_for_function("() => said !== 'nothing'")
+    page.wait_for_timeout(1000)
     check("count: an answer that was on its way at the start is not handed out",
-          page.evaluate("said") == "HeldBack", page.evaluate("said"))
+          page.evaluate("said") == "nothing", page.evaluate("said"))
     page.unroute("**/api/alerts")
     asked.clear()
     boxes = {n: page.locator(n).bounding_box() for n in (".tallytap", ".tallyrow button >> nth=0",
@@ -1335,6 +1335,8 @@ def count(browser, url: str, db: str, python: str, shots: str | None) -> None:
     check("count: stopping says how many were tapped, and the button has the focus again",
           text(page, "#countmsg").startswith("Stopped with 9 passes.")
           and page.evaluate("document.activeElement.id") == "countstart", text(page, "#countmsg"))
+    check("count: and it is handed out once the tapping is over", page.evaluate("said") == "handed out",
+          page.evaluate("said"))
     page.wait_for_function("() => /9 passes tapped. Waiting/.test(document.querySelector('#countlist').textContent)")
     done = subprocess.run([python, __file__, "--counted", db], check=True, capture_output=True, text=True)
     taps = json.loads(done.stdout)["taps"]
@@ -1387,6 +1389,49 @@ def count(browser, url: str, db: str, python: str, shots: str | None) -> None:
     page.unroute("**/api/countchecks")
     check("count: over a slow connection nothing is started", page.locator(".tally").count() == 0
           and all(c["state"] != "running" for c in get(page, "api/countchecks")["checks"]))
+
+    # work that was begun before or during the start goes on
+    starts: list = []
+    page.route("**/api/countchecks", lambda r: starts.append(r) if r.request.method == "POST" else r.continue_())
+    page.tap("#countstart")
+    came(page, starts)
+    page.click("nav button:text-is('History')")
+    try:
+        page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')",
+                               timeout=4000)
+    except Exception:  # noqa: BLE001 - the check below says what it was
+        pass
+    check("count: another view can be opened while a slow start is under way",
+          text(page, "#loadedat").startswith("Updated "), text(page, "#loadedat"))
+    page.wait_for_timeout(2300)
+    starts[0].continue_()
+    page.wait_for_function("() => /too slow/.test(document.querySelector('#countmsg').textContent)", timeout=15000)
+
+    reports: list = []
+    page.route("**/api/report?*", lambda r: reports.append(r))
+    page.click("nav button:text-is('Activity')")
+    page.wait_for_function("() => document.querySelector('#reportform').since.value")
+    page.tap("#reportform button")
+    came(page, reports)
+    page.click("nav button:text-is('Overview')")
+    page.tap("#countstart")
+    came(page, starts, 2)
+    starts[1].continue_()
+    page.wait_for_selector(".tallytap")
+    reports[0].continue_()
+    page.wait_for_timeout(700)
+    during = text(page, "#reportmsg")
+    try:
+        with page.expect_download(timeout=5000) as file:
+            page.tap(".tallyrow button:text-is('Stop')")
+        name = file.value.suggested_filename
+    except Exception as e:  # noqa: BLE001 - the check below says what it was
+        name = type(e).__name__
+    check("count: a report that arrives during a check is saved after it", during == "Making the report…"
+          and name.endswith(".csv") and text(page, "#reportmsg").startswith("Saved "),
+          (during, name, text(page, "#reportmsg")))
+    page.unroute("**/api/countchecks")
+    page.unroute("**/api/report?*")
 
     # the same, and the request that takes it back is never answered
     held = []

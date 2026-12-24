@@ -27,10 +27,6 @@ class SignedOut extends Error { constructor() { super("signed out"); } }
 const unlessSignedOut = (e) => { if (!(e instanceof SignedOut)) throw e; };
 const rethrowSignedOut = (e) => { if (e instanceof SignedOut) throw e; };  // for a failure the caller shows itself
 
-// Nothing but the count check is asked for or handed out while a person taps for one (countcheck.js). Treated like
-// SignedOut: whoever asked leaves the page as it is and says nothing.
-class HeldBack extends SignedOut {}
-
 // A newer load of the same view speaks for it, and this one stopped drawing: it says nothing about how current the view is.
 class Superseded extends Error { constructor() { super("a newer load has started"); } }
 
@@ -43,8 +39,9 @@ function refusal(r, body) {
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
 async function api(path, { as, ...options } = {}) {
-  const mine = session, asked = performance.now();
-  if (countHides(path)) throw new HeldBack();
+  const mine = session;
+  await countOver(path);  // while a person taps for a count check, nothing else is asked for or handed out
+  const asked = performance.now();
   try {
     const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
@@ -63,9 +60,9 @@ async function api(path, { as, ...options } = {}) {
     throw new LoadError(e.name === "TimeoutError" ? "the server did not answer in time"
       : e instanceof SyntaxError ? "the answer could not be read" : "the server could not be reached");
   } finally {
+    await countOver(path);
     // signed out since the request was made: its answer, good or bad, must not reach the next user's page
     if (mine !== session) throw new SignedOut();
-    if (countHides(path)) throw new HeldBack();
   }
 }
 
@@ -1471,7 +1468,7 @@ async function show(name) {
   drawLoadState();
   await load(name);
   if (mine !== shown) return;  // a later click or sign-in owns the refresh timer
-  if (name in REFRESH_MS) timer = setInterval(() => load(tab), REFRESH_MS[name]);  // also after a failure: it recovers by itself
+  if (name in REFRESH_MS) timer = setInterval(() => { if (!countHides()) load(tab); }, REFRESH_MS[name]);  // also after a failure: it recovers by itself
 }
 
 // ---- addresses ---------------------------------------------------------------------------------------------------

@@ -14,6 +14,11 @@ from test_countcheck import SHOWN, START, WALK, S, begun, person, report, row, s
 END = START + 20 * M
 
 
+def put_row(site, text):
+    with site.core.db:
+        site.core.db.execute(site.core.storage.upsert_setting_sql, ("countchecks", text))
+
+
 @pytest.fixture
 def site():
     s = Site()
@@ -129,6 +134,86 @@ def test_a_clock_that_could_not_be_checked_before_the_start_gives_no_result(site
     [got] = settled(site, start + 36 * M)
     assert (got["state"], got["reason"]) == ("void", "clock")
     assert "hits" not in got
+
+
+def damage(**kw):
+    return lambda c: {**{k: v for k, v in c.items() if kw.get(k) != "gone"},
+                      **{k: v for k, v in kw.items() if v != "gone"}}
+
+
+DAMAGED = [
+    *(damage(**{key: "gone"}) for key in ("id", "node", "sensor", "zone", "by", "kind", "simulated", "started",
+                                          "contact", "seen", "ended")),
+    *(damage(**{key: 7}) for key in ("id", "node", "sensor", "zone", "by", "kind", "started", "contact", "seen",
+                                     "ended")),
+    damage(kind="bird"), damage(kind=[]), damage(simulated=1), damage(started="soon"), damage(contact=None),
+    damage(seen="0001-01-01T00:00:00Z"), damage(seen="9999-12-31T23:59:59Z"), damage(ended="x"),
+    damage(ended="9999-12-31T23:59:59Z"), damage(taps=[654321]), damage(taps={"1": "654321"}), damage(taps={"1": True}),
+    lambda c: None, lambda c: "taps", lambda c: [c], lambda c: 654321]
+
+
+@pytest.mark.parametrize("n", range(len(DAMAGED)))
+def test_a_record_that_cannot_be_read_goes_and_stops_nothing(site, n):
+    tally(site, [654.321], start=START - H)
+    done = tally(site, [100])
+    person(site, 101)
+    report(site)
+    bad, good = json.loads(row(site))
+    put_row(site, json.dumps([DAMAGED[n](bad), good]))
+    checks = CountChecks(site.core)
+    assert [c["id"] for c in checks.results(START + 30 * M, SHOWN)] == [done]
+    assert [(c["id"], c["state"], c["hits"]) for c in settled(site)] == [(done, "done", 1)]
+    assert "654321" not in row(site) and len(json.loads(row(site))) == 1
+
+
+@pytest.mark.parametrize("key, value", [
+    ("passes", "gone"), ("passes", None), ("rule", "gone"), ("reason", "gone"), ("reason", "bird"), ("ended", None),
+    ("ended", "0001-01-01T00:00:00Z"), *((k, "gone") for k in sorted(countcheck.TOTALS))])
+def test_nor_does_a_result_that_cannot_be_read(site, key, value):
+    tally(site, [100])
+    report(site)
+    settled(site)
+    put_row(site, json.dumps([damage(**{key: value})(json.loads(row(site))[0])]))
+    assert CountChecks(site.core).results(START + 30 * M, SHOWN) == []
+    CountChecks(site.core).tidy(START + 30 * M)
+    assert json.loads(row(site)) == []
+
+
+@pytest.mark.parametrize("reason", ["clock", "not_watched", "redrawn", "deleted", "no_report"])
+def test_every_reason_is_known(site, reason):
+    tally(site, [100])
+    report(site)
+    settled(site)
+    [check] = json.loads(row(site))
+    kept = {k: v for k, v in check.items() if k not in countcheck.TOTALS}
+    put_row(site, json.dumps([{**kept, "reason": reason}]))
+    assert settled(site)[0]["reason"] == reason
+
+
+@pytest.mark.parametrize("text", ["", "{", "null", "7", '{"taps": {"1": 654321}}', '"654321"'])
+def test_a_row_that_cannot_be_read_is_begun_again(site, text):
+    put_row(site, text)
+    checks = CountChecks(site.core)
+    assert checks.results(START, SHOWN) == []
+    checks.tidy(START)
+    assert row(site) == "[]"
+    begun(site)
+    assert len(checks.results(START, SHOWN)) == 1
+
+
+def test_a_deletion_takes_a_record_that_cannot_be_read_along(site):
+    put_row(site, '[{"taps": {"1": 654321}}]')
+    assert countcheck.node_forgotten(site.core, "other") is True
+    assert row(site) == "[]"
+
+
+def test_a_record_that_cannot_be_read_is_told_in_the_log(site, caplog):
+    begun(site)
+    CountChecks(site.core).tidy(START)
+    assert "count check" not in caplog.text
+    put_row(site, '[{"taps": {"1": 654321}}]')
+    CountChecks(site.core).tidy(START)
+    assert "1 count checks cannot be read" in caplog.text and "654321" not in caplog.text
 
 
 def test_a_check_that_went_meanwhile_is_left_alone(site):

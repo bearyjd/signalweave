@@ -338,6 +338,23 @@ def test_no_secret_is_printed_passed_as_an_argument_or_in_the_manifest(server):
     assert len(values) > 8 and not [v for v in values if v in shown]
 
 
+def test_the_next_run_takes_the_unfinished_copy_out_of_a_killed_backup(server):
+    """The copy can hold single taps of a count check, which may not be kept for a day (ADR-0030). The rest stays."""
+    killed = server.tmp / "backups" / "signalweave-20260101T000000Z"
+    old, new = killed / ".sw-copy-old", killed / ".sw-copy-new"  # a new one can be of a backup that runs now
+    for d in (old, new):
+        d.mkdir(parents=True)
+        (d / "core.db").write_bytes(b"x")
+    (killed / "secrets").mkdir()
+    os.utime(old, (old.stat().st_mtime - 2 * su.COPY_S - 60,) * 2)
+    os.utime(new, (new.stat().st_mtime - 2 * su.COPY_S + 600,) * 2)
+    code, text = cli(server, "backup", "--dry-run")
+    assert code == 0 and "would: remove an unfinished copy" in text and old.exists()
+    code, text = cli(server, "backup")
+    assert code == 0 and "remove an unfinished copy in it: .sw-copy-old" in text and "not a usable backup" in text
+    assert not old.exists() and new.exists() and (killed / "secrets").exists()
+
+
 def test_a_backup_that_fails_halfway_is_removed_and_the_server_started_again(server):
     with closing(sqlite3.connect(server.volume / "auth.db")) as db:
         db.execute("INSERT INTO users VALUES ('broken', 'viewer', x'00', x'00')")

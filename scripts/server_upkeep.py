@@ -694,6 +694,10 @@ class Upkeep:
             if old.is_dir() and not (old / MANIFEST).exists():
                 self.say(f"  Left by an interrupted run, not a usable backup: {old} (it can hold events and secrets; "
                          "remove it if no other backup is running)")
+                for left in old.glob("**/.sw-copy-*"):  # of a killed copy: it holds what no copy may keep
+                    if time.time() - left.lstat().st_mtime > 2 * COPY_S:
+                        self.change(f"remove an unfinished copy in it: {left.name}",
+                                    lambda left=left: shutil.rmtree(left, ignore_errors=True))
         self.need_space(parent, need, "Give another place with --to.")
 
         def make():
