@@ -500,6 +500,12 @@ EQUIVALENT: dict[str, str] = {
         "one instant of the clock",
     "tokens:Tokens.make:swap:record(token_id)#1":
         "both happen before the commit, and a record that fails takes the token back",
+    "tokens:Tokens.once_a_day:const:1#1":
+        "how long one waits for the record of another: any second or two",
+    "tokens:Tokens._due:cmp:len(seen) < ADDRESSES#1":
+        "only saves a try: `_once` counts again before it marks",
+    "tokens:Tokens.tidy:swap:db.execute('DELETE FROM tokens WHERE COALESCE(revoked, expires)<?', (f#1":
+        "different tables, in one transaction",
     "tokens:Tokens.wait:ret:return 0#1":
         "None is no wait either: the route only asks whether there is one",
     "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM users WHERE name=?', (name,))#1":

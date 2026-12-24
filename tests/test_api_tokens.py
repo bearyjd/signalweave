@@ -398,6 +398,18 @@ def test_two_at_once_do_not_get_one_name(site):
         assert sum(map(bool, pool.map(one, range(8)))) == 1
 
 
+def test_who_asks_for_the_same_name_while_one_is_made_does_not_get_it(site):
+    maker, second = site.tokens.maker("admin"), []
+
+    def record(_):
+        second.append(pool.submit(site.tokens.make, "same", "viewer", False, 7, maker, lambda _: None))
+        time.sleep(0.5)
+    with ThreadPoolExecutor(1) as pool:
+        site.tokens.make("same", "viewer", False, 7, maker, record)
+        with pytest.raises(Refused, match="already"):
+            second[0].result()
+
+
 def test_there_is_no_token_without_its_record(site, monkeypatch, store_error):
     admin = site.client("admin")
 
@@ -620,6 +632,7 @@ def test_a_sign_in_deletes_the_sessions_that_are_over(site):
 # -- limits and records --------------------------------------------------------------------------------------------
 def test_the_limits_are_those_that_the_documents_name():
     assert (MAX_LIVE, KEPT_S, PER_MINUTE, ADDRESSES) == (20, 30 * 24 * 3600, 60, 5)
+    assert (tokens_module.DAYS_KEPT, tokens_module.AHEAD_S, tokens_module.TIDY_S) == (3, 300, (300, 3600))
 
 
 def test_sixty_a_minute_for_each_token_and_then_when_to_ask_again(site, clock):
@@ -694,6 +707,27 @@ def test_a_clock_that_is_put_right_across_midnight_records_nothing_twice(site, c
     assert seen == [1, -1, 400 * 86400]
 
 
+@pytest.mark.parametrize("second", [1, 86399])
+def test_the_addresses_of_a_day_go_three_days_after_it(site, clock, second):
+    midnight = clock.now // 86400 * 86400
+
+    def left(*looks):
+        """Of the days from 5 before to 15 after, those that are left after looks at these days."""
+        with closing(sqlite3.connect(site.auth)) as db:
+            db.execute("DELETE FROM token_days")
+            db.executemany("INSERT INTO token_days VALUES (?,?,'a')",
+                           [(f"{n}", tokens_module._day(midnight + n * 86400)) for n in range(-5, 16)])
+            db.commit()
+        tokens = Tokens(AuthStore(site.auth))
+        for day in looks:
+            clock.now = midnight + day * 86400 + second
+            tokens.tidy()
+        return sorted(int(what) for what, *_ in stored(site, "token_days"))
+    assert left(0) == [*range(-5, 16)]
+    assert left(0, 0) == [*range(-3, 4)]
+    assert left(0, 10) == left(10, 0) == [*range(-3, 14)]  # which of the two is right is not known
+
+
 def test_what_is_past_is_deleted_while_nobody_makes_a_token(site, clock, monkeypatch):
     """Also at a start and with no request at all, but not because of a clock that is wrong for a moment."""
     monkeypatch.setattr(tokens_module, "TIDY_S", (0.05, 0.05))
@@ -740,7 +774,9 @@ def test_who_would_wait_long_for_the_record_of_another_is_told_so(site):
     with ThreadPoolExecutor(1) as pool:
         go = threading.Event()
         first = pool.submit(site.tokens.once_a_day, "used:x", "a", lambda: go.wait(20))
-        while not stored(site, "token_days"):
+        for _ in range(500):
+            if stored(site, "token_days"):
+                break
             time.sleep(0.01)
         for what in ("used:x", "used:y"):
             assert site.tokens.once_a_day(what, "a", lambda: pytest.fail("it was recorded")) is False
