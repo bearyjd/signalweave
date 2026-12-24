@@ -123,6 +123,13 @@ def test_cut_off_feet_go_into_a_private_zone_listed_first():
     assert zones_of([low, frame], [(0.51, 1.0)] * 4 + [(0.4, 1.0)] * 7) == [
         ("entered", "frame"), ("exited", "frame"), ("entered", "private")]
     assert zones_of([thin, frame], [(0.4, 1.0)] * 6) == [("entered", "private")]
+    # a zone is certain only if the feet were seen at every look that led to it
+    walk = [(0.45, 1.0)] * 3 + [(0.55, 1.0)] * 2 + [(0.55, 0.98)] + [(0.45, 1.0)] * 6
+    assert zones_of([left, frame], walk) == [("entered", "private"), ("exited", "private"), ("entered", "frame"),
+                                             ("exited", "frame"), ("entered", "private")]
+    # looks at the feet in the private zone do not speak for the frame around it
+    walk = [(0.52, 1.0)] * 4 + [(0.52, 0.98)] * 2 + [(0.48, 0.98)] + [(0.45, 1.0)] * 3
+    assert zones_of([left, frame], walk)[-1] == ("entered", "private")
     # one look at the feet does not make a guess certain, three do
     assert zones_of([left, frame], [(0.51, 1.0)] * 4 + [(0.51, 0.98)] + [(0.45, 1.0)] * 5)[-1] == ("entered", "private")
     assert zones_of([left, frame], [(0.51, 1.0)] * 4 + [(0.51, 0.98)] * 3 + [(0.45, 1.0)] * 5) == [("entered", "frame")]

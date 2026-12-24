@@ -39,7 +39,8 @@ class Track:
     candidate_hits: int = 0
     candidate_since: datetime | None = None
     confirmed: bool = False  # has had `min_hits` sightings over at least the minimum span
-    guessed: bool = False  # the zone was taken while the feet were below the picture, and not confirmed since
+    guessed: bool = False  # the feet were not seen in every sighting that led to the zone, nor for long enough since
+    unsure: bool = False  # the feet were cut off in one of the sightings that count for the next zone
     sure_hits: int = 0  # sightings of the feet in a guessed zone, in a row, and the first of them
     sure_since: datetime | None = None
 
@@ -116,7 +117,7 @@ class Tracker:
 
     def _check_guess(self, t: Track, now: datetime) -> None:
         """A guess is one no more when the feet were seen in the zone, without a break for as long as a change takes."""
-        if t.cut or not any(z.name == t.zone and z.contains(*t.foot) for z in self.zones):
+        if t.cut or next((z.name for z in self.zones if z.contains(*t.foot)), None) != t.zone:
             t.sure_hits, t.sure_since = 0, None
             return
         t.sure_hits, t.sure_since = t.sure_hits + 1, t.sure_since or now
@@ -131,13 +132,15 @@ class Tracker:
         if seen == t.zone:
             t.candidate, t.candidate_hits, t.candidate_since = None, 0, None
             return t.zone
+        # a track born in a zone is already guarded by min_hits
+        first_entry = t.zone is None and t.entered is None and not t.confirmed
         if seen == t.candidate and t.candidate_since is not None:
             t.candidate_hits += 1
         else:
             t.candidate_hits, t.candidate_since = 1, now
+            t.unsure = t.unsure and first_entry  # all sightings count for the first zone
         t.candidate = seen
-        # a track born in a zone is already guarded by min_hits
-        first_entry = t.zone is None and t.entered is None and not t.confirmed
+        t.unsure = t.unsure or t.cut
         steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
         return seen if first_entry or steady else t.zone
 
@@ -181,7 +184,7 @@ class Tracker:
                 if zone:
                     t.entered = now
                     out.append(Transition("entered", t, zone, now, direction=direction(t.origin, t.foot)))
-                t.zone, t.guessed, t.sure_hits, t.sure_since = zone, t.cut, 0, None
+                t.zone, t.guessed, t.sure_hits, t.sure_since = zone, t.unsure, 0, None
             t.confirmed = t.confirmed or self._confirmed(t)
             if not expired:
                 keep.append(t)
