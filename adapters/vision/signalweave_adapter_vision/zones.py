@@ -47,10 +47,24 @@ def parse_zones(specs: list[dict]) -> list[Zone]:
     return zones
 
 
+def _crosses_itself(pts: tuple[tuple[float, float], ...]) -> bool:
+    """Whether two sides that are not neighbours touch or cross."""
+    def turn(a, b, c) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    def meet(a, b, c, d) -> bool:
+        return (turn(a, b, c) * turn(a, b, d) <= 0 and turn(c, d, a) * turn(c, d, b) <= 0
+                and all(max(min(a[i], b[i]), min(c[i], d[i])) <= min(max(a[i], b[i]), max(c[i], d[i])) for i in (0, 1)))
+
+    sides = list(zip(pts, pts[1:] + pts[:1], strict=True))
+    return any(meet(*sides[i], *sides[j]) for i in range(len(sides)) for j in range(i + 2, len(sides))
+               if (i, j) != (0, len(sides) - 1))
+
+
 @lru_cache(maxsize=8)
 def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
-    """255 where a pixel may be seen, 0 in every mask. Each mask is drawn by itself, and up to its outer line: OpenCV
-    leaves out what is enclosed twice, where masks overlap or the line of one crosses itself."""
+    """255 where a pixel may be seen, 0 in every mask. Each mask is drawn by itself: OpenCV leaves out what is enclosed
+    twice, where masks overlap or the line of one crosses itself. Such a line is filled up to its outer edge."""
     import cv2
     import numpy as np
 
@@ -59,8 +73,10 @@ def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
         one = np.zeros_like(keep)
         cv2.fillPoly(one, [np.array([(round(x * (width - 1)), round(y * (height - 1))) for x, y in m.polygon],
                                     np.int32)], 255)
-        outer, _ = cv2.findContours(one, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        cv2.drawContours(keep, outer, -1, 0, cv2.FILLED)
+        if _crosses_itself(m.polygon):
+            outer, _ = cv2.findContours(one, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cv2.drawContours(one, outer, -1, 255, cv2.FILLED)
+        keep[one > 0] = 0
     return keep
 
 

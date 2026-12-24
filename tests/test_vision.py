@@ -80,6 +80,14 @@ def test_what_two_masks_cover_is_as_black_as_what_one_does(polygons, inside):
     assert (frame == 200).all(), "the frame itself is not changed"
 
 
+def test_a_mask_around_an_open_place_leaves_it_open():
+    """Its narrow opening closes in the pixels of a small frame, and the place is still not masked."""
+    ring = [[0, 0], [1, 0], [1, 0.490], [0.9, 0.490], [0.9, 0.1], [0.1, 0.1], [0.1, 0.9], [0.9, 0.9], [0.9, 0.494],
+            [1, 0.494], [1, 1], [0, 1]]
+    out = apply_masks(np.full((240, 320, 3), 200, np.uint8), parse_zones([{"name": "ring", "polygon": ring}]))
+    assert (out[30:210, 40:280] == 200).all() and not out[:20].any() and not out[:, :25].any()
+
+
 def test_masks_follow_the_size_of_the_frame():
     masks = parse_zones([{"name": "left", "polygon": _box(0, 0, 0.5, 1)}])
     for h, w in ((120, 160), (48, 64), (120, 160)):
