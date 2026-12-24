@@ -480,7 +480,20 @@ def test_no_two_tokens_share_a_secret_or_an_id(site):
     assert len({t.split("_", 2)[1] for t in made}) == len({t.split("_", 2)[2] for t in made}) == MAX_LIVE
 
 
+def test_a_sign_in_deletes_the_sessions_that_are_over(site):
+    site.client("admin")
+    with closing(sqlite3.connect(site.auth)) as db:
+        db.execute("UPDATE sessions SET expires=1")
+        db.commit()
+        site.client("viewer")
+        assert db.execute("SELECT name FROM sessions").fetchall() == [("viewer",)]
+
+
 # -- limits and records --------------------------------------------------------------------------------------------
+def test_the_limits_are_those_that_the_documents_name():
+    assert (MAX_LIVE, KEPT_S, PER_MINUTE, ADDRESSES) == (20, 30 * 24 * 3600, 60, 5)
+
+
 def test_sixty_a_minute_for_each_token_and_then_when_to_ask_again(site, clock):
     admin = site.client("admin")
     one, two = (reader(site, make(admin, n).token) for n in ("one", "two"))
@@ -545,6 +558,18 @@ def test_the_next_day_is_recorded_again_and_the_day_before_is_not_kept(site, mon
     assert seen == [1, 2]
     with closing(sqlite3.connect(site.auth)) as db:
         assert db.execute("SELECT * FROM token_days").fetchall() == [("used:x", "2026-12-02", "a")]
+
+
+def test_who_asks_while_the_record_is_written_waits_and_makes_none(site):
+    with ThreadPoolExecutor(1) as pool:
+        seen, second = [], []
+
+        def record():
+            second.append(pool.submit(site.tokens.once_a_day, "used:x", "a", lambda: seen.append(2)))
+            time.sleep(0.5)  # it has looked by now, and seen no record
+            seen.append(1)
+        site.tokens.once_a_day("used:x", "a", record)
+        assert second[0].result() is None and seen == [1]
 
 
 def test_a_record_that_failed_is_tried_again_and_two_at_once_make_one(site):

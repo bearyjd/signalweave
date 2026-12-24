@@ -498,6 +498,20 @@ EQUIVALENT: dict[str, str] = {
         "every failed write sets it before it is read",
     "losses:LossRecord.retry:cmp:time.monotonic() >= self._retry_at#1":
         "one instant of the clock",
+    "tokens:Tokens.make:drop:db.execute('BEGIN IMMEDIATE')#1":
+        "the deletion on the next line takes the same lock; the line stays so that this does not hang on that",
+    "tokens:Tokens.make:swap:record(token_id)#1":
+        "both happen before the commit, and a record that fails takes the token back",
+    "tokens:Tokens.wait:ret:return 0#1":
+        "None is no wait either: the route only asks whether there is one",
+    "accounts:AuthStore.confirm:ret:return False#1":
+        "None is no confirmation either",
+    "accounts:AuthStore.confirm:swap:db.execute('DELETE FROM failures WHERE key=?', (_name_key(ip, name),))#1":
+        "the two delete different rows, in one transaction",
+    "accounts:AuthStore.login:const:32#1":
+        "a byte more or less of a random token",
+    "accounts:AuthStore.login:swap:db.execute('DELETE FROM sessions WHERE expires<?', (time.time(),))#1":
+        "the new session is not over, so it does not matter which comes first",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported
