@@ -203,7 +203,8 @@ class _BeforeGuesses(Tracker):
 
 @pytest.mark.parametrize("shake, before, now", [(0.0, 0, 0), (0.01, 5, 0), (0.03, 40, 3)])
 @pytest.mark.parametrize("low", [0.78, 1.0])
-def test_who_is_in_a_protected_zone_is_hardly_told_of_beside_it_if_the_edge_shakes(shake, before, now, low):
+@pytest.mark.parametrize("known", [None, frozenset({"private"})])
+def test_who_is_in_a_protected_zone_is_hardly_told_of_beside_it_if_the_edge_shakes(shake, before, now, low, known):
     """Feet always 0.02 inside, or below the picture. Before: at least so many public entries; now at most."""
     zones = parse_zones([{"name": "private", "polygon": _box(0, 0.3, 1, 0.8 if low < 1 else 1)},
                          {"name": "frame", "polygon": _box(0, 0, 1, 1)}])
@@ -211,7 +212,7 @@ def test_who_is_in_a_protected_zone_is_hardly_told_of_beside_it_if_the_edge_shak
     for seed in range(150):
         r, both = random.Random(seed), (_BeforeGuesses(zones), Tracker(zones))
         for tr in both:
-            tr.guess = False
+            tr.guess, tr.protected = False, known
         for i in range(100):
             x, seen = 0.5 - 0.4 * math.cos(i / 8 * 1.2), []
             if r.random() > 0.07:
@@ -222,6 +223,44 @@ def test_who_is_in_a_protected_zone_is_hardly_told_of_beside_it_if_the_edge_shak
         assert told == [0, 0]
     else:
         assert told[0] >= before and told[1] <= now
+
+
+def _first_zones(protected, *looks):
+    """Zones entered by who is seen once a second with the feet at x: a up to 0.3, private up to 0.6, then b."""
+    tr = Tracker(parse_zones([{"name": n, "polygon": _box(x, 0, y, 1)}
+                              for n, x, y in (("a", 0, 0.3), ("private", 0.3, 0.6), ("b", 0.6, 1))]))
+    tr.guess, tr.protected = False, protected
+    return [e.zone for i, x in enumerate(looks)
+            for e in tr.update([Detection("person", (x - 0.5, 0.3, x + 0.5, 0.9), 0.9)], at(i))
+            if e.action == "entered"]
+
+
+def test_only_feet_in_a_protected_zone_make_the_last_sighting_too_little():
+    known = frozenset({"private"})
+    assert _first_zones(known, 0.2, 0.2, 0.7) == ["b"]  # two public zones
+    assert _first_zones(None, 0.2, 0.2, 0.7) == []  # nobody said which one is protected
+    assert _first_zones(known, 0.4, 0.4, 0.7) == _first_zones(known, 0.4, 0.2, 0.7) == []
+    assert _first_zones(known, 0.2, 0.2, 0.4) == ["private"]  # into the protected one at once
+    assert _first_zones(None, 0.2, 0.2, 0.4) == []
+    assert _first_zones(known, 0.4, 0.4, 0.7, 0.7, 0.7) == ["b"]
+
+
+def test_a_zone_changes_after_exactly_the_span():
+    tr = Tracker(parse_zones([{"name": n, "polygon": _box(x, 0, x + 0.5, 1)} for n, x in (("l", 0), ("r", 0.5))]))
+    told = [(e.zone, e.at) for i in range(12) for e in tr.update(
+        [Detection("person", (x - 0.2, 0.3, x + 0.2, 0.9), 0.9)
+         for x in [0.4 if i < 6 else 0.6]], at(i * 0.6)) if e.action == "entered"]
+    assert told == [("l", at(1.8)), ("r", at(5.4))]
+
+
+def test_an_entry_with_feet_that_were_seen_is_no_guess():
+    """In l, then twice in r: entered r. Then cut off within the margin of r, where l could have the feet: still r."""
+    tr = Tracker(parse_zones([{"name": n, "polygon": _box(x, 0, x + 0.5, 1)} for n, x in (("l", 0), ("r", 0.5))]))
+    told = []
+    for i, (x, low) in enumerate([(0.47, 0.9), (0.52, 0.9), (0.52, 0.9), *[(0.49, 1.0)] * 6]):
+        told += [e.zone for e in tr.update([Detection("person", (x - 0.2, 0.3, x + 0.2, low), 0.9)], at(i))]
+        assert not tr.tracks[0].guessed
+    assert told == ["r"]
 
 
 def test_the_first_zone_beside_a_protected_one_needs_more_than_the_last_sighting():
@@ -245,6 +284,7 @@ def test_a_camera_guesses_only_if_it_knows_that_none_of_its_zones_is_protected(t
     for i in range(8):
         cam._process(np.zeros((40, 40, 3), np.uint8), at(i))
     assert {e.zone for e in cam._events} == ({"frame"} if guess else set())
+    assert cam.tracker.guess is guess and cam.tracker.protected == (None if told is None else frozenset(told))
 
 
 @pytest.mark.parametrize("low", [0.9, 0.99, 1.0])

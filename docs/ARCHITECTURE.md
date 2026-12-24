@@ -1775,9 +1775,10 @@ it was 58 to 104 at 30 a minute.
 - *Busy places:* more people are missed, see the table above (up to 15 instead of 3 in 100).
 - *A camera with a protected zone (`masked_zones`), or one that runs as an isolated plugin, does not guess a zone at all.* Whoever has the feet cut off by the lower edge gets no new zone there, and
   a guess that is settled later is gone through without guessing too. So somebody whose feet are never seen is not counted by it. Tracks are still followed by their speed there. And if the feet were seen
-  in more than one zone (or outside all) before the first entry, the last sighting alone no longer decides: they must be in one zone for as long as a change of zone takes (3 sightings, about 1.8 s). Without that rule
-  a lower edge that is found a little too low told of far more people in the protected zone than before, because more of them are confirmed now. The price: who is really beside the zone, or crosses two
-  public zones of such a camera quickly, can be reported nowhere. See the tables below.
+  in the protected zone before the first entry, the last sighting alone no longer decides for another zone: they must be there for as long as a change of zone takes (3 sightings, about 1.8 s). Without that rule
+  a lower edge that is found a little too low told of far more people in the protected zone than before, because more of them are confirmed now. Into the protected zone itself the last sighting is enough.
+  An isolated plugin is not told which zones are protected, so there the rule holds between any two zones. **The price: who walks out of the protected zone and is gone within about 3 s is not told of in the zone
+  beside it.** With an isolated plugin the same goes for who crosses any two zones that quickly. See the tables below.
 - *Without a protected zone* whoever appears beside or ahead of somebody may be the same person, so with the feet cut off he is not guessed into another zone than the feet of the first were seen in. If he is somebody
   else, that other zone misses him until his feet are seen there.
 - *Who walks in, stops and walks on* is counted twice more often at low rates. An independent review found clean 85 / 67 at 5 a second, hard, and 98 / 84 at 3 a second.
@@ -1805,14 +1806,15 @@ it was 58 to 104 at 30 a minute.
 | 5 s | 5 | not run | 39 / 296 / 1 |
 
 An independent review with a simulation of its own found 21 / 201 / 0 and 2 / 13 / 0 (2.5 s, 8 a second, 3% and 1%) and 169 / 266 / 0 (5 s, 5 a second, 3%); pacing 146 and 163 before, 0 and 2 now, of 400;
-standing 82 and 88 before, 5 and 6 now, 2 of them scenes in which there was none before.
+standing 82 and 88 before, 5 and 6 now, 2 of them scenes in which there was none before (measured before the protected zone itself was entered at once, which in our runs lowers it a little further: 23 instead of
+39 of 300 who stand 30 s at 8 a second, 3%; 205 before).
 
 Several who pace, walk and stop, a failing detector, real feet inside the zone or below the picture, 3000 scenes each: entries in the zone beside it before / now, and scenes in which there was none before and is one now:
 
 | Lower edge shaken by | Whole boxes | One side of the body now and then | Any part of the body now and then |
 |---|---|---|---|
 | 0 | 0 / 0, 0 | 0 / 0, 0 | 311 / 165, 5 |
-| 1% | 81 / 66, 12 | 162 / 132, 11 | 374 / 187, 8 |
+| 1% | 81 / 66, 12 | 162 / 132, 11 | 374 / 186, 8 |
 | 3% | 250 / 125, 17 | 428 / 271, 12 | 459 / 193, 3 |
 
 So it is fewer in every row, but not none: tracks are paired differently, and a lower edge that is wrong for as long as a change takes is believed, as before.
@@ -1823,12 +1825,14 @@ What it costs people who are really in a public zone, told of 300, before / with
 |---|---|---|---|---|
 | Walks out of the protected zone, 5 s in all | 188 / 254 / 247 | 45 / 148 / 92 | 117 / 231 / 219 | 15 / 162 / 109 |
 | The same in 3 s | 71 / 277 / 0 | 0 / 101 / 0 | 0 / 183 / 0 | 0 / 88 / 0 |
-| Walks across 0.02 beside the zone, 5 s | 251 / 292 / 285 | 59 / 153 / 32 | 187 / 290 / 291 | 22 / 157 / 42 |
-| Crosses two public zones, 5 s | 280 / 298 / 294 | 81 / 206 / 152 | 189 / 298 / 284 | 32 / 220 / 162 |
+| Walks across 0.02 beside the zone, 5 s | 251 / 292 / 282 | 59 / 153 / 32 | 187 / 290 / 287 | 22 / 157 / 41 |
+| Crosses two public zones, 5 s | 280 / 298 / 298 | 81 / 206 / 206 | 189 / 298 / 298 | 32 / 220 / 220 |
+| The same in 2.5 s | 3 / 231 / 231 | 0 / 59 / 59 | 0 / 15 / 15 | 0 / 30 / 30 |
+| Crosses two public zones, 5 s, isolated plugin | 280 / 298 / 294 | 81 / 206 / 152 | 189 / 298 / 284 | 32 / 220 / 162 |
 | The same in 2.5 s | 3 / 231 / 0 | 0 / 59 / 0 | 0 / 15 / 0 | 0 / 30 / 0 |
 
-(The review: walks out of the zone, of 1000, 681 / 924 / 751 at 8 a second and 439 / 891 / 712 at 5.) Those who are missing here were mostly reported in no zone at all. Who stands or paces is still told of,
-except at one picture a second with 3% (pacing beside the zone: 233 before, 162 now).
+(The review, with the rule for every zone: walks out of the zone, of 1000, 681 / 924 / 751 at 8 a second and 439 / 891 / 712 at 5.) Those who are missing here were mostly reported in no public zone at all. Who
+stands or paces beside the zone is still told of, except at one picture a second with 3% (pacing: 233 before, 162 now).
 
 **Doors far away.** Rule 5 is for doors that are reached sideways. At the back of the picture somebody hardly moves and only grows or shrinks, and it helps little: clean 0 / 14 easy and 0 / 15 hard
 here, 0 / 6 and 1 / 12 in an independent simulation.

@@ -1007,12 +1007,13 @@ def pictures(seed):
     return parse_zones([{"name": n, "polygon": [[a, c], [b, c], [b, d], [a, d]]} for n, a, b, c, d in zones]), shown
 
 
-def test_who_is_always_in_a_protected_zone_is_told_of_in_no_other():
+@pytest.mark.parametrize("known", [None, frozenset({"private"})])
+def test_who_is_always_in_a_protected_zone_is_told_of_in_no_other(known):
     told = Counter()
     for seed in range(400):
         zones, shown = pictures(seed)
         tr = Tracker(zones)
-        tr.guess = False
+        tr.guess, tr.protected = False, known
         told.update(m.zone for now, found in shown for m in tr.update(found, now))
     assert told["private"] > 400 and not told["frame"]
 

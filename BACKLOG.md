@@ -1107,7 +1107,7 @@
 - [x] A box that the lower edge of the picture cuts off ends at exactly 1.0, and no zone contained that point: whoever stood close to the camera all the time
   was not counted, also in the zone of the whole picture. The camera's version is 0.0.2, so the dashboard says that counts before and after may differ.
 - [x] A camera with a zone of `masked_zones` does not guess. It does not count as before 0.0.2 either: since 0.0.3 tracks are followed by their speed (ADR-0036), and the first
-  zone needs more than the last sighting if the feet were seen in several. Reviews found ever new ways in which a guess told of somebody in
+  zone needs more than the last sighting if the feet were seen in the protected one: who walks out of it and is gone within about 3 s is not told of. Reviews found ever new ways in which a guess told of somebody in
   such a zone under the name of the zone beside it (lost for a while and back with the feet cut off, motion at both sides of a body, the margin).
 - [ ] So somebody whose feet are cut off for the whole visit is still not counted by a camera with such a zone.
 - [ ] How often this happened with a real camera is not known. Compare a count check before and after on the Pi.

@@ -163,12 +163,16 @@ TARGETS: dict[str, Target] = {
     "tracker": Target("adapters/vision/signalweave_adapter_vision/tracker.py",
                       ("tests/test_tracker_follow.py", "tests/test_vision.py", "tests/test_review_correctness.py"),
                       ("_gone", "_new", "_in_boxes", "ahead", "see", "brisk", "goes_on", "_pairs", "_settle",
-                       "settle", "_settle_all", "_replay", "_look", "_note", "update", "_update", "_guarded")),
+                       "settle", "_settle_all", "_replay", "_look", "_note", "update", "_update", "_guarded",
+                       "_settled_zone")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    **{f"tracker:Tracker._settled_zone:const:0#{k}":
+        "without a time since when, the next zone that is seen begins its count at 1 whatever stood there"
+        for k in (1, 2)},
     "options_core:CoreService.due_commands:drop:self.storage.begin_write('commands')#1":
         "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
     "options_core:CoreService.due_commands:swap:self.storage.begin_write('commands')#1":

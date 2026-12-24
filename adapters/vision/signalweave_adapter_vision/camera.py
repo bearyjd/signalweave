@@ -35,7 +35,7 @@ from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
 from .tracker import Tracker, Transition
 from .view import CHECKS, PERIOD_S, REPEATS, REPEATS_STREAM, Frozen
-from .zones import Blackout, parse_zones
+from .zones import Blackout, Zone, parse_zones
 
 FRAME_STALE_S = 10.0
 MAX_FPS = 8.0  # see docs/HARDWARE.md for what it costs on a Pi 5
@@ -242,14 +242,16 @@ class CameraAdapter(SensorAdapter):
         with self._lock:  # not in the middle of a tracker update
             kept = [z for z in self.tracker.zones if z.name in self.protected_zones]
             zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
-            self.tracker.guess = self._may_guess(self.tracker.zones) and self._may_guess(zones)
+            self._tell_tracker(*self.tracker.zones, *zones)
             self._queue(self.tracker.settle())  # what was seen until now belongs to the zones of until now
             self.tracker.zones = zones
 
-    def _may_guess(self, zones: list) -> bool:
-        """Not with a protected zone, and not if nobody has told this camera which zones are (an isolated one is not
-        told)."""
-        return "protected_zones" in vars(self) and not any(z.name in self.protected_zones for z in zones)
+    def _tell_tracker(self, *zones: Zone) -> None:
+        """Which zones are protected, and whether the tracker may guess: not with one of them among `zones`, and not if
+        nobody has told this camera which they are (an isolated one is not told)."""
+        told = "protected_zones" in vars(self)
+        self.tracker.protected = frozenset(self.protected_zones) if told else None
+        self.tracker.guess = told and not any(z.name in self.protected_zones for z in zones)
 
     def describe_zones(self):
         return [(z.name, [round(v, 4) for p in z.polygon for v in p]) for z in self.tracker.zones]
@@ -426,7 +428,7 @@ class CameraAdapter(SensorAdapter):
                 return
             before = {id(t): t.confirmed for t in self.tracker.tracks}
             old = list(self.tracker.tracks)
-            self.tracker.guess = self._may_guess(self.tracker.zones)
+            self._tell_tracker(*self.tracker.zones)
             transitions = self.tracker.update(detections, when)
             alive = {id(t) for t in self.tracker.tracks}
             self._coverage.observe(

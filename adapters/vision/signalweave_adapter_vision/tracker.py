@@ -184,6 +184,8 @@ class Tracker:
         # Whether somebody whose feet are cut off is given a zone. Off for a camera with a zone that is not to be
         # reported (the camera sets it): a guess could tell of somebody in there under the name of the zone beside it.
         self.guess = True
+        # The names of those zones. None: nobody has said, so that every zone may be one.
+        self.protected: frozenset[str] | None = None
         self._guess = True  # as it was for the pictures so far
         self.tracks: list[Track] = []
         self._faults = 0  # in a row
@@ -248,9 +250,10 @@ class Tracker:
         t.candidate = seen
         t.unsure = t.unsure and certain != seen
         steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
-        # beside a protected zone the last sighting alone is not enough if the feet were seen elsewhere too: one shaken
-        # box would tell of somebody in there
-        mixed = not self.guess and bool(t.seen_in - {seen})
+        # The last sighting alone is not enough for a zone if the feet were seen in a protected one too: one shaken box
+        # would tell of somebody in there. Into the protected one it is: its margin then holds the track.
+        others = t.seen_in - {seen} if self.protected is None else t.seen_in & self.protected
+        mixed = not self.guess and bool(others) and seen not in (self.protected or ())
         return seen if steady or first_entry and not mixed else t.zone
 
     def _pairs(self, detections: list[Detection], now: datetime) -> list[tuple[int, int, str]]:
