@@ -156,11 +156,11 @@ EQUIVALENT: dict[str, str] = {
     "view:_Lasting.__init__:const:0#2":
         "only decides whether `ended` is set, which nobody reads before it was so",
     "view:match:const:0#1":
-        "more room around it",
+        "only more room around the two outlines",
     "view:match:const:8#1":
-        "more room around it",
+        "only more room around the two outlines",
     "view:match:const:16#1":
-        "more room around it",
+        "only more room around the two outlines",
     "view:match:const:1.0#1":
         "a shift with so few common cells is left out a line later",
     "view:match:const:0#3":
