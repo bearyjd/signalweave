@@ -176,11 +176,19 @@ TARGETS: dict[str, Target] = {
                             ("tests/test_view_notes.py", "tests/test_view_swap.py", "tests/test_coverage.py"),
                             ("_notes", "_views", "_noted", "_begun", "_views_taken", "notes_in",
                              "_hour_end", "_whole_hours")),
+    "tracker": Target("adapters/vision/signalweave_adapter_vision/tracker.py",
+                      ("tests/test_tracker_follow.py", "tests/test_vision.py", "tests/test_review_correctness.py"),
+                      ("_gone", "_new", "_in_boxes", "ahead", "see", "brisk", "goes_on", "_pairs", "_settle",
+                       "settle", "_replay", "_look", "_note", "update", "_update", "_guarded",
+                       "_settled_zone")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    **{f"tracker:Tracker._settled_zone:const:0#{k}":
+        "without a time since when, the next zone that is seen begins its count at 1 whatever stood there"
+        for k in (1, 2)},
     "view_advisories:views:const:19#1":
         "less than a second of the 75 minutes",
     "view_advisories:views:guard:if not newest:     return []#1":

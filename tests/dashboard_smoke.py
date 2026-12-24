@@ -2229,7 +2229,7 @@ def zone_presets_and_walk_test(page, tab, role: str) -> None:
 COUNT_DONE = {"id": "aa", "node_id": "edge-1", "sensor_id": "cam", "zone": "Porch", "kind": "person", "by": "me",
               "started": "2026-12-24T14:00:00Z", "ended": "2026-12-24T14:20:00Z", "state": "done", "reason": None,
               "passes": 20, "hits": 18, "misses": 2, "false": 1, "not_judged": 0, "close": 0, "range": [69, 98],
-              "watched_s": 1200, "redrawn": None, "simulated": False, "rule": 1, "experimental": True}
+              "watched_s": 1200, "redrawn": None, "software": None, "simulated": False, "rule": 1, "experimental": True}
 
 
 def count_check(page, tab, role: str) -> None:

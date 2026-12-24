@@ -1454,7 +1454,7 @@ A person who stands there and taps can tell, but a list of taps is a list of the
    (`zone_counts`): one track is counted once per zone, and motion is no visit. Each result keeps the number of the rule.
 2. *Not everything is judged.* A pass whose window touches time that is not known to have been watched (ADR-0029) is left
    out, hit or miss. A count without a tap is false only if its whole possible time lies in the check and was watched.
-   There is no result if another camera was chosen for the sensor during the check (ADR-0031), also for a moment, or if its description names another kind of camera. Nor if the zone was redrawn during the check, or was not reported for a part of it, or if nothing could be judged and no count was false. Nor
+   There is no result if another camera was chosen for the sensor during the check (ADR-0031), also for a moment, or if its description names another kind of camera. Nor if the zone was redrawn during the check, or was not reported for a part of it, if the camera's software or detector changed during it, or if nothing could be judged and no count was false. Nor
    without a health report on each side of the check, within 10 minutes, that came within 3 seconds of its stamp: otherwise
    the node's clock is wrong, was set during the check, or could not be checked.
 3. *The phone's clock is not used.* Core stamps the start; the page sends the time since then, and core believes it only
@@ -1471,7 +1471,7 @@ A person who stands there and taps can tell, but a list of taps is a list of the
    its working copy has them for a moment, and one that a killed run left is deleted by the next run. A record that core
    cannot read is deleted, and does not stop the others. The
    totals stay as long as standard data, at most 200 results.
-6. *What is said.* "18 of 20 passes counted", never a percentage, a score or "proven". From 10 judged passes on, a 95 % range
+6. *What is said.* A finished check says so if the zone, or the camera's software or detector, has changed since: it is about the old one. "18 of 20 passes counted", never a percentage, a score or "proven". From 10 judged passes on, a 95 % range
    (Wilson) in words. One place, one time, one person.
 7. *Everything is one row of `settings`*, written under the `audit` lock that deletions hold as well, so none can miss a check.
 
@@ -1735,7 +1735,7 @@ says so. API tokens have no second step and go on when it is turned on. A sessio
 3. *What the reference could reveal.* It holds no brightness or colour of any place, but how strong the edges are in 14,400 cells: a coarse line drawing of the lasting scene, from which one could tell a house, a fence, a door, perhaps a parked car, and so the property. People, cars and plates that pass fade in ten minutes, and none could be recognised at that size. It is therefore treated as a picture would be: it lives in the memory of the camera process only, is never written, sent, logged or put into an error, and goes with `stop()`.
 4. *A restart* loses it, and the view that is found then is taken as right. A move while the node was off is not noticed. A form that cannot be turned back (hashes, random projections) would not tell a shift, and would call other light another view.
 5. *A person accepts a new view* by saving the zones of the camera or switching it off and on, both of which exist and are audited. Zones that the node applies again at its start do not count. Saving zones while the view is blocked accepts nothing: there would often be nothing to learn, and nobody could tell a cover from a plain view. Switching the camera off and on does end it.
-6. *How it is reported.* A new event type `sensor.view`, with a word of a closed list, how long it has been so, and whether the view was learned anew. On a change, at most every 10 minutes, and hourly. A fault that began and ended between two reports is sent with the next one, stamped with its end. No score, shift or brightness. It is held back while the supervisor waits to see whether a fault of the camera is over, because any event would mean that it is.
+6. *How it is reported.* A new event type `sensor.view`, with a word of a closed list, how long it has been so, and whether the view was learned anew. On a change, at most every 10 minutes, and hourly. A fault that began and ended between two reports is sent with the next one, stamped with its end, unless the camera is switched off before that. No score, shift or brightness. It is held back while the supervisor waits to see whether a fault of the camera is over, because any event would mean that it is.
 7. *What core makes of it: notes.* `coverage()` gets `notes`: from when to when which cameras said so, in time that was watched. No state, time, count or typical hour changes, because the judgement is not proven. They are worked out from the stored reports each time, so late ones correct them. A report speaks until the next, or until the camera is started again or another prepared one is chosen, but at most 75 minutes, and reaches back by the time it names, at most a day. They are shown beside the figures, in the export (`coverage.note`), the report (`view_notes`), the digest and the walk test.
 8. *Advisories* `view_blocked` and `view_moved`, not problems of the needs-attention list, so no alert or message is sent. The dark has none. Like a note, one ends when the camera is started again. They count in the number of advisories, and so in Home Assistant's `Needs attention`.
 9. *`view_taken`* among the changes of the setup says that a camera which had been moved or blocked took its present view as right. "Blocked" counts because a restart ends it also for a camera that is still covered or turned to the sky, and nothing else would say so. Where so little is left to see that nothing can be learned, the view reads as `not_checked` and there is no such entry. Operators only.
@@ -1766,3 +1766,173 @@ says so. API tokens have no second step and go on when it is turned on. A sessio
 A made-up scene is a drawing with noise. These numbers say that the code does what was meant, not how a camera in a street behaves.
 
 **Cost of reversing.** Low: remove the words from `view_checks`. Stored reports expire after 90 days, and a core that does not know them ignores them.
+
+### ADR-0036: A track is also looked for where its own speed leads
+
+**Accepted** (2026-12-24, by the owner, with the rule about doors as built: whoever comes back out within 5 s counts as two), built, experimental.
+
+**Context.** The tracker gave a detection to a track only if it overlapped the last box. Somebody who passes sideways is narrow and moves far between two
+pictures: one missed detection ended the track, the pieces were too short to be confirmed, and the person was not counted.
+
+**Decision.**
+1. A detection is compared with the last box **and** with that box moved on by the track's own speed. The better overlap counts, with the same limit (0.2), the same
+   kind, and the best pair first.
+2. Speed is the mean of the old speed and the last step of the middle of the box, measured over at least 0.1 s. A clock set back leaves it as it was.
+3. The box is moved on by at most 1 s, and only for a track that was seen in the last 1.5 s. After that only the last box counts, for 5 s in all, as before.
+4. *A guess is checked.* If only the moved box fits, or somebody without a track is nearer to the last box, the detection ahead starts a track of its own that is not reported yet. It
+   becomes the old one if it goes on at least half as fast, the same way (judged once a quarter of a box is due). Otherwise, or after 1.5 s, it is somebody else, and whoever stayed at the last
+   box is the old one. Meanwhile the old track takes no other box. Nothing is told of a track that may be another one's. Once that
+   is settled, its sightings are gone through one by one on the track they belong to, each with its own time and box, as if that had been known at once: also for the rules about feet
+   below the picture, so a private zone in which either piece was seen stays private. That holds for who is judged to be somebody else as well: the judgement can be wrong, so he begins with the
+   zones in which the feet of the old one were seen, and with his own feet cut off he is not guessed into another zone. Open guesses are settled, as they look at that moment, before the zones are
+   changed (so nothing is told of a new zone before it existed) and when the camera is switched off or replaced (`SensorAdapter.last_events`).
+5. *At a door that is reached sideways.* A track that moved by more than 0.25 of its box a second (taken over about 2 s, so that swaying is not walking), and was missing from the pictures for
+   0.7 s, does not simply go on at its last box: that is a guess too, and any track that is in view goes first. Who moves back by a quarter of a box within a second is somebody else;
+   everybody else there is the same one.
+6. A box without height or width is no sighting. If a picture cannot be handled for any other reason, all visits end at the time they were last seen, the class of the fault is logged, and the
+   tracker starts again with the next picture: one bad track cannot stop the counting. From the third such picture in a row on (pictures of nobody do not count) the fault goes to the health of the sensor. The log
+   gets one line in ten minutes at most.
+7. Speed is held in memory with the track and goes with it. It is in no event, log, file or preview. No new identity: one camera, one visit, nothing about looks.
+8. The camera's `adapter_version` is 0.0.3. So the dashboard says that the software of the camera changed and that "Counts before and after may differ." A count check during the change has no result, and
+   an older one says that it is about the old software (ADR-0030). Raise the version again with every change that moves counts.
+
+**Tried, with made-up tracks only** (`scripts/tracker_cases.py`, 100 runs each with fixed seeds; "easy": boxes shake by 2% and 5% are missing, "hard": 5% and 15%).
+Nothing here says how well a real camera counts. *Clean* means that every count is right and each person had one track of their own.
+Mean of clean runs in 100, before / rules 1 to 3 only / now:
+
+| Cases | 8 a second, easy | 8, hard | 5, easy | 5, hard |
+|---|---|---|---|---|
+| 48 that the rules were made with | 41 / 68 / 78 | 34 / 65 / 75 | 37 / 64 / 74 | 31 / 61 / 69 |
+| 10 written later; the limits in 5 were then changed because of one of them | 25 / 46 / 69 | 18 / 41 / 63 | 16 / 37 / 60 | 13 / 34 / 51 |
+| 4 written after that | 33 / 46 / 44 | 20 / 47 / 48 | 21 / 43 / 43 | 18 / 44 / 43 |
+| 4 after the second review; the 2 s in rule 5 were chosen with one of them | 63 / 65 / 68 | 54 / 59 / 62 | 55 / 56 / 58 | 45 / 49 / 51 |
+| 4 written last, nothing changed after them | 65 / 75 / 68 | 52 / 72 / 66 | 50 / 69 / 60 | 30 / 60 / 50 |
+
+So where the cases had no part in the choice, rules 4 and 5 do not raise the share of clean runs over rules 1 to 3 alone, and in the last row they lower it (by the one case "in and out again" below).
+What they do is miss fewer people (last row, 8 a second, easy: 29 against 2 in 100 runs) and count more twice (2 against 28). At 2 a second it is 18 / 25 / 27 (easy), at 1 a second about 10
+throughout: nearly everybody who passes sideways is still lost there, because the first two boxes must overlap before there is a speed.
+
+Single cases at 8 a second, before / now:
+
+| Case | Clean, easy | Clean, hard | Missed, hard | Double, hard |
+|---|---|---|---|---|
+| Walks across in 5 s | 98 / 100 | 79 / 100 | 12 / 0 | 9 / 0 |
+| Walks across in 2.5 s | 40 / 99 | 10 / 85 | 90 / 15 | 0 / 0 |
+| Two pass each other at the same height, 5 s | 0 / 85 | 0 / 72 | 0 / 0 | 50 / 7 |
+| Two side by side, one almost covered | 0 / 9 | 0 / 28 | 155 / 60 | 0 / 0 |
+| One close behind another | 40 / 99 | 5 / 99 | 73 / 0 | 6 / 0 |
+| One stops, the other goes on | 7 / 100 | 1 / 89 | 74 / 1 | 1 / 0 |
+| One turns back into the one behind | 3 / 27 | 4 / 22 | 14 / 36 | 41 / 5 |
+| Six people, both ways | 0 / 58 | 0 / 19 | 0 / 18 | 316 / 27 |
+| Through two zones that touch, two people | 0 / 84 | 2 / 63 | 155 / 66 | 2 / 0 |
+| Hidden for 1 s | 4 / 100 | 15 / 95 | 0 / 0 | 85 / 5 |
+| Hidden for 3 s | 5 / 5 | 12 / 12 | 0 / 0 | 88 / 88 |
+| Stops just as he is hidden | 95 / 93 | 92 / 88 | 0 / 0 | 8 / 12 |
+| Walks on for 0.4 s, stops, hidden for 1.4 to 2.9 s | 11 / 8 | 29 / 11 | 0 / 0 | 71 / 89 |
+| The detector fails in bursts | 66 / 92 | 46 / 90 | 51 / 10 | 3 / 0 |
+| Stands and sways, the detector fails in bursts | 94 / 92 | 82 / 83 | 0 / 0 | 19 / 20 |
+| Paces to and fro, the detector fails in bursts | 5 / 7 | 2 / 5 | 0 / 0 | 304 / 283 |
+| One in at a door, another out the same way, 2.5 s | 0 / 98 | 0 / 94 | 99 / 7 | 0 / 0 |
+| One in, another on in the same direction | 2 / 2 | 0 / 1 | 108 / 103 | 0 / 0 |
+| In and out by a slanting way | 1 / 1 | 6 / 6 | 93 / 94 | 0 / 0 |
+| In at a door 8 to 14 m away, another out, in perspective | 0 / 14 | 0 / 15 | 100 / 85 | 0 / 0 |
+| A minute at a busy door | 0 / 7 | 1 / 7 | 403 / 281 | 0 / 1 |
+| One goes to a door and comes out again (one person) | 100 / 0 | 83 / 3 | 0 / 0 | 17 / 97 |
+| Another appears 0.3 further on, both fast | 0 / 0 | 6 / 1 | 51 / 106 | 9 / 0 |
+| A false box ahead of a walker for 0.6 s | 5 / 98 | 14 / 95 | 15 / 0 | 39 / 5 |
+
+**Do counts go up or down?** Both. Counted for each 100 people, before / now:
+
+| | 8 a second, easy | 8, hard | 5, easy | 5, hard |
+|---|---|---|---|---|
+| One alone, across in 2.5 s | 40 / 99 | 10 / 85 | 0 / 1 | 0 / 4 |
+| 4 people a minute | 100 / 98 | 99 / 100 | 106 / 81 | 111 / 86 |
+| 12 people a minute | 101 / 93 | 134 / 94 | 156 / 92 | 176 / 99 |
+| 30 people a minute | 113 / 86 | 135 / 90 | 158 / 113 | 162 / 121 |
+
+The net count hides who is missed, because people counted twice make up for them. The same sites, missed and counted twice for each 100 people, before / now:
+
+| | 8, easy: missed | double | 8, hard: missed | double | 5, easy: missed | double | 5, hard: missed | double |
+|---|---|---|---|---|---|---|---|---|
+| 4 people a minute | 12 / 4 | 12 / 2 | 14 / 2 | 13 / 2 | 16 / 20 | 22 / 1 | 19 / 16 | 30 / 2 |
+| 12 people a minute | 8 / 7 | 10 / 0 | 0 / 7 | 34 / 1 | 1 / 13 | 57 / 5 | 1 / 8 | 77 / 7 |
+| 30 people a minute | 3 / 15 | 15 / 0 | 0 / 10 | 35 / 0 | 0 / 3 | 58 / 16 | 0 / 1 | 62 / 22 |
+
+**At a busy place more people are missed than before**, in exchange for far fewer counted twice. For 30 a minute at 8 a second, hard, an independent review found
+5 / 305 people missed and 1055 / 9 counted twice in 100 runs.
+
+Up where people pass quickly and alone. Down where several are in view: broken tracks were counted twice there, and that often hid those who were missed. With rules 1 to 3 only
+it was 58 to 104 at 30 a minute.
+
+**What is worse than before.** The owner chose the rule about doors knowing its price (the point about one person at a door); cameras with a protected zone are not affected by any of this, see below.
+- *Busy places:* more people are missed, see the table above (up to 15 instead of 3 in 100).
+- *Without a protected zone* whoever appears beside or ahead of somebody may be the same person, so with the feet cut off he is not guessed into another zone than the feet of the first were seen in. If he is somebody
+  else, that other zone misses him until his feet are seen there.
+- *Who walks in, stops and walks on* is counted twice more often at low rates. An independent review found clean 85 / 67 at 5 a second, hard, and 98 / 84 at 3 a second.
+- *One person who goes to a door and comes out again the same way* within 5 s was one visit and is now two (clean 100 / 0 at 8 a second, easy). The boxes are the same as when another comes
+  out, so rule 5 cannot tell; the same holds for who turns round behind a pillar.
+- *Who walks on a little and stops out of sight* is counted twice more often: clean 34 / 11 and 74 / 19 at 5 a second. Before, one of the two pieces was often too short to count. The same for who is
+  hidden for 2 s and walks on: an independent simulation found clean 36 / 10, the case here 47 / 40 at worst (3 s, 5 a second, hard). Who stops just as he is hidden loses less (93 / 81 at worst).
+- *Who stands, and walks off while he is hidden:* clean 73 / 60 and 68 / 60 at 5 a second; no change at 8.
+- *Another who appears further on, going the same way as fast,* is taken for the one who left (missed 51 / 106 at 8, 103 / 133 at 5 a second, hard).
+- *One who turns back into another* (missed 35 / 51 at 5 a second, hard) and *six people both ways* (missed 0 / 15 to 0 / 18, but double 316 / 27 and more).
+- *Two who disappear behind a pillar* are counted twice more often (9 / 27) at 8 a second, easy. *Two in and one out* at 5 a second, hard: missed 15 / 57, double 58 / 0.
+- *A false box that flickers beside the path* is counted more often as a person of its own (81 / 96), because the walker's track no longer takes it over.
+- *Pacing to and fro* is mostly counted too often even more than before. With a detector that fails in bursts, counts too many for 100 people: 237 / 243 at 8 a second, easy, 304 / 283 hard,
+  269 / 279 and 280 / 293 at 5, 300 / 312 and 308 / 333 at 3. An independent simulation found 13 to 24% more extra counts with outages, and 28% more at 5 a second with a poor detector.
+- After a single fault of the tracker everybody who is in view then is counted a second time, because all visits have ended.
+  A fault that comes and goes never reaches the health of the sensor, and each time all visits end.
+- After a guess an entry is told later than before, with the right time in it: usually by up to 1.5 s, at low rates by up to about 2.2 s.
+- With 50 in view the tracker took about 7 ms a picture instead of 4 ms (median, very busy development machine, not a Raspberry Pi).
+
+**A camera with a protected zone follows nobody by speed.** If one of its zones is in `masked_zones`, or if it runs as an isolated plugin and so is not told which are, tracks are paired as before 0.0.3: by the
+last box only, without guesses (one switch, `Tracker.guess`). Tracks that live longer told of more people in such a zone under the name of the zone beside it, whenever the lower edge was found wrongly. Two rules are
+left for it. Whoever has the feet cut off gets no new zone, as before 0.0.2. And if the feet were seen in the protected zone before the first entry, the last sighting alone does not decide for another zone: they
+must be there for as long as a change of zone takes (3 sightings, about 1.8 s). Into the protected zone itself the last sighting is enough. An isolated plugin applies this rule between any two zones.
+
+So nothing of what is better or worse in this decision holds for such a camera, but this does. Made-up scenes in which somebody was told of in the zone beside the protected one, before / now:
+
+| Real feet in the protected zone | 8 a second | 5 a second |
+|---|---|---|
+| 0.02 inside, lower edge shaken by 3%, of 300: across in 5 s | 16 / 0 | 9 / 0 |
+| The same, stands 30 s | 205 / 29 | 183 / 17 |
+| The same, paces 20 s | 288 / 116 | 275 / 89 |
+| Below the picture, 30% of the boxes only the upper body, of 200: across in 5 s | 61 / 61 | 29 / 29 |
+| The same, stands 30 s | 62 / 62 | 71 / 71 |
+| The same, paces 20 s | 198 / 198 | 195 / 195 |
+| The same with 10%: across in 5 s, stands, paces | 28 / 28, 21 / 21, 95 / 95 | 11 / 11, 19 / 19, 137 / 137 |
+
+Across in 2.5 s: none, before and now. If the feet are never seen in the protected zone, nothing tells such a box from somebody in the zone beside it; it is as before. With the names known there was no scene with
+such an entry that had none before (more than 30 000 scenes). An isolated plugin had some, though fewer in all than before (an independent review: up to about 8 in 100 in the worst case tried, 79 of 38 400 in all, with 7889 / 4856 scenes that had such an entry at all): it does not know that the zone it holds back is the protected one, so the
+margin of that zone does not hold the track yet. In all it was fewer there too (205 / 41).
+
+The price, people who are really in a public zone of such a camera and are told of there, of 300, before / now:
+
+| | 8 a second, 1% | 8, 3% | 5, 1% | 5, 3% |
+|---|---|---|---|---|
+| Walks out of the protected zone, 5 s in all | 188 / 172 | 45 / 18 | 117 / 86 | 15 / 6 |
+| The same in 3 s | 71 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Walks across 0.02 beside the zone, 5 s | 251 / 225 | 59 / 7 | 187 / 171 | 22 / 2 |
+| Crosses two public zones, 5 s | 280 / 280 | 81 / 81 | 189 / 189 | 32 / 32 |
+| The same, isolated plugin | 280 / 272 | 81 / 48 | 189 / 150 | 32 / 20 |
+
+**Who walks out of the protected zone and is gone within about 3 s is not told of in the zone beside it.** Who stands or paces beside the zone is told of as before if the lower edge is found well. If it is
+shaken by 3% fewer are: in the worst case the review tried, 64 instead of 142 of 200 who stand right beside it. People who pass quickly are still mostly missed there.
+
+**Doors far away.** Rule 5 is for doors that are reached sideways. At the back of the picture somebody hardly moves and only grows or shrinks, and it helps little: clean 0 / 14 easy and 0 / 15 hard
+here, 0 / 6 and 1 / 12 in an independent simulation.
+
+**`motion`** has a speed too. With the real `MotionDetector` on 60 made-up films each, before / now: one passer 1.00 / 1.00 events at 8 a second and 0.87 / 1.00 at 5, two 1.85 / 1.88 and 2.18 / 1.80,
+five 3.53 / 4.25 and 5.88 / 4.78. Without speed for motion the numbers were those of before. A box that only grew on one side gives a false speed, but rule 4 finds that nothing moved.
+
+**Rejected.** *The last box first, and the speed only for what is left:* two who pass each other are then swapped as often as before, and four times in five a
+false box ahead still counts as a person. *Joining at once when only the moved box fits* (rules 1 to 3): somebody new just ahead of one who left inherits the visit, the dwell time and the zone.
+*No last box after 1.5 s for one who walked:* as good at doors, but who stops out of sight is then clean in 13 runs of 100 instead of 95. *1 s instead of 0.7 s in rule 5:* who comes out
+after a second is missed much more often. *The momentary speed in rule 5:* somebody who sways before a bad detector was then clean in 26 runs of 100 instead of 92. *The last place of a lost track before the
+tracks in view:* who paced for a while or walked past there was split. *A shorter time for the speed* (0.02 s): at 30 pictures a second, hard, 57 clean instead of 63; 0.2 s is no better than 0.1.
+*Knowing people again by colour or looks:* AGENTS.md.
+
+**Limits.** Made-up boxes are not a detector: size, shake and gaps are guesses. A count check (ADR-0030) at a real camera, before and after, is still to be done.
+A clock that is set back while somebody is in view can still lose an exit, as before (431 / 539 of 6000 made-up runs). Guesses are not the cause: without them it was 537; the tracks last longer.
+
+**Cost of reversing.** Low: compare with the last box only, and raise the version again. Nothing is stored.

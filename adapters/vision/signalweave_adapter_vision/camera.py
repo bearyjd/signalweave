@@ -35,7 +35,7 @@ from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
 from .tracker import Tracker, Transition
 from .view import CHECKS, FAULTS, PERIOD_S, REPEATS, REPEATS_STREAM, Frozen, View
-from .zones import Blackout, parse_zones
+from .zones import Blackout, Zone, parse_zones
 
 FRAME_STALE_S = 10.0
 MAX_FPS = 8.0  # see docs/HARDWARE.md for what it costs on a Pi 5
@@ -175,7 +175,7 @@ def _capture(source):
 
 class CameraAdapter(SensorAdapter):
     adapter_name = "camera"
-    adapter_version = "0.0.2"  # raise it with every change that moves the counts: the dashboard then says so
+    adapter_version = "0.0.3"  # raise it with every change that moves the counts: the dashboard then says so
 
     def __init__(self, *a, detector=None, **kw):
         super().__init__(*a, **kw)
@@ -214,6 +214,7 @@ class CameraAdapter(SensorAdapter):
         self._look_failed: set[str] = set()  # logged once each
         self._lock = threading.Lock()  # tracker and event queue
         self._events: deque = deque(maxlen=MAX_QUEUED)
+        self._last: list = []  # see `last_events`
         self._coverage = Coverage(self.masks)
         self._boxes: list = []  # the latest frame's detections for the sidecar, masked ones left out
         self._dropped = 0
@@ -250,9 +251,19 @@ class CameraAdapter(SensorAdapter):
         # usual debounce.
         with self._lock:  # not in the middle of a tracker update
             kept = [z for z in self.tracker.zones if z.name in self.protected_zones]
-            self.tracker.zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
+            zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
+            self._tell_tracker(*self.tracker.zones, *zones)
+            self._queue(self.tracker.settle())  # what was seen until now belongs to the zones of until now
+            self.tracker.zones = zones
         if self._view and self._started:  # not what is applied again at the start of the node
             self._view.accept()
+
+    def _tell_tracker(self, *zones: Zone) -> None:
+        """Which zones are protected, and whether the tracker may guess and follow by speed: not with one of them among
+        `zones`, and not if nobody has told this camera which they are (an isolated one is not told)."""
+        told = "protected_zones" in vars(self)
+        self.tracker.protected = frozenset(self.protected_zones) if told else None
+        self.tracker.guess = told and not any(z.name in self.protected_zones for z in zones)
 
     def describe_zones(self):
         return [(z.name, [round(v, 4) for p in z.polygon for v in p]) for z in self.tracker.zones]
@@ -304,9 +315,16 @@ class CameraAdapter(SensorAdapter):
         self._view_untold.clear()
         with self._lock:
             self._events.clear()  # switched off: nothing is left over for a later start
+            # but what was held back only until it was known whose it is
+            self._last = [e for t in self.tracker.settle() if (e := self._event(t))]
+            self.tracker.faults = 0  # a later start is a new try
             self._coverage.clear()
             self._boxes = []
         super().stop()
+
+    def last_events(self) -> list:
+        last, self._last = self._last, []
+        return last
 
     def _close(self, wait: float = 0.0) -> None:
         """`poll` closes without waiting; only `stop` gives the threads time to finish."""
@@ -474,9 +492,7 @@ class CameraAdapter(SensorAdapter):
                 return
             before = {id(t): t.confirmed for t in self.tracker.tracks}
             old = list(self.tracker.tracks)
-            # not either if nobody has told this camera which zones are protected (an isolated one is not told)
-            self.tracker.guess = "protected_zones" in vars(self) and not any(
-                z.name in self.protected_zones for z in self.tracker.zones)
+            self._tell_tracker(*self.tracker.zones)
             transitions = self.tracker.update(detections, when)
             alive = {id(t) for t in self.tracker.tracks}
             self._coverage.observe(
@@ -484,14 +500,17 @@ class CameraAdapter(SensorAdapter):
                 [t for t in self.tracker.tracks if t.confirmed and not before.get(id(t), False)])
             self._boxes = [(d.kind, d.box) for d in detections
                            if not box_masked(self.masks, d.box)][:MAX_BOXES]
-            for t in transitions:
-                if e := self._event(t):
-                    if len(self._events) == self._events.maxlen:
-                        self._dropped += 1
-                        if self._dropped == 1:
-                            log.warning("%s: event queue full, dropping the oldest", self.sensor_id)
-                    self._events.append(e)
+            self._queue(transitions)
         self._write_preview(masked, when, cancel)
+
+    def _queue(self, transitions: list[Transition]) -> None:
+        for t in transitions:
+            if e := self._event(t):
+                if len(self._events) == self._events.maxlen:
+                    self._dropped += 1
+                    if self._dropped == 1:
+                        log.warning("%s: event queue full, dropping the oldest", self.sensor_id)
+                self._events.append(e)
 
     def _look(self, masked) -> None:
         """A check must never stop the counting. One that fails says nothing, so it ends a fault too."""
@@ -523,12 +542,12 @@ class CameraAdapter(SensorAdapter):
     def _event(self, t: Transition):
         from signalweave_events import make_event
 
-        track = t.track
+        track, view = t.track, t.view
         if track.kind == "motion":
             if t.action != "entered":
                 return None
             event_type = "vision.motion.detected"
-            x1, y1, x2, y2 = track.box
+            x1, y1, x2, y2 = view.box
             meta = {"area_fraction": round((x2 - x1) * (y2 - y1), 4)}
         else:
             event_type = f"vision.{track.kind}.{t.action}"
@@ -536,13 +555,13 @@ class CameraAdapter(SensorAdapter):
             if t.dwell_s is not None:
                 meta["dwell_s"] = round(t.dwell_s, 1)
             if track.kind == "vehicle":
-                meta |= {"category": track.category, "color": track.color}
+                meta |= {"category": view.category, "color": view.color}
             elif track.kind == "animal":
-                meta["category"] = track.category
+                meta["category"] = view.category
         return make_event(
             sensor_id=self.sensor_id, node_id=self.node_id, event_type=event_type, when=t.at,
             adapter=self.adapter_name, adapter_version=self.adapter_version, zone=t.zone,
-            confidence=round(min(1.0, track.score), 3), stage="derived", privacy_class="sensitive",
+            confidence=round(min(1.0, view.score), 3), stage="derived", privacy_class="sensitive",
             timestamp_uncertainty_ms=500.0, metadata=meta)
 
     def _write_preview(self, frame, now: datetime, cancel: threading.Event | None) -> None:

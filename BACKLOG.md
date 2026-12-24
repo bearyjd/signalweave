@@ -100,6 +100,14 @@
   that did not move (a static false positive, which fits the vehicle/person detections seen earlier) or people who moved
   less than 0.05 of the frame. Unconfirmed: the real run's per-event data was deleted with the database; rerun
   `pi_quickstart.py --camera` (it now keeps `camera-events.jsonl`) with timed walk-bys and `camera_report.py`.
+  Since ADR-0036 a track is also looked for where its own speed leads, so one missed detection no longer ends it. The first two boxes must still overlap.
+- [ ] Camera: do count checks at a real camera with people who pass sideways, before and after ADR-0036 (camera software 0.0.2 and 0.0.3). Zone counts are
+  expected to go up where people pass quickly one at a time, and down where several are in view. Look at doors, and at one person who goes
+  to a door and comes out again within five seconds (now two visits, before one). At a busy place count who is missed and who is counted twice
+  apart: the net count hides it. Only made-up tracks were tried (`scripts/tracker_cases.py`). Measure the cost with many tracks on a Pi too.
+- [ ] Camera: when the clock is set back by more than a moment while somebody is in a zone, the exit can carry a dwell time below 0, or be missing
+  (found with made-up tracks, `clock_back` in `scripts/tracker_cases.py`; the tracker did so before ADR-0036 too). `Tracker.update` restarts the
+  timers only of tracks that are not seen in that picture.
 - [x] Camera: the detector turns off onnxruntime's idle-thread spinning (2026-12-15, Pi 5, `max_fps` 8, three 60 s runs
   each way: 162% to about 103% of one core at 7.5 fps, 180% to about 116% at 30 fps; median detection 36-38 ms to
   43-45 ms, processed rate unchanged). Dark room; not measured with objects in view.
@@ -1103,8 +1111,11 @@
 ### Feet below the picture (2026-12-24, branch `fix/feet-at-the-edge`)
 - [x] A box that the lower edge of the picture cuts off ends at exactly 1.0, and no zone contained that point: whoever stood close to the camera all the time
   was not counted, also in the zone of the whole picture. The camera's version is 0.0.2, so the dashboard says that counts before and after may differ.
-- [x] A camera with a zone of `masked_zones` does not guess: it counts as before 0.0.2 (only the margin now holds at every polygon of a name). Reviews found ever new ways in which a guess told of somebody in
+- [x] A camera with a zone of `masked_zones` does not guess. It does not follow by speed either (ADR-0036): tracks are those of before 0.0.2. Only the first
+  zone needs more than the last sighting if the feet were seen in the protected one: who walks out of it and is gone within about 3 s is not told of. Reviews found ever new ways in which a guess told of somebody in
   such a zone under the name of the zone beside it (lost for a while and back with the feet cut off, motion at both sides of a body, the margin).
+- [ ] Tell a camera that runs as an isolated plugin which of its zones are protected. It has to treat every zone as one now: it follows nobody by speed,
+  tells of fewer people who cross two public zones quickly, and holds nobody in the protected zone until the feet were seen there for long enough (ADR-0036).
 - [ ] So somebody whose feet are cut off for the whole visit is still not counted by a camera with such a zone.
 - [ ] How often this happened with a real camera is not known. Compare a count check before and after on the Pi.
 

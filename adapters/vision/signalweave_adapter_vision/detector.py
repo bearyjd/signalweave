@@ -149,6 +149,8 @@ class YoloxDetector:
                 x, y, bw, bh = boxes[i]
                 box = (max(0.0, float(x) / w), max(0.0, float(y) / h),
                        min(1.0, float(x + bw) / w), min(1.0, float(y + bh) / h))
+                if box[2] <= box[0] or box[3] <= box[1]:
+                    continue  # it begins at the edge or beyond: nothing of it is in the picture
                 color = dominant_color(frame, box) if kind == "vehicle" else None
                 out.append(Detection(kind, box, float(conf[i]), COCO[int(cls[i])][1], color))
         return out

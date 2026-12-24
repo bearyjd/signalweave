@@ -55,7 +55,8 @@ for the 30 fps column `exposure_dynamic_framerate` was set to 0 and restored aft
 Why 8 (calculation, not measured): the tracker matches two boxes of one size only if the second has moved less than
 two thirds of the box width. Someone 0.5 m wide walking across at 1.4 m/s needs a detection about every 0.24 s. A cap
 of 5 on a 7.5 fps camera leaves gaps of 0.13 and 0.27 s in turn; 8 leaves 0.13 s. A lower cap saves CPU and misses
-faster movement.
+faster movement. Since ADR-0036 this holds for the first two detections of somebody only: after that the tracker also
+looks where the person's own speed leads.
 
 The first try without spinning, at `max_fps = 5`, took 68 to 74% of a core instead of 109 to 116%, and a detection 40
 to 47 ms instead of 36 to 38 ms.
@@ -112,7 +113,8 @@ site questions in docs/PRIVACY.md are settled for that place.
    somebody whose feet come and go at the edge may not be counted. Draw a zone that is not to be reported (`masked_zones`)
    down to the edge too, and list it before every zone that overlaps it: feet that are seen go to the first zone in the list.
    A camera with such a zone gives nobody a new zone while the feet are cut off, so that no guess tells of somebody in there
-   under the name of the zone beside it; the same goes for a camera that runs as an isolated plugin. There, and up to camera version 0.0.1 somebody whose feet were cut off for the whole visit was not
+   under the name of the zone beside it; the same goes for a camera that runs as an isolated plugin. Nor does it follow anybody by speed (ADR-0036), so who passes quickly is often missed. Whoever walks out of such a zone
+   and is gone again within about 3 s is not reported in the zone beside it (with an isolated plugin: who crosses any two zones that quickly). With both kinds of camera, and up to camera version 0.0.1, somebody whose feet were cut off for the whole visit was not
    counted at all.
 5. **bladeRF (B1-B3)**: identify, then short receive-only runs at rising sample rates, counting overruns.
 6. **All together (B4)**: camera, GPS and SDR at once for several hours; then pull a USB device and kill the
