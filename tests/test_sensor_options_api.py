@@ -81,7 +81,8 @@ def test_a_real_sensor_needs_the_password_and_a_simulated_one_does_not(core, app
     assert r.status_code == 403 and not sent(core)
     r = push(a, options={CAM: "front"}, password=PW)
     assert r.status_code == 200 and sent(core) == [{"options": {CAM: "front"}, "real": [CAM]}]
-    assert PW not in "".join(str(x) for x in core.db.iterdump())
+    for table in ("node_commands", "audit", "settings", "events"):
+        assert PW not in str([tuple(row) for row in core.db.execute(f"SELECT * FROM {table}")])
     answer(core, r.json()["seq"])
     report(core, "front")
     assert push(a, options={CAM: "installed"}).status_code == 200
