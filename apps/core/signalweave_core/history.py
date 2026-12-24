@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Any, Callable, Iterator, NamedTuple
 
 from signalweave_events import parse_ts
@@ -71,13 +71,13 @@ class Selection:
         return q + only + _only(self.synthetic), args + names
 
 
-def watched(c: CoreService, sel: Selection, now: datetime) -> Coverage:
+def watched(c: CoreService, sel: Selection, now: datetime, hours: tzinfo | None = None) -> Coverage:
     """What was watched of the time of a list (ADR-0029): by all sensors, or those the filters leave. Call it within the
-    same `c.snapshot()` as the reads it is for."""
+    same `c.snapshot()` as the reads it is for. `hours`: as in `Scope`."""
     types = (sel.event_type,) if sel.event_type else EVERYTHING
     return coverage(c, parse_ts(sel.since), parse_ts(sel.until), now, Scope(
         types, others=True, node=sel.node, sensor=sel.sensor, zone=sel.zone, synthetic=sel.synthetic,
-        viewer_zones=sel.zones))
+        viewer_zones=sel.zones, hours=hours))
 
 
 class Position(NamedTuple):

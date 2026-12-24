@@ -18,6 +18,9 @@ node wrote reaches it.
   silent node and one in maintenance too: neither undoes a loss (storagewatch.py keeps the count and the time).
 * `node_storage`: a node's latest status says that its spool takes no writes. Left out as `restart_loop` is.
 * `server_storage`: core, or the API itself, cannot write to the database (storagewatch.py).
+* `view_blocked`, `view_moved` (experimental, ADR-0035): the newest thing a camera said of its own view, if it is under
+  75 minutes old by its stamp and by core's receipt. Left out while the camera itself has a problem, is switched off or
+  in maintenance, or its node is silent. A viewer is given those of the cameras that show them a zone (`for_viewer`).
 * `alert_delivery`: alerts are to be sent to an address (delivery.py), and the last attempts failed.
 * `disk_low`: less than `SW_DISK_WARN_MB` is free where the SQLite database is.
 
@@ -27,14 +30,18 @@ the other routes keep from viewers as well.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import ssl
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from signalweave_events.privacy import ADVISORY_CAUSES
+from signalweave_analytics.spans import HEALTHY, SPEAKS
+from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import ADVISORY_CAUSES, conforming
 
+from . import cameras
 from .delivery import failing
 from .storagewatch import recent_losses
 
@@ -162,6 +169,68 @@ def alert_delivery(failed: tuple[int, str] | None) -> list[dict[str, Any]]:
     return [_item(None, "alert_delivery", DELIVERY_TEXT.format(count=failed[0], reason=failed[1]), DELIVERY_FIX)]
 
 
+VIEW_BLOCKED = ("Something seems to cover this camera, or it was turned to a view with little detail.",
+                "Look at the camera. If it was turned, check first that the privacy masks still cover what they must "
+                "(on the node), then the zones; if the new view is right, switch the camera off and on (saving zones "
+                "does not end this). Else clean the lens and remove what is in front of it. Thick fog looks the same "
+                "and passes.")
+VIEW_MOVED = ("This camera seems to look at another place than before.",
+              "Check first that the privacy masks still cover what they must (on the node), then the zones. If the new "
+              "view is right, save the zones or switch the camera off and on.")
+VIEW_ITEMS = {"blocked": ("view_blocked", VIEW_BLOCKED), "moved": ("view_moved", VIEW_MOVED),
+              "other_view": ("view_moved", VIEW_MOVED)}
+
+
+def views(core: Any, quiet: set[str], resting: set[tuple[str, str]], now: datetime) -> list[dict[str, Any]]:
+    """`resting`: the sensors in maintenance."""
+    newest: dict[tuple[str, str], tuple[str, str, str, str]] = {}
+    for node, sensor, ts, came, body in core.db.execute(
+            "SELECT node_id, sensor_id, ts, received_at, body FROM events WHERE event_type='sensor.view' AND ts>=? "
+            "ORDER BY rowid", (format_ts(now - SPEAKS)[:19],)):
+        # the last one that was sent, not the last that came; none was sent after it came, whatever its clock said
+        sent = min(ts, came, key=parse_ts)
+        if (node, sensor) not in newest or parse_ts(sent) >= parse_ts(newest[node, sensor][0]):
+            newest[node, sensor] = sent, came, body, ts
+    if not newest:
+        return []
+    listed = (cameras.load(core) or {"cameras": []})["cameras"]
+    gone = {(e["node"], e["sensor"]) for e in listed if e["expected"][-1][1]}
+    out = []
+    for (node, sensor), (_, came, body, ts) in sorted(newest.items()):
+        view = conforming("sensor.view", json.loads(body)["metadata"])["view"]
+        if view not in VIEW_ITEMS or node in quiet or (node, sensor) in resting or cameras.named(node, sensor) in gone \
+                or now - parse_ts(came) > SPEAKS:
+            continue
+        health = core.db.execute(
+            "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
+            "ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
+        if not health or json.loads(health[0])["metadata"].get("state") not in HEALTHY:
+            continue
+        if cameras.swapped(core, node, sensor, ts, now):  # it was said of the camera that was there before
+            continue
+        if _started_since(core, node, sensor, ts):  # it has learned nothing yet, or its checks were switched off
+            continue
+        cause, said = VIEW_ITEMS[view]
+        out.append(_item(node, cause, *said, experimental=True) | {
+            "id": hashlib.sha256("\0".join((node, sensor, cause)).encode()).hexdigest()[:16], "sensor": sensor})
+    return out
+
+
+def _started_since(core: Any, node: str, sensor: str, ts: str) -> bool:
+    """Whether the sensor said after `ts`, by the clock of its node, that it had just been started. `ts` as it is
+    stored: there the order of the text is that of time."""
+    return any(conforming("sensor.health", json.loads(body)["metadata"])["started"] for body, in core.db.execute(
+        "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' AND ts>?",
+        (node, sensor, ts)))
+
+
+def for_viewer(items: list[dict[str, Any]], zones: Iterable[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    """What a viewer may read. `zones`: (node, sensor, zone) of the zones that are shown to them."""
+    shown = {(node, sensor) for node, sensor, _ in zones}
+    return [a for a in items if a["cause"] not in OPERATOR_ONLY
+            and (a["sensor"] is None or (a["node"], a["sensor"]) in shown)]
+
+
 def standing(core: Any, report: dict[str, Any], silent: set[str], fault: str | None, now: datetime,
              disk_warn: int) -> list[dict[str, Any]]:
     """What the dashboard, the metrics and Home Assistant all count, except the drift and the certificates. `report`
@@ -169,8 +238,10 @@ def standing(core: Any, report: dict[str, Any], silent: set[str], fault: str | N
     quiet = silent | {m["node"] for m in report["maintenance"] if m["node"] and m["sensor"] is None}
     # while nothing is stored, the latest report of every node is old: what it says about itself is not news
     statuses = [] if fault else core.node_status(now)
+    resting = {(m["node"], m["sensor"]) for m in report["maintenance"] if m["sensor"]}
     return (server_storage(fault) + disk_low(core.storage.free_bytes(), disk_warn) + restart_loops(statuses, quiet)
-            + alert_delivery(failing(core)) + node_storage(statuses, quiet) + loss_items(recent_losses(core, now)))
+            + alert_delivery(failing(core)) + node_storage(statuses, quiet) + loss_items(recent_losses(core, now))
+            + ([] if fault else views(core, quiet, resting, now)))
 
 
 CERT_WARN_DAYS = 30

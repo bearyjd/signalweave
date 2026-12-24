@@ -16,7 +16,8 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT
 from signalweave_events.privacy import EVENT_TYPES
 
-from .service import OPERATING_TYPES, sort_key
+from .cameras import OPERATING
+from .service import sort_key
 from .walktest import WalkTests
 
 PI = "user@pi"  # what the reader replaces with the address of their Pi (docs/INSTALL.md)
@@ -26,7 +27,7 @@ REAL_TYPE = {"cam": "camera", "gps": "gpsd", "sdr": "sdr"}
 # what a simulated sensor calls its adapter -> the real type that replaces it, whatever the sensor's id is
 REAL_FOR = {"sim-vision": "camera", "sim-gps": "gpsd", "sim-sdr": "sdr"}
 # what a sensor observed, as opposed to what the node says about the sensor or about itself
-READINGS = tuple(sorted(t for t in EVENT_TYPES if t not in OPERATING_TYPES and not t.startswith("audit.")))
+READINGS = tuple(sorted(t for t in EVENT_TYPES if t not in OPERATING and not t.startswith("audit.")))
 STEPS = {
     "node": "A node has connected",
     "real_sensor": "A real sensor has reported",

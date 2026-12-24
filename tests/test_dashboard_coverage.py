@@ -398,3 +398,49 @@ assert.match(said[1], /^porch sent no reports from 1 December, 06:00 to 10:00\\.
   }}
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """)
+
+
+def test_what_a_camera_said_of_its_view_stands_beside_any_figure():
+    node("""
+const note = (what, from, to, ...sensors) => ({what, from: T(from), to: T(to), sensors});
+const say = (notes, more = {}) => sayCoverage(day(0, 0, 86400, [], {notes, notes_more: 0, ...more}), at).slice(1);
+assert.deepEqual(say([]), []);
+assert.deepEqual(sayCoverage(day(0, 0, 86400, []), at).length, 1);  // a server from before ADR-0035
+assert.deepEqual(say([note("blocked", "02:10", "05:30", front)]),
+  ["The view of front looked blocked, or was turned to something plain, from 02:10 to 05:30. " +
+   "Counts from then may be wrong."]);
+assert.deepEqual(say([note("moved", "09:00", "10:00", front), note("dark", "03:00", "05:00", front, cam("yard")),
+  note("moved", "01:00", "02:00", front)]),
+  ["front looked at another place than before 2 times, the last time from 09:00 to 10:00. " +
+   "Counts from then may be wrong.",
+   "It was too dark for front and yard to see from 03:00 to 05:00."]);
+assert.ok(say([note("other_view", "01:00", "02:00", front)])[0].includes("looked different"));
+assert.equal(say([note("dark", "01:00", "02:00", front)], {notes_by_hour: true}).at(-1),
+  "Times of the view are given to the hour.");
+assert.deepEqual(say([], {notes_by_hour: true}), []);
+assert.deepEqual(say([note("toString", "01:00", "02:00", front)]), []);  // a word of a newer server
+const many = say([note("dark", "03:00", "05:00", front), note("dark", "01:00", "02:00", front)], {notes_more: 3});
+assert.ok(many[0].includes("at least 2 times")); assert.equal(many[1], "3 earlier notes are not listed here.");
+assert.ok(say([note("dark", "01:00", "02:00", cam("front", "gate"))])[0].includes("front on gate"));
+// it never replaces what is said of the time that was not watched
+const silent = gap(T("02:10"), T("05:30"), "not_watched", "silent", front);
+const both = day(12000, 0, 74400, [silent], {notes: [note("dark", "06:00", "07:00", front)]});
+assert.equal(sayCoverage(both, at).length, 3);
+""")
+
+
+def test_a_view_that_was_taken_as_right_is_told_as_a_change():
+    node("""
+assert.ok(CHANGES.view_taken("front", "24 December").startsWith("front took the view it had on 24 December as"));
+""")
+
+
+def test_a_view_check_reads_as_words_in_the_history():
+    node("""
+const said = (m) => SAY["sensor.view"](m);
+assert.ok(said({view: "blocked", for_s: 600}).startsWith("looks blocked"));
+assert.ok(said({view: "blocked", for_s: 600}).includes("for 10 min"));
+assert.equal(said({view: "ok"}), "nothing found");
+assert.ok(said({view: "ok", learned: "error"}).includes("after the check had failed"));
+assert.ok(said({view: "ok", for_s: 0, learned: "person"}).includes("somebody"));
+""")

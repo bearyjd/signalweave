@@ -76,9 +76,10 @@ TARGETS: dict[str, Target] = {
                        "tests/test_coverage.py")),
     "spans": Target("packages/analytics/signalweave_analytics/spans.py",
                     ("tests/test_gaps_coverage.py", "tests/test_spans_replay.py", "tests/test_coverage.py",
-                     "tests/test_digest.py", "tests/test_reports.py")),
+                     "tests/test_digest.py", "tests/test_reports.py", "tests/test_view_notes.py")),
     "digest": Target("packages/analytics/signalweave_analytics/digest.py",
-                     ("tests/test_digest.py", "tests/test_digest_api.py", "tests/test_gaps_digest.py")),
+                     ("tests/test_digest.py", "tests/test_digest_api.py", "tests/test_gaps_digest.py",
+                      "tests/test_view_notes.py")),
     "baseline": Target("packages/analytics/signalweave_analytics/baseline.py",
                        ("tests/test_analytics_and_limits.py", "tests/test_review_correctness.py",
                         "tests/test_gaps_baseline.py")),
@@ -160,9 +161,21 @@ TARGETS: dict[str, Target] = {
                        ("confirm", "login", "session", "delete_user", "attempt", "set_user", "open_session",
                         "password_of", "forget_step")),
     "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",)),
-    "view": Target("adapters/vision/signalweave_adapter_vision/view.py", ("tests/test_view_frozen.py",)),
-    "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py", ("tests/test_view_frozen.py",),
-                          ("_new_frozen", "_look")),
+    "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
+                   ("tests/test_view_rules.py", "tests/test_view_frozen.py", "tests/test_view_checks.py")),
+    "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
+                          ("tests/test_view_frozen.py", "tests/test_view_checks.py"),
+                          ("_new_frozen", "_look", "_new_view", "_view_report", "_look_broke")),
+    "view_advisories": Target("apps/core/signalweave_core/advisories.py",
+                              ("tests/test_view_notes.py", "tests/test_view_swap.py"),
+                              ("views", "for_viewer", "_started_since")),
+    "view_swap": Target("apps/core/signalweave_core/cameras.py",
+                        ("tests/test_view_swap.py", "tests/test_view_notes.py"),
+                        ("swapped",)),
+    "view_coverage": Target("apps/core/signalweave_core/coverage.py",
+                            ("tests/test_view_notes.py", "tests/test_view_swap.py", "tests/test_coverage.py"),
+                            ("_notes", "_views", "_noted", "_begun", "_views_taken", "notes_in",
+                             "_hour_end", "_whole_hours")),
     "tracker": Target("adapters/vision/signalweave_adapter_vision/tracker.py",
                       ("tests/test_tracker_follow.py", "tests/test_vision.py", "tests/test_review_correctness.py"),
                       ("_gone", "_new", "_in_boxes", "ahead", "see", "brisk", "goes_on", "_pairs", "_settle",
@@ -176,6 +189,34 @@ EQUIVALENT: dict[str, str] = {
     **{f"tracker:Tracker._settled_zone:const:0#{k}":
         "without a time since when, the next zone that is seen begins its count at 1 whatever stood there"
         for k in (1, 2)},
+    "view_advisories:views:const:19#1":
+        "less than a second of the 75 minutes",
+    "view_advisories:views:guard:if not newest:     return []#1":
+        "saves reading the list of cameras",
+    "view_swap:swapped:const:2#1":
+        "a camera describes itself every hour, so the last one before the report is in both",
+    "view_swap:swapped:const:19#1":
+        "less than a second of the two hours",
+    "view_swap:swapped:cmp:parse_ts(ts) > parse_ts(since)#1":
+        "one of the same moment is the last of `before`, and does not differ from itself",
+    "view_coverage:_whole_hours:guard:if not core.db.execute(\"SELECT 1 FROM events WHERE event_type='sensor.#1":
+        "saves reading the rest of the hours where no camera says anything of its view",
+    "view_coverage:_whole_hours:minmax:min(until, cov.now)#1":
+        "nothing later than now is watched, and a note of a later hour is cut off again",
+    "view_coverage:_whole_hours:cmp:a < b#1":
+        "reads a period without length, in which there is no note",
+    "view_coverage:_whole_hours.widened:cmp:f[2] < f[3]#1":
+        "a note without length is left out by `Spans` as well",
+    "view_coverage:_Reader._views:cmp:s.history is None#1":
+        "part of a name under which the answer is kept: either way it differs with and without a history",
+    "view_coverage:_Reader._begun:guard:if all((r.view not in NOTED for r in views)):     return []#1":
+        "saves reading the starts where nothing is noted that they could end",
+    "view_coverage:_Reader._views_taken:cmp:r.view != SWAPPED#1":
+        "a camera that was just chosen says nothing but `learning` at that moment",
+    "view:View.sample:cmp:self._blind.ended > self.said[1]#1":
+        "it cannot end at the look at which it is first told, because that takes 120 looks",
+    "view_camera:CameraAdapter._view_report:swap:tell.append((0.0, view, clock - since, learned))#1":
+        "what is told was already copied out of the faults that are cleared here",
     "options_core:CoreService.due_commands:drop:self.storage.begin_write('commands')#1":
         "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
     "options_core:CoreService.due_commands:swap:self.storage.begin_write('commands')#1":
@@ -206,6 +247,50 @@ EQUIVALENT: dict[str, str] = {
     "options_node:EdgeNode._swap:swap:self._not_ready.discard(sensor)#1": "whether one log line is written again",
     "spans:_touching:const:1#1":
         "looks at one stretch more, which ended before",
+    "view:_Lasting.__init__:const:0.0#1":
+        "`since` is set by the first look at which it is so",
+    "view:_Lasting.__init__:const:0.0#2":
+        "`ended` is set by the first look at which it is no longer so",
+    "view:_Lasting.__init__:const:0#2":
+        "only decides whether `ended` is set, which nobody reads before it was so",
+    "view:match:const:0#1":
+        "only more room around the two outlines",
+    "view:match:const:8#1":
+        "only more room around the two outlines",
+    "view:match:const:16#1":
+        "only more room around the two outlines",
+    "view:match:const:1.0#1":
+        "a shift with so few common cells is left out a line later",
+    "view:match:const:0#3":
+        "a variance under 1 over all cells is a flat outline",
+    "view:match:cmp:both > 0.3 * a_there.sum()#1":
+        "the two differ at one exact number of cells",
+    "view:match:cmp:spread > 1e-06#1":
+        "guards a division by zero",
+    "view:match:const:1e-06#1":
+        "guards a division by zero",
+    "view:match:const:1e-06#2":
+        "guards a division by zero",
+    "view:View._begin:const:0#2":
+        "the first shift is at least 3 cells away from either",
+    "view:View._begin:const:0#3":
+        "the first shift is at least 3 cells away from either",
+    "view:View._begin:const:0.0#3":
+        "set by the first minute that does not match",
+    "view:View._draw:guard:if keep is self._drawn:     return#1":
+        "saves drawing the same again",
+    "view:View._judge:swap:self._moved.step(False, now)#1":
+        "neither looks at the other",
+    "view:View._outline:const:1e-06#1":
+        "guards a division by zero",
+    "view:View._outline:const:1e-06#2":
+        "guards a division by zero",
+    "view_coverage:_Reader._views_taken:cmp:self.since <= r.stamp < self.until#2":
+        "`add` leaves out what is not in the period",
+    "view:View._judge:const:1.0#1":
+        "at no shift it is the same view, however good the match",
+    "view:View._judge:const:1.0#2":
+        "at no shift it is the same view, however good the match",
     "view:Frozen.__init__:const:0#2":
         "new pictures only end a fault, and the repeat before one sets this to 0",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":

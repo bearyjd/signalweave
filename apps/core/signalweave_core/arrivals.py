@@ -33,9 +33,10 @@ class Arrivals:
 
 
 def arrivals(core: CoreService, since: datetime, now: datetime, tz: tzinfo, synthetic: bool | None,
-             viewer_zones: tuple[tuple[str, str, str], ...] | None = None) -> Arrivals:
+             viewer_zones: tuple[tuple[str, str, str], ...] | None = None, hours: tzinfo | None = None) -> Arrivals:
+    """`hours`: as in `Scope`."""
     with core.snapshot():
-        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones)
+        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones, hours=hours)
         cov = coverage(core, since, now, now, scope)
         # some of the older events are gone: what is left is no count
         since = cov.counted_from
@@ -116,7 +117,8 @@ def _in_parts(core: CoreService, since: datetime, until: datetime, synthetic: bo
 
 
 def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, synthetic: bool,
-           viewer_zones: tuple[tuple[str, str, str], ...] | None = None) -> list[dict[str, Any]]:
+           viewer_zones: tuple[tuple[str, str, str], ...] | None = None,
+           hours: tzinfo | None = None) -> list[dict[str, Any]]:
     """The visits in each period, one row for the site and one for each zone, with what was watched of it. A count that
     is not known is None: nothing was counted, and nobody is known to have been watching. Any other is what was counted,
     so in a period that was only partly watched the real number may be higher."""
@@ -127,7 +129,7 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
         since = local_midnight(asked[0].days[0], tz, until=True)
         # but nothing of tomorrow, which a clock that is fast may name, as on the dashboard
         until = local_midnight(min(asked[-1].days[-1], now.astimezone(tz).date()) + DAY, tz)
-        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones, any_kind=True)
+        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones, any_kind=True, hours=hours)
         cov = coverage(core, since, until, now, scope)
         # a 0 is one for vehicles only while a camera that can tell them watched
         cars = coverage(core, since, until, now, replace(scope, any_kind=False)) if cov.no_vehicles else cov
@@ -138,11 +140,11 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
     for zone in (None, *sorted({*cov.to_list, *(zone for _, zone, _ in visits if zone)})):
         site = cov.site if zone is None else cov.of_zone(zone)
         areas.append((zone, over(site, spans), reasons_in(site, spans), cov.pending_in(zone),
-                      over(cars.site if zone is None else cars.of_zone(zone), spans)))
+                      over(cars.site if zone is None else cars.of_zone(zone), spans), cov.notes_in(zone)))
     out = []
     for p in asked:
         changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]
-        for zone, times, reasons, pending, of_cars in areas:
+        for zone, times, reasons, pending, of_cars, notes in areas:
             lasted, why = times[p.name].seconds(), reasons[p.name]
             # a visit is one of each day on which it was seen, but one of the week
             counts = {column: sum(visits[day.isoformat(), zone, kind] for day in p.days)
@@ -159,5 +161,6 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
                 # what a node saw in the last minutes, or while it was not heard, may still come
                 # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
                 "may_change": now - p.end < GAP or "not_heard" in why or pending.hits(p.start, p.end),
-                "figures": "all" if viewer_zones is None else "limited"})
+                "figures": "all" if viewer_zones is None else "limited",
+                "view_notes": sorted({n.what for n in notes if n.start < p.end and n.end > p.start})})
     return out

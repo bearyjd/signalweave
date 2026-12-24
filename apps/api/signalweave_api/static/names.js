@@ -24,10 +24,20 @@ const NAMES = {
     "sensor.health": "Sensor check",
     "sensor.adapter": "Sensor description",
     "sensor.zones": "Camera zone",
+    "sensor.view": "Camera view check",
     "sensor.option": "Choice for a sensor",
     "node.command": "Answer to a settings change",
     "node.status": "Node report",
     "audit.privacy_drop": "Dropped by the privacy filter"
+  },
+  "view": {
+    "ok": "nothing found",
+    "learning": "learning what it looks like",
+    "not_checked": "cannot be checked",
+    "dark": "too dark",
+    "blocked": "looks blocked",
+    "moved": "looks moved",
+    "other_view": "looks different"
   },
   "category": {
     "ephemeral": "Very short-lived data",
@@ -210,6 +220,7 @@ const NAMES = {
     "seq": "number",
     "session_takeovers": "connections taken over",
     "simulated_only": "simulated events only",
+    "views_only": "only what cameras said of their view",
     "since": "from",
     "source": "source",
     "spool_damaged": "damaged stores replaced",
@@ -301,6 +312,8 @@ const SAY = {
   "presence.enrolled_device": (m) => `${m.enrollment_ref}: ${m.withdrawn ? "withdrawn" : m.present ? "home" : "away"}`,
   "sensor.health": (m) => joined(plainName("state", m.state), m.started && "just started", m.error && `error ${m.error}`),
   "sensor.adapter": (m) => joined(`${m.adapter}${m.version ? ` ${m.version}` : ""}`, m.synthetic ? "simulated" : "real"),
+  "sensor.view": (m) => joined(plainName("view", m.view), stay(m.for_s).replace("stayed", "for"),
+    m.learned && ({ person: "learned anew because somebody changed the camera's settings", error: "learned anew after the check had failed" }[m.learned] ?? "learned at the start")),
   "sensor.zones": (m) => `${m.polygon.length / 2} corners`,
   "sensor.option": (m) => joined(choiceName(m), m.chosen && "in use", m.fallback && "given up"),
   "node.command": (m) => joined(`change ${m.seq}: ${m.result === "applied" ? "applied" : "refused"}`, m.reason && spaced(m.reason)),

@@ -25,7 +25,7 @@ UTC = timezone.utc
 DAY = 24
 TIMES = ("state", "length_s", "watched_s", "not_watched_s", "unknown_s", "some_s")
 ROW_KEYS = {"period", "starts", "ends", "timezone", "ended", "area", "zone", "data", *COUNTS, *TIMES, "reasons",
-            "setup_changes", "may_change", "figures"}
+            "setup_changes", "may_change", "figures", "view_notes"}
 
 
 @pytest.fixture

@@ -29,9 +29,12 @@ LIVE = timedelta(minutes=5)  # a report that core received this close to its sta
 SETTLED_S = 60  # a description is several events: this long after the last one, no more are expected
 HEARD_S = 900  # heard this recently, a camera is still there (as `Thresholds.stale_after_s`)
 ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
-OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.option", "node.status", "node.command")
-OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
-                  "node.status")  # never for a viewer
+# what is said of a sensor or a node, and is no reading (which of these outlive a consent: `service.OPERATING_TYPES`)
+OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.option", "sensor.view", "node.status",
+             "node.command")
+# never for a viewer
+OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "sensor.view", "node.command",
+                  "node.status")
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
 CHOICE = "choice"  # the prepared one that is chosen (ADR-0031); without it, what is installed
 
@@ -337,6 +340,30 @@ def _each(core: Any, node: str, which: Any, change: Any) -> None:
         change(entry)
     if entries:
         _put(core, state)
+
+
+def swapped(core: Any, node: str, sensor: str, since: str, now: datetime) -> bool:
+    """Whether something else was in this sensor's place after `since` than at that time: another choice (ADR-0031), or
+    a simulated one for a real one. By the descriptions themselves, because the list takes them a minute later.
+    One whose choice has not come yet says nothing of it until no more is expected."""
+    found: dict[str, tuple[str | None, bool, str]] = {}  # by the stamp: what is chosen, simulated, when the last came
+    for ts, kind, simulated, came, body in core.db.execute(
+            "SELECT ts, event_type, synthetic, received_at, body FROM events WHERE node_id=? AND sensor_id=? AND ts>=? "
+            "AND event_type IN ('sensor.adapter', 'sensor.option') ORDER BY ts, rowid",
+            (node, sensor, format_ts(parse_ts(since) - timedelta(hours=2))[:19])):
+        name = found[ts][0] if ts in found else None
+        if kind == "sensor.option":
+            meta = conforming(kind, json.loads(body)["metadata"])
+            name = meta["option"] if meta["chosen"] else name
+        found[ts] = name, bool(simulated), came
+    was: dict[str, tuple[str, bool]] = {}
+    last = INSTALLED
+    for ts, (name, simulated, came) in found.items():
+        if name or seconds_since(now, parse_ts(came)) >= SETTLED_S:
+            last = name or INSTALLED
+        was[ts] = last, simulated
+    before = [what for ts, what in was.items() if parse_ts(ts) <= parse_ts(since)]
+    return bool(before) and any(what != before[-1] for ts, what in was.items() if parse_ts(ts) > parse_ts(since))
 
 
 # -- what an admin does -------------------------------------------------------------------------------

@@ -1026,7 +1026,12 @@
   the default. The same for a network camera with H.264 or H.265 and a still scene (longest run of the same picture).
 - [ ] Frozen picture: a camera that already reports another fault keeps that cause on the list, because the node reports only the first and the fifth
   failure in a row.
-- [ ] Camera view checks: a camera that is covered or was moved is still not noticed (roadmap item 5).
+- [x] A camera that is covered, in the dark or was moved gets a note beside its counts, and an advisory (ADR-0035, roadmap item 5 in part).
+  EXPERIMENTAL and off by default (`view_checks = ["blocked", "moved"]`). Tested with made-up pictures only.
+- [ ] Blocked and moved: a week in place and ten trials of each on a Raspberry Pi with a webcam, with numbers only. All limits in `view.py` are
+  first values. Then decide whether such time counts as not watched or not known.
+- [ ] Owner decisions on moved cameras: keep a coarse outline on the node's disk, so that a move across a restart is noticed (now: no); stop the preview
+  while a camera counts as moved, because its masks may not fit (now: only the advisory); whether an unlit night counts as not watched (now: a note).
 - [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
 
 ### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)
