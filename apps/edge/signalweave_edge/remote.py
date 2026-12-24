@@ -1,19 +1,44 @@
 """What the server may change on this node (ADR-0010): the key, and the settings it has applied.
 
 Settings the server pushed are kept in a small file so they survive a restart. The file holds only
-the last sequence number, its outcome, which adapters are switched off and the camera zones; it is
-written atomically and is not trusted beyond what the same checks accept when a command arrives.
+the last sequence number, its outcome, which adapters are switched off, the camera zones and which prepared
+settings were chosen, by name (ADR-0031); it is written atomically and is not trusted beyond what the same checks
+accept when a command arrives. A version from before ADR-0031 ignores the choices and starts what is installed.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from signalweave_events.commands import MIN_KEY_LENGTH, validate_settings
+from signalweave_events.commands import INSTALLED, MIN_KEY_LENGTH, validate_settings
+
+CHOICE_STATES = ("trying", "kept", "fallback")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def _choices(saved: Any) -> dict[str, dict[str, str]]:
+    """The saved choices that are well-formed: a damaged or edited file must not choose anything else."""
+    return {s: {"name": c["name"], "digest": c["digest"], "state": c["state"]}
+            for s, c in (saved.items() if isinstance(saved, dict) else ())
+            if isinstance(c, dict) and validate_settings({"options": {s: c.get("name")}}) is None
+            and isinstance(c.get("digest"), str) and DIGEST.fullmatch(c["digest"])
+            and c.get("state") in CHOICE_STATES}
+
+
+def _zones_of(saved: Any) -> dict[str, dict[str, dict[str, Any]]]:
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for sensor, by_name in (saved.items() if isinstance(saved, dict) else ()):
+        for name, kept in (by_name.items() if isinstance(by_name, dict) else ()):
+            if (isinstance(kept, dict) and isinstance(kept.get("digest"), str) and DIGEST.fullmatch(kept["digest"])
+                    and validate_settings({"options": {sensor: name}}) is None
+                    and validate_settings({"zones": {sensor: kept.get("zones")}}) is None):
+                out.setdefault(sensor, {})[name] = {"digest": kept["digest"], "zones": kept["zones"]}
+    return out
 
 
 @dataclass
@@ -23,7 +48,11 @@ class RemoteState:
     last_result: str = "applied"
     last_reason: str | None = None
     adapters: dict[str, bool] = field(default_factory=dict)  # sensor id -> enabled
-    zones: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    zones: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # of what is installed, never of an option
+    # sensor id -> {"name", "digest" of the settings it was chosen with, "state"}; none: what is installed
+    options: dict[str, dict[str, str]] = field(default_factory=dict)
+    # sensor id -> option -> {"digest", "zones"}: another camera has another view, so its zones are its own
+    option_zones: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.path or not Path(self.path).exists():
@@ -37,19 +66,41 @@ class RemoteState:
                 self.adapters = dict(adapters)
             if not zones or validate_settings({"zones": zones}) is None:
                 self.zones = dict(zones)
+            self.options, self.option_zones = _choices(data.get("options")), _zones_of(data.get("option_zones"))
             self.last_seq = int(data.get("last_seq", 0))
             self.last_result = "rejected" if data.get("last_result") == "rejected" else "applied"
             reason = data.get("last_reason")
             self.last_reason = reason if reason in ("invalid_setting", "unsupported", "expired", "failed") else None
         except (OSError, ValueError, TypeError, AttributeError):
-            self.last_seq, self.adapters, self.zones = 0, {}, {}
+            self.last_seq, self.adapters, self.zones, self.options, self.option_zones = 0, {}, {}, {}, {}
+
+    def running(self, sensor: str) -> str:
+        """The name of the choice that is in use. One that made the node crash (`fallback`) is not."""
+        choice = self.options.get(sensor)
+        return choice["name"] if choice and choice["state"] != "fallback" else INSTALLED
+
+    def zones_of(self, sensor: str) -> list[dict[str, Any]] | None:
+        """The zones that were sent for the choice in use."""
+        name = self.running(sensor)
+        if name == INSTALLED:
+            return self.zones.get(sensor)
+        return self.option_zones.get(sensor, {}).get(name, {}).get("zones")
+
+    def set_zones(self, sensor: str, zones: list[dict[str, Any]]) -> None:
+        name = self.running(sensor)
+        if name == INSTALLED:
+            self.zones[sensor] = zones
+        else:
+            self.option_zones.setdefault(sensor, {})[name] = {"digest": self.options[sensor]["digest"], "zones": zones}
 
     def save(self) -> None:
         if not self.path:
             return
         body = json.dumps({"last_seq": self.last_seq, "last_result": self.last_result,
-                           "last_reason": self.last_reason, "adapters": self.adapters, "zones": self.zones},
-                          sort_keys=True)
+                           "last_reason": self.last_reason, "adapters": self.adapters, "zones": self.zones,
+                           # only with a choice: a node without options writes the file it always wrote
+                           **({"options": self.options} if self.options else {}),
+                           **({"option_zones": self.option_zones} if self.option_zones else {})}, sort_keys=True)
         directory = os.path.dirname(self.path) or "."
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".remote-")
         try:

@@ -158,6 +158,9 @@ widen collection beyond what the node's owner set up on the node:
 - The node keeps what it applied in `/data/remote.json` and restores it on restart. A disabled adapter is
   reported (`sensor.health` state `disabled`, repeated as a heartbeat), so it does not look like a failure.
 
+**Widened by ADR-0031** (experimental, only for a node whose installer asked for it): a command may also choose, by name,
+between settings that were prepared on the node.
+
 **Cost of reversing.** Low for the code (delete the key files); the protocol is versioned (`v`).
 **Residual risk.** Whoever holds an admin session can turn provisioned sensors on or off. The key per node
 is shared with core, so a compromise of core can sign commands. A stolen node password can publish a false
@@ -1368,3 +1371,72 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 **Tests it needs.** See the plan: each row of the table of states, each old false zero, a camera dead for 91 days, a viewer who must not be able to tell a mask from a removed zone or from none, both clock changes, a deletion during a request, and that all consumers give the same state for the same period.
 
 **Cost of reversing.** Low for the function and the fields. The setup records stay in the audit log until they expire, and the list is one row that older code ignores. Learning starts to leave out more hours than before, so some typical values may show "learning" again.
+
+### ADR-0031: The dashboard chooses between settings that were prepared on the node
+Built (2026-12-24), experimental, off by default. **Widens ADR-0010**, so the owner should agree before it is merged.
+Tested with synthetic data and stand-ins for real sensors; nothing was tried on a Raspberry Pi or with a device.
+
+**Problem.** To go from a simulated sensor to the real one, a person needs a terminal. The dashboard may only switch a sensor
+on or off, and letting it send an address, a device path or a mask would hand all of ADR-0010's limits to whoever holds
+an admin session.
+
+**Decision.** The person at the node's terminal prepares alternatives: `[[option]]` blocks in `edge.toml`, made by
+`--offer` at the install or `firstrun offer`. The node reports their names and types (`sensor.option`). An admin chooses
+one by name; the command is `{"options": {"<sensor id>": "<name>"}}` in the signed command of ADR-0010. Two more names
+always mean the same: `installed` is the sensor as its `[[adapter]]` block has it, and `absent`, only if it was offered
+and only in place of a simulated sensor, is no sensor.
+
+**What a stolen admin session, or a hole in the API, could newly do**, on a node with options and a command key:
+- Start a real sensor that was prepared but has never run, a camera above all. Before, it could only start a sensor that
+  the installed settings had. The page and the API ask for the account's password again, so a stolen session alone is not enough.
+  **A hole in the API that lets an attacker queue commands, or a compromised core, goes around that question**: the
+  node cannot know whether a person was asked.
+- Put a simulated sensor in the place of a real one, or go to another prepared camera, without a password. The dashboard then
+  shows SIMULATED or the other choice, and the audit log has who did it, but real counts are missing meanwhile.
+- Learn the names and types of what is prepared (operators and admins see them).
+
+It still cannot send or read an address, a password, a path, a mask, a frequency band or a position; add an option;
+remove a mask; choose for a node without options; or start a sensor that is switched off (that takes the ordinary switch,
+as before). What a person offers is therefore the limit: offer a camera only where an admin may start it at any time.
+
+**Controls.**
+- *Names only.* `validate_settings` is one function for the API, core (when queued and again before signing) and the
+  node. A name is a label of the shape that zone names have, never an address or path. A choice comes alone: not with another change
+  of the same sensor.
+- *The node decides.* It takes only what it offers. A type outside the closed list, a plugin, the sensor of enrolled
+  devices or another kind of sensor cannot be an option. A block that cannot be used is left out with a line in the log
+  that repeats no setting.
+- *Masks add up.* Whatever is chosen, also `installed`, a camera has every mask of its `[[adapter]]` block and of all its options, and
+  every zone whose name is in `masked_zones`. If the installed ones cannot be read, nothing can be chosen.
+- *Off stays off*, also for a sensor whose consent has ended; and a sensor that is absent can still be switched off.
+  Core's maintenance list is not touched by any of this.
+- *The terminal wins.* A choice holds a hash of the installed block and of the option. If either is edited, it lapses at the
+  next start. `sensor use` on a sensor with options also writes a number (`revision`), so that it ends a choice even if
+  the settings are the same as before.
+- *A real sensor needs the password*, also when a revert starts it. What the node has not called simulated counts as real. A
+  missing and a wrong password get the same answer, wrong ones count towards the login's limit, and a wrong one is audited.
+- *Sign out everywhere* ends every session of the account, the asking one included, on the server.
+
+**Order on the node.** Check everything, make the new sensor (this opens no device), write the choice and the command's
+number to `remote.json` in one atomic, synced write, stop the old one, start the new one. If the write fails, the command
+is refused and nothing has changed. So a power cut leaves either the old state or the new one, and a command that takes the
+process down is never applied twice.
+
+**Falling back.** A choice is on trial until the sensor has worked for five minutes in one run without a fault. If the node
+has crashed at least three times in 30 minutes (the restart guard, ADR-0021) and a choice is on trial, the node goes back to what is
+installed and says so. The guard cannot tell what crashed the node, so another fault in that time also ends the trial.
+A device that is only missing is no crash: the sensor reports a fault, the others go on, and the choice stays.
+
+**Zones** are kept per choice, because another camera has another view. The state's top-level `zones` stay those of the
+installed one, which is what an older version applies.
+
+**Old and new together.** An older node reports no options, so there is no button. An older core refuses the new event type and
+audits each refusal (some per hour and node). A node that goes back to an older version **ignores the choice and starts what is installed,
+perhaps the simulated sensor**; `rollback` says so. Core takes a list for current only if it is as new as the sensor's own description,
+so such a node loses its buttons.
+
+**Not chosen.** *Pushing settings with a check on the node:* a check cannot tell a good address from a bad one. *Approving
+each choice on the node:* that is the terminal again. *A second key for choices:* core would hold it as well.
+
+**Cost of reversing.** Low: take the `[[option]]` blocks out and restart. Older versions ignore the blocks, the event type and
+the extra keys in `remote.json`.

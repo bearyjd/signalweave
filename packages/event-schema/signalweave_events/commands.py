@@ -3,7 +3,8 @@
 A command is a JSON object signed with HMAC-SHA256 under a key shared by core and one node. The same
 `validate_settings` runs in the API, in core and on the node, so none of them trusts the others to have
 checked. The vocabulary is closed on purpose: it can switch adapters the node already has on or off and
-replace camera zones. It cannot add adapters, name sources, change masks, the profile or retention.
+replace camera zones, and choose by name between settings that were prepared on the node (ADR-0031). It cannot add
+adapters, name sources, change masks, the profile or retention.
 """
 from __future__ import annotations
 
@@ -13,12 +14,15 @@ import json
 import math
 from typing import Any
 
-from .privacy import IDENTIFIER_RE, NAME, ZONE
+from .privacy import IDENTIFIER_RE, LABEL, NAME, ZONE
 
 COMMAND_VERSION = 1
 MAX_COMMAND_BYTES = 16384
 MIN_KEY_LENGTH = 32
 MAX_ADAPTERS, MAX_ZONE_SETS, MAX_ZONES, MAX_POINTS = 16, 8, 16, 32
+MAX_CHOICES = 16  # sensors in one command
+# Two choices that are no prepared option: the sensor as the node's settings file has it, and no sensor at all.
+INSTALLED, ABSENT = "installed", "absent"
 # What a node's answer to a push is called to a person: a closed list, fixed text (docs/EVENT-SCHEMA.md).
 PUSH_RESULTS = {"applied": "Applied", "refused": "Refused by the node", "no_answer": "No answer yet",
                 "timed_out": "Timed out: no answer before it expired"}
@@ -28,7 +32,7 @@ REVERT_REFUSALS = {"not_found": "No such settings change.",
                    "no_previous": "The value before this change was not known, so it cannot be put back.",
                    "already_reverted": "This change was already reverted.",
                    "superseded": "A newer change touches the same sensors; revert that one first."}
-SETTING_KEYS = ("adapters", "zones")
+SETTING_KEYS = ("adapters", "zones", "options")
 _DOC_KEYS = {"v", "id", "node", "seq", "expires", "set"}
 
 
@@ -46,15 +50,28 @@ def _zone_ok(zone: Any) -> bool:
             and all(isinstance(p, list) and len(p) == 2 and all(_coord(v) for v in p) for p in poly))
 
 
+def option_name_ok(name: Any) -> bool:
+    """A choice is a short label and nothing else: it names what the node has, and can hold no setting."""
+    return isinstance(name, str) and LABEL.fullmatch(name) is not None and not IDENTIFIER_RE.search(name)
+
+
 def validate_settings(settings: Any) -> str | None:
     """None if `settings` is within the vocabulary, else a short reason. Never raises."""
     if not isinstance(settings, dict) or not settings or not set(settings) <= set(SETTING_KEYS):
         return "unknown or empty settings"
     adapters, zones = settings.get("adapters", {}), settings.get("zones", {})
-    if not isinstance(adapters, dict) or not isinstance(zones, dict) or not (adapters or zones):
-        return "adapters and zones must be non-empty objects"
-    if len(adapters) > MAX_ADAPTERS or len(zones) > MAX_ZONE_SETS:
+    options = settings.get("options", {})
+    if not all(isinstance(part, dict) for part in (adapters, zones, options)) or not (adapters or zones or options):
+        return "adapters, zones and options must be non-empty objects"
+    if len(adapters) > MAX_ADAPTERS or len(zones) > MAX_ZONE_SETS or len(options) > MAX_CHOICES:
         return "too many entries"
+    for sensor, name in options.items():
+        if not isinstance(sensor, str) or not NAME.fullmatch(sensor):
+            return "bad sensor id"
+        if not option_name_ok(name):
+            return "an option is the name of a prepared setting and nothing else"
+        if sensor in adapters or sensor in zones:  # another choice has other zones, and nothing may switch it on
+            return "choose an option alone, without another change of the same sensor"
     for sensor, change in adapters.items():
         if not isinstance(sensor, str) or not NAME.fullmatch(sensor):
             return "bad sensor id"

@@ -30,6 +30,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/metrics"): "public",  # its own bearer token; 404 without it (tested below)
     ("POST", "/api/login"): "public",  # needs the header, not a session (tested below)
     ("POST", "/api/logout"): "viewer",
+    ("POST", "/api/logout-everywhere"): "viewer",  # ends only the sessions of the account that asks
     ("GET", "/api/me"): "viewer",
     ("GET", "/api/events"): "viewer",
     ("GET", "/api/history"): "viewer",  # what only operators may see is left out (tests/test_event_history.py)
@@ -54,6 +55,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/sensors"): "viewer",
     ("GET", "/api/presence"): "operator",
     ("GET", "/api/adapters"): "operator",
+    ("GET", "/api/sensor-options"): "operator",
     ("GET", "/api/nodes"): "operator",
     ("POST", "/api/nodes/{node}/settings/revert"): "admin",
     ("GET", "/api/pushes"): "operator",
@@ -95,6 +97,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/privacy/consent/clear"): "admin",
     ("POST", "/api/privacy/forget"): "admin",
 }
+SIGN_OUT = ("/api/logout", "/api/logout-everywhere")  # these end the session of the test that calls them
 STATE_CHANGING = {k for k in ROUTES if k[0] not in ("GET", "HEAD")}
 # concrete URL for each pattern; query strings only where a parameter is required
 URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert",
@@ -169,7 +172,7 @@ def test_each_route_as_each_role(app, role):
     rank = {"public": 0, "viewer": 1, "operator": 2, "admin": 3}
     me = rank.get(role, 0)
     for (method, pattern), need in ROUTES.items():
-        if need == "public" or pattern == "/api/logout":
+        if need == "public" or pattern in SIGN_OUT:
             continue
         r = call(c, method, pattern)
         label = f"{role} {method} {pattern}"
@@ -181,12 +184,13 @@ def test_each_route_as_each_role(app, role):
 
 
 @pytest.mark.parametrize("role", ROLE_NAMES[1:])
-def test_logout_needs_a_session_and_the_header(app, role):
-    assert client(app, "anonymous").post("/api/logout", headers=H).status_code == 401
+@pytest.mark.parametrize("path", SIGN_OUT)
+def test_logout_needs_a_session_and_the_header(app, path, role):
+    assert client(app, "anonymous").post(path, headers=H).status_code == 401
     c = client(app, role)
-    assert c.post("/api/logout").status_code == 403  # a cross-site form cannot sign people out
+    assert c.post(path).status_code == 403  # a cross-site form cannot sign people out
     assert c.get("/api/me").status_code == 200
-    assert c.post("/api/logout", headers=H).status_code == 200
+    assert c.post(path, headers=H).status_code == 200
     assert c.get("/api/me").status_code == 401
 
 
@@ -276,7 +280,7 @@ def test_error_bodies_carry_no_stack_trace_path_or_event_text(app):
             if r.status_code >= 400:
                 assert not LEAKS.search(r.text), (role, method, url, r.text[:300])
     a = client(app, "admin")
-    for method, pattern in sorted(STATE_CHANGING):
+    for method, pattern in sorted(STATE_CHANGING - {("POST", p) for p in SIGN_OUT}):
         for body in ({}, [], "x", {"node": "../../etc"}, {"confirm": "delete", "since": "x", "until": "y"}):
             r = a.request(method, URLS.get(pattern, pattern), json=body, headers=H)
             assert r.status_code < 500, (method, pattern, body, r.status_code, r.text[:300])
@@ -297,20 +301,23 @@ def test_unreadable_bodies_are_refused_not_crashed(app):
 
 def test_a_viewer_never_gets_what_operators_only_may_see(app):
     v, o = client(app, "viewer"), client(app, "operator")
-    for t in ("presence.enrolled_device", "sensor.zones", "sensor.adapter", "node.command", "node.status"):
+    for t in ("presence.enrolled_device", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
+              "node.status"):
         assert v.get(f"/api/events?type={t}&limit=50").json() == [], t
         assert v.get(f"/api/events?prefix={t.split('.')[0]}&limit=1000").status_code == 200
     for e in v.get("/api/events?limit=1000").json():
-        assert not e["event_type"].startswith(("presence.", "sensor.zones", "sensor.adapter", "node.command",
-                                               "node.status")), e["event_type"]
+        assert not e["event_type"].startswith(("presence.", "sensor.zones", "sensor.adapter", "sensor.option",
+                                               "node.command", "node.status")), e["event_type"]
         assert "lat" not in e["metadata"] and "lon" not in e["metadata"]
     day = f"day={START:%Y-%m-%d}"
-    for t in ("presence.enrolled_device", "sensor.zones", "sensor.adapter", "node.command", "node.status"):
+    for t in ("presence.enrolled_device", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
+              "node.status"):
         got = v.get(f"/api/history?{day}&type={t}").json()
         assert (got["events"], got["total"], got["more"]) == ([], 0, False), t
     assert o.get(f"/api/history?{day}&type=sensor.adapter").json()["total"] > 0
     offered = [t["name"] for t in v.get(f"/api/history/choices?{day}").json()["types"]]
-    assert offered and not any(t.startswith(("presence.", "sensor.zones", "sensor.adapter", "node.")) for t in offered)
+    hidden = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.")
+    assert offered and not any(t.startswith(hidden) for t in offered)
     kinds = {e["event_type"] for e in o.get("/api/events?limit=1000").json()}
     assert "sensor.adapter" in kinds or "sensor.zones" in kinds  # the fixture has them: the filter is not vacuous
 
@@ -324,7 +331,7 @@ def test_text_json_cannot_encode_is_refused_not_a_500(app):
     a = client(app, "admin")
     j = {**H, "content-type": "application/json"}
     for (method, pattern), need in sorted(ROUTES.items()):
-        if method == "GET" or pattern == "/api/logout":
+        if method == "GET" or pattern in SIGN_OUT:
             continue
         who = client(app, "anonymous") if need == "public" else a
         url = URLS.get(pattern, pattern)

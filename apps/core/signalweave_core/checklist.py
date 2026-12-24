@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 from signalweave_events import format_ts, parse_ts
+from signalweave_events.commands import ABSENT
 from signalweave_events.privacy import EVENT_TYPES
 
 from .service import OPERATING_TYPES, sort_key
@@ -44,6 +45,14 @@ def _use(s: dict[str, Any]) -> str:
     return _sensor(s["node"], f"use {s['id']} {s['type']}")
 
 
+def _choose(s: dict[str, Any], names: list[str]) -> dict[str, Any]:
+    """The same step without a terminal, for a sensor whose node offers it (ADR-0031): the page makes buttons of it."""
+    return {"choose": {"node_id": s["node"], "sensor_id": s["sensor"], "options": names}}
+
+
+AGAIN = " It was tried before, and the node went back because it kept crashing: look at the device first."
+
+
 def _config_id(node: str, sensor: str) -> str:
     """The id of a sensor in the node's own settings file: the node id is put in front of it when the node starts."""
     return sensor.removeprefix(f"{node}-")
@@ -55,8 +64,12 @@ def _sensors(c, now: datetime) -> list[dict[str, Any]]:
     forgotten = c.forgotten_nodes()
     said = {key: e["metadata"] for key, e in c.latest_sensor_adapters().items() if key[0] not in forgotten}
     status = {(v["node_id"], key.rsplit("/", 1)[-1]): v for key, v in c.sensor_status(now).items()}
+    offered = c.sensor_options()
     out = []
     for node, sensor in sorted({*said, *status}):
+        choices = offered.get((node, sensor), [])
+        if any(o["option"] == ABSENT and o["chosen"] for o in choices):
+            continue  # it was chosen that there is none
         v, meta = status.get((node, sensor)), said.get((node, sensor))
         sid = _config_id(node, sensor)
         if meta is None:  # its description was deleted, or has reached its age limit: its id is all there is
@@ -65,7 +78,10 @@ def _sensors(c, now: datetime) -> list[dict[str, Any]]:
             real = meta.get("synthetic") is not True
             kind = "camera" if meta.get("vision_events") is True else REAL_FOR.get(meta.get("adapter"))
         out.append({"node": node, "sensor": sensor, "id": sid, "real": real, "type": kind,
-                    "state": v and v["reported_state"], "stale": v is not None and v["stale"]})
+                    "state": v and v["reported_state"], "stale": v is not None and v["stale"],
+                    "offers": [o["option"] for o in choices if o["adapter"] and o["synthetic"] is False],
+                    "absent": any(o["option"] == ABSENT for o in choices),
+                    "gave_up": any(o["fallback"] for o in choices)})
     return out
 
 
@@ -112,7 +128,13 @@ def _plural(n: int, what: str) -> str:
 def _next_simulated(c, sensors: list[dict], n: int, first: str, last: str, tz: tzinfo) -> dict[str, Any]:
     live = [s for s in sensors if not s["real"] and s["state"] and not s["stale"]]
     if live:
-        s = min(live, key=lambda s: s["type"] is None)
+        s = min(live, key=lambda s: (not (s["offers"] or s["absent"]), s["type"] is None))
+        if s["offers"]:
+            return {"text": f"The sensor {s['id']} on {s['node']} is still simulated. Connect the device, then choose "
+                            "the real one here." + (AGAIN if s["gave_up"] else ""), **_choose(s, s["offers"])}
+        if s["absent"] and not s["type"]:
+            return {"text": f"The sensor {s['id']} on {s['node']} is still simulated and has no real type. Choose here "
+                            "that there is none.", **_choose(s, [ABSENT])}
         if s["type"]:
             command, how = _use(s), "Switch it to the real one"
             if s["type"] == "camera" and any(o["real"] and o["node"] == s["node"] and o["type"] == "camera"
@@ -153,7 +175,10 @@ def _next_real_sensor(sensors: list[dict]) -> dict[str, Any]:
         return {"text": "Every sensor is simulated and none of them has a real type. List what the node has:" if sensors
                 else "The node has not described any sensor yet. List what it has:",
                 "command": _sensor(min((s["node"] for s in sensors), default=None), "list")}
-    s = min(ready, key=lambda s: (s["stale"], list(REAL_TYPE.values()).index(s["type"]), s["node"]))
+    s = min(ready, key=lambda s: (s["stale"], not s["offers"], list(REAL_TYPE.values()).index(s["type"]), s["node"]))
+    if s["offers"]:
+        return {"text": f"Every sensor is simulated. Connect the device of the sensor {s['id']} to {s['node']}, then "
+                        "choose the real one here." + (AGAIN if s["gave_up"] else ""), **_choose(s, s["offers"])}
     return {"text": f"Every sensor is simulated. Connect the device to {s['node']} and run this in the "
                     f"server's SignalWeave folder, with your Pi's address for {PI} (docs/INSTALL.md, Real sensors).",
             "command": _use(s)}
@@ -207,7 +232,11 @@ def checklist(c, now: datetime, tz: tzinfo) -> dict[str, Any]:
                         "already have counts as a choice.", "view": "Admin"}
     elif todo == "simulated_data":
         step = _next_simulated(c, sensors, simulated, first, last, tz)
+    if step and (choose := step.get("choose")) and c.pending_touches(
+            choose["node_id"], {"options": {choose["sensor_id"]: ""}}):
+        step = {"text": f"A change of {choose['sensor_id']} waits for {choose['node_id']} to answer. See its result in "
+                        "Admin, under Sensors and their adapters.", "view": "Admin"}
     return {"complete": todo is None,
             "steps": [{"id": k, "title": STEPS[k], "done": ok} for k, ok in done.items()],
-            "next": step and {"step": todo, "command": None, "view": None, **step},
+            "next": step and {"step": todo, "command": None, "view": None, "choose": None, **step},
             "cameras": [{"node_id": n, "sensor_id": s, "zones": (n, s) not in bare} for n, s in sorted(cameras)]}

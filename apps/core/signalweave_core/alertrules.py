@@ -34,7 +34,8 @@ from .service import CoreService, sort_key
 from .storagewatch import current_issues
 
 DELIVERY_KEY, DELIVERY_STATE_KEY = "alert_delivery", "alert_delivery_state"  # rows of `settings`, see delivery.py
-OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")  # never for a viewer
+OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
+                  "node.status")  # never for a viewer
 KEY = "alert_rules"  # row of `settings`: {"rules": [...], "quiet": [start, end] or null}
 MAX_RULES = 20
 # kinds that say something happened. The others are measurements and reports sent all the time: each would match.

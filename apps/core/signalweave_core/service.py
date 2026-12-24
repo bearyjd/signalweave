@@ -199,6 +199,7 @@ MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
 # The longest category core will honour per event type, whatever the sender asks for.
 RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
+                 "sensor.option": "short",
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
 MAX_PENDING_PER_NODE, MAX_PENDING_TOTAL = 5, 100
@@ -209,8 +210,10 @@ log = logging.getLogger("signalweave.core")
 
 
 def _touched(settings: dict) -> set[tuple[str, str]]:
-    """The (kind, sensor) pairs a settings command changes."""
-    return {(kind, sensor) for kind in ("adapters", "zones") for sensor in settings.get(kind, {})}
+    """The (kind, sensor) pairs a settings command changes. Another option of a sensor has other zones (ADR-0031), so
+    a choice touches both."""
+    return ({(kind, sensor) for kind in ("adapters", "zones", "options") for sensor in settings.get(kind, {})}
+            | {("zones", sensor) for sensor in settings.get("options", {})})
 
 
 class TooManyCommands(ValueError):
@@ -232,7 +235,10 @@ def capped_retention(event_type: str, wanted: str) -> str:
 
 # records about the install itself, not about what a sensor collects: they are kept (and read by monitoring) after a
 # consent ends, and a deletion by sensor or range leaves them (ADR-0022)
-OPERATING_TYPES = ("sensor.health", "node.status", "sensor.adapter", "sensor.zones", "node.command")
+# What the supervisor of a node says, also for a sensor that is dead: it proves nothing about the sensor.
+SUPERVISOR_TYPES = ("sensor.adapter", "sensor.zones", "sensor.option", "node.command", "node.status")
+OPERATING_TYPES = ("sensor.health", *SUPERVISOR_TYPES)
+NOT_SUPERVISOR = f"event_type NOT IN ({', '.join(repr(t) for t in SUPERVISOR_TYPES)})"
 
 
 def _event_ref(event_id: Any) -> str | None:
@@ -682,7 +688,8 @@ class CoreService:
             "by": actor, "node": redact(node)[:64], "seq": seq,
             **({"reverts": reverts} if reverts is not None else {}),
             "adapters": {s: c["enabled"] for s, c in settings.get("adapters", {}).items()},
-            "zones": {s: [z["name"] for z in zs] for s, zs in settings.get("zones", {}).items()}})
+            "zones": {s: [z["name"] for z in zs] for s, zs in settings.get("zones", {}).items()},
+            **({"options": settings["options"]} if settings.get("options") else {})})
         return seq
 
     def commands(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -720,12 +727,15 @@ class CoreService:
     def commanded_settings(self, node: str, states: tuple[str, ...] = ("pending", "applied")) -> dict[str, dict]:
         """What the node's own commands in `states` say, oldest first, newer over older, per sensor. The
         node's last report can be older than these (reports come hourly), so a push must start from this view."""
-        out: dict[str, dict] = {"adapters": {}, "zones": {}}
+        out: dict[str, dict] = {"adapters": {}, "zones": {}, "options": {}}
         marks = ", ".join("?" * len(states))
         for (raw,) in self.db.execute(f"SELECT settings FROM node_commands WHERE node_id=? "
                                       f"AND state IN ({marks}) ORDER BY seq", (node, *states)).fetchall():
+            said = json.loads(raw)
+            for sensor in said.get("options", {}):
+                out["zones"].pop(sensor, None)  # those of what the sensor was before
             for kind in out:
-                out[kind].update(json.loads(raw).get(kind, {}))
+                out[kind].update(said.get(kind, {}))
         return out
 
     def pending_touches(self, node: str, settings: dict) -> bool:
@@ -768,6 +778,11 @@ class CoreService:
             if code:
                 raise Unrevertable(code)
 
+        settings, previous = self.replaced_by(node, seq)
+        return self.queue_command(node, previous, now, actor, ttl_s, previous=settings, reverts=seq, guard=guard)
+
+    def replaced_by(self, node: str, seq: int) -> tuple[dict, dict]:
+        """(what push `seq` set, what it replaced: the settings that a revert of it sends). Raises `Unrevertable`."""
         row = self.db.execute("SELECT c.settings, m.previous FROM node_commands c LEFT JOIN node_command_meta m "
                               "ON m.node_id=c.node_id AND m.seq=c.seq WHERE c.node_id=? AND c.seq=?",
                               (node, seq)).fetchone()
@@ -775,8 +790,7 @@ class CoreService:
             raise Unrevertable("not_found")
         if row[1] is None:
             raise Unrevertable("no_previous")
-        return self.queue_command(node, json.loads(row[1]), now, actor, ttl_s,
-                                  previous=json.loads(row[0]), reverts=seq, guard=guard)
+        return json.loads(row[0]), json.loads(row[1])
 
     def due_commands(self, now: datetime, every_s: float = 30.0) -> list[dict[str, Any]]:
         """Pending commands to (re)publish now. Commands past their expiry are closed here."""
@@ -1012,6 +1026,23 @@ class CoreService:
             out[e["node_id"], e["sensor_id"]] = e
         return out
 
+    def sensor_options(self) -> dict[tuple[str, str], list[dict[str, Any]]]:
+        """What each (node, sensor) offers to be chosen (ADR-0031), as its node last said, by name. A node sends the
+        whole list at once, together with the sensor's description if there is one. So a description that is newer
+        than the list means that the node offers nothing any more: an older version runs there, or the options were
+        taken away."""
+        described = {key: e["timestamp"] for key, e in self.latest_sensor_adapters().items()}
+        forgotten, out = self.forgotten_nodes(), {}
+        for (body,) in self.db.execute(
+                "SELECT e.body FROM events e JOIN (SELECT node_id, sensor_id, MAX(ts) AS ts FROM events "
+                "WHERE event_type='sensor.option' GROUP BY node_id, sensor_id) latest ON e.node_id=latest.node_id "
+                "AND e.sensor_id=latest.sensor_id AND e.ts=latest.ts WHERE e.event_type='sensor.option'").fetchall():
+            e = json.loads(body)
+            key = e["node_id"], e["sensor_id"]
+            if key[0] not in forgotten and sort_key(described.get(key, "")) <= sort_key(e["timestamp"]):
+                out.setdefault(key, []).append(conforming("sensor.option", e["metadata"]))
+        return {key: sorted(listed, key=lambda o: o["option"] or "") for key, listed in sorted(out.items())}
+
     def health_reports(self, node: str, sensor: str, since: datetime, until: datetime, *,
                        synthetic: bool) -> list[Report]:
         """What `spans.replay` needs to tell the state of a sensor from `since` to `until`, in order of arrival: its
@@ -1127,7 +1158,7 @@ class CoreService:
                 continue
             (last,) = self.db.execute(
                 "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
-                f"AND event_type NOT IN ('sensor.adapter', 'sensor.zones', 'node.command', 'node.status'){only}",
+                f"AND {NOT_SUPERVISOR}{only}",
                 (node, sid, *hide)).fetchone()
             if last is not None:  # else only descriptions or supervisor reports: not a sensor
                 lasts[(node, sid)] = last
@@ -1137,8 +1168,8 @@ class CoreService:
             # stale is about when core last HEARD the sensor (receipt clock), not the node's own timestamp, which a
             # node with a wrong clock gets wrong either way
             (heard,) = self.db.execute(
-                "SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' AND event_type "
-                f"NOT IN ('sensor.adapter', 'sensor.zones', 'node.status', 'node.command'){only} "
+                "SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
+                f"AND {NOT_SUPERVISOR}{only} "
                 "ORDER BY rowid DESC LIMIT 1", (node, sid, *hide)).fetchone()
             row = self.db.execute(
                 "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "

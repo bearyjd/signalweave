@@ -12,6 +12,7 @@ from pathlib import Path
 from .config import build_adapters, load
 from .instance import load_instance
 from .node import EdgeNode
+from .options import SensorOptions
 from .privacy import PrivacyFilter, PrivacyPolicy
 from .remote import RemoteControl, RemoteState, load_key
 from .restart_guard import RestartGuard
@@ -86,7 +87,9 @@ def main() -> None:
                                    or (None if spool_path == ":memory:" else f"{spool_path}.instance"))
     # a number that will not survive a restart is reported, but kept out of event ids (ADR-0016)
     try:
-        adapters = build_adapters(cfg, instance if kept else 0, strict=False)
+        # what the dashboard may choose by name (ADR-0031): only with a command key, and only if edge.toml has options
+        options = SensorOptions(cfg, instance if kept else 0) if remote and cfg.options else None
+        adapters = build_adapters(options.installed(cfg) if options else cfg, instance if kept else 0, strict=False)
     except ValueError as exc:
         logging.getLogger("signalweave.edge").error("the configuration cannot be used (%s): a restart will not fix it",
                                                     type(exc).__name__)
@@ -97,7 +100,7 @@ def main() -> None:
                     Spool(spool_path), transport, require_ack=True,
                     remote=remote,  # command expiry uses the wall clock
                     status_s=300,  # the server learns whether pushes are on, refusals and backlog
-                    instance=instance, salt_ids=kept, guard=guard)
+                    instance=instance, salt_ids=kept, guard=guard, options=options)
     node.start()
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     sim_now = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)

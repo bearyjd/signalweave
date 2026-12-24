@@ -1,6 +1,7 @@
 """Install and look after a SignalWeave node on a Raspberry Pi, from the server's checkout, over SSH.
 
     python3 scripts/pi_deploy.py --host user@pi --node porch              # install, or update to this checkout
+    python3 scripts/pi_deploy.py add --host user@pi --node porch          # a new Pi: the server's account, then install
     python3 scripts/pi_deploy.py check --host user@pi --node porch        # is everything ready? changes nothing
     python3 scripts/pi_deploy.py status --host user@pi
     python3 scripts/pi_deploy.py logs --host user@pi --follow
@@ -145,9 +146,34 @@ tar xzf - --no-same-owner --no-same-permissions
     return code
 
 
+def add_account(args) -> None:
+    """The account of a new node on this server, if it has none: what INSTALL.md says to do by hand. That restarts the
+    server's stack for a moment, so ask first whether the Pi answers at all."""
+    node = pi_install.check_node(args.node or "")
+    if args.credentials:
+        raise ValueError("add is for the server that runs from this folder: leave out --credentials")
+    secrets = server_settings(args.env_file).get("SW_SECRETS")
+    if not secrets:
+        raise ValueError(f"{args.env_file} is not there or names no secrets: run scripts/signalweave_init.py first")
+    if (Path(secrets) / f"{node}.password").is_file():
+        return
+    code = subprocess.run([*SSH, args.host, "true"]).returncode
+    if code:
+        raise ValueError(f"no SSH connection to {args.host}, so nothing was changed. The first time, run: ssh-copy-id "
+                         f"{args.host} (it asks for the Pi's password once)")
+    print(f"Making an account for {node} on this server.", file=sys.stderr)
+    if subprocess.run([sys.executable, str(ROOT / "scripts/signalweave_init.py"), "--env-file", str(args.env_file),
+                       "--secrets", secrets, "--node", node]).returncode:
+        raise ValueError(f"the server has made no account for {node}: see above. The Pi was not changed")
+
+
 def run(args) -> int:
     if not HOST.fullmatch(args.host):
         raise ValueError("--host takes a name or address, or user@name")
+    if args.action == "add":
+        pi_install.offers(args)  # a slip there is said before anything is changed
+        add_account(args)
+        args.action = "install"
     given = [args.action, *args.words]
     if args.node:
         given += ["--node", pi_install.check_node(args.node)]
@@ -177,6 +203,8 @@ def run(args) -> int:
             given.append("--" + name.replace("_", "-"))
     if args.credentials:
         given += ["--credentials", "credentials"]
+    for wanted in args.offer or []:
+        given += ["--offer", wanted]
     if args.action == "install":
         chosen = (args.broker, args.port, args.vision, args.python, args.wheels)
         given += ["--release", args.release or release_name(*chosen)]
@@ -189,8 +217,9 @@ def run(args) -> int:
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("action", nargs="?", default="install",
-                    choices=("install", "check", "status", "logs", "sensor", "rollback", "remove"))
-    ap.add_argument("words", nargs="*", help="for sensor: list, use <id> <type>, or remove <id>")
+                    choices=("install", "add", "check", "status", "logs", "sensor", "rollback", "remove"))
+    ap.add_argument("words", nargs="*", help="for sensor: list, use <id> <type>, remove <id>, "
+                                               "offer <id> <type> [name], or withdraw <id> <name>")
     ap.add_argument("--host", required=True, help="the Pi, as for ssh: user@address")
     ap.add_argument("--node", help="the node's id, as the server knows it")
     ap.add_argument("--broker", help="the server as the Pi reaches it (default: from the settings file)")
@@ -199,6 +228,9 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--env-file", type=Path, default=ROOT / "signalweave.env", help="the server's settings file")
     ap.add_argument("--remote-settings", action="store_true",
                     help="let the dashboard switch this node's sensors and change its camera zones")
+    ap.add_argument("--offer", action="append", metavar="SENSOR=TYPE",
+                    help="also let the dashboard choose this for the sensor, for example cam=camera,wx=absent "
+                         "(experimental; needs --remote-settings, and --vision for a camera)")
     ap.add_argument("--replace-credentials", action="store_true", help="after the server made new ones for this node")
     ap.add_argument("--server-moved", action="store_true", help="the same server has another address or port now")
     ap.add_argument("--vision", action="store_true", help="also install what a camera needs, with the detector model")
@@ -209,7 +241,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-check", action="store_true", help="install although a check says stop")
     ap.add_argument("--no-wait", action="store_true", help="do not wait until the server confirms data")
     ap.add_argument("--set", action="append", metavar="KEY=VALUE",
-                    help="for sensor use; KEY=? asks for a value that others must not see")
+                    help="for sensor use and offer; KEY=? asks for a value that others must not see")
     ap.add_argument("--discard", action="store_true", help="for remove: delete events the server never confirmed")
     ap.add_argument("--lines", type=int, default=50, help="for logs")
     ap.add_argument("--follow", action="store_true", help="for logs")

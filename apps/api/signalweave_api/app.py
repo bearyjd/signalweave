@@ -74,7 +74,7 @@ from signalweave_core.suggest import suggest, valid_grid
 from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.commands import validate_settings
+from signalweave_events.commands import ABSENT, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, NAME
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
@@ -269,6 +269,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def logout(request: Request, response: Response, who=Depends(viewer)):
         auth.logout(request.cookies.get(COOKIE, ""))
         response.delete_cookie(COOKIE, path="/")
+        return {"ok": True}
+
+    @app.post("/api/logout-everywhere")
+    def logout_everywhere(response: Response, who=Depends(viewer), c: CoreService = Depends(core)):
+        """End every session of the account that asks, on every device, this one included."""
+        ended = auth.logout_everywhere(who["name"])
+        response.delete_cookie(COOKIE, path="/")
+        c.audit(now(), "auth.signed_out_everywhere", {"user": who["name"], "sessions": ended})
         return {"ok": True}
 
     @app.get("/api/me")
@@ -583,8 +591,37 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         def enabled(n, s):  # judged on what the node last said, so a silent node does not look switched on
             return (n, s) not in state or state[n, s]["reported_state"] != "disabled"
 
+        absent = {key for key, listed in c.sensor_options().items()
+                  if any(o["option"] == ABSENT and o["chosen"] for o in listed)}
         return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s),
-                 "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items()) if n not in c.forgotten_nodes()]
+                 "enabled": enabled(n, s), **({"absent": True} if (n, s) in absent else {})}
+                for (n, s), e in sorted(latest.items()) if n not in c.forgotten_nodes()]
+
+    # -- prepared settings of a sensor, chosen by name (ADR-0031) ------------
+    @app.get("/api/sensor-options")
+    def sensor_options(who=Depends(operator), c: CoreService = Depends(core)):
+        """What the nodes offer to be chosen, by name and type. `waiting`: a change of this sensor has no answer yet."""
+        return [{"node_id": n, "sensor_id": s, "choices": listed, "waiting": c.pending_touches(n, {"options": {s: ""}})}
+                for (n, s), listed in c.sensor_options().items()]
+
+    def starts_real(c: CoreService, node: str, settings: dict) -> bool:
+        """Whether a choice in here starts a real sensor. What the node has not called simulated counts as real."""
+        simulated = {(s, o["option"]) for (n, s), listed in c.sensor_options().items() if n == node
+                     for o in listed if o["synthetic"] is True}
+        return any(choice not in simulated for choice in settings.get("options", {}).items())
+
+    def confirm_person(request: Request, who: dict, password, c: CoreService) -> None:
+        """Ask for the password again: an open session alone must not start a real sensor. One answer for a missing and
+        a wrong one, and the limit on attempts is that of the login."""
+        refused = HTTPException(403, "Not confirmed. Enter the password of your account to start a real sensor.")
+        if not isinstance(password, str) or not 0 < len(password) <= 256:
+            raise refused
+        ip = request.client.host if request.client else "?"
+        if not auth.attempt(ip, who["name"]):
+            raise HTTPException(429, "too many attempts; try again later")
+        if not auth.confirm(who["name"], password, ip):
+            c.audit(now(), "auth.confirm_failed", {"user": who["name"], "from": ip})
+            raise refused
 
     @app.get("/api/nodes")
     def nodes(who=Depends(operator), c: CoreService = Depends(core)):
@@ -616,16 +653,26 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if sensor not in reported:
                 return None
             prev.setdefault("zones", {})[sensor] = reported[sensor]
+        chosen = {s: o["option"] for (n, s), listed in c.sensor_options().items() if n == node
+                  for o in listed if o["chosen"]}
+        for sensor in settings.get("options", {}):
+            if sensor not in chosen:
+                return None
+            prev.setdefault("options", {})[sensor] = chosen[sensor]
         return None if validate_settings(prev) else prev
 
     @app.post("/api/nodes/{node}/settings/revert")
-    def revert_settings(node: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+    def revert_settings(request: Request, node: str, body: dict = Body(...), who=Depends(admin),
+                        c: CoreService = Depends(core)):
         """Put back what an applied push replaced, as a NEW command (ADR-0017): own sequence number, expiry and
-        signature; the old command is never sent again. 404 unknown, 409 with a fixed reason if it cannot."""
+        signature; the old command is never sent again. 404 unknown, 409 with a fixed reason if it cannot. A revert
+        that starts a real sensor needs the `password` (403)."""
         seq = body.get("seq")
         if not NODE_ID.fullmatch(node) or not isinstance(seq, int) or isinstance(seq, bool) or not 1 <= seq < 2**63:
             raise HTTPException(422, "node must be a node id and seq a command number")
         try:
+            if starts_real(c, node, c.replaced_by(node, seq)[1]):
+                confirm_person(request, who, body.get("password"), c)
             return {"seq": c.revert_command(node, seq, now(), who["name"]), "state": "pending", "reverts": seq}
         except Unrevertable as exc:
             raise HTTPException(404 if exc.code == "not_found" else 409, str(exc)) from None
@@ -639,10 +686,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return c.push_results()
 
     @app.post("/api/nodes/{node}/settings")
-    def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+    def push_settings(request: Request, node: str, settings: dict = Body(...), who=Depends(admin),
+                      c: CoreService = Depends(core)):
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
         Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones (409 while it is
-        not certain which it has: what is sent replaces them all)."""
+        not certain which it has: what is sent replaces them all), or choose by name what a sensor is, of what its
+        node offers (ADR-0031). A choice that starts a real sensor needs the `password`, which goes no further."""
+        password = settings.pop("password", None)
         if not NODE_ID.fullmatch(node) or not c.node_known(node):  # only ids that can hold a command key
             raise HTTPException(404, "unknown node")
         problem = validate_settings(settings)
@@ -652,6 +702,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         unknown = sorted((set(settings.get("adapters", {})) | set(settings.get("zones", {}))) - known)
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
+        if options := settings.get("options"):
+            offered = {(s, o["option"]) for (n, s), listed in c.sensor_options().items() if n == node for o in listed}
+            if not offered.issuperset(options.items()):
+                raise HTTPException(422, "the node does not offer this choice")
+            if starts_real(c, node, settings):
+                confirm_person(request, who, password, c)
         def replaced() -> dict | None:
             return previous_settings(c, node, settings, certain_zones(c, node, settings.get("zones", {})))
         try:

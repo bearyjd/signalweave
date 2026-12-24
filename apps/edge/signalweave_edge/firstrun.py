@@ -4,6 +4,8 @@
     python -m signalweave_edge.firstrun status [--config edge.toml]
     python -m signalweave_edge.firstrun remove <sensor-id> [--config edge.toml]
     python -m signalweave_edge.firstrun use <sensor-id> <adapter-type> [--set key=value ...] [--config edge.toml]
+    python -m signalweave_edge.firstrun offer <sensor-id> <adapter-type|absent> [name] [--set key=value ...]
+    python -m signalweave_edge.firstrun withdraw <sensor-id> <name>
     python -m signalweave_edge.firstrun init --profile setup.toml     # node id and real sensors, from a profile
     python -m signalweave_edge.firstrun save-profile setup.toml       # write those choices of this config to a profile
 
@@ -13,6 +15,10 @@ another type, keeping its id, so nothing else has to be edited; the previous fil
 here opens a device or a network connection: the new adapter is only tried when the node starts. Restart the node
 afterwards. `use <id> sim-<kind>` goes back. There is no real weather adapter: `remove wx` drops the simulated
 weather sensor, which is the only way to reach a first-run state with real sensors alone.
+
+`offer` prepares a second set of settings for a sensor, which an admin can then choose by name in the dashboard
+(ADR-0031, experimental; the node needs a command key). It changes nothing by itself. `use` on such a sensor ends
+whatever was chosen in the dashboard: what is done here wins.
 """
 from __future__ import annotations
 
@@ -28,6 +34,7 @@ from typing import Any
 
 from . import setup_profile
 from .config import _registry, build_adapters, load
+from .options import KINDS, SensorOptions
 
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # what scripts/init_secrets.py allows
 SIMULATED = (("sim-gps", "gps", {}), ("sim-sdr", "sdr", {}),
@@ -174,7 +181,11 @@ def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None
     if not path.exists():
         raise FirstRunError(f"{path} does not exist. If you ran `init` with --config <path>, pass the same --config "
                             "(or set SW_EDGE_CONFIG); otherwise run `init` first")
-    out = switch(path.read_text(), sensor_id, kind, settings)
+    text = path.read_text()
+    if options(text, sensor_id):  # a choice made in the dashboard counts only for the very same settings: change them
+        had = next((a for a in tomllib.loads(text).get("adapter", []) if a.get("id") == sensor_id), {}).get("revision")
+        settings = {**settings, "revision": (had if type(had) is int else 0) + 1}
+    out = switch(text, sensor_id, kind, settings)
     tmp = path.with_name(path.name + ".check")
     tmp.write_text(out)
     try:
@@ -194,6 +205,8 @@ def remove(path: Path, sensor_id: str) -> None:
         raise FirstRunError(f"{path} does not exist. If you ran `init` with --config <path>, pass the same --config "
                             "(or set SW_EDGE_CONFIG); otherwise run `init` first")
     out = drop(path.read_text(), sensor_id)
+    for option in options(out, sensor_id):
+        out = drop_option(out, sensor_id, option["name"])
     if not sensors(out):  # without any, the node would start the simulated ones it has built in
         raise FirstRunError(f"{sensor_id} is the only sensor of this node: switch it to another type, or stop the node")
     tmp = path.with_name(path.name + ".check")
@@ -205,6 +218,60 @@ def remove(path: Path, sensor_id: str) -> None:
     finally:
         tmp.unlink()
     _write(path, out, backup=True)
+
+
+def options(text: str, sensor_id: str | None = None) -> list[dict[str, Any]]:
+    """The [[option]] blocks, of one sensor or of all."""
+    found = tomllib.loads(text).get("option", [])
+    return [o for o in (found if isinstance(found, list) else []) if isinstance(o, dict)
+            and isinstance(o.get("name"), str) and sensor_id in (None, o.get("sensor"))]
+
+
+def drop_option(text: str, sensor_id: str, name: str) -> str:
+    before = tomllib.loads(text)
+    parts = re.split(r"(?m)^(?=\[)", text)
+    for i, part in enumerate(parts):
+        if not part.startswith("[[option]]"):
+            continue
+        out = "".join(parts[:i] + parts[i + 1:])
+        with contextlib.suppress(tomllib.TOMLDecodeError):
+            left = [o for o in before["option"] if (o.get("sensor"), o.get("name")) != (sensor_id, name)]
+            after = tomllib.loads(out)
+            if after == {**{k: v for k, v in before.items() if k != "option"}, **({"option": left} if left else {})}:
+                return out
+    raise FirstRunError(f"{sensor_id} has no option {name!r} that can be taken out; edit the file by hand")
+
+
+def offer(path: Path, sensor_id: str, kind: str, name: str | None, settings: dict[str, Any]) -> str:
+    """Prepare another set of settings for a sensor, for the dashboard to choose by name. Returns the name."""
+    text, name = path.read_text(), name or kind
+    installed = next((a for a in tomllib.loads(text).get("adapter", []) if a.get("id") == sensor_id), None)
+    if installed is None:
+        raise FirstRunError(f"no sensor {sensor_id!r}; the file has: "
+                            + (", ".join(str(s["id"]) for s in sensors(text)) or "none"))
+    if any(o["name"] == name for o in options(text, sensor_id)):
+        text = drop_option(text, sensor_id, name)
+    given: dict[str, Any] = {"sensor": sensor_id, "name": name}
+    if kind != "absent":
+        keep = {k: installed[k] for k in ("zones", "masks") if k in installed} if KINDS.get(kind) == "camera" else {}
+        # a position only if it is asked for here: nobody in front of the dashboard could tell that it is sent
+        place = {"position": False} if KINDS.get(kind) == "gps" else {}
+        given |= {"type": kind, **PRESETS.get(kind, {}), **keep, **place, **settings}
+    elif settings or name != "absent":
+        raise FirstRunError("absent takes no name and no settings")
+    out = text.rstrip("\n") + "\n\n[[option]]\n" + "".join(f"{k} = {fmt(v)}\n" for k, v in given.items())
+    tmp = path.with_name(path.name + ".check")
+    tmp.write_text(out)
+    try:
+        cfg = load(str(tmp), {})
+        cfg.options = [o for o in cfg.options if isinstance(o, dict) and o.get("sensor") == sensor_id]
+        SensorOptions(cfg, strict=True)  # opens no device
+    except (ValueError, KeyError, TypeError) as exc:
+        raise FirstRunError(f"the node would not accept the result ({exc}); nothing was changed") from None
+    finally:
+        tmp.unlink()
+    _write(path, out, backup=True)
+    return name
 
 
 # profile sensor id -> the real adapter type (its settings are the presets, as with `use`); weather has none
@@ -294,6 +361,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("sensor_id")
     p.add_argument("adapter_type")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a setting (JSON or text)")
+    p = sub.add_parser("offer", parents=[shared], help="prepare settings that the dashboard may choose by name")
+    p.add_argument("sensor_id")
+    p.add_argument("adapter_type", help="or `absent`, for a simulated sensor: that there is none")
+    p.add_argument("name", nargs="?", help="what the dashboard calls it (default: the type)")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a setting (JSON or text)")
+    p = sub.add_parser("withdraw", parents=[shared], help="take a prepared choice back")
+    p.add_argument("sensor_id")
+    p.add_argument("name")
     a = ap.parse_args(argv)
     path = Path(a.config)
     try:
@@ -318,12 +393,23 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "use":
             use(path, a.sensor_id, a.adapter_type, dict(parse_setting(s) for s in a.set))
             print(f"{a.sensor_id} is now {a.adapter_type}. Restart the node to apply it (old file: {path}.bak).")
+        elif a.cmd == "offer":
+            name = offer(path, a.sensor_id, a.adapter_type, a.name, dict(parse_setting(s) for s in a.set))
+            print(f"{name} can be chosen for {a.sensor_id} in the dashboard once the node was restarted "
+                  f"(old file: {path}.bak).")
+        elif a.cmd == "withdraw":
+            _write(path, drop_option(path.read_text(), a.sensor_id, a.name), backup=True)
+            print(f"{a.name} is no longer offered for {a.sensor_id}. Restart the node to apply it "
+                  f"(old file: {path}.bak).")
         elif a.cmd == "remove":
             remove(path, a.sensor_id)
             print(f"{a.sensor_id} is removed. Restart the node to apply it (old file: {path}.bak).")
         else:
-            for s in sensors(path.read_text()):
+            text = path.read_text()
+            for s in sensors(text):
                 print(f"{s['id']:<12} {s['type']:<12} {'SIMULATED' if s['simulated'] else 'real'}")
+                for o in options(text, s["id"]):
+                    print(f"{'':<12} the dashboard may choose {o['name']} ({o.get('type', 'no sensor')})")
     except (FirstRunError, setup_profile.ProfileError, OSError, tomllib.TOMLDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

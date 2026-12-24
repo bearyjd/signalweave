@@ -243,7 +243,8 @@ def test_near_valid_history_queries(master, tmp_path):
         check_response(r, f"GET /api/history {q!r:.300}", took)
         if r.status_code == 200:
             answered += 1
-            assert not any(e["event_type"].startswith(("presence.", "sensor.zones", "sensor.adapter", "node."))
+            assert not any(e["event_type"].startswith(("presence.", "sensor.zones", "sensor.adapter", "sensor.option",
+                                                        "node."))
                            for e in r.json()["events"]), q
     assert answered >= CALLS
 

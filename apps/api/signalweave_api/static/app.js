@@ -559,8 +559,8 @@ async function refreshFirstRun() {
 }
 
 // ---- setup checklist ---------------------------------------------------------------------------------------------
-// What is left to set up, for an admin, as the server finds it in its stored data. It only shows: each step is done
-// elsewhere, by the person. Once everything is done it goes away and is not asked for again during this sign-in.
+// What is left to set up, for an admin, as the server finds it in its stored data. Each step is done by the person,
+// elsewhere, or with a button for a choice that the node offers (options.js). Once everything is done it goes away and is not asked for again during this sign-in.
 let setupList = null, setupGen = 0;
 async function refreshSetup() {
   if (me?.role !== "admin" || setupList?.complete) return;
@@ -587,6 +587,7 @@ function drawSetup() {
   }));
   $("#setupnext").replaceChildren(...(next ? [el("p", `Next: ${next.text}`)] : []));
   if (next?.command) $("#setupnext").append(el("pre", next.command));
+  if (next?.choose) $("#setupnext").append(...setupChoices(next.choose));
   if (Object.hasOwn(TABS, next?.view || "")) {
     const place = { real_sensor: "#adapters", zones: "#zonecard", walk_test: "#zonecard", retention: "#privacycontrols", simulated_data: "#data" }[next.step];
     const b = el("button", "Take me there", "quiet"); b.type = "button";
@@ -988,8 +989,8 @@ async function admin() {
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
-  const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
-    api("/api/nodes")]);
+  const [storage, days, adapters, nodes, options] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
+    api("/api/nodes"), api("/api/sensor-options")]);
   const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
     api("/api/nodes/forgotten")]);
   if (n !== adminGen) throw new Superseded();
@@ -1028,8 +1029,9 @@ async function admin() {
   table($("#adapters"), head, adapters.map((a) => {
     const off = !a.enabled;
     const row = [a.node_id, a.sensor_id, a.adapter, a.version, dataCell(a.synthetic), a.requires_hardware ? "needed" : "no",
-      stateCell(a.state)];
-    if (me.role === "admin") {
+      a.absent ? el("td", "no sensor", "muted") : stateCell(a.state)];
+    if (me.role === "admin" && a.absent) row.push("");
+    else if (me.role === "admin") {
       const b = el("button", off ? "Enable" : "Disable", off ? "" : "quiet"); b.type = "button";
       b.onclick = () => setAdapter(a, off);
       const td = el("td"); td.append(b); row.push(td);
@@ -1037,6 +1039,7 @@ async function admin() {
     return row;
   }), nodes.length ? "No sensor's description is stored: none was sent yet, or it was deleted or has expired. A running node describes its sensors again within an hour, and when it starts."
     : "No node has reported yet, so no sensor is known.");
+  drawOptions(options);
   drawCommandTables(nodes, commands, pushes);
   clearTimeout(poll);
   if (commands.some((c) => c.state === "pending")) poll = setTimeout(pollPending, 3000);
@@ -1124,7 +1127,8 @@ function drawCommandTables(nodes, commands, pushes) {
     return `pending ${Math.round(c.waiting_s / 60)} min: no answer (${n?.reported ? "the node reports pushes on" : "node offline, or its settings pushes are off"})`;
   };
   const change = (s) => [...Object.entries(s.adapters || {}).map(([k, v]) => `${k}: ${v.enabled ? "on" : "off"}`),
-    ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`)].join("; ");
+    ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`),
+    ...Object.entries(s.options || {}).map(([k, v]) => `${k}: use ${v}`)].join("; ");
   const resultClass = (r) => (r === "applied" ? "good" : r === "no_answer" ? "muted" : "bad");
   const detail = (c) => pendingText(c) || (c.reason ? `${c.result_text} (${c.reason.replaceAll("_", " ")})` : c.result_text);
   table($("#pushresults"), ["Node", "Last settings change", "Result"], pushes.map((p) => [p.node_id, when(p.issued),
@@ -1163,12 +1167,16 @@ async function pollPending() {
 
 async function revertPush(c) {
   if (!confirm(`Put back what ${c.node_id} had before change ${c.seq}? This sends a new command; it does not repeat the old one.`)) return;
-  try {
-    const out = await api(`/api/nodes/${encodeURIComponent(c.node_id)}/settings/revert`, { method: "POST",
-      body: JSON.stringify({ seq: c.seq }) });
-    $("#cmdmsg").textContent = `Revert sent (command ${out.seq}); waiting for the node.`;
-  } catch (e) { if (!(e instanceof SignedOut)) $("#cmdmsg").textContent = e.message; }
-  load("Admin");
+  const send = (more) => api(`/api/nodes/${encodeURIComponent(c.node_id)}/settings/revert`, { method: "POST",
+    body: JSON.stringify({ seq: c.seq, ...more }) });
+  const sent = (out) => { $("#cmdmsg").textContent = `Revert sent (command ${out.seq}); waiting for the node.`; load("Admin"); };
+  try { sent(await send({})); }
+  catch (e) {
+    if (e instanceof SignedOut) return;
+    if (e.status === 403 && c.settings.options) { askFirst(`Put back what ${c.node_id} had?`, "This starts a real sensor.", "Put it back", true, send, sent); return; }
+    $("#cmdmsg").textContent = e.message;
+    load("Admin");
+  }
 }
 
 async function setAdapter(a, enable) {
@@ -1176,9 +1184,7 @@ async function setAdapter(a, enable) {
   try {
     const out = await api(`/api/nodes/${encodeURIComponent(a.node_id)}/settings`, { method: "POST",
       body: JSON.stringify({ adapters: { [a.sensor_id]: { enabled: enable } } }) });
-    $("#cmdmsg").textContent = out.pushes === "off"
-      ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
-      : `Sent (command ${out.seq}); waiting for the node.`;
+    $("#cmdmsg").textContent = sentText(out);
   } catch (e) { if (!(e instanceof SignedOut)) $("#cmdmsg").textContent = e.message; }
   load("Admin");
 }
@@ -1503,6 +1509,7 @@ for (const format of ["csv", "jsonl"]) {
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
 function forget(keepAddress) {
   forgetFirstRun();
+  forgetOptions();
   forgetPlaces(keepAddress);
   resetAlerts();
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
@@ -1564,11 +1571,11 @@ $("#login").onsubmit = async (ev) => {
   } catch (e) { $("#loginerror").textContent = e.message; }
   finally { button.disabled = false; }
 };
-$("#logout").onclick = async () => {
+async function signOut(path, more = "") {
   let failed = false;
   try {
     // the time limit is for a server that never answers: the page must not stay filled while it hangs
-    await api("/api/logout", { method: "POST", signal: AbortSignal.timeout(10000) });
+    await api(path, { method: "POST", signal: AbortSignal.timeout(10000) });
   } catch (e) {
     if (e instanceof SignedOut) return;  // the sign-in form is already up
     failed = true;
@@ -1577,7 +1584,11 @@ $("#logout").onclick = async () => {
   // the session cookie is HttpOnly, so this page cannot drop it itself
   $("#loginerror").textContent = failed
     ? "This page was cleared, but the server could not end the session: reloading may sign you back in. Sign in and out again later."
-    : "";
+    : more;
+}
+$("#logout").onclick = () => signOut("/api/logout");
+$("#logouteverywhere").onclick = () => {
+  if (confirm("Sign out on every device, this one included?")) signOut("/api/logout-everywhere", "Signed out on every device.");
 };
 // Both ways to keep data for less time, the days per category and the level, ask first what the next sweep would delete,
 // by its own rule, and send that count back with the confirmation; the server refuses anything else. `what` opens the

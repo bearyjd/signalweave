@@ -73,17 +73,24 @@ class AuthStore:
         finally:
             db.close()
 
-    def login(self, name: str, password: str, ip: str) -> str | None:
-        """Return a session token, or None. Call attempt() first."""
+    def confirm(self, name: str, password: str, ip: str) -> bool:
+        """Whether this is the account's password. Call attempt() first: the limit is shared with the login."""
         with self._db() as db:
             row = db.execute("SELECT salt, hash FROM users WHERE name=?", (name,)).fetchone()
         salt, expected = row if row else (b"\0" * 16, b"")  # same work for unknown users
         if not hmac.compare_digest(_hash(password, salt), expected):
-            return None
-        token = secrets.token_urlsafe(32)
+            return False
         with self._db() as db:
             db.execute("DELETE FROM failures WHERE key=?", (_name_key(ip, name),))
             db.execute("DELETE FROM failures WHERE rowid=(SELECT rowid FROM failures WHERE key=? LIMIT 1)", (ip,))
+        return True
+
+    def login(self, name: str, password: str, ip: str) -> str | None:
+        """Return a session token, or None. Call attempt() first."""
+        if not self.confirm(name, password, ip):
+            return None
+        token = secrets.token_urlsafe(32)
+        with self._db() as db:
             db.execute("DELETE FROM sessions WHERE expires<?", (time.time(),))
             db.execute("INSERT INTO sessions VALUES (?,?,?)",
                        (hashlib.sha256(token.encode()).hexdigest(), name, time.time() + SESSION_S))
@@ -100,3 +107,8 @@ class AuthStore:
     def logout(self, token: str) -> None:
         with self._db() as db:
             db.execute("DELETE FROM sessions WHERE token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),))
+
+    def logout_everywhere(self, name: str) -> int:
+        """End every session of this account, the one that asks included. Returns how many there were."""
+        with self._db() as db:
+            return db.execute("DELETE FROM sessions WHERE name=?", (name,)).rowcount

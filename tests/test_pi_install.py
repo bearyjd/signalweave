@@ -760,3 +760,158 @@ def test_looking_after_a_node_sends_no_secret(installer, monkeypatch):
         parsed = pi.parser().parse_intermixed_args(given)
         assert parsed.action == words[0] and parsed.discard == (words[0] == "remove")
         assert parsed.words == ([] if words[0] != "sensor" else words[1:4])
+
+
+# -- choices for the dashboard (ADR-0031) --------------------------------------------------------------
+def with_key(args):
+    (args.credentials / "sample.key").write_text("k" * 64)
+    args.vision, args.stage_only = True, False
+    return args
+
+
+def blocks(root):
+    import tomllib
+    return tomllib.loads((root / "edge.toml").read_text()).get("option", [])
+
+
+def test_nothing_is_offered_unless_it_is_asked_for(installer):
+    pi, args, root, calls = installer
+    pi.install(with_key(args))
+    assert "option" not in (root / "edge.toml").read_text() and pi.status(root, "sample", "x")["offers"] == []
+
+
+def test_offer_prepares_choices_and_starts_none_of_them(installer):
+    pi, args, root, calls = installer
+    with_key(args).offer = ["cam=camera,gps=gpsd", "wx=absent"]
+    pi.install(args)
+    cam, gps, wx = blocks(root)
+    assert (cam["sensor"], cam["name"], cam["detector"], cam["model"]) == ("cam", "camera", "yolox",
+                                                                           "models/yolox_nano.onnx")
+    assert gps["position"] is False and wx == {"sensor": "wx", "name": "absent"}
+    assert [s["type"] for s in pi.configured(root)] == ["sim-gps", "sim-sdr", "sim-vision", "sim-weather"]
+    # one that is there was perhaps edited: a later install leaves it
+    text = (root / "edge.toml").read_text().replace("source = 0", 'source = "rtsp://me:hunter2@cam"')
+    (root / "edge.toml").write_text(text)
+    args.release, args.offer = "v2", ["cam=camera,sdr=sdr"]
+    pi.install(args)
+    assert (root / "edge.toml").read_text().startswith(text.rstrip()) and len(blocks(root)) == 4
+    args.action = "status"
+    said = pi.describe(pi.install(args))
+    assert "cam: camera (camera)" in said and "wx: absent (no sensor)" in said and "hunter2" not in said
+    args.action, args.vision, args.release = "install", False, "v3"
+    args.offer, args.python = [], None
+    with pytest.raises(ValueError, match="this node has a camera"):  # or the choice would lapse for want of a package
+        pi.install(args)
+
+
+@pytest.mark.parametrize("offer, change, why", [
+    (["cam"], {}, "--offer takes"), (["cam=isolated"], {}, "--offer takes"), (["cam=rtsp://x"], {}, "--offer takes"),
+    (["gps=gpsd"], {"credentials_key": False}, "needs --remote-settings"),
+    (["cam=camera"], {"vision": False}, "needs --vision"), (["gps=gpsd"], {"stage_only": True}, "--stage-only"),
+    (["gps=camera"], {}, "gps=camera"), (["nose=gpsd"], {}, "nose=gpsd")])
+def test_an_offer_that_cannot_be_kept_leaves_the_node_as_it_was(installer, offer, change, why):
+    pi, args, root, calls = installer
+    pi.install(with_key(args))
+    before = (root / "edge.toml").read_bytes()
+    args.release, args.offer = "v2", offer
+    if not change.pop("credentials_key", True):
+        (args.credentials / "sample.key").unlink()
+        (root / "command.key").unlink()
+    vars(args).update(change)
+    with pytest.raises(ValueError, match=why):
+        pi.install(args)
+    assert (root / "edge.toml").read_bytes() == before and pi.selected(root, "current") == "v1"
+
+
+def test_a_failed_start_takes_the_new_offers_back(installer, monkeypatch):
+    pi, args, root, calls = installer
+    pi.install(with_key(args))
+    before = (root / "edge.toml").read_bytes()
+    args.release, args.offer = "v2", ["gps=gpsd"]
+    real, failed = pi.restart, []
+
+    def restart(service):
+        if not failed:
+            failed.append(1)
+            raise subprocess.CalledProcessError(1, "systemctl")
+        real(service)
+    monkeypatch.setattr(pi, "restart", restart)
+    with pytest.raises(subprocess.CalledProcessError):
+        pi.install(args)
+    assert (root / "edge.toml").read_bytes() == before
+
+
+def test_offer_and_withdraw_later_and_what_status_and_rollback_say(installer):
+    pi, args, root, calls = installer
+    pi.install(with_key(args))
+    args.action = "sensor"
+    args.words, args.set = ["offer", "gps", "gpsd", "roof"], ["port=2948"]
+    assert "roof can be chosen for gps now" in pi.install(args)["text"] and blocks(root)[0]["port"] == 2948
+    args.words, args.set = ["withdraw", "gps", "roof"], None
+    assert pi.install(args)["works"] and not blocks(root)
+    args.words = ["withdraw", "gps", "roof"]
+    with pytest.raises(ValueError, match="no option 'roof'"):
+        pi.install(args)
+    (root / "remote.json").write_text(json.dumps({"options": {
+        "sample-gps": {"name": "gpsd", "digest": "0" * 64, "state": "fallback"}}}))
+    args.action = "status"
+    assert "gps: gpsd (given up: the node kept crashing), in the dashboard" in pi.describe(pi.install(args))
+    args.action, args.release = "install", "v2"
+    pi.install(args)
+    v1 = root / "releases/v1"
+    (v1 / pi.OPTIONS).unlink()  # a version from before ADR-0031, which only said that its settings are fine
+    (v1 / "apps/edge/signalweave_edge/config.py").write_text(
+        "def load(*a):\n    from types import SimpleNamespace as N\n"
+        "    return N(node_id='sample', clock='real', profile='production')\ndef build_adapters(cfg): pass\n")
+    (v1 / "apps/edge/signalweave_edge/main.py").write_text("main = None\n")
+    (v1 / "apps/edge/signalweave_edge/__init__.py").write_text("")
+    record = json.loads((v1 / "runtime.json").read_text())
+    record["source"] = pi.source_digest(v1, pi.source_files(v1))
+    (v1 / "runtime.json").write_text(json.dumps(record))
+    args.action = "rollback"
+    got = pi.install(args)
+    assert got["release"] == "v1" and "does not know what was chosen" in pi.said("rollback", got)
+    args.action, args.words = "sensor", ["offer", "gps", "gpsd"]
+    with pytest.raises(ValueError, match="Update the node first"):
+        pi.install(args)
+
+
+def test_deploy_passes_offers_on(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    env = tmp_path / "sw.env"
+    env.write_text(f"SW_HOSTNAME=server.lan\nSW_SECRETS={args.credentials}\n")
+    given, _ = deploy(monkeypatch, "--node", "sample", "--env-file", str(env), "--offer", "gps=gpsd,wx=absent")
+    assert pi.offers(pi.parser().parse_intermixed_args(given)) == [("gps", "gpsd"), ("wx", "absent")]
+
+
+def test_add_makes_the_account_only_if_there_is_none_and_the_pi_answers(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    import pi_deploy
+    env = tmp_path / "sw.env"
+    env.write_text(f"SW_HOSTNAME=server.lan\nSW_SECRETS={args.credentials}\n")
+    ran, answers = [], {"ssh": 0}
+
+    def run(command, **kw):
+        ran.append(command)
+        if command[0] != "ssh" and command[1].endswith("signalweave_init.py"):
+            (args.credentials / f"{command[-1]}.password").write_text("new")
+        return subprocess.CompletedProcess(command, answers["ssh"] if command[0] == "ssh" else 0)
+    monkeypatch.setattr(pi_deploy.subprocess, "run", run)
+    words = ("add", "--env-file", str(env))
+    assert deploy(monkeypatch, *words, "--node", "sample")[0][0] == "install" and not ran  # it has one
+    answers["ssh"] = 255
+    with pytest.raises(ValueError, match="nothing was changed"):
+        deploy(monkeypatch, *words, "--node", "garden")
+    assert len(ran) == 1 and not (args.credentials / "garden.password").exists()
+    answers["ssh"] = 0
+    assert deploy(monkeypatch, *words, "--node", "garden")[0][:1] == ["install"]
+    assert ran[-1][1:] == [str(pi_deploy.ROOT / "scripts/signalweave_init.py"), "--env-file", str(env), "--secrets",
+                           str(args.credentials), "--node", "garden"]
+    count = len(ran)
+    for bad in (("--node", "../x"), (), ("--node", "new", "--offer", "cam=x")):
+        with pytest.raises(ValueError):
+            deploy(monkeypatch, *words, *bad)
+    env.unlink()
+    with pytest.raises(ValueError, match="signalweave_init.py first"):
+        deploy(monkeypatch, *words, "--node", "new")
+    assert len(ran) == count

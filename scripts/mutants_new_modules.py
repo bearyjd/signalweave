@@ -117,12 +117,29 @@ TARGETS: dict[str, Target] = {
                            "turned_away_since")),
     "storagewatch": Target("apps/core/signalweave_core/storagewatch.py",
                            ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
+    "options": Target("apps/edge/signalweave_edge/options.py", ("tests/test_sensor_options.py",)),
+    "options_node": Target("apps/edge/signalweave_edge/node.py", ("tests/test_sensor_options.py",),
+                           ("_restore_choices", "_save_state", "_put", "_swap", "_keep_what_works", "_offers",
+                            "_save_choices", "_restore_zones", "_known_sensors")),
+    "options_state": Target("apps/edge/signalweave_edge/remote.py",
+                            ("tests/test_sensor_options.py", "tests/test_remote_settings.py"),
+                            ("_choices", "_zones_of", "running", "zones_of", "set_zones")),
+    "options_core": Target("apps/core/signalweave_core/service.py",
+                           ("tests/test_sensor_options.py", "tests/test_sensor_options_api.py",
+                            "tests/test_push_results.py"),
+                           ("sensor_options", "replaced_by")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "options:SensorOptions.__init__:const:0#1": "main.py always gives it; the default is for tests",
+    "options:SensorOptions.__init__:const:1#1": "the number of the block in a log line",
+    "options_node:EdgeNode._save_state:ret:return False#1": "None is as false",
+    "options_node:EdgeNode._save_choices:ret:return False#1": "None is as false",
+    "options_node:EdgeNode._swap:drop:self._not_ready.discard(sensor)#1": "whether one log line is written again",
+    "options_node:EdgeNode._swap:swap:self._not_ready.discard(sensor)#1": "whether one log line is written again",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":
         "newer Pythons check it in urlsplit already",
     "delivery:_plain:ret:return ip#1":

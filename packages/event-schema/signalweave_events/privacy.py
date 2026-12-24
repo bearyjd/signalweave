@@ -57,6 +57,9 @@ ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", 
 SPOOL_STATES = frozenset({"ok", "full", "unwritable", "damaged"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 
+# what a sensor can be prepared as (`sensor.option`, ADR-0031): never a plugin, nor the sensor of enrolled devices
+OPTION_TYPES = frozenset({"camera", "gpsd", "sdr", "sim-vision", "sim-gps", "sim-sdr", "sim-weather"})
+
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
 _VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
 _ANIMAL = {**_TRACKED, "category": ANIMALS}
@@ -86,6 +89,9 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "sensor.adapter": {"adapter": LABEL, "version": VERSION, "synthetic": BOOL, "requires_hardware": BOOL,
                        "timestamp_precision_ms": NUM, "vision_events": BOOL, "vehicle_events": BOOL},
     "sensor.zones": {"polygon": NUMS},
+    # one per choice that the node offers for this sensor (ADR-0031): its name and type, never its settings.
+    # `adapter` is null for "absent" (no sensor)
+    "sensor.option": {"option": LABEL, "adapter": OPTION_TYPES, "synthetic": BOOL, "chosen": BOOL, "fallback": BOOL},
     # the node's answer to a settings command from the server (ADR-0010)
     "node.command": {"seq": NUM, "result": frozenset({"applied", "rejected"}),
                      "reason": frozenset({"invalid_setting", "unsupported", "expired", "failed"})},
@@ -111,6 +117,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "sensor.health": ("state",),
     "sensor.adapter": ("adapter", "synthetic"),
     "sensor.zones": ("polygon",),
+    "sensor.option": ("option", "synthetic", "chosen"),
     "node.command": ("seq", "result"),
     "node.status": ("remote_settings", "commands_refused"),
     **{t: ("track_id",) for t in EVENT_TYPES if t.startswith("vision.") and t != "vision.motion.detected"},

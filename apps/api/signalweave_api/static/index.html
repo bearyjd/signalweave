@@ -10,7 +10,7 @@
 <header>
   <h1>SignalWeave</h1>
   <nav id="tabs" hidden></nav>
-  <div id="who" hidden><label id="tzbox" hidden>Times in <select id="tzpick"></select></label> <span id="whoname"></span> <button id="logout" class="quiet">Sign out</button></div>
+  <div id="who" hidden><label id="tzbox" hidden>Times in <select id="tzpick"></select></label> <span id="whoname"></span> <button id="logout" class="quiet">Sign out</button> <button id="logouteverywhere" class="quiet">Sign out everywhere</button></div>
 </header>
 <div id="simbanner" class="simbanner" role="status" hidden></div>
 <div id="alertbanners" role="status"></div>
@@ -105,7 +105,7 @@
       <p id="setupcount" class="muted"></p>
       <ol id="setupsteps" aria-labelledby="setuptitle"></ol>
       <div id="setupnext"></div>
-      <p class="muted">Read from what this server has stored. Nothing here pairs a node or changes a setting. This card goes away once every step is done.</p></div>
+      <p class="muted">Read from what this server has stored. It pairs no node. A button that changes a sensor asks you first. This card goes away once every step is done.</p></div>
     <div class="card" id="maintenancetools" hidden><h2>Planned downtime</h2>
       <p><label>Taking offline on purpose: <select id="maintnode"></select></label>
         <label>for <select id="maintminutes"><option value="60">1 hour</option><option value="240" selected>4 hours</option>
@@ -220,6 +220,11 @@
       <p id="cmdmsg" class="muted"></p>
       <h3>Result of the last settings change, per node</h3><div class="scroll"><table id="pushresults" class="stack"></table></div>
       <h3>Settings sent to nodes</h3><div class="scroll tall"><table id="commands" class="stack"></table></div></div>
+    <div class="card" id="optionscard" hidden><h2>What a sensor is</h2>
+      <p class="muted">Experimental. The person who installed the node prepared these. Choosing one changes only which of them the node uses:
+        its settings stay on the node, and masks always stay. A sensor that is switched off stays off.</p>
+      <p id="optionsmsg" role="status"></p>
+      <div class="scroll"><table id="options" class="stack"></table></div></div>
     <div class="card"><h2>How long data is kept, in days</h2>
       <p class="muted">Short-term: radio spectra, household presence, and what nodes and cameras say about themselves. Standard: what the sensors measured and saw. Long-term: sensor failures. Very short-lived data comes only from the lab.</p>
       <form id="retention" class="row"></form><p id="retentionmsg" class="muted"></p></div>
@@ -256,9 +261,19 @@
     <div class="card"><h2>Profile</h2><p id="lab"></p></div>
   </section>
 </main>
+<dialog id="askbox" aria-labelledby="asktitle">
+  <form id="askform">
+    <h2 id="asktitle"></h2>
+    <p id="asktext"></p>
+    <label id="askpwrow">Your password <input id="askpw" type="password" autocomplete="current-password" maxlength="256"></label>
+    <p id="askerror" class="error" role="alert"></p>
+    <p><button id="askgo"></button> <button id="askcancel" type="button" class="quiet">Cancel</button></p>
+  </form>
+</dialog>
 <script src="/static/alerts.js"></script>
 <script src="/static/places.js"></script>
 <script src="/static/names.js"></script>
+<script src="/static/options.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

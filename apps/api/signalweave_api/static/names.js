@@ -24,6 +24,7 @@ const NAMES = {
     "sensor.health": "Sensor check",
     "sensor.adapter": "Sensor description",
     "sensor.zones": "Camera zone",
+    "sensor.option": "Choice for a sensor",
     "node.command": "Answer to a settings change",
     "node.status": "Node report",
     "audit.privacy_drop": "Dropped by the privacy filter"
@@ -75,8 +76,10 @@ const NAMES = {
     "attention.maintenance_started": "Started maintenance",
     "attention.unignored": "Stopped ignoring an attention item",
     "audit.pruned": "Removed audit records past their age limit",
+    "auth.confirm_failed": "Wrong password when asked again",
     "auth.failed": "Failed sign-in",
     "auth.login": "Signed in",
+    "auth.signed_out_everywhere": "Signed out everywhere",
     "camera.removed": "Noted that a camera was removed",
     "consent.cleared": "Removed a consent deadline",
     "consent.expired": "Consent ended",
@@ -254,6 +257,15 @@ const facts = (data, skip = []) => Object.entries(data).filter(([k, v]) => !empt
 const withoutCommands = (text) => text.replace(/ \([^()]*\b(?:podman|journalctl|df)\b[^()]*\)/g, "")
   .replace(/On the server, run scripts\/\S+\.py [^.]*\./g, "An admin can renew it on the server.");
 
+// A choice for a sensor (ADR-0031) in words: {option, adapter, synthetic}.
+const SENSOR_WORDS = { camera: "real camera", gpsd: "real GPS receiver", sdr: "real radio receiver", "sim-vision": "simulated camera",
+  "sim-gps": "simulated GPS", "sim-sdr": "simulated radio", "sim-weather": "simulated weather" };
+function choiceName(o) {
+  if (o.option === "absent") return "no sensor";
+  const what = Object.hasOwn(SENSOR_WORDS, o.adapter || "") ? SENSOR_WORDS[o.adapter] : o.synthetic ? "simulated" : "real";
+  return o.option === "installed" ? `as installed (${what})` : `${o.option} (${what})`;
+}
+
 const stay = (s) => (typeof s === "number" ? `stayed ${s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`}` : "");
 const joined = (...parts) => parts.filter(Boolean).join(", ");
 const known = (word) => (word && word !== "unknown" ? word : "");
@@ -272,6 +284,7 @@ const SAY = {
   "sensor.health": (m) => joined(plainName("state", m.state), m.started && "just started", m.error && `error ${m.error}`),
   "sensor.adapter": (m) => joined(`${m.adapter}${m.version ? ` ${m.version}` : ""}`, m.synthetic ? "simulated" : "real"),
   "sensor.zones": (m) => `${m.polygon.length / 2} corners`,
+  "sensor.option": (m) => joined(choiceName(m), m.chosen && "in use", m.fallback && "given up"),
   "node.command": (m) => joined(`change ${m.seq}: ${m.result === "applied" ? "applied" : "refused"}`, m.reason && spaced(m.reason)),
   "audit.privacy_drop": (m) => joined(plainName("drop", m.reason), m.dropped_event_type && eventName(m.dropped_event_type)),
 };

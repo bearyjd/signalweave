@@ -1016,3 +1016,13 @@
 - [ ] Remove shell commands from `/api/attention` for non-admins on the server, as the digest and progress routes do. Today only the page hides them.
 - [ ] The checklist step "a real sensor has reported" opens again once every real reading and working report has expired or was deleted.
 - [ ] Owner decision: typed display names for nodes, sensors and zones.
+
+### Choose a prepared sensor in the dashboard (2026-12-24, branch `feat/sensor-options`, experimental, ADR-0031)
+- [x] `[[option]]` blocks, `sensor.option` events, commands that carry only names, `GET /api/sensor-options`, a card in Admin, buttons in the setup
+  checklist, the password again for a real sensor, "Sign out everywhere", `--offer`, `sensor offer` and `sensor withdraw`, `pi_deploy.py add`.
+- [ ] Try it on a Raspberry Pi with a GPS, a radio and a camera: each choice, back again, the device unplugged, power cut during a choice, a driver
+  that takes the process down. Until then it stays experimental.
+- [ ] A crash loop caused by something else while a choice is on trial also ends the choice: the restart guard cannot tell what crashed.
+- [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
+- [ ] `pi_deploy.py add` works for a server with the usual project name only.
+- [ ] Not built: versions of a node chosen from the dashboard, and the server's own updates (ROADMAP.md, item 3).
