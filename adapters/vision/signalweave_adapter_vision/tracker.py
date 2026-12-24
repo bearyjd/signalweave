@@ -33,6 +33,12 @@ def _gone(a, b) -> tuple[float, float]:
     return (b[0] + b[2] - a[0] - a[2]) / 2, (b[1] + b[3] - a[1] - a[3]) / 2
 
 
+def _new(d: Detection, now: datetime, track_id: str | None = None) -> Track:
+    t = Track(d.kind, d.box, now, now, d.category, d.color, d.score, mark=(d.box, now))
+    t.origin, t.track_id = t.foot, track_id or t.track_id
+    return t
+
+
 def _in_boxes(way, box) -> tuple[float, float]:
     """A way in widths and heights of a box, or height would outweigh width."""
     return way[0] / (box[2] - box[0]), way[1] / (box[3] - box[1])
@@ -62,7 +68,7 @@ class Track:
     after: Track | None = field(default=None, repr=False)  # perhaps the same object as this track: not yet known
     still: bool = field(default=False, repr=False)  # found at the last box of `after`, not where that one was going
     stayed: Track | None = field(default=None, repr=False)  # who is `after`, if this one ahead of it is not
-    seen: list[tuple[Detection, datetime]] | None = field(default=None, repr=False)  # kept while that is not known
+    seen: list[tuple[Detection, datetime]] | None = field(default=None, repr=False)  # kept till it is known; none told
 
     def ahead(self, seconds: float) -> tuple[float, float, float, float]:
         """Where the box would be by now if the object went on as before. Only for a track that has a speed."""
@@ -120,6 +126,7 @@ class Transition:
     at: datetime
     dwell_s: float | None = None
     direction: str = "stationary"
+    view: Detection | None = None  # what the track looked like then: by now it may be further on
 
 
 def direction(origin, now) -> str:
@@ -166,9 +173,8 @@ class Tracker:
         return None if hit is None else self.zones[hit].name
 
     def _confirmed(self, t: Track) -> bool:
-        """Seen `min_hits` times, over at least the minimum span, and known to be an object of its own."""
-        return (t.after is None and t.hits >= self.min_hits
-                and seconds_since(t.last_seen, t.first_seen) >= self.min_span_s)
+        """Seen `min_hits` times, over at least the minimum span."""
+        return t.hits >= self.min_hits and seconds_since(t.last_seen, t.first_seen) >= self.min_span_s
 
     def _settled_zone(self, t: Track, now: datetime) -> str | None:
         """The zone to report, after debouncing."""
@@ -223,31 +229,44 @@ class Tracker:
         return [(i, j, guess) for i, (j, guess) in pairs.items()]
 
     def _settle(self, now: datetime) -> list[Transition]:
-        """A guess becomes the track it was thought to be, as if that had been known at once, or one of its own. Then
+        """A guess becomes the track it was thought to be, or one of its own, as if that had been known at once. Then
         who stayed behind, if anybody, is the older one."""
         out: list[Transition] = []
         for t in [t for t in self.tracks if t.after]:
-            same = t.goes_on(now) if t.still or t.last_seen == now else None
-            if same is None and seconds_since(now, t.first_seen) <= GUESS_S:
+            if not t.still and seconds_since(now, t.first_seen) > GUESS_S:
+                same = False  # too late, whatever it does now
+            else:
+                same = t.goes_on(now) if t.still or t.last_seen == now else None
+            if same is None and seconds_since(now, t.last_seen) <= self.max_age_s:
                 continue
-            old, one = t.after, t if same else t.stayed
-            if one in self.tracks:
+            old, one, stayed = t.after, t if same else t.stayed, t.stayed
+            if one:
                 self.tracks.remove(one)
-                for d, at in one.seen:
-                    old.see(d, at)
-                    if at != now:  # `update` looks at this picture itself
-                        out += self._look(old, at)
+                out += self._replay(old, one.seen, now)
                 for other in self.tracks:
                     if other.after is one:
                         other.after = old
-            for x in (t, t.stayed):
+            for x in (t, stayed):
                 if x and x is not one:
-                    x.after = x.stayed = x.seen = None
+                    (first, at), *rest = x.seen
+                    vars(x).update(vars(_new(first, at, x.track_id)))
+                    out += ([] if at == now else self._look(x, at)) + self._replay(x, rest, now)
+        return out
+
+    def _replay(self, t: Track, seen: list[tuple[Detection, datetime]], now: datetime) -> list[Transition]:
+        out = []
+        for d, at in seen:
+            t.see(d, at)
+            if at != now:  # `update` looks at this picture itself
+                out += self._look(t, at)
         return out
 
     def _look(self, t: Track, now: datetime, expired: bool = False) -> list[Transition]:
-        """What there is to report of a track in one picture."""
-        out = []
+        """What there is to report of a track in one picture. Of a guess nothing: it may be another track's."""
+        out: list[Transition] = []
+        if t.seen is not None:
+            return out
+        view = Detection(t.kind, t.box, t.score, t.category, t.color)
         if expired:
             zone = None
         else:  # only frames that actually show the object count towards a zone change
@@ -256,10 +275,10 @@ class Tracker:
             if t.zone:
                 left_at = t.last_seen if expired else now
                 out.append(Transition("exited", t, t.zone, left_at,
-                                      (left_at - t.entered).total_seconds(), direction(t.origin, t.foot)))
+                                      (left_at - t.entered).total_seconds(), direction(t.origin, t.foot), view))
             if zone:
                 t.entered = now
-                out.append(Transition("entered", t, zone, now, direction=direction(t.origin, t.foot)))
+                out.append(Transition("entered", t, zone, now, None, direction(t.origin, t.foot), view))
             t.zone = zone
         t.confirmed = t.confirmed or self._confirmed(t)
         return out
@@ -274,8 +293,7 @@ class Tracker:
         new = {}
         for j, d in enumerate(detections):
             if j not in known:
-                new[j] = t = Track(d.kind, d.box, now, now, d.category, d.color, d.score, mark=(d.box, now))
-                t.origin = t.foot
+                new[j] = t = _new(d, now)
                 if j in after:
                     t.after, t.still = after[j]
                     t.speed = None if t.still else t.after.speed
@@ -298,7 +316,7 @@ class Tracker:
             if quiet == float("inf"):  # clock stepped back: restart this track's timers
                 t.last_seen, quiet = now, 0.0
                 t.entered = min(t.entered, now) if t.entered else None
-            expired = quiet > self.max_age_s and id(t) not in waiting
+            expired = quiet > self.max_age_s and id(t) not in waiting and t.seen is None
             out += self._look(t, now, expired)
             if not expired:
                 keep.append(t)

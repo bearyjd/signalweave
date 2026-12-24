@@ -2,6 +2,7 @@
 camera counts. The whole comparison is `scripts/tracker_cases.py`; a small part of it runs here."""
 import importlib.util
 import math
+import random
 import sys
 from collections import Counter
 from datetime import timedelta
@@ -27,6 +28,7 @@ sys.modules["tracker_cases"] = tc
 spec.loader.exec_module(tc)
 
 ZONE = {"name": "frame", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+HALVES = [{"name": n, "polygon": [[a, 0], [b, 0], [b, 1], [a, 1]]} for n, a, b in (("l", 0, 0.5), ("r", 0.5, 1))]
 
 
 def at(s):
@@ -124,10 +126,84 @@ def test_a_guess_is_never_reported_and_is_given_up_after_a_second_and_a_half():
     tr.update([], at(0.625))
     assert tr.update([person(0.4)], at(0.75)) == []
     guess = tr.tracks[1]
-    guess.hits = 5
+    assert tr.update([person(0.4)], at(0.76)) == tr.update([person(0.4)], at(0.77)) == []
     assert tr.update([], at(2.25)) == [] and guess.after  # not yet: 1.5 s
-    [entered] = tr.update([person(0.4)], at(2.26))
-    assert guess.after is None and entered.track is guess
+    [entered] = tr.update([], at(2.26))
+    assert guess.after is None and entered.track is guess and entered.at == at(0.77)  # with the time it had
+
+
+def test_a_guess_is_too_late_after_a_second_and_a_half_also_if_it_is_in_the_right_place():
+    pictures = [[0.1 + 0.01 * i] for i in range(17)] + [[]] * 7 + [[0.34]]
+    tr, out = Tracker(parse_zones([ZONE])), []
+    for i, xs in enumerate(pictures):
+        out += tr.update([person(x - 0.05) for x in xs], at(i / 8))
+    for i in range(1, 13):
+        out += tr.update([], at(3 + i / 8))
+    for i in range(21):
+        out += tr.update([person(0.405 - 0.05)], at(4.6 + i / 8))
+    out += tr.update([], at(20))
+    assert [m.action for m in out] == ["entered", "entered", "exited", "exited"]
+    assert out[0].track is out[2].track is not out[1].track and out[2].dwell_s == 0.125
+
+
+@pytest.mark.parametrize("period", [0, 0.5, 1])
+def test_who_stayed_behind_tells_nothing_until_he_is_known_to_be_the_older_one(period):
+    pictures = [*steps(0.1, 0.025, 17), *[[]] * 3, [0.6], *[[0.5]] * 19]
+    said, tracks = told(pictures, hit_period_s=period)
+    assert [a for a, *_ in said] == ["entered", "exited"] and tracks == 1 and said[1][2] == 4.875
+
+
+@pytest.mark.parametrize("period", [0, 0.5, 1])
+def test_every_entry_has_one_exit_of_the_same_track(period):
+    """Whatever is seen, as long as the clock runs on. And a track is told of only in the order of time."""
+    guesses = 0
+    for seed in range(250):
+        r = random.Random(f"{period}/{seed}")
+        fps, zones = r.choice((1, 2, 5, 8, 15, 30)), [ZONE] if seed % 2 else HALVES
+        tr, inside, last = Tracker(parse_zones(zones), hit_period_s=period), {}, {}
+        movers = [(r.uniform(0, 5), r.uniform(0, 0.9), r.choice((0, 0, 0.1, 0.3, 0.6)), r.choice((-1, 1)))
+                  for _ in range(r.randint(1, 5))]
+        lost, t = r.choice((0, 0.1, 0.4)), 0.0
+        for i in range(12 * fps + 2):
+            t += r.uniform(0.7, 1.3) / fps if i < 12 * fps else 30
+            seen = [person(x + way * speed * (t - start) % 0.9 + r.gauss(0, 0.005)) for start, x, speed, way in movers
+                    if start <= t < start + 6 and r.random() > lost]
+            if r.random() < 0.1:
+                seen.append(person(r.uniform(0, 0.9)))
+            told_now = tr.update(seen if i < 12 * fps else [], at(t))
+            guesses += sum(x.after is not None for x in tr.tracks)
+            for m in told_now:
+                key = m.track.track_id
+                assert m.at >= last.get(key, m.at) and m.at <= at(t), seed
+                last[key] = m.at
+                if m.action == "entered":
+                    assert key not in inside, seed
+                    inside[key] = m.zone, m.at
+                else:
+                    zone, since = inside.pop(key)
+                    assert zone == m.zone and m.dwell_s == (m.at - since).total_seconds() >= 0, seed
+        assert not inside and not tr.tracks, seed
+    assert guesses > 500
+
+
+def test_an_event_shows_what_the_track_looked_like_then():
+    """The first box in the middle of the way, the later ones bigger, surer and of another colour."""
+    camera = CameraAdapter("cam", "node", {"source": "x"})
+    for kind in ("motion", "vehicle"):
+        tr = Tracker(parse_zones([ZONE]))
+        for i in range(13):
+            tr.update([Detection(kind, (0.15 + 0.02 * i, 0.4, 0.25 + 0.02 * i, 0.9), 0.5, "car", "red")], at(i / 8))
+        out = []
+        for i in range(20, 29):
+            late = i > 20
+            box = (0.39, 0.1 if late else 0.4, 0.49, 0.9)
+            out += tr.update([Detection(kind, box, 0.9 if late else 0.6, "van" if late else "car",
+                                        "blue" if late else "red")], at(i / 8))
+        [entered] = out
+        event = camera._event(entered)
+        assert entered.at == at(2.5) and event.confidence == 0.6
+        assert event.metadata["area_fraction"] == 0.05 if kind == "motion" else (
+            (event.metadata["category"], event.metadata["color"]) == ("car", "red"))
 
 
 def test_a_guess_is_judged_after_a_quarter_of_a_box_and_by_half_of_the_way():
@@ -141,9 +217,9 @@ def test_a_guess_is_judged_after_a_quarter_of_a_box_and_by_half_of_the_way():
         None, None, True, False]
 
 
-def told(centres, zones=(ZONE,)):
+def told(centres, zones=(ZONE,), **kw):
     """What is reported of these pictures at 8 a second (the middles of all boxes, 0.1 wide) and of 8 s without any."""
-    tr, out = Tracker(parse_zones(list(zones))), []
+    tr, out = Tracker(parse_zones(list(zones)), **kw), []
     for i, xs in enumerate([*centres, *[[]] * 64]):
         out += tr.update([person(x - 0.05) for x in xs], at(i / 8))
     said = [(m.action, m.zone, (m.at - at(0)).total_seconds(), m.dwell_s) for m in out]

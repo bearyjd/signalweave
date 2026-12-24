@@ -440,12 +440,12 @@ class CameraAdapter(SensorAdapter):
     def _event(self, t: Transition):
         from signalweave_events import make_event
 
-        track = t.track
+        track, view = t.track, t.view
         if track.kind == "motion":
             if t.action != "entered":
                 return None
             event_type = "vision.motion.detected"
-            x1, y1, x2, y2 = track.box
+            x1, y1, x2, y2 = view.box
             meta = {"area_fraction": round((x2 - x1) * (y2 - y1), 4)}
         else:
             event_type = f"vision.{track.kind}.{t.action}"
@@ -453,13 +453,13 @@ class CameraAdapter(SensorAdapter):
             if t.dwell_s is not None:
                 meta["dwell_s"] = round(t.dwell_s, 1)
             if track.kind == "vehicle":
-                meta |= {"category": track.category, "color": track.color}
+                meta |= {"category": view.category, "color": view.color}
             elif track.kind == "animal":
-                meta["category"] = track.category
+                meta["category"] = view.category
         return make_event(
             sensor_id=self.sensor_id, node_id=self.node_id, event_type=event_type, when=t.at,
             adapter=self.adapter_name, adapter_version=self.adapter_version, zone=t.zone,
-            confidence=round(min(1.0, track.score), 3), stage="derived", privacy_class="sensitive",
+            confidence=round(min(1.0, view.score), 3), stage="derived", privacy_class="sensitive",
             timestamp_uncertainty_ms=500.0, metadata=meta)
 
     def _write_preview(self, frame, now: datetime, cancel: threading.Event | None) -> None:
