@@ -21,7 +21,7 @@ a private temporary directory on the Pi. There `scripts/pi_install.py` works und
 - **Binding.** The first install fixes the server's address, port and credentials. A later install for another server is refused, and so is
   a changed password without `--replace-credentials`, or a missing `edge.toml`: restore it from your copy.
 - **Confirmation.** The install ends well only when the server has confirmed an event that is newer than the start. Exit status 3
-  means: installed and running, not confirmed yet.
+  means: installed and running, not confirmed yet. `sensor use` ends with 3 if the node reports that the new device fails.
 - **Failures.** A configuration that cannot be used ends the service with status 78 and systemd leaves it off; `status` then says
   why. The log does not, because the reason can repeat a line of `edge.toml`. Other failures use the restart delays of systemd and
   the edge.

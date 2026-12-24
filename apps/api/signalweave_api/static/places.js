@@ -33,6 +33,11 @@ const dayIn = (t, zone) => timeIn(t, zone).slice(0, 10);
 const realDay = (day) => /^\d{4}-\d\d-\d\d$/.test(day) && !Number.isNaN(Date.parse(day))
   && new Date(Date.parse(day)).toISOString().slice(0, 10) === day;
 const addDays = (day, n) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);  // calendar days: no zone
+// [first day, the day after the last]: the last 7 days, or the last 4 weeks (Monday to Sunday), that are over
+const reportRange = (today, by) => {
+  const until = by === "week" ? addDays(today, -((new Date(today).getUTCDay() + 6) % 7)) : today;
+  return [addDays(until, by === "week" ? -28 : -7), until];
+};
 const dayName = (day) => new Date(Date.parse(day)).toLocaleDateString("en-GB",
   { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" });
 

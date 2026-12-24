@@ -38,6 +38,25 @@ Use this for a shift check, planned downtime or a data removal request. For inst
   the node's clock is wrong: there is then no result.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
 
+### Daily and weekly reports
+Experimental, tested with made-up data only. **Report** on the Activity view saves a CSV file with the visits of each day, or of each week from Monday to Sunday.
+Anyone who can sign in can make one, and each download is in the audit log.
+
+- **An empty number means not known.** Nothing was counted, and nobody is known to have been watching. It is not 0.
+- **A number is a lower bound** if `state` is `partly`, `not_watched` or `unknown`. `watched_s`, `not_watched_s` and `unknown_s` are seconds and add up to
+  `length_s`; `some_s` is the time in which at least one camera was watched. `reasons` says why time is missing: the words are those of ADR-0029 in
+  [Architecture](ARCHITECTURE.md).
+- **Choose `site` or `zone` in the column `area` before you add anything up.** The first row of each period is the whole site. A visit through two zones counts in
+  both, and one outside every zone only for the site, so the zones do not add up to it.
+- **A week is whole**, whatever days were asked for, and is the sum of its days: a visit that goes on past midnight is one of each day, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
+- **A later file can differ.** If `may_change` is `yes`, the period is not over or a node may still hold something back. A deletion changes it too.
+  `made_utc` says when the file was made.
+- **Download in time.** Events are kept for 90 days unless that was changed. Days from before that stay in the file, with empty numbers and the reason `expired`.
+- `figures` is `limited` in every viewer's file: it covers what that account may see. Changes to zones are in `setup_changes` for operators only.
+- Real and simulated events are never in one file. `packages` are bags and suitcases that the camera's detector knows, not parcels.
+
+A script can ask for `GET /api/report?by=day&since=2026-12-14&until=2026-12-21&source=real` (`until` is not in the file, at most 400 days).
+
 ## Respond to an alert
 
 | Observation | First action | Recovery check |
@@ -65,7 +84,7 @@ Use an admin account. Record the approved scope and UTC interval without copying
 
 - **Retention level** and **How long data is kept, in days** change future policy. Both follow one rule: keeping any category for less time first counts what the next sweep would delete, and nothing changes until you confirm that count. The confirmation names the days or the level it is for: a number changed after **Save** is not part of it. If the data changed meanwhile, or 15 minutes passed, the server refuses and you count again. Keeping data for longer is saved at once and brings nothing back. Review the preview by category before confirming. Health and node status age from receipt time. Review consent deadlines separately.
 - **A camera that was taken down or renamed** counts as missing, and every total says it is incomplete, until an admin says it was removed. Once it has
-  been silent for over 7 days, the sentence beside the figures on the Overview has a button **This camera was removed**, with a date from its last report on. The gap
+  been silent for over 7 days, or was switched off for all of the last 24 hours, the sentence beside the figures on the Overview has a button **This camera was removed**, with a date from its last report on. The gap
   before that date stays. A renamed camera is the old one removed and a new one. It is refused while the camera still reports, and a camera that reports
   again is expected again. To do it sooner: `POST /api/cameras/remove` ([deployment guide](DEPLOYMENT.md)).
 - **Forget** removes matching non-operational, non-audit events. Enter the narrowest applicable sensor, zone or time range, then **Count**. Either event time or receipt time can qualify. If the count changes, repeat the preview and review it again before confirming. A count alone cannot establish that the same rows still match.

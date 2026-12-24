@@ -47,6 +47,12 @@
 - [ ] SDR: the price of that: in very quiet input some real repetition passes unflagged. Synthetic noise of 0.2 to 0.3
   converter steps, 20 buffers per case: with 5% of samples duplicated or overwritten at random none was reported; with
   10 to 20% many were not.
+- [ ] SDR: libbladeRF writes some messages to standard error by itself, past SoapySDR and our log filter. In the source of version
+  2025.10 (read, not tried) one kind holds a serial number: a gain calibration file made for another radio. No such file is part of our setup.
+- **Two radios on one node:** while one is asked for its serial number, driver messages of the other are logged without
+  their text, so an error of its device can lack its detail.
+- **A hidden contact event and a viewer's camera totals:** a sensor that never described itself and whose only event is in
+  a zone that is not shown may still change what a viewer reads about the cameras. Rare: every present node describes its sensors.
 - [ ] SDR: quiet input that is also padded (this radio's defect) stays `rate_suspect` below about 0.8 steps of noise
   (synthetic), because chance equalities stretch the held runs.
 - [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500
@@ -991,6 +997,8 @@
   outage and a Pi; measure the alert poll there (32 ms for the word alone on a loaded workstation, 4 cameras, 90 days, 20,000 audit records, so it is kept 30 s).
 - [ ] Coverage: a sensor that is no camera (weather, radio, door) cannot be marked as removed. It counts as silent in the history until its reports expire or
   its node is forgotten.
+- [ ] Alert history: from when on problems can be read back (`readable_from` in `problems.py`) still goes by the oldest report left of any node after a change of
+  the retention, also for a viewer and also of a forgotten node. The coverage no longer does (`_kept_from`).
 - [ ] Coverage, page: a sighted keyboard user cannot open a single cell of "Arrivals by hour of week" (the marked corner is explained below the table).
 - [ ] Coverage (ADR-0029): a camera that cannot write its preview picture should not count as a faulty camera; the node should report whether its clock
   is synchronised, and its detector's model, threshold and frame rate.
@@ -998,6 +1006,12 @@
   made-up data; the browser part, with a whole check at phone width, is `tests/dashboard_states.py count`.
 - [ ] Count check: do one at a real camera, by day and in poor light, on a real phone (iOS Safari as well), and record it in the benchmark log.
 - [ ] Count check: the tolerance of 5 s before and 10 s after a tap is reasoned, not measured.
+- [x] Daily and weekly CSV reports (experimental, ROADMAP item 7): `GET /api/report`, `arrivals.totals`, a card on the Activity view.
+  `tests/test_reports.py` checks that they say what the dashboard says of the same day.
+- [ ] Coverage and reports: a camera only says whether it can tell vehicles. One that can tell people but no vehicles (none of ours) reads `motion_only`, so
+  its people are counted but a 0 stays empty. The node would have to report which kinds its detector can tell.
+- [ ] Reports and `/api/summary` read all camera events of the period into memory; count them in parts if a site with 400 days of data needs it.
+- [ ] Reports: try one with data of a real camera and in the spreadsheet programs people use (some locales expect semicolons, as for the raw export).
 - [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
 
 ### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)

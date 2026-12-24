@@ -17,6 +17,7 @@ weather sensor, which is the only way to reach a first-run state with real senso
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import setup_profile
-from .config import _registry, load
+from .config import _registry, build_adapters, load
 
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # what scripts/init_secrets.py allows
 SIMULATED = (("sim-gps", "gps", {}), ("sim-sdr", "sdr", {}),
@@ -104,7 +105,7 @@ def sensors(text: str) -> list[dict[str, Any]]:
 def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None = None) -> str:
     """The config with the adapter `sensor_id` replaced by one of type `kind` (same id), everything else untouched.
     Settings of the old block are dropped, because they belonged to another adapter type. A camera's zones and privacy
-    masks are kept: nobody would miss a mask until it was too late."""
+    masks are kept, and so is a GPS's `position`: nobody would miss them until it was too late."""
     if kind not in _registry():
         raise FirstRunError(f"unknown adapter type {kind!r}; known: {', '.join(sorted(_registry()))}")
     if kind == "isolated":
@@ -123,7 +124,8 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
         had = tomllib.loads(body)["adapter"][0]
     except tomllib.TOMLDecodeError as exc:
         raise FirstRunError(f"the block of {sensor_id} is not valid TOML ({exc}); nothing was written") from None
-    keep = ("zones", "masks") if kind in ("camera", "sim-vision") else ()
+    keep = {"camera": ("zones", "masks"), "sim-vision": ("zones", "masks"),
+            "gpsd": ("position",), "sim-gps": ("position",)}.get(kind, ())
     merged = {**PRESETS.get(kind, {}), **{k: had[k] for k in keep if k in had}, **(settings or {})}
     trailing = body[len(body.rstrip("\n")):]  # keep the blank line before the next block
     chunks[found[0]] = block(kind, sensor_id, merged) + trailing + tail
@@ -176,8 +178,11 @@ def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None
     tmp = path.with_name(path.name + ".check")
     tmp.write_text(out)
     try:
-        load(str(tmp), {})  # the node's own reading of the file, before it replaces the old one
-    except (ValueError, KeyError) as exc:
+        cfg = load(str(tmp), {})  # the node's own reading of the file, before it replaces the old one
+        cfg.adapters = [a for a in cfg.adapters if a.get("id") == sensor_id]
+        with contextlib.suppress(ImportError, OSError):  # a package or file that this machine lacks: the node may not
+            build_adapters(cfg)  # opens no device
+    except (ValueError, KeyError, TypeError) as exc:
         raise FirstRunError(f"the node would not accept the result ({exc}); nothing was changed") from None
     finally:
         tmp.unlink()

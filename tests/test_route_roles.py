@@ -92,6 +92,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/setup"): "admin",
     ("PUT", "/api/retention"): "admin",
     ("GET", "/api/export"): "admin",
+    ("GET", "/api/report"): "viewer",  # what only operators may see is left out (tests/test_reports.py)
     ("POST", "/api/delete"): "admin",
     ("GET", "/api/privacy"): "viewer",
     ("PUT", "/api/privacy/level"): "admin",
@@ -104,6 +105,7 @@ STATE_CHANGING = {k for k in ROUTES if k[0] not in ("GET", "HEAD")}
 # concrete URL for each pattern; query strings only where a parameter is required
 URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert",
         "/api/nodes/{node}/settings": "/api/nodes/node-a/settings", "/api/export": f"/api/export?{RANGE}",
+        "/api/report": f"/api/report?since={START:%Y-%m-%d}&until={START + timedelta(days=1):%Y-%m-%d}",
         "/api/history": f"/api/history?{RANGE}", "/api/history/choices": f"/api/history/choices?{RANGE}",
         "/api/alerts/rules/{rule_id}": "/api/alerts/rules/0123456789abcdef",
         "/api/countchecks/{check_id}/taps": "/api/countchecks/0123456789ab/taps",

@@ -187,6 +187,17 @@
       <div class="scroll"><table id="baseline" class="heat baseline" role="grid" aria-label="Typical arrivals in each hour of the week"></table></div>
       <p class="muted">Each cell is the median over earlier days with the same weekday. ? means the cell is still learning: fewer days than it needs. * means days were left out of it because a camera was down or silent in that hour. Experimental.</p></div>
     <div class="card"><h2>Unusual days</h2><table id="anomalies" class="stack"></table><p id="coverage" class="muted"></p></div>
+    <div class="card ownstate" id="reportcard"><h2>Report</h2>
+      <form id="reportform" class="row" autocomplete="off">
+        <label>One row for each <select name="by"><option value="day">day</option><option value="week">week</option></select></label>
+        <label>From <span class="zonename"></span> <input type="date" name="since" min="2000-01-01" max="2100-12-31" required></label>
+        <label>Until, exclusive <span class="zonename"></span> <input type="date" name="until" min="2000-01-01" max="2100-12-31" required></label>
+        <label>Data <select name="source"><option value="real">Real</option><option value="simulated">Simulated</option></select></label>
+        <button>Download CSV</button>
+      </form>
+      <p id="reportmsg" role="status"></p>
+      <p class="viewersread muted" hidden></p>
+      <p class="muted">Visits for the whole site and for each zone. An empty number means not known, not 0. Weeks run from Monday to Sunday and are always whole. Experimental.</p></div>
   </section>
 
   <section data-tab="History" hidden>

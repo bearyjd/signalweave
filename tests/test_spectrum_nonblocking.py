@@ -85,7 +85,8 @@ class Radio:
                     radio.in_read = False
 
         self.module = types.SimpleNamespace(Device=Device, SOAPY_SDR_RX="rx", SOAPY_SDR_CF32="CF32",
-                                            SOAPY_SDR_OVERFLOW=-4, SOAPY_SDR_TIMEOUT=-1)
+                                            SOAPY_SDR_OVERFLOW=-4, SOAPY_SDR_TIMEOUT=-1, SOAPY_SDR_WARNING=4,
+                                            setLogLevel=lambda level: None, registerLogHandler=lambda handler: None)
 
 
 @pytest.fixture

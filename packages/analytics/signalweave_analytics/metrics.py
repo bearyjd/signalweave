@@ -181,6 +181,27 @@ def zone_counts(events: Iterable[Ev]) -> dict[str, int]:
     return dict(c.most_common())
 
 
+KINDS = ("vehicle", "person", "animal", "package")
+
+
+def visits_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc) -> Counter[tuple[str, str | None, str]]:
+    """Visits by (local day, zone, kind), counted as in `arrivals_by_day` and `zone_counts`; the zone None is the whole
+    site. A visit through two zones counts once in each and once for the site, so the zones do not add up to it."""
+    seen: set[tuple] = set()
+    c: Counter[tuple[str, str | None, str]] = Counter()
+    for e in events:
+        kind, _, what = e["event_type"].removeprefix("vision.").partition(".")
+        if kind not in KINDS or what != "entered" and e["event_type"] != "vision.person.detected":
+            continue
+        day = local_time(e, tz).date().isoformat()
+        visit = e.get("node_id"), e["metadata"].get("track_id") or e.get("event_id")
+        for zone in {None, e.get("zone") or None}:
+            if (key := (*visit, day, zone, kind)) not in seen:
+                seen.add(key)
+                c[day, zone, kind] += 1
+    return c
+
+
 def _missing_hours(first: date, last: date, tz: tzinfo) -> dict[str, set[int]]:
     """Local hours that do not exist (spring forward), per day; only days whose UTC offset changes are examined."""
     out: dict[str, set[int]] = {}

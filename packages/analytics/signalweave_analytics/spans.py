@@ -9,7 +9,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from itertools import pairwise
-from typing import Any, Hashable, Iterable, Mapping, NamedTuple, Sequence
+from typing import Any, Hashable, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 HOUR = timedelta(hours=1)
 GAP = timedelta(minutes=15)  # silence longer than this is a gap, as in the needs-attention list
@@ -328,6 +328,22 @@ def combine(per_sensor: Mapping[Hashable, Sequence[Stretch]], since: datetime, u
     return joined(out)
 
 
+def combine_totals(totals: Sequence[Sequence[SiteStretch]], since: datetime, until: datetime) -> list[SiteStretch]:
+    """The same for several totals, each over its own sensors: watched only while all of them were."""
+    out = []
+    for a, b, row in _pieces(totals, since, until):
+        states = {s.state for s in row if s}
+        state = next((state for state in (NOT_WATCHED, UNKNOWN) if state in states), WATCHED)
+        out.append(SiteStretch(a, b, state, any(s.some for s in row if s),
+                               tuple(dict.fromkeys(m for s in row if s for m in s.missing))))
+    return joined(out)
+
+
+def _touching(stretches: Sequence[Any], starts: Sequence[datetime], start: datetime, end: datetime) -> Iterator[Any]:
+    """Those that share time with [start, end). `starts`: when each begins."""
+    return (s for s in stretches[max(0, bisect_right(starts, start) - 1):bisect_left(starts, end)] if s.end > start)
+
+
 def over(stretches: Sequence[Stretch] | Sequence[SiteStretch],
          periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
     """The times for each (key, start, end), such as a day. Only what the stretches cover is counted: today is as long
@@ -336,10 +352,17 @@ def over(stretches: Sequence[Stretch] | Sequence[SiteStretch],
     out: dict[Hashable, Times] = {}
     for key, start, end in periods:
         times = out[key] = Times()
-        for s in stretches[max(0, bisect_right(starts, start) - 1):bisect_left(starts, end)]:
-            if s.end > start:
-                times.add(s, min(s.end, end) - max(s.start, start))
+        for s in _touching(stretches, starts, start, end):
+            times.add(s, min(s.end, end) - max(s.start, start))
     return out
+
+
+def reasons_in(stretches: Sequence[SiteStretch],
+               periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, set[str]]:
+    """Why any sensor was not watched, or why that is not known, for each (key, start, end)."""
+    starts = [s.start for s in stretches]
+    return {key: {why for s in _touching(stretches, starts, start, end) for _, _, why in s.missing if why}
+            for key, start, end in periods}
 
 
 def hours_of_week(stretches: Iterable[Stretch] | Iterable[SiteStretch], tz: tzinfo) -> list[list[Times]]:

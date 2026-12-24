@@ -30,7 +30,7 @@ The order is a judgement: value to the person running a site first, then what ot
 | 4 | **Count check** | Built, experimental (ADR-0030): an admin taps for each one that enters a zone, and the Overview shows hits, misses and false counts. Tested with made-up data; not tried at a real camera | A person tallies passes by hand, and the dashboard shows hits, misses and false counts for that camera and zone |
 | 5 | **Camera view checks**: frozen, blocked or moved | A camera that stops sending pictures is reported. One that repeats the same picture, is covered or was moved is not | Each fault is reported as a health problem, and the affected counts are marked (item 2). Masks and zones are never changed by themselves |
 | 6 | **Line crossing with direction** | Zones, and the way a track moved in the picture (left, right, up, down) | A line drawn in the editor counts in and out, and turning back on it counts as neither |
-| 7 | **Daily and weekly CSV reports** | Exports hold raw events | A download with totals per zone and period, the time zone and the coverage (item 2) |
+| 7 | **Daily and weekly CSV reports** | Built, experimental: a file with one row for the site and each zone, by day or week ([how to read it](docs/OPERATOR-HANDBOOK.md#daily-and-weekly-reports)). Tested with made-up data only | A download with totals per zone and period, the time zone and the coverage (item 2) |
 | 8 | **Two-step sign-in and read-only API tokens** | Password and role; one fixed token for the Prometheus metrics | An admin can require a second step; a token can only read, expires, can be revoked and is audited |
 | 9 | **Install without internet** | The first install downloads the server image, the Pi's packages and the detector model | One bundle, checked by hash, installs and restores a server and an edge with no connection |
 | 10 | **Access per site or zone** | Viewer, operator and admin. Viewers see nothing from masked zones, but all viewers see the same | An account sees only the zones it was given, on every route and in every export |
@@ -68,6 +68,8 @@ The rules behind this are in [AGENTS.md](AGENTS.md) and [docs/PRIVACY.md](docs/P
 consenting test devices stay separate from the product (ADR-0007).
 
 ## Waiting for an owner decision
+- Whether a real GPS sends its exact coordinates by default. Today it does, and the server keeps them for 90 days; `position = false`
+  leaves them out ([guide](docs/INSTALL.md#gps)).
 - Pairing a new node from the dashboard instead of over SSH (part of item 3).
 - What "deleted" means to a person who deletes data, given backups and journals.
 - Whether the server starts by itself after a reboot, without anyone signing in.
@@ -75,6 +77,12 @@ consenting test devices stay separate from the product (ADR-0007).
 - Count check (ADR-0030), built with these defaults: only admins run one, operators read the results and viewers see nothing of it;
   only the totals are kept, as long as standard data (90 days), never the single taps; a range is given from 10 judged passes on, and
   the guide advises 20; a count may come 5 seconds before to 10 seconds after a tap.
+- Reports (item 7). Built with these answers until the owner says otherwise:
+  - Who may download one? Every signed-in account, viewers too: the pages already show these totals. Against it: a file cannot be taken back.
+  - Is each download put in the audit log? Yes, one record.
+  - Is there a row for the whole site beside those for the zones? Yes, first in each period.
+  - When does a week begin? On Monday, as on the dashboard.
+  - Are days and weeks that are not over in the file? Only if the range names them; the column `ended` then says `no`.
 - Whether signed-out people are told of a storage failure, and whether there is a notice page without sign-in.
 - Whether feedback on unusual hours is stored, and which clock decides when a gap needs attention.
 - Whether display names may be typed freely.

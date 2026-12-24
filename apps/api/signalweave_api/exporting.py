@@ -1,4 +1,4 @@
-"""Writing an export: JSON lines or CSV, one batch of events at a time."""
+"""Writing an export: JSON lines or CSV, one batch of events at a time; and the CSV file of a report."""
 from __future__ import annotations
 
 import csv
@@ -13,6 +13,10 @@ from starlette.responses import StreamingResponse
 
 FORMATS = {"jsonl": "application/x-ndjson", "csv": "text/csv; charset=utf-8"}
 COLUMNS = ("time_utc", "time_local", "event_type", "node_id", "sensor_id", "zone", "data", "confidence", "metadata")
+REPORT_COLUMNS = (
+    "period", "starts", "ends", "timezone", "ended", "area", "zone", "data", "vehicles", "people", "animals",
+    "packages", "state", "length_s", "watched_s", "not_watched_s", "unknown_s", "some_s", "reasons", "setup_changes",
+    "may_change", "figures", "made_utc")
 # A spreadsheet takes a cell that starts with one of these for a formula (the wide forms too, in some locales), and may
 # skip blanks and control characters in front of it.
 FORMULA = tuple("=+-@\uff1d\uff0b\uff0d\uff20")
@@ -69,6 +73,21 @@ def as_csv(batches: Iterable[list[dict]], tz: tzinfo) -> Iterator[str]:
         out.truncate()
     if out.tell():
         yield out.getvalue()  # the head line of an export without events
+
+
+def report_csv(rows: Iterable[dict[str, Any]], made: str) -> str:
+    """The rows of `arrivals.totals`. A count that is not known is an empty cell, never 0."""
+    def text(value: Any) -> Any:
+        if isinstance(value, bool):
+            return "yes" if value else "no"
+        return cell(";".join(value) if isinstance(value, list) else value)
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(REPORT_COLUMNS)
+    for row in rows:
+        writer.writerow([text({**row, "made_utc": made}[column]) for column in REPORT_COLUMNS])
+    return out.getvalue()
 
 
 class ClosingStream(StreamingResponse):

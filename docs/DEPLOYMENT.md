@@ -135,6 +135,7 @@ Where the host cannot be probed it says **NOT CHECKED** with the reason; that is
 | `ntp` | clock synchronised, if the platform says | pass, warn, not_checked |
 | `lan_address` | the LAN address and names the certificates will carry; an existing certificate that lacks them | pass, warn, fail |
 | `existing_install` | secrets state: none, partial or complete (what init keeps, what it completes) | pass, warn |
+| `server_image` | the server image on this machine is built from this source folder. An existing image is kept: `--rebuild` builds it anew for a first install, `server_upkeep.py upgrade` for a server in use | pass, warn, not_checked |
 | `camera_device` | with `--camera /dev/videoN`: the device exists and is readable | pass, fail, not_checked |
 | `camera_fps` | 10 second frame count (needs OpenCV): a quick check, **not a benchmark**; it proves nothing about the camera | pass, warn, fail, not_checked |
 | `node_conflict` | with `--node <id>`: the id is already an account on this server (and, with `--core-db <path>`, in that database, opened read-only) | pass, warn, fail, not_checked |
@@ -703,6 +704,7 @@ bladeRF (experimental, docs/HARDWARE.md).
 type = "gpsd"
 id = "gps"
 host = "172.17.0.1"        # gpsd on the host
+# position = false         # send no latitude and longitude, only fix, time quality and satellites
 
 [[adapter]]
 type = "camera"
@@ -721,6 +723,7 @@ type = "sdr"
 id = "rf"
 source = "soapy"
 driver = "driver=bladerf"  # SoapySDR and its bladeRF module are system packages, not in the image
+# driver_root = "/opt/radio"           # a SoapySDR installation of your own; its driver modules replace the system's
 
 [[adapter]]
 type = "presence"

@@ -38,7 +38,11 @@ function sayDays(days, today, most = 6) {
 // `at`: {zone, now, mixed}: the time zone shown, the server's time in ms, and whether the figure is a list of all kinds of
 // events: then some of them are gone sooner than others
 function coverageTimes({ zone, now }) {
-  const today = dayIn(now, zone), clock = (t) => timeIn(t, zone).slice(11, 16);
+  // in the hour that comes twice when the clocks go back, a time says which of the two it is
+  const twice = (t) => [-3600000, -1800000, 1800000, 3600000].some((ms) =>
+    timeIn(Date.parse(t) + ms, zone).slice(0, 16) === timeIn(t, zone).slice(0, 16));
+  const clock = (t) => { const s = timeIn(t, zone); return s.slice(11, 16) + (twice(t) ? ` (UTC${s.slice(19)})` : ""); };
+  const today = dayIn(now, zone);
   const moment = (t, day = today) => (dayIn(t, zone) === day ? clock(t) : `${sayDay(dayIn(t, zone), today)}, ${clock(t)}`);
   const span = (g) => `from ${moment(g.from)} to ${moment(g.to, dayIn(g.from, zone))}`;
   return { today, moment, span };
@@ -107,6 +111,14 @@ const whyNothing = (c) => (onlyMotion(c) ? "Not measured: the camera could only 
 
 const length = (g) => (Date.parse(g.to) - Date.parse(g.from)) / 1000;
 // The first minutes of a long period have always just expired (for a viewer up to an hour): that is not worth a word.
+// How much time these gaps cover together, in seconds: those of several sensors can overlap.
+function covered(gaps) {
+  let sum = 0, end = -Infinity;
+  for (const [a, b] of gaps.map((g) => [Date.parse(g.from), Date.parse(g.to)]).sort((x, y) => x[0] - y[0])) {
+    if (b > end) { sum += b - Math.max(a, end); end = b; }
+  }
+  return sum / 1000;
+}
 const edge = (c, g) => g.reason === "expired" && g.from === c.since && length(g) <= 3600 && c.length_s > 2 * 86400;
 
 // The sentences that stand beside a figure. `cameras`: false where the figure is not made from cameras alone.
@@ -115,7 +127,7 @@ function sayCoverage(c, at, cameras = true) {
   const lost = lossesOf(c), out = [];
   if (c.state === "watched") return [lost ? `No gap over 15 minutes known, but ${lost}. ${HIGHER}` : "No gap over 15 minutes known."];
   // the time before there was a camera is told on its own: it is no failure of one
-  const none = c.gaps.filter((g) => g.reason === "no_camera" || edge(c, g)).reduce((sum, g) => sum + length(g), 0);
+  const none = covered(c.gaps) - covered(c.gaps.filter((g) => g.reason !== "no_camera" && !edge(c, g)));
   const rest = { ...c, unknown_s: Math.max(0, c.unknown_s - none) };
   if (rest.unknown_s < 2) rest.unknown_s = 0;  // rounding
   if (nobody(c)) out.push(cameras ? whyNothing(c) : "Not known for any of this time.");
@@ -145,14 +157,38 @@ function sayShare(t) {
 }
 // A day of the chart: "" (watched), "part" or "unknown" (no count can be given)
 const dayMark = (t, count) => (!t || !t.length_s || t.state === "watched" ? "" : !t.some_s && !count ? "unknown" : "part");
+// The period mostly begins within its first day: what is counted of that day then begins at this time. "": a whole day.
+function beginsAt(c, day, zone) {
+  const at = timeIn(c.since, zone);
+  return at.slice(0, 10) === day && at.slice(11, 19) !== "00:00:00" ? at.slice(11, 16) : "";
+}
+
+// Whether every sensor (or `one` of them) was out for over 15 minutes between two readings (ms).
+function outBetween(c, from, to, one = false) {
+  const out = (g) => Math.min(to, Date.parse(g.to)) - Math.max(from, Date.parse(g.from)) > 900000;
+  const gaps = c ? c.gaps.filter(out) : [];
+  return gaps.some((g) => one || !g.sensors.length) || gaps.length > 0
+    && c.sensors.every((s) => gaps.some((g) => g.sensors.some((x) => x.node_id === s.node_id && x.sensor_id === s.sensor_id)));
+}
+// The time between two readings, as it mostly is. An outage is no sign of it: with few readings it would seem usual.
+// A reading does not name its sensor, so the outage of any one counts here, except when a sensor that sent nothing did
+// so well before and after both readings (its own come up to 15 minutes late): then they are of another one.
+const aside = (c, a, b) => c && { ...c, gaps: c.gaps.filter((g) =>
+  g.state !== "not_watched" || Date.parse(g.from) > a - 900000 || Date.parse(g.to) < b + 900000) };
+function usualStep(times, c) {
+  const steps = times.slice(1).map((t, i) => [times[i], t]).filter(([a, b]) => !outBetween(c, a, b) && !outBetween(aside(c, a, b), a, b, true)).map(([a, b]) => b - a);
+  return steps.sort((a, b) => a - b)[(steps.length - 1) >> 1] || 60000;
+}
+const isGap = (from, to, step, c) => to - from > Math.max(900000, 3 * step) || outBetween(c, from, to);
 
 // Beside "Vehicles present"
 function sayPresent(c) {
   if (!c || c.now === "watched") return "";
   if (c.now !== "not_watched" && c.now !== "unknown") return "not certain";
   const why = c.gaps.filter((g) => g.to === c.until).map((g) => g.reason);
-  return why.length && why.every((r) => ["silent", "not_heard", "failed", "not_shown"].includes(r))
-    ? "not certain: a camera is not reporting" : "not certain: a camera may not be watching";
+  const all = (...reasons) => why.length && why.every((r) => reasons.includes(r));
+  return all("failed") ? "not certain: a camera reports a fault"
+    : all("silent", "not_heard", "not_shown") ? "not certain: a camera is not reporting" : "not certain: a camera may not be watching";
 }
 // Beside the alert rules: the server's one word for the last 15 minutes
 const sayCamerasNow = (word) => ({ not_watched: "A camera is not watching now", unknown: "It is not known whether every camera is watching now" }[word] ?? "");
@@ -161,7 +197,7 @@ const CHANGES = {
   first_report: (s, t) => `${s} reported for the first time on ${t}. It counted nothing before.`,
   returned: (s, t) => `${s} reported again on ${t}. Before that, nothing counted as missing without it.`,
   removed: (s, t) => `${s} was removed on ${t}. From then on nothing counts as missing without it.`,
-  zone_added: (s, t, z) => `The zone ${z} of ${s} is reported since ${t}. Nothing was counted in it before.`,
+  zone_added: (s, t, z) => `The zone ${z} of ${s} is reported since ${t}. While it was not reported, nothing was counted in it.`,
   zone_shape: (s, t, z) => `The zone ${z} was redrawn on ${t}. Counts before and after are not comparable.`,
   zone_not_reported: (s, t, z) => `The zone ${z} of ${s} is no longer reported since ${t}.`,
   detector: (s, t) => `What ${s} can detect changed on ${t}. Counts before and after are not comparable.`,
@@ -187,13 +223,17 @@ function sayZone(c, zone, at) {
 
 // The cameras of this period that nobody watched through and that were last heard long ago, or whose reports are no
 // longer stored. `sensors`: the answer of /api/sensors. An admin can say that such a camera was removed.
-// One that is heard now is not silent, whatever its clock says.
+// One that is heard now is not silent, whatever its clock says, unless all it says is that it is switched off: the node
+// does so for as long as it is, also for a camera that was taken down.
 function longSilent(c, sensors, now) {
   if (!c) return [];
-  return c.sensors.filter((s) => s.watched_s === 0).map((s) => {
+  const same = (x, s) => x.node_id === s.node_id && x.sensor_id === s.sensor_id;
+  const removed = (s) => c.changes.find((x) => same(x, s) && ["first_report", "returned", "removed"].includes(x.what))?.what === "removed";
+  return c.sensors.filter((s) => s.watched_s === 0 && !removed(s)).map((s) => {
     const heard = Object.entries(sensors).find(([id, x]) => x.node_id === s.node_id && (id === s.sensor_id || id === `${s.node_id}/${s.sensor_id}`));
-    return { node: s.node_id, sensor: s.sensor_id, last: heard?.[1].last_seen ?? null, here: heard?.[1].stale === false };
-  }).filter((s) => !s.here && (s.last === null || now - Date.parse(s.last) > GONE_DAYS * 86400000));
+    const here = heard?.[1].stale === false, off = here && heard[1].reported_state === "disabled";
+    return { node: s.node_id, sensor: s.sensor_id, last: off ? null : heard?.[1].last_seen ?? null, here, off };
+  }).filter((s) => s.off || !s.here && (s.last === null || now - Date.parse(s.last) > GONE_DAYS * 86400000));
 }
 
 // How many events and how many rows about coverage an exported file holds. Those rows stand before the events.

@@ -58,16 +58,22 @@ TARGETS: dict[str, Target] = {
                       ("tests/test_event_history.py", "tests/test_viewer_zones.py")),
     "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
     "exporting": Target("apps/api/signalweave_api/exporting.py",
-                        ("tests/test_event_history.py", "tests/test_event_export_large.py")),
+                        ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
+    "reports": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_reports.py",), ("periods", "totals")),
+    "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
+                            ("visits_by_day",)),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
                            ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py")),
     "coverage": Target("apps/core/signalweave_core/coverage.py",
-                       ("tests/test_coverage.py", "tests/test_coverage_viewer.py", "tests/test_arrivals.py",
-                        "tests/test_coverage_shown.py", "tests/test_coverage_agree.py")),
+                       ("tests/test_gaps_coverage.py", "tests/test_coverage.py", "tests/test_coverage_viewer.py",
+                        "tests/test_arrivals.py", "tests/test_coverage_shown.py", "tests/test_coverage_agree.py",
+                        "tests/test_reports.py")),
     "cameras": Target("apps/core/signalweave_core/cameras.py",
-                      ("tests/test_cameras.py", "tests/test_node_care_api.py", "tests/test_coverage.py")),
+                      ("tests/test_gaps_coverage.py", "tests/test_cameras.py", "tests/test_node_care_api.py",
+                       "tests/test_coverage.py")),
     "spans": Target("packages/analytics/signalweave_analytics/spans.py",
-                    ("tests/test_spans_replay.py", "tests/test_coverage.py", "tests/test_digest.py")),
+                    ("tests/test_gaps_coverage.py", "tests/test_spans_replay.py", "tests/test_coverage.py",
+                     "tests/test_digest.py", "tests/test_reports.py")),
     "digest": Target("packages/analytics/signalweave_analytics/digest.py",
                      ("tests/test_digest.py", "tests/test_digest_api.py", "tests/test_gaps_digest.py")),
     "baseline": Target("packages/analytics/signalweave_analytics/baseline.py",
@@ -130,6 +136,8 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "spans:_touching:const:1#1":
+        "looks at one stretch more, which ended before",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":
         "newer Pythons check it in urlsplit already",
     "delivery:_plain:ret:return ip#1":
@@ -436,6 +444,50 @@ EQUIVALENT: dict[str, str] = {
         "a failed read leaves nothing open on SQLite; PostgreSQL refuses every query until the rollback",
     "storagewatch:LossClock._move:drop:self.core.storage.begin_write('audit')#1":
         "SQLite takes the write lock with the first of the writes, and only core writes these rows",
+    "coverage:_rest:cmp:at < a#1":
+        "it adds a moment in the year 1, and a moment has no length",
+    "coverage:_rest:cmp:at < LAST#1":
+        "it adds a moment in the year 9999, and a moment has no length",
+    "coverage:_dropped:const:10#1":
+        "the day alone and the day with a T after it sort before the same stamps",
+    "coverage:_Sensor._gone:cmp:d.end > d.at#1":
+        "one instant: a deletion that ends just as it is made, and then only for a simulator that sends a backlog",
+    "coverage:_Sensor.lay_known:cmp:a < self.history.began#1":
+        "it adds a moment, and a moment has no length",
+    "coverage:_Reader._vehicle_days:minmax:max(self.since, s.expected.spans[0][0])#1":
+        "it only saves the query: the days would be of time before the period, or none are found",
+    "coverage:_Reader._vehicle_days:cmp:s.history.began <= max(self.since, s.expected.spans[0][0])#1":
+        "it only saves the query: the days would be of time before the period, or none are found",
+    "coverage:_Reader._vehicles:cmp:first < end#1":
+        "it adds a moment, and a moment has no length",
+    "coverage:_Reader._site:cmp:self.since < self.until#1":
+        "`lay_over` gives nothing for a period of no length",
+    "coverage:_Reader._changes:cmp:end < LAST#1":
+        "the year 9999 is after every period, so `add` leaves it out",
+    "cameras:_vehicle_days:const:10#1":
+        "the day alone and the day with a T after it sort before the same stamps",
+    "cameras:_descriptions:cmp:parse_ts(since) > now#1":
+        "at that one instant it is replaced by itself",
+    "cameras:_again:const:19#1":
+        "the other condition already asks for a later second; this one is for the index",
+    "cameras:remove:swap:_put(core, state)#1":
+        "two writes in one transaction, of which neither reads the other",
+    "spans:local_midnight:guard:if low == high:     return low#1":
+        "the search then ends at once, at that same instant: only slower",
+    "spans:_pieces:cmp:since >= until#1":
+        "one instant makes no pair, so there is no piece either way",
+    "spans:_pieces:cmp:since < t < until#1":
+        "the start of the period is a cut anyway",
+    "spans:_pieces:cmp:since < t < until#2":
+        "the end of the period is a cut anyway",
+    "spans:_touching:const:1#1":
+        "the stretch before ends where the period starts, or sooner, and is left out by its end",
+    "spans:_touching:cmp:s.end > start#1":
+        "it adds a length of zero",
+    "spans:hours_of_week:const:1#1":
+        "the clocks change at whole seconds",
+    "spans:hours_of_week:arith:end - timedelta(microseconds=1)#1":
+        "an hour that ends as the clocks change is then counted by the minute, with the same sums",
     "losses:<module>:const:128#1":
         "the fixed size of the file: any size that holds the numbers does",
     "losses:LossRecord.__init__:const:0.0#1":
