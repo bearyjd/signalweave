@@ -56,6 +56,37 @@ def test_masked_pixels_are_black_and_input_is_untouched():
     assert out[:, :99].max() == 0 and out[:, 102:].min() == 255 and frame.min() == 255
 
 
+def _box(x1, y1, x2, y2):
+    return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+
+
+STAR = [[0.5, 0.0], [0.8, 1.0], [0.0, 0.4], [1.0, 0.4], [0.2, 1.0]]  # its line crosses itself around the middle
+
+
+@pytest.mark.parametrize("polygons, inside", [
+    ([_box(0.1, 0.1, 0.6, 0.6), _box(0.3, 0.3, 0.8, 0.8)], (0.45, 0.45)),
+    ([_box(0.1, 0.1, 0.6, 0.6)] * 2, (0.3, 0.3)),
+    ([_box(0.0, 0.0, 1.0, 1.0), _box(0.4, 0.4, 0.6, 0.6)], (0.5, 0.5)),
+    ([_box(0.1, 0.1, 0.6, 0.6), _box(0.3, 0.3, 0.8, 0.8), _box(0.2, 0.2, 0.5, 0.5)], (0.45, 0.45)),
+    ([STAR], (0.5, 0.55)),
+])
+def test_what_two_masks_cover_is_as_black_as_what_one_does(polygons, inside):
+    frame = np.full((120, 160, 3), 200, np.uint8)
+    masks = parse_zones([{"name": f"m{n}", "polygon": p} for n, p in enumerate(polygons)])
+    out = apply_masks(frame, masks)
+    assert not out[round(inside[1] * 119), round(inside[0] * 159)].any()
+    alone = [apply_masks(frame, [m]) for m in masks]
+    assert (out == np.minimum.reduce(alone)).all(), "each mask hides the same with others as without"
+    assert (frame == 200).all(), "the frame itself is not changed"
+
+
+def test_masks_follow_the_size_of_the_frame():
+    masks = parse_zones([{"name": "left", "polygon": _box(0, 0, 0.5, 1)}])
+    for h, w in ((120, 160), (48, 64), (120, 160)):
+        out = apply_masks(np.full((h, w, 3), 200, np.uint8), masks)
+        assert not out[:, :w // 2 - 1].any() and (out[:, w // 2 + 1:] == 200).all()
+
+
 def test_bad_polygons_are_refused():
     with pytest.raises(ValueError):
         parse_zones([{"name": "z", "polygon": [[0, 0], [2, 0], [1, 1]]}])

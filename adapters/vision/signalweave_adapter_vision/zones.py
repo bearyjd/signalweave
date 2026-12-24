@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 from signalweave_events.privacy import IDENTIFIER_RE, ZONE
 
@@ -46,16 +47,28 @@ def parse_zones(specs: list[dict]) -> list[Zone]:
     return zones
 
 
+@lru_cache(maxsize=8)
+def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
+    """255 where a pixel may be seen, 0 in every mask. Each mask is drawn by itself, and up to its outer line: OpenCV
+    leaves out what is enclosed twice, where masks overlap or the line of one crosses itself."""
+    import cv2
+    import numpy as np
+
+    keep = np.full((height, width), 255, np.uint8)
+    for m in masks:
+        one = np.zeros_like(keep)
+        cv2.fillPoly(one, [np.array([(round(x * (width - 1)), round(y * (height - 1))) for x, y in m.polygon],
+                                    np.int32)], 255)
+        outer, _ = cv2.findContours(one, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        cv2.drawContours(keep, outer, -1, 0, cv2.FILLED)
+    return keep
+
+
 def apply_masks(frame, masks: list[Zone]):
     """Return a copy of the frame with mask polygons blacked out. Runs before detection and
     preview, so nothing downstream ever sees those pixels."""
     if not masks:
         return frame
     import cv2
-    import numpy as np
 
-    h, w = frame.shape[:2]
-    out = frame.copy()
-    cv2.fillPoly(out, [np.array([(round(x * (w - 1)), round(y * (h - 1))) for x, y in m.polygon], np.int32)
-                       for m in masks], (0, 0, 0))
-    return out
+    return cv2.bitwise_and(frame, frame, mask=_to_keep(tuple(masks), *frame.shape[:2]))
