@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator, NamedTuple
 
 from signalweave_events import parse_ts
 
-from .coverage import Coverage, Scope, coverage, everything
+from .coverage import EVERYTHING, Coverage, Scope, coverage
 from .service import CoreService, _only, _without, sort_key
 
 BATCH = 1000  # events read at a time for an export
@@ -74,7 +74,7 @@ class Selection:
 def watched(c: CoreService, sel: Selection, now: datetime) -> Coverage:
     """What was watched of the time of a list (ADR-0029): by all sensors, or those the filters leave. Call it within the
     same `c.snapshot()` as the reads it is for."""
-    types = (sel.event_type,) if sel.event_type else everything(c, sel.zones)
+    types = (sel.event_type,) if sel.event_type else EVERYTHING
     return coverage(c, parse_ts(sel.since), parse_ts(sel.until), now, Scope(
         types, others=True, node=sel.node, sensor=sel.sensor, zone=sel.zone, synthetic=sel.synthetic,
         viewer_zones=sel.zones))

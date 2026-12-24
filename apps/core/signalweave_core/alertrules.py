@@ -503,21 +503,23 @@ class AlertRules:
         return state["quiet"] is not None and in_range(minute, *state["quiet"])
 
     @staticmethod
-    def scope(rules: list[dict], zones: Iterable[tuple[str, str, str]] | None, *, others: bool = True) -> Scope:
-        """What these rules about activity need to have been watched."""
-        sources = {r["source"] for r in rules}
-        only = {r["zone"] for r in rules}
-        return Scope(tuple(sorted({r["type"] for r in rules})), others=others,
-                     zone=only.pop() if len(only) == 1 else None,
-                     synthetic=sources == {"simulated"} if len(sources) == 1 and sources != {"all"} else None,
-                     viewer_zones=None if zones is None else tuple(sorted(zones)))
+    def scopes(rules: list[dict], zones: Iterable[tuple[str, str, str]] | None, *, others: bool = True) -> list[Scope]:
+        """What these rules about activity need to have been watched. Rules of another source, zone or kind need other
+        sensors, so they are not put together: a real camera would stand for a simulated one."""
+        types: dict[tuple[str, str | None, str], set[str]] = {}
+        for r in rules:
+            types.setdefault((r["source"], r["zone"], r["type"].split(".")[0]), set()).add(r["type"])
+        return [Scope(tuple(sorted(those)), others=others, zone=zone,
+                      synthetic={"all": None, "real": False, "simulated": True}[source],
+                      viewer_zones=None if zones is None else tuple(sorted(zones)))
+                for (source, zone, _), those in types.items()]
 
-    def cameras_now(self, now: datetime, scope: Scope) -> str | None:
-        """Whether these cameras are watched now: watched, not_watched or unknown."""
-        return coverage(self.core, now - NOW, now, now, scope).state_now
+    def cameras_now(self, now: datetime, *scopes: Scope) -> str | None:
+        """Whether the cameras of all of these are watched now: watched, not_watched or unknown."""
+        return coverage(self.core, now - NOW, now, now, *scopes).state_now
 
     def current(self, now: datetime, tz: ZoneInfo, *, viewer: bool, hidden: tuple[str, ...],
-                cameras_now: Callable[[Scope], str | None] | None = None) -> dict[str, Any]:
+                cameras_now: Callable[..., str | None] | None = None) -> dict[str, Any]:
         """The rules, and for each that matches: how much arrived within its cooldown (activity) or stands now (system).
         When to show a banner is up to the page, which knows what it has shown. `cameras_now`, only if a rule waits for
         something that cameras see: whether they are watched now, in one word (ADR-0029). A caller that asks often can
@@ -538,8 +540,8 @@ class AlertRules:
             return out
 
         if seen := [r for r in rules if r.get("type", "").startswith("vision.")]:
-            scope = self.scope(seen, zones, others=False)
-            out["cameras_now"] = cameras_now(scope) if cameras_now else self.cameras_now(now, scope)
+            scopes = self.scopes(seen, zones, others=False)
+            out["cameras_now"] = (cameras_now(*scopes) if cameras_now else self.cameras_now(now, *scopes)) or "watched"
 
         def second(at: datetime) -> str:
             return format_ts(at)[:19]
@@ -603,7 +605,7 @@ class AlertRules:
             rules = [r for r in self._shown(state, names, viewer, hidden) if r["enabled"]]
             events = self._events(rules, since)
             if activity := [r for r in rules if r["kind"] == "activity"]:
-                seen["coverage"] = coverage(self.core, since, now, now, self.scope(activity, zones)).as_json()
+                seen["coverage"] = coverage(self.core, since, now, now, *self.scopes(activity, zones)).as_json()
         for rule in rules:
             if rule["kind"] == "system":
                 continue

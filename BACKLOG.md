@@ -47,6 +47,12 @@
 - [ ] SDR: the price of that: in very quiet input some real repetition passes unflagged. Synthetic noise of 0.2 to 0.3
   converter steps, 20 buffers per case: with 5% of samples duplicated or overwritten at random none was reported; with
   10 to 20% many were not.
+- [ ] SDR: libbladeRF writes some messages to standard error by itself, past SoapySDR and our log filter. In the source of version
+  2025.10 (read, not tried) one kind holds a serial number: a gain calibration file made for another radio. No such file is part of our setup.
+- **Two radios on one node:** while one is asked for its serial number, driver messages of the other are logged without
+  their text, so an error of its device can lack its detail.
+- **A hidden contact event and a viewer's camera totals:** a sensor that never described itself and whose only event is in
+  a zone that is not shown may still change what a viewer reads about the cameras. Rare: every present node describes its sensors.
 - [ ] SDR: quiet input that is also padded (this radio's defect) stays `rate_suspect` below about 0.8 steps of noise
   (synthetic), because chance equalities stretch the held runs.
 - [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500
@@ -991,6 +997,8 @@
   outage and a Pi; measure the alert poll there (32 ms for the word alone on a loaded workstation, 4 cameras, 90 days, 20,000 audit records, so it is kept 30 s).
 - [ ] Coverage: a sensor that is no camera (weather, radio, door) cannot be marked as removed. It counts as silent in the history until its reports expire or
   its node is forgotten.
+- [ ] Alert history: from when on problems can be read back (`readable_from` in `problems.py`) still goes by the oldest report left of any node after a change of
+  the retention, also for a viewer and also of a forgotten node. The coverage no longer does (`_kept_from`).
 - [ ] Coverage, page: a sighted keyboard user cannot open a single cell of "Arrivals by hour of week" (the marked corner is explained below the table).
 - [ ] Coverage (ADR-0029): a camera that cannot write its preview picture should not count as a faulty camera; the node should report whether its clock
   is synchronised, and its detector's model, threshold and frame rate.

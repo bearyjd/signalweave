@@ -1,7 +1,9 @@
 import importlib.util
 import json
 import logging
+import os
 import sys
+import time
 import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -74,9 +76,7 @@ class FakeDevice:
 
 
 def test_soapy_source_only_ever_uses_the_receive_direction(monkeypatch):
-    fake = types.SimpleNamespace(Device=FakeDevice, SOAPY_SDR_RX="rx", SOAPY_SDR_TX="tx",
-                                 SOAPY_SDR_CF32="CF32", SOAPY_SDR_OVERFLOW=-4)
-    monkeypatch.setitem(sys.modules, "SoapySDR", fake)
+    fake_soapy(monkeypatch, FakeDevice)
     FakeDevice.calls = []
     iq, overflow = SoapyIq(gain_db=20).read(433e6, 2e6, 20_000)
     assert len(iq) == 20_000 and overflow
@@ -215,8 +215,134 @@ class Clock:
 
 def fake_soapy(monkeypatch, device):
     fake = types.SimpleNamespace(Device=device, SOAPY_SDR_RX="rx", SOAPY_SDR_TX="tx", SOAPY_SDR_CF32="CF32",
-                                 SOAPY_SDR_OVERFLOW=-4, SOAPY_SDR_TIMEOUT=-1)
+                                 SOAPY_SDR_OVERFLOW=-4, SOAPY_SDR_TIMEOUT=-1, SOAPY_SDR_ERROR=3, SOAPY_SDR_WARNING=4,
+                                 SOAPY_SDR_INFO=6, SOAPY_SDR_SSI=9, setLogLevel=lambda level: None,
+                                 registerLogHandler=lambda handler: None)
     monkeypatch.setitem(sys.modules, "SoapySDR", fake)
+    return fake
+
+
+SERIAL = "0123456789abcdef" * 2  # made up
+
+
+class TalkingDriver:
+    """How SoapySDR 0.8.1 logs: from INFO on until told otherwise, to its own handler (here `printed`) unless one is
+    registered, and back to its own when a second one replaces the first."""
+
+    def __init__(self, monkeypatch, fails=False):
+        self.level, self.handler, self.printed, self.registered = 6, None, [], 0
+        driver = self
+
+        class Device(FakeDevice):
+            def __init__(self, args):
+                driver.say(6, f"found serial={SERIAL}")  # while it looks for radios, so before one is open
+                driver.say(3, f"bladerf_open_with_devinfo() returned -7 for {SERIAL[:8]}..{SERIAL[-8:]}, no device")
+                driver.say(4, f"label [{SERIAL}]")
+                driver.say(9, "0")
+                driver.say(6, f"bladerf_get_serial() = {SERIAL}")
+                if fails:
+                    raise RuntimeError(f"no match for driver=bladerf,serial={SERIAL}")
+        self.module = fake_soapy(monkeypatch, Device)
+        self.module.setLogLevel = lambda level: setattr(self, "level", level)
+        self.module.registerLogHandler = self.register
+
+    def register(self, handler):
+        self.registered += 1
+        self.handler = handler if self.registered == 1 else None
+
+    def say(self, level, message):
+        if level <= self.level or level == 9:
+            self.handler(level, message) if self.handler else self.printed.append(message)
+
+
+def test_the_radios_serial_number_is_not_logged_and_errors_are(monkeypatch, caplog):
+    driver = TalkingDriver(monkeypatch)
+    SoapyIq()
+    SoapyIq()  # as after a fault
+    assert driver.printed == [] and SERIAL[:8] not in caplog.text and SERIAL[-8:] not in caplog.text
+    assert [r.levelname for r in caplog.records] == ["ERROR", "WARNING"] * 2
+    assert "bladerf_open_with_devinfo() returned -7" in caplog.text and "no device" in caplog.text
+
+
+def test_a_warning_while_the_serial_number_is_read_is_logged_without_its_text(monkeypatch, caplog):
+    driver = TalkingDriver(monkeypatch)
+
+    def info(self):
+        driver.say(4, "eeprom of AB-CD-EF is old")
+        return {"serial": "AB-CD-EF"}
+    driver.module.Device.getHardwareInfo = info
+    SoapyIq()
+    driver.say(4, "AB-CD-EF again")
+    assert "AB-CD-EF" not in caplog.text
+    assert "a message left out" in caplog.text and "[removed] again" in caplog.text
+
+
+def test_no_other_code_of_ours_asks_soapysdr_for_radios_before_it_is_quiet():
+    root = Path(__file__).resolve().parents[1]
+    users = [p for d in ("apps", "adapters", "packages", "scripts") for p in (root / d).rglob("*.py")
+             if "SoapySDR.Device" in p.read_text()]
+    assert {p.name for p in users} == {"spectrum.py", "pi_quickstart.py"}
+    for p in users:
+        text = p.read_text()
+        assert -1 < text.find("SoapySDR.setLogLevel(") < text.find("SoapySDR.Device"), p.name
+
+
+def test_an_error_that_names_the_radio_is_raised_without_its_serial_number(monkeypatch):
+    TalkingDriver(monkeypatch, fails=True)
+    a = SpectrumAdapter("sdr", "n", {"source": "soapy"})
+    with pytest.raises(RuntimeError, match="no match for driver=bladerf") as caught:
+        for _ in range(500):
+            a.poll(T0)
+            time.sleep(0.01)
+    assert SERIAL not in str(caught.value) and "[removed]" in str(caught.value)
+
+
+@pytest.mark.parametrize("text", ["tuning to 915000000 Hz failed", "bladerf_sync_rx() returned Operation timed out",
+                                  "rate 20000000.000000 is out of range", "USB serial permission denied",
+                                  "bladerf_get_serial() returned -7"])
+def test_an_ordinary_driver_message_stays_as_it_is(text):
+    assert spectrum.without_serials(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Radio serial number is 01234567", "serial=PORCH", "serial: 01234567", "USB serial no. 0123", "[serial 0123-4567]",
+    "calibration file serial (0123ab) does not match device serial (4567cd)", "opened 0x0123456789abcdef",
+    "serials differ: wanted 01234567, found 89012345"])
+def test_a_serial_number_is_found_however_the_driver_words_it(text):
+    left = spectrum.without_serials(text)
+    assert "[removed]" in left and not any(x in left for x in ("0123", "4567", "89012", "PORCH"))
+
+
+def test_the_serial_number_of_the_radio_in_use_is_removed_wherever_it_stands(monkeypatch):
+    monkeypatch.setattr(spectrum, "_known", set())
+
+    class Device(FakeDevice):
+        def getHardwareInfo(self):
+            return {"serial": "ROOFTOP7"}
+    fake_soapy(monkeypatch, Device)
+    assert "rooftop7" in spectrum.without_serials("device rooftop7 went away")
+    SoapyIq()
+    SoapyIq("driver=x,serial=BASEMENT,y=1")
+    assert spectrum.without_serials("device rooftop7 went away, basement too") == (
+        "device [removed] went away, [removed] too")
+
+
+def test_a_driver_in_a_directory_of_its_own(monkeypatch, tmp_path):
+    monkeypatch.setenv("SOAPY_SDR_ROOT", "")  # put back afterwards
+    seen = []
+
+    class Device(FakeDevice):
+        def __init__(self, args):
+            seen.append(os.environ["SOAPY_SDR_ROOT"])
+    fake_soapy(monkeypatch, Device)
+    SpectrumAdapter("sdr", "n", {"driver_root": str(tmp_path)})._open()
+    assert seen == [str(tmp_path)]
+    gone = SpectrumAdapter("sdr", "n", {"driver_root": str(tmp_path / "gone")})  # the node and its other sensors start
+    with pytest.raises(FileNotFoundError, match="driver_root"):
+        gone._open()
+    for bad in ("opt/radio", 5):
+        with pytest.raises(ValueError, match="full path"):
+            SpectrumAdapter("sdr", "n", {"driver_root": bad})
 
 
 def slow_device(clock, timeouts):
@@ -454,7 +580,7 @@ def test_rate_check_script_reports_the_structure_and_no_samples(monkeypatch, cap
     assert strict[0]["missing_samples"] is None and not strict[0]["clean_read"]
     used = {name for name, _ in FakeDevice.calls}
     assert used <= {"setSampleRate", "setFrequency", "setupStream", "activateStream", "deactivateStream",
-                    "closeStream"}
+                    "closeStream", "getHardwareInfo"}
 
 
 def clipped_tone(period, n=300_000, amplitude=20.0):

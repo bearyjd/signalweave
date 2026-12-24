@@ -749,11 +749,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view."""
         rules, ref = AlertRules(c), reference(c)
 
-        def cameras_now(scope: Scope) -> str | None:
+        def cameras_now(*scopes: Scope) -> str | None:
             forget_old(words, WORD_S)
-            held = words.get(scope)
+            held = words.get(scopes)
             if held is None:
-                held = words[scope] = time.monotonic(), rules.cameras_now(ref, scope)
+                held = words[scopes] = time.monotonic(), rules.cameras_now(ref, *scopes)
             return held[1]
         return rules.current(ref, tz, **alert_view(who), cameras_now=cameras_now)
 

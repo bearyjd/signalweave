@@ -5,8 +5,12 @@ from datetime import datetime, timezone
 
 import pytest
 from signalweave_edge import firstrun
-from signalweave_edge.config import build_adapters, load
+from signalweave_edge.config import EdgeConfig, build_adapters, load
 from signalweave_edge.firstrun import FirstRunError
+from signalweave_edge.node import EdgeNode
+from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
+from signalweave_edge.spool import Spool
+from signalweave_edge.transport import MemoryTransport
 
 
 def test_first_run_profile_is_all_simulated_and_loads(tmp_path):
@@ -210,6 +214,63 @@ def test_commands_find_the_file_through_sw_edge_config_and_the_error_says_how(tm
     assert firstrun.main(["status"]) == 0
     out = capsys.readouterr().out
     assert "gps" in out and "wx" not in out
+
+
+def test_a_value_that_the_sensor_refuses_is_not_saved(tmp_path, capsys):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "n1")
+    before = path.read_bytes()
+    for words in (["use", "gps", "gpsd", "--set", "position=False"], ["use", "gps", "sim-gps", "--set", "position=no"]):
+        assert firstrun.main(["--config", str(path), *words]) == 1
+        assert "true or false" in capsys.readouterr().err and path.read_bytes() == before
+    assert firstrun.main(["--config", str(path), "use", "gps", "gpsd", "--set", "position=false"]) == 0
+
+
+def test_a_sensor_that_cannot_be_made_fails_alone(caplog):
+    secret = "rtsp://me:hunter2@cam"
+    cfg = EdgeConfig(node_id="n", adapters=[
+        {"type": "sim-gps", "id": "gps", "position": secret}, {"type": "nonsense", "id": "x"},
+        {"type": "sim-weather", "id": "wx"}])
+    with pytest.raises(ValueError):
+        build_adapters(cfg)
+    node = EdgeNode("n", build_adapters(cfg, strict=False), PrivacyFilter(PrivacyPolicy(), "n"), Spool(":memory:"),
+                    MemoryTransport())
+    node.start()
+    for _ in range(6):
+        node.tick(datetime(2026, 1, 5, tzinfo=timezone.utc))
+    states = {name: a["state"] for name, a in node.status()["adapters"].items()}
+    assert states == {"n-gps": "failed", "n-x": "failed", "n-wx": "running"}
+    assert "adapter n-gps failed: ValueError" in caplog.text and "hunter2" not in caplog.text
+    node.stop(datetime(2026, 1, 5, tzinfo=timezone.utc))
+
+
+def test_a_broken_gps_is_not_taken_for_a_camera_that_failed():
+    """Else core would say that not every camera was watching, and leave the day out."""
+    cfg = EdgeConfig(node_id="n", adapters=[{"type": "gpsd", "id": "gps", "position": "false"},
+                                            {"type": "camera", "id": "cam", "zones": 5}])
+    gps, cam = build_adapters(cfg, strict=False)
+    assert not any(t.startswith("vision.") for t in gps.capabilities().event_types)
+    with pytest.raises((ValueError, ImportError)):
+        cam.capabilities()  # nothing is known of it, so it still counts as a camera that may be missing
+
+
+@pytest.mark.parametrize("block", ['type = "sim-gps"', 'id = "gps"'])
+def test_an_adapter_without_a_type_or_an_id_is_a_configuration_error(tmp_path, block):
+    path = tmp_path / "edge.toml"
+    path.write_text(f"[[adapter]]\n{block}\n")
+    with pytest.raises(ValueError, match="type and an id"):  # the edge ends with status 78, and systemd stops trying
+        load(str(path), {})
+
+
+def test_a_gps_that_keeps_its_position_to_itself_stays_so(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "n1")
+    for kind, given in (("gpsd", {"position": False}), ("gpsd", {}), ("sim-gps", {}), ("gpsd", {"port": 1})):
+        firstrun.use(path, "gps", kind, given)
+        gps = next(a for a in tomllib.loads(path.read_text())["adapter"] if a["id"] == "gps")
+        assert gps["type"] == kind and gps["position"] is False
+    firstrun.use(path, "gps", "gpsd", {"position": True})  # only on demand
+    assert "position = true" in path.read_text()
 
 
 def test_a_camera_keeps_its_masks_when_it_is_switched(tmp_path):

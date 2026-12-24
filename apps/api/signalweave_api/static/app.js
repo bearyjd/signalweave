@@ -702,7 +702,7 @@ function drawWatched(id, cover) {
 // or that of its last report, the time of the last report counts.
 let goneShown = null;
 function drawGone(cams) {
-  const key = JSON.stringify([cams, shownZone()]);
+  const key = JSON.stringify([cams, shownZone()]), zone = zoneArg();  // the day chosen here is one of this zone
   if (key === goneShown) return;
   goneShown = key;
   $("#watchgone").replaceChildren(...cams.map((cam) => {
@@ -712,18 +712,18 @@ function drawGone(cams) {
     day.setAttribute("aria-label", `Day on which ${cam.sensor} was removed`);
     b.setAttribute("aria-label", `This camera was removed: ${cam.sensor} on ${cam.node}`);
     label.append(day);
-    box.append(el("p", `${cam.sensor} ${last ? `has sent nothing since ${sayDay(last, today)}` : "has sent nothing for so long that its reports are no longer kept"}. If it was removed, say so here.`), label, b);
-    box.onsubmit = (ev) => { ev.preventDefault(); removeCamera(cam, day.value === last ? "" : day.value, b); };
+    box.append(el("p", `${cam.sensor} ${cam.off ? "is switched off" : last ? `has sent nothing since ${sayDay(last, today)}` : "has sent nothing for so long that its reports are no longer kept"}. If it was removed, say so here.`), label, b);
+    box.onsubmit = (ev) => { ev.preventDefault(); removeCamera(cam, day.value === last ? "" : day.value, zone, b); };
     return box;
   }));
 }
-async function removeCamera({ node, sensor }, day, button) {
+async function removeCamera({ node, sensor }, day, zone, button) {
   const msg = $("#watchmsg");
   if (!confirm(`Note that ${sensor} on ${node} was removed? From then on nothing counts as missing without it. Earlier gaps stay. If it reports again, it counts again.`)) return;
   msg.textContent = ""; msg.className = "";
   button.disabled = true;
   try {
-    const at = day ? (await instants(day, "")).since : undefined;
+    const at = day ? (await instants(day, "", zone)).since : undefined;
     const out = await api("/api/cameras/remove", { method: "POST", body: JSON.stringify({ node, sensor, ...(at ? { at } : {}) }) });
     msg.textContent = `Noted: ${sensor} was removed on ${sayDay(dayIn(out.at, shownZone()), dayIn(serverNow(), shownZone()))}.`;
     msg.focus();  // the button goes
@@ -850,7 +850,8 @@ function framed(drawing, above, below) {
 // watched, by day; a day that was not watched throughout is striped, one of which nothing is known has a "?" and no bar.
 function bars(node, entries, open, cover) {
   if (!entries.length) { node.replaceChildren(el("p", "No arrivals are stored for the last 90 days.", "muted")); return; }
-  const W = 1000, H = 180, most = Math.max(...entries.map(([, v]) => v)), max = Math.max(1, most), w = W / Math.max(1, entries.length);
+  const unknown = ([k, v]) => cover && dayMark(cover.days?.[k], v) === "unknown";
+  const W = 1000, H = 180, most = Math.max(...entries.filter((e) => !unknown(e)).map(([, v]) => v)), max = Math.max(1, most), w = W / Math.max(1, entries.length);
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "group", "aria-label": "Arrivals per day" });
   const stripes = svg("pattern", { id: "stripes", width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
   stripes.append(svg("path", { d: "M0 0V6", class: "stripe" })); s.append(stripes);
@@ -861,9 +862,10 @@ function bars(node, entries, open, cover) {
   const at = entries.findIndex(([k]) => k === held), stop = at >= 0 ? at : entries.length - 1;
   let asked = -1e9;  // where the last "?" stands: days in a row share one, or a phone could not show them
   entries.forEach(([k, v], i) => {
-    const t = cover?.days?.[k], mark = cover ? dayMark(t, v) : "", now = k === today, h = (H - 14) * v / max;
+    const t = cover?.days?.[k], seen = cover ? dayMark(t, v) : "", from = cover ? beginsAt(cover, k, shownZone()) : "";
+    const mark = seen || (from && "part"), now = k === today, h = (H - 14) * v / max;
     const says = [mark === "unknown" ? "not known" : `${v} arrival${v === 1 ? "" : "s"}${now ? " so far" : ""}`,
-      mark && sayMissing(t), changed.has(k) && "The cameras or their zones changed on this day"].filter(Boolean).join(". ");
+      from && `Only the time from ${from} on is counted here`, seen && sayMissing(t), changed.has(k) && "The cameras or their zones changed on this day"].filter(Boolean).join(". ");
     const g = svg("g", { class: `day ${mark}${now ? " today" : ""}`, role: "button", tabindex: i === stop ? 0 : -1, "aria-label": `${k}: ${says}. Open this day` });
     g.dataset.day = k; g.dataset.count = v;
     const r = svg("rect", { x: i * w + 1, y: H - h, width: Math.max(1, w - 2), height: h, class: "bar" });
@@ -890,10 +892,10 @@ function bars(node, entries, open, cover) {
     ev.target.setAttribute("tabindex", -1); next.setAttribute("tabindex", 0); next.focus();
   };
   plot.prepend(s);
-  const legend = el("p", null, "legend muted"), key = { part: "Striped: not watched, or not known, for part of the day.",
+  const legend = el("p", null, "legend muted"), key = { part: "Striped: not watched, not known or not counted here for part of the day.",
     unknown: "?: not known, nobody is known to have been watching.", today: "Outlined: today so far.", changed: "▼: the cameras or their zones changed." };
   legend.append(...Object.keys(key).filter((k) => used.has(k)).map((k) => el("span", key[k], `key ${k}`)));
-  node.replaceChildren(...framed(plot, [`most in a day: ${most}`], [entries[0][0], entries.at(-1)[0]]), legend);
+  node.replaceChildren(...framed(plot, [`most in a day: ${Number.isFinite(most) ? most : "not known"}`], [entries[0][0], entries.at(-1)[0]]), legend);
   if (at >= 0) s.querySelector('.day[tabindex="0"]').focus({ preventScroll: true });
 }
 
@@ -1020,34 +1022,29 @@ function drawDigest(d) {
 
 // Drawn by time: a stretch without readings is empty, not bridged by a line. `end`: the end of the last 24 hours, in ms.
 const DAY_MS = 86400000;
-function usualStep(times) {  // the time between two readings, as it mostly is
-  const steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
-  return steps[steps.length >> 1] || 60000;
-}
-const isGap = (ms, step) => ms > Math.max(900000, 3 * step);
-function line(points, end) {
+function line(points, end, cover) {
   const W = 1000, H = 180, ys = points.map((p) => p[1]), lo = Math.min(...ys) - 1, hi = Math.max(...ys) + 1;
-  const times = points.map((p) => Date.parse(p[0])), step = usualStep(times);
+  const times = points.map((p) => Date.parse(p[0])), step = usualStep(times, cover);
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img" });
   let gaps = 0;
   const d = points.map((p, i) => {
     const x = Math.max(0, W + (times[i] - end) / DAY_MS * W).toFixed(1), y = (H - (p[1] - lo) / (hi - lo) * H).toFixed(1);
-    const apart = !i || isGap(times[i] - times[i - 1], step);
+    const apart = !i || isGap(times[i - 1], times[i], step, cover);
     if (i && apart) gaps++;
     return `${apart ? "M" : "L"}${x} ${y}${apart ? "h.1" : ""}`;  // a reading on its own is a dot
   }).join("");
-  if (isGap(end - times.at(-1), step)) gaps++;
+  if (isGap(times.at(-1), end, step, cover)) gaps++;
   s.setAttribute("aria-label", `Signal level in the last 24 hours${gaps ? `, with ${gaps} gap${gaps === 1 ? "" : "s"} without readings` : ""}`);
   s.append(svg("path", { d, "vector-effect": "non-scaling-stroke" }));
   return framed(s, [`${hi.toFixed(0)} dBm`], [`${lo.toFixed(0)} dBm`, "last 24 hours, gaps are empty"]);
 }
 
-function waterfall(rows, end) {
-  const times = rows.map((r) => Date.parse(r[0])), step = usualStep(times), lines = [];
+function waterfall(rows, end, cover) {
+  const times = rows.map((r) => Date.parse(r[0])), step = usualStep(times, cover), lines = [];
   rows.forEach(([, bins], i) => {  // a time without readings takes the rows it would have had
     lines.push(bins);
     const next = i + 1 < rows.length ? times[i + 1] : end;
-    if (isGap(next - times[i], step)) for (let n = Math.min(500, Math.round((next - times[i]) / step)); n > 1; n--) lines.push([]);
+    if (isGap(times[i], next, step, cover)) for (let n = Math.min(500, Math.round((next - times[i]) / step)); n > 1; n--) lines.push([]);
   });
   const c = el("canvas"); c.width = rows[0][1].length; c.height = lines.length;
   const lo = rows.reduce((a, r) => Math.min(a, ...r[1]), Infinity), hi = rows.reduce((a, r) => Math.max(a, ...r[1]), -Infinity);
@@ -1079,12 +1076,12 @@ async function radio() {
     const card = el("div", null, "card"), points = data.band_power[band] || [];
     card.append(coded("h2", "band", band));
     if (points.length) {
-      const chart = el("div", null, "chart"); chart.append(...line(points, end));
+      const chart = el("div", null, "chart"); chart.append(...line(points, end, data.coverage));
       const old = Math.max(0, end - Date.parse(points.at(-1)[0])) / 1000;
       card.append(chart, el("p", `Signal level. In the latest reading, ${duration(old)} old, ${Math.round(points.at(-1)[3] * 100)} % of the band was busy.`, old > 900 ? "bad" : "muted"));
     }
     const rows = data.spectrum[band];
-    if (rows?.length) card.append(el("p", "Waterfall: signal level across the band, brighter is stronger, newest at the top. Empty where there were no readings.", "muted"), waterfall(rows, end));
+    if (rows?.length) card.append(el("p", "Waterfall: signal level across the band, brighter is stronger, newest at the top. Empty where there were no readings.", "muted"), waterfall(rows, end, data.coverage));
     cards.push(card);
   }
   box.replaceChildren(...(cards.length ? cards : [el("p", "No radio readings in the last 24 hours.", "muted")]));
@@ -1368,11 +1365,11 @@ function consentButtons(days, r, label) {
 
 let forgetPlan = null;  // what the last count said: the exact request that Forget will confirm
 // The dates of a form are days of the time zone shown; the server says when they start.
-async function instants(since, until) {
+async function instants(since, until, zone = zoneArg()) {
   const q = new URLSearchParams();
   if (since) q.set("since", since);
   if (until) q.set("until", until);
-  return api(`/api/range?${q}${zoneArg()}`);
+  return api(`/api/range?${q}${zone}`);
 }
 async function forgetBody() {
   const f = $("#forgetform"), v = (n) => f[n].value.trim();
@@ -1816,14 +1813,15 @@ $("#reportform").onsubmit = async (ev) => {
 // An export is fetched and then saved, so a refusal or a break half-way is shown here and the page stays.
 // `cover`: the file begins with rows that say when nobody was watching.
 async function save(query, format, name, msg, buttons, cover) {
+  const mine = session;  // the count goes on after a sign-out, and the next user must not read what was exported
   buttons.forEach((b) => { b.disabled = true; });
   msg.textContent = "Exporting…";
   try {
     const file = await api(`/api/export?${query}&format=${format}${zoneArg()}${cover ? "&coverage=rows" : ""}`, { as: "blob" });
     const saved = keep(file, `${name}.${format}`);
     const { events, rows } = await countRows(file, format), many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-    msg.textContent = `Exported to ${saved}: ${many(events, "event")}${rows ? `, after ${many(rows, "row")} that say${rows === 1 ? "s" : ""} when nobody was watching` : ""}.`;
-  } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `The export failed, no file was saved: ${e.message}.`; }
+    if (mine === session) msg.textContent = `Exported to ${saved}: ${many(events, "event")}${rows ? `, after ${many(rows, "row")} that say${rows === 1 ? "s" : ""} when nobody was watching` : ""}.`;
+  } catch (e) { if (!(e instanceof SignedOut) && mine === session) msg.textContent = `The export failed, no file was saved: ${e.message}.`; }
   finally { buttons.forEach((b) => { b.disabled = false; }); }
 }
 const EXPORTS = { "#export": "jsonl", "#exportcsv": "csv" };

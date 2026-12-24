@@ -242,7 +242,7 @@ assert.deepEqual(sayChanges({...c, changes: [], changes_from: T("08:00")}, at),
   ["What the zones and the software were before 08:00 is not recorded."]);
 const now = (word, reason) => sayPresent({...c, now: word, gaps: [gap(T("10:00"), c.until, word, reason, front)]});
 assert.equal(now("watched", "silent"), "");
-assert.equal(now("not_watched", "failed"), "not certain: a camera is not reporting");
+assert.equal(now("not_watched", "failed"), "not certain: a camera reports a fault");
 assert.equal(now("unknown", "not_heard"), "not certain: a camera is not reporting");
 assert.equal(now("not_watched", "off"), "not certain: a camera may not be watching");
 assert.equal(now("not_watched", "motion_only"), "not certain: a camera may not be watching");
@@ -265,6 +265,95 @@ assert.deepEqual(longSilent(undefined, sensors, at.now), []);
 for (const [stale, n] of [[false, 2], [true, 3]]) {
   assert.equal(longSilent(c, {...sensors, b: {...sensors.b, stale}}, at.now).length, n);
 }
+""")
+
+
+def test_a_camera_that_is_switched_off_or_was_just_removed():
+    """The node goes on saying that it is off, so it seems to be heard; the server takes no such report for a camera
+    that is there. One that was removed today is still in the answer for the hours before."""
+    node("""
+const c = day(0, 86400, 0, [], {sensors: [{...cam("a"), watched_s: 0}]});
+const sensors = (reported_state, stale = false) =>
+  ({a: {node_id: "porch", last_seen: "2026-12-23T17:58:00Z", stale, reported_state}});
+assert.deepEqual(longSilent(c, sensors("disabled"), at.now).map((s) => [s.sensor, s.last, s.off]), [["a", null, true]]);
+for (const state of ["ok", "failed"]) assert.deepEqual(longSilent(c, sensors(state), at.now), []);
+const change = (what) => ({at: T("10:00"), after: null, ...cam("a"), what, zone: null});
+const offered = (...changes) => longSilent({...c, changes: changes.map(change)}, {}, at.now).length;
+assert.deepEqual([offered(), offered("removed"), offered("returned", "removed"), offered("software", "removed"),
+  offered("removed", "returned")], [1, 0, 1, 0, 0]);
+""")
+
+
+def test_expired_minutes_of_several_cameras_are_taken_off_once():
+    node("""
+const D = 86400, since = "2026-09-24T18:00:00Z";
+const c = {...day(0, 0, 0, []), since, until: "2026-12-23T18:00:00Z", length_s: 90 * D, state: "partly",
+  unknown_s: 14 * 60 + 20 * 60, watched_s: 90 * D - 34 * 60, some_s: 90 * D - 34 * 60,
+  gaps: [gap("2026-12-01T10:00:00Z", "2026-12-01T10:20:00Z", "unknown", "deleted", front),
+    ...[14, 13, 11].map((m) => gap(since, `2026-09-24T18:${m}:00Z`, "unknown", "expired", cam(`c${m}`)))]};
+assert.equal(sayCoverage(c, at)[0], "Not known for 20 min. The real number may be higher.");
+// what another camera did in those minutes is not taken off with them
+const failed = {...c, not_watched_s: 14 * 60, unknown_s: 20 * 60,
+  gaps: [...c.gaps, gap(since, "2026-09-24T18:14:00Z", "not_watched", "failed", front)]};
+assert.equal(sayCoverage(failed, at)[0],
+  "Not watched for 14 min, and not known for 20 min. The real number may be higher.");
+""")
+
+
+def test_a_time_in_the_hour_that_comes_twice_says_which_it_is():
+    node("""
+const ny = {zone: "America/New_York", now: Date.parse("2026-11-01T20:00:00Z")};
+const c = (from, to) => ({...day(1800, 0, 84600, [gap(from, to, "not_watched", "silent", front)]),
+  since: "2026-11-01T04:00:00Z", until: "2026-11-01T20:00:00Z"});
+assert.equal(reasonsOf(c("2026-11-01T05:45:00Z", "2026-11-01T06:15:00Z"), ny)[0],
+  "front sent no reports from 01:45 (UTC-04:00) to 01:15 (UTC-05:00).");
+assert.equal(reasonsOf(c("2026-11-01T04:45:00Z", "2026-11-01T07:15:00Z"), ny)[0],
+  "front sent no reports from 00:45 to 02:15.");
+""")
+
+
+def test_a_zone_that_is_reported_again_may_have_had_counts():
+    node("""
+const c = day(0, 0, 86400, [], {changes: [{at: T("10:02"), after: null, ...front, what: "zone_added", zone: "Drive"}]});
+assert.equal(sayChanges(c, at)[0], "The zone Drive of front is reported since 23 December at 10:02. " +
+  "While it was not reported, nothing was counted in it.");
+""")
+
+
+def test_the_first_day_of_a_period_begins_with_the_period():
+    node("""
+const c = day(0, 0, 86400, []), from = (since, d, zone = "UTC") => beginsAt({...c, since}, d, zone);
+assert.equal(from("2026-12-22T17:00:00Z", "2026-12-22"), "17:00");
+assert.equal(from("2026-12-22T17:00:00Z", "2026-12-23"), "");
+assert.equal(from("2026-12-22T00:00:00Z", "2026-12-22"), "");
+assert.equal(from("2026-12-22T05:00:00Z", "2026-12-22", "America/New_York"), "");
+""")
+
+
+def test_an_outage_is_not_the_usual_time_between_two_readings():
+    node("""
+const t = (h) => Date.parse(T(h)), radio = (...gaps) => ({...day(0, 0, 0, gaps), sensors: [front, cam("b")]});
+const step = (times, c) => usualStep(times.map(t), c);
+const out = (...s) => gap(T("00:30"), T("22:00"), "not_watched", "silent", ...s);
+const two = ["00:10", "22:10"];
+for (const c of [radio(out(front, cam("b"))), radio(out(front)), radio(out())]) {
+  assert.equal(step(two, c), 60000);
+  assert.ok(isGap(...two.map(t), step(two, c), c));
+}
+assert.equal(step(two, radio()), 22 * 3600000);  // nothing says that it was out
+assert.equal(step(["00:10", "00:11", "22:10"], undefined), 60000);
+// one radio is down all the time, and the other samples every 20 minutes
+const refused = radio(gap(T("00:00"), T("23:59"), "unknown", "refused", front));  // that one may have sent both
+assert.equal(step(two, refused), 60000);
+const edges = ["00:32", "21:55"];  // the readings of the radio that was out, at the edges of the outage
+assert.equal(step(edges, radio(out(front))), 60000);
+const slow = ["10:00", "10:20", "10:40", "11:00"], one = radio(out(front));
+assert.equal(step(slow, one), 1200000);
+assert.ok(!isGap(t("10:20"), t("10:40"), step(slow, one), one));
+// readings every ten minutes: half an hour is no gap by itself, unless every radio was out
+const short = (...s) => radio(gap(T("10:01"), T("10:19"), "not_watched", "silent", ...s));
+assert.ok(isGap(t("10:00"), t("10:20"), 600000, short(front, cam("b"))));
+assert.ok(!isGap(t("10:00"), t("10:20"), 600000, short(front)));
 """)
 
 

@@ -624,7 +624,8 @@ class Sender:
             if a["kind"] == "activity":
                 rule, begun = a.pop("rule"), a.pop("begun")
                 zones = AlertRules(self.core).zones_shown(now) if zones is None else zones
-                seen = coverage(self.core, begun, now, now, AlertRules.scope([rule], zones))
+                [scope] = AlertRules.scopes([rule], zones)
+                seen = coverage(self.core, begun, now, now, scope)
                 a |= {"coverage_since": format_ts(begun), "coverage": seen.times.state}
             out.append(a)
         return out

@@ -328,6 +328,17 @@ def combine(per_sensor: Mapping[Hashable, Sequence[Stretch]], since: datetime, u
     return joined(out)
 
 
+def combine_totals(totals: Sequence[Sequence[SiteStretch]], since: datetime, until: datetime) -> list[SiteStretch]:
+    """The same for several totals, each over its own sensors: watched only while all of them were."""
+    out = []
+    for a, b, row in _pieces(totals, since, until):
+        states = {s.state for s in row if s}
+        state = next((state for state in (NOT_WATCHED, UNKNOWN) if state in states), WATCHED)
+        out.append(SiteStretch(a, b, state, any(s.some for s in row if s),
+                               tuple(dict.fromkeys(m for s in row if s for m in s.missing))))
+    return joined(out)
+
+
 def _touching(stretches: Sequence[Any], starts: Sequence[datetime], start: datetime, end: datetime) -> Iterator[Any]:
     """Those that share time with [start, end). `starts`: when each begins."""
     return (s for s in stretches[max(0, bisect_right(starts, start) - 1):bisect_left(starts, end)] if s.end > start)

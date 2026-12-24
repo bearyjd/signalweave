@@ -205,7 +205,7 @@ def test_a_shorter_retention_that_was_in_force_is_remembered(site):
     site.beats(40 * DAY, 41 * DAY)
     site.core.apply_retention(at(41 * DAY))
     assert site.told(DAY, 41 * DAY) == [
-        (DAY, 720.083, "expired"), (720.083, 41 * DAY, "watched")]  # from the report after the oldest that is left
+        (DAY, 720, "expired"), (720, 41 * DAY, "watched")]  # the sweep took all from before that
 
 
 def test_a_shorter_retention_of_the_faults_is_remembered(site):
