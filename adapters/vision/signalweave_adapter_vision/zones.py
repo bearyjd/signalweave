@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 from signalweave_events.privacy import IDENTIFIER_RE, ZONE
 
@@ -46,17 +47,41 @@ def parse_zones(specs: list[dict]) -> list[Zone]:
     return zones
 
 
+def _enclosed(pts, height: int, width: int):
+    """The pixels that the closed line goes around, however often (the nonzero winding rule). OpenCV instead leaves out
+    what is enclosed twice, such as the middle of a line that crosses itself."""
+    import numpy as np
+
+    turns = np.zeros((height, width + 1), np.int16)  # small: a node has little memory, and a frame may be 4K
+    for (x1, y1), (x2, y2) in zip(pts, [*pts[1:], pts[0]], strict=True):
+        if y1 != y2:
+            rows = np.arange(min(y1, y2), max(y1, y2))
+            at = np.ceil(x1 + (rows - y1) * (x2 - x1) / (y2 - y1)).astype(int)
+            turns[rows, at] += 1 if y2 > y1 else -1  # each row comes once
+    np.cumsum(turns, axis=1, dtype=np.int16, out=turns)
+    return turns[:, :width] != 0
+
+
+@lru_cache(maxsize=8)
+def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
+    """255 where a pixel may be seen, 0 in every mask. Each is drawn by itself: in one call, OpenCV leaves out where two
+    of them overlap."""
+    import cv2
+    import numpy as np
+
+    keep = np.full((height, width), 255, np.uint8)
+    for m in masks:
+        pts = [(round(x * (width - 1)), round(y * (height - 1))) for x, y in m.polygon]
+        cv2.fillPoly(keep, [np.array(pts, np.int32)], 0)  # with the line itself
+        keep[_enclosed(pts, height, width)] = 0
+    return keep
+
+
 def apply_masks(frame, masks: list[Zone]):
     """Return a copy of the frame with mask polygons blacked out. Runs before detection and
     preview, so nothing downstream ever sees those pixels."""
     if not masks:
         return frame
     import cv2
-    import numpy as np
 
-    h, w = frame.shape[:2]
-    out = frame.copy()
-    for m in masks:  # one at a time: OpenCV leaves open what two polygons of one call have in common
-        cv2.fillPoly(out, [np.array([(round(x * (w - 1)), round(y * (h - 1))) for x, y in m.polygon], np.int32)],
-                     (0, 0, 0))
-    return out
+    return cv2.bitwise_and(frame, frame, mask=_to_keep(tuple(masks), *frame.shape[:2]))
