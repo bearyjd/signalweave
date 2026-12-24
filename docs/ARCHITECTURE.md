@@ -1508,6 +1508,7 @@ nobody asked, and nobody would look at the list. A token that never ends.
 an ended token, not a revoked one. A token made with a clock ahead is good again once that time comes, unless it is revoked. The totals tell the hour of
 past arrivals, and after a single visit how long it stayed; they are live, so a tool that asks often sees about when one more was counted. Only the site's
 time zone is given without single events, and the last days begin on its hour: hours that begin at other minutes, or a period that moves by
-the second, would narrow that down. The address in the log can be a gateway's. Revoking on the command line is not audited.
+the second, would narrow that down. If less is kept than the days asked for (90 as delivered), the figures begin where the data does, and
+that moves by the second. The address in the log can be a gateway's. Revoking on the command line is not audited.
 
 **Cost of reversing.** Low: drop the module, the card and the two tables. Tools that use tokens then stop.

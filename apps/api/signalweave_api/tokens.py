@@ -64,6 +64,7 @@ class Tokens:
         self._slots: dict[str, threading.Lock] = {}  # what -> held while it is recorded, which may wait for core
         self._unmarked: set[tuple[str, str, str]] = set()  # recorded, but the accounts could not take the mark
         self._telling = threading.Lock()
+        self._told: set[str] = set()  # recorded, but the accounts could not take that
         self._looked: float | None = None  # the clock at the last `tidy`
 
     def maker(self, name: str) -> tuple[str, bytes] | None:
@@ -219,12 +220,16 @@ class Tokens:
 
     def tell(self, record: Callable[[dict], None]) -> None:
         """Calls `record` for each revocation that the audit log does not have yet. What fails is still there the next
-        time; a crash in between gives a second record, never none."""
+        time; a crash in between gives a second record, never none. The token itself may be gone with its maker."""
         with self._telling:
             with self._db() as db:
-                rows = db.execute("SELECT t.id, t.name, d.address FROM token_days d JOIN tokens t ON d.what=?||t.id "
-                                  "ORDER BY t.revoked, t.id", (UNTOLD,)).fetchall()
-            for token_id, name, by in rows:
-                record({"by": by, "id": token_id, "name": name})
+                rows = db.execute("SELECT d.what, d.address, t.name FROM token_days d LEFT JOIN tokens t "
+                                  "ON d.what=?||t.id WHERE substr(d.what, 1, ?)=? ORDER BY t.revoked, d.what",
+                                  (UNTOLD, len(UNTOLD), UNTOLD)).fetchall()
+            for what, by, name in rows:
+                if what not in self._told:
+                    record({"by": by, "id": what.removeprefix(UNTOLD), **({"name": name} if name else {})})
+                    self._told.add(what)
                 with self._db() as db:
-                    db.execute("DELETE FROM token_days WHERE what=?", (UNTOLD + token_id,))
+                    db.execute("DELETE FROM token_days WHERE what=?", (what,))
+                self._told.discard(what)

@@ -528,6 +528,34 @@ def test_or_by_the_api_itself_however_late(site, clock, monkeypatch):
     assert stored(site, "tokens") == stored(site, "token_days") == []
 
 
+def test_it_is_recorded_too_if_the_account_that_made_the_token_is_deleted_first(site, monkeypatch):
+    ((kind, told),) = revoked_untold(site, monkeypatch)
+    AuthStore(site.auth).delete_user("admin")
+    tokens, got = Tokens(AuthStore(site.auth)), []
+    for _ in range(2):
+        tokens.tell(got.append)
+    assert got == [{"by": "admin", "id": told["id"]}]  # its name went with the account
+    assert stored(site, "token_days") == []
+
+
+def test_and_only_once_while_the_accounts_cannot_be_written(site, monkeypatch):
+    ((kind, told),) = revoked_untold(site, monkeypatch)
+    tokens, got, whole = Tokens(AuthStore(site.auth)), [], AuthStore(site.auth)._db
+
+    def read_only():
+        db = whole()
+        db.execute("PRAGMA query_only=1")
+        return db
+    with monkeypatch.context() as m:
+        m.setattr(tokens, "_db", read_only)
+        for _ in range(3):
+            with pytest.raises(sqlite3.OperationalError):
+                tokens.tell(got.append)
+    for _ in range(2):
+        tokens.tell(got.append)
+    assert got == [told] and stored(site, "token_days") == []
+
+
 SIGNIN = ROOT / "apps/api/signalweave_api/static/signin.js"
 
 
