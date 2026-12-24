@@ -1340,7 +1340,7 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 | Empty history | "No events match, and porch-front was not watching from 02:10 to 05:30." |
 
 **What it cannot say.**
-- That the picture was usable: a frozen, covered or moved camera reports itself healthy (roadmap item 5).
+- That the picture was usable: a covered or moved camera reports itself healthy (roadmap item 5), and so does a frozen one unless its check is on (ADR-0032).
 - That a detector's model, threshold or frame rate changed: the node does not report them, and a new metadata key would make an older core refuse the whole description (`packages/event-schema/signalweave_events/privacy.py:197-199`).
 - That a clock was wrong by less than 5 minutes; that it was set wrong in the middle of a run that began live; or that a node booted offline with a clock that was less than 15 minutes behind.
 - Which hours lost events belong to.
@@ -1368,3 +1368,31 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 **Tests it needs.** See the plan: each row of the table of states, each old false zero, a camera dead for 91 days, a viewer who must not be able to tell a mask from a removed zone or from none, both clock changes, a deletion during a request, and that all consumers give the same state for the same period.
 
 **Cost of reversing.** Low for the function and the fields. The setup records stay in the audit log until they expire, and the list is one row that older code ignores. Learning starts to leave out more hours than before, so some typical values may show "learning" again.
+
+### ADR-0032: A camera that keeps sending the same picture reports a fault
+
+**Accepted** (2026-12-24), experimental, off by default. Builds on ADR-0018 and ADR-0029 and changes no protocol. Part of item 5 of the roadmap.
+
+**Context.** A camera, its driver or a stream can get stuck and send the same picture again and again. Pictures keep arriving, so the camera read as healthy and its zeros as a quiet day.
+
+**Decision.**
+1. *What is compared.* Once a second (monotonic clock), after the masks were blacked out, the camera adapter takes a checksum (CRC-32) of the picture and compares it with the last 64 different ones (`view.py`). 60 repeats in a row are a frozen picture, and 5 new pictures in a row end it. Pictures are counted, not time. Zones that the node masks are blacked out for this too: otherwise movement there could end a fault, and the report would tell when.
+2. *When it is not judged.* A black picture is the same each time from a good camera as well. So a repeat counts only if at least 5% of the visible picture is neither dark nor overexposed and there is some detail in it. A video file or a simulated camera is never judged.
+3. *How it is reported.* `poll` raises `PictureFrozen`, and the supervisor sends the usual `sensor.health` with the name of that class. Nothing in the protocol is new: an older core takes the report and shows "This sensor's adapter reported an error". The time is `not_watched` by the rules of ADR-0029. Newer cores name the cause `picture_frozen`.
+4. *Counting goes on.* The source stays open and what was seen is sent. A check that raises an error is logged once by its class and counts as no check.
+5. *Off by default,* for USB cameras too, and switched on in the node's own file with `view_checks = ["frozen"]`. **That a real camera in light never repeats a picture exactly has not been measured.** If one does, the check would mark good hours as not watched. The default may change after a measurement on a Raspberry Pi with a webcam. It is no setting the server can push: a stolen session could silence it (ADR-0010).
+6. *Network cameras* (`rtsp://`) need 300 repeats, because their encoder may send exact repeats of a still scene. That was not measured either.
+7. *Kept in memory only:* the 64 checksums and three counters. They stay when the source is opened again, since the same stuck picture may come back, and go with `stop()`.
+
+**What it cannot say.**
+- When the picture froze: the report comes about a minute later (five for `rtsp://`), and that time still reads as watched. The report is not stamped back, because a healthy report made in between would then seem to end the fault.
+- That a camera is stuck on a black, overexposed or flat picture, or in a loop of more than 64 pictures.
+- That a camera recovered in the dark, if its black pictures are all the same: the fault then stays until there is light.
+- The cause, if the camera was already reporting another fault: the node reports only the first and the fifth failure in a row, so the older cause stays on the list. The time is not watched either way.
+- That a camera is covered or was moved.
+
+**Rejected.** *A difference below a limit:* a quiet night is below any limit. *Comparing with the last picture only:* a driver that repeats a few buffers is missed. *Reading the time in the picture:* it may be masked, and needs text recognition. *Opening the source again by itself:* it loses the tracks if the alarm is false. *A new key or state in `sensor.health`:* an older core refuses the whole report, and the camera would look silent.
+
+**Tried.** Made-up pictures with random noise on the development machine, no camera and no Raspberry Pi. Median of 20 looks at a 1920x1080 picture on one thread (i9-12900H, load about 8): 1.4 ms for a new picture, 2.5 ms with a mask; 3.8 and 5.2 ms for a repeated one. That is once a second, so at most about half a percent of a core there. Not measured on a Raspberry Pi. The reports of a made-up frozen hour were also given to the core of 78a4267 (before ADR-0029): it accepted all 33 and showed `adapter_error`.
+
+**Cost of reversing.** Low: remove `view_checks` from the node's file. Nothing is stored.
