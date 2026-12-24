@@ -180,6 +180,25 @@ def test_a_camera_that_tells_people_but_no_vehicles_watches_for_people(site, vie
         assert {r["state"] for r in only} == {"not_watched"}
 
 
+@pytest.mark.parametrize("back", [False, True])
+def test_a_person_from_before_the_detector_was_changed_says_nothing_of_the_days_after(site, back):
+    """On the first day it told people. Then it was set to motion, and, with `back`, to people but no vehicles."""
+    site.beats(0, 3 * DAY)
+    site.describe(0, "Porch")
+    site.describe(DAY - 1, "Porch")
+    site.put("vision.person.entered", 12, {"track_id": "p1"}, zone="Porch")
+    site.describe(DAY, "Porch", vehicles=False)
+    site.describe(2 * DAY - 1, "Porch", vehicles=False)
+    site.look(2 * DAY)
+    if back:
+        site.describe(2 * DAY, "Porch", vehicles=False, version="2")
+        site.put("vision.person.entered", 2 * DAY + 5, {"track_id": "p2"}, zone="Porch")
+    site.look(3 * DAY)
+    first, second = (r for r in ask(site, 0, 2, 3 * DAY) if r["area"] == "site")
+    assert (first["people"], first["vehicles"], first["watched_s"], first["unknown_s"]) == (1, 0, 82800, 3600)
+    assert [second[c] for c in COUNTS] == [None] * 4 and second["reasons"] == ["motion_only"]
+
+
 def test_a_zero_for_vehicles_needs_a_camera_that_can_tell_them(site):
     site.beats(0, DAY)
     site.beats(0, 12, sensor="yard")

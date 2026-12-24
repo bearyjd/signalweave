@@ -676,14 +676,19 @@ class _Reader:
             could = Spans([*could.spans, *([(first, end)] if first < end else [])])
         return could, could_not
 
-    def _tells_others(self, s: _Sensor) -> bool:
-        """A camera says only whether it can tell vehicles. What else it can tell shows in what it sent."""
+    def _tells_others(self, s: _Sensor) -> list[Span]:
+        """When it could tell people, animals or packages, though no vehicles. A camera says only whether it can tell
+        vehicles, so this shows in what it sent under the same adapter and version, before the next change."""
         if s.key not in self.names:
-            return False
+            return []
         only, names = _in_zones(self.scope.viewer_zones) if self.viewer else ("", ())
-        return bool(self.core.db.execute(
+        setups = [s.history.present, *(c[2]["was"] for c in s.history.changes)]
+        return [(a, b) for made in {(x["adapter"], x["version"]) for x in setups if x}
+                for a, b in s.history.when(lambda x, made=made: not x["vehicle_events"] and made == (
+                    x["adapter"], x["version"]))[0].spans if self.core.db.execute(
             f"SELECT 1 FROM events WHERE node_id=? AND sensor_id=? AND synthetic={int(s.simulated)} "
-            f"AND event_type IN {OTHER_KINDS}{only} LIMIT 1", (*self.names[s.key], *names)).fetchone())
+            f"AND event_type IN {OTHER_KINDS} AND ts>=? AND ts<?{only} LIMIT 1",
+            (*self.names[s.key], sort_key(format_ts(a)), sort_key(format_ts(b)), *names)).fetchone()]
 
     def _history(self, key: Key, entry: dict) -> _History:
         records = self._once(("setups",), lambda: cameras.setups(self.core, FIRST))
@@ -809,8 +814,10 @@ class _Reader:
                 s.history = self._history(key, entry)
                 if any(t.startswith("vision.vehicle") for t in self.scope.types):
                     s.can = self._vehicles(s)
-                    if self.scope.any_kind and s.can[1].hits(self.since, self.until) and self._tells_others(s):
-                        s.can, self.no_vehicles = None, True
+                    if self.scope.any_kind and s.can[1].spans and (told := self._tells_others(s)):
+                        could, could_not = s.can
+                        s.can = Spans([*could.spans, *told]), _rest(_rest(could_not), Spans(told))
+                        self.no_vehicles = True
         zone = redact(self.scope.zone)[:64] if self.scope.zone is not None else None
         site, parts = self._site(zone)
         there = {key: self.found[key] for key in parts}
