@@ -152,6 +152,9 @@ TARGETS: dict[str, Target] = {
                             "_what_is_left", "_switched_off", "_put_in_order", "mark_published", "chosen",
                             "_drawn_for", "revert_blocker", "commanded_settings", "_command_result")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
+    "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
+    "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_api_tokens.py", "tests/test_api.py"),
+                       ("confirm", "login", "session", "delete_user")),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py", ("tests/test_view_frozen.py",)),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py", ("tests/test_view_frozen.py",),
                           ("_new_frozen", "_look")),
@@ -169,7 +172,7 @@ EQUIVALENT: dict[str, str] = {
     **{f"options_core:CoreService._command_result:{kind}:self.storage.begin_write('{lock}')#1":
         "a lock at the start of a write transaction: only two writers at once on PostgreSQL could tell"
         for kind in ("drop", "swap") for lock in ("commands", "audit")},
-    "options_state:_choices:cmp:c['runs'] > 0#1": "0 is 0 either way",
+    "options_state:_choices:cmp:c['runs'] > 0#1": "a count of 0 is 0 either way",
     "options_core:CoreService._put_in_order:cmp:expires <= sort_key(format_ts(now))#1":
         "only at the very instant of the expiry; `due_commands` closes it then in any case",
     "privacy_surface:_stop_command:guard:if seq is None:     return None#1":
@@ -177,7 +180,7 @@ EQUIVALENT: dict[str, str] = {
     "options:SensorOptions.__init__:const:0#1": "main.py always gives it; the default is for tests",
     "options:sensors_and_options:const:0#1": "main.py always gives it; the default is for tests",
     "options:SensorOptions.__init__:const:1#1": "the number of the block in a log line",
-    "options_node:EdgeNode._save_state:ret:return False#1": "None is as false",
+    "options_node:EdgeNode._save_state:ret:return False#1": "None is as false for the caller",
     "options_node:EdgeNode._apply_settings:const:0#1": "the default number is for tests; a command always has one",
     "options_node:EdgeNode._apply_settings:ret:return ('rejected', 'failed')#1":
         "without it the caller cannot unpack the answer, and answers the same",
@@ -185,7 +188,7 @@ EQUIVALENT: dict[str, str] = {
         "the order of two steps in one tick; the check before says that neither fails",
     "options_node:EdgeNode._apply_settings:swap:state.set_zones(sensor, listed)#1":
         "the order of two steps in one tick; neither fails",
-    "options_node:EdgeNode._save_first:ret:return False#1": "None is as false",
+    "options_node:EdgeNode._save_first:ret:return False#1": "None is as false for the caller",
     "options_node:EdgeNode._swap:drop:self._not_ready.discard(sensor)#1": "whether one log line is written again",
     "options_node:EdgeNode._swap:swap:self._not_ready.discard(sensor)#1": "whether one log line is written again",
     "spans:_touching:const:1#1":
@@ -549,6 +552,30 @@ EQUIVALENT: dict[str, str] = {
         "every failed write sets it before it is read",
     "losses:LossRecord.retry:cmp:time.monotonic() >= self._retry_at#1":
         "one instant of the clock",
+    "tokens:Tokens.make:swap:record(token_id)#1":
+        "both happen before the commit, and a record that fails takes the token back",
+    "tokens:Tokens.once_a_day:const:1#1":
+        "how long one waits for the record of another: any second or two",
+    "tokens:Tokens._due:cmp:len(seen) < ADDRESSES#1":
+        "only saves a try: `_once` counts again before it marks",
+    "tokens:Tokens.tidy:swap:db.execute('DELETE FROM tokens WHERE COALESCE(revoked, expires)<? AND #1":
+        "in one transaction, and the second leaves the marks that the first asks for",
+    "tokens:Tokens.wait:ret:return 0#1":
+        "None is no wait either: the route only asks whether there is one",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM users WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.confirm:const:16#1":
+        "the salt for a name that does not exist: any gives the same work and no match",
+    "accounts:AuthStore.confirm:ret:return False#1":
+        "None is no confirmation either",
+    "accounts:AuthStore.confirm:swap:db.execute('DELETE FROM failures WHERE key=?', (_name_key(ip, name),))#1":
+        "the two delete different rows, in one transaction",
+    "accounts:AuthStore.login:const:32#1":
+        "a byte more or less of a random token",
+    "accounts:AuthStore.login:swap:db.execute('DELETE FROM sessions WHERE expires<?', (time.time(),))#1":
+        "the new session is not over, so it does not matter which comes first",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

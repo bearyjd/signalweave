@@ -1075,7 +1075,22 @@
   the command, the choice is made once more.
 - [ ] In the report file a change of the choice stands in `setup_changes` of the site's row only, as for software, and not in the rows of the camera's zones.
   A real camera that was a simulated one for a time is not named there: that time counts as not watched.
+- [ ] The attention item of a sensor that its node switched off by itself (`state_unreadable`) stays if the sensor is then taken out of `edge.toml`, as that of a failed one does:
+  only Ignore ends it.
+- [ ] After the server went back to the version before and forward again, a choice that was made meanwhile is recorded as a change up to an hour late, and a count check
+  that runs then has no result.
+- [ ] Core keeps the name of each node that ever had choices (`knows_choices:` in `settings`), also after Forget: without it a late command could be carried
+  out twice when the node comes back. Such a node that then runs the released version refuses a command that was overtaken by an "off": send it again.
+- [ ] A node whose clock was years ahead at its very first start refuses a command that was overtaken by an "off". Send it again.
 - [ ] A command just below 16 KB can get too large through the list of its earlier numbers. It is then refused as too large.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
 - [ ] Not built: versions of a node chosen from the dashboard, and the server's own updates (ROADMAP.md, item 3).
+
+### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
+- [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`
+  walks every route the API has; the browser part is in `tests/dashboard_smoke.py` (`SW_WRITE_TESTS=1`).
+- [ ] Try one with a real tool: Home Assistant (a REST sensor), Grafana.
+- [ ] Look at which address the audit log gets behind rootless podman. If it is always the gateway's, the limit of 5 addresses says nothing.
+- [ ] The copy button and the box with the new token on a real phone.
+- [ ] Second step at sign-in, the other half of ROADMAP item 8.

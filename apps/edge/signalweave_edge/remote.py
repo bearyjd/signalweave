@@ -99,6 +99,17 @@ class RemoteState:
             self.last_seq, self.adapters, self.zones, self.options, self.option_zones = 0, {}, {}, {}, {}
             self.left_off = []
             self.unreadable = True
+            self._put_aside()
+
+    def _put_aside(self) -> None:
+        """Keep what could not be read under a second name: perhaps only its owner is wrong, and the next `save` puts a
+        new file in its place. It stays where it is until then: with no file at all nothing would seem to be lost."""
+        kept = f"{self.path}.unreadable"
+        try:
+            Path(kept).unlink(missing_ok=True)
+            os.link(self.path, kept)
+        except OSError as exc:
+            log.warning("the file that cannot be read is not kept: %s", type(exc).__name__)
 
     def remember_from(self, clock: int) -> None:
         """Begin to keep the numbers. Of what came before, only the last answer is known."""

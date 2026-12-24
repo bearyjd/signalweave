@@ -54,8 +54,8 @@ with the same commands and `--accounts`:
 python3 scripts/core_snapshot.py backup /data/auth.db /private/snapshots/auth-01.db --accounts
 ```
 
-The copy leaves out sessions and failed sign-ins, so everyone signs in again after a restore. It holds
-password hashes: protect it like the original. Handle secrets, configuration and pending edge spools
+The copy leaves out sessions, failed sign-ins and API tokens: after a restore everyone signs in again, and tools need new
+tokens. It holds password hashes: protect it like the original. Handle secrets, configuration and pending edge spools
 separately. Restore into isolation with publishing disabled.
 Reconcile all subsequent deletions, consent withdrawals, policy and retention changes, pending commands
 and queued events before reconnecting anything. If this cannot be done, keep the restore offline.
@@ -180,7 +180,8 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
 3. Point `SW_DB_PATH` and `SW_AUTH_DB` at the restored files. Start **only the API**, with core stopped. Nothing
    can arrive yet.
 4. Compare the account list with the people who should have access. A restored account database brings back deleted
-   accounts, old roles and old passwords, and the audit log does not record those changes.
+   accounts, old roles and old passwords, and the audit log does not record those changes. It has no API tokens. Make new
+   ones. A copy made by an older version can still have some: revoke them.
 5. Set the retention days again first. Then repeat each listed deletion with the same range and limits, and set or clear
    the consent deadlines. For `types with one prefix` the audit log does not keep the prefix, not even in the full record:
    ask the user named there, or else delete every type in that range. For a withdrawn device,

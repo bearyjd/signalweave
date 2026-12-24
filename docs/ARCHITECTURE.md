@@ -1569,7 +1569,8 @@ masks and simulated sensors are as in `edge.toml`. A sensor that is off by mista
 by mistake (a camera that somebody switched off, or the real one in place of the chosen simulated one) is not seen by anybody. Only those with options would not be
 enough: an "off" can have been for any sensor. Until somebody has switched such a sensor on, or off again ("Keep off" in Admin), its
 `sensor.health` says `disabled` with the error `StateUnreadable`, also after more restarts, and it stands on the attention list (`state_unreadable`), so an alert can be
-sent. An older core accepts that report, but shows only a sensor that is switched off. The node cannot tell the stop of an ended consent from a person's "off": it ends the item too. A single entry that is wrong is left out, the rest
+sent. An older core accepts that report, but shows only a sensor that is switched off. The node cannot tell the stop of an ended consent from a person's "off": it ends the item too. The file that could not be
+read is kept as `remote.json.unreadable`, the newest one only. A single entry that is wrong is left out, the rest
 counts. A file that is missing means that nothing was set, as on a new node: whoever deletes it starts what is installed.
 
 **A choice together with an "on" of another sensor** is saved as `failed` until that sensor has started. If the start takes the node down, the choice stays, the
@@ -1625,3 +1626,49 @@ the extra keys in `remote.json`.
 **Tried.** Made-up pictures with random noise on the development machine, no camera and no Raspberry Pi. Median of 20 looks at a 1920x1080 picture on one thread (i9-12900H, load about 8): 1.4 ms for a new picture, 2.5 ms with a mask; 3.8 and 5.2 ms for a repeated one. That is once a second, so at most about half a percent of a core there. Not measured on a Raspberry Pi. The reports of a made-up frozen hour were also given to the core of 78a4267 (before ADR-0029): it accepted all 33 and showed `adapter_error`.
 
 **Cost of reversing.** Low: remove `view_checks` from the node's file. Nothing is stored.
+
+### ADR-0033: A token for a tool only reads, and every route is shut to it unless it is opened
+
+**Accepted** (2026-12-24), built, experimental: `signalweave_api/tokens.py`, `static/signin.js`. The number 0031 belongs to another branch.
+
+**Context.** A tool of the site that wants the figures needed a person's password, and with it got all that this person may do.
+
+**Decision.**
+1. *A route opts in.* `reads(role, events)` stands beside `require(role)` and is on 16 `GET` routes. `require` answers 401 to every request with a
+   token, so a route that is added later is shut without anybody thinking of it. `reads` refuses a token for any other method.
+2. *A token has a view, not its maker's role*: viewer (default) or operator, never admin. All filters of that role apply, because the route gets the same
+   role as from a person. Single events are a separate choice, off by default: with them a token is in effect an export.
+   Without them no answer holds an event of what happened there, nor its time. So the alert history and the radio measurements need that choice; the
+   sensors are judged by their own health reports; and the storage figures leave out the number of events of each kind. A test adds events of every
+   kind and looks for them in every answer.
+3. *A request with a token is judged by the token alone.* A cookie beside it is ignored, and signing in with one is refused. Storage faults are told
+   to it in the short words for strangers.
+4. *Random, shown once, stored as SHA-256.* A slow hash guards weak passwords; 256 random bits need none. Only the header is read, because addresses end up in
+   histories and logs.
+5. *It ends*: after 7 to 365 days, when revoked, and with its maker's password, role or account. The row keeps the salt of the maker's password. A new password
+   has a new salt, in older versions too, so one comparison covers all of these. One whose making lies more than 5 minutes ahead is refused, or a token
+   made with a wrong clock would be good for longer than a year. What is over is deleted by the API at its regular looks, and only if it was over at the
+   look before as well, 5 minutes apart after a start and then an hour: a clock that is wrong for a moment deletes nothing, and one that stays far
+   ahead for two looks can delete good tokens, which shuts and never opens.
+6. *One answer* for unknown, ended and revoked. No lock after wrong tokens: guessing is hopeless, and behind a container's port one tool with an old token
+   could lock out all others.
+7. *The audit log says little, but not nothing*: the first use and the first refusal of a token from an address each UTC day, 5 addresses at most for
+   each; all unknown tokens count as one. A report read with a token is recorded once a day. If the record cannot be written, that request fails, but not
+   `/api/attention`, which names the full disk. A refusal does not wait: it is recorded beside the answer, one at a time for each token
+   and for all unknown ones together, because anybody can send wrong tokens. What was recorded is marked after the record: a crash between the two gives a second
+   record, never none. The accounts are never locked while a use or a refusal waits for core. Creating records first and then stores; revoking revokes first
+   and then records, and a record that failed is made at a later look (`Tokens.tell`), however late.
+8. *New tables only.* With one more column in `users` the released version could not change a password, and its snapshot tool would refuse the file. Copies
+   leave tokens out, as they do sessions: a restored copy must not bring back a revoked one.
+
+**Rejected.** A list of forbidden routes: a new one would be open. JWT: cannot be revoked without a list, and then has no advantage. Tokens for every user:
+nobody asked, and nobody would look at the list. A token that never ends.
+
+**Limits.** A token reads what it was made for from any address until it ends. The rate limit is in memory: a restart begins anew. A clock that is set back wakes
+an ended token, not a revoked one. A token made with a clock ahead is good again once that time comes, unless it is revoked. The totals tell the hour of
+past arrivals, and after a single visit how long it stayed; they are live, so a tool that asks often sees about when one more was counted. Only the site's
+time zone is given without single events, and the last days begin on its hour: hours that begin at other minutes, or a period that moves by
+the second, would narrow that down. If less is kept than the days asked for (90 as delivered), the figures begin where the data does, and
+that moves by the second. The address in the log can be a gateway's. Revoking on the command line is not audited.
+
+**Cost of reversing.** Low: drop the module, the card and the two tables. Tools that use tokens then stop.

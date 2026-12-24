@@ -121,6 +121,10 @@ const NAMES = {
     "countcheck.started": "Started a count check",
     "countcheck.stopped": "Stopped a count check",
     "countcheck.deleted": "Deleted a count check",
+    "token.created": "Made an API token",
+    "token.refused": "Refused an API token",
+    "token.revoked": "Revoked an API token",
+    "token.used": "First use of an API token that day",
     "walktest.started": "Started a walk test",
     "walktest.stopped": "Stopped a walk test"
   },

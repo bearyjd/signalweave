@@ -1470,6 +1470,20 @@ def test_a_state_that_cannot_be_read_has_no_last_number_and_a_short_key_is_none(
         RemoteControl(b"k" * (MIN_KEY_LENGTH - 1), state)
 
 
+def test_a_state_that_cannot_be_read_is_kept_beside_the_new_one(tmp_path):
+    path, kept = tmp_path / "s.json", tmp_path / "s.json.unreadable"
+    for said in ('{"first', '{"second'):
+        path.write_text(said)
+        state = RemoteState(str(path))
+        assert path.read_text() == said  # a crash now must not make it look like a node on which nothing was set
+        state.save()
+        assert kept.read_text() == said and not RemoteState(str(path)).unreadable
+    kept.unlink()
+    kept.mkdir()  # it cannot be kept, and the node starts all the same
+    path.write_text("{")
+    assert RemoteState(str(path)).unreadable
+
+
 def test_a_choice_that_is_kept_has_no_runs_to_count(tmp_path):
     rig = Rig(tmp_path)
     rig.choose("cam", "front")

@@ -483,6 +483,63 @@ never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands)
 and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric: a digest needs notification delivery,
 which is still an owner decision. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
 
+## API tokens for your own tools (experimental)
+With a token a tool of yours reads from the API without an account (ADR-0033). It can only read. Tested with made-up data and `curl`-like requests, not
+with Home Assistant, Grafana or another real tool.
+
+An admin makes one on the Admin view, under **API tokens**, and enters the password again. The token is shown once.
+
+| Choice | Default | Meaning |
+|---|---|---|
+| Sees | a viewer's view | or an operator's. Never an admin's. Masked zones and protected places are left out as for a person with that role |
+| Single events | no | without it a token reads only figures and states: totals, and how the sensors, nodes and the server are. No event of what happened there, nor its time |
+| Ends after | 90 days | 7, 30, 90 or 365 days |
+
+| With | It may `GET` |
+|---|---|
+| any token | `/api/summary`, `/api/digest`, `/api/progress`, `/api/report`, `/api/range`, `/api/sensors`, `/api/sensors/timeline`, `/api/attention` |
+| an operator's view | also `/api/nodes`, `/api/storage`, `/api/rf/baseline` |
+| single events | also `/api/events`, `/api/history`, `/api/history/choices`, `/api/alerts/history` (what the rules matched, with times), `/api/rf` (single radio measurements) |
+
+Everything else answers 401, also in later versions unless a route is opened on purpose. **An operator's view with single events reads who is at home and
+where the site is.** Without single events, two answers are shorter than for a person: `/api/sensors` and `/api/sensors/timeline` go by what a sensor
+reports of its own health, not by its last event (a sensor that never does is left out), and `/api/storage` leaves out how many events there are of each
+kind. **The totals still tell something of when.** `/api/summary` says how many vehicles were there at once in each of the last 48 hours with traffic (`occupancy`), so also the
+hour of a past arrival. After a single visit `dwell_median_s` is how long that one stayed. A tool that asks every few seconds sees a total rise, and so
+about when. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
+down, and its last 35 days (or any number) begin on the hour. A chart of the radio (Grafana, Home Assistant) needs **single events**: each of its points is one measurement.
+
+Keep the token in a file, not on the command line: other users of the machine can see that, and the shell keeps it. In bash:
+
+```sh
+umask 077
+read -rsp 'Token: ' TOKEN     # paste it; nothing is shown
+printf 'Authorization: Bearer %s\n' "$TOKEN" > ~/token-header; unset TOKEN
+curl --cacert ca.crt -H @"$HOME/token-header" https://signalweave.lan:8443/api/summary
+```
+
+Use your server's address, and its `secrets/ca.crt`. Without TLS anybody on the network can read the token on the way.
+
+- Only the header `Authorization: Bearer ...` is read. A token in an address or a body does nothing. Beside a token a cookie is ignored.
+- 401 `token not valid`: unknown, ended or revoked. The answer does not say which; the list on the Admin view does. 403: the token's view or choices
+  are not enough. 429: more than 60 requests in a minute; `Retry-After` says how many seconds to wait.
+- A token ends on its date, when an admin revokes it, and when the admin who made it gets a new password, is no longer an admin or is deleted. There can be
+  20 at a time. One that is over stays in the list for 30 days and is then deleted
+  (while the API runs, within about an hour). One that was made while the server's clock was more than 5 minutes ahead is refused, and works once that time comes. So if a good token is suddenly refused like this, check the server's clock first, and
+  revoke the token only if the clock is right. A clock that is far ahead makes tokens end early, and can delete them: it has to be wrong at two looks in
+  a row, 5 minutes apart after a start and an hour later on. Nothing is opened by that; make new tokens.
+- The audit log says who made and revoked a token. If it cannot be written, revoking works all the same and is recorded later, within an hour after it can be, with
+  the time of the record. The log records its first use from each address each day, at most 5 addresses, and refused ones likewise
+  (for each token, and for all unknown ones together, one at a time: of many at once some are left out). If the first use of a day cannot be recorded, because the disk is full or core is busy, the answer
+  is 503. `/api/attention` is the exception: it answers all the same, because it names that problem. A refusal is always 401.
+  Behind a container's port the address can be that of the gateway.
+- Backups and snapshots have no tokens: after a restore, make new ones. An upgrade or a rollback that keeps the accounts file keeps them. A version from
+  before this one refuses them, and they work again after the next upgrade.
+- If nobody can sign in, on the server: `podman exec signalweave_api_1 python -m signalweave_api.users tokens` lists them, and the same with
+  `revoke-token <id>` revokes one (the container's name may differ: `podman ps`). That is not in the audit log.
+
+These tokens do not open `/metrics`, and the metrics token opens nothing else.
+
 ## When the edge keeps crashing (the loop guard)
 The service manager restarts a crashed edge; the edge slows its own crash loop. It keeps a small file next to the spool
 (`SW_RESTART_GUARD_FILE`, default `<spool>.restarts`) with its recent starts. A stop by SIGTERM (`systemctl restart`,
@@ -817,7 +874,7 @@ directory that is left has no `backup.json`; `restore` refuses it and the next b
 
 | In the backup | Not in it |
 |---|---|
-| events, audit log, settings, zones pushed from the dashboard (`core.db`) | sign-in sessions (everyone signs in again) |
+| events, audit log, settings, zones pushed from the dashboard (`core.db`) | sign-in sessions (everyone signs in again), API tokens (make new ones) |
 | accounts (`auth.db`) | what waits in the broker (the nodes send it again) |
 | all of `secrets/`: CA key, certificates, node passwords, command keys | the spool, `edge.toml` and masks of the nodes |
 | `signalweave.env` | the image and the source tree |
@@ -916,6 +973,8 @@ run the image it went back to; otherwise it ends with status 3. Ctrl-C does not 
   Zones that the new server had sent for such a sensor cannot be reverted there: the old server answers 200 and sends them, and only the
   new node refuses them. A node that went back too runs what is installed, and would take the zones of the other camera.
 - Revert of a choice answers with an error (500) and changes nothing.
+- If the attention list had the item "switched off by the node itself" (`state_unreadable`), that list answers with an error (500) for about 10
+  minutes, and alerts of the system wait for that time. Then the old core has removed the item. Such a sensor is still off: switch it on.
 - A node that goes back too forgets all its saved zones if more than 8 cameras have some, and which sensors are off if there are more than 16: the old version reads each
   as one command, which may not name more. It then has the zones of `edge.toml`, and **starts those sensors**. Look at both afterwards.
 - A change that waits because an "off" went ahead of it can be refused after either side went back ("Refused"). Send it again.

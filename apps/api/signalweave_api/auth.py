@@ -34,7 +34,14 @@ class AuthStore:
                 " salt BLOB NOT NULL, hash BLOB NOT NULL);"
                 "CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, name TEXT NOT NULL,"
                 " expires REAL NOT NULL);"
-                "CREATE TABLE IF NOT EXISTS failures (key TEXT NOT NULL, at REAL NOT NULL);")
+                "CREATE TABLE IF NOT EXISTS failures (key TEXT NOT NULL, at REAL NOT NULL);"
+                # tokens.py. New tables only: an older version has to go on with this file, and with one more column in
+                # `users` it could not (ADR-0033)
+                "CREATE TABLE IF NOT EXISTS tokens (id TEXT PRIMARY KEY, hash TEXT NOT NULL, name TEXT NOT NULL,"
+                " view TEXT NOT NULL, events INTEGER NOT NULL, maker TEXT NOT NULL, maker_salt BLOB NOT NULL,"
+                " made REAL NOT NULL, expires REAL NOT NULL, revoked REAL, used_at REAL, used_from TEXT);"
+                "CREATE TABLE IF NOT EXISTS token_days (what TEXT NOT NULL, day TEXT NOT NULL, address TEXT NOT NULL,"
+                " PRIMARY KEY (what, day, address));")
 
     def _db(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=10)
@@ -53,6 +60,7 @@ class AuthStore:
         with self._db() as db:
             db.execute("DELETE FROM users WHERE name=?", (name,))
             db.execute("DELETE FROM sessions WHERE name=?", (name,))
+            db.execute("DELETE FROM tokens WHERE maker=?", (name,))
 
     def attempt(self, ip: str, name: str) -> bool:
         """Count a login attempt; False if this caller is over a limit. Recorded before the password is

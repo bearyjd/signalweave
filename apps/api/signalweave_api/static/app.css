@@ -120,6 +120,8 @@ section.unloaded > :not(.ownstate) { display:none; }
 #askbox::backdrop { background:rgb(0 0 0 / .5); } #askbox input { display:block; width:100%; margin-top:.2rem; } #options td button { margin:.1rem .3rem .1rem 0; }
 #setupnext { margin-bottom:.8rem; } #setupnext p { margin:.3rem 0; }
 #setupnext pre { margin:.3rem 0; padding:.5rem .6rem; border:1px solid var(--line); border-radius:6px; background:var(--bg); white-space:pre-wrap; overflow-wrap:anywhere; }
+#tokenform input, #tokenform select { max-width:100%; } #tokenform p { flex:1 1 100%; margin:0; } #tokennew { margin-top:.8rem; } #tokennew p { margin:.4rem 0; }
+#tokennew pre { margin:.3rem 0; padding:.5rem .6rem; border:1px solid var(--line); border-radius:6px; background:var(--bg); white-space:pre-wrap; overflow-wrap:anywhere; }
 .swipe { display:none; margin:0 0 .3rem; }
 /* phone: one block per row, each cell with its column's name, so that no column or button is out of sight */
 @media (max-width: 640px) {
