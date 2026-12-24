@@ -12,7 +12,8 @@ The address of the server, its port and the node's credentials come from `signal
 `scripts/signalweave_init.py` wrote; --broker, --port and --credentials win. Add --node to the other commands if the Pi
 has more than one. No command needs root on the Pi. The guide is docs/INSTALL.md.
 
-Exit status: 0 done, 1 not done, 3 installed and running but the server has not confirmed any data yet.
+Exit status: 0 done, 1 not done, 3 done and running, but it does not work yet: the server has not confirmed any data, or
+the device that a sensor was switched to does not answer.
 """
 from __future__ import annotations
 

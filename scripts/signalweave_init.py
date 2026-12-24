@@ -11,7 +11,8 @@
     python3 scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
 
 Back up, restore, upgrade and roll back a server: scripts/server_upkeep.py. Running this script again keeps the image
-that is there, so it does not start the code of a newer source tree.
+that is there, so it does not start the code of a newer source tree. It says so if the image is from another source;
+--rebuild builds it anew for a first install.
 
 It reuses scripts/init_secrets.py (same files, same layout, same compose file) and the account store of the API
 (`python -m signalweave_api.users`). Running it again changes nothing that works: an existing secret, certificate or
@@ -131,6 +132,15 @@ MESSAGES: dict[str, dict[str, tuple[str, str | None]]] = {
         "pass": ("Install state was read: init creates what is missing and keeps everything that exists.", None),
         "warn": ("A half-finished earlier install was found; init completes it and keeps what exists.",
                  "Run init (without --check) to complete it."),
+    },
+    "server_image": {
+        "pass": ("The server image is built from this source folder, or init will build it.", None),
+        "warn": ("The server image on this machine is from another source than this folder, or does not say from "
+                 "which: the server may run other code.",
+                 "On a server that is in use: python3 scripts/server_upkeep.py upgrade. For a first install add "
+                 "--rebuild to the init command, which builds the image anew."),
+        "not_checked": ("Not checked: there is no container engine, it did not answer, the image is gone, or "
+                        "this folder has changes that are not committed, or no git history, to compare with.", None),
     },
     "camera_device": {
         "pass": ("The camera device exists and can be read.", None),
@@ -414,6 +424,8 @@ def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Res
         kept = f"{state}" + ("" if state == "none" else f", {cfg.secrets_dir}")
         out.append(Result("existing_install", "warn" if state == "partial" else "pass", kept,
                           {"state": state, "env_file": cfg.env_path.exists()}))
+    if on("server_image"):
+        out.append(image_check(host, cfg, eng))
     if on("camera_device") or on("camera_fps"):
         out.extend(camera_checks(host, cfg, on))
     if on("node_conflict"):
@@ -513,6 +525,31 @@ def lan_check(host: Host, cfg: Config, lan: str | None) -> Result:
     return Result("lan_address", status, ", ".join(names), data)
 
 
+def image_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> Result:
+    """Whether the image that init would start was built from this source folder."""
+    try:
+        image = image_of(read_env(cfg.env_path) if cfg.env_path.exists() else {})
+    except (OSError, ValueError):
+        image = IMAGE
+    if not eng:
+        return Result("server_image", "not_checked")
+    if not image_exists(host, eng[0], image):
+        answers = host.run([eng[0], "image", "ls", "-q"])  # an engine that refuses us is no missing image
+        known = image == IMAGE and answers and answers[0] == 0
+        return Result("server_image", "pass" if known else "not_checked", "no image yet" if known else "")
+    try:
+        has, source = image_version(host, eng[0], image), source_version(host, cfg.root)
+    except OSError:  # no source tree
+        return Result("server_image", "not_checked")
+    if has == source:
+        return Result("server_image", "pass", source)
+    # a build with uncommitted changes carries the time after the commit, so two of one commit cannot be told apart
+    _, commit, *_ = source.split("-")
+    unsure = commit == "nogit" or has is not None and has.split("-")[1:2] in ([commit], ["nogit"])
+    return Result("server_image", "not_checked" if unsure else "warn",
+                  f"{image} says {has or 'nothing about its source'}, this folder is {source}")
+
+
 def camera_checks(host: Host, cfg: Config, on) -> list[Result]:
     out = []
     if cfg.camera is None:
@@ -598,7 +635,7 @@ def source_version(host: Host, root: Path = ROOT) -> str:
     head = host.run(["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"])
     dirty = host.run(["git", "-C", str(root), "status", "--porcelain", "--", "packages", "apps", "adapters",
                       "simulations", "infrastructure/docker", "scripts/core_snapshot.py", ".dockerignore",
-                      "pyproject.toml"])
+                      "pyproject.toml"], env={"GIT_OPTIONAL_LOCKS": "0"})  # or git may write to its index
     commit = head[1].strip() if head and head[0] == 0 else ""
     if not re.fullmatch(r"[0-9a-f]{12,40}", commit):
         commit = "nogit"
@@ -759,7 +796,8 @@ def logins(secrets_dir: Path) -> list[bytes | None]:
     return [p.read_bytes() if (p := secrets_dir / name).is_file() else None for name in ("passwd", "acl")]
 
 
-def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool) -> int:
+def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool,
+         rebuild: bool = False) -> int:
     if os.path.lexists(cfg.env_path) and not cfg.env_path.is_file():
         out.write(f"{cfg.env_path} is there, but it is not a file, or it is a link to one that is gone. Remove it, or "
                   "give another path with --env-file. Nothing was changed.\n")
@@ -791,7 +829,12 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
     before = secrets_state(cfg.secrets_dir)
     image = image_of(read_env(cfg.env_path) if cfg.env_path.exists() else {})
-    if start and eng and (trouble := image_trouble(host, eng[0], cfg, image, "nothing was changed")):
+    if rebuild and eng and (image != IMAGE or in_use(host, eng[0], cfg.project)):
+        out.write("  --rebuild is for a first install. This server has data: python3 scripts/server_upkeep.py upgrade "
+                  "builds the new version, and makes a backup first. Nothing was changed.\n")
+        return 1
+    if start and eng and not rebuild and (
+            trouble := image_trouble(host, eng[0], cfg, image, "nothing was changed")):
         out.write(trouble)
         return 1
     if reissue:
@@ -832,7 +875,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
 
     env = read_env(cfg.env_path)  # from here on this counts: it can be another file than the one looked at above
     image = image_of(env)
-    if trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started"):
+    if not rebuild and (trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started")):
         out.write(trouble)
         return 1
     if env_state == "differs":  # the kept file decides what compose binds, so it decides the address shown too
@@ -843,12 +886,17 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             names.append(bind)
     else:
         api_port = str(cfg.api_port)
-    if image == IMAGE and not image_exists(host, eng[0], image):  # never over the name of a release
+    if rebuild and in_use(host, eng[0], cfg.project):  # another init was quicker
+        out.write("  This server was started meanwhile, so the image was not built anew and nothing was restarted.\n")
+        return 1
+    if image == IMAGE and (rebuild or not image_exists(host, eng[0], image)):  # never over the name of a release
         out.write("  building the image: this downloads the python base image and its packages from the network, "
                   "and takes a while on a first run...\n")
-        built = compose(host, eng, cfg, "build", env={**env, "SW_BUILD_VERSION": source_version(host, cfg.root)})
+        version = source_version(host, cfg.root)
+        built = compose(host, eng, cfg, "build", env={**env, "SW_BUILD_VERSION": version})
         if not built or built[0] != 0:
-            out.write("The image build failed. Run it by hand to see why: podman-compose -f compose.secure.yml build\n")
+            out.write(f"The image build failed. Run it by hand to see why: SW_BUILD_VERSION={version} "
+                      f"{' '.join(eng[1])} -f compose.secure.yml --profile {cfg.profile} build\n")
             return 1
         if trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started"):
             out.write(trouble)
@@ -856,6 +904,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     else:
         out.write(f"  server image:             {image}; kept. After a source update, run "
                   "scripts/server_upkeep.py upgrade\n")
+        if (look := image_check(host, cfg, eng)).status == "warn":
+            out.write(f"  ATTENTION, the server may run other code than this folder: {look.detail}.\n  {look.fix}\n")
     done = compose(host, eng, cfg, "up", "-d", env=env)
     if not done or done[0] != 0:
         out.write("The stack did not start. Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n")
@@ -933,6 +983,22 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     return 0
 
 
+def in_use(host: Host, engine: str, project: str) -> bool:
+    """Whether the project has containers, also stopped ones, or a volume. True if the engine does not say."""
+    boxes = host.run([engine, "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"])
+    volumes = host.run([engine, "volume", "ls", "-q"])
+    if not boxes or not volumes or boxes[0] != 0 or volumes[0] != 0:
+        return True
+    return bool(boxes[1].strip()) or any(v.startswith(f"{project}_") for v in volumes[1].split())
+
+
+def image_version(host: Host, engine: str, image: str) -> str | None:
+    """The source version that the image was built with; None if it carries none."""
+    got = host.run([engine, "image", "inspect", "--format", "{{json .Config.Env}}", image])
+    found = re.search(r'"SW_VERSION=([0-9A-Za-z.-]{1,60})"', got[1]) if got and got[0] == 0 else None
+    return found[1] if found and found[1] != "unknown" else None
+
+
 def image_exists(host: Host, engine: str, image: str = IMAGE) -> bool:
     got = host.run([engine, "image", "inspect", image])
     return bool(got and got[0] == 0)
@@ -964,6 +1030,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--camera", help="video device to check (edge side), for example /dev/video0")
     ap.add_argument("--core-db", type=Path, help="with --check: also compare --node with ids in this core database")
     ap.add_argument("--no-start", action="store_true", help="write secrets and settings, do not start the stack")
+    ap.add_argument("--rebuild", action="store_true",
+                    help="first install only: build the server image from this folder although there is one")
     ap.add_argument("--reset-admin", action="store_true", help="make a NEW password for the admin account")
     ap.add_argument("--allow-public-bind", action="store_true",
                     help="bind to a LAN address that is not private (open to whoever can reach it)")
@@ -979,6 +1047,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         ap.error("--check changes nothing, so it cannot write a profile")
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,40}", a.project):
         ap.error("project name: lowercase letters, digits, - and _")
+    if a.rebuild and (a.check or a.no_start):
+        ap.error("--rebuild goes with neither --check nor --no-start")
     if a.json and not a.check:
         ap.error("--json goes with --check")
     return a
@@ -1055,7 +1125,8 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
             out.write(f"Setup profile not written: {exc}\n")
             return 1
         out.write(f"Setup profile {a.save_profile}: {state}. It holds choices only, no secret.\n")
-    return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs)
+    return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs,
+                rebuild=a.rebuild)
 
 
 if __name__ == "__main__":
