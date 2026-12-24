@@ -259,6 +259,8 @@ def busy(site):
     for n, (kind, said) in enumerate(OBSERVED.items()):
         sensor = "a-cam" if kind.startswith("vision.") else f"s-{kind.split('.')[0]}"
         at = 7.123 + 7.7317 * n
+        while format_ts(site.ago(minutes=at))[17:19] == "00":  # it could be read as the label of an hour
+            at += 0.05
         site.store(kind, at, sensor=sensor, zone="Drive" if sensor == "a-cam" else None, **said)
         site.marks.append(format_ts(site.ago(minutes=at))[:19])
         site.ok(at + 3, sensor=sensor)
