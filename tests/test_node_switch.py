@@ -26,6 +26,11 @@ from signalweave_edge.transport import MemoryTransport
 from signalweave_events import format_ts, make_event
 from signalweave_events.commands import open_command, sign, validate_settings
 from signalweave_events.privacy import conforming, violation
+from signalweave_sdk import Capabilities, SensorAdapter
+from test_sensor_options_api import client_with, codes_left
+from test_sensor_options_api import phone as an_admin_with_a_phone
+
+phone = an_admin_with_a_phone  # the fixture
 
 OLD, NEW, THIRD = "src-0000000000aa", "src-0000000000bb", "src-0000000000cc"
 KEY = b"k" * 64
@@ -276,6 +281,58 @@ def test_the_installer_reads_the_queue_of_a_real_node(tmp_path):
     assert pi.confirmed_after(tmp_path, last)
     new.finish()
     assert pi.newest_event(tmp_path) == 4
+
+
+class Watcher(SensorAdapter):
+    """Has something left to tell when it is stopped, as a camera that was following somebody."""
+    synthetic = True
+    asked = 0
+
+    def capabilities(self):
+        return Capabilities(("vision.person.entered",), 1000.0)
+
+    def poll(self, now):
+        return []
+
+    def last_events(self):
+        self.asked += 1
+        return [make_event(sensor_id=self.sensor_id, node_id="porch", event_type="vision.person.entered", when=T0,
+                           adapter="a", synthetic=True, event_id=f"left-{self.sensor_id}", zone=zone,
+                           metadata={"track_id": "1"}) for zone in ("Drive", "Hidden")]
+
+
+def test_what_was_open_when_the_old_version_stopped_is_sent_and_proves_nothing(tmp_path):
+    def run(adapters):
+        t = MemoryTransport()
+        node = EdgeNode("porch", adapters, PrivacyFilter(PrivacyPolicy("production", frozenset({"Hidden"})), "porch"),
+                        Spool(str(tmp_path / "spool.db")), t, require_ack=True)
+        node.start()
+        return node, t
+    broken = Watcher("porch-broken", "porch")
+    broken.stop = lambda: 1 / 0
+    cam, off = Watcher("porch-cam", "porch"), Watcher("porch-off", "porch")
+    node, _ = run([broken, cam, off])
+    node.disabled.add("porch-off")
+    node.stop(T0)
+    last = pi.newest_event(tmp_path)
+    assert last >= 1 and cam.asked == 1
+    # the new version sends it, and only that: the server has confirmed nothing yet that this version made
+    node, t = run([])
+    node.flush()
+    events = [json.loads(p) for _, p in t.log]
+    mine = [e for e in events if e["event_type"] == "vision.person.entered"]
+    assert [(e["event_id"], e["zone"]) for e in mine] == [("left-porch-cam", "Drive")]  # not of a hidden zone, nor of
+    assert "Hidden" not in json.dumps(events)  # a sensor that is off
+    t.acks = [(e["event_id"], "accepted") for e in events]
+    node.flush()
+    assert not pi.confirmed_after(tmp_path, last)
+    node.tick(T0 + timedelta(seconds=1))
+    node.spool.enqueue(make_event(sensor_id="porch-x", node_id="porch", event_type="sensor.health", when=T0,
+                                  adapter="a", synthetic=True, event_id="new-00000001", metadata={"state": "ok"}))
+    t.acks = [("new-00000001", "accepted")]
+    node.flush()
+    assert pi.confirmed_after(tmp_path, last)
+    node.stop(T0)
 
 
 # -- what is refused, before anything changes ----------------------------------------------------------
@@ -808,6 +865,18 @@ def core(tmp_path):
     c.close()
 
 
+def test_a_report_of_versions_is_a_record_about_the_node_in_every_list():
+    from signalweave_core import cameras, checklist, nodecare, service
+    for listed in (cameras.OPERATING, cameras.OPERATOR_TYPES, service.SUPERVISOR_TYPES, service.OPERATING_TYPES,
+                   nodecare._NODE_ONLY):
+        assert "node.software" in listed
+    assert "node.software" not in checklist.READINGS and "'node.software'" in service.NO_READING
+    assert service.RETENTION_CAP["node.software"] == service.RETENTION_CAP["sensor.option"] == "short"
+    # beside it, what a camera says of its view is made from the picture: it goes with the consent, and is no reading
+    assert "sensor.view" in cameras.OPERATING and "sensor.view" in cameras.OPERATOR_TYPES
+    assert "sensor.view" not in service.OPERATING_TYPES
+
+
 def test_core_goes_by_the_supervisors_last_word(core):
     assert put(core, seq=5, boot=9, last_switch="done", last_to=OLD) == "accepted"
     assert put(core, seq=4, boot=9, last_switch="trying") == "accepted"  # it was put off, and comes late
@@ -867,6 +936,71 @@ def push(c, frm=OLD, to=NEW, **more):
 
 def queued(core):
     return [json.loads(raw) for (raw,) in core.db.execute("SELECT settings FROM node_commands ORDER BY seq").fetchall()]
+
+
+def test_with_a_second_step_a_switch_needs_a_code_that_is_right_and_new(core, app, phone):
+    put(core)
+    used, good = phone.code(), phone.code(1)
+    assert client_with(app, used).status_code == 200  # this code signed somebody in
+    for given in ({}, {"code": good}, {"password": "wrong", "code": good}):  # and that uses no code up
+        r = push(phone.page, **given)
+        assert r.status_code == 403 and "need" not in r.json()
+    for code in (None, "", 123456, phone.code(9), used, phone.recovery[0][:-1] + "?"):
+        r = push(phone.page, password=PW, **({} if code is None else {"code": code}))
+        assert r.status_code == 403 and r.json()["need"] == "code", (code, r.text)
+        assert "to switch the version of a node" in r.text or code
+        assert not code or str(code) not in r.text
+    assert not queued(core)
+    r = push(phone.page, password=PW, code=good)
+    assert r.status_code == 200 and queued(core) == [{"release": {"from": OLD, "to": NEW}}]
+    said = json.dumps(core.audit_log())
+    assert good not in said and PW not in said and "auth.code_failed" in said
+    over(core, r.json()["seq"])
+    assert push(phone.page, password=PW, code=good).json()["need"] == "code"  # good once
+    assert len(queued(core)) == 1
+
+
+def over(core, seq):
+    """The node has refused that one, so that another can be asked for."""
+    core.db.execute("UPDATE node_commands SET state='rejected' WHERE seq=?", (seq,))
+    core.db.commit()
+
+
+def test_a_recovery_code_switches_a_version_once(core, app, phone):
+    put(core)
+    r = push(phone.page, password=PW, code=phone.recovery[0])
+    assert r.status_code == 200 and codes_left(phone) == 7
+    over(core, r.json()["seq"])
+    assert push(phone.page, password=PW, code=phone.recovery[0]).json()["need"] == "code"
+    assert push(phone.page, password=PW, code=phone.recovery[1]).status_code == 200 and codes_left(phone) == 6
+
+
+@pytest.mark.parametrize("why, status", [("gone", 409), ("trying", 409), ("waits", 409), ("off", 422), ("odd", 422),
+                                         ("nobody", 404)])
+def test_a_switch_that_is_refused_uses_no_code_up(core, app, phone, why, status):
+    put(core, **{"trying": {"last_switch": "trying"}, "off": {"switchable": False}}.get(why, {}))
+    if why == "waits":
+        core.queue_command("porch", {"release": {"from": OLD, "to": NEW}}, datetime.now(timezone.utc), "ann")
+    before = len(queued(core))
+    to = {"gone": THIRD, "odd": "v2"}.get(why, NEW)
+    for code in (phone.recovery[0], phone.code(1)):
+        r = phone.page.post(f"/api/nodes/{'nobody' if why == 'nobody' else 'porch'}/settings",
+                            json={"release": {"from": OLD, "to": to}, "password": PW, "code": code})
+        assert r.status_code == status and "need" not in r.json(), r.text
+    assert codes_left(phone) == 8 and len(queued(core)) == before
+    assert client_with(app, phone.code(1)).status_code == 200
+
+
+def test_a_switch_is_shut_to_a_token_of_a_tool(core, app):
+    put(core)
+    token = client(app, "admin").post("/api/tokens", json={"name": "tool", "view": "operator", "days": 7,
+                                                           "events": True, "password": PW}).json()["token"]
+    from fastapi.testclient import TestClient
+    tool = TestClient(app, base_url="http://localhost",
+                      headers={"x-signalweave": "1", "authorization": f"Bearer {token}"})
+    assert tool.get("/api/nodes").status_code == 200
+    assert tool.get("/api/nodes/software").status_code == 401
+    assert push(tool, password=PW).status_code == 401 and not queued(core)
 
 
 def test_a_switch_needs_an_admin_and_the_password(core, app):

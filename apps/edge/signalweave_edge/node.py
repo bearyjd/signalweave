@@ -135,11 +135,12 @@ class EdgeNode:
                     log.warning("adapter %s did not start: %s", a.sensor_id, type(exc).__name__)
 
     def stop(self, now: datetime) -> None:
+        """What a sensor has still to tell goes into the spool, for the next run to send."""
         for a in self.adapters:
-            try:
-                a.stop()
-            except Exception as exc:  # noqa: BLE001 - the others must still stop, and the acks still be kept
-                log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
+            last = self._stop(a)
+            if a.sensor_id not in self.disabled:
+                for e in self.privacy.apply(last, now):
+                    self.spool.enqueue(e)
         if self._counted:
             for sensor, choice in self.remote.state.options.items():  # type: ignore[union-attr]
                 if sensor in self._counted and choice["state"] == "trying":
@@ -316,14 +317,14 @@ class EdgeNode:
         self.adapters = self.options.in_order(others + ([new] if new else []))  # type: ignore[union-attr]
 
     def _stop(self, a: SensorAdapter) -> list[Event]:
-        """Stop a sensor that is switched off or replaced, whatever it does. Returns what it had still to tell."""
+        """Stop a sensor, whatever it does. Returns what it had still to tell."""
         try:
             a.stop()
             last = list(a.last_events())
             if not all(isinstance(e, Event) for e in last):
                 raise TypeError
             return last
-        except Exception as exc:  # noqa: BLE001 - it is switched off or replaced either way
+        except Exception as exc:  # noqa: BLE001 - it is stopped either way, and the others must stop too
             log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
             return []
 

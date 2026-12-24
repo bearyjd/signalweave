@@ -2915,8 +2915,12 @@ def node_versions(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         posts.append(route.request.post_data_json)
         if posts[-1].get("password") != "right":
             route.fulfill(status=403, content_type="application/json", body=json.dumps({"detail": "Not confirmed."}))
+        elif code_wanted[0] and posts[-1].get("code") != "123456":
+            route.fulfill(status=403, content_type="application/json",
+                          body=json.dumps({"detail": "Enter a code as well.", "need": "code"}))
         else:
             route.fulfill(content_type="application/json", body=json.dumps({"seq": 9, "state": "pending"}))
+    code_wanted = [False]
     page.route("**/api/nodes/software", versions)
     page.route("**/api/nodes/porch/settings", push)
     page.set_viewport_size({"width": 390, "height": 844})
@@ -2953,6 +2957,31 @@ def node_versions(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         page.click("#askgo")
         expect(page.locator("#askerror")).to_have_text("Not confirmed.")
         check("admin versions: a refusal keeps the question open", box.is_visible())
+        code_wanted[0] = True  # a second step that was turned on elsewhere since this page was loaded
+        code = page.locator("#askform input[name=code]")
+        check("admin versions: no code is asked without a second step", code.is_hidden())
+        page.fill("#askpw", "right")
+        page.click("#askgo")
+        expect(page.locator("#askerror")).to_have_text("Enter a code as well.")
+        edges, before = box.bounding_box(), len(posts)
+        page.fill("#askpw", "right")
+        page.click("#askgo")
+        check("admin versions phone: a code that is needed is asked for in the same question, which fits, and nothing "
+              "is sent without one", code.is_visible() and len(posts) == before and edges["x"] >= 0
+              and edges["x"] + edges["width"] <= 390, edges)
+        snapshot(page, "phone-versions-code")
+        code.fill("123456")
+        page.click("#askgo")
+        expect(box).to_be_hidden()
+        check("admin versions: the password and the code are sent, and neither stays", posts[-1] == {
+              "release": {"from": old, "to": new}, "password": "right", "code": "123456"}
+              and page.locator("#askform input").evaluate_all("(n) => n.every((i) => !i.value)"))
+        buttons.first.click()
+        check("admin versions: the next question asks for both at once", code.is_visible())
+        page.click("#askcancel")
+        code_wanted[0] = False
+        page.evaluate("() => { me.second_step = false; codeFields(false); }")
+        buttons.first.click()
         listed[0]["waiting"] = True
         page.fill("#askpw", "right")
         page.click("#askgo")
@@ -3196,7 +3225,38 @@ def fits_phone(page, what: str, name: str) -> None:
     page.set_viewport_size(size)
 
 
-def second_step(page, tab, signed_out: list[bool]) -> None:
+def switch_with_a_code(page, tab, app: Phone, bad_responses: list[tuple[int, str]]) -> None:
+    """A real command to a node whose version can be switched, if the server knows one (ADR-0037)."""
+    name = "second step: a switch of a version needs a code that is right"
+    nodes = [n for n in page.request.get(URL + "/api/nodes/software").json()["nodes"]
+             if n["switchable"] and n["staged"] and not n["waiting"] and n["last_switch"] != "trying"]
+    if not nodes:
+        not_run(name, "no node has a version prepared")
+        return
+    node, box = nodes[0], page.locator("#askbox")
+    tab("Overview")
+    tab("Admin")
+    page.click(f"#versions button[aria-label='Switch to {node['staged']} on {node['node_id']}']")
+
+    def answer(code: str) -> None:
+        page.fill("#askpw", PASSWORD)
+        page.fill("#askform input[name=code]", code)
+        page.click("#askgo")
+
+    def waits() -> bool:
+        listed = page.request.get(URL + "/api/nodes/software").json()["nodes"]
+        return next(n["waiting"] for n in listed if n["node_id"] == node["node_id"])
+    answer(app.wrong())
+    expect(page.locator("#askerror")).to_contain_text("not right")
+    refused = box.is_visible() and not waits()
+    answer(app.code())
+    expect(page.locator("#versionsmsg")).to_contain_text("Sent (command")
+    check(name, refused and waits())
+    path = f"/api/nodes/{node['node_id']}/settings"
+    bad_responses[:] = [r for r in bad_responses if r != (403, path)]
+
+
+def second_step(page, tab, signed_out: list[bool], bad_responses: list[tuple[int, str]]) -> None:
     """An admin turns a second step on, signs in with it, asks it of everyone, lets a viewer in again, and turns it
     off."""
     window, said, error = page.locator("#stepbox"), page.locator("#stepmsg"), page.locator("#loginerror")
@@ -3244,6 +3304,7 @@ def second_step(page, tab, signed_out: list[bool]) -> None:
     expect(page.locator("#tokenmsg")).to_contain_text("No token was made")
     check("second step: a token needs a code too", "not right" in page.inner_text("#tokenmsg")
           and page.input_value("#tokenform input[name=code]") == "", page.inner_text("#tokenmsg"))
+    switch_with_a_code(page, tab, app, bad_responses)
 
     sign_out()
     begin_sign_in()
@@ -3655,7 +3716,7 @@ def main() -> None:
             revert_push_check(page, tab)
 
         if WRITE:
-            second_step(page, tab, signed_out)
+            second_step(page, tab, signed_out, bad_responses)
         else:
             not_run("second step: turned on, used and turned off", "SW_WRITE_TESTS is not 1")
         token = api_tokens(page, tab) if WRITE else not_run("tokens: made, used and revoked", "SW_WRITE_TESTS is not 1")

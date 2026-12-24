@@ -71,7 +71,7 @@ class SensorAdapter(abc.ABC):
 
     def last_events(self) -> list[Event]:
         """What was observed before `stop` and could not be told by then. The supervisor asks once, right after it has
-        switched the sensor off or put another in its place (in-process adapters only)."""
+        switched the sensor off or put another in its place, or when the node stops (in-process adapters only)."""
         return []
 
     def describe_zones(self) -> list[tuple[str, list[float]]]:

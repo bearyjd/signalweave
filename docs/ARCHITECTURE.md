@@ -1960,14 +1960,15 @@ is out of reach for the dashboard, so the change has to undo itself.
    version that is interrupted twice is given up. The link `current` is replaced in one step and always leads to a complete version.
 5. *A version is good once the server has confirmed an event that this version made*, within five minutes by the monotonic clock. The queue numbers its events, so
    "made since the switch" is a higher number. The plan had the time of the confirmation: a Pi without a clock battery can start with a wrong time,
-   and an old confirmation would then have passed for a new one. If the program stops during that time, the old one comes back at once.
+   and an old confirmation would then have passed for a new one. The number is read after the old version has ended, so what that one still told
+   while it stopped (`last_events`) is below it: the new version sends it, but it proves nothing. If the program stops during that time, the old one comes back at once.
 6. *Only between versions that read the same files*: each has a number (`STATE_FORMAT`), raised when a file changes its meaning or an older version would ignore
    a setting that limits what is collected. Others need the terminal, where a person sees what happens.
 7. *Before anything stops*, the files of both versions are checked against their checksum and the new one checks the `edge.toml`. If that fails, nothing changes.
 8. *Settings.* `edge.toml` is not touched. If the new version did not work, `remote.json` is as before, so that a crash does not make a prepared
    choice fall back; if a person sent a command meanwhile, that one stays. The record of crashes is cleared at each change, or the node would wait up to
    five minutes before it starts the other version.
-9. *In the API*: admins only, the password again, audited, and only what the node has reported. A switch that waits is dropped when an "off" goes ahead of
+9. *In the API*: admins only, the password again (and a code, with a second step: ADR-0034), audited, and only what the node has reported. Shut to API tokens (ADR-0033). A switch that waits is dropped when an "off" goes ahead of
    it, and is not sent again by itself. "Applied" means that it has begun; how it ended is in the node's next report.
 
 **Rejected.** Switching inside the node's own process: it would have to survive its own end. A change of the main unit (`OnFailure=`): existing installs would differ. Downloading a

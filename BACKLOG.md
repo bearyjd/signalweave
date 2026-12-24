@@ -1137,6 +1137,7 @@
   a real process that is killed. `pi_deploy.py --stage-only --also node=user@pi` brings a version to several nodes.
 - [ ] **A real run on a Raspberry Pi**: a switch and back; a version that does not start; one that delivers nothing; the plug pulled during each step; the time without data;
   whether the node may start the second unit from inside its own unit, and whether that unit runs after a reboot. Until then the guide calls it experimental.
+- [x] What a sensor had still to tell when the node stops (`last_events`) went lost at each stop, also a normal restart. It goes into the queue now, and the next run sends it.
 - [ ] Five minutes are a guess: not measured over WiFi, or with a long queue. A node with many waiting events can go back although the version is good.
 - [ ] `STATE_FORMAT` is raised by hand. No test notices that a change of the files needed it.
 - [ ] Not built: a check of anything but "an event arrived"; bringing a version to a node from the dashboard; signed versions.
