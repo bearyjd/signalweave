@@ -987,6 +987,11 @@ def test_a_key_is_overwritten_in_the_file_when_the_account_goes_or_another_phone
     assert raw(new) in held and raw(theirs) not in held
 
 
+def test_a_session_of_the_store_takes_the_right_password(site):
+    assert site.auth.login("vic", PW + "x", "ip") is None and site.auth.login("nobody here", PW, "ip") is None
+    assert site.rows("sessions") == [] and site.auth.session(site.auth.login("vic", PW, "ip")) == ("vic", "viewer")
+
+
 def test_what_was_never_finished_and_codes_that_were_replaced_are_overwritten_too(site):
     page, key, _ = site.turn_on()
     hashes = [h.encode() for _, h in site.rows("recovery_codes")]

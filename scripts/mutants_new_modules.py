@@ -133,7 +133,7 @@ TARGETS: dict[str, Target] = {
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
-                                                            "tests/test_api.py"),
+                                                            "tests/test_api.py", "tests/test_review_security.py"),
                        ("confirm", "login", "session", "delete_user", "attempt", "set_user", "open_session",
                         "password_of", "forget_step")),
     "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",)),
@@ -526,6 +526,12 @@ EQUIVALENT: dict[str, str] = {
         "None is no confirmation either",
     "accounts:AuthStore.confirm:swap:db.execute('DELETE FROM failures WHERE key=?', (_name_key(ip, name),))#1":
         "the two delete different rows, in one transaction",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM tokens WHERE maker=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.attempt:drop:db.close()#1":
+        "the connection is closed when it is no longer referred to",
+    "accounts:AuthStore.attempt:swap:db.execute('BEGIN IMMEDIATE')#1":
+        "what is over is deleted just before the transaction; the count and the new entry are still in one",
     "accounts:AuthStore.open_session:const:32#1":
         "a byte more or less of a random token",
     "accounts:AuthStore.set_user:drop:db.execute('BEGIN IMMEDIATE')#1":
@@ -546,6 +552,14 @@ EQUIVALENT: dict[str, str] = {
         "different tables, in one transaction",
     "second_step:SecondStep.only_session:swap:db.execute('DELETE FROM sessions WHERE name=? AND token_hash<>?', (nam#1":
         "the two change different rows, in one transaction",
+    "second_step:SecondStep.turn_off:swap:forget_step(db, name)#1":
+        "different tables, in one transaction",
+    "second_step:SecondStep.turn_off:swap:db.execute('DELETE FROM sessions WHERE name=? AND token_hash NOT IN (S#1":
+        "the record is written inside the transaction: if that fails, nothing has changed",
+    "second_step:SecondStep.reset:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "the record is written inside the transaction: if that fails, nothing has changed",
+    "second_step:SecondStep.set_rule:swap:db.execute(f'DELETE FROM sessions WHERE token_hash NOT IN (SELECT toke#1":
+        "the record is written inside the transaction: if that fails, nothing has changed",
     "second_step:SecondStep.tidy:swap:db.execute('DELETE FROM code_tries WHERE at<? OR at>?', (now - max((s #1":
         "different tables, in one transaction",
     "second_step:SecondStep.tidy:swap:db.execute('DELETE FROM second_step_started WHERE abs(at-?)>=?', (now,#1":
