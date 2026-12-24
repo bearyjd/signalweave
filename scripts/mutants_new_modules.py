@@ -521,6 +521,8 @@ EQUIVALENT: dict[str, str] = {
         "only saves a try: `_once` counts again before it marks",
     "tokens:Tokens.tidy:swap:db.execute('DELETE FROM tokens WHERE COALESCE(revoked, expires)<? AND #1":
         "in one transaction, and the second leaves the marks that the first asks for",
+    "tokens:Tokens.tell:drop:self._told.discard(what)#1":
+        "a token is revoked once, so its mark is never asked for again: it only takes memory",
     "tokens:Tokens.wait:ret:return 0#1":
         "None is no wait either: the route only asks whether there is one",
     "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM users WHERE name=?', (name,))#1":

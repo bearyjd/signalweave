@@ -701,17 +701,17 @@ def test_what_the_lab_lets_through_neither_stops_the_list_nor_makes_a_zone():
     site.core.close()
 
 
-def test_a_camera_or_zone_with_a_long_name_is_found_by_its_whole_name():
-    """The list and the log keep 64 characters. A real sensor and node may have that long a name, and in the lab the
-    zone of a simulated camera."""
+def test_a_camera_with_a_long_name_is_found_by_it_and_no_zone_gets_the_time_of_another():
+    """The list keeps 64 characters of a name. Two zones of the lab may have those in common, so the time of one that is
+    cut there is not known."""
     site = Site(profile="lab")
     site.running(20, sensor=LONG, node=LONG)
     site.running(20, LONG, sensor="demo", synthetic=True)
     site.look(20)
     got = site.ask(0, 20, node=LONG, sensor=LONG)
     assert told(got.site) == [(0, 20, "watched")] and set(got.sensors) == {(LONG[:64], LONG[:64])}
-    assert told(site.ask(0, 20).of_zone(LONG)) == [(0, 20, "watched")]
-    assert told(site.ask(0, 20, synthetic=True).of_zone(LONG)) == [(0, 20, "watched")]
+    for other in (LONG, LONG[:64] + "West"):
+        assert not any(kind == "watched" for *_, kind in told(site.ask(0, 20, synthetic=True).of_zone(other)))
     site.core.close()
 
 

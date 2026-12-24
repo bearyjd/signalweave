@@ -724,7 +724,7 @@ class _Reader:
             one = _Reader(self.core, self.since, self.until, self.now, replace(self.scope, zone=name),
                           self.shared).read()
             return one.site, one.pending
-        site, parts = self._site(name if self.viewer else redact(name)[:64])  # as the list has it
+        site, parts = self._site(name)
         # if no camera names it, any may have sent what was counted there
         return site, self._pending(self.found[key] for key in parts or self.found)
 
