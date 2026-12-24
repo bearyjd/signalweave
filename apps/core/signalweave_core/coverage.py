@@ -531,8 +531,8 @@ class _Reader:
             if self.scope.synthetic is None:
                 # simulated cameras stand in only while there is no real one, other sensors only while nothing is real
                 # (a real camera of another zone does not stand for the one that looks at this zone)
-                real = [(e, Spans(s for a, b in self._may_cover(key, e).spans for s in when.clipped(a, b)))
-                        for key, (e, simulated, when) in wanted.items() if not simulated and key not in self.unsure]
+                real = [(e, when) for key, (e, simulated, when) in wanted.items()
+                        if not simulated and key not in self.unsure and self._may_cover(key, e)]
                 free = {cams: _rest(Spans(s for e, when in real if e or not cams for s in when.spans))
                         for cams in (True, False)}
                 wanted = {key: (e, simulated, Spans(s for a, b in free[bool(e)].spans for s in when.clipped(a, b))
@@ -665,17 +665,21 @@ class _Reader:
     def _names_zone(s: _Sensor, zone: str) -> Spans:
         return s.history.when(lambda setup: zone in setup["zones"])[0]
 
-    def _may_cover(self, key: Key, entry: dict | None) -> Spans:
-        """When this camera may have looked at the zone that is asked for: all time if none is."""
-        zone = self.scope.zone
-        if zone is None or entry is None:
-            return Spans([(FIRST, LAST)])
-        zone = redact(zone)[:64]
+    def _may_cover(self, key: Key, entry: dict | None) -> bool:
+        """Whether this camera looks, or once looked, at the zone that is asked for, or never said at which it does."""
+        if self.scope.zone is None or entry is None or not entry["described"]:
+            return True
+        zone = redact(self.scope.zone)[:64]
         if self.viewer:
-            shown = any(named(n, s) == key and z == zone for n, s, z in self.scope.viewer_zones)
-            return Spans([(FIRST, LAST)] if shown else [])
-        named_it, did_not = self._history(key, entry).when(lambda setup: zone in setup["zones"])
-        return _rest(did_not) if named_it.spans else Spans([])
+            return any(named(n, s) == key and z == zone for n, s, z in self.scope.viewer_zones)
+        return bool(self._history(key, entry).when(lambda setup: zone in setup["zones"])[0].spans)
+
+    def _of_zone(self, name: str) -> list[SiteStretch]:
+        """The total of one zone. Which simulated cameras stand in differs from zone to zone."""
+        if self.scope.synthetic is None and any(e["simulated"] for e in (self.listed or {"cameras": []})["cameras"]):
+            return _Reader(self.core, self.since, self.until, self.now, replace(self.scope, zone=name),
+                           self.shared).read().site
+        return self._site(name)[0]
 
     # -- one sensor, one zone or all ------------------------------------------------------------------------
     def _stretches(self, s: _Sensor, zone: str | None) -> list[Stretch]:
@@ -774,7 +778,7 @@ class _Reader:
             any(self._unsettled(s) for s in there.values()),
             None if self.viewer else tuple(sorted({z for s in self.found.values() if s.history for setup in (
                 s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup for z in setup["zones"]})),
-            lambda name: self._site(name)[0])
+            self._of_zone)
 
     def _unsettled(self, s: _Sensor) -> bool:
         """Whether the node may still hold reports of the end of the period back."""

@@ -171,9 +171,9 @@ function outBetween(c, from, to, one = false) {
     && c.sensors.every((s) => gaps.some((g) => g.sensors.some((x) => x.node_id === s.node_id && x.sensor_id === s.sensor_id)));
 }
 // The time between two readings, as it mostly is. An outage is no sign of it: with few readings it would seem usual.
-// A reading does not name its sensor, so the outage of any one counts here, except when it goes on before and after
-// both readings: then they are of another sensor.
-const aside = (c, a, b) => c && { ...c, gaps: c.gaps.filter((g) => Date.parse(g.from) > a || Date.parse(g.to) < b) };
+// A reading does not name its sensor, so the outage of any one counts here, except when a sensor that sent nothing did
+// so before and after both readings: then they are of another one.
+const aside = (c, a, b) => c && { ...c, gaps: c.gaps.filter((g) => g.state !== "not_watched" || Date.parse(g.from) > a || Date.parse(g.to) < b) };
 function usualStep(times, c) {
   const steps = times.slice(1).map((t, i) => [times[i], t]).filter(([a, b]) => !outBetween(c, a, b) && !outBetween(aside(c, a, b), a, b, true)).map(([a, b]) => b - a);
   return steps.sort((a, b) => a - b)[(steps.length - 1) >> 1] || 60000;

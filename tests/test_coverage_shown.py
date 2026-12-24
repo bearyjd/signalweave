@@ -815,6 +815,37 @@ def test_a_real_camera_of_another_zone_does_not_stand_for_the_simulated_one(site
     assert alerts(site, 48, viewer)["cameras_now"] == "watched"
 
 
+def test_a_simulated_camera_does_not_hide_a_real_one_that_has_not_said_what_it_sees(site):
+    site.beats(0, 47)
+    site.car(1, "Drive")
+    site.health(47.5, "failed")
+    site.beats(0, 48, sensor="sim", synthetic=True)
+    for hour in (0, 48):
+        site.describe(hour, "Drive", "Gate", sensor="sim", synthetic=True)
+    site.look(48)
+    for zone in ("Drive", "Gate"):
+        assert site.ask(0, 48, zone=zone).times.state != "watched", zone
+    AlertRules(site.core).save({**RULE, "zone": "Drive"}, at(48), at(48), "ann")
+    assert alerts(site, 48)["cameras_now"] != "watched"
+
+
+def test_the_summary_of_a_zone_says_what_its_history_says(site):
+    """One real camera saw Gate until it was masked, and one never did: a simulated one names both zones."""
+    site.running(48, "Gate", "Drive")
+    for hour in (24, 25, 48):
+        site.describe(hour, "Drive")
+        site.look(hour)
+    site.beats(0, 48, sensor="sim", synthetic=True)
+    site.describe(0, "Gate", "Yard", sensor="sim", synthetic=True)
+    site.look(48)
+    whole = site.ask(24, 48)
+    assert whole.zones.keys() == {"Gate", "Drive"}  # those of the real one, while there is one
+    for zone, stretches in whole.zones.items():
+        assert stretches == site.ask(24, 48, zone=zone).site, zone
+    states = {zone: site.ask(26, 48, zone=zone).times.state for zone in ("Gate", "Drive", "Yard")}
+    assert states == {"Gate": "unknown", "Drive": "watched", "Yard": "watched"}
+
+
 def test_many_rules_read_the_audit_log_as_often_as_one(site):
     site.running(48, "Drive")
     site.describe(48, *(f"z{n}" for n in range(12)))
