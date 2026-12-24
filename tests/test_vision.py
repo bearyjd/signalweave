@@ -109,6 +109,22 @@ def test_cut_off_feet_do_not_leave_a_private_zone_for_a_strip_at_the_edge():
     assert [(e.action, e.zone) for e in out] == [("entered", "private")]
 
 
+def test_cut_off_feet_go_into_a_private_zone_listed_first():
+    left, band, frame = ({"name": n, "polygon": p} for n, p in (
+        ("private", _box(0, 0, 0.5, 1)), ("private", _box(0, 0.985, 1, 0.995)), ("frame", _box(0, 0, 1, 1))))
+
+    def zones_of(zones, path):
+        tr, out = Tracker(parse_zones(zones)), []
+        for i, (x, low) in enumerate(path):
+            out += tr.update([Detection("person", (x - 0.1, 0.3, x + 0.1, low), 0.9)], at(i))
+        return [(e.action, e.zone) for e in out]
+
+    walk = [(x, 1.0) for x in (0.55, 0.53, 0.51, 0.46, *[0.4] * 6)]
+    assert zones_of([left, frame], walk)[-1] == ("entered", "private")
+    assert zones_of([left, frame], [(0.4, 1.0)] * 6) == [("entered", "private")]
+    assert zones_of([band, frame], [(0.5, 1.0)] * 4 + [(0.5, 0.99)] * 6) == [("entered", "private")]
+
+
 def test_cut_off_feet_under_a_mask_leave_no_trace_in_the_zone_suggestions():
     t = Track("person", (0.1, 0.3, 0.3, 1.0), at(0), at(0))
     assert masked(parse_zones([MASK]), t.foot)
