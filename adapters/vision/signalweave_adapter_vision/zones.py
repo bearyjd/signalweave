@@ -52,13 +52,14 @@ def _enclosed(pts, height: int, width: int):
     what is enclosed twice, such as the middle of a line that crosses itself."""
     import numpy as np
 
-    turns = np.zeros((height, width + 1), np.int32)
+    turns = np.zeros((height, width + 1), np.int16)  # small: a node has little memory, and a frame may be 4K
     for (x1, y1), (x2, y2) in zip(pts, [*pts[1:], pts[0]], strict=True):
         if y1 != y2:
             rows = np.arange(min(y1, y2), max(y1, y2))
             at = np.ceil(x1 + (rows - y1) * (x2 - x1) / (y2 - y1)).astype(int)
             turns[rows, at] += 1 if y2 > y1 else -1  # each row comes once
-    return np.cumsum(turns, axis=1)[:, :width] != 0
+    np.cumsum(turns, axis=1, dtype=np.int16, out=turns)
+    return turns[:, :width] != 0
 
 
 @lru_cache(maxsize=8)

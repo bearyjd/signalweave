@@ -1,6 +1,7 @@
 import math
 import os
 import time
+import tracemalloc
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -11,7 +12,7 @@ cv2 = pytest.importorskip("cv2")
 from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
 from signalweave_adapter_vision.tracker import Tracker
-from signalweave_adapter_vision.zones import _segment_distance, apply_masks, parse_zones
+from signalweave_adapter_vision.zones import _segment_distance, _to_keep, apply_masks, parse_zones
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
 
@@ -108,6 +109,15 @@ def test_masks_hide_all_that_is_inside_at_any_size():
                 if min(_segment_distance(*at, *side) for side in sides) < 1.5 / min(h - 1, w - 1):
                     continue  # a corner is moved to the nearest pixel
                 assert out[y, x] == 0 or not zone.contains(*at), (n, x, y)
+
+
+def test_the_masks_of_a_large_frame_need_little_memory():
+    [zone] = parse_zones([MASK])
+    tracemalloc.start()
+    keep = _to_keep((zone,), 2160, 3840)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert not keep[:, :1900].any() and peak < 2 * 3840 * 2160 * 3, "less than two copies of the frame"
 
 
 def test_a_mask_with_many_corners_does_not_hold_up_the_camera():
