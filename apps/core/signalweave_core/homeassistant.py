@@ -12,20 +12,24 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from signalweave_analytics import arrivals_by_day, baseline_drift, local_time
+from signalweave_analytics import arrivals_by_day, baseline_drift, local_midnight, local_time
 from signalweave_events import format_ts
 
 from .advisories import cert_items, disk_warn_bytes, drift_item, standing
-from .arrivals import arrivals
+from .arrivals import COUNTED, arrivals
 from .attention import Attention
 from .attention import reference as attention_reference
+from .coverage import Scope, coverage
 from .service import CoreService
 from .storagewatch import attention
 
 DEVICE = {"identifiers": ["signalweave"], "name": "SignalWeave"}
 PREFIX = "signalweave/v1/state"
 SENSORS = {"arrivals_today": "Vehicle arrivals today", "vehicles_present": "Vehicles present",
-           "silent_sensors": "Silent real sensors", "data_source": "Data source"}
+           "silent_sensors": "Silent real sensors", "data_source": "Data source",
+           "arrivals_coverage": "Cameras watched today"}
+EXPIRE_S = 600  # core publishes every minute: after this long without, Home Assistant shows no old value
+NOT_KNOWN = "None"  # what Home Assistant's MQTT sensor takes for the state "unknown"
 # What the needs-attention list says (counts of what a person sees: ignored items and maintenance are not counted),
 # as plain numbers. Not the items' text: nothing a node wrote, and no node or sensor name, reaches Home Assistant.
 ATTENTION_SENSORS = {"attention_errors": "Problems needing attention", "attention_warnings": "Warnings",
@@ -65,12 +69,15 @@ def data_source(core: CoreService, now: datetime) -> str:
 
 def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, str]]:
     """Retained (topic, payload) pairs: discovery configs followed by current states."""
-    evs = core.events(prefix="vision.vehicle.", since=format_ts(now - timedelta(days=2)),
-                      synthetic=False)  # simulated visits must not drive automations
     today = now.astimezone(tz).date()
+    with core.snapshot():  # so that the count and what was watched are of one state
+        evs = core.events(prefix="vision.vehicle.", since=format_ts(now - timedelta(days=2)),
+                          synthetic=False)  # simulated visits must not drive automations
+        watched = coverage(core, local_midnight(today, tz), now, now, Scope(COUNTED, synthetic=False)).times
+    arrived = arrivals_by_day([e for e in evs if local_time(e, tz).date() == today], tz).get(today.isoformat(), 0)
     values = {
-        "arrivals_today": arrivals_by_day([e for e in evs if local_time(e, tz).date() == today], tz)
-        .get(today.isoformat(), 0),
+        "arrivals_today": arrived if arrived or watched.some else NOT_KNOWN,  # nobody watched: a 0 would be a claim
+        "arrivals_coverage": watched.state,
         "vehicles_present": core.vehicles_present(now, synthetic=False),
         # simulated sensors are not real ones that went quiet
         "silent_sensors": sum(s["stale"] for s in core.sensor_status(now).values() if not s["synthetic"]),
@@ -87,11 +94,12 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
     for key, name in {**SENSORS, **ATTENTION_SENSORS}.items():
         uid = f"signalweave_{key}"
         out.append((f"homeassistant/sensor/{uid}/config", json.dumps(
-            {"name": name, "unique_id": uid, "state_topic": f"{PREFIX}/{key}", "device": DEVICE})))
+            {"name": name, "unique_id": uid, "state_topic": f"{PREFIX}/{key}", "expire_after": EXPIRE_S,
+             "device": DEVICE})))
         out.append((f"{PREFIX}/{key}", str(values[key])))
     uid = f"signalweave_{ATTENTION_PROBLEM}"
     out.append((f"homeassistant/binary_sensor/{uid}/config", json.dumps(
-        {"name": "Needs attention", "unique_id": uid, "device_class": "problem",
+        {"name": "Needs attention", "unique_id": uid, "device_class": "problem", "expire_after": EXPIRE_S,
          "state_topic": f"{PREFIX}/{ATTENTION_PROBLEM}", "device": DEVICE})))
     # an advisory is on the dashboard's "Worth a look" list: this signal is on while anything there or above it stands
     problem = values["attention_errors"] or values["attention_warnings"] or values["advisories"]

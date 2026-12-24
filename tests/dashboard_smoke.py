@@ -94,8 +94,8 @@ LEFTOVERS = """() => [
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
       "setupcount", "setupsteps", "setupnext",
-      "histtitle", "histstatus", "histnote", "histrows", "histmsg", "histtype", "histzone", "histnode", "histsensor",
-      "loaderror"]
+      "watchgone", "watchmsg", "histwatched", "histtitle", "histstatus", "histnote", "histrows", "histmsg",
+      "histtype", "histzone", "histnode", "histsensor", "loaderror"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
                                    + "#maintenancetools, #setupcard, .admin")]
@@ -108,8 +108,9 @@ LEFTOVERS = """() => [
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
-  ...[...document.querySelectorAll("#data input, #zonename")]
-      .filter((i) => (i.type === "checkbox" ? i.checked : i.value)).map((i) => "typed " + i.name)]"""
+  ...[...document.querySelectorAll("#data input, #zonename, #histcover")]
+      .filter((i) => (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value))
+      .map((i) => "typed " + (i.name || i.id))]"""
 
 
 LOADING: set = set()  # requests started and not yet finished or failed (filled by watch_loading)
@@ -1228,16 +1229,26 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
               f"{first}, then {len(got)} of {len(want)}")
     else:
         not_run("history: Load more", "the day fits on one page")
-    for fmt in ("csv", "jsonl"):
+    check("history: an export begins with the rows about coverage unless the box is unticked",
+          page.is_checked("#histcover"))
+    for fmt, box in (("csv", True), ("jsonl", True), ("csv", False), ("jsonl", False)):
+        page.set_checked("#histcover", box)
         with page.expect_download() as info:
             page.click(f"#hist{fmt}")
         text = Path(info.value.path()).read_text()
         rows = list(csv.reader(text.splitlines())) if fmt == "csv" else [json.loads(x) for x in text.splitlines()]
-        stamps = [r[0] for r in rows[1:]] if fmt == "csv" else [r["timestamp"] for r in rows]
-        check(f"history: {fmt} export holds every event of the selection, oldest first",
+        both = [(r[2], r[0]) for r in rows[1:]] if fmt == "csv" else [(r["event_type"], r["timestamp"]) for r in rows]
+        cover = [kind for kind, _ in both if kind.startswith("coverage.")]
+        check(f"history: {fmt} export with the box {'on' if box else 'off'}: "
+              + ("what was watched stands first, the period before the rest" if box else "only events"),
+              cover[:1] == ["coverage.summary"] and [k for k, _ in both[:len(cover)]] == cover if box else not cover,
+              cover[:4])
+        stamps = [at for _, at in both[len(cover):]]
+        expect(page.locator("#histmsg")).to_contain_text(f"Exported to signalweave-{day}.{fmt}: {len(want)} event")
+        check(f"history: {fmt} export (box {'on' if box else 'off'}) holds every event of the selection, oldest first",
               stamps == [e["timestamp"] for e in want] and info.value.suggested_filename == f"signalweave-{day}.{fmt}",
               f"{len(stamps)} of {len(want)}, {info.value.suggested_filename}")
-        expect(page.locator("#histmsg")).to_contain_text("Exported to")
+    page.set_checked("#histcover", True)
     mark = len(bad_responses)
     page.route("**/api/export**", lambda r: r.fulfill(status=500, content_type="application/json",
                                                       body='{"detail": "disk trouble"}'))
@@ -1258,8 +1269,8 @@ def arrivals_open_a_day(page, tab, arrivals: int) -> None:
         return
     tab("Activity")
     days = page.locator("#arrivals .day")
-    index = page.evaluate("() => [...document.querySelectorAll('#arrivals .day rect title')]"
-                          ".findIndex((t) => Number(t.textContent.split(': ')[1]) > 0)")
+    index = page.evaluate("() => [...document.querySelectorAll('#arrivals .day')]"
+                          ".findIndex((d) => Number(d.dataset.count) > 0)")
     day = days.nth(index).get_attribute("data-day")
     days.nth(index).click()
     expect(page.locator("#histday")).to_have_value(day)
@@ -1506,11 +1517,16 @@ def another_user_goes_back(page, tab, signed_out: list[bool]) -> None:
     page.click("#tabs button:text-is('History')")
     page.wait_for_selector(TABS["History"])
     check("handover: the first user's filter is in the address", "Secret" in page.evaluate("location.hash"))
+    page.uncheck("#histcover")
+    page.evaluate("() => { drawLines('#watchday', ['Secret garden']); drawLines('#histwatched', ['Secret garden']); }")
     signed_out[0] = True
     page.click("#logout")
     expect(page.locator("#login")).to_be_visible()
     check("handover: signing out clears the address, the title and the list",
-          page.evaluate("location.hash") == "" and page.title() == "SignalWeave" and not page.evaluate(LEFTOVERS))
+          page.evaluate("location.hash") == "" and page.title() == "SignalWeave" and not page.evaluate(LEFTOVERS),
+          page.evaluate(LEFTOVERS))
+    check("handover: no sentence about what was watched is left, not even in an attribute",
+          "Secret garden" not in page.content())
     page.go_back()  # while nobody is signed in
     page.wait_for_timeout(300)
     check("handover: back with nobody signed in shows nothing of it",
@@ -2084,8 +2100,7 @@ def overlay_and_suggestions(page, tab, signed_out: list[bool], bad_responses: li
 
 
 BADGED = "document.querySelector('section[data-tab=Activity] h2 .simbadge')"
-CHART_TOTAL = ("[...document.querySelectorAll('#arrivals rect title')]"
-               ".reduce((a, t) => a + Number(t.textContent.split(': ')[1]), 0)")
+CHART_TOTAL = "[...document.querySelectorAll('#arrivals .day')].reduce((a, d) => a + Number(d.dataset.count), 0)"
 
 
 WALK_CAM = {"node_id": "edge-1", "sensor_id": "cam"}
@@ -2738,7 +2753,8 @@ def main() -> None:
             page.fill("input[name=until]", until)
             with page.expect_download() as info:
                 page.click("#export")
-            lines = Path(info.value.path()).read_text().splitlines()
+            lines = [x for x in Path(info.value.path()).read_text().splitlines()
+                     if not json.loads(x)["event_type"].startswith("coverage.")]
             inside = all(shown(json.loads(x)["timestamp"])[:10] == day for x in lines)
             check("admin: export gives JSON lines for the chosen day only", lines and inside,
                   f"{len(lines)} events from {day}")

@@ -54,8 +54,8 @@ from signalweave_core import (
     privacy_surface,
     storagewatch,
 )
-from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, OPERATOR_TYPES, AlertRules, TooManyRules
-from signalweave_core.arrivals import arrivals, coverage_json
+from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
+from signalweave_core.arrivals import COUNTED, arrivals, coverage_json
 from signalweave_core.attention import (
     IGNORE_HOURS,
     MAINTENANCE_MINUTES,
@@ -64,8 +64,9 @@ from signalweave_core.attention import (
     without_node_times,
 )
 from signalweave_core.attention import reference as attention_reference
+from signalweave_core.cameras import OPERATOR_TYPES
 from signalweave_core.checklist import checklist
-from signalweave_core.coverage import coverage
+from signalweave_core.coverage import Scope, coverage
 from signalweave_core.service import TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
@@ -82,7 +83,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .auth import ROLES, SESSION_S, AuthStore
 from .cursors import BadCursor, Cursors
-from .exporting import FORMATS, ClosingStream, as_csv, jsonl
+from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl
 
 COOKIE = "sw_session"
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secrets.py allows
@@ -96,6 +97,7 @@ OVERLAY_KINDS = ("person", "vehicle", "animal", "package", "motion")  # the clos
 OVERLAY_MAX_BOXES = 50
 OVERLAY_NOTE = "Experimental. Boxes of the latest detections on the preview frame; a detector's guess, not a check."
 RF_POINTS = 720
+RADIO = ("rf.band_power", "rf.spectrum")
 STATIC = Path(__file__).parent / "static"
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; "
@@ -356,16 +358,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         page after it, with the same filters. Paging until `more` is false gives every matching event once: those
         that arrive meanwhile come at the end, marked `late`, and `next` still finds later ones after that. `limited`
         is there only for a viewer, who is not given every event. If the zones a viewer may see change, the list has to
-        be loaded again."""
+        be loaded again. `coverage`, on the first page only: what was watched of the time of the list (ADR-0029)."""
         context = json.dumps([who["role"], order, sel.where()])
         try:
             at = cursors.open(cursor, context) if cursor is not None else None
         except BadCursor:
             raise HTTPException(422, "this list cannot be continued; load it again") from None
-        page = history.page(c, sel, limit, newest_first=order == "desc", position=at)
+        with c.snapshot():
+            page = history.page(c, sel, limit, newest_first=order == "desc", position=at)
+            seen = {} if at else {"coverage": history.watched(c, sel, reference(c)).as_json()}
         return {"timezone": str(when[2]), "since": sel.since, "until": sel.until,
                 "events": hide_location(page.events, who["role"]), "next": cursors.seal(page.position, context),
-                "more": page.more, "total": page.total, "late": page.late, **limited(who)}
+                "more": page.more, "total": page.total, "late": page.late, **seen,
+                **limited(who)}
 
     @app.get("/api/history/choices")
     def history_choices(when=Depends(period), who=Depends(viewer), c: CoreService = Depends(core)):
@@ -391,8 +396,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         # today), or one kind only: read the observations
         if rain is None:
             rain = rain_totals(c.rain_observations(since, synthetic), z)
+        over = {day: n for day, n in seen.daily.items() if day != seen.today}
         return {"since": since, "now": now_, "seen": seen, "rain": rain, "strata": wet_days(rain),
-                "weather": weather_effect_by_day(seen.daily, rain, skip=seen.skip)}
+                "weather": weather_effect_by_day(over, rain, skip=seen.skip)}
 
     def baseline(a: dict, z: ZoneInfo) -> dict:
         """It leaves out the hours that were not watched, not whole days: only today is skipped."""
@@ -735,10 +741,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         viewer_ = who["role"] == "viewer"
         return {"viewer": viewer_, "hidden": OPERATOR_ONLY if viewer_ else ()}
 
+    WORD_S = 30.0  # every open page asks for the alerts every 10 seconds, and this reads the audit log
+    words: dict = {}  # what the rules need to be watched -> (when, the word)
+
     @app.get("/api/alerts")
     def alerts(who=Depends(viewer), c: CoreService = Depends(core)):
         """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view."""
-        return AlertRules(c).current(reference(c), tz, **alert_view(who))
+        rules, ref = AlertRules(c), reference(c)
+
+        def cameras_now(*scopes: Scope) -> str | None:
+            forget_old(words, WORD_S)
+            held = words.get(scopes)
+            if held is None:
+                held = words[scopes] = time.monotonic(), rules.cameras_now(ref, *scopes)
+            return held[1]
+        return rules.current(ref, tz, **alert_view(who), cameras_now=cameras_now)
 
     @app.get("/api/alerts/history")
     def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(viewer), c: CoreService = Depends(core)):
@@ -1007,7 +1024,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/rf")
     def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),
            who=Depends(viewer), c: CoreService = Depends(core)):
-        """`source`: all (the default), real or simulated measurements only; `provenance` always counts both."""
+        """`source`: all (the default), real or simulated measurements only; `provenance` always counts both.
+        `coverage`: when the radios were listening, also one that sent nothing in that time (ADR-0029)."""
         since, syn = window(c, hours), SOURCES[source]
 
         def thin(rows: list) -> list:
@@ -1015,17 +1033,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             step = -(-len(rows) // RF_POINTS) or 1
             return rows[::-1][::step][::-1]
 
+        with c.snapshot():
+            powers, spectra = (c.events(t, since=since, synthetic=syn) for t in RADIO)
+            ref = reference(c)
+            seen = coverage(c, parse_ts(since), ref, ref, Scope(
+                RADIO, others=True, synthetic=syn, viewer_zones=allowed(c, who)["zones"]))
         power: dict[str, list] = {}
-        for e in c.events("rf.band_power", since=since, synthetic=syn):
+        for e in powers:
             m = e["metadata"]
             power.setdefault(m["band"], []).append(
                 [e["timestamp"], m["power_dbm"], m["noise_floor_dbm"], m["occupancy"]])
         spectrum: dict[str, list] = {}
-        for e in c.events("rf.spectrum", since=since, synthetic=syn):
+        for e in spectra:
             m = e["metadata"]
             spectrum.setdefault(m["band"], []).append([e["timestamp"], m["bins_dbm"]])
         return {"source": source, "band_power": {k: thin(v) for k, v in power.items()},
                 "spectrum": {k: thin(v) for k, v in spectrum.items()},
+                "coverage": seen.as_json(),
                 "provenance": c.synthetic_counts(since, "rf.")}  # the radio page labels simulated data
 
     @app.get("/api/storage")
@@ -1122,11 +1146,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/export")
     def export(format: str = Query("jsonl", pattern="^(jsonl|csv)$"), sel: history.Selection = Depends(selection),
-               when=Depends(period), who=Depends(admin)):
+               rows: str | None = Query(None, alias="coverage", pattern="^rows$"), when=Depends(period),
+               who=Depends(admin)):
         """The events of a day or range that pass the filters, streamed: a year does not have to fit in memory. The
         audit log gets a record before the first event leaves, and one with the row count when the export is over,
         `complete` or not. If events are deleted before they were read, the answer breaks off (409 if none has left
-        yet), so what was received does not look whole."""
+        yet), so what was received does not look whole. `coverage=rows`: the file begins with rows that say when nobody
+        was watching (ADR-0029); they are not counted as events. The header `X-SignalWeave-Coverage` has the state."""
         # a connection of its own: it is used after this function has returned
         c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
         sent = {"rows": 0, "complete": False}
@@ -1149,7 +1175,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                                        sensor=sel.sensor, zone=sel.zone),
                     **({"type": sel.event_type if sel.event_type in EVENT_TYPES else True} if sel.event_type else {}),
                     **({"source": "simulated" if sel.synthetic else "real"} if sel.synthetic is not None else {})}
-            batches = history.batches(c, sel)
+            watched: dict = {}
+            batches = history.batches(c, sel, beside=lambda: watched.update(
+                history.watched(c, sel, reference(c)).as_json(limit=None)))
             head = next(batches, None)  # a store that cannot be read is an error answer, not a cut-off file
             c.audit(now(), "data.export_started", what)
         except history.EventsDeleted as exc:
@@ -1158,10 +1186,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except BaseException:
             c.close()
             raise
-        rows = counted(chain([head] if head else [], batches))
-        return ClosingStream(as_csv(rows, when[2]) if format == "csv" else jsonl(rows), done,
+        first = [coverage_rows(watched, {
+            "type": sel.event_type, "node": sel.node, "sensor": sel.sensor, "zone": sel.zone,
+            "source": {None: "all", False: "real", True: "simulated"}[sel.synthetic]}, when[2])] if rows else []
+        out = chain(first, counted(chain([head] if head else [], batches)))
+        return ClosingStream(as_csv(out, when[2]) if format == "csv" else jsonl(out), done,
                              media_type=FORMATS[format],
-                             headers={"Content-Disposition": f"attachment; filename=signalweave.{format}"})
+                             headers={"Content-Disposition": f"attachment; filename=signalweave.{format}",
+                                      "X-SignalWeave-Coverage": "; ".join([watched["state"], *(
+                                          f"{k}={watched[k]}" for k in ("watched_s", "length_s"))])})
 
     @app.post("/api/delete")
     def delete(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
@@ -1257,10 +1290,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                  f"signalweave_database_warn_bytes {db_warn_bytes}",
                  f"signalweave_storage_free_warn_bytes {disk_warn_bytes}",
                  f"signalweave_audit_records {s['audit_records']}"]
+        lines += ["# HELP signalweave_events Rows stored now. They count records, not activity: retention and "
+                  "deletions lower them."]
         lines += [f'signalweave_events{{event_type="{t}",source="{"simulated" if syn else "real"}"}} {n}'
                   for t, syn, n in s["events_by_source"]]
         stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
+        ref = reference(c)
+        times = coverage(c, ref - timedelta(hours=24), ref, ref, Scope(COUNTED, synthetic=False)).times.seconds()
+        lines += ["# HELP signalweave_coverage_seconds Seconds of the last 24 hours in which the real cameras were all "
+                  "watched, one was not, or that is not known."]
+        lines += [f'signalweave_coverage_seconds{{state="{state}"}} {times[f"{state}_s"]}'
+                  for state in ("watched", "not_watched", "unknown")]
         report = attention_report(c)
         for name, value in (("signalweave_database_reusable_bytes", s["reusable_bytes"]),
                             ("signalweave_storage_free_bytes", s["free_disk_bytes"]),

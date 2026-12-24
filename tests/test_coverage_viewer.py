@@ -24,7 +24,7 @@ def answer(site, since, until, now=None, zones=None, **kw):
     assert got.zones is None and got.changes_from is None and got.losses == []
     out = got.as_json()
     assert {g["reason"] for g in out["gaps"]} <= SEEN
-    assert {c["what"] for c in out["changes"]} <= {"first_report", "removed"}
+    assert {c["what"] for c in out["changes"]} <= {"first_report", "removed", "returned"}
     return out
 
 
@@ -154,9 +154,10 @@ def test_no_time_of_receipt_is_told_to_the_minute():
     assert [c["at"] for c in answer(site, 0, 8)["changes"]] == ["2026-12-01T07:00:00Z"]
     site.core.close()
     site = store({0: ONE})
-    site.core.set_retention({"standard": 89}, T0 + 71 * H, "ann")  # then the oldest receipt left is the limit
-    assert answer(site, -24, 72)["known_from"] == "2026-12-01T01:00:00Z"
-    assert site.ask(-24, 72).as_json()["known_from"] == "2026-12-01T00:00:02Z"
+    assert answer(site, -24, 72)["known_from"] is None
+    site.core.set_retention({"standard": 2}, T0 + 71 * H, "ann")  # the limit may be the time of a record
+    assert answer(site, -24, 72.3)["known_from"] == "2026-12-02T01:00:00Z"
+    assert site.ask(-24, 72.3).as_json()["known_from"] == "2026-12-02T00:18:00Z"
     site.core.close()
 
 

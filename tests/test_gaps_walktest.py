@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from signalweave_core import CoreService, walktest
 from signalweave_core.walktest import WalkTests
-from test_walktest import seen
+from test_walktest import put, seen
 
 T0 = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)
 S = timedelta(seconds=1)
@@ -165,6 +165,7 @@ def test_an_unreadable_timestamp_is_never_fresh():
 
 def test_a_silent_finished_walk_blames_the_camera_and_a_partly_silent_one_the_zone():
     core = CoreService()
+    put(core, "n", "c", "sensor.health", T0 - 60 * S, {"state": "ok"})
     w = started(core)
     quiet = one(w, T0 + 301 * S)
     assert all(z["what"] == walktest.NOT_SEEN_ALL[0] and z["fix"] == walktest.NOT_SEEN_ALL[1] for z in quiet["zones"])

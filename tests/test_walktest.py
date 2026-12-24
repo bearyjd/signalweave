@@ -84,6 +84,7 @@ def test_a_finished_test_uses_the_needs_attention_wording_for_a_silent_zone_and_
 
 def test_when_every_zone_stays_empty_the_camera_may_be_quiet_and_says_so_with_the_needs_attention_wording():
     core, now = CoreService(), datetime.now(timezone.utc)
+    put(core, "n", "c", "sensor.health", now - timedelta(minutes=1), {"state": "ok"})  # it reports, and sees nothing
     w = WalkTests(core)
     w.start("n", "c", ["A", "B"], now, "admin")
     r = w.results(now + timedelta(seconds=WALK_SECONDS + 10), {("n", "c"): ["A", "B"]})[0]

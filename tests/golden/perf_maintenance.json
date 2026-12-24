@@ -137,6 +137,13 @@
           "long": 1,
           "short": 1,
           "standard": 1
+        },
+        "was": {
+          "audit": 365,
+          "ephemeral": 1,
+          "long": 730,
+          "short": 7,
+          "standard": 90
         }
       }
     ],

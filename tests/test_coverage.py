@@ -205,7 +205,7 @@ def test_a_shorter_retention_that_was_in_force_is_remembered(site):
     site.beats(40 * DAY, 41 * DAY)
     site.core.apply_retention(at(41 * DAY))
     assert site.told(DAY, 41 * DAY) == [
-        (DAY, 720.083, "expired"), (720.083, 41 * DAY, "watched")]  # from the report after the oldest that is left
+        (DAY, 720, "expired"), (720, 41 * DAY, "watched")]  # the sweep took all from before that
 
 
 def test_a_shorter_retention_of_the_faults_is_remembered(site):
@@ -586,6 +586,17 @@ def test_a_camera_added_yesterday_does_not_spoil_last_week_and_a_removed_one_not
     cameras.remove(site.core, "n1", "porch", None, at(90), "ann")
     got = site.ask(0, 90)
     assert told(got.site) == [(0, 90, "watched")] and got.changes[0]["what"] == "removed"
+
+
+@pytest.mark.parametrize("viewer", [None, ()])
+def test_a_camera_that_comes_back_does_not_report_for_the_first_time(site, viewer):
+    site.running(24)
+    cameras.remove(site.core, "n1", "porch", None, at(48), "ann")
+    site.beats(96, 97)
+    site.describe(96)
+    site.look(97)
+    for since, what in ((0, ["returned", "removed", "first_report"]), (90, ["returned"])):
+        assert [c["what"] for c in site.ask(since, 97, viewer_zones=viewer).changes] == what
 
 
 def test_without_a_list_or_a_camera_nothing_is_known(site):

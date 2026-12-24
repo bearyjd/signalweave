@@ -160,15 +160,14 @@ def test_a_day_of_25_hours_says_so():
 
 
 def test_a_viewers_limit_is_rounded_where_it_is_shown_and_not_where_it_cuts_the_counts(site):
-    """A new site whose first report came at five past, and an admin who changed how long the audit log is kept."""
-    site.beats(20 + 1 / 12, 23)
-    site.describe(20 + 1 / 12)
+    """An admin who had things kept for a day only, at five past."""
+    site.running(DAY + 23)
     site.car(20 + 1 / 6)
-    site.look(23)
-    site.core.set_retention({"audit": 300}, at(22), "ann")
-    admin, viewer = ask(site, -DAY, 23), ask(site, -DAY, 23, viewer_zones=())
+    site.core.set_retention({"standard": 1}, at(22), "ann")
+    now = DAY + 20 + 1 / 12
+    admin, viewer = ask(site, -DAY, now), ask(site, -DAY, now, viewer_zones=())
     assert viewer.coverage.known_from == at(21) and len(viewer.events) == len(admin.events) == 1
-    assert viewer.daily == admin.daily == {day(0): 1}
+    assert viewer.daily == admin.daily and viewer.daily[day(0)] == 1
     assert "20:05" not in json.dumps(coverage_json(viewer, UTC)["known_from"])
 
 
@@ -221,6 +220,7 @@ def test_the_routes_and_home_assistant_leave_out_the_same_days(served):
     # the period begins in the middle of a day; just after midnight, less than a gap of that day is missing
     cut = [(now - 60 * D).date().isoformat()] if now - midnight >= timedelta(minutes=15) else []
     assert s["incomplete_days"] == [*cut, *lost], "the days after the last event are named too"
+    assert s["weather"]["days_left_out"] == len(s["arrivals_by_day"]) - 1, "without rain no day is compared"
     assert all(s["arrivals_by_day"][day] == 0 for day in lost)
     assert {s["coverage"]["days"][day]["state"] for day in lost} <= {"not_watched", "unknown"}
     assert {x["day"] for x in s["anomalies"] if x["status"] == "suppressed_incomplete_data"} == {*cut, *lost}

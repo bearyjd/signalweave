@@ -86,6 +86,15 @@ before the capability is enabled.
   `complete` (false if it broke or the receiver went away; the count is then what was read for it, at most one batch
   more than what arrived). If a deletion or the retention sweep takes events that the export had yet to read, the answer
   breaks off and `complete` is false: export again. The export holds no lock and no read open, so it never delays a deletion.
+- Core keeps a list of the site's cameras that does not expire (ADR-0029): node and sensor names, since when each is expected, its software version and
+  its zones' names, each with a short hash of its shape. The audit log records each change of these for as long as it is kept. No shape, picture, event or time of
+  activity is in either. A zone that is no longer reported is called that, never "masked".
+- What was watched is worked out for each answer and not stored. A viewer is told when a camera was not watching, but no time of receipt, no loss, no
+  change of a zone, nothing about a forgotten node and no cause that is for operators; that something is withheld there reads "not certain". Every viewer reads
+  the same sentence about zones, whether or not one is masked.
+- The rows an export can begin with hold names of nodes, sensors and zones, and times of gaps: no events. The audit record counts the events only.
+- An alert that is sent says in one word whether the time since a given moment was watched, as a viewer is told. Home Assistant gets one word
+  for the day, made from all real cameras, like the count beside it.
 - A filter typed for an export or for Forget is recorded only if it is a name of this install (an event type of the schema, a
   node or sensor with stored events, a zone that a camera reported or that an event of the range is in). Anything else is
   recorded as `true`, because the box takes any text and an audit record outlives every deletion.
