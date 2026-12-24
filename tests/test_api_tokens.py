@@ -1337,3 +1337,18 @@ def test_what_is_recorded_of_a_new_token(site):
     assert detail == {"by": "admin", "id": token.id, "name": "Home Assistant", "view": "operator", "events": True,
                       "days": 365}
     assert json.dumps(detail).count(token.id) == 1
+
+
+def test_a_token_that_there_is_no_room_for_is_refused_before_and_while_it_is_made(tmp_path):
+    """Before, so that no code of a second step is used up for it; and then without a record."""
+    store = AuthStore(str(tmp_path / "auth.db"))
+    store.set_user("admin", PW, "admin")
+    tokens, records = Tokens(store), []
+    maker = tokens.maker("admin")
+    tokens.room("one")
+    tokens.make("one", "viewer", False, 30, maker, records.append)
+    for attempt in (lambda: tokens.room("one"),
+                    lambda: tokens.make("one", "viewer", False, 30, maker, records.append)):
+        with pytest.raises(tokens_module.Refused):
+            attempt()
+    assert len(records) == 1
