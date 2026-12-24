@@ -110,7 +110,10 @@ def _in_zones(zones: Zones | None) -> tuple[str, list[str]]:
 def _without(exclude: tuple[str, ...], zones: Zones | None) -> tuple[str, list[Any]]:
     """The same for what a role may read: no event type that begins with one of `exclude`, and `_in_zones`."""
     only, names = _in_zones(zones)
-    return (" AND substr(event_type, 1, ?)!=?" * len(exclude) + only,
+    # one condition, however many are hidden: with each more, SQLite expects fewer rows, and at some number it sorts
+    # (seen in 3.46 with six) instead of reading in the order of the index
+    hide = " OR ".join(["substr(event_type, 1, ?)=?"] * len(exclude))
+    return ((f" AND NOT ({hide})" if hide else "") + only,
             [value for hidden in exclude for value in (len(hidden), hidden)] + names)
 
 

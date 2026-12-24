@@ -179,10 +179,11 @@ def test_every_filter_narrows_and_they_combine():
         "zones": ["Drive", "Street"], "nodes": ["porch", "yard"], "sensors": ["porch-cam", "yard-cam"]}
 
 
+MANY = (*OPERATOR_ONLY, *(f"more.{n}" for n in range(6)))  # there will be more of them
 COMBOS = [dict(zip(("event_type", "node", "sensor", "zone", "synthetic", "exclude"), values, strict=True))
           for values in itertools.product((None, "weather.observation", "node.status", "sensor.health"),
                                           (None, "porch"), (None, "porch-cam"), (None, "Drive"), (None, True),
-                                          ((), OPERATOR_ONLY))]
+                                          ((), OPERATOR_ONLY, MANY))]
 
 
 @pytest.mark.sqlite_only("reads SQLite's query plan")
