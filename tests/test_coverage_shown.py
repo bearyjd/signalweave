@@ -796,6 +796,40 @@ def test_a_rule_for_simulated_data_keeps_its_own_camera(site, viewer):
     assert seen() == ("unknown", "partly", {("n1", "sim", "not_heard")}, 2)
 
 
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_real_camera_of_another_zone_does_not_stand_for_the_simulated_one(site, viewer):
+    site.running(48, "Drive")
+    site.describe(48, "Drive")
+    site.beats(0, 48, sensor="sim", synthetic=True)
+    for hour in (0, 48):
+        site.describe(hour, "Gate", sensor="sim", synthetic=True)
+    site.look(48)
+    rules = AlertRules(site.core)
+    rules.save({**RULE, "zone": "Drive", "source": "real"}, at(48), at(48), "ann")
+    rules.save({**RULE, "zone": "Gate"}, at(48), at(48), "ann")
+    assert alerts(site, 48, viewer)["cameras_now"] == "watched"
+    told = rules.past(at(24), at(48), ZoneInfo("UTC"), viewer=viewer, hidden=("presence.",))["coverage"]
+    assert (told["state"], gaps(told)) == ("watched", set())
+    both = {**RULE, "zone": "Drive"}
+    rules.save(both, at(48), at(48), "ann")  # there the real one watches, and the simulated one is not asked
+    assert alerts(site, 48, viewer)["cameras_now"] == "watched"
+
+
+def test_many_rules_read_the_audit_log_as_often_as_one(site):
+    site.running(48, "Drive")
+    site.describe(48, *(f"z{n}" for n in range(12)))
+    site.look(48)
+    rules, counts = AlertRules(site.core), []
+    for n in range(12):
+        rules.save({**RULE, "zone": f"z{n}"}, at(48), at(48), "ann")
+        asked = []
+        site.core.db.set_trace_callback(lambda sql, asked=asked: asked.append(sql) if "FROM audit" in sql else None)
+        alerts(site, 48)
+        site.core.db.set_trace_callback(None)
+        counts.append(len(asked))
+    assert counts[0] == counts[-1] > 0
+
+
 def test_the_answers_for_several_rules_are_the_worst_of_each(site):
     """The zone of one rule was not reported for a time; the other rule needs the same camera and no zone."""
     site.beats(0, 10)

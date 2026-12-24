@@ -126,7 +126,15 @@ class _Log:
     refused: dict[Key, set[str]] = field(default_factory=dict)  # UTC days
 
 
-def _read_log(core: CoreService, types: tuple[str, ...], viewer: bool) -> _Log:
+def _audit(core: CoreService) -> list[tuple[str, str, dict[str, Any]]]:
+    return [(at, kind, json.loads(detail)) for at, kind, detail in core.db.execute(
+        "SELECT at, kind, detail FROM audit WHERE kind IN ('data.deleted', 'privacy.forgotten', 'consent.granted', "
+        "'consent.renewed', 'consent.cleared', 'consent.expired', 'restore.carried') OR "
+        "(substr(kind, 1, 7)='reject.' AND detail LIKE '%\"day\": %') ORDER BY id")]
+
+
+def _read_log(core: CoreService, rows: list[tuple[str, str, dict[str, Any]]], types: tuple[str, ...],
+              viewer: bool) -> _Log:
     """A deletion that removed nothing does not count, except for a viewer, to whom it would tell whether there was an
     event, which may have been in a zone that is not shown."""
     def counted(kind: str) -> bool:
@@ -134,11 +142,7 @@ def _read_log(core: CoreService, types: tuple[str, ...], viewer: bool) -> _Log:
 
     out = _Log()
     ends: dict[Key, datetime] = {}
-    for at, kind, detail in core.db.execute(
-            "SELECT at, kind, detail FROM audit WHERE kind IN ('data.deleted', 'privacy.forgotten', 'consent.granted', "
-            "'consent.renewed', 'consent.cleared', 'consent.expired', 'restore.carried') OR "
-            "(substr(kind, 1, 7)='reject.' AND detail LIKE '%\"day\": %') ORDER BY id"):
-        d = json.loads(detail)
+    for at, kind, d in rows:
         if kind == "data.deleted":
             prefix = "" if isinstance(d["prefix"], bool) else d["prefix"]  # if it was no whole type, it may be any
             health = ("sensor.health".startswith(prefix) and d.get("reports", True) and d.get("health", True))
@@ -400,8 +404,8 @@ def coverage(core: CoreService, since: datetime, until: datetime, now: datetime,
     than one scope, for figures that need different sensors: watched only while each of them was."""
     since = min(max(since, FIRST + 30 * DAY), LAST - 30 * DAY)  # so that a little can be added to any time
     with core.snapshot():
-        replayed: dict = {}  # what the reports of a sensor say is the same for each
-        return _together([_Reader(core, since, max(since, min(until, now)), now, one, replayed).read()
+        shared: dict = {}  # what is the same for each is read once: 20 rules may need 20 scopes
+        return _together([_Reader(core, since, max(since, min(until, now)), now, one, shared).read()
                           for one in (scope, *more)])
 
 
@@ -431,8 +435,8 @@ def _together(answers: Sequence[Coverage]) -> Coverage:
 
 class _Reader:
     def __init__(self, core: CoreService, since: datetime, until: datetime, now: datetime, scope: Scope,
-                 replayed: dict[tuple[Key, bool], tuple[list[Report], list[Stretch]]]):
-        self.replayed = replayed
+                 shared: dict[tuple, Any]):
+        self.shared = shared
         self.viewer, self.whole = scope.viewer_zones is not None, scope.types == EVERYTHING
         if self.viewer:  # that there are such events is not for a viewer
             scope = replace(scope, types=tuple(t for t in scope.types if not t.startswith(cameras.OPERATOR_TYPES)))
@@ -446,8 +450,12 @@ class _Reader:
         self.listed = cameras.load(core)
         self.found: dict[Key, _Sensor] = {}
         self.sent: dict[Key, set[str] | None] = {}
-        self.logs: dict[tuple[str, ...], _Log] = {}
         self.unsure: set[Key] = set()  # nothing tells whether these send what is counted
+
+    def _once(self, key: tuple, make: Callable[[], Any]) -> Any:
+        if key not in self.shared:
+            self.shared[key] = make()
+        return self.shared[key]
 
     def counted(self, event_type: str) -> bool:
         return event_type.startswith(self.scope.types)
@@ -457,7 +465,7 @@ class _Reader:
         is."""
         kept = {RETENTION_CAP.get(t, "standard") for t in {*EVENT_TYPES, *RETENTION_CAP} if t.startswith(types)}
         # asked for a little more than the period, to tell a limit at its start from none
-        exact = max(self.since - GAP, self.core.audit_from() or FIRST,
+        exact = max(self.since - GAP, self._pruned_to(),
                     *(self.kept_from[category] for category in {"standard", "long", "audit", *kept}))
         if not self.viewer or exact <= self.since - GAP:
             return exact, exact
@@ -504,9 +512,8 @@ class _Reader:
         return tuple(t for t in self.scope.types if t in LISTED or t[:-1] in sends)
 
     def _log_of(self, types: tuple[str, ...]) -> _Log:
-        if types not in self.logs:
-            self.logs[types] = _read_log(self.core, types, self.viewer)
-        return self.logs[types]
+        rows = self._once(("audit",), lambda: _audit(self.core))
+        return self._once(("log", types, self.viewer), lambda: _read_log(self.core, rows, types, self.viewer))
 
     # -- which sensors ----------------------------------------------------------------------------------
     def _expected(self) -> dict[Key, tuple[dict | None, bool, Spans]]:
@@ -523,8 +530,9 @@ class _Reader:
             wanted = {key: w for key, w in wanted.items() if self._named_by_filter(key)}
             if self.scope.synthetic is None:
                 # simulated cameras stand in only while there is no real one, other sensors only while nothing is real
-                real = [(e, when) for key, (e, simulated, when) in wanted.items()
-                        if not simulated and key not in self.unsure]
+                # (a real camera of another zone does not stand for the one that looks at this zone)
+                real = [(e, Spans(s for a, b in self._may_cover(key, e).spans for s in when.clipped(a, b)))
+                        for key, (e, simulated, when) in wanted.items() if not simulated and key not in self.unsure]
                 free = {cams: _rest(Spans(s for e, when in real if e or not cams for s in when.spans))
                         for cams in (True, False)}
                 wanted = {key: (e, simulated, Spans(s for a, b in free[bool(e)].spans for s in when.clipped(a, b))
@@ -599,12 +607,11 @@ class _Reader:
                                      self.forgotten.get(self.names[key][0], LAST))])
 
     def _sensor(self, key: Key, entry: dict | None, simulated: bool, expected: Spans) -> _Sensor:
-        if (key, simulated) not in self.replayed:
+        def heard() -> tuple[list[Report], list[Stretch]]:
             reports = self.core.health_reports(*self.names[key], self.since, self.until, synthetic=simulated) \
                 if key in self.names else []
-            self.replayed[key, simulated] = reports, replay(reports, self.since, self.until, self.now,
-                                                            judge_clock=not simulated)
-        reports, said = self.replayed[key, simulated]
+            return reports, replay(reports, self.since, self.until, self.now, judge_clock=not simulated)
+        reports, said = self._once(("replayed", key, simulated), heard)
         s = _Sensor(key, entry, simulated, expected, reports)
         s.hidden = self.viewer and entry is not None and not self._heard_lately(key)
         if entry and reports:  # expected, and a report came since: what was sent before it has come as well
@@ -624,7 +631,7 @@ class _Reader:
     # -- what they could see ------------------------------------------------------------------------------
     def _pruned_to(self) -> datetime:
         """From when on no record of a setup can have been pruned."""
-        return self.core.audit_from() or FIRST
+        return self._once(("audit_from",), self.core.audit_from) or FIRST
 
     def _vehicle_days(self, s: _Sensor) -> list[str] | None:
         """First and last day of the vehicle events from before the first description. A viewer's come from the events
@@ -650,9 +657,25 @@ class _Reader:
             could = Spans([*could.spans, *([(first, end)] if first < end else [])])
         return could, could_not
 
+    def _history(self, key: Key, entry: dict) -> _History:
+        records = self._once(("setups",), lambda: cameras.setups(self.core, FIRST))
+        return self._once(("history", key), lambda: _History(entry, records[key][0], self._pruned_to()))
+
     @staticmethod
     def _names_zone(s: _Sensor, zone: str) -> Spans:
         return s.history.when(lambda setup: zone in setup["zones"])[0]
+
+    def _may_cover(self, key: Key, entry: dict | None) -> Spans:
+        """When this camera may have looked at the zone that is asked for: all time if none is."""
+        zone = self.scope.zone
+        if zone is None or entry is None:
+            return Spans([(FIRST, LAST)])
+        zone = redact(zone)[:64]
+        if self.viewer:
+            shown = any(named(n, s) == key and z == zone for n, s, z in self.scope.viewer_zones)
+            return Spans([(FIRST, LAST)] if shown else [])
+        named_it, did_not = self._history(key, entry).when(lambda setup: zone in setup["zones"])
+        return _rest(did_not) if named_it.spans else Spans([])
 
     # -- one sensor, one zone or all ------------------------------------------------------------------------
     def _stretches(self, s: _Sensor, zone: str | None) -> list[Stretch]:
@@ -721,20 +744,20 @@ class _Reader:
 
     # -- all of it ------------------------------------------------------------------------------------------
     def read(self) -> Coverage:
-        self.kept_from = _kept_from(self.core, self.now, self.viewer)
+        self.kept_from = self._once(("kept", self.viewer), lambda: _kept_from(self.core, self.now, self.viewer))
         self.health_from, _ = self._stored_from(("sensor.health",))
         self.known_from, exact = self._stored_from(LISTED if self.whole else self.scope.types)
         self.log = self._log_of(self.scope.types)
-        _dropped(self.core, self.counted, self.since, self.log.refused)
-        wanted, pruned_to = self._expected(), self._pruned_to()
-        records = cameras.setups(self.core, FIRST) if any(entry for entry, *_ in wanted.values()) else {}
+        self._once(("dropped", self.scope.types, self.viewer),
+                   lambda: _dropped(self.core, self.counted, self.since, self.log.refused))
+        wanted = self._expected()
         for key, (entry, simulated, expected) in sorted(wanted.items()):
             if not any(a < b for a, b in expected.clipped(self.since, self.until)):
                 continue
             s = self.found[key] = self._sensor(key, entry, simulated, expected)
             s.known_from, s.counted_from = self._stored_from(self._types_of(s, maybe=False))
             if entry:
-                s.history = _History(entry, records[key][0], pruned_to)
+                s.history = self._history(key, entry)
                 if any(t.startswith("vision.vehicle") for t in self.scope.types):
                     s.can = self._vehicles(s)
         zone = redact(self.scope.zone)[:64] if self.scope.zone is not None else None

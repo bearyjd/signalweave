@@ -333,6 +333,10 @@ for (const c of [radio(out(front, cam("b"))), radio(out(front)), radio(out())]) 
 }
 assert.equal(step(two, radio()), 22 * 3600000);  // nothing says that it was out
 assert.equal(step(["00:10", "00:11", "22:10"], undefined), 60000);
+// one radio is down all the time, and the other samples every 20 minutes
+const slow = ["10:00", "10:20", "10:40", "11:00"], one = radio(out(front));
+assert.equal(step(slow, one), 1200000);
+assert.ok(!isGap(t("10:20"), t("10:40"), step(slow, one), one));
 // readings every ten minutes: half an hour is no gap by itself, unless every radio was out
 const short = (...s) => radio(gap(T("10:01"), T("10:19"), "not_watched", "silent", ...s));
 assert.ok(isGap(t("10:00"), t("10:20"), 600000, short(front, cam("b"))));

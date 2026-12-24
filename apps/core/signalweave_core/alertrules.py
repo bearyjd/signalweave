@@ -514,12 +514,12 @@ class AlertRules:
                       viewer_zones=None if zones is None else tuple(sorted(zones)))
                 for (source, zone, _), those in types.items()]
 
-    def cameras_now(self, now: datetime, scope: Scope) -> str | None:
-        """Whether these cameras are watched now: watched, not_watched or unknown."""
-        return coverage(self.core, now - NOW, now, now, scope).state_now
+    def cameras_now(self, now: datetime, *scopes: Scope) -> str | None:
+        """Whether the cameras of all of these are watched now: watched, not_watched or unknown."""
+        return coverage(self.core, now - NOW, now, now, *scopes).state_now
 
     def current(self, now: datetime, tz: ZoneInfo, *, viewer: bool, hidden: tuple[str, ...],
-                cameras_now: Callable[[Scope], str | None] | None = None) -> dict[str, Any]:
+                cameras_now: Callable[..., str | None] | None = None) -> dict[str, Any]:
         """The rules, and for each that matches: how much arrived within its cooldown (activity) or stands now (system).
         When to show a banner is up to the page, which knows what it has shown. `cameras_now`, only if a rule waits for
         something that cameras see: whether they are watched now, in one word (ADR-0029). A caller that asks often can
@@ -540,9 +540,8 @@ class AlertRules:
             return out
 
         if seen := [r for r in rules if r.get("type", "").startswith("vision.")]:
-            words = {cameras_now(scope) if cameras_now else self.cameras_now(now, scope)
-                     for scope in self.scopes(seen, zones, others=False)}
-            out["cameras_now"] = next((w for w in ("not_watched", "unknown") if w in words), "watched")
+            scopes = self.scopes(seen, zones, others=False)
+            out["cameras_now"] = (cameras_now(*scopes) if cameras_now else self.cameras_now(now, *scopes)) or "watched"
 
         def second(at: datetime) -> str:
             return format_ts(at)[:19]
