@@ -36,7 +36,7 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
 - **Count check** (experimental, admins start one, operators read it). It tells how many of those who entered a zone the camera counted.
   1. Stand where you see the whole zone, with a phone. Under **Property zones** choose the zone and what to count, then **Start count check**.
-  2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. Leave the screen on: another page, a locked phone or two
+  2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. At a door the camera counts that as two, which shows as a false count. Leave the screen on: another page, a locked phone or two
      minutes without a connection end the check.
   3. Count at least 20 passes, in at most an hour, then **Stop**. The result comes after the camera's next report, usually within minutes.
   4. Do one by day and one in poor light. They are two results: do not add them up.
