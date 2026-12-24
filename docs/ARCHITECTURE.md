@@ -1717,7 +1717,7 @@ says so. API tokens have no second step and go on when it is turned on. A sessio
 
 ### ADR-0036: A track is also looked for where its own speed leads
 
-**Proposed** (2026-12-24): the owner approved the idea expecting higher counts; the final version waits for a yes. Built, experimental.
+**Accepted** (2026-12-24, by the owner, with the rule about doors as built: whoever comes back out within 5 s counts as two), built, experimental.
 The number 0035 belongs to another branch.
 
 **Context.** The tracker gave a detection to a track only if it overlapped the last box. Somebody who passes sideways is narrow and moves far between two
@@ -1813,7 +1813,7 @@ The net count hides who is missed, because people counted twice make up for them
 Up where people pass quickly and alone. Down where several are in view: broken tracks were counted twice there, and that often hid those who were missed. With rules 1 to 3 only
 it was 58 to 104 at 30 a minute.
 
-**What is worse than before.** The owner has one choice left, the one about doors (the first point about one person at a door); cameras with a protected zone are not affected by it, see below.
+**What is worse than before.** The owner chose the rule about doors knowing its price (the point about one person at a door); cameras with a protected zone are not affected by any of this, see below.
 - *Busy places:* more people are missed, see the table above (up to 15 instead of 3 in 100).
 - *Without a protected zone* whoever appears beside or ahead of somebody may be the same person, so with the feet cut off he is not guessed into another zone than the feet of the first were seen in. If he is somebody
   else, that other zone misses him until his feet are seen there.
