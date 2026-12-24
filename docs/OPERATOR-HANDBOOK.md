@@ -24,8 +24,10 @@ Use this for a shift check, planned downtime or a data removal request. For inst
   covered or frozen camera still reports. *Not watched* means that a camera had a fault, was off, restarted or was silent; the real number may be
   higher. *Not known* means that nothing more was heard, or that the data expired, was deleted or refused, or the node's clock was wrong. Late reports
   can still turn "not known" into "watched".
-- **After the update to camera software 0.0.2, counts can go up**, because fewer people and cars that pass sideways are lost. It does not mean that more
-  came. Compare with the time before only with care, and do a new count check. For that day the dashboard says that the software of the camera changed.
+- **After the update to camera software 0.0.2, counts can change in both directions.** Up where people or cars pass quickly, one at a time: fewer are lost.
+  Down where several are in view at once: fewer are counted twice. It does not mean that more or fewer came (tried with made-up tracks only). Compare with
+  the time before only with care, and do a new count check. For that day the dashboard says that the software of the camera changed. The usual hours do
+  not know about the update: for some weeks days can be called unusual only because the camera counts differently.
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.
 - **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
@@ -36,6 +38,7 @@ Use this for a shift check, planned downtime or a data removal request. For inst
   3. Count at least 20 passes, in at most an hour, then **Stop**. The result comes after the camera's next report, usually within minutes.
   4. Do one by day and one in poor light. They are two results: do not add them up.
 
+  If the camera's software or detector, or the zone, changes during a check, there is no result. If it changes later, the old result says so: do a new one.
   "18 of 20 passes counted" is about that place and that time. Do not look at another screen of the dashboard while you tap, and do not test while
   the node's clock is wrong: there is then no result.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
