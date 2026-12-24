@@ -282,6 +282,30 @@
         <button type="button" id="delete" class="danger">Delete</button>
       </form>
       <p id="datamsg" class="muted" aria-live="polite"></p></div>
+    <div class="card admin" id="tokencard"><h2 id="tokentitle">API tokens <span class="muted">(experimental)</span></h2>
+      <p class="muted">For a tool of your own on this network, such as Home Assistant or a script. A token only reads. It ends on its date, when it is
+        revoked, or when whoever made it gets a new password, is no longer an admin or is deleted.</p>
+      <div class="scroll"><table id="tokens" class="stack" aria-labelledby="tokentitle"></table></div>
+      <h3>Make a token</h3>
+      <form id="tokenform" class="row" autocomplete="off">
+        <label>Name <input name="name" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]*" title="Letters, digits, spaces, dots, _ or -" autocomplete="off" required></label>
+        <label>Sees what <select name="view"><option value="viewer">a viewer sees</option><option value="operator">an operator sees</option></select></label>
+        <label>Ends after <select name="days"><option value="7">7 days</option><option value="30">30 days</option>
+          <option value="90" selected>90 days</option><option value="365">365 days</option></select></label>
+        <label><input type="checkbox" name="events"> Also single events, not only figures</label>
+        <p class="muted">With single events a tool can copy everything its view shows. With an operator's view as well, it reads who is at home and where the site is.</p>
+        <label>Your password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+        <button>Make the token</button>
+      </form>
+      <p id="tokenmsg" role="status"></p>
+      <div id="tokennew" tabindex="-1" role="group" aria-label="The new token" hidden>
+        <p><b>Copy the token now. It is not shown again.</b></p>
+        <pre id="tokentext"></pre>
+        <p><button id="tokencopy" type="button">Copy</button> <button id="tokendone" type="button" class="quiet">Done, hide it</button> <span id="tokencopied" role="status"></span></p>
+        <p>Use it in a header, never in an address. Put this one line into a file that only the tool can read:</p>
+        <pre>Authorization: Bearer (the token)</pre>
+        <p>With that file, here called token-header, a script asks like this:</p>
+        <pre id="tokencurl"></pre></div></div>
     <div class="card admin"><h2>Audit log</h2><p id="chain"></p>
       <p><label><input type="checkbox" id="auditraw"> Show the records as they are stored</label></p>
       <div class="scroll tall"><table id="audit" class="stack"></table></div></div>
@@ -293,6 +317,7 @@
 <script src="/static/names.js"></script>
 <script src="/static/coverage.js"></script>
 <script src="/static/countcheck.js"></script>
+<script src="/static/signin.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

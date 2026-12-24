@@ -1,0 +1,731 @@
+"""API tokens (ADR-0033): what one may read, that it can do nothing else, when it ends, and what is kept of it."""
+import json
+import logging
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi import Depends
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from signalweave_api import tokens as tokens_module
+from signalweave_api import users
+from signalweave_api.app import create_app
+from signalweave_api.auth import AuthStore
+from signalweave_api.tokens import ADDRESSES, KEPT_S, MAX_LIVE, PER_MINUTE, Refused, Tokens
+from signalweave_core import CoreService
+from signalweave_events import format_ts, parse_ts
+from test_viewer_zones import PW, SYSTEM, AlertRules, H, Site, stop_clock
+
+ROOT = Path(__file__).resolve().parents[1]
+FIGURES = {"/api/summary", "/api/digest", "/api/progress", "/api/report", "/api/range", "/api/sensors",
+           "/api/sensors/timeline", "/api/attention", "/api/alerts/history", "/api/rf"}
+OPERATORS = {"/api/nodes", "/api/storage", "/api/rf/baseline"}
+EVENTS = {"/api/events", "/api/history", "/api/history/choices"}
+TOKEN_READS = FIGURES | OPERATORS | EVENTS
+PUBLIC = {("GET", "/"): 200, ("GET", "/api/health"): 200, ("GET", "/metrics"): 404}  # as for anybody
+CORE_TABLES = ("events", "settings", "node_commands", "node_command_meta", "presence_withdrawals", "attention_ignored",
+               "attention_maintenance", "attention_forgotten", "rollup_weather")
+NOT_VALID = (401, {"detail": "token not valid"})
+NOT_NOW = "This is not available now. Try again later, or ask the person who looks after the server."
+
+
+@pytest.fixture
+def site(tmp_path):
+    """a-cam saw a car in Den, which it masks now; someone is at home."""
+    s = Site(tmp_path)
+    s.report(300, "Den", "Drive")
+    s.hidden = s.visit(290, "Den", "t1")
+    s.visit(260, "Drive", "t2")
+    s.report(200, "Drive")
+    for minutes in (199, 60, 1):
+        s.ok(minutes)
+        s.report(minutes, "Drive")
+    s.status(2)
+    s.store("presence.enrolled_device", 100, sensor="ble", enrollment_ref="tablet", present=True)
+    s.store("gps.fix", 90, sensor="gps", fix="3d", lat=12.3456, lon=65.4321)
+    s.store("rf.band_power", 80, sensor="sdr", band="ism_433", power_dbm=-80.0, noise_floor_dbm=-90.0, occupancy=0.1)
+    AlertRules(s.core).save(SYSTEM, s.now, s.now, "op")
+    s.tokens = Tokens(AuthStore(s.auth))
+    yield s
+    s.core.close()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock of the tokens, which stands still."""
+    c = SimpleNamespace(now=time.time(), ticks=1000.0)
+    monkeypatch.setattr(tokens_module, "time", SimpleNamespace(time=lambda: c.now, monotonic=lambda: c.ticks))
+    return c
+
+
+def make(admin, name="tool", *, expect=200, **body):
+    r = admin.post("/api/tokens", json={"name": name, "password": PW, **body}, headers=H)
+    assert r.status_code == expect, r.text
+    return SimpleNamespace(**r.json()) if expect == 200 else r.json()["detail"]
+
+
+def bearer(token):
+    return {"authorization": f"Bearer {token}"}
+
+
+def new(site, address="testclient", **kw):
+    return TestClient(site.app, base_url="http://localhost", client=(address, 50000), raise_server_exceptions=False,
+                      **kw)
+
+
+def reader(site, token, address="testclient"):
+    return new(site, address, headers=bearer(token))
+
+
+def url(site, path):
+    span = f"since={format_ts(site.ago(days=2))}&until={format_ts(site.ago(hours=-1))}"
+    return {"/api/report": f"/api/report?since={site.ago(days=2):%Y-%m-%d}&until={site.ago(days=-1):%Y-%m-%d}",
+            "/api/range": "/api/range?since=2026-12-01", "/api/history": f"/api/history?{span}&limit=1000",
+            "/api/events": "/api/events?limit=1000",
+            "/api/history/choices": f"/api/history/choices?{span}"}.get(path, path)
+
+
+def audited(site, *kinds):
+    return [(k, d) for _, k, d in site.core.audit_log(2000) if k in kinds]
+
+
+# -- which routes --------------------------------------------------------------------------------------------------
+def walked(site, client, only=None):
+    """(method, path) -> the answer, for every method of every route the app has now."""
+    out = {}
+    for route in site.app.routes:
+        if isinstance(route, APIRoute) and (only is None or route.path in only):
+            for method in sorted(route.methods):
+                target = re.sub(r"\{[^}]+\}", "0123456789ab", url(site, route.path))
+                out[method, route.path] = client.request(method, target, json=None if method == "GET" else {},
+                                                         headers=H)
+    return out
+
+
+def dependencies(dependant):
+    for d in dependant.dependencies:
+        yield d.call
+        yield from dependencies(d)
+
+
+def takes_tokens(route):
+    return any(".reads." in getattr(call, "__qualname__", "") for call in dependencies(route.dependant))
+
+
+def calls_of(site, path):
+    return next(list(dependencies(r.dependant)) for r in site.app.routes if getattr(r, "path", "") == path)
+
+
+@pytest.mark.parametrize("cookie", [False, True])
+def test_every_route_but_the_short_list_refuses_the_strongest_token(site, cookie):
+    """Also one that is added later by somebody who does not think of tokens."""
+    admin = site.client("admin")
+    token = make(admin, view="operator", events=True).token
+    signed_in = calls_of(site, "/api/me")[0]
+    site.app.get("/api/later")(lambda who=Depends(signed_in): "secret")
+    client = admin if cookie else new(site)
+    client.headers.update(bearer(token))
+    got = walked(site, client)
+    assert ("GET", "/api/later") in got and ("DELETE", "/api/countchecks/{check_id}") in got and len(got) > 70
+    for (method, path), r in got.items():
+        want = 200 if method == "GET" and path in TOKEN_READS else PUBLIC.get((method, path), 401)
+        assert r.status_code == want, (method, path, r.status_code, r.text[:200])
+        assert "set-cookie" not in r.headers, (method, path)
+    if cookie:  # the session itself was not touched
+        del client.headers["authorization"]
+        assert client.get("/api/audit").status_code == 200
+
+
+def test_the_short_list_is_the_routes_that_take_tokens_and_all_of_them_only_read(site):
+    found = [r for r in site.app.routes if isinstance(r, APIRoute) and takes_tokens(r) and r.path != "/api/export"]
+    assert {r.path for r in found} == TOKEN_READS and all(r.methods == {"GET"} for r in found)
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE"])
+def test_a_token_changes_nothing_where_its_check_is_put_on_such_a_route_by_mistake(site, method):
+    admin, ran = site.client("admin"), []
+    token = make(admin, view="operator", events=True).token
+    check = next(c for c in calls_of(site, "/api/sensors") if ".reads." in c.__qualname__)
+    site.app.add_api_route("/api/mistake", lambda who=Depends(check): ran.append(who), methods=[method])
+    r = reader(site, token).request(method, "/api/mistake", headers=H)
+    assert r.status_code == 401 and ran == []
+    assert admin.request(method, "/api/mistake", headers=H).status_code == 200 and len(ran) == 1
+
+
+def test_a_token_does_not_help_to_sign_in(site):
+    token = make(site.client("admin")).token
+    for password in (PW, token, "x"):
+        r = reader(site, token).post("/api/login", json={"username": "admin", "password": password}, headers=H)
+        assert r.status_code == 401 and "set-cookie" not in r.headers
+
+
+def test_reading_with_a_token_leaves_the_stored_data_as_it_is(site):
+    token = make(site.client("admin"), view="operator", events=True).token
+
+    def stored():
+        return {t: sorted(repr(tuple(row)) for row in site.core.db.execute(f"SELECT * FROM {t}").fetchall())
+                for t in CORE_TABLES}
+    before = stored()
+    assert before["events"]
+    client = reader(site, token)
+    for path in sorted(TOKEN_READS):
+        assert client.get(url(site, path)).status_code == 200, path
+    after = stored()
+    for state in (before, after):  # but what the look at the needs-attention list keeps, as for a viewer
+        state["settings"] = [row for row in state["settings"] if not row.startswith("('attention_")]
+    assert after == before and any("alert_rules" in row for row in after["settings"])
+
+
+def test_the_export_stays_shut_also_with_a_token_that_reads_no_events(site):
+    r = reader(site, make(site.client("admin")).token).get("/api/export")
+    assert r.status_code == 401
+
+
+# -- what it sees --------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("view", ["viewer", "operator"])
+def test_a_token_gets_byte_for_byte_what_its_view_gets(site, monkeypatch, view):
+    token = make(site.client("admin"), view=view, events=True).token
+    stop_clock(monkeypatch, site.now + timedelta(seconds=1))
+    person, tool = site.client(view), reader(site, token)
+    said = ""
+    for path in sorted(TOKEN_READS):
+        a, b = person.get(url(site, path)), tool.get(url(site, path))
+        assert a.status_code == b.status_code == (403 if view == "viewer" and path in OPERATORS else 200), path
+        if a.status_code == 403:
+            continue
+        moves = {"/api/history": "next", "/api/storage": "free_disk_bytes"}.get(path)  # sealed anew, and others' files
+        if moves:
+            assert list({**a.json(), moves: 0}.items()) == list({**b.json(), moves: 0}.items())
+        else:
+            assert a.content == b.content, path
+        said += b.text
+        shows = [s for s in ("Den", "tablet", "12.3456", site.hidden[0]) if s in b.text]
+        assert view == "operator" or not shows, (path, shows)
+    if view == "operator":  # or the lines above show nothing
+        assert all(s in said for s in ("Den", "tablet", "12.3456", site.hidden[0]))
+        assert "Den" in tool.get(url(site, "/api/report")).text and "Den" in tool.get("/api/summary").text
+
+
+def test_without_the_choice_a_token_reads_no_single_event(site):
+    admin = site.client("admin")
+    for view in ("viewer", "operator"):
+        tool = reader(site, make(admin, view, view=view).token)
+        assert {p: tool.get(url(site, p)).status_code for p in EVENTS} == dict.fromkeys(EVENTS, 403)
+        assert {tool.get(url(site, p)).status_code for p in FIGURES} == {200}
+
+
+def test_the_weakest_token_is_what_one_gets_without_choosing(site):
+    admin = site.client("admin")
+    made = make(admin)
+    (row,) = admin.get("/api/tokens").json()["tokens"]
+    assert (row["view"], row["events"], row["state"], row["by"]) == ("viewer", False, "active", "admin")
+    assert row["id"] == made.id and row["used"] is None
+    assert abs(timedelta(days=90) - (parse_ts(row["ends"]) - parse_ts(row["made"]))) < timedelta(seconds=1)
+
+
+# -- who makes one, and how ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("body", [
+    {"name": ""}, {"name": " x"}, {"name": "x" * 41}, {"name": "a\n"}, {"name": "<b>"}, {"name": 5}, {"name": None},
+    {"view": "admin"}, {"view": ["viewer"]}, {"view": None}, {"events": 1}, {"events": "true"}, {"events": None},
+    {"days": 0}, {"days": 91}, {"days": 366}, {"days": 3650}, {"days": True}, {"days": 90.0}, {"days": None}])
+def test_only_the_offered_choices_are_taken(site, body):
+    admin = site.client("admin")
+    make(admin, expect=422, **{"name": "tool", **body})
+    assert admin.get("/api/tokens").json()["tokens"] == [] and audited(site, "token.created") == []
+
+
+def test_the_longest_name_and_every_length_of_time(site):
+    admin = site.client("admin")
+    for days in (7, 30, 90, 365):
+        make(admin, f"{days}".ljust(40, "x"), days=days)
+    assert admin.get("/api/tokens").json()["days"] == [7, 30, 90, 365]
+
+
+@pytest.mark.parametrize("password", [None, "", "wrong", 5, "x" * 257])
+def test_an_open_session_alone_makes_no_token(site, password):
+    admin = site.client("admin")
+    assert "Not confirmed" in make(admin, expect=403, password=password)
+    assert admin.get("/api/tokens").json()["tokens"] == []
+    assert audited(site, "auth.confirm_failed") == ([("auth.confirm_failed", {"user": "admin", "from": "testclient"})]
+                                                    if password == "wrong" else [])
+
+
+def test_guessing_the_password_there_has_the_limit_of_the_sign_in(site):
+    admin = site.client("admin")
+    for _ in range(5):
+        make(admin, expect=403, password="wrong")
+    make(admin, expect=429)
+    assert new(site).post("/api/login", json={"username": "admin", "password": PW}, headers=H).status_code == 429
+
+
+def test_a_password_that_is_changed_meanwhile_makes_no_token(site):
+    maker = site.tokens.maker("admin")
+    AuthStore(site.auth).set_user("admin", PW, "admin")
+    for who in (maker, None, site.tokens.maker("operator")):
+        with pytest.raises(Refused, match="changed"):
+            site.tokens.make("t", "viewer", False, 7, who, lambda _: pytest.fail("it was recorded"))
+
+
+def test_names_are_used_once_at_a_time_and_there_are_at_most_twenty(site, clock):
+    admin = site.client("admin")
+    first = make(admin, "n0", days=7)
+    assert "already" in make(admin, "n0", expect=409)
+    for n in range(1, MAX_LIVE):
+        make(admin, f"n{n}")
+    assert str(MAX_LIVE) in make(admin, "more", expect=409)
+    assert len(audited(site, "token.created")) == MAX_LIVE
+    assert admin.post(f"/api/tokens/{first.id}/revoke", headers=H).status_code == 200
+    make(admin, "n0")
+    make(admin, "more", expect=409)
+    clock.now += 91 * 86400  # those that are over do not count
+    make(admin, "n0")
+
+
+def test_two_at_once_do_not_get_one_name(site):
+    maker = site.tokens.maker("admin")
+
+    def one(_):
+        try:
+            return site.tokens.make("same", "viewer", False, 7, maker, lambda _: None)["id"]
+        except Refused:
+            return None
+    with ThreadPoolExecutor(8) as pool:
+        assert sum(map(bool, pool.map(one, range(8)))) == 1
+
+
+def test_there_is_no_token_without_its_record(site, monkeypatch, store_error):
+    admin = site.client("admin")
+
+    def fails(*a):
+        raise store_error("full")
+    with monkeypatch.context() as m:
+        m.setattr(CoreService, "audit", fails)
+        make(admin, expect=503)
+    assert admin.get("/api/tokens").json()["tokens"] == []
+    token = make(admin)
+    with monkeypatch.context() as m:  # but one can always be stopped
+        m.setattr(CoreService, "audit", fails)
+        assert admin.post(f"/api/tokens/{token.id}/revoke", headers=H).status_code == 503
+    r = reader(site, token.token).get("/api/range")
+    assert (r.status_code, r.json()) == NOT_VALID
+
+
+# -- when it ends --------------------------------------------------------------------------------------------------
+def test_it_ends_to_the_second_and_stays_listed_for_a_while(site, clock):
+    admin = site.client("admin")
+    token = make(admin, days=7)
+    tool, start = reader(site, token.token), clock.now
+    clock.now = start + 7 * 86400 - 0.001
+    assert tool.get("/api/range").status_code == 200
+    clock.now = start + 7 * 86400
+    r = tool.get("/api/range")
+    assert (r.status_code, r.json()) == NOT_VALID
+    assert [d["reason"] for _, d in audited(site, "token.refused")] == ["ended"]
+
+    def listed():
+        return [t["state"] for t in admin.get("/api/tokens").json()["tokens"]]
+    clock.now = start + 7 * 86400 + KEPT_S
+    assert listed() == ["ended"]
+    clock.now += 0.01
+    assert listed() == []
+    make(admin, "next")  # and is deleted then
+    with closing(sqlite3.connect(site.auth)) as db:
+        assert db.execute("SELECT name FROM tokens").fetchall() == [("next",)]
+
+
+def test_a_revoked_one_is_refused_from_the_next_request_on(site, clock):
+    admin = site.client("admin")
+    token = make(admin)
+    tool = reader(site, token.token)
+    assert tool.get("/api/range").status_code == 200
+    for _ in range(2):  # twice is no error, and one record
+        assert admin.post(f"/api/tokens/{token.id}/revoke", headers=H).json() == {"revoked": True}
+    r = tool.get("/api/range")
+    assert (r.status_code, r.json()) == NOT_VALID
+    assert audited(site, "token.revoked") == [("token.revoked", {"by": "admin", "id": token.id, "name": "tool"})]
+    assert audited(site, "token.refused") == [("token.refused", {"id": token.id, "reason": "revoked",
+                                                                 "from": "testclient"})]
+    (row,) = admin.get("/api/tokens").json()["tokens"]
+    assert row["state"] == "revoked" and row["revoked"]
+    with closing(sqlite3.connect(site.auth)) as db:
+        assert db.execute("SELECT hash FROM tokens").fetchall() == [("",)]
+    assert admin.post("/api/tokens/00000000/revoke", headers=H).status_code == 404
+    clock.now += KEPT_S + 1
+    assert admin.get("/api/tokens").json()["tokens"] == []
+
+
+@pytest.mark.parametrize("change", ["password", "demoted", "deleted", "deleted by an older version"])
+def test_it_ends_with_its_makers_password_role_or_account(site, change):
+    accounts = AuthStore(site.auth)
+    accounts.set_user("ann", PW, "admin")
+    ann = new(site)
+    ann.post("/api/login", json={"username": "ann", "password": PW}, headers=H)
+    tool, other = reader(site, make(ann).token), reader(site, make(site.client("admin"), "other").token)
+    assert tool.get("/api/range").status_code == 200
+    if change == "deleted":
+        accounts.delete_user("ann")
+        accounts.set_user("ann", PW, "admin")  # an account made anew does not wake it
+    elif change == "deleted by an older version":
+        with closing(sqlite3.connect(site.auth)) as db:
+            db.execute("DELETE FROM users WHERE name='ann'")
+            db.commit()
+    else:
+        accounts.set_user("ann", PW, "admin" if change == "password" else "operator")
+    r = tool.get("/api/range")
+    assert (r.status_code, r.json()) == NOT_VALID and other.get("/api/range").status_code == 200
+    states = {t["name"]: t["state"] for t in site.client("admin").get("/api/tokens").json()["tokens"]}
+    assert states == {"other": "active", **({} if change == "deleted" else {"tool": "maker_changed"})}
+    assert [d["reason"] for _, d in audited(site, "token.refused")] == [
+        "unknown" if change == "deleted" else "maker_changed"]
+
+
+def test_a_role_that_was_changed_in_the_file_alone_ends_it_too(site):
+    tool = reader(site, make(site.client("admin")).token)
+    with closing(sqlite3.connect(site.auth)) as db:
+        db.execute("UPDATE users SET role='operator' WHERE name='admin'")
+        db.commit()
+    assert tool.get("/api/range").status_code == 401
+
+
+# -- how it is given -----------------------------------------------------------------------------------------------
+def test_only_the_header_is_looked_at(site):
+    token = make(site.client("admin"), view="operator", events=True).token
+    client = new(site)
+    for r in (client.get(f"/api/sensors?token={token}&access_token={token}"),
+              client.request("GET", "/api/sensors", json={"token": token}),
+              client.get("/api/sensors", headers={"cookie": f"sw_session={token}"}),
+              client.get("/api/sensors", headers={"x-api-key": token})):
+        assert (r.status_code, r.json()) == (401, {"detail": "not signed in"})
+
+
+def test_one_answer_for_every_token_that_is_not_good(site, clock):
+    admin = site.client("admin")
+    gone, ended, good = make(admin, "gone"), make(admin, "ended", days=7), make(admin, "good")
+    admin.post(f"/api/tokens/{gone.id}/revoke", headers=H)
+    clock.now += 8 * 86400
+    head, _, secret = good.token.rpartition(f"{good.id}_")
+    bad = [gone.token, ended.token, f"{head}00000000_{secret}", f"{head}{good.id}_{'A' * 43}", good.token[:-1],
+           good.token + "x", good.token + " x", "swr_", f"x{good.token}", good.token.upper().replace("SWR_", "swr_"),
+           f"{good.token}, Bearer {good.token}"]
+    for path in ("/api/range", "/api/nodes", "/api/events"):
+        answers = [reader(site, t).get(path) for t in bad]
+        assert {(r.status_code, r.content) for r in answers} == {(401, answers[0].content)}
+        assert {tuple(sorted(r.headers.items())) for r in answers} == {tuple(sorted(answers[0].headers.items()))}
+    assert answers[0].json() == NOT_VALID[1]
+    for scheme, status in (("Bearer", 200), ("bearer", 200), ("Basic", 401), ("", 401)):
+        r = new(site).get("/api/range", headers={"authorization": f"{scheme} {good.token}"})
+        assert r.status_code == status, scheme
+    # whoever has only the public id learns nothing, and cannot put refusals on the account of that token
+    ids = {d.get("id") for _, d in audited(site, "token.refused")}
+    assert ids == {None, gone.id, ended.id}
+
+
+def test_a_request_with_a_token_is_judged_by_the_token_alone(site):
+    admin = site.client("admin")
+    token = make(admin).token
+    assert admin.get("/api/nodes").status_code == 200
+    assert admin.get("/api/nodes", headers=bearer(token)).status_code == 403
+    assert admin.get("/api/range", headers=bearer("swr_no")).status_code == 401
+    two = [("authorization", "Basic eDp5"), ("authorization", f"Bearer {token}")]
+    assert admin.get("/api/nodes", headers=two).status_code == 401
+    assert admin.get("/api/nodes", headers={"authorization": "Basic eDp5"}).status_code == 200  # none of ours
+
+
+def test_the_token_of_the_metrics_and_these_open_nothing_of_each_other(tmp_path):
+    s = Site(tmp_path)
+    s.app = create_app(s.db, s.auth, secure_cookie=False, metrics_token="m-token")
+    token = make(s.client("admin"), view="operator", events=True).token
+    assert reader(s, token).get("/metrics").status_code == 404
+    assert reader(s, "m-token").get("/metrics").status_code == 200
+    assert {reader(s, "m-token").get(url(s, p)).status_code for p in TOKEN_READS} == {401}
+    s.core.close()
+
+
+# -- the secret ----------------------------------------------------------------------------------------------------
+def test_the_secret_is_shown_once_and_is_nowhere_else(site, caplog, tmp_path):
+    caplog.set_level(logging.DEBUG)
+    admin = site.client("admin")
+    r = admin.post("/api/tokens", json={"name": "tool", "password": PW}, headers=H)
+    token = r.json()["token"]
+    assert re.fullmatch(r"swr_[0-9a-f]{8}_[A-Za-z0-9_-]{43}", token) and set(r.json()) == {"id", "token"}
+    secret = token.split("_", 2)[2]
+    tool = reader(site, token)
+    texts = [tool.get(url(site, p)).text for p in sorted(TOKEN_READS)]
+    texts += [tool.get("/api/me").text, tool.post("/api/tokens", json={}, headers=H).text, tool.get("/metrics").text]
+    texts += [admin.get(p).text for p in ("/api/tokens", "/api/audit?limit=2000")]
+    texts.append(admin.post(f"/api/tokens/{r.json()['id']}/revoke", headers=H).text)
+    texts += [tool.get("/api/range").text, caplog.text]
+    texts += [repr([tuple(row) for row in site.core.db.execute(f"SELECT * FROM {t}").fetchall()])
+              for t in (*CORE_TABLES, "audit")]
+    assert len(texts) > 30 and not [t[:200] for t in texts if secret in t]
+    for path in tmp_path.iterdir():
+        assert secret.encode() not in path.read_bytes(), path.name
+
+
+def test_no_two_tokens_share_a_secret_or_an_id(site):
+    admin = site.client("admin")
+    made = [make(admin, f"n{n}").token for n in range(MAX_LIVE)]
+    assert len({t.split("_", 2)[1] for t in made}) == len({t.split("_", 2)[2] for t in made}) == MAX_LIVE
+
+
+# -- limits and records --------------------------------------------------------------------------------------------
+def test_sixty_a_minute_for_each_token_and_then_when_to_ask_again(site, clock):
+    admin = site.client("admin")
+    one, two = (reader(site, make(admin, n).token) for n in ("one", "two"))
+    clock.ticks = 5000.0
+    assert one.get("/api/range").status_code == 200
+    clock.ticks += 10.5
+    assert {one.get("/api/range").status_code for _ in range(PER_MINUTE - 1)} == {200}
+    r = one.get("/api/range")
+    assert r.status_code == 429 and r.headers["retry-after"] == "50"
+    assert two.get("/api/range").status_code == 200 and admin.get("/api/range").status_code == 200
+    clock.ticks = 5059.9
+    assert one.get("/api/range").headers["retry-after"] == "1"
+    clock.ticks = 5060.0
+    assert [one.get("/api/range").status_code for _ in range(2)] == [200, 429]
+
+
+def test_a_tool_that_asks_all_the_time_leaves_few_records(site, clock):
+    token = make(site.client("admin"), view="operator", events=True)
+    clients = [reader(site, token.token, f"192.0.2.{n}") for n in range(10)]
+    for n in range(1000):
+        clock.ticks += 1.1
+        assert clients[n % 10].get("/api/range").status_code == 200
+    used = audited(site, "token.used")
+    assert used == [("token.used", {"id": token.id, "name": "tool", "from": f"192.0.2.{n}"}) for n in range(ADDRESSES)]
+    clock.ticks += 60
+    for _ in range(3):
+        for c in clients[:2]:
+            assert c.get(url(site, "/api/report")).status_code == 200
+    assert [d["by"] for _, d in audited(site, "data.report")] == ["token:tool"]
+    site.client("viewer").get(url(site, "/api/report"))
+    site.client("viewer").get(url(site, "/api/report"))
+    assert [d["by"] for _, d in audited(site, "data.report")] == ["token:tool", "viewer", "viewer"]
+
+
+def test_refusals_are_recorded_a_few_times_and_all_unknown_ones_count_as_one(site):
+    admin = site.client("admin")
+    gone = make(admin)
+    admin.post(f"/api/tokens/{gone.id}/revoke", headers=H)
+    for n in range(10):
+        for token in (f"swr_{n:08x}_{'A' * 43}", "swr_x", gone.token):
+            assert reader(site, token, f"192.0.2.{n}").get("/api/sensors").status_code == 401
+    assert audited(site, "token.refused") == [
+        ("token.refused", d) for n in range(ADDRESSES) for d in (
+            {"reason": "unknown", "from": f"192.0.2.{n}"},
+            {"id": gone.id, "reason": "revoked", "from": f"192.0.2.{n}"})]
+    # nobody is locked out by them
+    assert reader(site, make(admin, "good").token, "192.0.2.1").get("/api/sensors").status_code == 200
+
+
+def test_the_next_day_is_recorded_again_and_the_day_before_is_not_kept(site, monkeypatch):
+    seen = []
+
+    def on(day):
+        class Day(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, day, 23, 59, tzinfo=timezone.utc)
+        monkeypatch.setattr(tokens_module, "datetime", Day)
+    for day in (1, 1, 2, 2):
+        on(day)
+        site.tokens.once_a_day("used:x", "a", lambda day=day: seen.append(day))
+    assert seen == [1, 2]
+    with closing(sqlite3.connect(site.auth)) as db:
+        assert db.execute("SELECT * FROM token_days").fetchall() == [("used:x", "2026-12-02", "a")]
+
+
+def test_a_record_that_failed_is_tried_again_and_two_at_once_make_one(site):
+    def fails():
+        raise RuntimeError
+    with pytest.raises(RuntimeError):
+        site.tokens.once_a_day("used:x", "a", fails)
+    seen = []
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: site.tokens.once_a_day("used:x", "a", lambda: seen.append(1)), range(8)))
+    assert seen == [1]
+
+
+def test_the_last_use_is_listed_and_written_once_a_minute(site, clock):
+    admin = site.client("admin")
+    token = make(admin).token
+
+    def used():
+        (row,) = admin.get("/api/tokens").json()["tokens"]
+        return parse_ts(row["used"]).timestamp(), row["used_from"]
+    start = clock.now
+    assert reader(site, token, "192.0.2.1").get("/api/range").status_code == 200
+    assert used() == (pytest.approx(start, abs=0.001), "192.0.2.1")
+    clock.now, clock.ticks = start + 59, clock.ticks + 59.9
+    reader(site, token, "192.0.2.2").get("/api/range")
+    assert used()[1] == "192.0.2.1"
+    clock.now, clock.ticks = start + 60, clock.ticks + 0.1
+    reader(site, token, "192.0.2.2").get("/api/range")
+    assert used() == (pytest.approx(start + 60, abs=0.001), "192.0.2.2")
+
+
+# -- when the storage fails ----------------------------------------------------------------------------------------
+def test_a_storage_fault_is_told_to_a_token_as_to_a_stranger(site, monkeypatch, store_error):
+    admin = site.client("admin")
+    tool = reader(site, make(admin, view="operator").token)
+    assert tool.get("/api/storage").status_code == 200
+
+    def fails(*a, **kw):
+        raise store_error("full")
+    monkeypatch.setattr(CoreService, "storage_stats", fails)
+    assert "cannot use its storage" in admin.get("/api/storage").json()["detail"]
+    r = tool.get("/api/storage")
+    assert (r.status_code, r.json()) == (503, {"detail": NOT_NOW})
+    monkeypatch.setattr(CoreService, "audit", fails)  # a refusal that cannot be recorded
+    r = reader(site, "swr_x").get("/api/storage")
+    assert (r.status_code, r.json()) == (503, {"detail": NOT_NOW})
+
+
+def test_accounts_that_cannot_be_written_do_not_stop_a_tool_that_was_seen_today(site, clock, monkeypatch):
+    tool = reader(site, make(site.client("admin")).token)
+    assert tool.get("/api/range").status_code == 200
+    clock.ticks += 61
+
+    def connect(*a, **kw):
+        db = sqlite3.connect(site.auth, **kw)
+        db.execute("PRAGMA query_only=ON")
+        return db
+    monkeypatch.setattr(tokens_module.AuthStore, "_db", connect)
+    monkeypatch.setattr("signalweave_api.auth.sqlite3", SimpleNamespace(connect=connect))
+    assert tool.get("/api/range").status_code == 200
+
+
+# -- the command line, copies and other versions -------------------------------------------------------------------
+def test_the_command_lists_and_revokes_without_the_secret(site, monkeypatch, capsys):
+    token = make(site.client("admin"), "my tool", view="operator", events=True)
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["users", *args, "--db", site.auth])
+        users.main()
+        return capsys.readouterr().out
+    assert re.fullmatch(rf"{token.id}  active +operator, single events  my tool  by admin, ends \d{{4}}-\d\d-\d\d\n",
+                        run("tokens"))
+    assert run("revoke-token", token.id) == "" and "revoked" in run("tokens")
+    assert reader(site, token.token).get("/api/range").status_code == 401
+    for args in (["revoke-token", "00000000"], ["revoke-token"], ["delete"], ["add"]):
+        with pytest.raises(SystemExit) as end:
+            run(*args)
+        assert end.value.code
+
+
+@pytest.fixture
+def snapshot_tool(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import core_snapshot
+    return core_snapshot
+
+
+@pytest.mark.parametrize("tool", ["snapshot", "recover"])
+def test_a_copy_has_no_tokens(site, tmp_path, snapshot_tool, tool):
+    token = make(site.client("admin"), "secret-name").token
+    assert reader(site, token, "192.0.2.77").get("/api/range").status_code == 200
+    copy = tmp_path / "copy.db"
+    getattr(snapshot_tool, tool)(Path(site.auth), copy, accounts=True)
+    raw = copy.read_bytes()
+    assert b"secret-name" not in raw and b"192.0.2.77" not in raw and b"secret-name" in Path(site.auth).read_bytes()
+    site.auth = str(copy)
+    restored = Tokens(AuthStore(site.auth))
+    assert restored.listed() == [] and restored.check(f"Bearer {token}") == (None, {"reason": "unknown"})
+
+
+def test_the_tables_of_the_released_version_keep_their_columns(site):
+    """It writes `users` without naming them, and its snapshot tool refuses a file with others: a rollback would then
+    put old accounts in the place of these."""
+    with closing(sqlite3.connect(site.auth)) as db:
+        found = {t: [r[1] for r in db.execute(f"PRAGMA table_info({t})")] for t in ("users", "sessions", "failures")}
+    assert found == {"users": ["name", "role", "salt", "hash"], "sessions": ["token_hash", "name", "expires"],
+                     "failures": ["key", "at"]}
+
+
+RELEASED = "3ed3fdc"
+
+
+@pytest.fixture
+def released(tmp_path):
+    """The source of the released version."""
+    if subprocess.run(["git", "cat-file", "-e", f"{RELEASED}^{{commit}}"], cwd=ROOT, capture_output=True).returncode:
+        pytest.skip("needs the history of the repository")
+    out = tmp_path / "released"
+    out.mkdir()
+    tree = subprocess.run(["git", "archive", RELEASED, "apps", "packages", "scripts"], cwd=ROOT, check=True,
+                          capture_output=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(out)], input=tree, check=True)
+    path = os.pathsep.join(str(out / p) for p in ("apps/api", "apps/core", "packages/analytics",
+                                                  "packages/event-schema", "packages/plugin-sdk"))
+
+    def run(*args, **kw):
+        done = subprocess.run([sys.executable, *map(str, args)], cwd=out, env={**os.environ, "PYTHONPATH": path},
+                              capture_output=True, text=True, timeout=120, **kw)
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout
+    where = run("-c", "import signalweave_api.auth as a; print(a.__file__, hasattr(a.AuthStore, 'confirm'))")
+    assert where.startswith(str(out)) and where.endswith("False\n")
+    run.scripts = out / "scripts"
+    return run
+
+
+SIGN_IN = """
+import sys
+from signalweave_api.auth import AuthStore
+s = AuthStore(sys.argv[1])
+assert s.attempt("ip", "admin")
+token = s.login("admin", sys.argv[2], "ip")
+assert s.session(token) == ("admin", "admin")
+s.logout(token)
+"""
+
+
+def test_the_released_version_goes_on_with_these_accounts_and_the_other_way_round(site, tmp_path, released,
+                                                                                    snapshot_tool):
+    token = make(site.client("admin"))
+    tool = reader(site, token.token)
+    released("-c", SIGN_IN, site.auth, PW)
+    released("-m", "signalweave_api.users", "add", "bob", "--role", "admin", "--db", site.auth, input=f"{PW}\n")
+    assert tool.get("/api/range").status_code == 200, "going back and forward again does not end it"
+    old_copy, new_copy, back = (tmp_path / n for n in ("old.db", "new.db", "back.db"))
+    assert released(released.scripts / "core_snapshot.py", "backup", site.auth, old_copy, "--accounts"
+                    ).startswith("4 accounts, 2 admin")  # its copy has the tokens
+    assert snapshot_tool.snapshot(old_copy, back, accounts=True)[:2] == (4, 2)
+    assert Tokens(AuthStore(str(back))).listed() == []  # they go when this version restores it
+    snapshot_tool.snapshot(Path(site.auth), new_copy, accounts=True)
+    assert released(released.scripts / "core_snapshot.py", "verify", new_copy, "--accounts").startswith("4 accounts")
+    released("-c", SIGN_IN, new_copy, PW)
+    released("-m", "signalweave_api.users", "add", "admin", "--role", "admin", "--db", site.auth, input=f"{PW}\n")
+    assert tool.get("/api/range").status_code == 401, "its new password ends the tokens too"
+
+
+def test_this_version_goes_on_with_accounts_of_the_released_one(tmp_path, released, snapshot_tool):
+    auth = tmp_path / "their.db"
+    released("-m", "signalweave_api.users", "add", "admin", "--role", "admin", "--db", auth, input=f"{PW}\n")
+    with closing(sqlite3.connect(auth)) as db:
+        assert "tokens" not in {n for (n,) in db.execute("SELECT name FROM sqlite_master")}
+    assert snapshot_tool.snapshot(auth, tmp_path / "copy.db", accounts=True)[:2] == (1, 1)
+    tokens = Tokens(AuthStore(str(auth)))
+    made = tokens.make("t", "viewer", False, 7, tokens.maker("admin"), lambda _: None)
+    assert tokens.check(f"Bearer {made['token']}")[0] == {"id": made["id"], "name": "t", "view": "viewer",
+                                                          "events": False}
+
+
+def test_what_is_recorded_of_a_new_token(site):
+    token = make(site.client("admin"), "Home Assistant", view="operator", events=True, days=365)
+    ((_, detail),) = audited(site, "token.created")
+    assert detail == {"by": "admin", "id": token.id, "name": "Home Assistant", "view": "operator", "events": True,
+                      "days": 365}
+    assert json.dumps(detail).count(token.id) == 1

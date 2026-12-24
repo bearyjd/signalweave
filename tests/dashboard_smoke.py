@@ -11,8 +11,8 @@ states of a new, a simulated and a real install are in tests/dashboard_states.py
 SW_MASKED_ZONE names a zone that the one camera offering the preview masks (the editor checks that it never shows).
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
-exported day, and replaces the saved alert rules, so use it on a throwaway copy of the database only.
-SW_SHOTS names a directory for screenshots of the
+exported day, replaces the saved alert rules, and makes and revokes API tokens, so use it on a throwaway copy of the
+database only. SW_SHOTS names a directory for screenshots of the
 History view and of views that could not load.
 """
 from __future__ import annotations
@@ -93,7 +93,8 @@ LEFTOVERS = """() => [
       "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
-      "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
+      "chain", "audit", "tokens", "tokenmsg", "tokentext", "tokencurl", "tokencopied",
+      "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
       "setupcount", "setupsteps", "setupnext",
       "watchgone", "watchmsg", "histwatched", "histtitle", "histstatus", "histnote", "histrows", "histmsg",
       "histtype", "histzone", "histnode", "histsensor", "loaderror", "reportmsg"]
@@ -109,7 +110,7 @@ LEFTOVERS = """() => [
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
-  ...[...document.querySelectorAll("#data input, #zonename, #histcover, #reportform input")]
+  ...[...document.querySelectorAll("#data input, #zonename, #histcover, #reportform input, #tokenform input")]
       .filter((i) => (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value))
       .map((i) => "typed " + (i.name || i.id))]"""
 
@@ -2754,6 +2755,106 @@ def shorten_retention(page) -> None:
           and stored()["short"] == 6, refused.status)
 
 
+def api_tokens(page, tab) -> str:
+    """An admin makes API tokens and revokes them. The last one is still on the page at the end: signing out must take
+    it away. Returns it."""
+    box, text, said = page.locator("#tokennew"), page.locator("#tokentext"), page.locator("#tokenmsg")
+    tool = page.context.browser.new_context(ignore_https_errors=os.environ.get("SW_IGNORE_TLS") == "1")  # no cookie
+
+    def ask(token: str, path: str) -> int:
+        return tool.request.get(URL + path, headers={"authorization": f"Bearer {token}"}).status
+
+    def fill(name: str, password: str = PASSWORD) -> None:
+        page.fill("#tokenform input[name=name]", name)
+        page.fill("#tokenform input[name=password]", password)
+
+    tab("Admin")
+    expect(page.locator("#tokens")).to_contain_text("There is no token.")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.focus("#tokenform input[name=name]")  # by keyboard alone, on a narrow page
+    page.keyboard.type("smoke tool")
+    for _ in range(4):
+        page.keyboard.press("Tab")
+    page.keyboard.type(PASSWORD + "-wrong")
+    page.keyboard.press("Enter")
+    expect(said).to_contain_text("Not confirmed")
+    check("tokens: a wrong password makes none and is not kept in the page", box.is_hidden()
+          and page.input_value("#tokenform input[name=password]") == ""
+          and page.input_value("#tokenform input[name=name]") == "smoke tool", said.inner_text())
+    page.focus("#tokenform input[name=password]")
+    page.keyboard.type(PASSWORD)
+    page.keyboard.press("Enter")
+    expect(box).to_be_visible()
+    token = text.inner_text()
+    check("tokens: the new one is shown, and the keyboard is there",
+          re.fullmatch(r"swr_[0-9a-f]{8}_[A-Za-z0-9_-]{43}", token)
+          and page.evaluate("() => document.activeElement.id") == "tokennew")
+    curl = page.inner_text("#tokencurl")
+    check("tokens: the example reads it from a file",
+          token not in curl and "-H @token-header" in curl and URL in curl, curl)
+    over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+    away = page.evaluate(UNREACHABLE)
+    cut = page.locator("#tokencard :is(button, input, select)").evaluate_all(
+        "(n) => n.map((x) => x.getBoundingClientRect()).filter((r) => r.left < 0 || r.right > innerWidth).length")
+    check("tokens: the card fits 390 px with every button in reach", over <= 0 and not away and not cut,
+          (over, away, cut))
+    if SHOTS:
+        page.locator("#tokencard").screenshot(path=f"{SHOTS}/tokens-phone.png")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+    expect(page.locator("#tokencopied")).not_to_be_empty()
+    check("tokens: the copy button says what it did", True, page.inner_text("#tokencopied"))
+    page.set_viewport_size({"width": 1100, "height": 900})
+    got = {path: ask(token, path) for path in ("/api/summary", "/api/events", "/api/nodes", "/api/audit", "/api/me")}
+    check("tokens: it reads figures and nothing else", list(got.values()) == [200, 403, 403, 401, 401], got)
+    tab("Overview")
+    check("tokens: gone from the page once the view is left", token not in page.content() and box.is_hidden()
+          and text.text_content() == "" and page.input_value("#tokenform input[name=name]") == "")
+    tab("Admin")
+    row = page.locator("#tokens tr", has_text="smoke tool")
+    expect(row).to_contain_text(" from ")  # the list from before stands until the new one is here
+    check("tokens: the list says what it sees and when it was used, not the token", "figures only" in row.inner_text()
+          and token not in page.content(), " ".join(row.inner_text().split()))
+    page.once("dialog", lambda d: d.dismiss())
+    row.locator("button").click()
+    check("tokens: a revocation that is not confirmed changes nothing", ask(token, "/api/summary") == 200)
+    page.once("dialog", lambda d: d.accept())
+    row.locator("button").focus()
+    page.keyboard.press("Enter")
+    expect(said).to_contain_text("is revoked")
+    check("tokens: a revoked one stops at once and stays in the list", ask(token, "/api/summary") == 401
+          and "revoked" in row.inner_text() and row.locator("button").count() == 0)
+
+    held: list = []
+    page.route("**/api/tokens",
+               lambda route: held.append(route) if route.request.method == "POST" else route.continue_())
+    fill("made while away")
+    page.click("#tokenform button")
+    while not held:
+        page.wait_for_timeout(50)
+    tab("Overview")
+    tab("Admin")
+    answer = held[0].fetch()
+    late = answer.json()["token"]
+    held[0].fulfill(response=answer)
+    expect(said).to_contain_text("made while you were away")
+    check("tokens: one that arrives after the view was left is not shown", late not in page.content()
+          and box.is_hidden(), said.inner_text())
+    page.unroute("**/api/tokens")
+
+    fill("left on the page")
+    page.check("#tokenform input[name=events]")
+    page.select_option("#tokenform select[name=view]", "operator")
+    page.click("#tokenform button")
+    expect(box).to_be_visible()
+    last = text.inner_text()
+    check("tokens: with both choices it reads the events of an operator", ask(last, "/api/events") == 200
+          and ask(last, "/api/nodes") == 200 and ask(last, "/api/presence") == 401)
+    fill("typed", "typed as well")
+    tool.close()
+    return last
+
+
 def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
@@ -3003,9 +3104,14 @@ def main() -> None:
                   r.status == 409 and "Only a change the node applied" in r.json().get("detail", ""), r.status)
             revert_push_check(page, tab)
 
+        token = api_tokens(page, tab) if WRITE else not_run("tokens: made, used and revoked", "SW_WRITE_TESTS is not 1")
         signed_out[0] = True
         page.click("#logout")
         expect(page.locator("#login")).to_be_visible()
+        if token:
+            left = page.evaluate(LEFTOVERS)
+            check("tokens: signing out takes one that is still shown away",
+                  token not in page.content() and not left, left)
         status = page.evaluate("() => fetch('/api/me').then((r) => r.status)")
         check("sign out ends the session", status == 401, status)
 
@@ -3046,6 +3152,7 @@ def main() -> None:
         # (the two 500s of the attention panel are made up by attention_panel to see its failure messages)
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
+                    (403, "/api/tokens"),  # the wrong password that api_tokens sees refused
                     (500, "/api/alerts"),  # made up by saved_alerts
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),

@@ -1039,3 +1039,11 @@
 - [ ] Remove shell commands from `/api/attention` for non-admins on the server, as the digest and progress routes do. Today only the page hides them.
 - [ ] The checklist step "a real sensor has reported" opens again once every real reading and working report has expired or was deleted.
 - [ ] Owner decision: typed display names for nodes, sensors and zones.
+
+### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
+- [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`
+  walks every route the API has; the browser part is in `tests/dashboard_smoke.py` (`SW_WRITE_TESTS=1`).
+- [ ] Try one with a real tool: Home Assistant (a REST sensor), Grafana.
+- [ ] Look at which address the audit log gets behind rootless podman. If it is always the gateway's, the limit of 5 addresses says nothing.
+- [ ] The copy button and the box with the new token on a real phone.
+- [ ] Second step at sign-in, the other half of ROADMAP item 8.

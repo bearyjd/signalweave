@@ -92,6 +92,18 @@ Use an admin account. Record the approved scope and UTC interval without copying
 
 During deletion, let active readers finish. SQLite journal cleanup can wait for readers. If a request times out, check the audit record and remaining count before retrying. Check the audit chain after the operation. A passing chain check alone cannot detect a missing tail. Escalate a failed check and preserve the database for review. Do not edit the audit table.
 
+## Give a tool read access
+
+Experimental. An admin can make a token with which a tool of the site reads figures. It cannot change anything.
+
+1. On the Admin view, under **API tokens**, enter a name that says which tool it is for. Leave the other choices as they are unless the tool needs
+   more. An operator's view together with single events shows the tool who is at home and where the site is.
+2. Enter your password and choose **Make the token**. Copy it now: it is not shown again.
+3. Put it into a file that only the tool can read ([example](DEPLOYMENT.md#api-tokens-for-your-own-tools-experimental)). Do not send it by mail or chat.
+
+Look at the list now and then. **Revoke** what is no longer used, and at once what may have been seen by others. A tool stops when its token ends,
+and when the admin who made it gets a new password, another role or is deleted. The list says which. Make a new token then.
+
 ## Back up, upgrade and restart the server
 
 Tested only with rootless podman on amd64. Details, and what a backup leaves out: [Deployment](DEPLOYMENT.md#back-up-restore-upgrade-and-roll-back-a-server).
@@ -110,6 +122,7 @@ with `--dry-run` first.
    ([command](DEPLOYMENT.md#restore), with the project name after `-p`).
 2. `python3 scripts/server_upkeep.py restore <backup>`. It refuses to write over an existing install.
 3. Sign in and check the audit chain. Repeat the deletions, withdrawals, and account and retention changes made since the backup.
+   Tools need new API tokens: a backup has none.
 4. Check that every node reports. Record that events confirmed after the backup are lost.
 
 **Upgrade**
