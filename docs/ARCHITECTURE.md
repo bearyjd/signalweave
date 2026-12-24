@@ -1512,3 +1512,40 @@ the second, would narrow that down. If less is kept than the days asked for (90 
 that moves by the second. The address in the log can be a gateway's. Revoking on the command line is not audited.
 
 **Cost of reversing.** Low: drop the module, the card and the two tables. Tools that use tokens then stop.
+
+### ADR-0034: A second step at sign-in is a code from an app, and only the session check knows about it
+
+**Accepted** (2026-12-24), built, experimental: `signalweave_api/secondstep.py`, `static/signin.js`. No real authenticator app or phone has been tried.
+
+**Context.** A password that somebody else learns was enough to sign in as an admin. The server is reached by a LAN address with a private CA, and has no
+way to send a message.
+
+**Decision.**
+1. *A code from an authenticator app* (TOTP, RFC 6238: SHA-1, 6 digits, 30 seconds, a key of 160 bits), with the standard library alone. The step of now, the one before
+   and the one after are taken. Eight recovery codes of 80 random bits, each good once, for a lost phone or a wrong clock.
+2. *Off until somebody turns it on.* Everybody can do so alone. An admin can ask it of admins or of everyone; the rule is `nobody` as delivered. Who has to have
+   one and has none sets it up at the next sign-in, before there is a session.
+3. *One place decides which sessions count*: `AuthStore.session`. If the account has a second step, or the rule asks for one, only a session marked in the
+   table `stepped` counts. It does not matter who made the others or when: this version before, or an older one during a rollback. Every route goes through it.
+4. *No half-finished sign-in is stored.* The page sends name, password and code together. What is missing is said only after the right password, as `need`.
+5. *A code works once.* Each used step is stored by itself, and the insert decides between two requests at the same time. "Only a later step than the last" would have
+   locked everybody out for a year after a clock that was a year ahead, and with an exception for that, a clock that is put back would have made used codes good again.
+6. *Tries are counted for each account*: 5 wrong codes in 5 minutes, 20 in a day, stored before anything is compared. The right password does not touch the count.
+   Recovery codes are not held up by it, so whoever knows the password can block the app's codes, but not the owner. A new password clears the count.
+7. *All or nothing.* The use of a code, the session and the audit records are one transaction of the accounts: if the log or the disk is full, there is no session, and
+   the code is still good. So no recovery code is lost to a full disk. The price: while such a sign-in waits for core, other sign-ins wait too, 10 seconds at most.
+8. *Whatever asks for the password again asks for a code too* (`confirm_person`): tokens, and all changes to second steps. A caller that passes no code is refused.
+9. *Raising the rule takes an admin whose own code from the app fits.* That shows that the server's clock is right and that one admin gets in.
+10. *Ways back*: a recovery code; another admin; `second-step-off` and `second-step-rule` on the server, where the databases can be read anyway. A new password
+    does not remove the second step.
+11. *New tables only*, as in ADR-0033. Copies keep second steps, recovery codes and the rule, and leave out sessions, tries and set-ups that were not finished.
+
+**Rejected.** Security keys (WebAuthn): they need a domain name and a certificate that the browser trusts. Codes by mail or SMS: outside calls. A QR code: some 200 lines or a
+library, for something done once per person. Encrypting the keys: the key for that would lie in the same backup, and losing it would lock everybody out. A half
+session after the password: an older version would take it for a whole one. Days of grace after the rule is raised: it would look active and not be.
+
+**Limits.** It does not resist a false page that passes the code on at once. The server can read the keys, so whoever copies `auth.db` has the second step, but still needs the
+password. Who has to have one and has none: whoever knows the password first sets it up. **An older version does not know it and takes the password alone**; the rollback
+says so. API tokens have no second step and go on when it is turned on. A session that is open already is not asked again until it ends.
+
+**Cost of reversing.** Low: `second-step-rule nobody`, drop the module, the window and the seven tables.
