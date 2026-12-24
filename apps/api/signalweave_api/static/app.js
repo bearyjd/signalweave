@@ -1693,6 +1693,7 @@ $("#login").onsubmit = async (ev) => {
 };
 $("#logout").onclick = async () => {
   let failed = false;
+  session += 1;  // from here on nothing that is still under way is shown or saved: the next person may be at the screen
   try {
     // the time limit is for a server that never answers: the page must not stay filled while it hangs
     await api("/api/logout", { method: "POST", signal: AbortSignal.timeout(10000) });

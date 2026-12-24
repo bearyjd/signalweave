@@ -82,7 +82,6 @@ def _week_name(monday: date) -> str:
 
 # -- reports ----------------------------------------------------------------------------------------------
 DAY = timedelta(days=1)
-HIDES = {"deleted", "refused", "clock", "other"}  # these stand before "not_heard" ("other": for a viewer)
 COUNTS = {"vehicles": "vehicle", "people": "person", "animals": "animal", "packages": "package"}
 
 
@@ -143,7 +142,7 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
                 "state": times[p.name].state, **lasted, "reasons": sorted(why),
                 "setup_changes": sorted({c["what"] for c in changes if zone in (None, c["zone"])}),
                 # what a node saw in the last minutes, or while it was not heard, may still come
-                "may_change": now - p.end < GAP or "not_heard" in why or (
-                    bool(why & HIDES) and cov.pending.hits(p.start, p.end)),
+                # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
+                "may_change": now - p.end < GAP or "not_heard" in why or cov.pending.hits(p.start, p.end),
                 "figures": "all" if viewer_zones is None else "limited"})
     return out
