@@ -37,7 +37,7 @@ class Before(Tracker):
         for score, i, j in found:
             if score >= self.min_iou and i not in out and j not in out.values():
                 out[i] = j
-        return list(out.items())
+        return [(i, j, False) for i, j in out.items()]
 
 
 @dataclass
@@ -245,6 +245,43 @@ def hidden_and_stops(r):
 
 
 @case
+def walks_on_and_waits(r):
+    x, t, more = r.uniform(0.4, 0.6), r.uniform(2, 3), 0.4  # out of sight, 0.4 s further on, then stands; seen again
+    speed = x / t
+    back = t + r.uniform(1.4, 2.9)
+    y = x + more * speed
+    path = points((0, 0), (t, x), (t + more, y), (back + 5, y))
+    return Scene([Thing(hidden(path, (t, back)), way="right")], back + 5)
+
+
+@case
+def waits_and_walks_on(r):
+    x, t, more = r.uniform(0.3, 0.5), r.uniform(2, 3), 0.4  # the same, but goes on 0.5 s after being seen again
+    speed = x / t
+    back = t + r.uniform(1.4, 2.9)
+    y = x + more * speed
+    end = back + 0.5 + (1 - y) / speed
+    return Scene([Thing(hidden(points((0, 0), (t, x), (t + more, y), (back + 0.5, y), (end, 1)), (t, back)),
+                        way="right")], end)
+
+
+def _door(name, wait):
+    """One goes in at a door at the side of the picture; `wait` seconds later another comes out and walks back."""
+    def make(r):
+        v, w = r.uniform(0.15, 0.35), r.uniform(0.16, 0.24)
+        x = r.uniform(0.6, 0.8)
+        t, out = x / v, x / v + wait
+        return Scene([Thing(points((0, 0), (t, x)), (w, 0.5), way="right"),
+                      Thing(points((out, x), (out + x / v, 0)), (w, 0.5), way="left")], out + x / v)
+    make.__name__ = name
+    return case(make)
+
+
+for _w in (1, 2.5, 4):
+    _door(f"door_{_w:g}s", _w)
+
+
+@case
 def bursts(r):
     s = r.uniform(4, 6)
     return Scene([Thing(across(s), way="right")], s, burst=0.3)
@@ -345,6 +382,152 @@ def clock_ahead(r):
     return Scene([Thing(across(s), way="right")], s, clock=lambda t: t if t < at else t + by)
 
 
+# Written after the rules, to see whether they hold elsewhere. Two limits (BRISK, FAR) were then changed because of
+# `held_door_at_the_back`; the `new_` cases below were written after that, and nothing was changed because of them.
+TUNED = list(CASES)
+
+
+@case
+def held_door_any_gap(r):
+    v, u, w = r.uniform(0.12, 0.4), r.uniform(0.12, 0.4), r.uniform(0.08, 0.2)
+    x, wait, size = r.uniform(0.4, 0.9), r.uniform(0.8, 4.8), (w, r.uniform(2, 4) * w)
+    out = x / v + wait
+    return Scene([Thing(points((0, 0), (x / v, x)), size, way="right"),
+                  Thing(points((out, x), (out + x / u, 0)), size, way="left")], out + x / u)
+
+
+@case
+def held_door_same_way(r):
+    v, wait = r.uniform(0.15, 0.3), r.uniform(0.8, 4.8)  # in at a door, and another goes on from there the same way
+    x = r.uniform(0.4, 0.5)
+    out = x / v + wait
+    return Scene([Thing(points((0, 0), (x / v, x)), way="right"),
+                  Thing(points((out, x), (out + (1 - x) / v, 1)), way="right")], out + (1 - x) / v)
+
+
+@case
+def held_door_at_the_back(r):
+    s, wait, x = r.uniform(2.2, 4), r.uniform(0.8, 4.8), r.uniform(0.3, 0.7)  # away from the camera and towards it
+    out = s + wait
+    return Scene([Thing(line(x, x, 0, s, 0.95, 0.5), way="up"), Thing(line(x, x, out, out + s, 0.5, 0.95), way="down")],
+                 out + s)
+
+
+@case
+def held_two_in_one_out(r):
+    v, gap, wait = r.uniform(0.15, 0.3), r.uniform(1.5, 2.5), r.uniform(1, 3)
+    t = 0.6 / v
+    out = t + gap + wait
+    return Scene([Thing(points((0, 0), (t, 0.6)), way="right"), Thing(points((gap, 0), (gap + t, 0.6)), way="right"),
+                  Thing(points((out, 0.6), (out + t, 0)), way="left")], out + t)
+
+
+@case
+def held_two_behind_a_pillar(r):
+    s, x = r.uniform(4, 7), r.uniform(0.4, 0.6)
+    late, half = r.uniform(0, 1.5), r.uniform(0.03, 0.12)
+
+    def pillar(path):
+        return lambda t: p if (p := path(t)) and abs(p[0] - x) > half else None
+    return Scene([Thing(pillar(across(s)), way="right"), Thing(pillar(across(s, late, True)), way="left")], s + late)
+
+
+@case
+def held_small_and_far(r):
+    s = r.uniform(5, 9)
+    return Scene([Thing(across(s, i * r.uniform(1, 2), i == 1, 0.5 + 0.02 * i), (0.04, 0.14),
+                        way="left" if i == 1 else "right") for i in range(3)], s + 4)
+
+
+@case
+def held_to_and_fro(r):
+    p, a = r.uniform(2, 5), r.uniform(0.05, 0.25)
+    return Scene([Thing(lambda t: (0.5 + a * math.sin(2 * math.pi * t / p), 0.9))], 20, burst=0.2)
+
+
+@case
+def held_dog_and_owner(r):
+    s = r.uniform(4, 6)
+    x = r.uniform(0.08, 0.14)
+    return Scene([Thing(lambda t: (t / s + x + 0.05 * math.sin(4 * t), 0.9), (0.12, 0.12), "animal"),
+                  Thing(across(s), way="right")], s)
+
+
+@case
+def held_car_stops_behind_a_van(r):
+    t, x, wait = r.uniform(1.8, 2.5), r.uniform(0.45, 0.6), r.uniform(0.8, 4)
+    return Scene([Thing(hidden(points((0, -0.1), (t, x), (t + 10, x)), (t, t + wait)), way="right", **CAR)], t + 10)
+
+
+@case
+def held_group_splits(r):
+    s, x = r.uniform(4, 6), r.uniform(0.4, 0.6)
+    t = x * s
+    return Scene([Thing(points((0, 0), (t, x), (2 * t, 0), y=0.95)), Thing(across(s, 0.4, y=0.85), way="right"),
+                  Thing(points((0.9, 0), (t + 0.9, x - 0.05), (t + 5, x - 0.05), y=0.75), way="right")], 2 * t + 5)
+
+
+HELD = [n for n in CASES if n not in TUNED]
+
+
+@case
+def new_busy_door(r):
+    """A minute at one door: people go in and come out, about 15 a minute, from both sides and from the front."""
+    things, t = [], 0.0
+    x, y = r.uniform(0.4, 0.6), r.uniform(0.55, 0.7)
+    while (t := t + max(0.8, r.expovariate(0.25))) < 60:
+        s, (x0, y0) = r.uniform(2.5, 5), r.choice(((0.0, y + 0.1), (1.0, y + 0.1), (x + 0.1, 0.98)))
+        inside = r.random() < 0.5
+        path = line(x0, x, t, t + s, y0, y) if inside else line(x, x0, t, t + s, y, y0)
+        things.append(Thing(path, (0.09, 0.35)))
+    return Scene(things, 66)
+
+
+@case
+def new_walks_waits_returns(r):
+    s, x, wait = r.uniform(2, 4), r.uniform(0.4, 0.8), r.uniform(0.5, 5)
+    path = points((0, 0), (s, x), (s + wait, x), (2 * s + wait, 0))
+    return Scene([Thing(path)], 2 * s + wait, burst=0.15)
+
+
+@case
+def new_slanting_door(r):
+    s, u, wait = r.uniform(2.2, 4), r.uniform(2.2, 4), r.uniform(0.8, 4.8)
+    out = s + wait
+    return Scene([Thing(line(0.05, 0.6, 0, s, 0.95, 0.6)), Thing(line(0.6, 0.95, out, out + u, 0.6, 0.95))], out + u)
+
+
+@case
+def new_child_and_adult(r):
+    s, late = r.uniform(3.5, 6), r.uniform(0.2, 0.8)
+    return Scene([Thing(across(s, late), (0.07, 0.2), way="right"), Thing(across(s), way="right")], s + late)
+
+
+NEW = [n for n in CASES if n.startswith("new_")]
+
+
+def _site(a_minute):
+    """A minute at a site: people come at random, both ways, at different speeds and depths; one in seven stops."""
+    def make(r):
+        things, t = [], 0.0
+        while (t := t + r.expovariate(a_minute / 60)) < 60:
+            s, y, back = r.uniform(2.5, 8), r.uniform(0.65, 0.98), r.random() < 0.5
+            path = across(s, t, back, y)
+            if r.random() < 1 / 7:
+                x, stay = r.uniform(0.3, 0.7), r.uniform(1, 6)
+                k = s * x
+                ends = ((t, 1), (t + k, 1 - x), (t + k + stay, 1 - x), (t + s + stay, 0)) if back else (
+                    (t, 0), (t + k, x), (t + k + stay, x), (t + s + stay, 1))
+                path = points(*ends, y=y)
+            things.append(Thing(path, (0.1 * y, 0.4 * y), way="left" if back else "right"))
+        return Scene(sorted(things, key=lambda x: -max(p[1] for k in range(160) if (p := x.path(k / 2)))), 75)
+    make.__name__ = f"site_{a_minute}_a_minute"
+    return case(make)
+
+
+SITES = [_site(n).__name__ for n in (4, 12, 30)]
+
+
 @dataclass
 class Result:
     exact: int = 0
@@ -353,6 +536,7 @@ class Result:
     double: int = 0
     mixed: int = 0  # reported tracks that hold at least 3 sightings each of two different people
     wrong_way: int = 0
+    people: int = 0
 
     def add(self, other: Result) -> None:
         for k in vars(self):
@@ -413,15 +597,19 @@ def run(tracker: Callable[..., Tracker], name: str, seed: int, fps: float, level
     left = [m for m in moves if m.action == "exited"]
     if name != "clock_back":  # an old limit, also before: an exit then can be lost, or carry a dwell below 0
         assert Counter((m.track.kind, m.zone) for m in left) == got and all(m.dwell_s >= 0 for m in left)
-    out = Result(int(got == want), 0, (want - got).total(), (got - want).total())
+    out = Result(int(got == want), 0, (want - got).total(), (got - want).total(), people=want.total())
     told = {m.track.track_id for m in moves}
     out.mixed = sum(sum(n >= 3 for n in holds[k].values()) > 1 for k in told)
     mine = Counter((holds[m.track.track_id].most_common(1)[0][0], m.zone) for m in moves if m.action == "entered")
     own = Counter((k, z) for k, x in enumerate(scene.things) if x.real for z in x.want)
-    out.clean = int(mine == own and not out.mixed)
+    whose = Counter(holds[k].most_common(1)[0][0] for k in told)
+    out.clean = int(mine == own and not out.mixed and max(whose.values(), default=0) <= 1)
     ways = Counter(m.direction for m in left)
     out.wrong_way = (Counter(x.way for x in scene.things if x.way) - ways).total() if len(scene.zones) == 1 else 0
     return out
+
+
+COLUMNS = ("exact", "clean", "missed", "double", "mixed", "wrong_way")
 
 
 def total(tracker, name: str, runs: int, fps: float, level: str) -> Result:
@@ -449,7 +637,10 @@ def main(argv: list[str] | None = None) -> None:
                 was, now = (total(x, name, a.runs, fps, level) for x in (Before, Tracker))
                 print(f"{name:28}" + "".join(
                     f"{100 * getattr(was, k) / a.runs:>5.0f} /{100 * getattr(now, k) / a.runs:>4.0f}"
-                    for k in vars(was)))
+                    for k in COLUMNS))
+                if name in SITES and was.people:
+                    print(f"{'  counted per 100 people':28}" + " / ".join(
+                        f"{100 * (x.people - x.missed + x.double) / x.people:.0f}" for x in (was, now)))
 
 
 if __name__ == "__main__":

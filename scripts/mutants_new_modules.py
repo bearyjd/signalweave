@@ -141,16 +141,14 @@ TARGETS: dict[str, Target] = {
                           ("_new_frozen", "_look")),
     "tracker": Target("adapters/vision/signalweave_adapter_vision/tracker.py",
                       ("tests/test_tracker_follow.py", "tests/test_vision.py", "tests/test_review_correctness.py"),
-                      ("ahead", "move", "_pairs", "update")),
+                      ("_gone", "ahead", "see", "goes_on", "_pairs", "_settle", "update")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
-    "tracker:Track.move:arith:k + 2#1":
-        "a box has four numbers, so k - 2 counted from the end is the same one",
-    "tracker:Track.move:arith:k + 2#2":
-        "a box has four numbers, so k - 2 counted from the end is the same one",
+    "tracker:Tracker._settle:swap:old.see(Detection(t.kind, t.box, t.score, t.category, t.color), now, t#1":
+        "the older track takes the box and the guess leaves the list, in either order",
     "tracker:Tracker._pairs:swap:used_t.add(i)#1":
         "two notes about one pair, in either order",
     "tracker:Tracker._pairs:swap:used_d.add(j)#1":

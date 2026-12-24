@@ -13,7 +13,8 @@ from .zones import Zone, near
 
 AHEAD_S = 1.0  # a box is moved on by its speed for at most this long
 GUESS_S = 1.5  # not seen for longer than this: only the last box counts
-MIN_STEP_S = 0.02  # two pictures closer together than this say nothing about speed
+MIN_STEP_S = 0.1  # speed is measured over at least this long: a shaking box in quick pictures looks fast
+PROOF = 0.25  # a guess is judged once the object should have gone on by this share of its box
 
 
 def iou(a, b) -> float:
@@ -23,7 +24,12 @@ def iou(a, b) -> float:
     return inter / union if union > 0 else 0.0
 
 
-@dataclass
+def _gone(a, b) -> tuple[float, float]:
+    """How far the middle of a box went."""
+    return (b[0] + b[2] - a[0] - a[2]) / 2, (b[1] + b[3] - a[1] - a[3]) / 2
+
+
+@dataclass(eq=False)
 class Track:
     kind: str
     box: tuple[float, float, float, float]
@@ -42,20 +48,40 @@ class Track:
     candidate_since: datetime | None = None
     confirmed: bool = False  # has had `min_hits` sightings over at least the minimum span
     speed: tuple[float, float] | None = field(default=None, repr=False)  # a second; only to pair boxes, never sent
+    mark: tuple[tuple[float, float, float, float], datetime] | None = field(default=None, repr=False)  # speed since
+    start: tuple[float, float, float, float] = field(default=(0.0, 0.0, 0.0, 0.0), repr=False)  # its first box
+    after: Track | None = field(default=None, repr=False)  # perhaps the same object as this track: not yet known
 
     def ahead(self, seconds: float) -> tuple[float, float, float, float]:
         """Where the box would be by now if the object went on as before. Only for a track that has a speed."""
         dx, dy = (v * seconds for v in self.speed)
         return self.box[0] + dx, self.box[1] + dy, self.box[2] + dx, self.box[3] + dy
 
-    def move(self, box: tuple[float, float, float, float], seconds: float) -> None:
-        """Take the next box. The speed is the mean of the old one and this step. Too short a time, or a clock that
-        stepped back, says nothing about it."""
+    def see(self, d: Detection, now: datetime, hits: int = 1) -> None:
+        """Take the next box. The speed is the mean of the old one and this step. A clock that stepped back says
+        nothing about it."""
+        box, since = self.mark or (self.box, self.last_seen)
+        seconds = seconds_since(now, since)
         if MIN_STEP_S <= seconds < float("inf"):
-            step = [(box[k] + box[k + 2] - self.box[k] - self.box[k + 2]) / 2 / seconds for k in (0, 1)]
+            step = [v / seconds for v in _gone(box, d.box)]
             old = self.speed or step
             self.speed = (old[0] + step[0]) / 2, (old[1] + step[1]) / 2
-        self.box = box
+        if seconds >= MIN_STEP_S:
+            self.mark = d.box, now
+        self.box, self.last_seen, self.hits = d.box, now, self.hits + hits
+        if d.score >= self.score:  # keep the attributes from the clearest view
+            self.score, self.category, self.color = d.score, d.category, d.color
+
+    def goes_on(self, now: datetime) -> bool | None:
+        """Is this the object of the track `after`, found again where that one's speed led? It is if it also moves on
+        like that. None: too early to say."""
+        size = self.start[2] - self.start[0], self.start[3] - self.start[1]
+        way = [v / s for v, s in zip(self.after.speed, size, strict=True)]  # in boxes, or height would outweigh width
+        gone = [v / s for v, s in zip(_gone(self.start, self.box), size, strict=True)]
+        square, seconds = way[0] ** 2 + way[1] ** 2, seconds_since(now, self.first_seen)
+        if square * seconds ** 2 < PROOF ** 2:
+            return None
+        return gone[0] * way[0] + gone[1] * way[1] >= square * seconds / 2
 
     @property
     def foot(self) -> tuple[float, float]:
@@ -115,8 +141,9 @@ class Tracker:
         return None if hit is None else self.zones[hit].name
 
     def _confirmed(self, t: Track) -> bool:
-        """Seen `min_hits` times, over at least the minimum span."""
-        return t.hits >= self.min_hits and seconds_since(t.last_seen, t.first_seen) >= self.min_span_s
+        """Seen `min_hits` times, over at least the minimum span, and known to be an object of its own."""
+        return (t.after is None and t.hits >= self.min_hits
+                and seconds_since(t.last_seen, t.first_seen) >= self.min_span_s)
 
     def _settled_zone(self, t: Track, now: datetime) -> str | None:
         """The zone to report, after debouncing."""
@@ -134,43 +161,61 @@ class Tracker:
         steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
         return seen if first_entry or steady else t.zone
 
-    def _pairs(self, detections: list[Detection], now: datetime) -> list[tuple[int, int]]:
-        """Which track goes on with which detection: the best overlap first, each used once."""
+    def _pairs(self, detections: list[Detection], now: datetime) -> list[tuple[int, int, bool]]:
+        """Which track goes on with which detection: the best overlap first, each used once. True: only a guess,
+        because nothing but the way it was going speaks for it."""
         found = []
+        # who is perhaps found again takes no other box meanwhile: it could be that of the next one in a row
+        waiting = {id(t.after) for t in self.tracks if t.after}
         for i, t in enumerate(self.tracks):
+            if id(t) in waiting:
+                continue
             quiet = seconds_since(now, t.last_seen)
             ahead = t.ahead(min(quiet, AHEAD_S)) if t.speed and quiet <= GUESS_S else None
             for j, d in enumerate(detections):
                 if t.kind == d.kind:
-                    score = iou(t.box, d.box)
+                    last = score = iou(t.box, d.box)
                     if ahead:
                         score = max(score, iou(ahead, d.box))
                     if score >= self.min_iou:
-                        found.append((score, i, j))
-        pairs: list[tuple[int, int]] = []
+                        found.append((score, i, j, last < self.min_iou and t.after is None))
+        pairs: list[tuple[int, int, bool]] = []
         used_t: set[int] = set()
         used_d: set[int] = set()
-        for _, i, j in sorted(found, reverse=True):
+        for _, i, j, guess in sorted(found, reverse=True):
             if i not in used_t and j not in used_d:
                 used_t.add(i)
                 used_d.add(j)
-                pairs.append((i, j))
+                pairs.append((i, j, guess))
         return pairs
+
+    def _settle(self, now: datetime) -> None:
+        """A guess becomes the track it was thought to be, or one of its own."""
+        for t in [t for t in self.tracks if t.after]:
+            old = t.after
+            if old not in self.tracks or seconds_since(now, t.first_seen) > GUESS_S:
+                t.after = None  # the other one is over, or it took too long
+            elif t.last_seen == now and (same := t.goes_on(now)) is not None:
+                if same:
+                    old.see(Detection(t.kind, t.box, t.score, t.category, t.color), now, t.hits)
+                    self.tracks.remove(t)
+                t.after = None
 
     def update(self, detections: list[Detection], now: datetime) -> list[Transition]:
         pairs = self._pairs(detections, now)
-        used_d = {j for _, j in pairs}
-        for i, j in pairs:
-            t, d = self.tracks[i], detections[j]
-            t.move(d.box, seconds_since(now, t.last_seen))
-            t.last_seen, t.hits = now, t.hits + 1
-            if d.score >= t.score:  # keep the attributes from the clearest view
-                t.score, t.category, t.color = d.score, d.category, d.color
+        after = {j: self.tracks[i] for i, j, guess in pairs if guess}
+        for i, j, guess in pairs:
+            if not guess:
+                self.tracks[i].see(detections[j], now)
+        known = {j for _, j, guess in pairs if not guess}
         for j, d in enumerate(detections):
-            if j not in used_d:
-                t = Track(d.kind, d.box, now, now, d.category, d.color, d.score)
+            if j not in known:
+                t = Track(d.kind, d.box, now, now, d.category, d.color, d.score, mark=(d.box, now), start=d.box)
                 t.origin = t.foot
+                if j in after:
+                    t.after, t.speed = after[j], after[j].speed
                 self.tracks.append(t)
+        self._settle(now)
 
         out: list[Transition] = []
         keep: list[Track] = []
