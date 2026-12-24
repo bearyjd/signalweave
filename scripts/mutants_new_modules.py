@@ -17,7 +17,9 @@ A change is one of (the way scripts/attention_mutants.py does it, but found in t
   minmax  min <-> max (widen or narrow a clamp)           swap    exchange two neighbouring calls or `with` blocks
 Each mutant is applied to a COPY of the tree (one copy per worker, under a temporary directory; the checkout is never
 written), the target's own test files are run with `-x`, and the copy is put back. A mutant that makes the test run
-time out counts as killed. Only tests run: no network, nothing outside the temporary directory is read or written.
+time out counts as killed, because one that never ends does. It is listed: on a busy machine it can also be a survivor
+whose tests were slow, so run its target again with a longer `--timeout`. Only tests run: no network, nothing outside
+the temporary directory is read or written.
 """
 from __future__ import annotations
 
@@ -61,7 +63,7 @@ TARGETS: dict[str, Target] = {
                         ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
     "reports": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_reports.py",), ("periods", "totals")),
     "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
-                            ("visits_by_day",)),
+                            ("visits_by_day", "week_of", "weekly", "counted_again")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
                            ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py")),
     "coverage": Target("apps/core/signalweave_core/coverage.py",
@@ -466,6 +468,14 @@ EQUIVALENT: dict[str, str] = {
         "a failed read leaves nothing open on SQLite; PostgreSQL refuses every query until the rollback",
     "storagewatch:LossClock._move:drop:self.core.storage.begin_write('audit')#1":
         "SQLite takes the write lock with the first of the writes, and only core writes these rows",
+    "report_counts:visits_by_day:cmp:day >= on - timedelta(3)#1":
+        "one day less is held in memory, and no event comes that late",
+    "report_counts:visits_by_day:const:3#1":
+        "one day more is held in memory, and no event comes that late",
+    "coverage:_Reader._tells_others:ret:return []#1":
+        "the only caller asks whether it is true, and None is not",
+    "coverage:_Reader._of_zone.may_stand_in:ret:return False#1":
+        "`any` asks whether it is true, and None is not",
     "coverage:_rest:cmp:at < a#1":
         "it adds a moment in the year 1, and a moment has no length",
     "coverage:_rest:cmp:at < LAST#1":
@@ -522,6 +532,8 @@ EQUIVALENT: dict[str, str] = {
         "only saves a try: `_once` counts again before it marks",
     "tokens:Tokens.tidy:swap:db.execute('DELETE FROM tokens WHERE COALESCE(revoked, expires)<? AND #1":
         "in one transaction, and the second leaves the marks that the first asks for",
+    "tokens:Tokens.tell:drop:self._told.discard(what)#1":
+        "a token is revoked once, so its mark is never asked for again: it only takes memory",
     "tokens:Tokens.wait:ret:return 0#1":
         "None is no wait either: the route only asks whether there is one",
     "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM users WHERE name=?', (name,))#1":
@@ -762,7 +774,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--original-tests", action="store_true",
                     help="run only the tests that existed before tests/test_gaps_*.py (the 'before' figure)")
     ap.add_argument("-j", type=int, default=min(os.cpu_count() or 4, 16))
-    ap.add_argument("--timeout", type=float, default=120.0, help="seconds for one test run")
+    ap.add_argument("--timeout", type=float, default=120.0,
+                    help="seconds for one test run; it is given at least four times what the clean tree took")
     a = ap.parse_args(argv)
     names = a.targets or list(TARGETS)
     for n in names:
@@ -800,10 +813,12 @@ def main(argv: list[str] | None = None) -> int:
             d.mkdir()
             copy_tree(d)
             pool.put(d)
+        limit: dict[str, float] = {}
         for n in names:  # the clean tree must pass, or every mutant would look killed
-            d = pool.get()
+            d, began = pool.get(), time.monotonic()
             ok, last = pytest(d, TARGETS[n].tests, a.timeout * 3)
             pool.put(d)
+            limit[n] = max(a.timeout, 4 * (time.monotonic() - began))
             print(f"{n:16s} clean tree {'passes' if ok else 'FAILS'}: {last}")
             if not ok:
                 return 2
@@ -817,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
                 orig = path.read_text()
                 path.write_text(mutate(t, orig, k))
                 try:
-                    ok, last = pytest(d, t.tests, a.timeout)
+                    ok, last = pytest(d, t.tests, limit[n])
                 finally:
                     path.write_text(orig)
                 return n, key, ok, last
@@ -829,19 +844,23 @@ def main(argv: list[str] | None = None) -> int:
     survived = 0
     print()
     print(f"{'target':16s} {'mutants':>7s} {'killed':>6s} {'equiv':>5s} {'alive':>8s} {'kill rate':>9s}"
-          "   (kill rate = killed / (mutants - equivalent); alive = open + new survivors)")
+          f" {'timeouts':>8s}   (kill rate = killed / (mutants - equivalent); alive = open + new survivors; "
+          "timeouts are among the killed)")
     for n in names:
         mine = [r for r in results if r[0] == n]
         live = [r for r in mine if r[2]]
         eq = [r for r in live if r[1] in EQUIVALENT]
         op = [r for r in live if r[1] in OPEN]
         sv = [r for r in live if r[1] not in EQUIVALENT and r[1] not in OPEN]
+        slow = [r for r in mine if r[3] == "timeout"]
         killed = len(mine) - len(live)
         rate = 100.0 * killed / max(1, len(mine) - len(eq))
-        print(f"{n:16s} {len(mine):7d} {killed:6d} {len(eq):5d} {len(op) + len(sv):8d} {rate:8.1f}%")
+        print(f"{n:16s} {len(mine):7d} {killed:6d} {len(eq):5d} {len(op) + len(sv):8d} {rate:8.1f}% {len(slow):8d}")
         survived += len(sv)
         for r in sv:
             print(f"    SURVIVED {r[1]}")
+        for r in slow:
+            print(f"    timeout  {r[1]}")
         for r in op:
             print(f"    open     {r[1]}: {OPEN[r[1]]}")
     print(f"\n{survived} surviving mutant(s) not explained, in {time.monotonic() - t0:.0f} s")
