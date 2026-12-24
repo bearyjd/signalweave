@@ -154,6 +154,14 @@ EQUIVALENT: dict[str, str] = {
         "less than a second of the 75 minutes",
     "view_advisories:views:guard:if not newest:     return []#1":
         "saves reading the list of cameras",
+    "view_coverage:_whole_hours:guard:if not core.db.execute(\"SELECT 1 FROM events WHERE event_type='sensor.#1":
+        "saves reading the rest of the hours where no camera says anything of its view",
+    "view_coverage:_whole_hours:minmax:min(until, cov.now)#1":
+        "nothing later than now is watched, and a note of a later hour is cut off again",
+    "view_coverage:_whole_hours:cmp:a < b#1":
+        "reads a period without length, in which there is no note",
+    "view_coverage:_whole_hours.widened:cmp:f[2] < f[3]#1":
+        "a note without length is left out by `Spans` as well",
     "spans:_touching:const:1#1":
         "looks at one stretch more, which ended before",
     "view:_Lasting.__init__:const:0.0#1":

@@ -375,6 +375,17 @@ def test_a_camera_that_is_on_no_list_yet_has_its_advisory(site):
     assert cameras.load(site.core) is None and advised(site, 24) == [("n1", "porch", "view_moved")]
 
 
+@pytest.mark.parametrize("reports,said", [
+    ([(23.5, 23.5, "ok"), (23.2, 23.8, "blocked")], []),  # that one was kept back, and says what was before
+    ([(23.2, 23.8, "blocked"), (23.5, 23.81, "ok")], []),
+    ([(23.5, 23.5, "blocked"), (23.5, 23.5, "ok")], [])])
+def test_the_report_that_was_sent_last_makes_the_advisory(site, reports, said):
+    camera(site)
+    for sent, came, view in reports:
+        say(site, sent, view, came=came)
+    assert [a["cause"] for a in advisories.views(site.core, set(), set(), at(24))] == said
+
+
 def test_the_id_of_an_advisory_is_like_the_others_and_stays(site):
     camera(site)
     say(site, 23.9, "moved", 10)
