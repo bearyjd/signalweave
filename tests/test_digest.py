@@ -8,9 +8,10 @@ from statistics import median
 from zoneinfo import ZoneInfo
 
 import pytest
-from signalweave_analytics import Spans, build_digest, hour_of_week_baseline, incomplete_days, outages
+from signalweave_analytics import Spans, build_digest, hour_of_week_baseline
 from signalweave_analytics.digest import hour_floor, hour_report
-from signalweave_events import format_ts
+from signalweave_analytics.spans import WATCHED, Report, SiteStretch, combine, replay, unwatched
+from signalweave_events import format_ts, parse_ts
 
 UTC = timezone.utc
 H = timedelta(hours=1)
@@ -39,38 +40,19 @@ def beats(first, last, every=10 * M, sensor="n1-cam", node="n1", state="ok"):
     return out
 
 
-# ---- the reference outage rule, kept here as it was before it became one function -----------------------------------
-def old_incomplete_days(events, tz, now, suffix="-cam", max_gap=timedelta(minutes=30)):
-    from signalweave_events import parse_ts
-    out = set()
+def seen(health, since, now):
+    """What these reports say was watched: `site` and `sensors` for `build_digest`."""
+    by = {}
+    for e in health:
+        t = parse_ts(e["timestamp"])
+        by.setdefault((e["node_id"], e["sensor_id"]), []).append(Report(t, e["metadata"]["state"], False, t))
+    sensors = {key: replay(reports, since, now, now) for key, reports in by.items()}
+    return {"site": combine(sensors, since, now), "sensors": sensors}
 
-    def mark(a, b):
-        first, last = a.astimezone(tz).date(), b.astimezone(tz).date()
-        out.update((first + timedelta(i)).isoformat() for i in range((last - first).days + 1))
-    down, seen, bs = {}, {}, set()
-    for e in sorted(events, key=lambda e: parse_ts(e["timestamp"])):
-        if e["event_type"] != "sensor.health" or not e["sensor_id"].endswith(suffix):
-            continue
-        sid = (e.get("node_id"), e["sensor_id"])
-        t, state = parse_ts(e["timestamp"]), e["metadata"]["state"]
-        if sid in bs and t - seen[sid] > max_gap:
-            mark(seen[sid], t)
-        seen[sid] = t
-        if state == "ok":
-            bs.add(sid)
-        if state in ("ok", "recovered"):
-            if sid in down:
-                mark(down.pop(sid), t)
-        else:
-            down.setdefault(sid, t)
-            mark(t, t)
-    for start in down.values():
-        mark(start, now)
-    for sid in bs:
-        if now - seen[sid] > max_gap:
-            mark(seen[sid], now)
-    mark(now, now)
-    return out
+
+def up(now):
+    """Watched without a gap."""
+    return {"site": [SiteStretch(now - timedelta(days=60), now, WATCHED, True)], "sensors": {}}
 
 
 def random_health(rng, first, last):
@@ -96,17 +78,6 @@ def random_health(rng, first, last):
             prev = t
             t += 10 * M
     return events, truth
-
-
-def test_outages_give_the_same_days_as_before_the_refactor():
-    for seed in range(60):
-        rng = random.Random(seed)
-        tz = ZoneInfo(rng.choice(ZONES))
-        first = datetime.combine(rng.choice(CENTRES) - timedelta(10), datetime.min.time(), UTC)
-        health, _ = random_health(rng, first, first + timedelta(days=12))
-        rng.shuffle(health)  # the order of arrival must not matter
-        now = first + timedelta(days=12, hours=rng.randint(0, 30))
-        assert incomplete_days(health, tz, now=now) == old_incomplete_days(health, tz, now)
 
 
 # ---- the span test ----------------------------------------------------------------------------------------------
@@ -190,21 +161,21 @@ def test_hourly_report_against_the_reference(seed):
     rng, tz, now, first, health, truth, cars = world(seed)
     events = cars + health
     rng.shuffle(events)
-    out_list = outages(health, now=now)
+    watched = seen(health, first, now) if health else up(now)
     # the rule agrees with what the generator wrote down (every stretch it wrote is covered)
-    got = Spans((a, b) for _, _, a, b in out_list)
+    got = unwatched(watched["site"])
     for a, b in truth:
-        assert got.hits(a + 1 * M, a + 2 * M) or b - a < 3 * M or a > now - 31 * M  # a silence still too young to judge
+        assert got.hits(a + 1 * M, a + 2 * M) or b - a < 3 * M or a > now - 16 * M  # a silence still too young to judge
     first_day = min(e_t.astimezone(tz).date() for e_t in [first])
     min_days = rng.choice([1, 3])
     end = hour_floor(now, tz)
     start = end - 24 * H
     spans = list(got.spans)
     rep = hour_report(events, tz, start=start, hours=24, spans=got, first_day=first_day, min_days=min_days)
-    ref = ref_report(events, tz, start, 24, [(a, min(b, now)) for a, b in spans], first_day, min_days, 3.5)
+    ref = ref_report(events, tz, start, 24, spans, first_day, min_days, 3.5)
     assert [(r["status"], r["count"], r.get("expected")) for r in rep] == ref
     # the whole digest agrees with the hours it lists
-    d = build_digest(events, tz, now=now, outage_list=out_list, first_day=first_day, min_days=min_days)
+    d = build_digest(events, tz, now=now, **watched, first_day=first_day, min_days=min_days)
     assert d["hours"] == rep and d["window"]["end"] == format_ts(end)
     assert d["arrivals"] == sum(r[1] for r in ref)
     assert d["counts"]["incomplete"] == sum(r[0] == "incomplete" for r in ref)
@@ -217,18 +188,18 @@ def test_hourly_report_against_the_reference(seed):
 def test_window_is_24_real_hours_on_dst_days():
     ny = ZoneInfo("America/New_York")
     for now, n_local in [(datetime(2026, 3, 8, 12, 20, tzinfo=ny), 24), (datetime(2026, 11, 1, 12, 20, tzinfo=ny), 23)]:
-        d = build_digest([], ny, now=now.astimezone(UTC), outage_list=[], first_day=None)
+        d = build_digest([], ny, now=now.astimezone(UTC), **up(now), first_day=None)
         locals_ = [h["local"] for h in d["hours"]]
         assert len(locals_) == 24 and d["window"]["hours"] == 24
         assert len(set(locals_)) == n_local  # 24 real hours: 24 labels, or 23 when one is repeated
         end = datetime.fromisoformat(d["window"]["end"].replace("Z", "+00:00"))
         assert end == now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
     # the repeated hour appears twice with the same label, once for each pass
-    d = build_digest([], ny, now=datetime(2026, 11, 1, 12, 20, tzinfo=ny).astimezone(UTC), outage_list=[],
-                     first_day=None)
+    d = build_digest([], ny, now=datetime(2026, 11, 1, 12, 20, tzinfo=ny).astimezone(UTC), first_day=None,
+                     **up(now))
     assert [h["local"] for h in d["hours"]].count("2026-11-01 01:00") == 2
-    d = build_digest([], ny, now=datetime(2026, 3, 8, 12, 20, tzinfo=ny).astimezone(UTC), outage_list=[],
-                     first_day=None)
+    d = build_digest([], ny, now=datetime(2026, 3, 8, 12, 20, tzinfo=ny).astimezone(UTC), first_day=None,
+                     **up(now))
     assert "2026-03-08 02:00" not in [h["local"] for h in d["hours"]]  # the hour that never happened
 
 
@@ -258,15 +229,16 @@ def test_quiet_hours_are_unusual_only_when_the_camera_was_up():
     cars = history(tz, 20, 6)
     first_day = date(2025, 12, 20)
     base = dict(now=now, first_day=first_day)
-    hb_all = beats(now - 25 * H, now)
-    up = build_digest(cars + hb_all, tz, outage_list=outages(hb_all, now=now), **base)
-    nine = next(h for h in up["hours"] if h["local"].endswith("09:00"))
+    since = now - timedelta(days=26)
+    hb_all = beats(since, now)
+    fine = build_digest(cars, tz, **seen(hb_all, since, now), **base)
+    nine = next(h for h in fine["hours"] if h["local"].endswith("09:00"))
     assert nine["count"] == 0 and nine["status"] == "unusual_low" and nine["expected"][0] <= 6 <= nine["expected"][1]
-    assert up["counts"]["unusual_low"] >= 1 and up["gaps"] == []
+    assert fine["counts"]["unusual_low"] >= 1 and fine["gaps"] == []
     # the same quiet, with the camera silent from 08:30 to 10:30
     lo, hi = now.replace(hour=8, minute=30), now.replace(hour=10, minute=30)
     hb = [b for b in hb_all if not lo < b_time(b) < hi]
-    down = build_digest(cars + hb, tz, outage_list=outages(hb, now=now), **base)
+    down = build_digest(cars, tz, **seen(hb, since, now), **base)
     nine = next(h for h in down["hours"] if h["local"].endswith("09:00"))
     assert nine["status"] == "incomplete"
     assert all(h["status"] != "unusual_low" for h in down["hours"] if h["local"][-5:-3] in ("08", "09", "10"))
@@ -322,7 +294,7 @@ def ref_baseline(events, tz, first, last, spans, skip, min_days):
 @pytest.mark.parametrize("seed", range(25))
 def test_baseline_against_the_reference(seed):
     rng, tz, now, first, health, truth, cars = world(seed + 100)
-    got = Spans((a, min(b, now)) for _, _, a, b in outages(health, now=now))
+    got = unwatched((seen(health, first, now) if health else up(now))["site"])
     f, last = (first.astimezone(tz).date() + timedelta(1)), now.astimezone(tz).date() - timedelta(1)
     skip = {last.isoformat()} if rng.random() < 0.5 else set()
     min_days = rng.choice([1, 2, 3])
@@ -337,45 +309,18 @@ def test_baseline_against_the_reference(seed):
             assert out["outage_hours"]["all"][wd][h] == lost.get((wd, h), 0), (wd, h)
 
 
-# ---- clock steps and gaps -------------------------------------------------------------------------------------------
-def test_a_clock_step_back_does_not_make_an_outage():
-    t0 = datetime(2026, 1, 5, 8, tzinfo=UTC)
-    first = beats(t0, t0 + 3 * H)
-    stepped = beats(t0 + 2 * H, t0 + 5 * H)  # the node's clock went back an hour: the same times again
-    now = t0 + 5 * H + 5 * M
-    assert outages(first + stepped, now=now) == []
-    assert outages(list(reversed(first + stepped)), now=now) == []
-
-
-def test_a_clock_step_forward_looks_like_a_gap_and_is_marked_incomplete():
-    t0 = datetime(2026, 1, 5, 8, tzinfo=UTC)
-    series = beats(t0, t0 + H) + beats(t0 + 3 * H, t0 + 4 * H)  # three hours skipped
-    found = outages(series, now=t0 + 4 * H + 5 * M)
-    assert len(found) == 1 and found[0][2:] == (t0 + H, t0 + 3 * H)
-
-
-def test_an_outage_that_is_still_open_runs_to_now_and_a_future_end_is_clipped():
-    t0 = datetime(2026, 1, 5, 8, tzinfo=UTC)
-    now = t0 + 6 * H
-    series = beats(t0, t0 + H)
-    found = outages(series, now=now)
-    assert found[0][2:] == (t0 + H, now)
-    d = build_digest([], UTC, now=now, outage_list=found + [("n1", "n1-cam", now, now + 10 * H)], first_day=None)
-    assert d["gaps"][0]["minutes"] <= 24 * 60 and d["counts"]["incomplete"] >= 5
-
-
 def test_a_long_downtime_marks_every_hour_and_names_the_sensor():
     now = datetime(2026, 1, 14, 12, 5, tzinfo=UTC)
     series = beats(now - 40 * H, now - 30 * H)  # silent since before the window began
-    d = build_digest(history(UTC, 20, 6) + series, UTC, now=now, outage_list=outages(series, now=now),
-                     first_day=date(2025, 12, 20))
+    d = build_digest(history(UTC, 20, 6), UTC, now=now, first_day=date(2025, 12, 20),
+                     **seen(series, now - 40 * H, now))
     assert d["counts"]["incomplete"] == 24 and d["unusual"] == [] and d["counts"]["unusual_low"] == 0
     assert d["gaps"] == [{"node_id": "n1", "sensor_id": "n1-cam", "incomplete_hours": 24, "minutes": 24 * 60}]
 
 
 def test_texts_are_fixed_templates_and_no_free_text_reaches_them():
     now = datetime(2026, 1, 14, 12, 5, tzinfo=UTC)
-    d = build_digest([], UTC, now=now, outage_list=[], first_day=None)
+    d = build_digest([], UTC, now=now, **up(now), first_day=None)
     assert d["lines"][0].startswith("Arrivals: 0 in the 24 hours from 2026-01-13T12:00:00Z to 2026-01-14T12:00:00Z")
     assert "Typical stay: no completed visit to time." in d["lines"]
     assert d["counts"]["insufficient_data"] == 24 and "Hours with too little history to judge: 24." in d["lines"]
@@ -384,7 +329,7 @@ def test_texts_are_fixed_templates_and_no_free_text_reaches_them():
 
 def test_the_sentence_gives_the_window_in_site_time_with_its_offset():
     now = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)  # the clocks went back in the night
-    line = build_digest([], ZoneInfo("Europe/Berlin"), now=now, outage_list=[], first_day=now.date())["lines"][0]
+    line = build_digest([], ZoneInfo("Europe/Berlin"), now=now, **up(now), first_day=now.date())["lines"][0]
     assert line == "Arrivals: 0 in the 24 hours from 2026-10-24 14:00+02:00 to 2026-10-25 13:00+01:00."
 
 
@@ -394,7 +339,7 @@ def test_history_skips_the_hour_that_never_happened_and_counts_the_repeated_hour
     cars = [ev("vision.vehicle.entered", datetime(2026, 3, d, 2, tzinfo=ny).astimezone(UTC), track=f"s{d}-{j}")
             for d in (1, 15) for j in range(4)]
     now = datetime(2026, 3, 15, 6, 30, tzinfo=ny).astimezone(UTC)
-    d = build_digest(cars, ny, now=now, outage_list=[], first_day=date(2026, 3, 1), min_days=1)
+    d = build_digest(cars, ny, now=now, **up(now), first_day=date(2026, 3, 1), min_days=1)
     two = next(h for h in d["hours"] if h["local"] == "2026-03-15 02:00")
     assert two["count"] == 4 and two["status"] == "normal" and two["typical"] == 4  # history: Mar 1 only, never Mar 8
     # fall back, 2026-11-01: 3 arrivals in the first pass of 01:00 and 3 in the second. The hour's value is 3, not 6.
@@ -404,25 +349,30 @@ def test_history_skips_the_hour_that_never_happened_and_counts_the_repeated_hour
     cars = [ev("vision.vehicle.entered", p.astimezone(UTC) + j * M, track=f"f{p.fold}-{j}")
             for p in (first_pass, second_pass) for j in range(3)]
     now = datetime(2026, 11, 8, 6, 30, tzinfo=ny).astimezone(UTC)
-    d = build_digest(cars, ny, now=now, outage_list=[], first_day=date(2026, 11, 1), min_days=1)
+    d = build_digest(cars, ny, now=now, **up(now), first_day=date(2026, 11, 1), min_days=1)
     one = next(h for h in d["hours"] if h["local"] == "2026-11-08 01:00")
     assert one["typical"] == 3
 
 
 def test_digest_does_not_claim_camera_data_it_never_saw():
     now = datetime(2026, 1, 14, 12, 5, tzinfo=UTC)
-    d = build_digest([], UTC, now=now, outage_list=[], first_day=None)
-    text = " ".join(d["lines"])
-    assert "Every hour had camera data" not in text and "No camera reports seen" in text
-    assert d["camera_report_hours"] == 0
+    d = build_digest([], UTC, now=now, site=[], sensors={}, first_day=None)
+    assert d["lines"][0].startswith("Arrivals: not known for the 24 hours from ") and d["camera_report_hours"] == 0
+    assert d["lines"][3].startswith("Hours not judged because not every camera is known to have been watching: 24.")
     cars = history(UTC, 14, 3)  # arrivals but no heartbeat at all
-    d = build_digest(cars, UTC, now=now, outage_list=[], first_day=date(2025, 12, 30))
-    assert "Every hour had camera data" not in " ".join(d["lines"]) and d["camera_report_hours"] == 0
-    # heartbeats in every hour of the window: the claim is a count of measured hours
+    d = build_digest(cars, UTC, now=now, site=[], sensors={}, first_day=date(2025, 12, 30))
+    assert "No gap" not in " ".join(d["lines"]) and d["camera_report_hours"] == 0 and d["unusual"] == []
+    # heartbeats all the time
     hb = beats(now - 30 * H, now)
-    d = build_digest(hb, UTC, now=now, outage_list=outages(hb, now=now), first_day=None)
-    assert d["camera_report_hours"] == 24 and "Camera heartbeats seen in 24 of 24 hours." in d["lines"]
-    # heartbeats in half the window only (no outage found as the silence is before the first beat)
+    d = build_digest([], UTC, now=now, **seen(hb, hb_from := now - 30 * H, now), first_day=None)
+    assert d["camera_report_hours"] == 24 and "No gap over 15 minutes known." in d["lines"]
+    # what a node lost belongs to no known hour, so the sentence says that too
+    lost = [{"node_id": "n1", "lost": 40, "damaged": 0}, {"node_id": "n2", "lost": 0, "damaged": 1}]
+    d = build_digest([], UTC, now=now, **seen(hb, hb_from, now), first_day=None, losses=lost)
+    assert d["lines"][3] == ("No gap over 15 minutes known, but n1 lost 40 events, the store of n2 was damaged. The "
+                             "real number may be higher.")
+    # heartbeats in half the window only, from 00:05 on: the hour of the first one is not whole
     hb = beats(now - 12 * H, now)
-    d = build_digest(hb, UTC, now=now, outage_list=outages(hb, now=now), first_day=None)
-    assert d["camera_report_hours"] == 12 and "Camera heartbeats seen in 12 of 24 hours." in d["lines"]
+    d = build_digest([], UTC, now=now, **seen(hb, hb_from, now), first_day=None)
+    assert d["camera_report_hours"] == 12 and d["counts"]["incomplete"] == 13
+    assert d["lines"][0].startswith("Arrivals: 0 in") and d["gaps"][0]["minutes"] == 12 * 60 + 5

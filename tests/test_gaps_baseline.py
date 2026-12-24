@@ -63,9 +63,11 @@ def test_incomplete_days_neither_teach_the_baseline_nor_count_as_drops():
     assert last(r)["baseline"] == 10 and last(r)["status"] == "anomaly_high"  # zeros of an outage left out
     # the outage day itself: low but not reported as a drop
     assert r[3]["status"] == "suppressed_incomplete_data"
-    # an incomplete day that looks normal stays normal
-    ok = detect_anomalies(weekly([10, 10, 10, 10]), incomplete_days={day(3)})
-    assert last(ok)["status"] == "normal"
+    # nor is one judged that looks normal, or that has no history: it may have been anything
+    for values in ([10, 10, 10, 10], [0, 0, 0, 10]):
+        ok = detect_anomalies(weekly(values), incomplete_days={day(3)})
+        assert last(ok) == {"day": day(3), "value": 10, "status": "suppressed_incomplete_data"}
+    assert detect_anomalies(weekly([10]), incomplete_days={day(0)})[0]["status"] == "suppressed_incomplete_data"
     assert last(detect_anomalies(weekly([10, 10, 10, 4]), incomplete_days={day(3)}))["status"] == \
         "suppressed_incomplete_data"
     assert last(detect_anomalies(weekly([10, 10, 10, 16]), incomplete_days={day(3)}))["status"] == \

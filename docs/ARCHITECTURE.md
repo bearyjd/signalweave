@@ -1187,3 +1187,184 @@ between match and send; two threads and a restart in a cooldown; a clock set bac
 stored at the same rate while a receiver hangs.
 
 **Cost of reversing.** Low: drop the thread, the routes and the rows. Messages that were sent stay where they went.
+
+### ADR-0029: Every count says when nobody was watching, from one function, and "not known" is an answer
+
+**Accepted** (2026-12-23), experimental. Builds on ADR-0015, ADR-0024 and ADR-0027. Replaces the outage rule of `signalweave_analytics/metrics.py`. Item 2 of the roadmap.
+
+**Context.** `outages()` (`packages/analytics/signalweave_analytics/metrics.py:43-82`) is the only rule that says when a camera was not counting. Few answers use it, and it knows only "gap" and "no gap":
+- A camera silent for the whole window gives no gap, because a gap needs a healthy report inside the window (`metrics.py:66-70,79-81`).
+- Only sensor ids ending in `-cam` are judged (`metrics.py:43,62`).
+- Days after the last event are not named: `skip & set(daily)` (`apps/api/signalweave_api/app.py:459`).
+- Failure reports are kept 730 days, healthy reports and counts 90 (`apps/edge/signalweave_edge/node.py:349`, `apps/core/signalweave_core/service.py:195`). Beyond 90 days the day list is still filled, with zeros.
+- Data that was deleted or forgotten reads as a quiet day.
+
+In all of these a 0 is shown as a measurement. Nothing records which cameras a site has, or when zones changed: descriptions are capped at 7 days (`service.py:197`), and an edit on the node leaves no other trace.
+
+**Decided by the owner on 2026-12-23.** Core keeps a list of the cameras that does not expire, and for as long as the audit log a
+record of when each camera's zones changed: names, and a hash that tells one shape from another, never a shape. A silent camera is
+missing until an admin removes it. In Home Assistant `arrivals_today` is unknown, not 0, when no camera was watching. The
+dashboard's export begins with the coverage rows unless a person unticks the box; the API does so only if asked.
+
+**Decision.**
+
+1. *One function.* `coverage()` in `apps/core/signalweave_core/coverage.py` answers for a period, a set of sensors, the event types that are counted, optionally a zone, and a role. Every consumer calls it. The replay is a pure function in the analytics package. `outages`, `incomplete_days` and the old `RULE` go, so that there are not two rules. How counts are put into days and hours is one module too (`apps/core/signalweave_core/arrivals.py`), used by the API, Home Assistant and the simulator.
+
+2. *Three states,* for each sensor and each instant. The strongest claim is "no gap over 15 minutes known", never "complete".
+
+   | State | Reason | When |
+   |---|---|---|
+   | `watched` | | Between two healthy reports of one run, at most 15 minutes apart; or since the newest one, if it is at most 15 minutes old and not the first of its run |
+   | `not_watched` | `failed` | From a failed or degraded report to the next healthy one |
+   | | `off` | Switched off |
+   | | `restarted` | From the last report to the first of a new run, up to 15 minutes. Longer is `silent`. The edge marks only the first healthy report as `started`, so a fault counts as the first report of a run if the report that ends it is marked |
+   | | `silent` | Over 15 minutes between two reports, or before the first stored report of an expected camera. A node delivers in order (`apps/edge/signalweave_edge/spool.py:386`), so once a later report is here, nothing is normally still to come |
+   | | `motion_only` | For vehicle counts: the camera could not tell a vehicle |
+   | `unknown` | `not_heard` | Nothing more since the last report. The node may be holding it back |
+   | | `expired` | From before the time from which both the reports and the counted types are still stored |
+   | | `deleted` | An admin deleted or forgot data of that time |
+   | | `refused` | Counted events were refused while health reports went on (6) |
+   | | `clock` | The node's clock was wrong or could not be checked (5) |
+   | | `zone_not_reported` | For a zone: its camera did not name it then |
+   | | `not_recorded` | What the camera could detect, or which zones it had, was not recorded yet |
+   | | `not_shown` | For a viewer, see 7 |
+   | | `no_camera` | No camera is on the list for that time |
+
+   `expired`, `deleted`, `refused` and `clock` come before every other reason. `motion_only` also replaces `not_heard`, because no late vehicle count can come, and `not_recorded` replaces only `watched`. If a run's first report is followed within 15 minutes by a fault or a switch-off, the time between is `failed` or `off`: that run never proved a picture. The threshold is the 15 minutes of the needs-attention list (`apps/core/signalweave_core/attention.py:245`), not the 30 minutes used so far. A run's first report proves only that the process started: without `restarted`, a node that crashes every 5 minutes and never sees a picture would read as watched all day.
+
+   An hour is left out of learning and judging if any part of it was not watched. A day is left out if more than 15 minutes of it were not, so one deliberate restart does not cost a day. Time that is not covered counts as not watched, so today is always left out.
+
+3. *Which cameras count: a list that does not expire.* The row `cameras` in `settings` holds for each camera: node, sensor, whether it is simulated, the stretches in which it is expected, and its present setup. Core keeps it up to date.
+   - A camera is **expected from its first report until an admin removes it** or its node is forgotten. That its reports expire changes nothing: a camera that died 91 days ago is still expected, and still missing.
+   - *Removing a camera* is a new admin action, "This camera was removed", with a date between its last report and now (default: the stamp of its last report; if that is over 5 minutes ahead of its receipt, the end of the hour of the receipt, because viewers are told the date). It is audited. It is refused while the camera still reports (a camera that is switched off goes on saying so; those reports neither block a removal nor bring the camera back). Earlier gaps stay. If the camera reports again it is expected again from then on. A renamed camera is the old one removed and a new one.
+   - Until then a dead camera makes the totals incomplete. That is intended, but it must not go on by oversight, so the sentence beside the figure names the camera and offers an admin the button.
+   - *What is a camera:* a sensor that says it sends vision events (`vision_events`), else one with stored vision events, else one whose id ends in `-cam`. A sensor that has health reports and none of these, nor a sign of another kind, is "kind not known": totals that could include it are `not_recorded` until it describes itself or an admin removes it.
+   - A camera added yesterday does not make last month incomplete. It is listed under `changes`.
+   - A listed camera that describes itself as no longer a vision sensor (its id was given to a weather sensor) ends at that stamp, and resumes if it says vision again. An explicit "no vision events" also outranks the `-cam` ending.
+   - *Where it begins:* at the stamp of the first report that came live. If none did, at the start of the hour in which core received the first one: its stamp may be from a wrong clock, and the time of receipt itself is not for viewers.
+   - *A forgotten node:* its cameras are expected again from the moment it returns or is restored. While an older version of core ran, only the table of forgotten nodes was kept, so `update` compares the list with that table each time.
+   - *Simulated cameras* are expected only for simulated data, or for the time in which no real one was. A simulated sensor that becomes real under the same id starts anew, also with its setup: what the simulator said of itself is not used for the real camera. Never the other way round: a simulator under the name of a real camera changes nothing, or a dead camera would drop out of the totals. A simulator that is to be counted needs a name of its own.
+   - A sensor that is on no list, such as a radio, is expected from its first stored report.
+
+4. *A total over several cameras.* `watched` means that all expected cameras were watched. If one was not, the time is `not_watched`; if one is only unknown, `unknown`. `some_s` is the time in which at least one was watched. A 0 with `some_s` 0 is shown as "not known", never as 0. A zone's coverage is that of the cameras that report the zone, while they report it: a camera that no longer names the zone is left out while another one names it, and only otherwise is the time `zone_not_reported`.
+
+5. *Time.* Event time is used, as for the counts, so a late backlog turns `unknown` into `watched` by itself: nothing is stored that would have to be corrected. `may_change` says that the end of a period is not settled. Reports are read on both sides of the period as far as one that proves the clock, which is live by the rules below and not by chance (after it: and is no fault), so the answer does not depend on where the period is cut. A day has 23 or 25 hours, and its `length_s` says so. The hours of the week are filled as the counts are, by the local hour of each instant, so an hour that comes twice has a `length_s` of 7200.
+
+   *Clocks.* A report is *live* if core received it within 5 minutes of its stamp (`LIVE`, `apps/core/signalweave_core/alertrules.py:54`).
+   - A run that began live is trusted, also in a later backlog.
+   - A run whose first report was not live is trusted once a live report follows without a gap over 15 minutes. If the stamps jump first, or no live report comes, its reports up to the first live one are not believed. This is the node without a battery clock that boots offline after a power cut.
+   - A report stamped over 5 minutes after its receipt is not believed either. In a backlog from such a clock one stamp is the present by chance, so a live report vouches for nothing if one that is ahead was received with it or within 5 minutes after it.
+   - Reports that are not believed are taken out, and two stretches are `unknown`: the time their stamps name, which holds events that belong elsewhere, and the time from the last believed report to the next believed one. What lies between the two is not touched, or one boot with a clock at 1970 would blot out all history.
+   - A smaller offset changes nothing: it moves few counts into another hour.
+   - Simulated sensors are not judged, because the simulator's clock runs 60 times too fast on purpose (`docker-compose.yml:33,55`).
+
+6. *Data that is gone or never came.*
+   - *Expired:* the later of `readable_from` (`apps/core/signalweave_core/problems.py:66-83`) and the age limit of the counted types, with their caps (`service.py:197-199`). So radio spectra are "not known" after 7 days although the radio's health is known for 90. Reports of faults that a sweep took while their setting was shorter also move the limit, by the records of the settings and the sweeps.
+   - *Deleted:* the audit log records the ranges (`service.py:1354-1357`, `apps/core/signalweave_core/privacy_surface.py:510`). A deletion that could reach the counted events makes its range `unknown`, up to the time it was made, because later events are still stored (and up to 5 minutes more, or to the next report if that is sooner: a clock may be that much ahead); if it could take health reports, also the time to the nearest report on either side, up to 15 minutes; one limited to a sensor or zone does so for that sensor or zone and for totals that hold it. "Forget" also matches by time of receipt (`privacy_surface.py:444-452`), so the stretch around each health report received in the range that was held back counts too, and if the range fell between two reports of a backlog, the stretch between those, also if only the later one was held back and it came within 5 minutes after the range. A record whose prefix is no whole type names the known types that begin with it, so that a deletion of `weather.` does not touch the vehicle counts; an older record does not, and may have been any. A deletion of simulated events only never changes the state of a real sensor, whatever source is asked for.
+   - *Refused after a consent ended:* read from the audit log's consent records, not from the refusals, because the time of a refusal would tell when there was activity. A consent counts as ended from its deadline, once core has noted that it passed.
+   - *Refused for another reason:* a node and a server of different versions, or a plugin, can lose every count while health goes on. The edge already reports what it drops with the sensor and the type (`apps/edge/signalweave_edge/privacy.py:55-71`). Core's own refusals of a valid event get the node, the sensor and the day of its stamp in their audit record: once for each sensor, reason, type and day while core runs, and only for a sensor that core has events of, so that a name made up by a sender is not kept. A refused event of a counted type makes the whole UTC day `unknown` for that camera, for every role. A masked zone is not a refusal: the edge sends nothing about it, and nothing here depends on it.
+   - *Restored from a backup:* `scripts/core_snapshot.py carry` brings back the events since the backup, but not the audit records of deletions and refusals, because an admin has to repeat the deletions. If there were any, its record `restore.carried` says from when to when, and that time is `deleted`.
+
+7. *Viewers.*
+   - Judged by the same health reports as for others. No time of receipt is shown: where one is the limit, it is rounded to the hour (`known_from`, and the beginning of a camera of which nothing came live). But receipts decide `clock`, `expired` and part of `deleted`. Nothing depends on `node.status` or on lost events.
+   - Reasons a viewer may read: `failed`, `off`, `restarted`, `silent`, `not_heard`, `expired`, `motion_only`, `no_camera`, `not_shown`. Any other is `other`. For `refused` a viewer therefore learns at most that something was amiss with that camera on that day.
+   - *Zones:* the coverage of a zone is that of the cameras that show it to the viewer now. Which cameras named it earlier is left out completely, so a zone that was masked for a day looks the same as one that never was. `changes_from` and `zones` are null, and `changes` holds only when a camera first reported or was removed. The page says, always and to every viewer, that zone changes are shown to operators only and that the figures cover what this account may see.
+   - *What is a camera* must not follow from an event in a zone that is not shown: until it has described itself, a camera is judged for a viewer by its name and by the events they may see. A deletion that removed nothing counts for a viewer like any other, or it would tell whether there had been an event.
+   - *`not_shown`:* a camera without a health report for 7 days (or as long as short-term data is kept, if that is less) no longer shows its zones to viewers, so its earlier events are missing from their figures. For a viewer all its time is `not_shown`. This is decided from health reports alone. A camera that reports, with every zone masked or without zones, is judged like any other: the server cannot tell the two apart, and must not hint at it.
+   - *Before the first description* the ability to tell vehicles is taken from the stored events that this viewer may see, not from the days on the list, which would tell of others. Until descriptions cover the period, such an event can change a viewer's state there.
+   - *A forgotten node:* its cameras are left out completely. Once it is back, they are shown as if they had only been silent, without the time of the forget or of the return: the return is the receipt of whatever the node sent first, which may be an event in a zone that is not shown. So for a viewer the time in between is `silent`, while an operator sees that the camera was not expected.
+
+8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a report that the node made later has arrived, because the connection can drop in the middle of one. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
+   - *The first description of a camera* is a starting point, not a change. From then on `changes_from` counts.
+   - *Before that,* zones are `not_recorded`. Whether the camera could tell vehicles is taken from the stored vehicle events when the list is first made: `watched` from the day of the first to the day of the last, or up to the first description if that names vehicles. Other time is `not_recorded`. A description does not speak for the time before its own stamp, except that the first one does so for up to an hour, if the camera was first heard then: it describes itself hourly. Between two descriptions that disagree nobody knows when it changed, so that time is `not_recorded` for vehicles and `zone_not_reported` for a zone.
+   - *Why the audit log:* these are records about the install, like the pushes that already name zones there (`service.py:668-672`). It needs no migration and works on both backends. The list is one more row of `settings`, like `zone_reports_gone`. Older code ignores both, so `schema_version` stays 1 (ADR-0026).
+   - *Retention:* changes as the audit log, 365 days by default. Core keeps the cutoff of its last prune (`audit_from` in `settings`), because the oldest record left may be much newer than that; after a prune by an older version that record is the limit. The present setup stays in the list, so it is not lost when its record is pruned.
+   - *Deletion:* neither is deleted by range. They hold no shape, no event and no time of activity.
+   - *Masks:* a masked zone is missing from the description, as it is on the operators' map today. The record says "no longer reported", never "masked".
+
+9. *Lost events.* Core knows how many a node lost and when it heard so, not which hours. Operators get a note beside the figure, and then not the sentence that no gap is known. It changes no state.
+
+10. *One snapshot.* Counts and coverage are read in one database snapshot. Otherwise a backlog that lands between the two reads would make a period `watched` whose events were not counted.
+
+**The answer.** An added `coverage` object. No existing field changes its type.
+```json
+{"since": "2026-12-16T23:00:00Z", "until": "2026-12-23T11:00:00Z", "state": "partly",
+ "length_s": 561600, "watched_s": 540000, "not_watched_s": 12000, "unknown_s": 9600, "some_s": 540000,
+ "now": "watched", "may_change": false, "known_from": null, "changes_from": "2026-12-20T08:00:00Z",
+ "gaps": [{"from": "2026-12-22T10:00:00Z", "to": "2026-12-22T12:40:00Z", "state": "unknown",
+           "reason": "deleted", "sensors": [{"node_id": "porch", "sensor_id": "porch-front"}]},
+          {"from": "2026-12-19T01:10:00Z", "to": "2026-12-19T04:30:00Z", "state": "not_watched",
+           "reason": "silent", "sensors": [{"node_id": "porch", "sensor_id": "porch-front"}]}],
+ "gaps_more": 0,
+ "sensors": [{"node_id": "porch", "sensor_id": "porch-front", "state": "partly", "length_s": 561600,
+              "watched_s": 540000, "not_watched_s": 12000, "unknown_s": 9600}],
+ "changes": [{"at": "2026-12-21T09:02:11Z", "after": "2026-12-21T08:40:02Z", "node_id": "porch",
+              "sensor_id": "porch-front", "what": "zone_shape", "zone": "Porch"}],
+ "losses": [], "rule": "..."}
+```
+- `state` is `watched`, `partly`, `not_watched` or `unknown`: the one state of the whole period, else `partly`. The three times add up to `length_s`. `until` is never later than now. `now` is null for a period that is over, and `known_from` and `changes_from` are null if the whole period is covered. `gaps` holds the newest 100, newest first; sensors with the same start, end and reason share one, so with several cameras they can overlap. `losses` holds `{node_id, lost, damaged}`.
+- `what` is one of `first_report`, `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`.
+- `/api/summary` adds `coverage.days` and `coverage.weeks` (by the keys of the counts: state, the times, and `over`: false for one still running), `coverage.zones` (by name) and `coverage.hour_of_week` (7 by 24: `watched_s` and `length_s`). The object covers every figure in that answer that is made from camera events, also stays, visits and occupancy.
+- `arrivals_by_day` keeps its integers. Both run up to today. `incomplete_days` holds the days left out by the rule in 2, and today, also after the last event.
+
+**The export.** By default the nine CSV columns (`apps/api/signalweave_api/exporting.py:15`) and the JSON lines stay as they are, and the header `X-SignalWeave-Coverage: partly; watched_s=...; length_s=...` is always sent. With `coverage=rows` the file begins with rows in the same nine columns, so an empty export still says that nobody was watching. The dashboard has a box beside its export buttons, "Begin the file with rows that say when nobody was watching", ticked at first. After saving, the page says how many events and how many such rows the file holds.
+
+| time_utc | time_local | event_type | node_id | sensor_id | zone | data | confidence | metadata |
+|---|---|---|---|---|---|---|---|---|
+| start of the period | same, local | `coverage.summary` | | | | `coverage` | | `until`, `timezone`, the filters, `state`, the times, `known_from`, `changes_from`, `rule` |
+| start of the gap | same, local | `coverage.gap` | node | sensor | | `coverage` | | `until`, `state`, `reason` |
+| time of the change | same, local | `coverage.change` | node | sensor | zone | `coverage` | | `what`, `after` |
+
+JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, `sensor_id`, `zone` and `metadata`. They have no `event_id` and no `provenance`, and are not events. No event type begins with `coverage.`. All gaps are written, not only 100.
+
+**Words on the dashboard** (fixed texts, chosen by reason; colour is never the only sign):
+
+| Case | Text |
+|---|---|
+| Watched | "No gap over 15 minutes known." |
+| Watched, but the node reported losses (operators) | "No gap over 15 minutes known, but porch lost 40 events. The real number may be higher." |
+| Partly | "Not watched for 3 h 20 min: porch-front sent no reports. The real number may be higher." |
+| `failed` | "porch-front reported a fault from 02:10 to 05:30. Counts from then may be missing." |
+| Count 0, every camera `not_watched` | "–" and "Not known: no camera was watching." |
+| Count 0, otherwise nothing `watched` | "–" and the text of the reason |
+| `not_heard` | "Nothing more heard from porch-front since 14:05. What it counted may still arrive." |
+| `expired` | "Not known before 24 September: records from then are no longer kept." |
+| `deleted` | "Not known from ... to ...: data from then was deleted." |
+| `refused` | "Not known for 21 December: events of porch-front were refused. The node and the server may have different versions." |
+| `clock` | "Not certain from ... to ...: the clock of porch was wrong or could not be checked." |
+| `not_recorded` | "Not known before 16 December: it was not recorded yet what porch-front could detect." |
+| `other` (viewers) | "Not certain from ... to ...." |
+| Long silence (admins) | "old-cam has sent nothing since 3 October. If it was removed, say so here." with a button |
+| Change (operators) | "The zone Porch was redrawn on 21 December at 10:02. Counts before and after are not comparable." |
+| Always (viewers) | "The figures cover what this account may see. Changes to zones are shown to operators only." |
+| Empty history | "No events match, and porch-front was not watching from 02:10 to 05:30." |
+
+**What it cannot say.**
+- That the picture was usable: a frozen, covered or moved camera reports itself healthy (roadmap item 5).
+- That a detector's model, threshold or frame rate changed: the node does not report them, and a new metadata key would make an older core refuse the whole description (`packages/event-schema/signalweave_events/privacy.py:197-199`).
+- That a clock was wrong by less than 5 minutes; that it was set wrong in the middle of a run that began live; or that a node booted offline with a clock that was less than 15 minutes behind.
+- Which hours lost events belong to.
+- That two installs share a node id: the reports of one hide the death of the other. The needs-attention list shows that conflict while it lasts (ADR-0016), and the counts of both are mixed anyway.
+- That a camera which cannot write its preview picture still counts: it reports a fault (`adapters/vision/signalweave_adapter_vision/camera.py:354`), so it reads as `failed`. That errs towards "not known".
+- That a plugin asked for its events to be kept for less time than their type allows. No adapter in this repository does so for camera events.
+- For a viewer, about 2 hours after a camera returns from a long absence: its zones are not shown yet, so its events are still missing.
+- A refused event that is not a valid event at all, because its node and sensor cannot be trusted.
+- That a camera which an admin removed is back, if its clock is behind the date of its removal and never put right: its reports look like a backlog from before that date. Its counts land in that time as well. It is expected again from the first report with a right clock.
+- That a node was down for up to 15 minutes before a fault, as long as the fault lasts: only the report that ends it tells whether a new run had begun.
+- After a repeated deletion that no longer finds anything: a deletion that removed nothing is ignored (not for viewers, see 7).
+- That a node was forgotten and came back while an older version of core ran, if both happened before the newer one looked again: its cameras count as expected, and so as missing, in that time.
+- That an event was deleted after a backup, if it was stamped before the backup but arrived after it: once the backup is restored, that time still reads as watched.
+- What was stored before a sweep under a shorter "long" retention, once that setting is long again: the sweep's record does not say whether a fault was among what it took, so that time reads as `expired`.
+- A clock that is wrong for days while single reports seem to come live is judged by the reports of about five days around the period, not by all that are stored. So an hour that was sent late, after such a clock was put right, can read as "not known" when it is asked for alone, and as watched in a longer period. If no report at all came live, all of that camera's reports are read, as for the longest period.
+- A message that was sent (ADR-0028) is not corrected when a backlog arrives. `/api/events` and `/api/presence` answer with a bare list, which has no room for the object.
+
+**Rejected.** *A table of coverage per hour:* faster, but every late event, deletion and sweep would have to correct it. *Ending a camera by itself after some days of silence:* a dead camera would drop out of the total and make it look complete, which is the fault this removes. *Deriving zones from the events in them:* a quiet zone would seem not to exist, and it would bring back masked ones. *The 24-hour strip as the source:* it goes by time of receipt, so a delivered backlog stays silent there. *Marking silence as `not_watched` at once:* the node may be watching and unable to send. *A second file for the coverage of an export:* it gets lost.
+
+**Tried.** On 2026-12-23, throwaway scripts with synthetic reports, SQLite, a machine under heavy load (load average about 25 to 33).
+- *The rules for runs and clocks:* a power cut followed by a boot with an old clock gave `unknown` for the powered-off time and for the offline run; a restart during an outage with a right clock and an ordinary backlog stayed `watched`; twelve starts 5 minutes apart gave 0 watched; a clock 3 hours behind and one 10 minutes ahead gave `unknown`; one 3 minutes ahead for 30 days stayed `watched`; one restart cost 3 minutes.
+- *Reading:* a file of 1.35 GB with 4 cameras, 365 days, 420,480 health reports and 700,800 camera events, warm cache, median of 5. With the new index, which begins with the event type, 90 days took 0.16 to 0.17 s and a year 0.65 s. Today's query took 0.16 s and 0.74 s. Without an index of its own the new read took 0.82 s and 1.81 s. An index beginning with node and sensor was not chosen by SQLite. The new index took 38 MB, the one it replaces 36 MB, and 7 s to build.
+- *Not measured:* a Pi, a cold cache, PostgreSQL, a whole summary. *Not tried:* HTTP routes, a browser, Home Assistant, a real clock fault.
+
+**Tests it needs.** See the plan: each row of the table of states, each old false zero, a camera dead for 91 days, a viewer who must not be able to tell a mask from a removed zone or from none, both clock changes, a deletion during a request, and that all consumers give the same state for the same period.
+
+**Cost of reversing.** Low for the function and the fields. The setup records stay in the audit log until they expire, and the list is one row that older code ignores. Learning starts to leave out more hours than before, so some typical values may show "learning" again.

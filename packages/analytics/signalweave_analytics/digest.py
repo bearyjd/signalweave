@@ -1,7 +1,7 @@
 """The daily digest and the hour-by-hour check behind it: pure functions over event dicts, fixed-template texts only.
 
 The last `hours` complete local hours are each compared with the same hour of the week on earlier days (median and
-MAD of the arrivals, as `detect_anomalies` does for days). An hour in which a camera was down or silent (spans.RULE)
+MAD of the arrivals, as `detect_anomalies` does for days). An hour that was not watched throughout (spans.RULE)
 is `incomplete`: it is never called unusual and never enters another hour's history. No delivery: this only computes.
 """
 from __future__ import annotations
@@ -9,13 +9,24 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from statistics import median
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping, Sequence
 
 from signalweave_events import format_ts, parse_ts
 
 from .metrics import dwell_durations
 from .progress import DETECTOR_COMMAND
-from .spans import HOUR, RULE, Spans, local_hour_span
+from .spans import (
+    HOUR,
+    LEFT_OUT_RULE,
+    RULE,
+    WATCHED,
+    SiteStretch,
+    Spans,
+    Stretch,
+    local_hour_span,
+    over,
+    unwatched,
+)
 
 Ev = dict[str, Any]
 ARRIVAL = "vision.vehicle.entered"
@@ -69,7 +80,7 @@ def judge(value: int, history: list[int], threshold: float) -> dict[str, Any]:
 def hour_report(events: list[Ev], tz: tzinfo, *, start: datetime, hours: int, spans: Spans, first_day: date | None,
                 min_days: int = 3, threshold: float = 3.5) -> list[dict[str, Any]]:
     """One entry per hour from `start` (a local hour start, UTC): its arrivals and a verdict: `incomplete`
-    (data missing, not judged), `insufficient_data` (fewer than `min_days` earlier same-weekday days), or
+    (touches `spans`, so not judged), `insufficient_data` (fewer than `min_days` earlier same-weekday days), or
     `normal`, `unusual_high`, `unusual_low` with the expected range."""
     per = hour_counts(events, tz)
     window: Counter[int] = Counter()
@@ -105,51 +116,60 @@ def hour_report(events: list[Ev], tz: tzinfo, *, start: datetime, hours: int, sp
     return out
 
 
-def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, outage_list: list[tuple], first_day: date | None,
-                 hours: int = 24, min_days: int = 3, threshold: float = 3.5) -> dict[str, Any]:
-    """The summary of the last `hours` complete local hours. `events`: vision events (and the camera heartbeats,
-    which are ignored here) from at least the history window; `outage_list`: `metrics.outages()`."""
+def _no_gap(losses: Sequence[Mapping[str, Any]]) -> str:
+    """`losses`: {node_id, lost, damaged}, as operators are given them. Which hours they belong to is not known."""
+    if not losses:
+        return "No gap over 15 minutes known."
+    said = ", ".join(f"{x['node_id']} lost {x['lost']} events" if x["lost"] else
+                     f"the store of {x['node_id']} was damaged" for x in losses)
+    return f"No gap over 15 minutes known, but {said}. The real number may be higher."
+
+
+def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, site: Sequence[SiteStretch],
+                 sensors: Mapping[tuple[str, str], Sequence[Stretch]], first_day: date | None,
+                 losses: Sequence[Mapping[str, Any]] = (), hours: int = 24, min_days: int = 3,
+                 threshold: float = 3.5) -> dict[str, Any]:
+    """The summary of the last `hours` complete local hours. `events`: vision events from at least the history window;
+    `site` and `sensors` ((node, sensor) -> stretches): what was watched in that time, all together and each."""
     end = hour_floor(now, tz)
     start = end - hours * HOUR
-    spans = Spans((a, min(b, now)) for _, _, a, b in outage_list)
-    report = hour_report(events, tz, start=start, hours=hours, spans=spans, first_day=first_day,
+    report = hour_report(events, tz, start=start, hours=hours, spans=unwatched(site), first_day=first_day,
                          min_days=min_days, threshold=threshold)
     counts = Counter(h["status"] for h in report)
     vision = [e for e in events if e["event_type"].startswith("vision.") and start <= parse_ts(e["timestamp"]) < end]
     dwell = dwell_durations(vision)
+    each_hour = [(k, start + k * HOUR, start + (k + 1) * HOUR) for k in range(hours)]
     gaps = []
-    for sid in sorted({(n or "", s) for n, s, _, _ in outage_list}):
-        mine = Spans((a, min(b, now)) for n, s, a, b in outage_list if (n or "", s) == sid)
-        bad = sum(mine.hits(start + k * HOUR, start + (k + 1) * HOUR) for k in range(hours))
+    for (node, sensor), stretches in sorted(sensors.items()):
+        mine = Spans((s.start, s.end) for s in stretches if s.state != WATCHED)
+        bad = sum(mine.hits(a, b) for _, a, b in each_hour)
         if bad:
-            gaps.append({"node_id": sid[0], "sensor_id": sid[1], "incomplete_hours": bad,
+            gaps.append({"node_id": node, "sensor_id": sensor, "incomplete_hours": bad,
                          "minutes": round(sum((b - a).total_seconds() for a, b in mine.clipped(start, end)) / 60)})
     arrivals = sum(h["count"] for h in report)
-    reported = {int((parse_ts(e["timestamp"]) - start) // HOUR) for e in events
-                if e["event_type"] == "sensor.health" and e["sensor_id"].endswith("-cam")
-                and e["metadata"].get("state") in ("ok", "recovered") and start <= parse_ts(e["timestamp"]) < end}
+    watched_hours = sum(t.some > timedelta(0) for t in over(site, each_hour).values())
     unusual = [h for h in report if h["status"].startswith("unusual")]
     high = sum(h["status"] == "unusual_high" for h in unusual)
-    lines = [f"Arrivals: {arrivals} in the {hours} hours from {moment(start, tz)} to {moment(end, tz)}."]
+    period = f"the {hours} hours from {moment(start, tz)} to {moment(end, tz)}"
+    lines = [f"Arrivals: {arrivals} in {period}." if arrivals or watched_hours else
+             f"Arrivals: not known for {period}: no camera is known to have been watching."]
     lines.append(f"Typical stay: {round(median(dwell) / 60, 1)} minutes over {len(dwell)} visits." if dwell
                  else "Typical stay: no completed visit to time.")
     lines.append("Unusual hours: none." if not unusual else
                  f"Unusual hours: {len(unusual)} ({high} busier, {len(unusual) - high} quieter than usual).")
-    lines.append(f"Hours not judged because a camera was down or silent: {counts['incomplete']}. "
-                 "They are left out of the typical values." if counts["incomplete"]
-                 else f"Camera heartbeats seen in {len(reported)} of {hours} hours." if reported
-                 else "No camera reports seen, so missing data could not be checked.")
+    lines.append(f"Hours not judged because not every camera is known to have been watching: {counts['incomplete']}. "
+                 "They are left out of the typical values." if counts["incomplete"] else _no_gap(losses))
     if counts["insufficient_data"]:
         lines.append(f"Hours with too little history to judge: {counts['insufficient_data']}.")
     if gaps:
         lines.append("Sensors with gaps: " + ", ".join(f"{g['node_id']}/{g['sensor_id']} ({g['minutes']} min)"
                                                        for g in gaps) + ".")
     return {"window": {"start": format_ts(start), "end": format_ts(end), "hours": hours, "timezone": str(tz)},
-            "arrivals": arrivals, "camera_report_hours": len(reported),
+            "arrivals": arrivals, "camera_report_hours": watched_hours,
             "visits": len(dwell), "dwell_median_s": median(dwell) if dwell else None,
             "hours": report, "counts": {k: counts[k] for k in
                                         ("normal", "unusual_high", "unusual_low", "incomplete", "insufficient_data")},
-            "unusual": unusual, "gaps": gaps, "rule": RULE, "lines": lines}
+            "unusual": unusual, "gaps": gaps, "rule": f"{RULE} {LEFT_OUT_RULE}", "lines": lines}
 
 
 NOT_MEASURED = ("not measured: the camera reports motion only, so no arrivals are counted. "
@@ -166,5 +186,5 @@ def not_measured_digest(tz: tzinfo, *, now: datetime, hours: int = 24) -> dict[s
     return {"window": {"start": format_ts(start), "end": format_ts(end), "hours": hours, "timezone": str(tz)},
             "arrivals": None, "camera_report_hours": 0, "visits": 0, "dwell_median_s": None, "hours": rows,
             "counts": {k: 0 for k in ("normal", "unusual_high", "unusual_low", "incomplete", "insufficient_data")},
-            "unusual": [], "gaps": [], "rule": RULE,
+            "unusual": [], "gaps": [], "rule": f"{RULE} {LEFT_OUT_RULE}",
             "lines": [f"Arrivals, typical stay and unusual hours: {NOT_MEASURED}"]}

@@ -93,6 +93,10 @@ def test_the_fortnight_ends_at_the_newest_day_and_the_site_must_still_be_reporti
     assert status(s, today=LAST + timedelta(days=MAX_STALE_DAYS)) == "drift"
     assert status(s, today=LAST + timedelta(days=MAX_STALE_DAYS + 1)) == "not_enough_data"
     assert status(s, today=LAST) == "drift"
+    # the days go on to today whether anybody was watching or not, so the newest one that can be used decides
+    dead = {(LAST - timedelta(days=i)).isoformat() for i in range(2)}
+    assert status(s, dead, today=LAST) == "drift"
+    assert status(s, dead, today=LAST + timedelta(days=1)) == "not_enough_data"
     # today's partial count is in the data but in `skip`
     more = {**s, (LAST + timedelta(days=1)).isoformat(): 1}
     assert status(more, {(LAST + timedelta(days=1)).isoformat()}) == "drift"
@@ -100,7 +104,10 @@ def test_the_fortnight_ends_at_the_newest_day_and_the_site_must_still_be_reporti
     assert status(s, {d for d in s}) == "not_enough_data"
 
 
-def test_the_text_is_the_fixed_sentence_with_two_numbers():
+def test_the_text_is_the_fixed_sentence_with_three_numbers():
     r = baseline_drift(flat(10, 25))
     assert r == {"status": "drift", "direction": "higher", "expected": 140 * 2 // 2 * 1, "actual": 350,
-                 "text": TEXT.format(actual=350, expected=140), "fix": FIX}
+                 "text": TEXT.format(days=14, actual=350, expected=140), "fix": FIX}
+    gap = {LAST.isoformat(), (LAST - timedelta(days=8)).isoformat()}
+    text = baseline_drift(flat(10, 25), gap)["text"]
+    assert "on the 12 days without a gap in the last two weeks 300 arrivals" in text

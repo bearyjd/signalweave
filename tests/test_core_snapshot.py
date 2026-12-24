@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 from signalweave_api.auth import AuthStore
-from signalweave_core import CoreService, privacy_surface
-from signalweave_events import make_event
+from signalweave_core import CoreService, cameras, privacy_surface
+from signalweave_core.coverage import Scope, coverage
+from signalweave_events import format_ts, make_event, parse_ts
 
 pytestmark = pytest.mark.sqlite_only(reason="SQLite offline file operations")
 NOW = datetime(2026, 1, 6, tzinfo=timezone.utc)
@@ -788,6 +789,31 @@ def test_carry_adds_what_was_stored_since_with_its_receipt_time(files, tmp_path)
         "restore.carried", '{"events": 3, "refused": 0}')
     core.close()
     assert run("carry", source, restored).stdout.startswith("0 events carried over")  # again adds nothing
+
+
+def test_carry_says_from_when_to_when_counts_are_missing_if_there_were_deletions(files, tmp_path):
+    """The record of a deletion since the snapshot is not taken over, so the counts of that time must not pass for
+    complete (ADR-0029)."""
+    mod, source, target = files
+    restored = two_states(mod, source, target, tmp_path)
+    core = CoreService(str(source), node_rate=0)
+    for minutes in range(0, 180, 5):
+        e = make_event(event_type="sensor.health", when=NOW + timedelta(minutes=minutes), sensor_id="porch-cam",
+                       node_id="pi", adapter="edge", synthetic=False, metadata={"state": "ok"})
+        assert core.ingest(json.dumps(e.to_dict()), NOW + timedelta(minutes=minutes)) == "accepted"
+    core.audit(NOW + timedelta(minutes=170), "data.deleted", {
+        "by": "ann", "since": format_ts(NOW + timedelta(minutes=30)), "until": format_ts(NOW + timedelta(minutes=60)),
+        "prefix": "vision.", "removed": 4})
+    core.close()
+    assert run("carry", source, restored).returncode == 0
+    core = CoreService(str(restored))
+    (detail,) = core.db.execute("SELECT detail FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+    d = json.loads(detail)
+    assert parse_ts(d["since"]) <= NOW + timedelta(minutes=30) and parse_ts(d["until"]) == NOW + timedelta(minutes=175)
+    cameras.update(core, NOW + timedelta(minutes=180))
+    got = coverage(core, NOW, NOW + timedelta(minutes=175), NOW + timedelta(minutes=175), Scope(("vision.person.",)))
+    assert [(s.state, s.missing[0][2]) for s in got.site] == [("unknown", "deleted")]
+    core.close()
 
 
 @pytest.fixture

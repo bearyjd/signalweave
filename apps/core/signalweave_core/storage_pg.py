@@ -255,7 +255,6 @@ class PgStorage:
     insert_event_sql = "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING"
     upsert_setting_sql = "INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
     greatest = "GREATEST"
-    like_op = "ILIKE"
     rollup_from_events = ROLLUP_FROM_EVENTS
     rain_by_bucket_sql = RAIN_BY_BUCKET
 

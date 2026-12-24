@@ -1,0 +1,622 @@
+"""Was anybody watching? The one answer for every count (ADR-0029).
+
+`coverage` says for a period and a set of cameras in which time they were watched, in which not, and in which that is
+not known, with the reason. It is worked out from what is stored each time, so a late backlog, a deletion or an expiry
+needs no correction. What the health reports say comes from `spans.replay`. Laid over that is what core knows besides:
+which cameras there were and what they could see (`cameras.py`), and which data is gone or was refused.
+
+Every rule for viewers is applied here, so that no caller can forget one. Nothing in a viewer's answer depends on which
+zones a camera named earlier, on an event of a zone that is not shown, or on what a node says of itself.
+"""
+from __future__ import annotations
+
+import json
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Hashable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from functools import cached_property
+from typing import Any, NamedTuple
+
+from signalweave_analytics.spans import (
+    GAP,
+    NOT_WATCHED,
+    RULE,
+    UNKNOWN,
+    Report,
+    SiteStretch,
+    Spans,
+    Stretch,
+    Times,
+    combine,
+    joined,
+    lay_over,
+    left_out,
+    over,
+    replay,
+    unwatched,
+)
+from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import EVENT_TYPES, redact
+
+from . import cameras, storagewatch
+from .cameras import LIVE, named
+from .problems import readable_from
+from .service import RETENTION_CAP, CoreService, _in_zones, sort_key
+
+Key = tuple[str, str]  # (node, sensor), as the audit log names them
+Span = tuple[datetime, datetime]
+FIRST, LAST = (at.replace(tzinfo=timezone.utc) for at in (datetime.min, datetime.max))
+DAY = timedelta(days=1)
+DUE = timedelta(hours=1)  # a sensor describes itself this often
+STRONG = ("expired", "deleted", "refused", "clock")  # these come before every other reason
+FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown")
+VEHICLE = ("vision.vehicle.entered", "vision.vehicle.exited")
+
+
+@dataclass(frozen=True)
+class Scope:
+    """What a figure is made of."""
+    types: tuple[str, ...]  # event types, or prefixes of them, that are counted
+    sensors: tuple[Key, ...] | None = None  # (node, sensor), such as radios; None: the cameras
+    zone: str | None = None
+    synthetic: bool | None = None  # only simulated, only real, or both
+    viewer_zones: tuple[tuple[str, str, str], ...] | None = None  # as `allowed()` has them; None: operator or admin
+
+
+class Gap(NamedTuple):
+    start: datetime
+    end: datetime
+    state: str
+    reason: str
+    sensors: tuple[Key, ...]  # those that share it; none if no camera is on the list for that time
+
+
+# -- stretches ----------------------------------------------------------------------------------------
+def _within(stretches: Iterable[Stretch], spans: Spans) -> list[Stretch]:
+    return [s._replace(start=a, end=b) for s in stretches for a, b in spans.clipped(s.start, s.end) if a < b]
+
+
+def _rest(*spans: Spans) -> Spans:
+    """All time that none of these covers."""
+    out, at = [], FIRST
+    for a, b in Spans(s for one in spans for s in one.spans).spans:
+        if at < a:
+            out.append((at, a))
+        at = max(at, b)
+    return Spans([*out, (at, LAST)] if at < LAST else out)
+
+
+def _say(stretches: list[Stretch], spans: Spans, state: str, reason: str,
+         instead_of: Callable[[str | None], bool]) -> list[Stretch]:
+    """`lay_over` only where the reason so far may be replaced."""
+    under = [s for s in stretches if instead_of(s.reason)]
+    return sorted([s for s in stretches if not instead_of(s.reason)] + lay_over(under, spans, reason, state),
+                  key=lambda s: s.start)
+
+
+# -- what the audit log says ----------------------------------------------------------------------------
+class _Deleted(NamedTuple):
+    at: datetime  # when; what came later is still there
+    start: datetime
+    end: datetime
+    sensor: str | None = None
+    zone: str | None = None
+    received: bool = False  # it also took what was received in that time
+    health: bool = False  # it could take health reports
+    simulated: bool = False  # only simulated events
+
+
+@dataclass
+class _Log:
+    deleted: list[_Deleted] = field(default_factory=list)
+    ended: dict[Key, list[Span]] = field(default_factory=dict)  # consent, in core's time
+    refused: dict[Key, set[str]] = field(default_factory=dict)  # UTC days
+
+
+def _read_log(core: CoreService, types: tuple[str, ...], viewer: bool) -> _Log:
+    """A deletion that removed nothing does not count, except for a viewer, to whom it would tell whether there was an
+    event, which may have been in a zone that is not shown."""
+    def counted(kind: str) -> bool:
+        return kind.startswith(types)
+
+    out = _Log()
+    ends: dict[Key, datetime] = {}
+    for at, kind, detail in core.db.execute(
+            "SELECT at, kind, detail FROM audit WHERE kind IN ('data.deleted', 'privacy.forgotten', 'consent.granted', "
+            "'consent.renewed', 'consent.cleared', 'consent.expired', 'restore.carried') OR "
+            "(substr(kind, 1, 7)='reject.' AND detail LIKE '%\"day\": %') ORDER BY id"):
+        d = json.loads(detail)
+        if kind == "data.deleted":
+            prefix = "" if isinstance(d["prefix"], bool) else d["prefix"]  # if it was no whole type, it may be any
+            health = ("sensor.health".startswith(prefix) and d.get("reports", True) and d.get("health", True))
+            if "types" in d:  # else the record is of an older version, or it was no known type
+                reached = any(map(counted, d["types"]))
+            else:
+                reached = counted(prefix) or any(t.startswith(prefix) for t in types)
+            if (d["removed"] or viewer) and (health or reached):
+                out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]), parse_ts(d["until"]), health=health,
+                                            simulated=bool(d.get("simulated_only"))))
+        elif kind == "privacy.forgotten":
+            if d["removed"] or viewer:
+                out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]) if d["since"] else FIRST,
+                                            parse_ts(d["until"]) if d["until"] else LAST,
+                                            d["sensor"], d["zone"], received=True))
+        elif kind == "restore.carried":
+            if "since" in d:  # the replaced database had records of deletions or refusals, which were not taken over
+                out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]), parse_ts(d["until"]), received=True,
+                                            health=True))
+        elif kind.startswith("reject."):
+            if "day" in d and counted(d["event_type"]):
+                out.refused.setdefault((d["node"], d["sensor"]), set()).add(d["day"])
+        else:
+            key, when = (d["node"], d["sensor"]), parse_ts(at)
+            spans = out.ended.setdefault(key, [])
+            if kind == "consent.expired":  # core refuses from the deadline on, and notes it a little later
+                spans.append((min(when, ends.get(key, when)), LAST))
+            elif spans and spans[-1][1] == LAST:
+                spans[-1] = (spans[-1][0], when)
+            if "ends" in d:
+                ends[key] = parse_ts(d["ends"])
+    row = core.db.execute("SELECT value FROM settings WHERE key='consents'").fetchone()
+    for key, consent in json.loads(row[0]).items() if row else ():
+        spans = out.ended.setdefault(named(*key.split("/", 1)), [])
+        if consent["state"] == "expired" and not (spans and spans[-1][1] == LAST):  # its record was pruned
+            spans.append((parse_ts(consent["deadline"]), LAST))
+    return out
+
+
+def _dropped(core: CoreService, counted: Callable[[str], bool], since: datetime, refused: dict[Key, set[str]]) -> None:
+    """What the edge refused to send, which it reports with the sensor and the type."""
+    kind = core.storage.jtext("body", "metadata.dropped_event_type")
+    for node, sensor, day, dropped in core.db.execute(
+            f"SELECT DISTINCT node_id, sensor_id, substr(ts, 1, 10), {kind} FROM events "
+            "WHERE event_type='audit.privacy_drop' AND ts>=?", (format_ts(since)[:10],)):
+        if dropped and counted(dropped):
+            refused.setdefault(named(node, sensor), set()).add(day)
+
+
+# -- one sensor -----------------------------------------------------------------------------------------
+class _History:
+    """What a camera said of itself, from `began` on: before that nothing was recorded."""
+
+    def __init__(self, entry: dict, records: list[dict], pruned_to: datetime):
+        self.began, self.present = LAST, entry["setup"]
+        if not entry["described"]:
+            self.changes = []
+            return
+        # it does so within the hour, so the first description also speaks for the time since it was first heard
+        described, heard = parse_ts(entry["described"]), parse_ts(entry["expected"][0][0])
+        self.began = max(min(described, heard) if described - heard <= DUE else described, pruned_to)
+        self.changes = sorted(((parse_ts(r["after"]), parse_ts(r["at"]), r) for r in records
+                               if parse_ts(r["at"]) >= self.began), key=lambda c: c[1])
+
+    def when(self, test: Callable[[dict], bool | None]) -> tuple[Spans, Spans]:
+        """The time in which it is so, and that in which it is not. A change happened between two descriptions, and
+        nobody knows when: that time is in neither."""
+        found: dict[bool | None, list[Span]] = {True: [], False: [], None: []}
+        start = self.began
+        for after, at, new in self.changes:
+            was, now = test(new["was"]), test(new)
+            if was != now:
+                if start < after:
+                    found[was].append((start, after))
+                start = at
+        if start < LAST:
+            found[test(self.present)].append((start, LAST))
+        return Spans(found[True]), Spans(found[False])
+
+    @property
+    def first(self) -> dict | None:
+        return self.changes[0][2]["was"] if self.changes else self.present
+
+
+class _Sensor:
+    """One sensor with all that is needed to say what it saw of any zone."""
+
+    def __init__(self, key: Key, entry: dict | None, simulated: bool, expected: Spans, reports: list[Report]):
+        self.key, self.entry, self.simulated, self.expected = key, entry, simulated, expected
+        self.reports = sorted(reports, key=lambda r: r.stamp)
+        self.stamps = [r.stamp for r in self.reports]
+        self.arrived = sorted(reports, key=lambda r: r.received)
+        self.history: _History | None = None
+        self.can: tuple[Spans, Spans] | None = None  # when it could tell a vehicle, and when it could not
+        self.hidden = False  # from a viewer
+        self.said: list[Stretch] = []
+
+    def around(self, stamp: datetime) -> tuple[datetime | None, datetime | None]:
+        """The last report before, and the first from then on."""
+        i = bisect_left(self.stamps, stamp)
+        return self.stamps[i - 1] if i else None, self.stamps[i] if i < len(self.stamps) else None
+
+    def received_in(self, start: datetime, end: datetime) -> list[Span]:
+        """The time stamped otherwise of which events came between these two instants, as the health reports that came
+        then show. Events come in order, so those from before a report that was held back came no earlier than it."""
+        out = []
+        i = bisect_left(self.arrived, start, key=lambda r: r.received)
+        near = self.arrived[max(0, i - 1):i + 1]
+        if len(near) == 2 and near[1].received >= end and near[1].received - near[1].stamp > LIVE and (
+                near[0].received - near[0].stamp > LIVE or near[1].received - end <= LIVE):
+            out.append((near[0].stamp, near[1].stamp))  # it fell between two reports of a backlog, or into its start
+        for i, r in enumerate(self.reports):
+            if start <= r.received < end and not start <= r.stamp < end:
+                late = i and r.received - r.stamp > LIVE
+                out.append((self.stamps[i - 1] if late else r.stamp,
+                            self.stamps[i + 1] if i + 1 < len(self.stamps) else max(r.stamp, end)))
+        return out
+
+    def _gone(self, d: _Deleted) -> list[Span]:
+        start, end = d.start, min(d.end, d.at)
+        if d.end > d.at:  # what it had sent may be ahead (a real clock by `LIVE`), but not of its next report
+            stamps = [r.stamp for r in self.reports if r.received >= d.at and (self.simulated or r.stamp >= d.at)]
+            end = min([d.end, *stamps, *([] if self.simulated else [d.at + LIVE])])
+        if d.health:  # the reports at its edges may have been followed by one that is gone
+            before, after = self.around(start)[0], self.around(end)[1]
+            start = before if before and start - before <= GAP else start
+            end = after if after and after - end <= GAP else end
+        return [(start, end), *(self.received_in(d.start, min(d.end, d.at)) if d.received else ())]
+
+    def lay_known(self, log: _Log, zone: str | None, viewer: bool, zones: Iterable[tuple[str, str, str]]) -> Spans:
+        """The time of which counted events were deleted."""
+        out: list[Span] = []
+        for d in log.deleted:
+            if d.simulated and not self.simulated or d.sensor and d.sensor != self.key[1]:
+                continue
+            spans = self._gone(d)
+            if d.zone:
+                if zone is not None and zone != d.zone:
+                    continue
+                if viewer:
+                    if not any((named(n, s), z) == (self.key, d.zone) for n, s, z in zones):
+                        continue  # no figure for a viewer has events of it
+                elif self.history and not self.history.when(lambda setup, z=d.zone: z in setup["zones"])[0].spans:
+                    spans = [(a, min(b, self.history.began)) for a, b in spans if a < self.history.began]
+            out += spans
+        return Spans(out)
+
+
+# -- the answer -------------------------------------------------------------------------------------------
+@dataclass
+class Coverage:
+    since: datetime
+    until: datetime
+    now: datetime
+    site: list[SiteStretch]
+    sensors: dict[Key, list[Stretch]]  # only the time in which each was expected
+    changes: list[dict[str, Any]]  # newest first
+    losses: list[dict[str, Any]]
+    known_from: datetime | None  # None: the records of the whole period are still stored
+    counted_from: datetime  # the same, never rounded: for the counts, and not to be shown
+    changes_from: datetime | None  # None: the setup is known for the whole period, or this is for a viewer
+    may_change: bool
+    _zone_names: tuple[str, ...] | None
+    _of_zone: Callable[[str], list[SiteStretch]]
+
+    def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
+        return over(self.site, periods)
+
+    def left_out(self, periods: Iterable[tuple[Hashable, datetime, datetime]], *, days: bool = False) -> set[Hashable]:
+        """The hours (or days) that must not be learned from or judged."""
+        return left_out(self.site, periods, days=days)
+
+    def spans(self) -> Spans:
+        """The time that was not watched or is not known, for the detectors: also all time outside the period."""
+        return unwatched(self.site)
+
+    @cached_property
+    def zones(self) -> dict[str, list[SiteStretch]] | None:
+        """The same as `site` for each zone that a camera names or named; None for a viewer."""
+        return None if self._zone_names is None else {zone: self._of_zone(zone) for zone in self._zone_names}
+
+    @cached_property
+    def times(self) -> Times:
+        return self.over([("all", self.since, self.until)])["all"]
+
+    @property
+    def state_now(self) -> str | None:
+        """None if the period is over."""
+        return self.site[-1].state if self.site and self.until >= self.now else None
+
+    @cached_property
+    def gaps(self) -> list[Gap]:
+        """Newest first. Sensors with the same gap share one."""
+        same: dict[tuple, list[Key]] = {}
+        for key, stretches in self.sensors.items():
+            for s in stretches:
+                if s.reason:
+                    same.setdefault(tuple(s), []).append(key)
+        for gap in joined(Stretch(s.start, s.end, state, reason) for s in self.site
+                          for sensor, state, reason in s.missing if sensor is None):
+            same.setdefault(tuple(gap), [])
+        return [Gap(*what, tuple(sorted(same[what]))) for what in sorted(same, reverse=True)]
+
+    def as_json(self, limit: int | None = 100) -> dict[str, Any]:
+        def times(t: Times) -> dict[str, Any]:
+            return {"state": t.state, **t.seconds()}
+
+        def sensor(key: Key) -> dict[str, str]:
+            return {"node_id": key[0], "sensor_id": key[1]}
+
+        rows = []
+        for key, stretches in sorted(self.sensors.items()):
+            t = times(over(stretches, [("all", self.since, self.until)])["all"])
+            del t["some_s"]
+            rows.append({**sensor(key), **t})
+        gaps = self.gaps if limit is None else self.gaps[:limit]
+        return {"since": format_ts(self.since), "until": format_ts(self.until), **times(self.times),
+                "now": self.state_now, "may_change": self.may_change,
+                "known_from": self.known_from and format_ts(self.known_from),
+                "changes_from": self.changes_from and format_ts(self.changes_from),
+                "gaps": [{"from": format_ts(g.start), "to": format_ts(g.end), "state": g.state, "reason": g.reason,
+                          "sensors": [sensor(key) for key in g.sensors]} for g in gaps],
+                "gaps_more": len(self.gaps) - len(gaps), "sensors": rows, "changes": self.changes,
+                "losses": self.losses, "rule": RULE}
+
+
+def coverage(core: CoreService, since: datetime, until: datetime, now: datetime, scope: Scope) -> Coverage:
+    """See the module. `now` is the time that the counts go by. Call it within `core.snapshot()` together with the
+    counts it is for, or a backlog that lands in between makes time watched whose events were not counted."""
+    with core.snapshot():
+        return _Reader(core, since, max(since, min(until, now)), now, scope).read()
+
+
+class _Reader:
+    def __init__(self, core: CoreService, since: datetime, until: datetime, now: datetime, scope: Scope):
+        self.core, self.since, self.until, self.now, self.scope = core, since, until, now, scope
+        self.viewer = scope.viewer_zones is not None
+        self.names: dict[Key, Key] = {named(*pair): pair for pair in core._sensors()}
+        self.listed = cameras.load(core)
+        self.found: dict[Key, _Sensor] = {}
+
+    def counted(self, event_type: str) -> bool:
+        return event_type.startswith(self.scope.types)
+
+    def _stored_from(self) -> tuple[datetime, datetime, datetime]:
+        """From when on every health report, and also every counted event, is still stored, as they may be told; and the
+        second as it is."""
+        # asked for a little more than the period, to tell a limit at its start from none
+        health, short = readable_from(self.core, self.since - GAP, self.now)
+        kept = {RETENTION_CAP.get(t, "standard") for t in {*EVENT_TYPES, *RETENTION_CAP} if self.counted(t)}
+        both = short if kept & {"short", "ephemeral"} else health
+        if "ephemeral" in kept:
+            both = max(both, self.now - timedelta(days=self.core.retention.days["ephemeral"]))
+        exact = both
+        if self.viewer:  # it may be a time of receipt: from the next full hour on
+            health, both = (at if at <= self.since - GAP else max(at, min(self.now, cameras._hour(at) + DUE))
+                            for at in (health, both))
+        return health, both, exact
+
+    # -- which sensors ----------------------------------------------------------------------------------
+    def _expected(self) -> dict[Key, tuple[dict | None, bool, Spans]]:
+        """(entry of the list, simulated, when it is expected) of each sensor the figure is made of."""
+        entries = {(e["node"], e["sensor"]): e for e in (self.listed or {"cameras": []})["cameras"]
+                   if not (self.viewer and e["forgotten"])}
+        if self.viewer:
+            entries = {key: e for key, e in ((key, self._for_viewer(key, e)) for key, e in entries.items()) if e}
+        when = {key: self._expected_in(e) for key, e in entries.items()}
+        if self.scope.sensors is None:
+            if self.scope.synthetic is None:  # simulated cameras stand in only while the site has no real one
+                real = Spans(s for key, e in entries.items() if not e["simulated"] for s in when[key].spans)
+                for key, e in entries.items():
+                    if e["simulated"]:
+                        when[key] = Spans(s for a, b in _rest(real).spans for s in when[key].clipped(a, b))
+            wanted = {key: (e, e["simulated"], when[key]) for key, e in entries.items()}
+        else:
+            wanted = {}
+            for key in {named(*pair) for pair in self.scope.sensors}:
+                if key in entries:
+                    wanted[key] = entries[key], entries[key]["simulated"], when[key]
+                elif not any(key == (e["node"], e["sensor"]) for e in (self.listed or {"cameras": []})["cameras"]):
+                    wanted[key] = None, *self._unlisted(key)
+        return {key: w for key, w in wanted.items() if self.scope.synthetic in (None, w[1])}
+
+    def _for_viewer(self, key: Key, entry: dict) -> dict | None:
+        """The list may know that it is a camera only from an event that the viewer is not shown."""
+        if entry["setup"] or key not in self.names:
+            return entry
+        kind = cameras.kind(self.core, *self.names[key], entry["simulated"], *_in_zones(self.scope.viewer_zones))
+        return None if kind == "other" else {**entry, "kind": kind}
+
+    def _expected_in(self, entry: dict) -> Spans:
+        """When a camera is expected. A viewer is not told when its node was forgotten or came back, because that is the
+        receipt of whatever it sent first: once it is back, it is as if it had only been silent."""
+        away = entry["away"] if self.viewer else []
+        return Spans((parse_ts(a), parse_ts(b) if b else LAST) for a, b in [*entry["expected"], *away])
+
+    def _unlisted(self, key: Key) -> tuple[bool, Spans]:
+        """A sensor that is no camera is on no list: it is expected from the first report that is stored."""
+        row = key in self.names and self.core.db.execute(
+            "SELECT ts, synthetic FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
+            "ORDER BY ts LIMIT 1", self.names[key]).fetchone()
+        if not row:
+            return bool(self.scope.synthetic), Spans([(FIRST, LAST)])
+        first = parse_ts(row[0])
+        return bool(row[1]), Spans([(first if first > self.health_from + GAP else FIRST, LAST)])
+
+    def _sensor(self, key: Key, entry: dict | None, simulated: bool, expected: Spans) -> _Sensor:
+        reports = self.core.health_reports(*self.names[key], self.since, self.until, synthetic=simulated) \
+            if key in self.names else []
+        s = _Sensor(key, entry, simulated, expected, reports)
+        s.hidden = self.viewer and entry is not None and not self._heard_lately(key)
+        said = replay(reports, self.since, self.until, self.now, judge_clock=not simulated)
+        if entry and reports:  # expected, and a report came since: what was sent before it has come as well
+            said = [t._replace(state=NOT_WATCHED, reason="silent") if t.reason == "not_heard" and t.end <= s.stamps[0]
+                    else t for t in said]
+        s.said = said
+        return s
+
+    def _heard_lately(self, key: Key) -> bool:
+        """After this long core no longer shows a viewer the zones of a camera (`AlertRules.zones_shown`)."""
+        row = key in self.names and self.core.db.execute(
+            "SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
+            "ORDER BY rowid DESC LIMIT 1", self.names[key]).fetchone()
+        days = min(cameras.ZONES_DAYS, self.core.retention.days["short"])
+        return bool(row) and parse_ts(row[0]) >= self.now - timedelta(days=days)
+
+    # -- what they could see ------------------------------------------------------------------------------
+    def _pruned_to(self) -> datetime:
+        """From when on no record of a setup can have been pruned."""
+        return self.core.audit_from() or FIRST
+
+    def _vehicle_days(self, s: _Sensor) -> list[str] | None:
+        """First and last day of the vehicle events from before the first description. A viewer's come from the events
+        that they may know of: the days on the list would tell of others."""
+        if not self.viewer:
+            return s.entry["vehicles_before"]
+        if s.key not in self.names or s.history.began <= max(self.since, s.expected.spans[0][0]):
+            return None
+        only, names = _in_zones(self.scope.viewer_zones)
+        first, last = self.core.db.execute(
+            f"SELECT MIN(ts), MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND synthetic={int(s.simulated)} "
+            f"AND event_type IN {VEHICLE} AND ts>=? AND ts<?{only}",
+            (*self.names[s.key], sort_key(format_ts(s.expected.spans[0][0])), sort_key(format_ts(s.history.began)),
+             *names)).fetchone()
+        return [first[:10], last[:10]] if first else None
+
+    def _vehicles(self, s: _Sensor) -> tuple[Spans, Spans]:
+        could, could_not = s.history.when(lambda setup: setup["vehicle_events"])
+        if days := self._vehicle_days(s):
+            first, last = (parse_ts(f"{day}T00:00:00Z") for day in days)
+            says = (s.history.first or {}).get("vehicle_events")
+            end = s.history.began if says else min(last + DAY, s.history.began)
+            could = Spans([*could.spans, *([(first, end)] if first < end else [])])
+        return could, could_not
+
+    @staticmethod
+    def _names_zone(s: _Sensor, zone: str) -> Spans:
+        return s.history.when(lambda setup: zone in setup["zones"])[0]
+
+    # -- one sensor, one zone or all ------------------------------------------------------------------------
+    def _stretches(self, s: _Sensor, zone: str | None) -> list[Stretch]:
+        out = s.said
+        if s.can:
+            could, could_not = s.can
+            out = _say(out, could_not, NOT_WATCHED, "motion_only", lambda why: why in (None, "not_heard"))
+            out = _say(out, _rest(could, could_not), UNKNOWN, "not_recorded", lambda why: why is None)
+        if zone is not None and s.history and not self.viewer:
+            before = Spans([(FIRST, s.history.began)])
+            out = _say(out, before, UNKNOWN, "not_recorded", lambda why: why is None)
+            out = _say(out, _rest(before, self._names_zone(s, zone)), UNKNOWN, "zone_not_reported",
+                       lambda why: why not in STRONG)
+        if s.entry and s.entry["kind"] == "unknown":  # it may be no camera at all
+            out = lay_over(out, Spans([(FIRST, LAST)]), "not_recorded")
+        ended = self.log.ended.get(s.key, [])
+        days = [parse_ts(f"{day}T00:00:00Z") for day in self.log.refused.get(s.key, ())]
+        out = lay_over(out, Spans([*ended, *(late for span in ended for late in s.received_in(*span)),
+                                   *((day, day + DAY) for day in days)]), "refused")
+        out = lay_over(out, s.lay_known(self.log, zone, self.viewer, self.scope.viewer_zones or ()), "deleted")
+        # what was sent just before the oldest report may have expired a moment ago
+        expired, first = self.known_from, s.around(self.known_from)[1]
+        if first and first - expired <= GAP:
+            expired = first
+        out = lay_over(out, Spans([(FIRST, expired)]), "expired")
+        if s.hidden:
+            out = lay_over(out, Spans([(FIRST, LAST)]), "not_shown")
+        if self.viewer:
+            out = [t if t.reason in (None, *FOR_VIEWERS) else t._replace(reason="other") for t in out]
+        return joined(_within(out, s.expected))
+
+    def _site(self, zone: str | None) -> tuple[list[SiteStretch], dict[Key, list[Stretch]]]:
+        there = self.found
+        if zone is not None and self.viewer:
+            shown = {named(n, s) for n, s, z in self.scope.viewer_zones if z == zone}
+            there = {key: s for key, s in there.items() if key in shown}
+        elif zone is not None:
+            there = {key: s for key, s in there.items() if s.history is None or self._names_zone(s, zone).spans}
+        parts = {key: self._stretches(s, zone) for key, s in there.items()}
+        if zone is not None and not self.viewer:
+            # a camera that no longer names the zone is missing only while no other one does
+            has = {key: Spans(x for a, b in self._names_zone(s, zone).spans for x in s.expected.clipped(a, b))
+                   for key, s in there.items() if s.history}
+            for key, mine in has.items():
+                others = Spans(x for other, spans in has.items() if other != key for x in spans.spans)
+                unnamed = _rest(mine, Spans([(FIRST, there[key].history.began)]))
+                away = Spans(x for a, b in others.spans for x in unnamed.clipped(a, b))
+                parts[key] = _within(parts[key], _rest(away))
+        parts = {key: stretches for key, stretches in parts.items() if stretches}
+        layers: dict[Key | None, Sequence[Stretch]] = dict(parts)
+        if self.scope.sensors is None and (self.listed is None or self.listed["full"]):
+            why = "other" if self.viewer else "not_recorded"  # there may be cameras that are not on the list
+            layers[None] = lay_over([Stretch(self.since, self.until, UNKNOWN, why)], Spans([(FIRST, self.known_from)]),
+                                    "expired") if self.since < self.until else []
+        site = combine(layers, self.since, self.until)
+        # without a camera, what expired is no less gone
+        site = [part for s in site for part in ([
+            s._replace(start=a, end=b, missing=((None, UNKNOWN, why),))
+            for a, b, why in ((s.start, min(s.end, self.known_from), "expired"),
+                              (max(s.start, self.known_from), s.end, "no_camera")) if a < b]
+            if s.missing == ((None, UNKNOWN, "no_camera"),) else [s])]
+        return site, parts
+
+    # -- all of it ------------------------------------------------------------------------------------------
+    def read(self) -> Coverage:
+        self.health_from, self.known_from, exact = self._stored_from()
+        self.log = _read_log(self.core, self.scope.types, self.viewer)
+        _dropped(self.core, self.counted, self.since, self.log.refused)
+        wanted, pruned_to = self._expected(), self._pruned_to()
+        records = cameras.setups(self.core, FIRST) if any(entry for entry, *_ in wanted.values()) else {}
+        for key, (entry, simulated, expected) in sorted(wanted.items()):
+            if not any(a < b for a, b in expected.clipped(self.since, self.until)):
+                continue
+            s = self.found[key] = self._sensor(key, entry, simulated, expected)
+            if entry:
+                s.history = _History(entry, records[key][0], pruned_to)
+                if any(t.startswith("vision.vehicle") for t in self.scope.types):
+                    s.can = self._vehicles(s)
+        zone = redact(self.scope.zone)[:64] if self.scope.zone is not None else None
+        site, parts = self._site(zone)
+        there = {key: self.found[key] for key in parts}
+        return Coverage(
+            self.since, self.until, self.now, site, parts, self._changes(there, zone), self._losses(there),
+            self.known_from if self.known_from > self.since else None, max(self.since, exact),
+            self._changes_from(there),
+            any(self._unsettled(s) for s in there.values()),
+            None if self.viewer else tuple(sorted({z for s in self.found.values() if s.history for setup in (
+                s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup for z in setup["zones"]})),
+            lambda name: self._site(name)[0])
+
+    def _unsettled(self, s: _Sensor) -> bool:
+        """Whether the node may still hold reports of the end of the period back."""
+        last = s.stamps[bisect_right(s.stamps, self.now) - 1] if s.stamps and s.stamps[0] <= self.now else FIRST
+        return not s.hidden and self.now - last > GAP and any(
+            a < b for a, b in s.expected.clipped(max(last, self.since), self.until))
+
+    def _changes_from(self, there: dict[Key, _Sensor]) -> datetime | None:
+        late = [s.history.began for s in there.values() if s.history
+                and s.history.began > max(self.since, s.expected.spans[0][0])]
+        return min(max(late), self.until) if late and not self.viewer else None
+
+    def _losses(self, there: dict[Key, _Sensor]) -> list[dict[str, Any]]:
+        nodes = {node for node, _ in there}
+        return [] if self.viewer else [{"node_id": x["node"], "lost": x["lost"], "damaged": x["damaged"]}
+                                       for x in storagewatch.recent_losses(self.core, self.now)
+                                       if redact(x["node"])[:64] in nodes]
+
+    def _changes(self, there: dict[Key, _Sensor], zone: str | None) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+
+        def add(s: _Sensor, at: str, what: str, after: str | None = None, name: str | None = None) -> None:
+            if self.since <= parse_ts(at) < self.until and (zone is None or name in (None, zone)):
+                out.append({"at": at, "after": after, "node_id": s.key[0], "sensor_id": s.key[1], "what": what,
+                            "zone": name})
+
+        for s in there.values():
+            for start, end in self._expected_in(s.entry).spans if s.entry else ():
+                add(s, format_ts(start), "first_report")
+                if end < LAST:
+                    add(s, format_ts(end), "removed")
+            for _, _, new in s.history.changes if s.history and not self.viewer else ():
+                was, when = new["was"], (new["at"], new["after"])
+                if any(was[k] != new[k] for k in ("vision_events", "vehicle_events")):
+                    add(s, when[0], "detector", when[1])
+                if any(was[k] != new[k] for k in ("adapter", "version")):
+                    add(s, when[0], "software", when[1])
+                for name in sorted({*was["zones"], *new["zones"]}):
+                    if name not in was["zones"]:
+                        add(s, when[0], "zone_added", when[1], name)
+                    elif name not in new["zones"]:
+                        add(s, when[0], "zone_not_reported", when[1], name)
+                    elif was["zones"][name] != new["zones"][name]:
+                        add(s, when[0], "zone_shape", when[1], name)
+        return sorted(out, key=lambda c: (parse_ts(c["at"]), c["node_id"], c["sensor_id"], c["what"], c["zone"] or ""),
+                      reverse=True)

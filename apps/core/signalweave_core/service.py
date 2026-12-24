@@ -13,16 +13,19 @@ from collections import Counter
 from collections.abc import Collection
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
+from signalweave_analytics.spans import Report, proofs
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import PUSH_RESULTS, REVERT_REFUSALS, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
 from signalweave_sdk import seconds_since
 
-from . import storagewatch
+from . import cameras, storagewatch
+from .cameras import LIVE
+from .cameras import named as _named
 from .storage import StoredStateUnreadable, open_storage
 
 MAX_PAYLOAD = 64 * 1024
@@ -124,9 +127,10 @@ CREATE INDEX IF NOT EXISTS ix_events_report_expiry ON events(retention, substr(r
 CREATE INDEX IF NOT EXISTS ix_events_received ON events(substr(received_at, 1, 19));
 CREATE INDEX IF NOT EXISTS ix_events_sensor ON events(node_id, sensor_id);
 CREATE INDEX IF NOT EXISTS ix_events_sensor_ts ON events(node_id, sensor_id, ts);
-CREATE INDEX IF NOT EXISTS ix_camera_brief ON events(
-  event_type, ts, event_id, synthetic, node_id, sensor_id, json_extract(body, '$.metadata.state'))
-  WHERE event_type='sensor.health' AND lower(substr(sensor_id, -4))='-cam';
+DROP INDEX IF EXISTS ix_camera_brief;
+CREATE INDEX IF NOT EXISTS ix_health_reports ON events(
+  event_type, node_id, sensor_id, ts, json_extract(body, '$.metadata.state'),
+  json_extract(body, '$.metadata.started'), received_at, synthetic) WHERE event_type='sensor.health';
 """
 
 ROLLUP_SCHEMA = f"""
@@ -263,13 +267,9 @@ def sort_key(ts: str) -> str:
     return f"{head}.{frac:<06}Z".replace(" ", "0")
 
 
+FIRST, LAST = (datetime(year, 1, 1, tzinfo=timezone.utc) for year in (1000, 9999))
 GONE_KEY = "zone_reports_gone"  # in `settings`: names and arrival numbers only
 MAX_GONE = 1000  # sensors in it; beyond that, one entry for all
-
-
-def _named(node: str, sensor: str) -> tuple[str, str]:
-    """As the audit log names them, because this outlives the sensor's events."""
-    return redact(node)[:64], redact(sensor)[:64]
 
 
 class CoreService:
@@ -298,10 +298,22 @@ class CoreService:
         self.loss_clock: storagewatch.LossClock | None = None  # set by the clock itself, in core's own process
         self.counters = {"accepted": 0, "duplicate": 0, "rejected": 0, "deferred": 0}
         self._deferred_noted: dict[tuple[str, str], datetime] = {}
+        self._refused_noted: set[tuple[str, ...]] = set()
         if not (math.isfinite(node_rate) and node_rate >= 0 and node_burst >= 1):
             raise ValueError("node_rate must be a finite number >= 0 and node_burst >= 1")
         self.node_rate, self.node_burst = node_rate, node_burst  # messages/s per node; rate 0 disables
         self._buckets: dict[str, tuple[float, datetime]] = {}
+
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """Several reads that see one state: else a deletion or a backlog between them would make them disagree. Within
+        a transaction of the caller (who may have the write lock) that one is used."""
+        if self.db.in_transaction:
+            yield
+            return
+        with self.db:
+            self.storage.begin_snapshot()
+            yield
 
     def _rollups_filled(self) -> bool:
         """Until then the rollup holds only what the triggers saw, and must not be read."""
@@ -473,7 +485,7 @@ class CoreService:
         reason = permitted(d, self.profile)
         kind = d["event_type"] if d["event_type"] in EVENT_TYPES else "unregistered"
         if reason:
-            return self._reject(now, reason, {"event_type": kind}, d["event_id"])
+            return self._refuse(now, d, reason, kind)
         if parse_ts(d["timestamp"]) > now + self.max_future:
             # a forged or broken clock must not outlive retention or move the dashboard's "now"
             return self._defer(now, d["node_id"], "future_timestamp", event_type=kind)
@@ -548,6 +560,7 @@ class CoreService:
             self.storage.begin_write("audit")
             if self.db.execute("DELETE FROM attention_forgotten WHERE node_id=?", (node,)).rowcount:
                 self._audit_row(now, "node.returned", {"node": redact(node)[:64]})
+                cameras.node_returned(self, node, now)
 
     def turned_away_since(self, node: str, since: datetime) -> dict[str, str]:
         """Audit kinds by which core put off or refused something from the node since `since`, newest time of each."""
@@ -839,6 +852,23 @@ class CoreService:
         self.counters["rejected"] += 1
         return "rejected"
 
+    def _refuse(self, now: datetime, d: dict, reason: str, kind: str) -> str:
+        """The record names whose event it was and the UTC day of its stamp: that day the sensor's counts are not known
+        (ADR-0029). Once for each sensor, reason, type and day while core runs, and only for a sensor that core has
+        events of: a name that the sender made up is not kept."""
+        node, sensor = d["node_id"], d["sensor_id"]
+        day = parse_ts(d["timestamp"]).date().isoformat()
+        key = (node, sensor, reason, kind, day)
+        if key in self._refused_noted or not self.db.execute(
+                "SELECT 1 FROM events WHERE node_id=? AND sensor_id=? LIMIT 1", (node, sensor)).fetchone():
+            return self._reject(now, reason, {"event_type": kind}, d["event_id"])
+        whose = dict(zip(("node", "sensor"), _named(node, sensor), strict=True), day=day)
+        result = self._reject(now, reason, {"event_type": kind, **whose}, d["event_id"])
+        if len(self._refused_noted) > 1000:
+            self._refused_noted.clear()
+        self._refused_noted.add(key)  # only now: if the record could not be written, the event is sent again
+        return result
+
     def replay(self, lines: Iterable[str], now: datetime) -> dict[str, int]:
         """Replay JSONL events through the normal ingest path (idempotent)."""
         before = dict(self.counters)
@@ -867,6 +897,17 @@ class CoreService:
         row = self.db.execute("SELECT value FROM settings WHERE key='audit_anchor'").fetchone()
         return row[0] if row else ""
 
+    def audit_from(self) -> datetime | None:
+        """From when on no audit record was pruned, or None if none ever was."""
+        anchor = self._audit_anchor()
+        if not anchor:
+            return None
+        row = self.db.execute("SELECT value FROM settings WHERE key='audit_from'").fetchone()
+        if row and row[0].startswith(f"{anchor} "):
+            return parse_ts(row[0].split(" ")[1])
+        # an older version pruned last, and did not say up to when: trust only what follows the oldest record left
+        return parse_ts(self.db.execute("SELECT at FROM audit ORDER BY id LIMIT 1").fetchone()[0])
+
     def _expired_audit(self, days: int, now: datetime) -> tuple[int, tuple[int, str] | None]:
         """The records a prune with this many days would remove: how many, and the id and hash of the last one. Used
         by the prune and by its preview (`expired_audit_count`)."""
@@ -884,12 +925,14 @@ class CoreService:
 
     def _prune_audit(self, now: datetime) -> int:
         """Delete the oldest run of expired audit records, keeping the chain verifiable."""
-        _, last = self._expired_audit(self.retention.days["audit"], now)
+        days = self.retention.days["audit"]
+        cutoff, (_, last) = now - timedelta(days=days), self._expired_audit(days, now)
         if last is None:
             return 0
         with self.db:
             removed = self.db.execute("DELETE FROM audit WHERE id<=?", (last[0],)).rowcount
             self.db.execute(self.storage.upsert_setting_sql, ("audit_anchor", last[1]))
+            self.db.execute(self.storage.upsert_setting_sql, ("audit_from", f"{last[1]} {format_ts(cutoff)}"))
         self.audit(now, "audit.pruned", {"removed": removed})
         return removed
 
@@ -969,29 +1012,61 @@ class CoreService:
             out[e["node_id"], e["sensor_id"]] = e
         return out
 
-    def _camera_health_rows(self, columns: str, since: str, suffix: str, synthetic: bool | None = None) -> Any:
-        like = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        # Match the partial index predicate while preserving the original LIKE and custom suffixes.
-        camera = ("AND lower(substr(sensor_id, -4))='-cam' "
-                  if suffix == "-cam" and self.storage.name == "sqlite" else "")
-        return self.db.execute(f"SELECT {columns} FROM events WHERE event_type='sensor.health' AND ts>=? "
-                               f"{camera}AND sensor_id {self.storage.like_op} ? ESCAPE '\\'{_only(synthetic)} "
-                               "ORDER BY ts, event_id", (sort_key(since), "%" + like))
+    def health_reports(self, node: str, sensor: str, since: datetime, until: datetime, *,
+                       synthetic: bool) -> list[Report]:
+        """What `spans.replay` needs to tell the state of a sensor from `since` to `until`, in order of arrival: its
+        reports back to one before the period that proves the clock (`spans.proofs`), on to one after it that does and
+        is no fault, and every other one stamped or received between the earliest and the latest time of those; also
+        what shows within `LIVE` after that time that the clock was ahead. If no report on one side proves it, all on
+        that side; if some came live only by chance, those of some days. A simulated clock is not judged, so there any
+        report will do. Call it within `snapshot`."""
+        columns = (f"rowid, ts, {self.storage.jval('body', 'metadata.state')}, "
+                   f"{self.storage.jval('body', 'metadata.started')}, received_at")
+        mine = f"SELECT {columns} FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? " \
+               f"AND synthetic={int(synthetic)}"
 
-    def camera_health(self, since: str, suffix: str = "-cam") -> list[dict[str, Any]]:
-        """Health events of sensors whose id ends in `suffix`, oldest first. The summary needs only
-        these to judge which days are complete, and reading every heartbeat of every sensor over a
-        long window is slow."""
-        return [json.loads(r[0]) for r in self._camera_health_rows("body", since, suffix)]
+        def read(where: str, *args: Any) -> list[tuple[int, Report]]:
+            # one form of time in the store, so the quick reader will do: a year has 100,000 of them
+            return [(row, Report(datetime.fromisoformat(ts), str(state), bool(started), datetime.fromisoformat(came)))
+                    for row, ts, state, started, came in self.db.execute(f"{mine} AND {where}", (node, sensor, *args))]
 
-    def camera_health_brief(self, since: str, suffix: str = "-cam",
-                            synthetic: bool | None = None) -> list[dict[str, Any]]:
-        """The same events with only the fields the summary reads (node, sensor, time, state), which
-        saves parsing a year of heartbeats."""
-        rows = self._camera_health_rows(f"node_id, sensor_id, ts, {self.storage.jval('body', 'metadata.state')}",
-                                        since, suffix, synthetic)
-        return [{"event_type": "sensor.health", "node_id": node, "sensor_id": sensor, "timestamp": ts,
-                 "zone": None, "metadata": {"state": state}} for node, sensor, ts, state in rows]
+        def nearest(where: str, at: datetime, fault_will_do: bool) -> Report | None:
+            for limit in (100, sys.maxsize):  # nearly always the first one will do
+                for _, r in read(f"{where} LIMIT {limit}", sort_key(format_ts(at))):
+                    if (synthetic or abs(r.received - r.stamp) <= LIVE) and (fault_will_do or not r.fault):
+                        return r
+            return None
+
+        def between(before: Report | None, after: Report | None) -> list[Report]:
+            first = sort_key(format_ts(before.stamp)) if before else ""
+            last = sort_key(format_ts(after.stamp)) if after else "~"
+            rows = read("ts>=? AND ts<=?", first, last)
+            times = [t for _, r in rows for t in (r.stamp, r.received)]
+            if times:
+                low, high = min(times) if before else FIRST, max(times) if after else LAST - LIVE
+                came = "substr(received_at, 1, 19)"
+                rows += [(row, r) for row, r in read(
+                    f"(ts<? OR ts>?) AND (ts>=? AND ts<=? OR {came}>=? AND {came}<=?)", first, last,
+                    *(sort_key(format_ts(t)) for t in (low, high)), *(format_ts(t)[:19] for t in (low, high + LIVE)))
+                    if low <= r.stamp <= high or low <= r.received <= high
+                    or high < r.received <= high + LIVE and r.stamp - r.received > LIVE]
+            return [r for _, r in sorted(rows, key=lambda row: row[0])]
+
+        step = timedelta(hours=1)
+        while True:
+            before, after = nearest("ts<=? ORDER BY ts DESC", since, True), nearest("ts>=? ORDER BY ts", until, False)
+            reports = between(before, after)
+            if synthetic:
+                return reports
+            arrived = sorted(reports, key=lambda r: r.received)
+            sure = {None, *(r for r, proof in zip(arrived, proofs(arrived), strict=True) if proof)}
+            if before in sure and after in sure or step > timedelta(days=2):
+                return reports
+            # it came live by chance: look further away, and each time twice as far. Not for ever: a clock that is wrong
+            # for days is not made right by what it said a month ago, and the whole store would be read
+            since, until = (since if before in sure else before.stamp - step,
+                            until if after in sure else after.stamp + step)
+            step *= 2
 
     def rain_observations(self, since: str, synthetic: bool | None = None) -> list[dict[str, Any]]:
         """Only the rain flag of each weather observation, shaped like the event so `weather_effect`
@@ -1331,6 +1406,8 @@ class CoreService:
         out_of_reach = {} if any(t.startswith(prefix) for t in ("sensor.health", "node.status")) else {"reports": False}
         if not out_of_reach and not "sensor.health".startswith(prefix):
             out_of_reach = {"health": False}
+        # and which of the known types begin with it, so that the counts of the others stay known (`coverage.py`)
+        reached = sorted(t for t in {*EVENT_TYPES, *RETENTION_CAP} if t.startswith(prefix))
         if prefix:
             where += " AND substr(event_type,1,?)=?"
             args.extend((len(prefix), prefix))
@@ -1354,6 +1431,8 @@ class CoreService:
                 self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
                                                       "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
                                                       "removed": removed, **out_of_reach,
+                                                      **({"types": reached} if reached and prefix and
+                                                         prefix not in EVENT_TYPES else {}),
                                                       **({"simulated_only": True} if simulated_only else {})})
             self._truncate_wal_after_delete()
         return removed

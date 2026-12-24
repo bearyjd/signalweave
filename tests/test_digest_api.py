@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from signalweave_analytics.digest import hour_floor
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
-from signalweave_core import CoreService
+from signalweave_core import CoreService, cameras
 from signalweave_events import format_ts, make_event
 
 PW = "correct horse battery"
@@ -28,6 +28,7 @@ def build(tmp_path, populate=None):
     core = CoreService(db)
     if populate:
         populate(core)
+    cameras.update(core, datetime.now(timezone.utc))
     core.close()
     store = AuthStore(str(tmp_path / "auth.db"))
     for role in ("viewer", "operator"):
@@ -53,8 +54,9 @@ def test_digest_needs_a_session_and_checks_its_arguments(tmp_path):
 def test_empty_server_digest(tmp_path):
     d = client(build(tmp_path)).get("/api/digest?tz=UTC").json()
     assert d["experimental"] is True and d["arrivals"] == 0 and d["window"]["hours"] == 24 and len(d["hours"]) == 24
-    assert d["counts"]["insufficient_data"] == 24 and d["unusual"] == [] and d["gaps"] == []
-    assert d["lines"][0].startswith("Arrivals: 0 in the 24 hours from ")
+    assert d["counts"]["incomplete"] == 24 and d["unusual"] == [] and d["gaps"] == []
+    assert d["lines"][0].startswith("Arrivals: not known for the 24 hours from ")  # nobody was watching: no 0
+    assert d["coverage"]["state"] == "unknown" and [g["reason"] for g in d["coverage"]["gaps"]] == ["no_camera"]
     assert d["provenance"] == {"real": 0, "simulated": 0, "mixed": False}
     # no delivery of any kind is offered
     c = client(build(tmp_path))
@@ -94,16 +96,21 @@ def test_digest_with_a_camera_outage(tmp_path):
     assert up_quiet["expected"][0] <= 8 <= up_quiet["expected"][1]
     assert [h["start"] for h in d["unusual"]] == [up_quiet["start"]] and d["counts"]["incomplete"] == 2
     assert d["gaps"][0]["sensor_id"] == "front-cam" and d["gaps"][0]["incomplete_hours"] == 2
-    assert any(line.startswith("Hours not judged because a camera was down or silent: 2.") for line in d["lines"])
-    assert "left out of the typical values" in " ".join(d["lines"]) and d["rule"].startswith("An hour is incomplete")
+    assert any(line.startswith("Hours not judged because not every camera is known to have been watching: 2.")
+               for line in d["lines"])
+    assert "left out of the typical values" in " ".join(d["lines"]) and d["rule"].startswith("Watched means")
     # the quiet outage hours are in no cell's typical value: the same hour of the week on this day reads 8, not 0
     s = client(app).get("/api/summary?days=30&tz=UTC").json()["baseline_hour_of_week"]
     cut = (end - 9 * HOUR).astimezone(timezone.utc)
     assert s["all"][cut.weekday()][cut.hour] == 8
-    skipped_today = cut.date() == now.date()  # today is not in any baseline
-    assert s["outage_hours"]["all"][cut.weekday()][cut.hour] == (0 if skipped_today else 1)
+    # one day is left out of it: the day of the outage, or if that is today, which is in no baseline, the first day,
+    # on which the camera did not yet report in that hour
+    assert s["outage_hours"]["all"][cut.weekday()][cut.hour] == 1
     # the viewer and the operator see the same digest; the source filter finds no simulated data
-    assert client(app, "operator").get("/api/digest?tz=UTC").json()["lines"] == d["lines"]
+    again = client(app, "operator").get("/api/digest?tz=UTC").json()
+    if again["window"] != d["window"]:
+        pytest.skip("an hour boundary passed while the test ran")
+    assert again["lines"] == d["lines"]
     sim = client(app).get("/api/digest?tz=UTC&source=simulated").json()
     assert sim["arrivals"] == 0 and sim["source"] == "simulated"
 

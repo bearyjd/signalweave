@@ -11,8 +11,9 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import pytest
-from signalweave_core import CoreService, history
-from signalweave_events import format_ts, make_event
+from signalweave_core import CoreService, cameras, history
+from signalweave_core.arrivals import arrivals, coverage_json
+from signalweave_events import format_ts, make_event, parse_ts
 from signalweave_sim import Scenario, run_scenario
 
 pytestmark = pytest.mark.sqlite_only("these compare a SQLite core with a PostgreSQL one; run them with SW_TEST_PG_DSN")
@@ -108,9 +109,9 @@ def same_answers(lite, pg, now):
     for since_ in (format_ts(T0), since, format_ts(T0 + timedelta(hours=1))):
         assert pg.rain_by_bucket(since_) == lite.rain_by_bucket(since_)
         assert pg.rain_observations(since_) == lite.rain_observations(since_)
-        assert pg.camera_health(since_) == lite.camera_health(since_)
-        assert pg.camera_health_brief(since_) == lite.camera_health_brief(since_)
-    assert pg.camera_health_brief(format_ts(T0), "-CAM") == lite.camera_health_brief(format_ts(T0), "-CAM")  # LIKE
+        seen, want = (arrivals(core, parse_ts(since_), now, timezone.utc, None) for core in (pg, lite))
+        assert (seen.daily, seen.skip) == (want.daily, want.skip)
+        assert coverage_json(seen, timezone.utc) == coverage_json(want, timezone.utc)
     assert pg.vehicles_present(now) == lite.vehicles_present(now)
     assert pg.sensor_status(now) == lite.sensor_status(now)
     assert pg.node_status(now) == lite.node_status(now)
@@ -126,7 +127,9 @@ def same_answers(lite, pg, now):
 def test_the_same_events_give_the_same_answers(pg_dsn, sim):
     lite, pg, now = pair(pg_dsn, sim)
     assert rollup(pg), "the simulation has no weather: the rollup would be untested"
-    assert pg.camera_health_brief(format_ts(T0)) and pg.vehicles_present(now) >= 0
+    for core in (lite, pg):
+        cameras.update(core, now)
+    assert arrivals(pg, T0, now, timezone.utc, None).coverage.times.watched and pg.vehicles_present(now) >= 0
     same_answers(lite, pg, now)
     # the second delivery of events is a duplicate on both, and changes nothing
     for core in (lite, pg):
@@ -303,3 +306,15 @@ def test_columns_match_the_sqlite_schema(pg_dsn):
                                            (table,))]
         assert got[:len(cols)] == cols, table  # PostgreSQL's events has one more: the arrival number, `rowid`
     pg.close()
+
+
+@NEEDS_PG
+def test_the_list_of_cameras_and_the_records_of_their_setup_are_alike(pg_dsn, sim):
+    lite, pg, now = pair(pg_dsn, sim)
+    for core in (lite, pg):
+        cameras.update(core, now)
+        old = cameras.load(core)["cameras"][0]
+        cameras.remove(core, old["node"], old["sensor"], None, now + timedelta(days=1), "ann")
+        cameras.update(core, now + timedelta(days=1))
+    assert cameras.load(pg) == cameras.load(lite) and cameras.load(pg)["cameras"]
+    assert pg.audit_log() == lite.audit_log() and pg.verify_audit()

@@ -93,7 +93,6 @@ class Storage(Protocol):
     insert_event_sql: str  # insert one event row, ignoring one that exists already
     upsert_setting_sql: str  # (key, value) into `settings`, replacing
     greatest: str  # two-argument "larger of"
-    like_op: str  # case-insensitive LIKE
 
     def is_fault(self, exc: BaseException) -> bool: ...  # the store failed, not the event: do not acknowledge it
     def fault_kind(self, exc: BaseException) -> str: ...  # one of FAULT_KINDS, for an error that `is_fault`
@@ -116,7 +115,6 @@ class SqliteStorage:
     insert_event_sql = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
     upsert_setting_sql = "INSERT OR REPLACE INTO settings VALUES (?, ?)"
     greatest = "max"
-    like_op = "LIKE"  # case-insensitive for ASCII
 
     def __init__(self, path: str, schema: str, *, check_same_thread: bool = True):
         self.path = path

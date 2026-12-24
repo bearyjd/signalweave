@@ -77,6 +77,7 @@ const NAMES = {
     "audit.pruned": "Removed audit records past their age limit",
     "auth.failed": "Failed sign-in",
     "auth.login": "Signed in",
+    "camera.removed": "Noted that a camera was removed",
     "consent.cleared": "Removed a consent deadline",
     "consent.expired": "Consent ended",
     "consent.granted": "Set a consent deadline",
@@ -112,6 +113,7 @@ const NAMES = {
     "retention.shortened": "Confirmed keeping data for less time",
     "retention.sweep": "Removed data past its age limit",
     "restore.carried": "Took over events stored since the backup",
+    "sensor.setup": "A camera's zones or software changed",
     "walktest.started": "Started a walk test",
     "walktest.stopped": "Stopped a walk test"
   },
@@ -123,7 +125,9 @@ const NAMES = {
   },
   "key": {
     "adapter": "type",
+    "after": "after",
     "adapters": "sensors",
+    "at": "at",
     "area_fraction": "part of the picture",
     "by": "by",
     "bandwidth_hz": "bandwidth (Hz)",
@@ -135,6 +139,7 @@ const NAMES = {
     "complete": "complete",
     "consecutive_failures": "failures in a row",
     "cooldown": "minutes between banners",
+    "day": "day",
     "days": "days",
     "dropped_event_type": "kind of event",
     "dwell_s": "stayed (s)",
@@ -204,6 +209,7 @@ const NAMES = {
     "vehicle_events": "sees vehicles",
     "version": "version",
     "vision_events": "sees motion or objects",
+    "was": "before",
     "withdrawn": "withdrawn",
     "zone": "zone",
     "zones": "zones"
@@ -225,6 +231,7 @@ function plainValue(key, v) {
   if (v === false) return "no";
   if (key === "event_type" || key === "dropped_event_type" || key === "type") return eventName(v);
   if (key === "cause" || key === "result") return spaced(v);
+  if (key === "was") return `(${facts(v)})`;  // of a camera's setup
   if (key === "level") return plainName("level", v);
   if (key === "categories") return v.map((c) => plainName("category", c)).join(", ");
   if (key === "start" || key === "end") return typeof v === "number" ? clockTime(v) : String(v);  // of an alert rule

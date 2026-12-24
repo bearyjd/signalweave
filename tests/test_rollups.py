@@ -8,10 +8,8 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from coverage_site import Site
 from signalweave_analytics import (
-    arrivals_by_day,
-    dwell_durations,
-    incomplete_days,
     local_time,
     rain_by_day,
     weather_effect,
@@ -232,9 +230,14 @@ def test_summary_weather_agrees_with_the_observations(tmp_path, monkeypatch, zon
     start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=9)
     for hour in range(8 * 24):
         when = start + timedelta(hours=hour, minutes=hour % 60)
-        put(core, weather(when, (hour // 24) % 2 == 0 and hour % 3 == 0), now)
+        # two days of each, so that every zone has whole days of both: the first and the last are not whole everywhere
+        put(core, weather(when, (hour // 48) % 2 == 0 and hour % 3 == 0), now)
         if hour % 5 == 0:
             put(core, doc("vision.vehicle.entered", {"track_id": f"t{hour}"}, when, sensor="a-cam"), now)
+    site = Site(core=core)  # only days that were watched are compared
+    site.beats(start, now, sensor="a-cam", node="n")
+    site.describe(start, sensor="a-cam", node="n")
+    site.look(now)
     AuthStore(auth).set_user("viewer", password, "viewer")
     client = TestClient(api.create_app(db, auth, secure_cookie=False), base_url="http://localhost")
     client.post("/api/login", json={"username": "viewer", "password": password},
@@ -257,24 +260,6 @@ def test_a_prefix_query_returns_the_same_events_with_and_without_the_index_range
                    "vision\U0010ffff", "vision\ud7ff"):
         wanted = [e for e in core.events() if e["event_type"].startswith(prefix)]
         assert core.events(prefix=prefix) == wanted == core.events(prefix=prefix, limit=100)
-
-
-def test_slim_camera_health_gives_the_analytics_the_same_answers():
-    core = CoreService()
-    now = T0 + timedelta(days=4)
-    for hour in range(72):
-        if 30 < hour < 34:  # a gap in the heartbeats
-            continue
-        state = "failed" if hour == 50 else "ok"
-        for sensor in ("a-cam", "b-cam", "a-gps"):
-            put(core, doc("sensor.health", {"state": state}, T0 + timedelta(hours=hour), sensor=sensor), now)
-    since = format_ts(T0)
-    full, slim = core.camera_health(since), core.camera_health_brief(since)
-    assert len(slim) == len(full) > 100
-    for tz in (timezone.utc, ZoneInfo("Asia/Kathmandu")):
-        assert incomplete_days(slim, tz, now=now) == incomplete_days(full, tz, now=now)
-        assert arrivals_by_day(slim, tz) == arrivals_by_day(full, tz)
-    assert dwell_durations(slim) == dwell_durations(full) == []
 
 
 @pytest.mark.sqlite_only("builds an old SQLite file by hand; PostgreSQL has no pre-rollup database to open")
@@ -313,6 +298,9 @@ def test_the_api_neither_backfills_nor_waits_and_answers_from_the_observations(t
         put(core, weather(start + timedelta(days=day), day % 2 == 0), now)
         put(core, doc("vision.vehicle.entered", {"track_id": f"t{day}"}, start + timedelta(days=day), sensor="a-cam"),
             now)
+    site = Site(core=core)  # only days that were watched are compared
+    site.beats(start - timedelta(hours=12), now, sensor="a-cam", node="n")
+    site.look(now)
     AuthStore(auth).set_user("viewer", password, "viewer")
     client = TestClient(create_app(db, auth, secure_cookie=False), base_url="http://localhost")
     client.post("/api/login", json={"username": "viewer", "password": password},

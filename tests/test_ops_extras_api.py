@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 pytest.importorskip("fastapi")
+from coverage_site import Site
 from fastapi.testclient import TestClient
 from signalweave_api import app as app_module
 from signalweave_api.app import create_app
@@ -80,6 +81,10 @@ def drifted(core):
             n += 1
             put(core, "n1", "cam", "vision.vehicle.entered", day + timedelta(minutes=k),
                 {"track_id": f"t{n}", "category": "car", "color": "red"})
+    site = Site(core=core)  # only days that were watched are compared
+    site.beats(NOW - timedelta(days=71), NOW, sensor="cam")
+    site.describe(NOW - timedelta(days=71), sensor="cam")
+    site.look(NOW)
 
 
 def test_drift_shows_in_the_list_and_never_breaks_it(tmp_path, monkeypatch):

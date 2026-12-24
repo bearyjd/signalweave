@@ -3,7 +3,6 @@ sends brings it back. Every event here is synthetic."""
 import json
 
 import pytest
-from signalweave_analytics import incomplete_days, outages
 from signalweave_core import CoreService
 from signalweave_core.attention import Attention, StillReporting
 from signalweave_events import format_ts, make_event
@@ -183,27 +182,6 @@ def test_a_node_core_is_putting_off_or_refusing_is_not_silent(core):
         att.forget("n2", at(3600), "admin", wall=at(3600))
     with pytest.raises(StillReporting):  # the records are on the list's time base, not the wall clock of the audit
         att.forget("n2", at(3600), "admin", wall=at(10 * 86400))
-
-
-def test_a_forgotten_cameras_dead_days_stay_incomplete_and_the_days_after_do_not():
-    beats = [{"event_type": "sensor.health", "node_id": n, "sensor_id": f"{n}-cam", "metadata": {"state": "ok"},
-              "timestamp": "2026-03-01T12:00:00Z"} for n in ("n1", "n2")]
-    later = at(5 * 86400)  # 2026-03-07
-    forgot = {"n1": at(86400), "n2": at(86400)}  # 2026-03-03: it was down on the 1st, 2nd and 3rd
-    assert len(incomplete_days(beats, now=later)) == 7
-    assert incomplete_days(beats, now=later, retired=forgot) == {"2026-03-01", "2026-03-02", "2026-03-03",
-                                                                  "2026-03-07"}  # and today, which is not over
-    assert {b for _, _, _, b in outages(beats, now=later, retired=forgot)} == {at(86400)}
-    assert {b for _, _, _, b in outages(beats, now=at(3600), retired={"n1": later})} == {at(3600)}  # never past now
-
-
-def test_a_forgotten_camera_still_failing_is_down_until_the_forget():
-    fail = [{"event_type": "sensor.health", "node_id": "n1", "sensor_id": "n1-cam", "metadata": {"state": "failed"},
-             "timestamp": "2026-03-01T12:00:00Z"}]
-    kept = outages(fail, now=at(5 * 86400), retired={"n1": at(86400)})
-    assert sorted(b for _, _, _, b in kept)[-1] == at(86400)
-    assert "2026-03-02" in incomplete_days(fail, now=at(5 * 86400), retired={"n1": at(86400)})
-    assert "2026-03-05" not in incomplete_days(fail, now=at(5 * 86400), retired={"n1": at(86400)})
 
 
 def test_core_says_when_each_node_was_forgotten(core):

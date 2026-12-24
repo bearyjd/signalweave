@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from signalweave_core import CoreService, advisories, homeassistant, mqtt_ingest, nodecare, storagewatch
+from signalweave_core import CoreService, advisories, cameras, homeassistant, mqtt_ingest, nodecare, storagewatch
 from signalweave_core.attention import Attention
 from signalweave_core.mqtt_ingest import handle
 from signalweave_core.storage import SqliteStorage, StoredStateUnreadable, sqlite_fault_kind
@@ -1490,6 +1490,7 @@ def test_core_is_ready_only_while_it_can_store_and_comes_back_by_itself(tmp_path
                 seen["after"] = ready.exists()
             elif self.turn == 5:
                 seen["row"] = stored_fault(core)
+                seen["cameras"] = cameras.load(core)
                 seen["loss ends"] = lost(core, now + timedelta(days=8)) == {}
                 signal.raise_signal(signal.SIGTERM)
             return mqtt.MQTT_ERR_SUCCESS
@@ -1513,7 +1514,7 @@ def test_core_is_ready_only_while_it_can_store_and_comes_back_by_itself(tmp_path
         signal.signal(signal.SIGTERM, previous)
     del seen["core"]
     assert seen == {"at first": True, "at once": False, "in the fault": False, "after": True, "row": None,
-                    "loss ends": True}
+                    "cameras": {"full": False, "cameras": []}, "loss ends": True}
     assert published == ["fault-event-000001", "fault-event-000002"]  # the failed try was not confirmed
     assert not ready.exists()
 

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from signalweave_events import parse_ts
 from signalweave_events.commands import COMMAND_VERSION, MIN_KEY_LENGTH, sign
 
-from . import delivery, homeassistant, privacy_surface
+from . import cameras, delivery, homeassistant, privacy_surface
 from .advisories import disk_warn_bytes
 from .attention import Attention
 from .attention import reference as attention_reference
@@ -38,6 +38,7 @@ SWEEP_MAX_FAILURES = 5  # in a row: then core exits, so that deletion cannot sto
 READY_FILE = Path("/tmp/sw-core-ready")
 COMMAND_EVERY_S = 10
 ATTENTION_EVERY_S = 30
+CAMERAS_EVERY_S = 300
 NODE_NAME = re.compile(r"[a-z][a-z0-9-]{0,40}")
 log = logging.getLogger("signalweave.core")
 
@@ -209,7 +210,7 @@ def run() -> None:
                             cafile=env.get("SW_MQTT_CAFILE"), ports=env.get("SW_OWN_PORTS", ""),
                             names=("mqtt", "core", "api", "edge", "prometheus", env.get("SW_MQTT_HOST", "mqtt")))
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
-    next_sweep = next_publish = next_commands = next_attention = 0.0
+    next_sweep = next_publish = next_commands = next_attention = next_cameras = 0.0
     home_assistant = env.get("SW_HOMEASSISTANT") == "1"
     sweep_failures = 0
     while not stop:
@@ -227,6 +228,12 @@ def run() -> None:
             except Exception:  # noqa: BLE001 - a side list must not stop ingest
                 failed("could not update the needs-attention list")
             next_attention = time.monotonic() + ATTENTION_EVERY_S
+        if time.monotonic() >= next_cameras and not watch.fault:
+            try:
+                cameras.update(core, attention_reference(core, datetime.now(timezone.utc)))
+            except Exception:  # noqa: BLE001 - as above
+                failed("could not update the list of cameras")
+            next_cameras = time.monotonic() + CAMERAS_EVERY_S
         if c.is_connected() and time.monotonic() >= next_commands:
             try:
                 publish_commands(core, keys_dir, lambda t, p: c.publish(t, p, qos=1), datetime.now(timezone.utc))

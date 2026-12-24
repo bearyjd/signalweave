@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from signalweave_api import app as api  # noqa: E402
 from signalweave_api.auth import AuthStore  # noqa: E402
 from signalweave_core import CoreService  # noqa: E402
-from signalweave_core.service import DEFAULT_RETENTION  # noqa: E402
+from signalweave_core.arrivals import arrivals, coverage_json  # noqa: E402
 from signalweave_events import format_ts  # noqa: E402
 
 timings: dict[str, dict[str, float]] = {"sqlite": {}, "postgres": {}}
@@ -73,7 +73,7 @@ def answers(core, end: datetime, start: datetime) -> dict:
         "vision": core.events(prefix="vision.", since=format_ts(end - timedelta(days=30)), limit=500),
         "rain_by_bucket": core.rain_by_bucket(since),
         "rain_observations": core.rain_observations(format_ts(end - timedelta(days=20))),
-        "camera_health_brief": core.camera_health_brief(since),
+        "coverage": coverage_json(arrivals(core, start, end, timezone.utc, None), timezone.utc),
         "vehicles_present": core.vehicles_present(end),
         "sensor_status": core.sensor_status(end),
     }
@@ -131,9 +131,9 @@ def main() -> int:
             same("API /api/summary (whole body)", summ["sqlite"], summ["postgres"])
             same("tables before retention", *(tables(c) for c in cores.values()))
 
-            long_days = DEFAULT_RETENTION["long"]
-            sweeps = [end + timedelta(days=long_days - a.days // 2),  # drops about the older half of the year
-                      end + timedelta(days=long_days + DEFAULT_RETENTION["audit"] + 30)]  # drops the rest, prunes audit
+            kept = a.days + bench.SPARE_DAYS
+            sweeps = [end + timedelta(days=kept - a.days // 2),  # drops about the older half of the year
+                      end + timedelta(days=2 * kept + 30)]  # drops the rest, prunes audit
             for n, now in enumerate(sweeps, 1):
                 if n == 2:  # a range deletion with its audit record first, then the second sweep
                     since, until = format_ts(end - timedelta(days=100)), format_ts(end - timedelta(days=70))

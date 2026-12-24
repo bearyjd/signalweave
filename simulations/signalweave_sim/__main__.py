@@ -9,7 +9,8 @@ import argparse
 import json
 from datetime import datetime, timedelta, timezone
 
-from signalweave_analytics import arrivals_by_day, detect_anomalies, dwell_durations, incomplete_days
+from signalweave_analytics import detect_anomalies, dwell_durations
+from signalweave_core.arrivals import arrivals
 
 from .scenario import Scenario, run_scenario
 
@@ -30,13 +31,12 @@ def main() -> None:
         scenario.start = scenario.end.replace(hour=0, minute=0) - timedelta(days=a.days)
     r = run_scenario(scenario)
     evs = r.core.events()
-    daily = arrivals_by_day(evs)
-    skip = incomplete_days(evs, now=r.end)  # outages, and a day that is not over yet
+    seen = arrivals(r.core, scenario.start, r.end, timezone.utc, None)
     print(json.dumps({
-        "counters": r.core.counters, "events_stored": len(evs), "arrivals_by_day": daily,
+        "counters": r.core.counters, "events_stored": len(evs), "arrivals_by_day": seen.daily,
         "dwell_median_s": sorted(dwell_durations(evs))[len(dwell_durations(evs)) // 2]
         if dwell_durations(evs) else None,
-        "anomalies": [x for x in detect_anomalies(daily, incomplete_days=skip)
+        "anomalies": [x for x in detect_anomalies(seen.daily, incomplete_days=seen.skip)
                       if x["status"].startswith("anomaly")],
         "edge": {n: node.status()["backlog"] for n, node in r.nodes.items()},
     }, indent=2))

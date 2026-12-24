@@ -20,15 +20,15 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
 
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES, ZONE, redact
 
 from .attention import Attention, without_node_times
+from .cameras import LIVE, ZONES_DAYS
 from .problems import past_problems, readable_from
 from .service import CoreService, sort_key
 from .storagewatch import current_issues
@@ -45,13 +45,11 @@ SOURCES = ("all", "real", "simulated")
 SYSTEM_KEYS = frozenset({"kind", "level", "cooldown", "enabled"})
 ACTIVITY_KEYS = frozenset({"kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled"})
 LATE_H = 24
-ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
 REPORT_LAG = timedelta(hours=2)  # a camera reports its zones every hour: this long without one, it has none
 ZONE_REPORTS = ("sensor.zones", "sensor.adapter")
 KEYS = 20  # matches named to the dashboard, so that it can tell a new one
 ENTRIES = 200  # groups in one answer of the history
 AHEAD = timedelta(minutes=1)
-LIVE = timedelta(minutes=5)  # a report that core received this close to its stamp was not kept back, unless by chance
 HELD = timedelta(hours=2)  # reports that say the same for this long are not all late ones: a current one comes hourly
 
 
@@ -281,17 +279,6 @@ class AlertRules:
         self._change(wall, change)
 
     # -- zones -----------------------------------------------------------------------------------------
-    @contextmanager
-    def _one_state(self) -> Iterator[None]:
-        """Several reads that see one state: a deletion between them would leave reports without the note that they are
-        gone. Within a transaction of the caller (a push has the write lock) that one is used."""
-        if self.db.in_transaction:
-            yield
-            return
-        with self.db:
-            self.core.storage.begin_snapshot()
-            yield
-
     def _reports(self, start: datetime, *, arrived: bool = False) -> dict[tuple[str, str], dict[str, _Report]]:
         """What each (node, sensor) said of its zones from `start` on (by core's clock if `arrived`), by the time the
         edge stamped it with. A camera with every zone masked sends no zone report at all, only its hourly
@@ -345,7 +332,7 @@ class AlertRules:
 
     def zones_shown(self, now: datetime) -> set[tuple[str, str, str]]:
         """See `_zones_shown`."""
-        with self._one_state():
+        with self.core.snapshot():  # a deletion between the reads would leave reports without the note on it
             return self._zones_shown(now)
 
     def _zones_shown(self, now: datetime) -> set[tuple[str, str, str]]:
@@ -404,7 +391,7 @@ class AlertRules:
 
     def zones_described(self, now: datetime) -> dict[tuple[str, str], tuple[list[dict], bool]]:
         """See `_zones_described`."""
-        with self._one_state():
+        with self.core.snapshot():  # a deletion between the reads would leave reports without the note on it
             return self._zones_described(now)
 
     def _zones_described(self, now: datetime) -> dict[tuple[str, str], tuple[list[dict], bool]]:
