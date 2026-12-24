@@ -68,8 +68,6 @@ The rules behind this are in [AGENTS.md](AGENTS.md) and [docs/PRIVACY.md](docs/P
 consenting test devices stay separate from the product (ADR-0007).
 
 ## Waiting for an owner decision
-- Whether a real GPS sends its exact coordinates by default. Today it does, and the server keeps them for 90 days; `position = false`
-  leaves them out ([guide](docs/INSTALL.md#gps)).
 - Setup and updates from a browser (item 3). The first part, choosing a prepared sensor, is built and off by default (ADR-0031). Open:
   - Whether that part goes in at all: it widens what an admin session can do (ADR-0010). Recommended: yes.
   - Whether item 3 counts as done if the first install, a new Pi and what is written in `edge.toml` still need a terminal. Recommended: yes.
