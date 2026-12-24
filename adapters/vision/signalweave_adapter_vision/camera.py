@@ -170,6 +170,7 @@ def _capture(source):
 
 class CameraAdapter(SensorAdapter):
     adapter_name = "camera"
+    adapter_version = "0.0.2"  # raise it with every change that moves the counts: the dashboard then says so
 
     def __init__(self, *a, detector=None, **kw):
         super().__init__(*a, **kw)

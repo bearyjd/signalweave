@@ -11,6 +11,8 @@ from signalweave_sdk import seconds_since
 from .detector import Detection
 from .zones import Zone, near
 
+LOWEST = 1 - 1e-6  # just above the lower edge of the picture
+
 
 def iou(a, b) -> float:
     x1, y1, x2, y2 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
@@ -40,7 +42,9 @@ class Track:
 
     @property
     def foot(self) -> tuple[float, float]:
-        return (self.box[0] + self.box[2]) / 2, self.box[3]
+        """The middle of the lower edge of the box, always inside the picture: a box that the picture cuts off ends at
+        exactly 1.0, on the edge itself, which no zone contains."""
+        return (self.box[0] + self.box[2]) / 2, min(self.box[3], LOWEST)
 
 
 @dataclass(frozen=True)
@@ -85,6 +89,9 @@ class Tracker:
 
     def _zone_of(self, t: Track) -> str | None:
         hit = next((i for i, z in enumerate(self.zones) if z.contains(*t.foot)), None)
+        if hit is None and t.box[3] >= 1:  # cut off by the picture: a zone drawn by hand may end just above its edge
+            x, y = t.foot
+            hit = next((i for i, z in enumerate(self.zones) if z.contains(x, y - self.margin)), None)
         current = next((i for i, z in enumerate(self.zones) if z.name == t.zone), None)
         # the margin never holds a track back from a zone listed earlier (nested or overlapping zones)
         if (current is not None and (hit is None or hit >= current)

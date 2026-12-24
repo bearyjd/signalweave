@@ -15,7 +15,7 @@ from signalweave_adapter_vision import zones as zones_module
 from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.coverage import box_masked, masked
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
-from signalweave_adapter_vision.tracker import Tracker
+from signalweave_adapter_vision.tracker import Track, Tracker
 from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, parse_zones
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
@@ -55,6 +55,42 @@ def test_one_frame_false_positive_is_ignored_and_returning_is_a_new_track():
         ids.append(out[0].track.track_id)
         tr.update([], at(start + 20))
     assert ids[0] != ids[1]  # no re-identification across visits
+
+
+def _visits(zones, low, kind="person", x=0.4):
+    """Who stands there for 6 s, the lower edge of the box at `low`, and then goes."""
+    tr, out = Tracker(parse_zones(zones)), []
+    for i in range(60):
+        seen = [Detection(kind, (x, 0.3, x + 0.2, low), 0.9)] if i < 24 else []
+        out += [(e.action, e.zone) for e in tr.update(seen, at(i / 4))]
+    return out
+
+
+@pytest.mark.parametrize("kind", ["person", "vehicle", "motion"])
+@pytest.mark.parametrize("low", [0.9, 0.999, 1.0])
+def test_somebody_whose_feet_the_picture_cuts_off_is_counted(low, kind):
+    frame = {"name": "frame", "polygon": _box(0, 0, 1, 1)}
+    assert _visits([frame], low, kind) == [("entered", "frame"), ("exited", "frame")]
+    assert _visits([DRIVE], low, kind) == [("entered", "driveway"), ("exited", "driveway")]
+
+
+def test_a_zone_drawn_by_hand_almost_to_the_lower_edge_holds_cut_off_feet():
+    left, right = ({"name": n, "polygon": _box(a, 0.5, b, 0.985)} 
+                   for n, a, b in (("left", 0, 0.49), ("right", 0.49, 1)))
+    assert _visits([left, right], 1.0) == [("entered", "right"), ("exited", "right")]
+    assert _visits([right, left], 1.0, x=0.1) == [("entered", "left"), ("exited", "left")]
+    # feet that are in the picture are where they are, and a zone that ends well above the edge does not reach down
+    assert _visits([left, right], 0.995) == []
+    assert _visits([{"name": "far", "polygon": _box(0, 0.2, 1, 0.9)}], 1.0) == []
+    # the zone that has the point goes before one that is only near it
+    assert _visits([left | {"polygon": _box(0, 0.5, 1, 0.985)}, right | {"polygon": _box(0.3, 0.5, 1, 1)}], 1.0) == [
+        ("entered", "right"), ("exited", "right")]
+
+
+def test_cut_off_feet_under_a_mask_leave_no_trace_in_the_zone_suggestions():
+    t = Track("person", (0.1, 0.3, 0.3, 1.0), at(0), at(0))
+    assert masked(parse_zones([MASK]), t.foot)
+    assert 0 < t.foot[1] < 1 and Track("person", (0.1, 0.3, 0.3, 0.8), at(0), at(0)).foot[1] == 0.8
 
 
 def test_masked_pixels_are_black_and_input_is_untouched():
