@@ -1274,7 +1274,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    - *Before the first description* the ability to tell vehicles is taken from the stored events that this viewer may see, not from the days on the list, which would tell of others. Until descriptions cover the period, such an event can change a viewer's state there.
    - *A forgotten node:* its cameras are left out completely. Once it is back, they are shown as if they had only been silent, without the time of the forget or of the return: the return is the receipt of whatever the node sent first, which may be an event in a zone that is not shown. So for a viewer the time in between is `silent`, while an operator sees that the camera was not expected.
 
-8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a report that the node made later has arrived, because the connection can drop in the middle of one. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
+8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a health report that the node made later has arrived, or the next description of the same camera (a failing camera sends no health, so a change of its zones is then taken up to an hour later), because the connection can drop in the middle of one. No other report completes it: a viewer may not read those, and must not learn from an answer that one came. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
    - *The first description of a camera* is a starting point, not a change. From then on `changes_from` counts.
    - *Before that,* zones are `not_recorded`. Whether the camera could tell vehicles is taken from the stored vehicle events when the list is first made: `watched` from the day of the first to the day of the last, or up to the first description if that names vehicles. Other time is `not_recorded`. A description does not speak for the time before its own stamp, except that the first one does so for up to an hour, if the camera was first heard then: it describes itself hourly. Between two descriptions that disagree nobody knows when it changed, so that time is `not_recorded` for vehicles and `zone_not_reported` for a zone.
    - *Why the audit log:* these are records about the install, like the pushes that already name zones there (`service.py:668-672`). It needs no migration and works on both backends. The list is one more row of `settings`, like `zone_reports_gone`. Older code ignores both, so `schema_version` stays 1 (ADR-0026).
@@ -1323,7 +1323,7 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 
 **The report** (`GET /api/report`, experimental) is a CSV file of totals with one row for each day or ISO week and area, the site first and then each zone. Its columns are `REPORT_COLUMNS` in `apps/api/signalweave_api/exporting.py`:
 `period, starts, ends, timezone, ended, area, zone, data, vehicles, people, animals, packages, state, length_s, watched_s, not_watched_s, unknown_s, some_s, reasons, setup_changes, may_change, figures, made_utc`.
-The counts and the state are those of the dashboard (`arrivals.totals`). A count of 0 with `some_s` 0 is an empty cell. `reasons` are the words of decision 2, `setup_changes` those of `changes`, joined with `;`. `may_change` is `yes` until 15 minutes after the end of the period, and if `not_heard` is among the reasons or hidden behind one that comes before it.
+The counts and the state are those of the dashboard (`arrivals.totals`). A count of 0 with `some_s` 0 is an empty cell. A camera that says it can tell no vehicles, but sent people, animals or packages under the same adapter and version, before the next change, counts as watching here for that time; the cell for vehicles is empty instead of 0 unless a camera that can tell them watched. `reasons` are the words of decision 2, `setup_changes` those of `changes`, joined with `;`. `may_change` is `yes` until 15 minutes after the end of the period, and if `not_heard` is among the reasons or hidden behind one that comes before it.
 A viewer's zones are those that the cameras of the figure show them now (`Coverage.to_list`), so a masked zone is absent, and every viewer's file says `limited`. Nothing is stored.
 
 **Words on the dashboard** (fixed texts, chosen by reason; colour is never the only sign):
@@ -1357,7 +1357,7 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 | Empty history | "No events match, and porch-front was not watching from 02:10 to 05:30." |
 
 **What it cannot say.**
-- That the picture was usable: a frozen, covered or moved camera reports itself healthy (roadmap item 5).
+- That the picture was usable: a covered or moved camera reports itself healthy (roadmap item 5), and so does a frozen one unless its check is on (ADR-0032).
 - That a detector's model, threshold or frame rate changed: the node does not report them, and a new metadata key would make an older core refuse the whole description (`packages/event-schema/signalweave_events/privacy.py:197-199`).
 - That a clock was wrong by less than 5 minutes; that it was set wrong in the middle of a run that began live; or that a node booted offline with a clock that was less than 15 minutes behind.
 - Which hours lost events belong to.
@@ -1366,7 +1366,7 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 - That a sensor also sent readings of another kind than its newest one, in a list of everything: what is kept for days then does not limit its time (the simulated radio's `wireless.` and `rf.` events, and `presence.`, are looked for).
 - That a plugin asked for its events to be kept for less time than their type allows. No adapter in this repository does so for camera events.
 - For a viewer, about 2 hours after a camera returns from a long absence: its zones are not shown yet, so its events are still missing.
-- Where real and simulated cameras are mixed: a real camera that does not say which zones it sees (for a viewer: of which no zone is shown) may see any of them. A simulated camera then does not stand in for it, and its zone reads "not known", although it was watched.
+- Where real and simulated cameras are mixed: a real camera that never said which zones it sees may see any of them. A simulated camera then does not stand in for it, and its zone reads "not known". A viewer is told of the cameras that show them the zone, since only what those count is in a viewer's figures: if that is a simulated one alone, nothing says that a real one is there.
 - A refused event that is not a valid event at all, because its node and sensor cannot be trusted.
 - That a camera which an admin removed is back, if its clock is behind the date of its removal and never put right: its reports look like a backlog from before that date. Its counts land in that time as well. It is expected again from the first report with a right clock.
 - That a node was down for up to 15 minutes before a fault, as long as the fault lasts: only the report that ends it tells whether a new run had begun.
@@ -1438,3 +1438,31 @@ not noticed: its reports look like slow ones. Who taps can be wrong; the range c
 
 **Cost of reversing.** Low: drop the routes, the page part and the settings row. Changing the rule makes older results
 incomparable, so its number must be raised.
+
+### ADR-0032: A camera that keeps sending the same picture reports a fault
+
+**Accepted** (2026-12-24), experimental, off by default. Builds on ADR-0018 and ADR-0029 and changes no protocol. Part of item 5 of the roadmap.
+
+**Context.** A camera, its driver or a stream can get stuck and send the same picture again and again. Pictures keep arriving, so the camera read as healthy and its zeros as a quiet day.
+
+**Decision.**
+1. *What is compared.* Once a second (monotonic clock), after the masks were blacked out, the camera adapter takes a checksum (CRC-32) of the picture and compares it with the last 64 different ones (`view.py`). 60 repeats in a row are a frozen picture, and 5 new pictures in a row end it. Pictures are counted, not time. Zones that the node masks are blacked out for this too: otherwise movement there could end a fault, and the report would tell when.
+2. *When it is not judged.* A black picture is the same each time from a good camera as well. So a repeat counts only if at least 5% of the visible picture is neither dark nor overexposed and there is some detail in it. A video file or a simulated camera is never judged.
+3. *How it is reported.* `poll` raises `PictureFrozen`, and the supervisor sends the usual `sensor.health` with the name of that class. Nothing in the protocol is new: an older core takes the report and shows "This sensor's adapter reported an error". The time is `not_watched` by the rules of ADR-0029. Newer cores name the cause `picture_frozen`.
+4. *Counting goes on.* The source stays open and what was seen is sent. A check that raises an error is logged once by its class and counts as no check.
+5. *Off by default,* for USB cameras too, and switched on in the node's own file with `view_checks = ["frozen"]`. **That a real camera in light never repeats a picture exactly has not been measured.** If one does, the check would mark good hours as not watched. The default may change after a measurement on a Raspberry Pi with a webcam. It is no setting the server can push: a stolen session could silence it (ADR-0010).
+6. *Network cameras* (`rtsp://`) need 300 repeats, because their encoder may send exact repeats of a still scene. That was not measured either.
+7. *Kept in memory only:* the 64 checksums and three counters. They stay when the source is opened again, since the same stuck picture may come back, and go with `stop()`.
+
+**What it cannot say.**
+- When the picture froze: the report comes about a minute later (five for `rtsp://`), and that time still reads as watched. The report is not stamped back, because a healthy report made in between would then seem to end the fault.
+- That a camera is stuck on a black, overexposed or flat picture, or in a loop of more than 64 pictures; or if the masks leave only strips that are narrower than about a thirtieth of the picture's height.
+- That a camera recovered in the dark, if its black pictures are all the same: the fault then stays until there is light.
+- The cause, if the camera was already reporting another fault: the node reports only the first and the fifth failure in a row, so the older cause stays on the list. The time is not watched either way.
+- That a camera is covered or was moved.
+
+**Rejected.** *A difference below a limit:* a quiet night is below any limit. *Comparing with the last picture only:* a driver that repeats a few buffers is missed. *Reading the time in the picture:* it may be masked, and needs text recognition. *Opening the source again by itself:* it loses the tracks if the alarm is false. *A new key or state in `sensor.health`:* an older core refuses the whole report, and the camera would look silent.
+
+**Tried.** Made-up pictures with random noise on the development machine, no camera and no Raspberry Pi. Median of 20 looks at a 1920x1080 picture on one thread (i9-12900H, load about 8): 1.4 ms for a new picture, 2.5 ms with a mask; 3.8 and 5.2 ms for a repeated one. That is once a second, so at most about half a percent of a core there. Not measured on a Raspberry Pi. The reports of a made-up frozen hour were also given to the core of 78a4267 (before ADR-0029): it accepted all 33 and showed `adapter_error`.
+
+**Cost of reversing.** Low: remove `view_checks` from the node's file. Nothing is stored.

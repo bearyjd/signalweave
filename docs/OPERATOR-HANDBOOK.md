@@ -42,7 +42,7 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 Experimental, tested with made-up data only. **Report** on the Activity view saves a CSV file with the visits of each day, or of each week from Monday to Sunday.
 Anyone who can sign in can make one, and each download is in the audit log.
 
-- **An empty number means not known.** Nothing was counted, and nobody is known to have been watching. It is not 0.
+- **An empty number means not known.** Nothing was counted, and nobody is known to have been watching. It is not 0. Under `vehicles` it can also mean that no camera there can tell vehicles.
 - **A number is a lower bound** if `state` is `partly`, `not_watched` or `unknown`. `watched_s`, `not_watched_s` and `unknown_s` are seconds and add up to
   `length_s`; `some_s` is the time in which at least one camera was watched. `reasons` says why time is missing: the words are those of ADR-0029 in
   [Architecture](ARCHITECTURE.md).

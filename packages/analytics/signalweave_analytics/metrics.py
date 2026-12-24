@@ -186,18 +186,22 @@ KINDS = ("vehicle", "person", "animal", "package")
 
 def visits_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc) -> Counter[tuple[str, str | None, str]]:
     """Visits by (local day, zone, kind), counted as in `arrivals_by_day` and `zone_counts`; the zone None is the whole
-    site. A visit through two zones counts once in each and once for the site, so the zones do not add up to it."""
-    seen: set[tuple] = set()
+    site. A visit through two zones counts once in each and once for the site, so the zones do not add up to it.
+    `events` can be a year of them, read one after the other: in order of time, but for those of about a day."""
+    seen: dict[date, set[tuple]] = {}
     c: Counter[tuple[str, str | None, str]] = Counter()
     for e in events:
         kind, _, what = e["event_type"].removeprefix("vision.").partition(".")
         if kind not in KINDS or what != "entered" and e["event_type"] != "vision.person.detected":
             continue
-        day = local_time(e, tz).date().isoformat()
+        on = local_time(e, tz).date()
+        if on not in seen:
+            seen = {day: keys for day, keys in seen.items() if day >= on - timedelta(3)} | {on: set()}
+        day = on.isoformat()
         visit = e.get("node_id"), e["metadata"].get("track_id") or e.get("event_id")
         for zone in {None, e.get("zone") or None}:
-            if (key := (*visit, day, zone, kind)) not in seen:
-                seen.add(key)
+            if (key := (*visit, zone, kind)) not in seen[on]:
+                seen[on].add(key)
                 c[day, zone, kind] += 1
     return c
 

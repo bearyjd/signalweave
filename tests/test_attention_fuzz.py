@@ -44,16 +44,16 @@ GAP, COMMAND_WINDOW = 300, 86400  # evaluations further apart than GAP are core 
 STEP, TOGETHER, FRACTION, RECENT = 1, 300, 0.5, 86400  # a step back beyond this is a step; nodes silent within TOGETHER
 SILENT = {"node_offline", "no_data", "ingest_silent"}  # only a report from the node ends these
 RAISE = {"degraded": 300, "delivery_backlog": 300, "adapter_error": 60, "device_missing": 60, "permission_denied": 60,
-         "device_unreachable": 60, "failed": 60}
+         "device_unreachable": 60, "failed": 60, "picture_frozen": 60}
 ERRORS = {"node_offline", "node_conflict", "failed", "adapter_error", "device_missing", "permission_denied",
-          "device_unreachable", "ingest_silent"}
+          "device_unreachable", "ingest_silent", "picture_frozen"}
 NOT_HELD = {"node_conflict", "clock_suspect", "server_clock", "ingest_silent"}  # maintenance never holds these back
 SERVER_FIX = "broker and core are running"  # also in the fix of a node's silence when it is the only node there is
 # the one fix step, by cause: a phrase that step must contain and that no other cause's step contains
 FIX = {"node_offline": "powered and on the network", "failed": "Restart the edge service",
        "adapter_error": "Restart the edge service", "device_missing": "plugged in",
        "permission_denied": "access to the device", "device_unreachable": "cable and power",
-       "degraded": "Wait a few minutes", "no_data": "is connected",
+       "picture_frozen": "Unplug the camera", "degraded": "Wait a few minutes", "no_data": "is connected",
        "clock_suspect": "Set the node's clock", "delivery_backlog": "network between the node and the server",
        "ingest_silent": SERVER_FIX, "server_clock": "check the date and time"}
 # why a settings command was refused -> a phrase its fix step has; none of them points at "remote settings", which are
@@ -78,6 +78,8 @@ def bad_cause(state, error):
         return "device_missing"
     if error in ("ConnectionError", "TimeoutError", "ConnectionRefusedError"):  # not a bare OSError: a full disk too
         return "device_unreachable"  # a restart of the edge does not fix an unplugged or unreachable device
+    if error == "PictureFrozen":
+        return "picture_frozen"
     if error:
         return "adapter_error"
     return "failed" if state == "failed" else "degraded"
@@ -542,7 +544,7 @@ class World:
             sensor = r.choice(SENSORS[node])
             state = r.choices(["ok", "degraded", "failed", "recovered", "disabled"], [40, 20, 25, 5, 5])[0]
             error = r.choice([None, None, "RuntimeError", "PermissionError", "FileNotFoundError", "OSError",
-                              "ConnectionError", "TimeoutError"]) \
+                              "ConnectionError", "TimeoutError", "PictureFrozen"]) \
                 if state in ("degraded", "failed") else None
             self.health(node, sensor, state, error)
         elif roll < 0.42:
