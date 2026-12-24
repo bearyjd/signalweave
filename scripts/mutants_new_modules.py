@@ -509,8 +509,8 @@ EQUIVALENT: dict[str, str] = {
         "how long one waits for the record of another: any second or two",
     "tokens:Tokens._due:cmp:len(seen) < ADDRESSES#1":
         "only saves a try: `_once` counts again before it marks",
-    "tokens:Tokens.tidy:swap:db.execute('DELETE FROM tokens WHERE COALESCE(revoked, expires)<?', (f#1":
-        "different tables, in one transaction",
+    "tokens:Tokens.tidy:swap:db.execute('DELETE FROM tokens WHERE COALESCE(revoked, expires)<? AND #1":
+        "in one transaction, and the second leaves the marks that the first asks for",
     "tokens:Tokens.wait:ret:return 0#1":
         "None is no wait either: the route only asks whether there is one",
     "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM users WHERE name=?', (name,))#1":
