@@ -52,6 +52,19 @@ RAN = "ran"  # an empty file in each version that has been active
 DELIVERY_S = 60
 SENSOR_S = 10
 QUIET_S = 300  # a node reports about itself at least this often
+# Of what every version of a node reads and writes: spool.db, remote.json and edge.toml. The dashboard switches only
+# between versions with the same number. Raise it when a version from before the change could not read these, or would
+# ignore a setting that limits what is collected.
+STATE_FORMAT = 1
+CONTENT_NAME = re.compile(r"src-[0-9a-f]{12}")  # as in signalweave_events: the only names the server hears and says
+UPDATES = "updates"  # an empty file: installed with --remote-updates (ADR-0037)
+SWITCH = "switch.json"  # the last switch that was asked for in the dashboard, and how far it got
+SWITCHER = "switcher.py"  # the installer of the version that worked, which carries the switch out
+SOFTWARE = "apps/edge/signalweave_edge/software.py"  # a version without it cannot be asked to switch back
+SWITCH_S = 300  # how long a new version may take until the server confirms an event that it made
+TRIES = 2  # so often a switch is begun: after the second interruption the old version comes back
+STOP_S = 150  # systemd waits 90 seconds for a program to stop before it kills it
+UNFINISHED = ("asked", "trying", "delivered", "returning")
 MOVED = ("refusing to redirect an enrolled node: it was installed for another server address or port. If the same "
          "server moved, add --server-moved")
 NO_VISION = "Install this node again with --vision (docs/INSTALL.md, Camera)"
@@ -97,6 +110,15 @@ def probe():
             "free_mib": shutil.disk_usage(Path.home()).free // 2**20}
 
 
+def synced(directory):
+    """A power cut cannot undo any more what was renamed in here."""
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def replace(path, content):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = Path(f.name)
@@ -105,6 +127,7 @@ def replace(path, content):
         os.fsync(f.fileno())
     try:
         tmp.replace(path)
+        synced(path.parent)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -129,6 +152,29 @@ WantedBy=default.target
 """
 
 
+def switch_unit(node):
+    check_node(node)
+    return f"""[Unit]
+Description=SignalWeave version switch of {node}
+After=signalweave-edge-{node}.service
+
+[Service]
+Type=exec
+UMask=0077
+ExecStart=/usr/bin/python3 -I %h/.local/share/signalweave/{node}/{SWITCHER} switch --node {node}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def switch_unit_path(node):
+    return Path.home() / ".config/systemd/user" / f"signalweave-switch-{node}.service"
+
+
 def point(root, slot, release):
     if not RELEASE.fullmatch(release):
         raise ValueError("invalid release")
@@ -136,6 +182,7 @@ def point(root, slot, release):
     tmp.unlink(missing_ok=True)
     tmp.symlink_to("releases/" + release)
     tmp.replace(root / slot)
+    synced(root)
 
 
 def selected(root, slot):
@@ -175,6 +222,8 @@ def runtime(root, release, node, *, initial_address=None):
                SW_MQTT_CAFILE=str(root / "ca.crt"), SW_SPOOL_PATH=str(root / "spool.db"))
     if (root / "command.key").is_file():  # the dashboard may change this node's settings (--remote-settings)
         env.update(SW_COMMAND_KEY_FILE=str(root / "command.key"), SW_REMOTE_STATE=str(root / "remote.json"))
+        if (root / UPDATES).is_file():  # and switch between the versions that are here (--remote-updates)
+            env.update(SW_UPDATES_DIR=str(root))
     return python, env
 
 
@@ -216,13 +265,18 @@ def offers(args):
 
 
 def check_settings(args):
-    if offers(args):
+    for option, given in (("--offer", offers(args)), ("--remote-updates", args.remote_updates)):
+        if not given:
+            continue
         if args.stage_only:
-            raise ValueError("--offer cannot be combined with --stage-only")
+            raise ValueError(f"{option} cannot be combined with --stage-only")
         have = Path.home() / ".local/share/signalweave" / args.node / "command.key"
         sent = args.credentials and args.credentials / f"{args.node}.key"
         if not have.is_file() and not (sent and sent.is_file()):
-            raise ValueError("--offer needs --remote-settings: without it the dashboard can choose nothing")
+            raise ValueError(f"{option} needs --remote-settings: without it the dashboard can choose nothing")
+    if args.remote_updates is False and args.stage_only:
+        raise ValueError("--no-remote-updates cannot be combined with --stage-only")
+    if offers(args):
         if any(kind == "camera" for _, kind in offers(args)) and not args.vision:
             raise ValueError("--offer of a camera needs --vision")
     if not args.release or not RELEASE.fullmatch(args.release):
@@ -266,7 +320,8 @@ def stage(root, args):
         raise ValueError("expected a local release directory")
     files = list(source_files())
     python = str(args.python.absolute()) if args.python else str(dest / "venv/bin/python")
-    cfg = {"broker": args.broker, "port": args.port, "python": python, "source": source_digest(SOURCE, files)}
+    cfg = {"broker": args.broker, "port": args.port, "python": python, "source": source_digest(SOURCE, files),
+           "state_format": STATE_FORMAT}
     wanted = packages(args)
     if wanted:
         cfg["packages"] = hashlib.sha256(wanted.encode()).hexdigest()
@@ -300,8 +355,8 @@ def stage(root, args):
         raise
 
 
-def systemctl(*args):
-    subprocess.run(["systemctl", "--user", *args], check=True, timeout=60)
+def systemctl(*args, timeout=60):
+    subprocess.run(["systemctl", "--user", *args], check=True, timeout=timeout)
 
 
 def quiet(*command, timeout=20):
@@ -405,7 +460,7 @@ def troubles(service, lines, since=None):
 def prune(root):
     """Delete versions that ran before the previous one: with the camera packages each takes 250 MB. One that was
     prepared and never ran has no mark, and stays."""
-    keep = {selected(root, "current"), selected(root, "previous")}
+    keep = {selected(root, "current"), selected(root, "previous"), selected(root, "staged")}
     for old in (root / "releases").iterdir():
         if old.name not in keep and RELEASE.fullmatch(old.name) and not old.is_symlink() and (old / RAN).is_file():
             shutil.rmtree(old)
@@ -432,6 +487,8 @@ def fingerprint(root):
     parts = [str(selected(root, "current")).encode()]
     for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key"):
         parts.append((root / name).read_bytes() if (root / name).is_file() else b"")
+    if (root / UPDATES).is_file():
+        parts.append(UPDATES.encode())
     return hashlib.sha256(b"".join(hashlib.sha256(part).digest() for part in parts)).hexdigest()
 
 
@@ -462,6 +519,236 @@ def delivered(root, service, since, wait=DELIVERY_S):
         time.sleep(2)
     said = troubles(service, 50, since)
     return said[-1].split(" ", 2)[-1] if said else "the log says nothing about it"
+
+
+# -- a switch that was asked for in the dashboard (ADR-0037). The node writes `switch.json` and starts a second unit,
+# which runs `switch_version` from a copy of the installer of the version that worked. Each step can be cut off by a
+# kill or a power cut: the unit runs again, and `switch.json` and the links say where to go on. `current` is replaced in
+# one step, so it always leads to one of the two versions. No limit here uses the clock of the day.
+def journal(root):
+    """The last switch: {from, to, seq, state, reason, tries, settings}; None if there is none that can be read."""
+    try:
+        s = json.loads((root / SWITCH).read_text())
+        good = (CONTENT_NAME.fullmatch(s["from"]) and CONTENT_NAME.fullmatch(s["to"]) and s["from"] != s["to"]
+                and s["state"] in (*UNFINISHED, "done", "went_back"))
+        return {"tries": 0, "reason": None, **s} if good else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def last_switch(root):
+    s = journal(root)
+    return s and {key: s[key] for key in ("from", "to", "state", "reason")}
+
+
+def unfinished(root):
+    s = journal(root)
+    return s if s and s["state"] in UNFINISHED else None
+
+
+def note(root, s, **changes):
+    """How far the switch is, on the disk before the next step begins. What only a try needs goes once it is over."""
+    s.update(changes)
+    if s["state"] not in UNFINISHED:
+        s.pop("settings", None)
+    replace(root / SWITCH, json.dumps(s).encode())
+
+
+def can_switch(root, release, like):
+    """Whether the dashboard may go to this version: it can be asked to go back, and it reads the same files."""
+    versions = root / "releases"
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+        return (CONTENT_NAME.fullmatch(release) is not None and (versions / release / SOFTWARE).is_file()
+                and json.loads((versions / release / "runtime.json").read_text())["state_format"]
+                == json.loads((versions / like / "runtime.json").read_text())["state_format"])
+    return False
+
+
+def newest_event(root):
+    """The number of the last event in the queue. Ask only while the node is stopped."""
+    if not (root / "spool.db").is_file():
+        return 0
+    with contextlib.closing(sqlite3.connect(f"{(root / 'spool.db').as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+        return db.execute("SELECT COALESCE(MAX(seq), 0) FROM spool").fetchone()[0]
+
+
+def confirmed_after(root, number):
+    """Whether the server has stored an event with a higher number: one that was made since. No clock is asked."""
+    with contextlib.suppress(sqlite3.Error), contextlib.closing(
+            sqlite3.connect(f"{(root / 'spool.db').as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+        return db.execute("SELECT 1 FROM spool WHERE sent=1 AND seq>? AND outcome IN ('accepted', 'duplicate') LIMIT 1",
+                          (number,)).fetchone() is not None
+    return False
+
+
+def crashed(service):
+    """Whether systemd says that the program does not run. No answer from systemd says nothing."""
+    return quiet("systemctl", "--user", "is-active", service)[1] not in ("active", "")
+
+
+def remote_state(root):
+    """What was set in the dashboard, as text; None if nothing was, or it cannot be read."""
+    with contextlib.suppress(OSError, ValueError):
+        text = (root / "remote.json").read_text()
+        if isinstance(json.loads(text), dict):
+            return text
+    return None
+
+
+def settings_before(root, before):
+    """The settings without what the version that did not work changed by itself, such as a choice that it gave up after
+    a crash; None if there is nothing to undo. What a person changed meanwhile stays: every command has a higher number
+    than those before it."""
+    if before is None:
+        return None
+    was, now = json.loads(before), json.loads(remote_state(root) or "{}")
+    if (now.get("last_seq") or 0) <= (was.get("last_seq") or 0):
+        return None if now == was else before.encode()
+    changed = False
+    for sensor, choice in (now.get("options") or {}).items():
+        old = (was.get("options") or {}).get(sensor)
+        if old and old["state"] != "fallback" and all(choice[key] == old[key] for key in ("name", "digest")):
+            changed = changed or choice != old
+            choice.update(state=old["state"], runs=old["runs"])
+    return json.dumps(now, sort_keys=True).encode() if changed else None
+
+
+def forget_crashes(root):
+    """The node waits up to five minutes before a start if it crashed often (restart_guard.py). The crashes of the one
+    version must not hold back the other, or no switch could end them."""
+    (root / "spool.db.restarts").unlink(missing_ok=True)
+
+
+def try_version(root, service, s):
+    """Start the new version. None once the server has confirmed an event that it made, else why it did not work."""
+    try:
+        systemctl("stop", service, timeout=STOP_S)
+        last = newest_event(root)
+        if "settings" not in s:  # after a cut the new version may have changed them already
+            note(root, s, settings=remote_state(root))
+        forget_crashes(root)
+        point(root, "current", s["to"])
+        systemctl("start", service)
+    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
+        return "not_started"
+    due = time.monotonic() + SWITCH_S
+    while True:
+        if confirmed_after(root, last):
+            return None
+        if crashed(service):  # systemd waits five seconds before it starts it again: a look every two sees it
+            return "not_started"
+        if time.monotonic() >= due:
+            return "not_delivered"
+        time.sleep(2)
+
+
+def keep_version(root, s):
+    for release in (s["from"], s["to"]):
+        (root / "releases" / release / RAN).touch()
+    point(root, "previous", s["from"])
+    if selected(root, "staged") == s["to"]:
+        (root / "staged").unlink()
+    note(root, s, state="done", reason=None)
+
+
+def go_back(root, service, s):
+    """The link first: whatever is cut off after it, the next start is one of the version that worked."""
+    moved = selected(root, "current") != s["from"]
+    if moved:
+        point(root, "current", s["from"])
+    # after a power cut the old version runs already, perhaps with what the new one made of the settings
+    if moved or outdated(root) or crashed(service) or settings_before(root, s.get("settings")) is not None:
+        systemctl("stop", service, timeout=STOP_S)
+        try:
+            settings = settings_before(root, s.get("settings"))
+            if settings is not None:
+                replace(root / "remote.json", settings)
+            forget_crashes(root)
+        except OSError as exc:  # a full disk must not keep the node from running
+            print(f"The settings of before the switch are not back: {type(exc).__name__}", file=sys.stderr)
+        systemctl("start", service)
+    note(root, s, state="went_back")
+
+
+def refuse_switch(root, node, s):
+    """Why the switch cannot begin, for the log; None if it can. Changes nothing, while the node goes on."""
+    try:
+        if selected(root, "current") != s["from"] or s["to"] not in (selected(root, "staged"),
+                                                                     selected(root, "previous")):
+            return "the node has other versions now"
+        if not can_switch(root, s["to"], s["from"]):
+            return "the version does not know this command, or reads other files"
+        runtime(root, s["from"], node)  # what it may have to come back to
+        validate(root, s["to"], node)
+    except BadConfig:
+        return "the version would not start with this edge.toml"  # the reason can repeat a password
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        return reason(exc)
+    return None
+
+
+def switch_version(root, node, service):
+    """Carry the switch out, or go on with it. Called with the lock."""
+    s = unfinished(root)
+    if s and selected(root, "current") not in (s["from"], s["to"]):  # an older installer went over it
+        (root / SWITCH).unlink()
+        s = None
+    if not s:
+        return None
+    if s["state"] == "asked":
+        if why := refuse_switch(root, node, s):
+            print(f"Not switched to {s['to']}: {why}", file=sys.stderr)
+            note(root, s, state="went_back", reason="refused")
+            return s
+        note(root, s, state="trying", tries=0)
+    if s["state"] == "trying":
+        if s["tries"] >= TRIES:
+            why = "interrupted"
+        else:
+            note(root, s, tries=s["tries"] + 1)
+            why = try_version(root, service, s)
+        note(root, s, state="returning" if why else "delivered", reason=why)
+    if s["state"] == "delivered":
+        keep_version(root, s)
+    else:
+        go_back(root, service, s)
+    return s
+
+
+def settle(root, service):
+    """A person's own command ends a switch that was cut off, and does not wait until the second unit goes on."""
+    s = unfinished(root)
+    if not s or selected(root, "current") not in (s["from"], s["to"]):
+        return
+    if s["state"] == "asked":
+        note(root, s, state="went_back", reason="interrupted")
+    elif s["state"] == "delivered":
+        keep_version(root, s)
+    else:
+        note(root, s, state="returning", reason=s["reason"] or "interrupted")
+        with contextlib.suppress(subprocess.SubprocessError):  # perhaps this command brings one that starts
+            go_back(root, service, s)
+
+
+def allow_updates(root, node, release, on):
+    """Let the dashboard switch between the versions that are here, or end that."""
+    path = switch_unit_path(node)
+    if on:
+        replace(root / SWITCHER, (root / "releases" / release / "scripts/pi_install.py").read_bytes())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            replace(path, switch_unit(node).encode())
+        systemctl("daemon-reload")
+        systemctl("enable", path.name)
+        replace(root / UPDATES, b"")
+        return
+    (root / UPDATES).unlink(missing_ok=True)
+    if path.exists():
+        systemctl("disable", "--now", path.name)
+        path.unlink()
+        systemctl("daemon-reload")
+    for name in ("staged", SWITCH, SWITCHER):
+        (root / name).unlink(missing_ok=True)
 
 
 def configured(root):
@@ -522,6 +809,12 @@ def takes_commands(root, release):
     return False
 
 
+def takes_versions(root, release):
+    """Whether the dashboard can switch the active version: one from before --remote-updates cannot be asked."""
+    return (root / UPDATES).is_file() and takes_commands(root, release) and (
+        root / "releases" / release / SOFTWARE).is_file()
+
+
 def status(root, node, service):
     current, waiting = selected(root, "current"), None
     with contextlib.suppress(sqlite3.Error):
@@ -541,6 +834,8 @@ def status(root, node, service):
             "waiting": waiting, "confirmed_s_ago": last_confirmed(root), "sensors": configured(root),
             "offers": prepared(root), "chosen": chosen(root, current),
             "remote_settings": takes_commands(root, current),
+            "remote_updates": takes_versions(root, current), "staged": selected(root, "staged"),
+            "switch": last_switch(root),
             "damaged_spools": len(list(root.glob("spool.db.damaged-*"))), "last_warning": lines[-1] if lines else None,
             "warning_since_start": bool(lines and began),
             **probe()}
@@ -553,6 +848,17 @@ def ago(seconds):
     return f"{seconds} seconds ago"
 
 
+WENT_BACK = {"not_delivered": "the server confirmed no event of it in time", "not_started": "it did not start",
+             "interrupted": "the switch was cut off", "refused": "it was refused, and nothing was changed"}
+
+
+def switch_said(s):
+    if s["state"] in UNFINISHED:
+        return f"to {s['to']}, not finished yet"
+    return f"to {s['to']}, " + ("done" if s["state"] == "done" else
+                                f"but back at {s['from']}: {WENT_BACK.get(s['reason'], 'it did not work')}")
+
+
 def describe(s):
     """`status` for a person."""
     rows = [("node", s["node"]), ("version", f"{s['release'] or 'none active'}"
@@ -562,6 +868,11 @@ def describe(s):
             ("events", "the queue cannot be read" if s["waiting"] is None else f"{s['waiting']} waiting for the server"
              + ("" if (age := s["confirmed_s_ago"]) is None else f"; the last confirmed one was sent {ago(age)}")),
             ("settings", "can be changed from the dashboard" if s["remote_settings"] else "only on this machine")]
+    if s["remote_updates"]:
+        rows.append(("versions", "can be switched from the dashboard"
+                     + (f"; prepared: {s['staged']}" if s["staged"] else "")))
+    if s["switch"]:
+        rows.append(("last switch", switch_said(s["switch"])))
     rows += [("sensor", f"{a['id']}: {a['type']}" + (" (simulated)" if str(a["type"]).startswith("sim-") else ""))
              for a in s["sensors"]]
     rows += [("may be chosen", f"{o['sensor']}: {o['name']} ({o['type'] or 'no sensor'})") for o in s["offers"]]
@@ -686,6 +997,11 @@ def remove(root, service, path, discard):
                 start()
         if why:
             raise Undelivered(f"{why}. Bring the server back and try again, or add --discard to delete them")
+    second = switch_unit_path(root.name)
+    if second.exists():
+        systemctl("disable", "--now", second.name)
+        second.unlink()
+        systemctl("daemon-reload")
     if path.exists():
         systemctl("disable", "--now", service)
         path.unlink()
@@ -727,7 +1043,8 @@ def install(args):
         raise ValueError(f"there is no node {node} in this account")
     if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise ValueError("node directory must be private and owned by this account")
-    for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key", "install.lock"):
+    for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key", "install.lock", UPDATES, SWITCH,
+                 SWITCHER):
         if (root / name).is_symlink():
             raise ValueError("linked enrollment file")
     if args.action == "run":
@@ -739,6 +1056,10 @@ def install(args):
         replace(root / STARTED, fingerprint(root).encode())
         os.chdir(root)
         os.execve(python, [python, "-P", "-m", "signalweave_edge.main", str(root / "edge.toml")], env)
+    if args.action == "switch":
+        with (root / "install.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # waits for a person's command, which may end the switch
+            return {"node": node, "switch": switch_version(root, node, service)}
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         old = selected(root, "current")
@@ -746,9 +1067,15 @@ def install(args):
             return status(root, node, service)
         if path.is_symlink() or path.exists() and path.read_text() != unit(node):
             raise ValueError("existing unit is not managed by this installer")
+        second = switch_unit_path(node)
+        if args.remote_updates and (second.is_symlink() or second.exists() and second.read_text() != switch_unit(node)):
+            raise ValueError("existing switch unit is not managed by this installer")
         if args.action == "remove":
             remove(root, service, path, args.discard)
             return {"node": node, "removed": True}
+        if not args.stage_only:
+            settle(root, service)
+            old = selected(root, "current")
         if args.action == "sensor":
             settings = json.loads(args.settings.read_text()) if args.settings else []
             text, works = change_sensor(root, node, service, args.words, (args.set or []) + settings)
@@ -810,8 +1137,13 @@ def install(args):
                 replace(binding, json.dumps(address).encode())
         if args.stage_only:
             validate(root, target, node)
-            return {"staged": target, "active": old}
+            if not (root / UPDATES).is_file() or target == old:
+                return {"staged": target, "active": old}
+            os.sync()  # the digest does not cover the packages: they have to be on the disk before anyone can switch
+            point(root, "staged", target)
+            return {"staged": target, "active": old, "choose": can_switch(root, target, old)}
         kept, switched = (root / "broker.json").read_bytes(), False
+        updates = (root / UPDATES).is_file()
         sensors = (root / "edge.toml").read_bytes()
         try:
             if args.action == "install":
@@ -830,6 +1162,8 @@ def install(args):
                 replace(path, unit(node).encode())
             systemctl("daemon-reload")
             ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
+            if args.action == "install" and args.remote_updates is not None:
+                allow_updates(root, node, target, args.remote_updates)
             fresh = old != target or not ran or outdated(root)
             if old != target:
                 switched = True
@@ -842,6 +1176,9 @@ def install(args):
                 replace(root / "broker.json", kept)
             if (root / "edge.toml").read_bytes() != sensors:
                 replace(root / "edge.toml", sensors)
+            if args.action == "install" and args.remote_updates not in (None, updates):
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    allow_updates(root, node, target, updates)
             if switched and old:
                 point(root, "current", old)
                 restart(service)
@@ -853,6 +1190,9 @@ def install(args):
         if old and old != target:
             (root / "releases" / old / RAN).touch()
             point(root, "previous", old)
+            (root / SWITCH).unlink(missing_ok=True)  # it told of versions that a person has gone over since
+        if selected(root, "staged") == target:
+            (root / "staged").unlink()
         if args.action == "install":
             prune(root)
             if not probe()["linger"]:
@@ -879,11 +1219,13 @@ def only_node():
 def parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("action", choices=("probe", "check", "install", "status", "logs", "sensor", "rollback", "remove",
-                                       "run"))
+                                       "run", "switch"))
     ap.add_argument("words", nargs="*", help="for sensor: list, use <id> <type>, remove <id>, "
                                                "offer <id> <type> [name], or withdraw <id> <name>")
     ap.add_argument("--offer", action="append", metavar="SENSOR=TYPE",
                     help="also let the dashboard choose this for the sensor, for example cam=camera,wx=absent")
+    ap.add_argument("--remote-updates", action=argparse.BooleanOptionalAction,
+                    help="let the dashboard switch this node to a version that was prepared on it, and back")
     ap.add_argument("--node")
     ap.add_argument("--release")
     ap.add_argument("--python", type=Path, help="use this interpreter and its packages; none are installed")
@@ -914,11 +1256,15 @@ def said(action, got):
         return got["text"]
     if action == "status":
         return describe(got)
+    if "switch" in got and action == "switch":
+        return switch_said(got["switch"]) if got["switch"] else "There is no switch to finish."
     if got.get("removed"):
         return (f"{got['node']} is removed from this machine. On the server, take away its account: "
                 f"python3 scripts/init_secrets.py secrets --revoke {got['node']}, then restart the broker.")
     if "staged" in got:
-        return f"{got['staged']} is ready, and not switched on. Active: {got['active'] or 'none'}."
+        return f"{got['staged']} is ready, and not switched on. Active: {got['active'] or 'none'}." + (
+            "" if "choose" not in got else " Switch to it in the dashboard: Admin, Versions." if got["choose"] else
+            " The dashboard cannot switch to it, because of its name or its age: install it here.")
     out = f"{got['node']} runs {got['release']}"
     if not got["waited"]:
         age = got["confirmed_s_ago"]
@@ -942,7 +1288,7 @@ def said(action, got):
 def main():
     ap = parser()
     args = ap.parse_intermixed_args()
-    if args.action in ("install", "run") and not args.node:
+    if args.action in ("install", "run", "switch") and not args.node:
         ap.error("--node required")
     os.umask(0o077)
     try:

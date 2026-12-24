@@ -4,8 +4,8 @@ A command is a JSON object signed with HMAC-SHA256 under a key shared by core an
 `validate_settings` runs in the API, in core and on the node, so none of them trusts the others to have
 checked. The vocabulary is closed on purpose: it can switch adapters the node already has on or off and
 replace camera zones, and choose by name between settings that were prepared on the node (ADR-0031). It says which of
-these start a real sensor, and for which of them the zones were drawn. It cannot add adapters, name sources, change
-masks, the profile or retention.
+these start a real sensor, and for which of them the zones were drawn. It can name one of the versions that are on the
+node (ADR-0037). It cannot add adapters, name sources, change masks, the profile or retention, or bring any code.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import math
 from datetime import datetime
 from typing import Any
 
-from .privacy import IDENTIFIER_RE, NAME, OPTION, ZONE
+from .privacy import IDENTIFIER_RE, NAME, OPTION, RELEASE, ZONE
 
 COMMAND_VERSION = 1
 MAX_COMMAND_BYTES = 16384
@@ -37,7 +37,7 @@ REVERT_REFUSALS = {"not_found": "No such settings change.",
                    "already_reverted": "This change was already reverted.",
                    "superseded": "A newer change touches the same sensors; revert that one first.",
                    "other_choice": "The sensor is something else now than what these zones were drawn for."}
-SETTING_KEYS = ("adapters", "zones", "options", "real", "zones_for", "was")
+SETTING_KEYS = ("adapters", "zones", "options", "real", "zones_for", "was", "release")
 MAX_WAS = 50  # earlier numbers of one command
 _DOC_KEYS = {"v", "id", "node", "seq", "expires", "set"}
 
@@ -71,6 +71,13 @@ def validate_settings(settings: Any) -> str | None:
     """None if `settings` is within the vocabulary, else a short reason. Never raises."""
     if not isinstance(settings, dict) or not settings or not set(settings) <= set(SETTING_KEYS):
         return "unknown or empty settings"
+    if "release" in settings:
+        wanted = settings["release"]
+        if (len(settings) != 1 or not isinstance(wanted, dict) or set(wanted) != {"from", "to"}
+                or not all(isinstance(v, str) and RELEASE.fullmatch(v) for v in wanted.values())
+                or wanted["from"] == wanted["to"]):
+            return "release names two versions of the node, from and to, and comes alone"
+        return None
     adapters, zones = settings.get("adapters", {}), settings.get("zones", {})
     options = settings.get("options", {})
     if not all(isinstance(part, dict) for part in (adapters, zones, options)) or not (adapters or zones or options):

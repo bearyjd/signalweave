@@ -25,6 +25,7 @@ NUM, BOOL, NUMS = "number", "bool", "number[]"
 LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # the name of a prepared setting: a label that cannot hold a MAC, a serial number or a key (12 hex digits)
 OPTION = re.compile(r"(?!.*(?:[0-9a-f][_-]*){12})[a-z][a-z0-9_-]{0,31}")
+RELEASE = re.compile(r"src-[0-9a-f]{12}")  # a version of a node's software, named by its content (ADR-0037)
 TRACK = re.compile(r"[a-z0-9]{1,16}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{8,64}")
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -106,6 +107,11 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
                     "spool_held": NUM, "spool_fault": SPOOL_STATES, "events_lost": NUM, "spool_damaged": NUM,
                     "instance": NUM, "session_takeovers": NUM, "boot": NUM, "seq": NUM,
                     "restarts_recent": NUM, "restart_backoff_s": NUM},
+    # which versions the dashboard can switch this node between, and how the last switch ended (ADR-0037)
+    "node.software": {"active": RELEASE, "previous": RELEASE, "staged": RELEASE, "switchable": BOOL,
+                      "last_switch": frozenset({"none", "trying", "done", "went_back"}), "last_to": RELEASE,
+                      "reason": frozenset({"not_delivered", "not_started", "interrupted", "refused"}),
+                      "boot": NUM, "seq": NUM},
     "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,
                            "dropped_event_id": EVENT_ID},
 }
@@ -124,6 +130,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "sensor.option": ("option", "synthetic", "chosen"),
     "node.command": ("seq", "result"),
     "node.status": ("remote_settings", "commands_refused"),
+    "node.software": ("switchable", "last_switch"),
     **{t: ("track_id",) for t in EVENT_TYPES if t.startswith("vision.") and t != "vision.motion.detected"},
 }
 

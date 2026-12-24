@@ -27,6 +27,7 @@ const NAMES = {
     "sensor.option": "Choice for a sensor",
     "node.command": "Answer to a settings change",
     "node.status": "Node report",
+    "node.software": "Versions on a node",
     "audit.privacy_drop": "Dropped by the privacy filter"
   },
   "category": {
@@ -295,6 +296,8 @@ const SAY = {
   "sensor.adapter": (m) => joined(`${m.adapter}${m.version ? ` ${m.version}` : ""}`, m.synthetic ? "simulated" : "real"),
   "sensor.zones": (m) => `${m.polygon.length / 2} corners`,
   "sensor.option": (m) => joined(choiceName(m), m.chosen && "in use", m.fallback && "given up"),
+  "node.software": (m) => joined(m.active ? `runs ${m.active}` : "runs a version with its own name",
+    m.last_switch && m.last_switch !== "none" && `last switch: ${spaced(m.last_switch)}`, m.reason && spaced(m.reason)),
   "node.command": (m) => joined(`change ${m.seq}: ${m.result === "applied" ? "applied" : "refused"}`, m.reason && spaced(m.reason)),
   "audit.privacy_drop": (m) => joined(plainName("drop", m.reason), m.dropped_event_type && eventName(m.dropped_event_type)),
 };

@@ -795,6 +795,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                  "waiting": c.pending_touches(n, {"options": {s: ""}, "adapters": {s: {}}})}
                 for (n, s), listed in c.sensor_options().items()]
 
+    @app.get("/api/nodes/software")
+    def node_software(who=Depends(operator), c: CoreService = Depends(core)):
+        """The version of the server, and what each node says of its own (ADR-0037)."""
+        return {"server": VERSION, "nodes": c.node_software()}
+
+    def may_switch(c: CoreService, node: str, wanted: dict) -> None:
+        """Only what the node itself has named, from what it runs now. The node checks all of it again."""
+        said = next((n for n in c.node_software() if n["node_id"] == node), {})
+        if not said.get("switchable"):
+            raise HTTPException(422, "this node does not let the dashboard switch its version")
+        if said["last_switch"] == "trying":
+            raise HTTPException(409, "This node is switching its version now. Wait until it says how that ended.")
+        if wanted["from"] != said["active"] or wanted["to"] not in (said["previous"], said["staged"]):
+            raise HTTPException(409, "This node has other versions now. Look again.")
+
     def still_admin(request: Request) -> None:
         """The session may have been ended while the request ran: "sign out everywhere" has to stop that one too."""
         who = auth.session(request.cookies.get(COOKIE, ""))
@@ -875,8 +890,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
         Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones (409 while it is
         not certain which it has: what is sent replaces them all), or choose by name what a sensor is, of what its
-        node offers (ADR-0031). A choice that starts a real sensor needs the `password`, which goes no further. 409 too
-        while an earlier change of the same sensor waits that this one may not be mixed with. Switching off never waits:
+        node offers (ADR-0031). Or, alone, `release`: switch to another version that is on the node (ADR-0037), always
+        with the `password`; "applied" then says that the switch began. A choice that starts a real sensor needs the
+        `password` as well, which goes no further. 409 too while an earlier change of the same sensor waits that this
+        one may not be mixed with. Switching off never waits:
         it takes the place of what still waits for the same sensors."""
         password = settings.pop("password", None)
         if {"real", "zones_for", "was"} & set(settings):  # the server's own word to the node, not the browser's
@@ -897,6 +914,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if real := c.real_choices(node, settings):
                 confirm_person(request, who, password, c, "to start a real sensor")
                 settings = {**settings, "real": real}
+        if release := settings.get("release"):
+            may_switch(c, node, release)
+            confirm_person(request, who, password, c, "to switch the version of a node")
         def replaced() -> dict | None:
             return previous_settings(c, node, settings, certain_zones(c, node, settings.get("zones", {})))
         try:

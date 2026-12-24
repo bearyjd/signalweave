@@ -29,9 +29,10 @@ LIVE = timedelta(minutes=5)  # a report that core received this close to its sta
 SETTLED_S = 60  # a description is several events: this long after the last one, no more are expected
 HEARD_S = 900  # heard this recently, a camera is still there (as `Thresholds.stale_after_s`)
 ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
-OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.option", "node.status", "node.command")
+OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.option", "node.status", "node.command",
+             "node.software")
 OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
-                  "node.status")  # never for a viewer
+                  "node.status", "node.software")  # never for a viewer
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
 CHOICE = "choice"  # the prepared one that is chosen (ADR-0031); without it, what is installed
 

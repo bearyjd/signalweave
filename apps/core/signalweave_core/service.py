@@ -212,7 +212,7 @@ MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
 # The longest category core will honour per event type, whatever the sender asks for.
 RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
-                 "sensor.option": "short",
+                 "sensor.option": "short", "node.software": "short",
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
 MAX_PENDING_PER_NODE, MAX_PENDING_TOTAL = 5, 100  # an "off" is never refused for these
@@ -233,7 +233,8 @@ def _touched(settings: dict) -> set[tuple[str, str]]:
     """The (kind, sensor) pairs a settings command changes. Another option of a sensor has other zones (ADR-0031), so
     a choice touches both."""
     return ({(kind, sensor) for kind in ("adapters", "zones", "options") for sensor in settings.get(kind, {})}
-            | {("zones", sensor) for sensor in settings.get("options", {})})
+            | {("zones", sensor) for sensor in settings.get("options", {})}
+            | ({("release", "")} if "release" in settings else set()))
 
 
 def _switched_off(settings: dict) -> set[str]:
@@ -287,7 +288,8 @@ def capped_retention(event_type: str, wanted: str) -> str:
 # records about the install itself, not about what a sensor collects: they are kept (and read by monitoring) after a
 # consent ends, and a deletion by sensor or range leaves them (ADR-0022)
 # What the supervisor of a node says, also for a sensor that is dead: it proves nothing about the sensor.
-SUPERVISOR_TYPES = ("sensor.adapter", "sensor.zones", "sensor.option", "node.command", "node.status")
+SUPERVISOR_TYPES = ("sensor.adapter", "sensor.zones", "sensor.option", "node.command", "node.status",
+                    "node.software")
 OPERATING_TYPES = ("sensor.health", *SUPERVISOR_TYPES)
 NOT_SUPERVISOR = f"event_type NOT IN ({', '.join(repr(t) for t in SUPERVISOR_TYPES)})"
 
@@ -730,6 +732,8 @@ class CoreService:
             if (any(s in w.get("adapters", {}) for w in waiting for s in settings.get("options", {}))
                     or any(s in w.get("options", {}) for w in waiting for s in settings.get("zones", {}))):
                 raise StillWaiting("An earlier change of this sensor waits for the node's answer. Try again then.")
+            if "release" in settings and any("release" in w for w in waiting):
+                raise StillWaiting("An earlier switch of this node's version waits for its answer. Try again then.")
             if callable(previous):
                 previous = previous()
             chosen = self.chosen(node) if settings.get("zones") else {}
@@ -770,7 +774,7 @@ class CoreService:
             **({"reverts": reverts} if reverts is not None else {}),
             "adapters": {s: c["enabled"] for s, c in settings.get("adapters", {}).items()},
             "zones": {s: [z["name"] for z in zs] for s, zs in settings.get("zones", {}).items()},
-            **({k: settings[k] for k in ("options", "real", "zones_for") if settings.get(k)})})
+            **({k: settings[k] for k in ("options", "real", "zones_for", "release") if settings.get(k)})})
 
     def _put_in_order(self, node: str, now: datetime, new: int | None = None) -> None:
         """Give the waiting commands of a node (but `new`) numbers behind everything else, in the order in which they
@@ -1412,21 +1416,36 @@ class CoreService:
                 out.add((node, sensor))
         return out
 
-    def _current_report(self, node: str) -> dict[str, Any] | None:
-        """The supervisor's current `node.status` (another of the node's sensor ids, a plugin, must not speak for
-        it). Goes by arrival, not timestamp, because the node's clock may step back. Deferred reports are retried
-        and so arrive late: within the run of the latest arrival, its highest `seq` of the last 12 arrivals wins."""
+    def _current_report(self, node: str, kind: str = "node.status") -> dict[str, Any] | None:
+        """The supervisor's current `node.status`, or another `kind` that carries `boot` and `seq` (another of the
+        node's sensor ids, a plugin, must not speak for it). Goes by arrival, not timestamp, because the node's clock
+        may step back. Deferred reports are retried and so arrive late: within the run of the latest arrival, its
+        highest `seq` of the last 12 arrivals wins."""
         events = [json.loads(body) for (body,) in self.db.execute(
-            "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='node.status' "
+            f"SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='{kind}' "
             "ORDER BY rowid DESC LIMIT 12", (node, f"{node}-supervisor"))]
         if not events:
             return None
-        order = [conforming("node.status", e.get("metadata", {})) for e in events]
+        order = [conforming(kind, e.get("metadata", {})) for e in events]
         boot = order[0]["boot"]
         same_run = [i for i, m in enumerate(order) if boot is not None and m["boot"] == boot and m["seq"] is not None]
         if order[0]["seq"] is None or not same_run:  # an older edge: arrival is all there is
             return events[0]
         return events[max(same_run, key=lambda i: order[i]["seq"])]
+
+    def node_software(self) -> list[dict[str, Any]]:
+        """The versions of each node that has stored events, as its supervisor last said (ADR-0037). All None for a
+        node that says nothing: an older one, or one that was not installed with --remote-updates. `waiting`: a switch
+        was asked for and has no answer yet."""
+        out, forgotten = [], self.forgotten_nodes()
+        for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
+            if node not in forgotten:
+                event = self._current_report(node, "node.software")
+                said = conforming("node.software", event.get("metadata", {}) if event else {})
+                out.append({"node_id": node, "reported": event["timestamp"] if event else None,
+                            **{k: v for k, v in said.items() if k not in ("boot", "seq")},
+                            "waiting": self.pending_touches(node, {"release": {}})})
+        return out
 
     def _heard(self, node: str, event: dict[str, Any]) -> datetime:
         """When core received this report (receipt clock). The report's own timestamp is the node's claim and is only

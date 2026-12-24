@@ -256,6 +256,11 @@
         its settings stay on the node, and masks always stay. A sensor that is switched off stays off.</p>
       <p id="optionsmsg" role="status"></p>
       <div class="scroll"><table id="options" class="stack"></table></div></div>
+    <div class="card"><h2>Versions</h2>
+      <p class="muted">Experimental. A node can be switched to a version that was prepared on it, or back, if it was installed for that.
+        Nothing is downloaded. If the server gets no event from the new version within five minutes, the node goes back by itself.</p>
+      <p id="versionsmsg" role="status"></p>
+      <div class="scroll"><table id="versions" class="stack"></table></div></div>
     <div class="card"><h2>How long data is kept, in days</h2>
       <p class="muted">Short-term: radio spectra, household presence, and what nodes and cameras say about themselves. Standard: what the sensors measured and saw. Long-term: sensor failures. Very short-lived data comes only from the lab.</p>
       <form id="retention" class="row"></form><p id="retentionmsg" class="muted"></p></div>
@@ -332,6 +337,7 @@
 <script src="/static/names.js"></script>
 <script src="/static/coverage.js"></script>
 <script src="/static/options.js"></script>
+<script src="/static/versions.js"></script>
 <script src="/static/countcheck.js"></script>
 <script src="/static/signin.js"></script>
 <script src="/static/app.js"></script>

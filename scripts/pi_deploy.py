@@ -6,6 +6,7 @@
     python3 scripts/pi_deploy.py status --host user@pi
     python3 scripts/pi_deploy.py logs --host user@pi --follow
     python3 scripts/pi_deploy.py sensor use gps gpsd --host user@pi       # also: sensor list, sensor remove wx
+    python3 scripts/pi_deploy.py --stage-only --host user@pi --node porch # prepare it, to switch in the dashboard
     python3 scripts/pi_deploy.py rollback --host user@pi                  # back to the version before
     python3 scripts/pi_deploy.py remove --host user@pi --node porch
 
@@ -169,6 +170,19 @@ def add_account(args, secrets: Path | None) -> None:
         raise ValueError(f"the server has made no account for {node}: see above. The Pi was not changed")
 
 
+def each(nodes) -> int:
+    """One after the other. One that fails does not keep the version from the others."""
+    worst = 0
+    for args in nodes:
+        try:
+            code = run(args)
+        except (ValueError, OSError) as exc:
+            print(f"Not done for {args.node}: {exc}", file=sys.stderr)
+            code = 1
+        worst = max(worst, code)
+    return worst
+
+
 def run(args) -> int:
     if not HOST.fullmatch(args.host):
         raise ValueError("--host takes a name or address, or user@name")
@@ -187,8 +201,21 @@ def run(args) -> int:
             if any(s not in NEW_NODE or kind not in (NEW_NODE[s], "absent") for s, kind in wanted):
                 raise ValueError("a new node has the sensors gps, sdr, cam and wx, and --offer takes for them "
                                  "gps=gpsd, sdr=sdr, cam=camera, or absent for any of them")
+        if args.remote_updates and (not args.remote_settings or args.stage_only):
+            raise ValueError("--remote-updates needs --remote-settings, and not --stage-only")
         if args.release and not pi_install.RELEASE.fullmatch(args.release):
             raise ValueError("--release takes letters, digits, '.', '_' and '-'")
+    others = []
+    for value in args.also or []:
+        node, _, host = value.partition("=")
+        if args.action != "install" or not args.stage_only:
+            raise ValueError("--also is for --stage-only: it prepares the same version on more nodes")
+        if not HOST.fullmatch(host):
+            raise ValueError("--also takes <node>=<user@address>, for example --also garden=user@192.168.1.61")
+        others.append(argparse.Namespace(**{**vars(args), "node": pi_install.check_node(node), "host": host,
+                                            "also": None}))
+    if others:
+        return each([argparse.Namespace(**{**vars(args), "also": None}), *others])
     given = [args.action, *args.words]
     if args.node:
         given += ["--node", pi_install.check_node(args.node)]
@@ -216,6 +243,8 @@ def run(args) -> int:
     for name in ("vision", "stage_only", "no_check", "no_wait", "replace_credentials", "server_moved", "json"):
         if getattr(args, name):
             given.append("--" + name.replace("_", "-"))
+    if args.remote_updates is not None:
+        given.append("--remote-updates" if args.remote_updates else "--no-remote-updates")
     if args.credentials:
         given += ["--credentials", "credentials"]
     for wanted in args.offer or []:
@@ -225,7 +254,8 @@ def run(args) -> int:
     if args.action == "install":
         chosen = (args.broker, args.port, args.vision, args.python, args.wheels)
         given += ["--release", args.release or release_name(*chosen)]
-        print(f"Installing {args.node} on {args.host} for the server {args.broker}:{args.port}. The first time takes a "
+        doing = "Preparing" if args.stage_only else "Installing"
+        print(f"{doing} {args.node} on {args.host} for the server {args.broker}:{args.port}. The first time takes a "
               "few minutes.", file=sys.stderr)
     return on_the_pi(args.host, bundle(args.node, args.credentials, remote_settings=args.remote_settings,
                                        model=model), given)
@@ -248,6 +278,11 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--offer", action="append", metavar="SENSOR=TYPE",
                     help="also let the dashboard choose this for the sensor, for example cam=camera,wx=absent "
                          "(experimental; needs --remote-settings, and --vision for a camera)")
+    ap.add_argument("--remote-updates", action=argparse.BooleanOptionalAction,
+                    help="let the dashboard switch this node to a version that was prepared on it, and back "
+                         "(experimental; needs --remote-settings). It stays on until --no-remote-updates")
+    ap.add_argument("--also", action="append", metavar="NODE=USER@PI",
+                    help="with --stage-only: prepare the version on this node as well")
     ap.add_argument("--replace-credentials", action="store_true", help="after the server made new ones for this node")
     ap.add_argument("--server-moved", action="store_true", help="the same server has another address or port now")
     ap.add_argument("--vision", action="store_true", help="also install what a camera needs, with the detector model")
