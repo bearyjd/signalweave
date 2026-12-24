@@ -319,6 +319,7 @@ class EdgeNode:
             if not off:
                 try:
                     a.stop()
+                    events += a.last_events()
                 except Exception as exc:  # noqa: BLE001 - it is replaced either way
                     log.warning("adapter %s did not stop cleanly: %s", sensor, type(exc).__name__)
             if new is None and not off:  # so that its silence is not read as a fault
@@ -541,13 +542,15 @@ class EdgeNode:
                 self._beats.pop(a.sensor_id, None)
                 return []
             return [self._health_event(a, now, "ok", started=True)]
+        last: list[Event] = []
         try:
             a.stop()
+            last = a.last_events()
         except Exception as exc:  # noqa: BLE001 - it is switched off either way
             log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
         self.disabled.add(a.sensor_id)
         a.health.consecutive_failures, a.health.last_error = 0, None
-        return [self._health_event(a, now, "disabled")]
+        return [*last, self._health_event(a, now, "disabled")]
 
     def _event_id(self, key: str) -> str:
         """An id for the supervisor's own events: the same for the same install and key."""

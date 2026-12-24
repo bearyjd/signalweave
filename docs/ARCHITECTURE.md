@@ -1690,12 +1690,16 @@ pictures: one missed detection ended the track, the pieces were too short to be 
    becomes the old one if it goes on at least half as fast, the same way (judged once a quarter of a box is due). Otherwise, or after 1.5 s, it is somebody else, and whoever stayed at the last
    box is the old one. Meanwhile the old track takes no other box. Nothing is told of a track that may be another one's. Once that
    is settled, its sightings are gone through one by one on the track they belong to, each with its own time and box, as if that had been known at once: also for the rules about feet
-   below the picture, so a private zone in which either piece was seen stays private.
+   below the picture, so a private zone in which either piece was seen stays private. That holds for who is judged to be somebody else as well: the judgement can be wrong, so he begins with the
+   zones in which the feet of the old one were seen, and with his own feet cut off he is not guessed into another zone. Open guesses are settled, as they look at that moment, before the zones are
+   changed (so nothing is told of a new zone before it existed) and when the camera is switched off or replaced (`SensorAdapter.last_events`).
 5. *At a door that is reached sideways.* A track that moved by more than 0.25 of its box a second (taken over about 2 s, so that swaying is not walking), and was missing from the pictures for
    0.7 s, does not simply go on at its last box: that is a guess too, and any track that is in view goes first. Who moves back by a quarter of a box within a second is somebody else;
    everybody else there is the same one.
-6. Speed is held in memory with the track and goes with it. It is in no event, log, file or preview. No new identity: one camera, one visit, nothing about looks.
-7. The camera's `adapter_version` is 0.0.3. So the dashboard says that the software of the camera changed and that "Counts before and after may differ." A count check during the change has no result, and
+6. A box without height or width is no sighting. If a picture cannot be handled for any other reason, all visits end at the time they were last seen, the class of the fault is logged, and the
+   tracker starts again with the next picture: one bad track cannot stop the counting.
+7. Speed is held in memory with the track and goes with it. It is in no event, log, file or preview. No new identity: one camera, one visit, nothing about looks.
+8. The camera's `adapter_version` is 0.0.3. So the dashboard says that the software of the camera changed and that "Counts before and after may differ." A count check during the change has no result, and
    an older one says that it is about the old software (ADR-0030). Raise the version again with every change that moves counts.
 
 **Tried, with made-up tracks only** (`scripts/tracker_cases.py`, 100 runs each with fixed seeds; "easy": boxes shake by 2% and 5% are missing, "hard": 5% and 15%).
@@ -1752,10 +1756,25 @@ Single cases at 8 a second, before / now:
 | 12 people a minute | 101 / 93 | 134 / 94 | 156 / 92 | 176 / 99 |
 | 30 people a minute | 113 / 86 | 135 / 90 | 158 / 113 | 162 / 121 |
 
+The net count hides who is missed, because people counted twice make up for them. The same sites, missed and counted twice for each 100 people, before / now:
+
+| | 8, easy: missed | double | 8, hard: missed | double | 5, easy: missed | double | 5, hard: missed | double |
+|---|---|---|---|---|---|---|---|---|
+| 4 people a minute | 12 / 4 | 12 / 2 | 14 / 2 | 13 / 2 | 16 / 20 | 22 / 1 | 19 / 16 | 30 / 2 |
+| 12 people a minute | 8 / 7 | 10 / 0 | 0 / 7 | 34 / 1 | 1 / 13 | 57 / 5 | 1 / 8 | 77 / 7 |
+| 30 people a minute | 3 / 15 | 15 / 0 | 0 / 10 | 35 / 0 | 0 / 3 | 58 / 16 | 0 / 1 | 62 / 22 |
+
+**At a busy place more people are missed than before**, in exchange for far fewer counted twice. For 30 a minute at 8 a second, hard, an independent review found
+5 / 305 people missed and 1055 / 9 counted twice in 100 runs.
+
 Up where people pass quickly and alone. Down where several are in view: broken tracks were counted twice there, and that often hid those who were missed. With rules 1 to 3 only
 it was 58 to 104 at 30 a minute.
 
-**What is worse than before.**
+**What is worse than before.** This is the list to decide on.
+- *Busy places:* more people are missed, see the table above (up to 15 instead of 3 in 100).
+- *A protected zone keeps more to itself.* Whoever appears beside or ahead of somebody whose feet were seen in a protected zone, and whose own feet are cut off by the lower edge, may be the
+  same person. He is therefore not guessed into any other zone, even if he is really somebody else: the public zone misses him until his feet are seen there.
+- *Who walks in, stops and walks on* is counted twice more often at low rates. An independent review found clean 85 / 67 at 5 a second, hard, and 98 / 84 at 3 a second.
 - *One person who goes to a door and comes out again the same way* within 5 s was one visit and is now two (clean 100 / 0 at 8 a second, easy). The boxes are the same as when another comes
   out, so rule 5 cannot tell; the same holds for who turns round behind a pillar.
 - *Who walks on a little and stops out of sight* is counted twice more often: clean 34 / 11 and 74 / 19 at 5 a second. Before, one of the two pieces was often too short to count. The same for who is
@@ -1765,8 +1784,9 @@ it was 58 to 104 at 30 a minute.
 - *One who turns back into another* (missed 35 / 51 at 5 a second, hard) and *six people both ways* (missed 0 / 15 to 0 / 18, but double 316 / 27 and more).
 - *Two who disappear behind a pillar* are counted twice more often (9 / 27) at 8 a second, easy. *Two in and one out* at 5 a second, hard: missed 15 / 57, double 58 / 0.
 - *A false box that flickers beside the path* is counted more often as a person of its own (81 / 96), because the walker's track no longer takes it over.
-- *Pacing* with a detector that fails in bursts is about as before (237 / 243 easy, 304 / 283 hard, counts too many for 100 people).
-- After a guess an entry is told up to 1.5 s later than before, with the right time in it.
+- *Pacing to and fro* is mostly counted too often even more than before. With a detector that fails in bursts, counts too many for 100 people: 237 / 243 at 8 a second, easy, 304 / 283 hard,
+  269 / 279 and 280 / 293 at 5, 300 / 312 and 308 / 333 at 3. An independent simulation found 13 to 24% more extra counts with outages, and 28% more at 5 a second with a poor detector.
+- After a guess an entry is told later than before, with the right time in it: usually by up to 1.5 s, at low rates by up to about 2.2 s.
 - With 50 in view the tracker took about 7 ms a picture instead of 4 ms (median, very busy development machine, not a Raspberry Pi).
 
 **Doors far away.** Rule 5 is for doors that are reached sideways. At the back of the picture somebody hardly moves and only grows or shrinks, and it helps little: clean 0 / 14 easy and 0 / 15 hard

@@ -204,6 +204,7 @@ class CameraAdapter(SensorAdapter):
         self._look_failed = False  # logged once
         self._lock = threading.Lock()  # tracker and event queue
         self._events: deque = deque(maxlen=MAX_QUEUED)
+        self._last: list = []  # see `last_events`
         self._coverage = Coverage(self.masks)
         self._boxes: list = []  # the latest frame's detections for the sidecar, masked ones left out
         self._dropped = 0
@@ -240,6 +241,7 @@ class CameraAdapter(SensorAdapter):
         # usual debounce.
         with self._lock:  # not in the middle of a tracker update
             kept = [z for z in self.tracker.zones if z.name in self.protected_zones]
+            self._queue(self.tracker.settle())  # what was seen until now belongs to the zones of until now
             self.tracker.zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
 
     def describe_zones(self):
@@ -282,9 +284,15 @@ class CameraAdapter(SensorAdapter):
         self._frozen = self._new_frozen()
         with self._lock:
             self._events.clear()  # switched off: nothing is left over for a later start
+            # but what was held back only until it was known whose it is
+            self._last = [e for t in self.tracker.settle() if (e := self._event(t))]
             self._coverage.clear()
             self._boxes = []
         super().stop()
+
+    def last_events(self) -> list:
+        last, self._last = self._last, []
+        return last
 
     def _close(self, wait: float = 0.0) -> None:
         """`poll` closes without waiting; only `stop` gives the threads time to finish."""
@@ -418,14 +426,17 @@ class CameraAdapter(SensorAdapter):
                 [t for t in self.tracker.tracks if t.confirmed and not before.get(id(t), False)])
             self._boxes = [(d.kind, d.box) for d in detections
                            if not box_masked(self.masks, d.box)][:MAX_BOXES]
-            for t in transitions:
-                if e := self._event(t):
-                    if len(self._events) == self._events.maxlen:
-                        self._dropped += 1
-                        if self._dropped == 1:
-                            log.warning("%s: event queue full, dropping the oldest", self.sensor_id)
-                    self._events.append(e)
+            self._queue(transitions)
         self._write_preview(masked, when, cancel)
+
+    def _queue(self, transitions: list[Transition]) -> None:
+        for t in transitions:
+            if e := self._event(t):
+                if len(self._events) == self._events.maxlen:
+                    self._dropped += 1
+                    if self._dropped == 1:
+                        log.warning("%s: event queue full, dropping the oldest", self.sensor_id)
+                self._events.append(e)
 
     def _look(self, masked) -> None:
         """A check must never stop the counting. One that fails says nothing, so it ends a fault too."""

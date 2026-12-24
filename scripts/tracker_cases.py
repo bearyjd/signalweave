@@ -673,6 +673,7 @@ def _join(holds: dict[str, Counter], guesses: list[tuple], tr: Tracker) -> None:
 
 
 def run(tracker: Callable[..., Tracker], name: str, seed: int, fps: float, level: str) -> Result:
+    fps = float(fps)  # the seed is made of it, and 8 and 8.0 must give the same
     r = random.Random(crc32(f"{name}/{seed}/{fps}/{level}".encode()))
     scene = CASES[name](r)
     tr = tracker(parse_zones([{"name": n, "polygon": [[a, 0], [b, 0], [b, 1], [a, 1]]} for n, a, b in scene.zones]))

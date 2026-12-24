@@ -25,7 +25,7 @@ Use this for a shift check, planned downtime or a data removal request. For inst
   higher. *Not known* means that nothing more was heard, or that the data expired, was deleted or refused, or the node's clock was wrong. Late reports
   can still turn "not known" into "watched".
 - **After the update to camera software 0.0.3, counts can change in both directions.** Up where people or cars pass quickly, one at a time: fewer are lost.
-  Down where several are in view at once: fewer are counted twice. One who goes out of view at a door and comes back within five seconds is now two visits. It does not mean that more or fewer came (tried with made-up tracks only). Compare with
+  Down where several are in view at once: fewer are counted twice, but at busy places more are missed. One who walks to and fro, or stops and walks on, can be counted more often than before. One who goes out of view at a door and comes back within five seconds is now two visits. It does not mean that more or fewer came (tried with made-up tracks only). Compare with
   the time before only with care, and do a new count check. For that day the dashboard says that the software of the camera changed. The usual hours do
   not know about the update: for some weeks days can be called unusual only because the camera counts differently.
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.

@@ -103,7 +103,8 @@
   Since ADR-0036 a track is also looked for where its own speed leads, so one missed detection no longer ends it. The first two boxes must still overlap.
 - [ ] Camera: do count checks at a real camera with people who pass sideways, before and after ADR-0036 (camera software 0.0.2 and 0.0.3). Zone counts are
   expected to go up where people pass quickly one at a time, and down where several are in view. Look at doors, and at one person who goes
-  to a door and comes out again within five seconds (now two visits, before one). Only made-up tracks were tried (`scripts/tracker_cases.py`). Measure the cost with many tracks on a Pi too.
+  to a door and comes out again within five seconds (now two visits, before one). At a busy place count who is missed and who is counted twice
+  apart: the net count hides it. Only made-up tracks were tried (`scripts/tracker_cases.py`). Measure the cost with many tracks on a Pi too.
 - [ ] Camera: when the clock is set back by more than a moment while somebody is in a zone, the exit can carry a dwell time below 0, or be missing
   (found with made-up tracks, `clock_back` in `scripts/tracker_cases.py`; the tracker did so before ADR-0036 too). `Tracker.update` restarts the
   timers only of tracks that are not seen in that picture.

@@ -69,6 +69,11 @@ class SensorAdapter(abc.ABC):
     def stop(self) -> None:
         self.health.state = "stopped"
 
+    def last_events(self) -> list[Event]:
+        """What was observed before `stop` and could not be told by then. The supervisor asks once, right after it has
+        switched the sensor off or put another in its place (in-process adapters only)."""
+        return []
+
     def describe_zones(self) -> list[tuple[str, list[float]]]:
         """Property zones this adapter reports on, as (name, [x1, y1, x2, y2, ...]) in 0..1 image
         coordinates. Privacy masks must never be listed here."""

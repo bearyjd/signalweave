@@ -5,12 +5,12 @@ import math
 import random
 import sys
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-pytest.importorskip("numpy")
+np = pytest.importorskip("numpy")
 pytest.importorskip("cv2")
 
 from coverage_site import Site
@@ -20,6 +20,7 @@ from signalweave_adapter_vision.detector import Detection
 from signalweave_adapter_vision.tracker import Tracker
 from signalweave_adapter_vision.zones import parse_zones
 from signalweave_core.service import CoreService
+from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
 
 spec = importlib.util.spec_from_file_location(
     "tracker_cases", Path(__file__).resolve().parent.parent / "scripts/tracker_cases.py")
@@ -290,6 +291,153 @@ def test_who_was_seen_in_a_private_zone_is_not_told_in_the_frame_after_a_gap(lat
     assert "frame" not in [m.zone for m in out]
 
 
+def private_then_frame(*later):
+    """The feet are seen in a protected zone for 3 s; 0.9 s later somebody is there again, the feet cut off."""
+    zones = [{"name": n, "polygon": [[0, a], [1, a], [1, b], [0, b]]}
+             for n, a, b in (("private", 0.4, 0.97), ("frame", 0, 1))]
+    tr, out = Tracker(parse_zones(zones)), []
+    for i in range(23):
+        out += tr.update([feet(0.2 + 0.015 * i, 0.96)], at(i / 7.5))
+    x, separate = 0.2 + 0.015 * 22, False
+    for i in range(23, 29):
+        out += tr.update([], at(i / 7.5))
+    for i, (left, right) in enumerate(later):
+        box = (x - 0.1 + left, 0.3, x + 0.1 + right, 1)
+        out += tr.update([Detection("person", box, 0.9)], at((29 + i) / 7.5))
+        separate |= len(tr.tracks) == 2 and not tr.tracks[1].after
+    out += tr.update([], at(60))
+    return {m.zone for m in out}, separate
+
+
+@pytest.mark.parametrize("later", [
+    [(0, 0)] * 2 + [(-0.12, 0)] * 28,  # stands, and the box grows on one side
+    [(0, 0)] * 2 + [(-0.06, -0.06)] * 28,  # steps back once
+    [(-0.015 * i, -0.015 * i) for i in range(20)],  # turns back
+])
+def test_who_is_judged_to_be_another_is_not_guessed_out_of_the_zone_the_first_was_seen_in(later):
+    assert private_then_frame(*later) == ({"private"}, True)
+
+
+def test_a_guess_knows_the_zones_of_both_until_it_is_settled():
+    tr = Tracker(parse_zones(HALVES))
+    for i in range(17):
+        tr.update([person(0.02 + 0.025 * i)], at(i / 8))
+    for i in range(17, 24):
+        tr.update([], at(i / 8))
+    tr.update([person(0.44)], at(3))
+    [first, guess] = tr.tracks
+    assert guess.after is first and guess.seen_in == {"l"}
+    tr.update([person(0.46)], at(3.125))  # in the right half now, still not known
+    assert guess.after and guess.seen_in == {"l", "r"} and first.seen_in == {"l"}
+
+
+def test_a_box_without_area_is_no_sighting():
+    tr = Tracker(parse_zones([ZONE]))
+    for i in range(24):
+        flat = [Detection("person", box, 0.9) for box in ((0.3, 1.0, 0.4, 1.0), (0.3, 0.2, 0.3, 0.6))]
+        out = tr.update([*flat, person(0.6)] if i < 23 else [], at(i / 8 if i < 23 else 20))
+        assert len(tr.tracks) == (i < 23)
+    assert [m.action for m in out] == ["exited"] and not tr.tracks
+    assert tracker.Track("person", (0.3, 1.0, 0.4, 1.0), at(0), at(0)).brisk() is False
+
+
+def test_the_detector_leaves_out_what_begins_at_the_edge():
+    from signalweave_adapter_vision.detector import YoloxDetector
+
+    detector = YoloxDetector.__new__(YoloxDetector)
+    detector._size, detector._name, detector.threshold, detector.nms = (32, 32), "in", 0.3, 0.45
+    raw = np.zeros((21, 85), np.float32)  # 16 places of 8 pixels, then 4 of 16 and one of 32
+    raw[:, 2:4] = -10
+    for k, (y, high) in {0: (8.0, 0.0), 2: (1.0, 0.0)}.items():  # centres 64 and 8 pixels down, 8 pixels high
+        raw[k, 1], raw[k, 2:4], raw[k, 4], raw[k, 5] = y, high, 1, 0.9
+    detector._session = type("Session", (), {"run": lambda self, *_: [raw[None]]})()
+    [found] = detector.detect(np.zeros((32, 32, 3), np.uint8))
+    assert found.kind == "person" and found.box[3] > found.box[1]
+
+
+def test_a_fault_in_one_track_ends_the_visits_and_not_the_counting(monkeypatch, caplog):
+    tr = Tracker(parse_zones([ZONE]))
+    entered = [m for i in range(17) for m in tr.update([person(0.2), person(0.6)], at(i / 8))]
+    bad = tr.tracks[0]
+    whole = tracker.Track.see
+
+    def see(self, d, now):
+        if self is bad:
+            raise ZeroDivisionError("secret")
+        whole(self, d, now)
+    monkeypatch.setattr(tracker.Track, "see", see)
+    out = tr.update([person(0.2), person(0.6)], at(17 / 8))
+    assert {(m.action, m.track.track_id, m.at, m.dwell_s) for m in out} == {
+        ("exited", m.track.track_id, at(2), 0.125) for m in entered}
+    assert "ZeroDivisionError" in caplog.text and "secret" not in caplog.text
+    out = [m for i in range(18, 36) for m in tr.update([person(0.2), person(0.6)], at(i / 8))]
+    assert [m.action for m in out] == ["entered"] * 2
+
+    def fails(*_):
+        raise ValueError
+    monkeypatch.setattr(tr, "_settle", fails)
+    assert [m.action for m in tr.settle()] == ["exited"] * 2 and not tr.tracks
+
+
+class Given:
+    """Finds what it is told to."""
+    boxes: list = []
+
+    def detect(self, frame):
+        return self.boxes
+
+
+def watch(camera, pictures, start=0.0):
+    for i, x in enumerate(pictures):
+        camera._detector.boxes = [] if x is None else [person(x)]
+        camera._process(np.zeros((24, 32, 3), np.uint8), at(start + i / 8))
+
+
+UNSETTLED = [0.1 + 0.025 * i for i in range(9)] + [None] * 7 + [0.3] * 5  # seen 1 s, gone 0.9 s, seen again for 0.5 s
+
+
+def test_who_is_held_back_when_the_camera_is_switched_off_is_told_once():
+    camera = CameraAdapter("cam", "n", {"source": "x", "hit_period_s": 1, "zones": [ZONE]}, detector=Given())
+    node = EdgeNode("n", [camera], PrivacyFilter(PrivacyPolicy(), "n"), Spool(), MemoryTransport())
+    watch(camera, UNSETTLED)
+    assert camera.tracker.tracks[1].after and not camera._collect()
+    told = node._set_enabled(camera, False, at(3))
+    assert [(e.event_type, e.zone) for e in told] == [("vision.person.entered", "frame"), ("sensor.health", None)]
+    assert datetime.fromisoformat(told[0].timestamp) == at(2)
+    assert not camera.last_events() and not camera._collect() and len(camera.tracker.tracks) == 1
+    # a camera without a guess has nothing more to say, and what was only queued is dropped as before
+    watch(camera, [0.3] * 3, start=2.625)
+    camera._events.append("queued")
+    camera.stop()
+    assert not camera.last_events() and not camera._collect()
+
+
+def test_what_was_seen_before_the_zones_changed_belongs_to_the_old_ones():
+    def zone(name):
+        return {**ZONE, "name": name}
+
+    camera = CameraAdapter("cam", "n", {"source": "x", "hit_period_s": 1, "zones": [zone("old")]}, detector=Given())
+    watch(camera, UNSETTLED)
+    camera.apply_remote("zones", [zone("new")])
+    watch(camera, [0.3] * 24, start=2.625)
+    told = [(e.event_type.split(".")[-1], e.zone, datetime.fromisoformat(e.timestamp)) for e in camera._collect()]
+    assert [(a, z) for a, z, _ in told] == [("entered", "old"), ("exited", "old"), ("entered", "new")]
+    assert told[0][2] == at(2) and told[1][2] == told[2][2] >= at(2.625)
+
+
+def test_every_guess_ends_when_it_must():
+    """One that was found where the last box was is the older one, one ahead of it is not."""
+    tr = follow(*WALK)
+    tr.update([], at(0.625))
+    tr.update([person(0.4)], at(0.75))
+    assert tr.settle() == [] and len(tr.tracks) == 2 and all(t.seen is None for t in tr.tracks)
+    assert tr.tracks[1].hits == 1 and tr.settle() == []
+
+
+def test_the_script_takes_whole_numbers_and_others_for_the_same():
+    assert tc.run(Tracker, "crowd", 3, 8, "hard") == tc.run(Tracker, "crowd", 3, 8.0, "hard")
+
+
 def test_an_event_shows_what_the_track_looked_like_then():
     """The first box in the middle of the way, the later ones bigger, surer and of another colour."""
     camera = CameraAdapter("cam", "node", {"source": "x"})
@@ -534,7 +682,7 @@ def test_the_limits_of_the_guess_at_the_last_box():
     assert tr.tracks[1].after is tr.tracks[0]  # 0.7 s without him is enough
 
     def brisk(speed):
-        return tracker.Track("person", (0, 0, 0.5, 1), at(0), at(0), pace=speed).brisk()
+        return tracker.Track("person", (0, 0, 0.5, 1), at(0), at(0), pace=speed, speed=speed).brisk()
     assert [brisk(v) for v in ((0, 0), (0.125, 0.25), (0.126, 0), (-0.126, 0), (0, 0.26), (0, -0.26))] == [
         False, False, True, True, True, True]
 
