@@ -87,6 +87,15 @@ def test_a_zone_drawn_by_hand_almost_to_the_lower_edge_holds_cut_off_feet():
         ("entered", "right"), ("exited", "right")]
 
 
+def test_cut_off_feet_stay_in_the_zone_they_are_in():
+    zones = [{"name": "step", "polygon": _box(0, 0.97, 1, 0.98)}, {"name": "porch", "polygon": _box(0, 0.5, 1, 0.99)}]
+    for last in (0.949, 0.985):
+        tr, out = Tracker(parse_zones(zones)), []
+        for i, low in enumerate([0.985] * 4 + [1.0] * 4 + [last] * 4):
+            out += tr.update([Detection("person", (0.4, 0.3, 0.6, low), 0.9)], at(i))
+        assert [(e.action, e.zone) for e in out] == [("entered", "porch")]
+
+
 def test_cut_off_feet_under_a_mask_leave_no_trace_in_the_zone_suggestions():
     t = Track("person", (0.1, 0.3, 0.3, 1.0), at(0), at(0))
     assert masked(parse_zones([MASK]), t.foot)

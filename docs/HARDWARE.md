@@ -108,8 +108,9 @@ site questions in docs/PRIVACY.md are settled for that place.
 4. **Webcam (B5)**: formats and fps, stable `/dev/signalweave/cam0`, then the real detector (B6) on recorded
    test clips of your own property. Check the zone map in the dashboard against what the camera sees.
    Somebody is in the zone where the feet are, the middle of the lower edge of the box. If the lower edge of the picture
-   cuts the feet off, that edge counts, so draw a zone for people close to the camera down to it (0.02 of the height
-   may be missing). Up to camera version 0.0.1 somebody cut off there was never counted.
+   cuts the feet off, that edge counts, so draw a zone for people close to the camera down to it. A gap of up to 0.02
+   of the height does no harm, unless the zone itself is only a thin strip there. Up to camera version 0.0.1 somebody
+   whose feet were cut off for the whole visit was not counted.
 5. **bladeRF (B1-B3)**: identify, then short receive-only runs at rising sample rates, counting overruns.
 6. **All together (B4)**: camera, GPS and SDR at once for several hours; then pull a USB device and kill the
    broker (B10).

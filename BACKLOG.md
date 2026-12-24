@@ -1056,6 +1056,6 @@
 - [ ] Second step at sign-in, the other half of ROADMAP item 8.
 
 ### Feet below the picture (2026-12-24, branch `fix/feet-at-the-edge`)
-- [x] A box that the lower edge of the picture cuts off ends at exactly 1.0, and no zone contained that point: whoever stood close to the camera was never
-  counted, also in the zone of the whole picture. The camera's version is 0.0.2, so the dashboard says that counts before and after may differ.
+- [x] A box that the lower edge of the picture cuts off ends at exactly 1.0, and no zone contained that point: whoever stood close to the camera all the time
+  was not counted, also in the zone of the whole picture. The camera's version is 0.0.2, so the dashboard says that counts before and after may differ.
 - [ ] How often this happened with a real camera is not known. Compare a count check before and after on the Pi.
