@@ -160,15 +160,14 @@ def test_a_day_of_25_hours_says_so():
 
 
 def test_a_viewers_limit_is_rounded_where_it_is_shown_and_not_where_it_cuts_the_counts(site):
-    """A new site whose first report came at five past, and an admin who changed how long the audit log is kept."""
-    site.beats(20 + 1 / 12, 23)
-    site.describe(20 + 1 / 12)
+    """An admin who had things kept for a day only, at five past."""
+    site.running(DAY + 23)
     site.car(20 + 1 / 6)
-    site.look(23)
-    site.core.set_retention({"audit": 300}, at(22), "ann")
-    admin, viewer = ask(site, -DAY, 23), ask(site, -DAY, 23, viewer_zones=())
+    site.core.set_retention({"standard": 1}, at(22), "ann")
+    now = DAY + 20 + 1 / 12
+    admin, viewer = ask(site, -DAY, now), ask(site, -DAY, now, viewer_zones=())
     assert viewer.coverage.known_from == at(21) and len(viewer.events) == len(admin.events) == 1
-    assert viewer.daily == admin.daily == {day(0): 1}
+    assert viewer.daily == admin.daily and viewer.daily[day(0)] == 1
     assert "20:05" not in json.dumps(coverage_json(viewer, UTC)["known_from"])
 
 

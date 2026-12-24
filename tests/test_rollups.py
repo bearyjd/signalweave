@@ -244,8 +244,10 @@ def test_summary_weather_agrees_with_the_observations(tmp_path, monkeypatch, zon
                 headers={"x-signalweave": "1"}).raise_for_status()
     summary = client.get("/api/summary", params={"days": 35, "tz": zone}).json()
     tz = seven if zone == "Test/Seven" else ZoneInfo(zone)
+    daily = dict(summary["arrivals_by_day"])
+    daily.pop(datetime.now(tz).date().isoformat())  # today is not over, and is in neither number
     assert summary["weather"] == weather_effect(
-        summary["arrivals_by_day"], core.events("weather.observation", since=format_ts(now - timedelta(days=35))),
+        daily, core.events("weather.observation", since=format_ts(now - timedelta(days=35))),
         tz, skip=set(summary["incomplete_days"]))
     assert summary["weather"]["wet"]["days"] and summary["weather"]["dry"]["days"]
     assert bool(fallbacks) == (zone == "Test/Seven")

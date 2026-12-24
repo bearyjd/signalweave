@@ -419,10 +419,11 @@ class CoreService:
         self.check_retention(days)
         with self.db:  # the setting and its audit records are one commit: no change without a record
             self.storage.begin_write("audit")
-            merged = {**self.retention.days, **days}
+            was = self.retention.days
+            merged = {**was, **days}
             also = check() if check else None
             self.db.execute(self.storage.upsert_setting_sql, ("retention_days", json.dumps(merged)))
-            self._audit_row(now, "retention.changed", {"by": actor, "days": merged})
+            self._audit_row(now, "retention.changed", {"by": actor, "days": merged, "was": was})
             if also:
                 self._audit_row(now, *also)
         return RetentionPolicy(merged)

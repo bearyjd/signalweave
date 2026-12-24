@@ -694,6 +694,32 @@ def said_right(page) -> None:
     check("activity: days without arrivals have 0 as the most in a day", said == "most in a day: 0", said)
     page.unroute("**/api/summary?**")
 
+    drawn = page.evaluate("""() => {
+        const box = el("div"), days = ["2026-12-01", "2026-12-02"], day = { length_s: 86400, watched_s: 0, some_s: 0,
+            not_watched_s: 86400, unknown_s: 0, state: "not_watched" };
+        const draw = (days_, counts) => { bars(box, days.map((d, i) => [d, counts[i]]), () => {},
+            { since: "2026-12-01T17:00:00Z", days: days_, changes: [] });
+            return [box.querySelector(".axis").textContent, box.querySelector(".day").getAttribute("aria-label"),
+                box.querySelectorAll(".missing").length]; };
+        const seen = (s) => ({ length_s: s, watched_s: s, some_s: s, not_watched_s: 0, unknown_s: 0,
+            state: "watched" });
+        return [draw({ [days[0]]: day, [days[1]]: day }, [0, 0]),
+            draw({ [days[0]]: seen(25200), [days[1]]: seen(86400) }, [0, 0])]; }""")
+    check("activity: if no day is known, neither is the most in a day", drawn[0][0] == "most in a day: not known",
+          drawn)
+    check("activity: the first day says that only a part of it is counted, and is striped", drawn[1] == [
+        "most in a day: 0", "2026-12-01: 0 arrivals. Only the time from 17:00 on is counted here. Open this day",
+        1], drawn[1])
+    drawn = page.evaluate("""() => {
+        const cover = { sensors: [{ node_id: "n", sensor_id: "r" }], gaps: [{ from: "2026-12-01T01:05:00Z",
+            to: "2026-12-01T22:55:00Z", sensors: [{ node_id: "n", sensor_id: "r" }] }] };
+        const at = ["2026-12-01T01:00:00Z", "2026-12-01T23:00:00Z"], end = Date.parse("2026-12-01T23:01:00Z");
+        const svg_ = line(at.map((t) => [t, -70]), end, cover)[1];
+        return [svg_.querySelector("path").getAttribute("d").split("M").length - 1, svg_.getAttribute("aria-label"),
+            waterfall(at.map((t) => [t, [-80, -70]]), end, cover).height]; }""")
+    check("radio: two readings with an outage between them are not joined", drawn[0] == 2
+          and drawn[1].endswith("with 1 gap without readings") and drawn[2] > 100, drawn)
+
     today = page.evaluate("() => dayIn(serverNow(), 'UTC')")
     base = get(page, f"api/history?day={today}&limit=1")
     if not base["events"]:  # just after midnight: the day before has some
@@ -933,8 +959,8 @@ def gaps(page, shot) -> None:
     page.evaluate("(d) => { location.hash = `#/history?day=${d}`; }", silent)
     page.wait_for_function("() => document.querySelector('#histwatched li')")
     said = lines(page, "#histwatched")
-    check("gaps: of a list of all kinds it says that only some of them are gone",
-          any("some kinds of events from then are no longer kept" in x for x in said), said)
+    check("gaps: a radio that came yesterday does not make a list from before it seem to have expired",
+          "porch-cam sent no reports in all this time." in said and not any("no longer kept" in x for x in said), said)
     page.evaluate("(d) => { location.hash = `#/history?day=${d}&type=vision.vehicle.entered&zone=Drive`; }",
                   silent)
     page.wait_for_function("() => document.querySelector('#histwatched').textContent.includes('no camera')")
@@ -964,6 +990,7 @@ def gaps(page, shot) -> None:
     shot("radio")
     alert_coverage(page)
     remove_camera(page)
+    count_after_sign_out(page)
 
 
 def alert_coverage(page) -> None:
@@ -997,6 +1024,27 @@ def alert_coverage(page) -> None:
     page.click("#alertbox > summary")
 
 
+def count_after_sign_out(page) -> None:
+    """The file is saved, and its rows are still being counted when somebody else signs in."""
+    page.evaluate("() => { location.hash = '#/history'; }")
+    page.wait_for_function("() => document.querySelector('#histstatus').textContent")
+    page.evaluate("""() => { const real = countRows;
+        countRows = async (...a) => { await new Promise((go) => { window.goOn = go; }); return real(...a); }; }""")
+    with page.expect_download():
+        page.click("#histcsv")
+    page.wait_for_function("() => window.goOn")
+    page.click("#logout")
+    page.wait_for_selector("#login:visible")
+    page.fill("input[name=username]", "viewer")
+    page.fill("input[name=password]", PASSWORD)
+    page.click("#login button")
+    page.wait_for_function("() => document.querySelector('#whoname').textContent.includes('viewer')")
+    page.evaluate("() => window.goOn()")
+    page.wait_for_timeout(500)
+    check("gaps: the next user is not told what was exported before", text(page, "#histmsg") == "",
+          text(page, "#histmsg"))
+
+
 def remove_camera(page) -> None:
     tab(page, "Overview", REMOVE)
     name = page.locator(REMOVE).get_attribute("aria-label")
@@ -1011,6 +1059,18 @@ def remove_camera(page) -> None:
     page.click(REMOVE)
     check("gaps: nothing is noted without a yes", text(page, "#watchmsg") == "" and page.locator(REMOVE).count() == 1)
     first = page.input_value("#watchgone input")
+    held = hold(page, "**/api/range?**")
+    page.evaluate("""(d) => { document.querySelector('#watchgone input').value = addDays(d, 1);
+        utcTimes = true; }""", first)  # as when UTC is chosen and the form is not drawn again yet
+    page.once("dialog", lambda d: d.accept())
+    page.click(REMOVE)
+    came(page, held)
+    check("gaps: the day of a removal is one of the time zone in which it was chosen", "tz=UTC" not in
+          held[0].request.url, held[0].request.url)
+    held[0].abort()
+    page.wait_for_function("() => document.querySelector('#watchmsg').textContent.startsWith('Not noted')")
+    page.unroute("**/api/range?**")
+    page.evaluate("() => { utcTimes = false; document.querySelector('#watchmsg').textContent = ''; }")
     page.evaluate("(d) => { document.querySelector('#watchgone input').value = addDays(d, 1); }", first)
     asked: list[str] = []
     page.once("dialog", lambda d: (asked.append(d.message), d.accept()))

@@ -1,6 +1,7 @@
 """What was watched, beside every other answer (ADR-0029): the history, the export, the alerts, the messages that are
 sent, the walk test, the radio page, the rain comparison, Home Assistant and the metrics. Everything here is made up."""
 import csv
+import importlib
 import io
 import json
 from datetime import datetime, timezone
@@ -20,7 +21,7 @@ from signalweave_core import CoreService, cameras, delivery, homeassistant
 from signalweave_core import alertrules as rules_module
 from signalweave_core.alertrules import AlertRules
 from signalweave_core.attention import Attention
-from signalweave_core.coverage import Scope, coverage, everything
+from signalweave_core.coverage import ADAPTERS, EVERYTHING, Scope, coverage
 from signalweave_core.walktest import NOT_SEEN, NOT_WATCHED, REDRAWN, SEEN, WalkTests
 from signalweave_events import parse_ts
 
@@ -132,11 +133,11 @@ def test_a_list_is_known_only_while_all_in_it_is_kept(site):
     """Spectra are kept for a week, so a list of everything from before is not whole where there is a radio."""
     site.running(10 * DAY)
     site.beats(0, 10 * DAY, sensor="wx")
-    whole = Scope(everything(site.core, None), others=True)
+    whole = Scope(EVERYTHING, others=True)
     assert coverage(site.core, at(0), at(DAY), at(10 * DAY), whole).times.state == "watched"
     site.beats(0, 10 * DAY, sensor="radio")
     site.put("rf.spectrum", 10 * DAY - 1, SPECTRUM, sensor="radio")
-    whole = Scope(everything(site.core, None), others=True)
+    whole = Scope(EVERYTHING, others=True)
     assert told(coverage(site.core, at(0), at(DAY), at(10 * DAY), whole).site) == [(0, DAY, "expired")]
 
 
@@ -144,7 +145,7 @@ def test_a_simulated_sensor_counts_only_where_there_is_no_real_one(site):
     site.running(48)
     site.beats(0, 5, sensor="sim", synthetic=True)
     site.put("weather.observation", 1, RAIN, sensor="sim", synthetic=True)
-    everywhere = Scope(everything(site.core, None), others=True)
+    everywhere = Scope(EVERYTHING, others=True)
     assert coverage(site.core, at(0), at(48), at(48), everywhere).times.state == "watched"
     alone = Scope(("weather.",), others=True)
     assert told(coverage(site.core, at(0), at(48), at(48), alone).site) == [(0, 5, "watched"), (5, 48, "not_heard")]
@@ -157,7 +158,7 @@ def test_a_real_radio_does_not_stand_for_a_simulated_camera(site):
     site.beats(0, 48, sensor="radio")
     site.put("rf.band_power", 1, BAND, sensor="radio")
     site.look(48)
-    whole = coverage(site.core, at(0), at(48), at(48), Scope(everything(site.core, None), others=True))
+    whole = coverage(site.core, at(0), at(48), at(48), Scope(EVERYTHING, others=True))
     assert ("n1", "porch", "not_heard") in gaps(whole.as_json()) and set(whole.sensors) == {
         ("n1", "porch"), ("n1", "radio")}
     assert told(whole.site) == site.told(0, 48) == [(0, 20, "watched"), (20, 48, "not_heard")]
@@ -222,7 +223,7 @@ def test_a_viewer_is_not_told_of_a_zone_or_a_type_that_is_hidden():
             s.put(kind, 1, meta, sensor="home" if kind.startswith("presence") else "door", zone=zone)
         shown = (("n1", "porch", "Porch"),)
         out = [json.dumps(coverage(s.core, at(0), at(48), at(48), Scope(
-            types or everything(s.core, shown), others=True, zone=zone, viewer_zones=shown)).as_json())
+            types or EVERYTHING, others=True, zone=zone, viewer_zones=shown)).as_json())
             for types in (None, ("contact.state",), ("presence.enrolled_device",), ("sensor.zones",))
             for zone in (None, "Cellar")]
         s.core.close()
@@ -605,3 +606,212 @@ def test_a_removed_camera_no_longer_makes_the_word_uncertain(site):
     assert alerts(site, 5)["cameras_now"] == "unknown"
     cameras.remove(site.core, "n1", "old", None, at(5), "ann")
     assert alerts(site, 5)["cameras_now"] == "watched"
+
+
+# -- each answer goes by the sensors and types it is made of, and by nothing else -----------------------------------
+SPECTRUM_ADAPTER = {"adapter": "spectrum", "version": "1.0", "synthetic": False, "vision_events": False,
+                    "vehicle_events": False}
+
+
+def describes(site, when, name, sensor, **kw):
+    site.put("sensor.adapter", when, {**SPECTRUM_ADAPTER, "adapter": name}, sensor=sensor, **kw)
+
+
+@pytest.mark.parametrize("role", ["admin", "viewer"])
+def test_another_radio_changes_nothing_in_a_list_of_a_camera(served, role):
+    """Also one of a node that was forgotten: spectra are kept for a week, what a camera saw for three months."""
+    s = served
+    s.running(12 * DAY)
+    s.at(12 * DAY)
+    before = [history(s, DAY, 2 * DAY, role, **by)["coverage"] for by in ({"sensor": "porch"}, {"node": "n1"}, {})]
+    assert before[0]["state"] == "watched"
+    s.beats(0, 12 * DAY, sensor="radio", node="n2")
+    s.put("rf.spectrum", 12 * DAY - 1, SPECTRUM, sensor="radio", node="n2")
+    s.put("rf.band_power", 12 * DAY - 1, BAND, sensor="radio", node="n2")
+    s.look(12 * DAY)
+    for forgotten in (False, True):
+        if forgotten:
+            Attention(s.core).forget("n2", at(12 * DAY), "ann")
+        one, node, whole = (history(s, DAY, 2 * DAY, role, **by)["coverage"]
+                            for by in ({"sensor": "porch"}, {"node": "n1"}, {}))
+        assert [one, node] == before[:2]
+        if forgotten and role == "viewer":
+            assert whole == before[2]
+        else:
+            assert gaps(whole) == {("n2", "radio", "expired")}
+            assert whole["known_from"] == stamp(5 * DAY + (role == "viewer"))
+    header = export(s, DAY, 2 * DAY, sensor="porch").headers["x-signalweave-coverage"]
+    assert header == "watched; watched_s=86400; length_s=86400"
+
+
+def test_a_radio_that_came_yesterday_does_not_cut_the_list_of_last_week(site):
+    site.running(12 * DAY)
+    site.beats(11 * DAY, 12 * DAY, sensor="radio")
+    site.put("rf.spectrum", 11 * DAY, SPECTRUM, sensor="radio")
+    got = coverage(site.core, at(DAY), at(12 * DAY), at(12 * DAY), Scope(EVERYTHING, others=True))
+    assert got.known_from is None and got.times.state == "watched" and len(got.sensors) == 2
+
+
+def test_a_deletion_of_readings_leaves_a_list_of_a_camera_as_it_is(site):
+    site.running(48)
+    for hour in (10, 30):
+        site.beats(hour, hour + 1, sensor="radio")
+        site.put("rf.band_power", hour, BAND, sensor="radio")
+    assert site.core.delete_events(at(48), "ann", since=stamp(9), until=stamp(12), prefix="rf.")
+    camera, radio = (coverage(site.core, at(0), at(48), at(48), Scope(EVERYTHING, others=True, sensor=name))
+                     for name in ("porch", "radio"))
+    assert camera.times.state == "watched" and "deleted" in {g.reason for g in radio.gaps}
+
+
+def test_what_a_radio_sent_is_deleted_also_if_nothing_is_left_that_tells_what_it_was(site):
+    site.running(48)
+    site.beats(0, 48, sensor="radio")
+    site.put("rf.band_power", 10, BAND, sensor="radio")
+    assert site.core.delete_events(at(48), "ann", since=stamp(9), until=stamp(12), prefix="rf.") == 1
+    got = coverage(site.core, at(0), at(48), at(48), Scope(EVERYTHING, others=True))
+    assert gaps(got.as_json()) == {("n1", "radio", "deleted")}
+
+
+@pytest.mark.parametrize("days", [{"short": 5}, {"standard": 90}, {"standard": 60, "short": 3}])
+def test_a_reported_status_does_not_change_what_is_known_of_the_radios(served, days):
+    """What a node says of itself is for operators, and comes from another node here: so do its health reports."""
+    s = served
+    s.beats(0, 48, sensor="radio")
+    s.put("rf.band_power", 47, BAND, sensor="radio")
+    s.at(48)
+    s.core.set_retention(days, at(47), "ann")
+    first = {role: s.get("/api/rf", role, hours=24).json()["coverage"] for role in ("viewer", "admin")}
+    assert first["viewer"]["state"] == first["admin"]["state"] == "watched", "nothing can have been removed"
+    s.put("node.status", 1, {"remote_settings": False, "commands_refused": 0}, sensor="n2-supervisor", node="n2")
+    s.beats(30, 48, sensor="wx", node="n2")
+    s.put("weather.observation", 31, RAIN, sensor="wx", node="n2")
+    assert {role: s.get("/api/rf", role, hours=24).json()["coverage"] for role in first} == first
+
+
+def test_a_sweep_of_what_is_hidden_does_not_tell_a_viewer_that_there_was_something():
+    def site_with(*zones):
+        s = Site()
+        s.beats(6 * DAY, 20 * DAY)
+        s.describe(19 * DAY, "Drive")
+        s.look(20 * DAY)
+        for zone in zones:
+            s.car(DAY, zone)
+        s.core.set_retention({"standard": 15}, at(20 * DAY), "ann")
+        assert s.core.apply_retention(at(20 * DAY)) == len(zones)
+        s.core.set_retention({"standard": 90}, at(20 * DAY + 1), "ann")
+        return s
+
+    shown = (("n1", "porch", "Drive"),)
+    one, two = (site_with(*zones) for zones in (("Porch",), ()))
+    assert one.ask(0, 20 * DAY, viewer_zones=shown).as_json() == two.ask(0, 20 * DAY, viewer_zones=shown).as_json()
+    for s in (one, two):
+        assert s.ask(0, 20 * DAY, viewer_zones=shown).known_from == at(5 * DAY + 2), "as if it had been swept then"
+        s.core.close()
+
+
+def test_a_setting_from_before_the_oldest_record_may_have_been_any(site):
+    """A record says what the setting was before, so that a change does not cost a site with a pruned log its past."""
+    site.running(10 * DAY)
+    site.core.set_retention({"standard": 80}, at(10 * DAY), "ann")
+    with site.core.db:
+        site.core.db.execute(site.core.storage.upsert_setting_sql, ("audit_anchor", "x"))
+        site.core.db.execute(site.core.storage.upsert_setting_sql, ("audit_from", f"x {stamp(-DAY)}"))
+    assert site.ask(0, 10 * DAY, viewer_zones=()).known_from is None
+    with site.core.db:
+        [(detail,)] = site.core.db.execute("SELECT detail FROM audit WHERE kind='retention.changed'").fetchall()
+        old = {k: v for k, v in json.loads(detail).items() if k != "was"}
+        site.core.db.execute("UPDATE audit SET detail=? WHERE kind='retention.changed'", (json.dumps(old),))
+    assert site.ask(0, 10 * DAY, viewer_zones=()).known_from == at(9 * DAY + 1)
+    assert site.ask(0, 10 * DAY).known_from is None, "no sweep removed anything"
+
+
+@pytest.mark.parametrize("role", ["admin", "viewer"])
+@pytest.mark.parametrize("says", ["spectrum", "some-plugin", None])
+def test_a_radio_that_failed_before_its_first_reading_is_missing(served, role, says):
+    s = served
+    s.running(48)
+    s.beats(0, 48, sensor="radio")
+    s.put("rf.band_power", 47, BAND, sensor="radio")
+    if says:
+        describes(s, 47, says, "radio-b")
+    s.health(47.1, "ok", started=True, sensor="radio-b")
+    s.health(47.2, "failed", sensor="radio-b")
+    s.look(48)
+    s.at(48)
+    c = s.get("/api/rf", role, hours=1).json()["coverage"]
+    assert ("n1", "radio-b", "failed") in gaps(c) and c["state"] == "partly" and c["now"] == "not_watched"
+    assert s.get("/api/summary", role, days=1).json()["coverage"]["now"] == ("watched" if says else "unknown")
+
+
+@pytest.mark.parametrize("role", ["admin", "viewer"])
+def test_a_sensor_that_may_be_a_radio_is_no_proof_that_one_listened(served, role):
+    s = served
+    s.beats(0, 48, sensor="door")
+    describes(s, 1, "some-plugin", "door")
+    s.at(48)
+    c = s.get("/api/rf", role).json()["coverage"]
+    assert c["state"] == "unknown" and {g["reason"] for g in c["gaps"]} == {"no_camera"} and c["sensors"] == []
+    s.beats(0, 40, sensor="sim", synthetic=True)
+    s.put("rf.band_power", 39, BAND, sensor="sim", synthetic=True)
+    assert gaps(s.get("/api/rf", role).json()["coverage"]) == {("n1", "sim", "not_heard")}, "nor does it replace one"
+
+
+@pytest.mark.parametrize("name", ["gpsd", "sim-weather", "presence", "camera"])
+def test_a_sensor_that_says_it_is_something_else_is_no_radio(served, name):
+    served.beats(0, 48, sensor="radio")
+    served.put("rf.band_power", 47, BAND, sensor="radio")
+    describes(served, 47, name, "other")
+    served.health(47.2, "failed", sensor="other")
+    served.at(48)
+    assert served.get("/api/rf", "viewer").json()["coverage"]["state"] == "watched"
+
+
+def test_the_names_of_the_adapters_are_those_they_give_themselves():
+    pytest.importorskip("numpy")
+    from signalweave_edge.config import _registry
+    kinds = {name: importlib.import_module(lazy._module) for name, lazy in _registry().items() if name != "isolated"}
+    names = {getattr(module, _registry()[kind]._name).adapter_name for kind, module in kinds.items()}
+    assert names == ADAPTERS.keys()
+
+
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_rule_for_simulated_data_keeps_its_own_camera(site, viewer):
+    """A real camera that watches does not stand for the simulated one that another rule waits for."""
+    site.running(48)
+    site.beats(0, 40, sensor="sim", synthetic=True)
+    site.describe(0, sensor="sim", synthetic=True)
+    site.look(48)
+    rules = AlertRules(site.core)
+
+    def seen():
+        told = rules.past(at(24), at(48), ZoneInfo("UTC"), viewer=viewer, hidden=("presence.",))["coverage"]
+        assert told["watched_s"] + told["not_watched_s"] + told["unknown_s"] == told["length_s"]
+        return alerts(site, 48, viewer)["cameras_now"], told["state"], gaps(told), len(told["sensors"])
+
+    rules.save({**RULE, "source": "simulated"}, at(48), at(48), "ann")
+    assert seen() == ("unknown", "partly", {("n1", "sim", "not_heard")}, 1)
+    rules.save({**RULE, "type": "vision.motion.detected", "source": "real"}, at(48), at(48), "ann")
+    assert seen() == ("unknown", "partly", {("n1", "sim", "not_heard")}, 2)
+    rules.save(RULE, at(48), at(48), "ann")
+    assert seen() == ("unknown", "partly", {("n1", "sim", "not_heard")}, 2)
+
+
+def test_the_answers_for_several_rules_are_the_worst_of_each(site):
+    """The zone of one rule was not reported for a time; the other rule needs the same camera and no zone."""
+    site.beats(0, 10)
+    site.beats(14, 48)
+    both = ("Drive", "Porch")
+    for hour, zones in ((0, both), (14, both), (20, both[:1]), (30, both)):
+        site.describe(hour, *zones)
+        site.look(hour + 0.1)
+    site.describe(47.5, "Drive", "Porch")
+    site.look(48)
+    rules = AlertRules(site.core)
+    rules.save({**RULE, "zone": "Porch"}, at(48), at(48), "ann")
+    alone = rules.past(at(1), at(48), ZoneInfo("UTC"), viewer=False, hidden=())["coverage"]
+    assert {g["reason"] for g in alone["gaps"]} == {"silent", "zone_not_reported"}
+    rules.save(RULE, at(48), at(48), "ann")
+    both = rules.past(at(1), at(48), ZoneInfo("UTC"), viewer=False, hidden=())["coverage"]
+    assert {k: v for k, v in both.items() if k not in ("some_s", "changes")} == {
+        k: v for k, v in alone.items() if k not in ("some_s", "changes")}
+    assert both["some_s"] == 43 * 3600
