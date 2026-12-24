@@ -669,6 +669,46 @@ def test_a_disk_that_cannot_be_written(root, monkeypatch):
     assert n.ask() == ("rejected", "failed")
 
 
+def test_each_file_is_whole_on_the_disk_before_the_next_one_begins(root, monkeypatch):
+    """What a power cut can tell: the installer before the journal, each written, then named, then the name kept."""
+    did, sync, name = [], os.fsync, os.replace
+
+    def fsync(fd):
+        there = os.readlink(f"/proc/self/fd/{fd}")
+        did.append("names" if os.path.isdir(there) else os.fstat(fd).st_size)
+        sync(fd)
+
+    def replace(old, new):
+        did.append(Path(new).name)
+        name(old, new)
+    s = Software(root, "porch", active=OLD, start=lambda n: True)
+    opened = len(os.listdir("/proc/self/fd"))
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    assert s.ask({"from": OLD, "to": NEW}, 5) is None
+    monkeypatch.undo()
+    assert did == [(root / "switcher.py").stat().st_size, "switcher.py", "names",
+                   (root / "switch.json").stat().st_size, "switch.json", "names"]
+    assert len(os.listdir("/proc/self/fd")) == opened
+
+
+def test_a_file_that_could_not_be_written_leaves_nothing_behind(root, monkeypatch):
+    s = Software(root, "porch", active=OLD, start=lambda n: True)
+    monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+    assert s.ask({"from": OLD, "to": NEW}, 5) == "failed"
+    assert not list(root.glob(".switch-*")) and not (root / "switch.json").exists()
+
+
+def test_only_a_switch_that_has_not_begun_is_given_up(root):
+    s = Software(root, "porch", active=OLD, start=lambda n: False)
+    s._give_up()  # it is over, and its file is gone
+    assert not (root / "switch.json").exists()
+    text = json.dumps({"from": OLD, "to": NEW, "seq": 1, "state": "trying"})
+    (root / "switch.json").write_text(text)  # it began between the look and the lock
+    s._give_up()
+    assert (root / "switch.json").read_text() == text
+
+
 def test_a_unit_that_does_not_start_ends_the_switch(root):
     n = Node(root, starts=False)
     assert n.ask() == ("applied", None)

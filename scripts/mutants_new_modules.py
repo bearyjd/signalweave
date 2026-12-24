@@ -173,6 +173,11 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "software:<module>:const:60.0#1": "how often it is tried again, not a promise",
+    "software:start_unit:const:10#1": "how long systemd may take, not a promise",
+    "software:Software._usable:ret:return False#1": "None is as false for the caller",
+    "software_node:EdgeNode._versions:guard:if not self.software:     return []#1":
+        "without it the fault that follows is caught, and the answer is the same",
     "options_core:CoreService.due_commands:drop:self.storage.begin_write('commands')#1":
         "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
     "options_core:CoreService.due_commands:swap:self.storage.begin_write('commands')#1":
