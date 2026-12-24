@@ -860,7 +860,116 @@ def test_a_viewer_is_not_told_when_a_masked_camera_was_first_described(site):
     site.look(5)
     [entry] = [e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch"]
     assert entry["described"]
-    assert before == alerts(site, 5, viewer=True)["cameras_now"] == "unknown"
+    # a viewer's figures of Gate come from the simulated camera alone, whatever the other one may be hiding
+    assert before == alerts(site, 5, viewer=True)["cameras_now"] == "watched"
+
+
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_real_camera_whose_zone_reports_stopped_takes_nothing_from_another_zone(site, viewer):
+    """It only ever saw Drive, and is healthy. A viewer is not shown Drive any more, but Gate as before."""
+    site.running(48, "Drive")
+    site.beats(0, 48, sensor="sim", synthetic=True)
+    for hour in (0, 47.5, 48):
+        site.describe(hour, "Gate", sensor="sim", synthetic=True)
+    site.look(48)
+    shown = AlertRules(site.core).zones_shown(at(48))
+    assert {zone for _, _, zone in shown} == {"Gate"}
+    AlertRules(site.core).save({**RULE, "zone": "Gate"}, at(48), at(48), "ann")
+    assert alerts(site, 48, viewer)["cameras_now"] == "watched"
+    scope = {"viewer_zones": tuple(sorted(shown))} if viewer else {}
+    assert site.ask(47, 48, zone="Gate", **scope).times.seconds()["watched_s"] == 3600
+
+
+def test_a_report_for_operators_only_changes_no_answer_about_a_simulated_camera(site):
+    site.beats(0, 5)
+    for hour in (0, 0.5):
+        site.beats(hour, hour, sensor="sim", node="n2", synthetic=True)
+    site.describe(1, "Gate", sensor="sim", node="n2", synthetic=True)
+    AlertRules(site.core).save({**RULE, "zone": "Gate"}, at(5), at(5), "ann")
+
+    def seen():
+        site.look(5)
+        told = AlertRules(site.core).past(at(0), at(5), ZoneInfo("UTC"), viewer=True, hidden=("presence.",))["coverage"]
+        return alerts(site, 5, viewer=True)["cameras_now"], told
+    before = seen()
+    site.put("node.status", 2, {"remote_settings": True, "commands_refused": 0}, sensor="supervisor", node="n2",
+             synthetic=True)
+    site.describe(2, sensor="other", node="n2", synthetic=True)
+    assert seen() == before
+    [entry] = [e for e in cameras.load(site.core)["cameras"] if e["node"] == "n2"]
+    assert not entry["described"]
+    site.beats(3, 3, sensor="other", node="n2", synthetic=True)  # a viewer may read this one
+    site.look(5)
+    assert next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "sim")["described"]
+
+
+@pytest.mark.parametrize("simulated", [False, True])
+def test_a_viewer_does_not_learn_from_an_answer_that_a_node_reported_its_state(site, simulated):
+    site.beats(0, 11 / 12, synthetic=simulated)
+    site.describe(1, "Gate", synthetic=simulated)
+
+    def seen():
+        site.look(3)
+        return site.ask(0, 3, viewer_zones=(("n1", "porch", "Gate"),), synthetic=simulated).site
+    before = seen()
+    site.put("node.status", 2, {"remote_settings": True, "commands_refused": 0}, sensor="n1-supervisor",
+             synthetic=simulated)
+    assert seen() == before
+    site.beats(2.5, 2.5, synthetic=simulated)
+    assert seen() != before
+
+
+def test_zones_that_change_while_a_camera_fails_are_taken_with_its_next_description(site):
+    """It sends no health then, and nothing else on its node does. Another camera that sees the zone is fine."""
+    site.beats(0, 9, sensor="yard", node="n2")
+    site.beats(0, 2.4)
+    for hour in range(9):
+        site.describe(hour, "Gate", sensor="yard", node="n2")
+        site.describe(hour, *(("Drive",) if hour < 3 else ("Drive", "Gate")))
+        site.look(hour + 0.1)
+        if hour == 2:
+            for late in (2.5, 2.6):
+                site.health(late, "failed")
+    got = site.ask(0, 8.05, zone="Gate")
+    assert [(s.state, s.reason) for s in got.sensors["n1", "porch"]][-1] == ("not_watched", "failed")
+    assert [e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch"][0]["setup"]["zones"].keys() == {
+        "Drive", "Gate"}
+
+
+def test_a_camera_that_was_failing_long_before_the_list_was_made_is_described(site):
+    site.beats(0, 0.4)
+    site.health(0.5, "failed")
+    for hour in range(8 * 24, 9 * 24):
+        site.describe(hour, "Drive")
+    site.look(9 * 24)
+    [entry] = cameras.load(site.core)["cameras"]
+    assert entry["described"] and list(entry["setup"]["zones"]) == ["Drive"]
+
+
+def test_a_report_of_the_same_instant_does_not_complete_a_description(site):
+    """A node gives all reports of one round the same stamp, so zones of this one may still be on their way."""
+    site.beats(0, 0.5)
+    site.beats(0, 1, sensor="yard")
+    site.describe(1, "Drive")
+    site.look(1.1)
+    assert not next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch")["described"]
+    site.beats(1.05, 1.05, sensor="yard")
+    site.look(1.2)
+    assert next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch")["described"]
+
+
+def test_a_simulated_camera_does_not_hide_the_fault_of_a_real_one_that_a_viewer_is_shown(site):
+    site.running(48, "Drive")
+    site.beats(0, 48, sensor="sim", synthetic=True)
+    for hour in (47.5, 48):
+        site.describe(hour, "Drive")
+        site.describe(hour, "Drive", sensor="sim", synthetic=True)
+    site.health(48.01, "failed")
+    site.look(48.1)
+    shown = tuple(sorted(AlertRules(site.core).zones_shown(at(48.1))))
+    assert ("n1", "porch", "Drive") in shown
+    AlertRules(site.core).save({**RULE, "zone": "Drive"}, at(48.1), at(48.1), "ann")
+    assert alerts(site, 48.1, viewer=True)["cameras_now"] == "not_watched"
 
 
 def test_a_removed_simulated_camera_costs_the_summary_nothing(site, monkeypatch):

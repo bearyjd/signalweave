@@ -1,4 +1,6 @@
 """API tokens (ADR-0033): what one may read, that it can do nothing else, when it ends, and what is kept of it."""
+import csv
+import io
 import json
 import logging
 import os
@@ -317,6 +319,27 @@ def test_a_token_with_events_and_a_person_see_a_sensor_as_before(busy):
     last = [{name: s["last_seen"][:19] in busy.marks for name, s in found.items() if name != "a-cam"}
             for found in (full, less)]
     assert last[1] == dict.fromkeys(last[1], False) and all(last[0][name] for name in last[1])
+
+
+def test_the_report_has_totals_by_day_and_week_and_never_a_time_of_a_visit(busy, monkeypatch):
+    stop_clock(monkeypatch, busy.now + timedelta(seconds=1))
+    admin = busy.client("admin")
+    for view in ("viewer", "operator"):
+        tool, person = reader(busy, make(admin, view, view=view).token), busy.client(view)
+        for by in ("day", "week"):
+            path = url(busy, "/api/report") + f"&by={by}"
+            r = tool.get(path)
+            assert r.status_code == 200 and r.content == person.get(path).content
+            rows = list(csv.DictReader(io.StringIO(r.text)))
+            assert any(row["vehicles"] not in ("", "0") for row in rows), rows[:2]
+            assert not [m for m in busy.marks if m[11:] in r.text]
+
+
+def test_a_count_check_is_closed_to_the_strongest_token(site):
+    """It has the times at which somebody passed, and what is tapped on a phone writes."""
+    tool = reader(site, make(site.client("admin"), view="operator", events=True).token)
+    got = {key: r for key, r in walked(site, tool).items() if key[1].startswith("/api/countchecks")}
+    assert len(got) >= 5 and {r.status_code for r in got.values()} == {401}
 
 
 def test_a_token_without_events_gets_the_figures_in_the_time_zone_of_the_site(site):

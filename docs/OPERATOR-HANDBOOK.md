@@ -42,13 +42,13 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 Experimental, tested with made-up data only. **Report** on the Activity view saves a CSV file with the visits of each day, or of each week from Monday to Sunday.
 Anyone who can sign in can make one, and each download is in the audit log.
 
-- **An empty number means not known.** Nothing was counted, and nobody is known to have been watching. It is not 0.
+- **An empty number means not known.** Nothing was counted, and nobody is known to have been watching. It is not 0. Under `vehicles` it can also mean that no camera there can tell vehicles.
 - **A number is a lower bound** if `state` is `partly`, `not_watched` or `unknown`. `watched_s`, `not_watched_s` and `unknown_s` are seconds and add up to
   `length_s`; `some_s` is the time in which at least one camera was watched. `reasons` says why time is missing: the words are those of ADR-0029 in
   [Architecture](ARCHITECTURE.md).
 - **Choose `site` or `zone` in the column `area` before you add anything up.** The first row of each period is the whole site. A visit through two zones counts in
   both, and one outside every zone only for the site, so the zones do not add up to it.
-- **A week is whole**, whatever days were asked for, and is the sum of its days: a visit that goes on past midnight is one of each day, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
+- **A week is whole**, whatever days were asked for, and counts each visit once. One that was seen on several days is one of each of them, so the days can add up to a little more than the week, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
 - **A later file can differ.** If `may_change` is `yes`, the period is not over or a node may still hold something back. A deletion changes it too.
   `made_utc` says when the file was made.
 - **Download in time.** Events are kept for 90 days unless that was changed. Days from before that stay in the file, with empty numbers and the reason `expired`.

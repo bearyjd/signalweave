@@ -107,7 +107,8 @@ def test_a_clock_step_back_does_not_end_the_clear_hold(core):
     (None, "failed", "failed"), (None, "degraded", "degraded"), ("RuntimeError", "failed", "adapter_error"),
     ("OSError", "degraded", "adapter_error"), ("ConnectionError", "failed", "device_unreachable"),
     ("TimeoutError", "failed", "device_unreachable"), ("ConnectionRefusedError", "failed", "device_unreachable"),
-    ("PermissionError", "failed", "permission_denied"), ("FileNotFoundError", "failed", "device_missing")])
+    ("PermissionError", "failed", "permission_denied"), ("FileNotFoundError", "failed", "device_missing"),
+    ("PictureFrozen", "degraded", "picture_frozen"), ("PictureFrozen", "failed", "picture_frozen")])
 def test_sensor_health_causes(core, error, state, cause):
     healthy(core, at(0))
     health(core, "n1", "cam", at(10), state, error)
@@ -238,7 +239,7 @@ def test_every_cause_is_reachable():
     """The parametrised and single tests above cover all of them; this fails if a cause is added unexercised."""
     covered = {"failed", "degraded", "adapter_error", "permission_denied", "device_missing", "device_unreachable",
                "no_data", "node_offline", "clock_suspect", "delivery_backlog", "node_conflict", "push_refused",
-               "ingest_silent", "server_clock"}
+               "ingest_silent", "server_clock", "picture_frozen"}
     assert covered == ATTENTION_CAUSES
 
 

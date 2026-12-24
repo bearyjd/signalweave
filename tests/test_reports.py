@@ -5,12 +5,14 @@ import csv
 import io
 import json
 import random
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
 from coverage_site import T0, WIDER, D, H, M, Site, at, stamp
-from signalweave_analytics import visits_by_day, weekly, zone_counts
+from signalweave_adapter_vision.sim import SimVision
+from signalweave_analytics import arrivals_by_day, counted_again, visits_by_day, weekly, zone_counts
 from signalweave_core import CoreService
 from signalweave_core import arrivals as arrivals_module
 from signalweave_core.arrivals import COUNTS, arrivals, coverage_json, periods, totals
@@ -75,7 +77,7 @@ def test_a_visit_counts_once_for_the_site_and_once_in_each_zone_on_each_day(site
     assert [[r[c] for c in COUNTS] for r in rows] == [
         [2, 1, 1, 2], [1, 0, 0, 0], [1, 1, 1, 2], [1, 0, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0]]
     week = ask(site, 0, 2, 2 * DAY, "week")
-    assert [[r[c] for c in COUNTS] for r in week] == [[3, 1, 1, 2], [2, 0, 0, 0], [1, 1, 1, 2]]
+    assert [[r[c] for c in COUNTS] for r in week] == [[2, 1, 1, 2], [1, 0, 0, 0], [1, 1, 1, 2]]
 
 
 def test_a_visit_without_a_track_is_known_by_its_event_and_motion_is_no_visit():
@@ -114,7 +116,8 @@ def test_the_report_says_what_the_dashboard_says(site, zone):
     days = ask(site, since, until, now, tz=tz)
     weeks = ask(site, since, until, now, "week", tz)
     assert {k: r["vehicles"] or 0 for k, r in of(days).items()} == seen.daily and sum(seen.daily.values()) > 50
-    assert {k: r["vehicles"] or 0 for k, r in of(weeks).items()} == weekly(seen.daily)
+    assert {k: r["vehicles"] or 0 for k, r in of(weeks).items()} == weekly(
+        seen.daily, counted_again(seen.events, seen.daily, tz))
     for rows, told in ((days, said["days"]), (weeks, said["weeks"])):
         assert {k: {t: r[t] for t in TIMES} | {"over": r["ended"]} for k, r in of(rows).items()} == told
     assert {r["zone"] for r in days} == {None, *said["zones"]} == {None, "Drive", "Porch"}
@@ -160,6 +163,85 @@ def test_a_camera_that_sees_only_motion_counts_nothing(site):
     site.look(DAY)
     for row in ask(site, 0, 1, DAY + 1):
         assert [row[c] for c in COUNTS] == [None] * 4 and "motion_only" in row["reasons"]
+
+
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_camera_that_tells_people_but_no_vehicles_watches_for_people(site, viewer):
+    """Its first day has a person and its second is quiet: no person then, and nothing is known of vehicles."""
+    site.beats(0, 2 * DAY)
+    for hour in (0, 2 * DAY):
+        site.describe(hour, "Porch", vehicles=False)
+    site.put("vision.person.entered", 12, {"track_id": "p1"}, zone="Porch")
+    site.look(2 * DAY)
+    zones = (("n1", "porch", "Porch"),) if viewer else None
+    rows = ask(site, 0, 2, 2 * DAY + 1, zones=zones)
+    assert [(r["area"], r["people"], r["vehicles"], r["state"], r["reasons"]) for r in rows] == [
+        (area, people, None, "watched", []) for people in (1, 0) for area in ("site", "zone")]
+    if viewer:  # nor does the answer tell of a person in a zone that is not shown
+        site.put("vision.person.entered", 13, {"track_id": "p2"}, zone="Bath")
+        only = ask(site, 0, 2, 2 * DAY + 1, zones=(("n1", "porch", "Bath2"),))
+        assert {r["state"] for r in only} == {"not_watched"}
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_person_from_before_the_detector_was_changed_says_nothing_of_the_days_after(site, back):
+    """On the first day it told people. Then it was set to motion, and, with `back`, to people but no vehicles."""
+    site.beats(0, 3 * DAY)
+    site.describe(0, "Porch")
+    site.describe(DAY - 1, "Porch")
+    site.put("vision.person.entered", 12, {"track_id": "p1"}, zone="Porch")
+    site.describe(DAY, "Porch", vehicles=False)
+    site.describe(2 * DAY - 1, "Porch", vehicles=False)
+    site.look(2 * DAY)
+    if back:
+        site.describe(2 * DAY, "Porch", vehicles=False, version="2")
+        site.put("vision.person.entered", 2 * DAY + 5, {"track_id": "p2"}, zone="Porch")
+    site.look(3 * DAY)
+    first, second = (r for r in ask(site, 0, 2, 3 * DAY) if r["area"] == "site")
+    assert (first["people"], first["vehicles"], first["watched_s"], first["unknown_s"]) == (1, 0, 82800, 3600)
+    assert [second[c] for c in COUNTS] == [None] * 4 and second["reasons"] == ["motion_only"]
+
+
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_person_from_a_node_that_said_nothing_of_vehicles_proves_nothing_for_later(site, viewer):
+    """An older node leaves the flag out. After its update the same camera says that it tells only motion."""
+    site.beats(0, 3 * DAY)
+    for hour in (0, DAY - 1):
+        site.put("sensor.adapter", hour, {"adapter": "vision", "version": "1.0", "synthetic": False,
+                                          "vision_events": True})
+        site.put("sensor.zones", hour, {"polygon": [0.1, 0.1, 0.9, 0.1, 0.9, 0.9]}, zone="Porch")
+    site.put("vision.person.entered", 12, {"track_id": "p1"}, zone="Porch")
+    site.look(DAY - 0.5)
+    for hour in (DAY, 2 * DAY):
+        site.describe(hour, "Porch", vehicles=False)
+    site.look(3 * DAY)
+    rows = ask(site, 1, 3, 3 * DAY + 1, zones=(("n1", "porch", "Porch"),) if viewer else None)
+    assert len(rows) == 4
+    for row in rows:
+        assert [row[c] for c in COUNTS] == [None] * 4 and "motion_only" in row["reasons"]
+
+
+def test_a_zero_for_vehicles_needs_a_camera_that_can_tell_them(site):
+    site.beats(0, DAY)
+    site.beats(0, 12, sensor="yard")
+    site.describe(0, vehicles=False)
+    site.describe(0, sensor="yard")
+    site.put("vision.person.entered", 3, {"track_id": "p1"})
+    site.look(DAY)
+    first, second = ask(site, 0, 2, 2 * DAY)
+    assert (first["people"], first["vehicles"], first["some_s"]) == (1, 0, 86400)
+    assert (second["people"], second["vehicles"]) == (None, None)
+
+
+def test_a_long_report_does_not_hold_all_events_at_once(site, monkeypatch):
+    site.running(40 * DAY)
+    for d in range(40):
+        for n in range(5):
+            site.car(d * DAY + 8 + n)
+    held, real = [], site.core.events
+    monkeypatch.setattr(site.core, "events", lambda *a, **kw: held.append(len(rows := real(*a, **kw))) or rows)
+    rows = of(ask(site, 0, 40, 40 * DAY))
+    assert [r["vehicles"] for r in rows.values()] == [5] * 40 and max(held) == 5
 
 
 def test_days_that_expired_or_were_before_the_first_camera_stay_in_the_file(site):
@@ -308,14 +390,80 @@ def test_a_week_counts_no_visit_of_a_day_that_has_not_begun(site):
     assert counted(ask(site, 0, 7, DAY + 0.02, "week")) == [1]
 
 
-def test_a_week_is_the_sum_of_its_days_as_on_the_dashboard(site):
-    """A visit over midnight is one of each day."""
-    site.running(2 * DAY)
-    see(site, "vehicle.entered", DAY - 0.1, "t1", "Drive")
-    see(site, "vehicle.entered", DAY + 0.1, "t1", "Porch")
-    [week] = of(ask(site, 0, 2, 2 * DAY, "week")).values()
-    assert week["vehicles"] == 2 == sum(counted(ask(site, 0, 2, 2 * DAY)))
-    assert weekly(arrivals(site.core, at(0), at(2 * DAY), UTC, False).daily) == {week["period"]: 2}
+@pytest.mark.parametrize("first,want", [(0, [1]), (6, [1, 1])], ids=["within a week", "from Sunday to Monday"])
+def test_a_visit_over_midnight_is_one_of_each_day_and_one_of_the_week(site, first, want):
+    site.running(9 * DAY, "Drive", "Porch")
+    start = (first - at(0).weekday()) % 7 * DAY  # `first`: 0 is a Monday
+    see(site, "vehicle.entered", start + DAY - 0.1, "t1", "Drive")
+    see(site, "vehicle.entered", start + DAY + 0.1, "t1", "Porch")
+    see(site, "vehicle.entered", start + DAY + 0.2, "t1", "Drive")
+    see(site, "vehicle.exited", start + DAY + 0.3, "t1", "Drive")
+    see(site, "person.detected", start + DAY - 0.1, "p1", "Drive")
+    see(site, "person.entered", start + DAY + 0.1, "p1", "Drive")
+    now, n = 9 * DAY, start // DAY
+    assert counted(ask(site, n, n + 2, now)) == [1, 1]
+    weeks = [r for r in ask(site, n, n + 2, now, "week")]
+    assert [r["vehicles"] for r in weeks if r["zone"] is None] == want == [r["people"] for r in weeks if not r["zone"]]
+    assert [r["vehicles"] for r in weeks if r["zone"] == "Drive"] == want
+    assert sum(r["vehicles"] or 0 for r in weeks if r["zone"] == "Porch") == 1
+    seen = arrivals(site.core, at(0), at(now), UTC, False)
+    told = weekly(seen.daily, counted_again(seen.events, seen.daily, UTC))
+    assert [told[r["period"]] for r in weeks if r["zone"] is None] == want
+
+
+def test_a_visit_of_many_days_is_one_of_the_week_also_with_days_between(site):
+    """A car that is parked for days and moves now and then: on Tuesday, Wednesday and Friday, then on Monday."""
+    site.running(20 * DAY, "Drive", "Porch")
+    start = (0 - at(0).weekday()) % 7
+    for n, zone in ((1, "Drive"), (2, "Porch"), (4, "Drive"), (7, "Drive")):
+        see(site, "vehicle.entered", (start + n) * DAY + 9, "t1", zone)
+    see(site, "vehicle.entered", (start + 2) * DAY + 10, "t2", "Drive")
+    now = 20 * DAY
+    weeks = ask(site, start, start + 14, now, "week")
+    assert {(r["zone"], n // 3): r["vehicles"] for n, r in enumerate(weeks)} == {
+        (None, 0): 2, ("Drive", 0): 2, ("Porch", 0): 1, (None, 1): 1, ("Drive", 1): 1, ("Porch", 1): 0}
+    seen = arrivals(site.core, at(0), at(now), UTC, False)
+    told = weekly(seen.daily, counted_again(seen.events, seen.daily, UTC))
+    assert [told[r["period"]] for r in weeks if r["zone"] is None] == [2, 1]
+
+
+def test_a_visit_is_not_taken_off_the_week_if_the_day_before_is_not_in_the_figures(site):
+    """Where midnight comes twice, a window from the second Sunday 00:00:10 on also holds the end of Saturday."""
+    tz = ZoneInfo("America/St_Johns")
+    now = datetime(2010, 11, 8, 2, 30, 10, tzinfo=UTC)
+    saturday, sunday = datetime(2010, 11, 7, 2, 31, 50, tzinfo=UTC), datetime(2010, 11, 7, 2, 30, 30, tzinfo=UTC)
+    assert [t.astimezone(tz).day for t in (sunday, saturday)] == [7, 6]
+    see(site, "vehicle.entered", sunday, "t1", "Drive")
+    see(site, "vehicle.entered", saturday, "t1", "Porch")
+    seen = arrivals(site.core, now - D, now, tz, False)
+    assert seen.daily["2010-11-07"] == 1 and "2010-11-06" not in seen.daily
+    assert weekly(seen.daily, counted_again(seen.events, seen.daily, tz)) == {"2010-W44": 1}
+
+
+def test_a_simulator_that_is_restarted_uses_no_number_for_a_visit_at_another_time():
+    """Else two visits of one day of UTC are taken for one that goes on past a local midnight."""
+    begins, day = {}, datetime(2026, 12, 1, tzinfo=UTC)
+    for start, seed in ((day - H, 1), (day + 23 * H, 1), (day, 2), (day, 3)):
+        cam = SimVision("cam", "n", {"visits_per_day": 1000, "seed": seed})
+        for when in (start, day + 24 * H - timedelta(seconds=1)):
+            for e in cam.poll(when):
+                if e.event_type == "vision.vehicle.entered":
+                    begins.setdefault(e.metadata["track_id"], set()).add(
+                        (e.timestamp, e.metadata["category"], e.metadata["color"]))
+    assert len(begins) > 4900 and all(len(times) == 1 for times in begins.values())
+
+
+def test_visits_of_a_simulator_that_was_restarted_do_not_run_together_in_the_week():
+    events, monday = [], datetime(2026, 11, 30, tzinfo=UTC)
+    for n in (1, 2):  # Tuesday and Wednesday, each with a simulator that has just started
+        cam = SimVision("cam", "n", {"seed": n})
+        events += [e.to_dict() for e in cam.poll(monday + n * D + timedelta(hours=23, minutes=59))]
+    for kind in ("vision.vehicle.entered", "vision.vehicle.exited"):
+        daily = arrivals_by_day(events, UTC, kind)
+        assert min(daily.values()) > 4 and not any(counted_again(events, daily, UTC, kind).values())
+    again = Counter()
+    visits_by_day(events, UTC, again)
+    assert not again
 
 
 @pytest.mark.parametrize("zones", [None, ()], ids=["operator", "viewer"])

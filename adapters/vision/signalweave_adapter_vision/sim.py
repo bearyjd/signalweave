@@ -5,6 +5,7 @@ emits identity (no plates, no faces). Real V4L2/ONNX adapter is NOT implemented.
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 from signalweave_sdk import Capabilities
@@ -25,7 +26,6 @@ class SimVision(SimulatedAdapter):
         super().__init__(*a, **kw)
         self._pending: list[tuple[datetime, str, dict, str]] = []
         self._planned_days: set = set()
-        self._track = 0
         self._inside: set[str] = set()  # entries reported, exit still owed
 
     def capabilities(self) -> Capabilities:
@@ -61,11 +61,12 @@ class SimVision(SimulatedAdapter):
         for _ in range(visits):
             hour = self.rng.choices(range(24), weights=HOUR_WEIGHT)[0]
             t = base + timedelta(hours=hour, seconds=self.rng.randrange(3600))
-            self._track += 1
-            tid = f"trk{self._track:05d}"
             dwell = timedelta(minutes=self.rng.choice([3, 5, 10, 45, 120, 480]))
-            meta = {"track_id": tid, "category": self.rng.choice(CATEGORIES),
-                    "color": self.rng.choice(COLORS)}
+            looks = {"category": self.rng.choice(CATEGORIES), "color": self.rng.choice(COLORS)}
+            # made of the visit, so that a restart never uses the number for another one
+            what = repr((self.sensor_id, self.config.get("seed"), t, dwell, looks))
+            tid = "trk" + hashlib.sha256(what.encode()).hexdigest()[:10]
+            meta = {"track_id": tid, **looks}
             self._pending.append((t, "vision.vehicle.entered", dict(meta), "driveway"))
             self._pending.append((t + dwell, "vision.vehicle.exited",
                                   {**meta, "dwell_s": int(dwell.total_seconds())}, "driveway"))
@@ -76,7 +77,7 @@ class SimVision(SimulatedAdapter):
         for _ in range(3):
             t = base + timedelta(seconds=self.rng.randrange(86400))
             self._pending.append((t, "vision.person.detected",
-                                  {"track_id": "pmask", "direction": "unknown"}, "neighbor_masked"))
+                                  {"track_id": f"pmask{day:%y%m%d}", "direction": "unknown"}, "neighbor_masked"))
 
     def on_outage(self, now: datetime) -> None:
         self._plan_day(now.date())
