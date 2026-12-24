@@ -35,6 +35,20 @@ CHOICES = {"porch-cam": ("installed", "front", "back", "simulated"), "porch-gps"
            "porch-wx": ("installed", "absent")}
 
 
+@pytest.fixture(autouse=True)
+def closed(monkeypatch):
+    """Closes every core of a test: 200 worlds would leave more connections open than PostgreSQL takes."""
+    made, init = [], CoreService.__init__
+
+    def kept(self, *args, **kw):
+        init(self, *args, **kw)
+        made.append(self)
+    monkeypatch.setattr(CoreService, "__init__", kept)
+    yield
+    for core in made:
+        core.close()
+
+
 class World:
     def __init__(self, seed, path):
         self.rng = rng = random.Random(seed)
