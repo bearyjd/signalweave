@@ -49,6 +49,10 @@
   10 to 20% many were not.
 - [ ] SDR: libbladeRF writes some messages to standard error by itself, past SoapySDR and our log filter. In the source of version
   2025.10 (read, not tried) one kind holds a serial number: a gain calibration file made for another radio. No such file is part of our setup.
+- **Two radios on one node:** while one is asked for its serial number, driver messages of the other are logged without
+  their text, so an error of its device can lack its detail.
+- **An event a viewer may not read, and a viewer's camera totals:** a sensor that never described itself (such as a plugin that fails to) and whose only
+  event is in a zone that is not shown, or a presence report, may still change what a viewer reads about the cameras. Rare: nodes describe their sensors.
 - [ ] SDR: quiet input that is also padded (this radio's defect) stays `rate_suspect` below about 0.8 steps of noise
   (synthetic), because chance equalities stretch the held runs.
 - [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500
@@ -987,8 +991,24 @@
 - [ ] Alert delivery, rare cases left from the last review: if core's clock ran ahead when a rule was chosen and is corrected later, a late event of those
   minutes may not be sent; after a save whose follow-up request fails, the next save can be refused once; a save that hangs keeps the button
   disabled for the next person who signs in on that tab; a test is lost if the settings change while its connection fails.
+- [x] Coverage beside every count (ADR-0029, experimental): dashboard, `/api/history`, export rows, alert history, `cameras_now`, sent messages, walk
+  test, `/api/rf`, rain comparison, Home Assistant, `/metrics`. `tests/test_coverage_agree.py` checks that they say the same of the same time.
+- [ ] Coverage: try it with a running Home Assistant (the state *unknown*, `expire_after` with retained messages after a restart of Home Assistant), a real
+  outage and a Pi; measure the alert poll there (32 ms for the word alone on a loaded workstation, 4 cameras, 90 days, 20,000 audit records, so it is kept 30 s).
+- [ ] Coverage: a sensor that is no camera (weather, radio, door) cannot be marked as removed. It counts as silent in the history until its reports expire or
+  its node is forgotten.
+- [ ] Alert history: from when on problems can be read back (`readable_from` in `problems.py`) still goes by the oldest report left of any node after a change of
+  the retention, also for a viewer and also of a forgotten node. The coverage no longer does (`_kept_from`).
+- [ ] Coverage, page: a sighted keyboard user cannot open a single cell of "Arrivals by hour of week" (the marked corner is explained below the table).
 - [ ] Coverage (ADR-0029): a camera that cannot write its preview picture should not count as a faulty camera; the node should report whether its clock
   is synchronised, and its detector's model, threshold and frame rate.
+- [x] A camera that keeps sending the same picture reports a fault, and its time counts as not watched (2026-12-24, ADR-0032, roadmap item 5 in part).
+  EXPERIMENTAL and off by default (`view_checks = ["frozen"]`). Tested with made-up pictures only.
+- [ ] Frozen picture: measure on a Raspberry Pi with a webcam, by day and by night for a week, whether a good camera ever repeats a picture. Then decide
+  the default. The same for a network camera with H.264 or H.265 and a still scene (longest run of the same picture).
+- [ ] Frozen picture: a camera that already reports another fault keeps that cause on the list, because the node reports only the first and the fifth
+  failure in a row.
+- [ ] Camera view checks: a camera that is covered or was moved is still not noticed (roadmap item 5).
 - [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
 
 ### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)

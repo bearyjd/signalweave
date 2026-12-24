@@ -38,6 +38,7 @@ actions:
         {% if trigger.json.test %}This is a test.{% endif %}
         {% for a in trigger.json.alerts %}{{ a.type | default(a.kind) }}
         {{ a.zones | default([]) | join(', ') }}: {{ a.count }}{{ ' (simulated)' if a.simulated else '' }}.
+        {% if a.coverage | default('watched') != 'watched' %}There may have been more.{% endif %}
         {% endfor %}
 ```
 
@@ -52,19 +53,26 @@ Phone notifications normally pass through Apple's or Google's service. That is b
 not contact either.
 
 ## What a message holds
-For activity: the type, the zone names, how many and when the latest was. For system problems: how many stand, and whether one is an
-error. It says what is simulated. It never holds a sensor or node name, an id of an event or a track, anything of a masked zone, or
+For activity: the type, the zone names, how many, when the latest was, and whether somebody was watching. For system problems: how many
+stand, and whether one is an error. It says what is simulated. It never holds a sensor or node name, an id of an event or a track, anything of a masked zone, or
 anything about an enrolled device.
 
 ```json
 {"id": "5f0c…", "test": false, "alerts": [
   {"kind": "activity", "type": "vision.vehicle.entered", "zones": ["Porch"], "count": 2,
-   "latest": "2026-12-23T21:14:05Z", "simulated": 0},
+   "latest": "2026-12-23T21:14:05Z", "simulated": 0, "coverage_since": "2026-12-23T20:55:00Z",
+   "coverage": "partly"},
   {"kind": "system", "count": 1, "error": true, "simulated": 0}]}
 ```
 
+`coverage` (experimental) is `watched`, `partly`, `not_watched` or `unknown`: whether the sensors that the rule needs were watching from
+`coverage_since` until the message was made. If it is not `watched`, there may have been more; the text format then says so. It never says which sensor or why.
+`count` is not everything since `coverage_since`: what came in quiet hours, or was in an earlier message, is left out.
+A message that was sent is not corrected when late reports arrive.
+
 `kind` is `activity`, `system`, or `storage` (the server cannot store events). A test has `"test": true` and no alerts. A message can arrive
-twice, for example if the answer to the first was lost or the server's clock was corrected. If nothing changed meanwhile, the second has the same `id`.
+twice, for example if the answer to the first was lost or the server's clock was corrected. If nothing changed meanwhile, the second has the same `id`,
+also if `coverage` differs.
 
 **What was sent cannot be taken back.** The message is made when the receiver answers the connection, from what is stored then. After that,
 deleting events, ending a consent or masking a zone does not reach a message that has left.
@@ -81,7 +89,8 @@ deleting events, ending a consent or masking a zone does not reach a message tha
 - If the receiver fails, core tries again after 30 seconds and then with longer pauses, up to 10 minutes. After 3 failures
   operators see it under **Worth a look**.
 
-**A server that is off sends nothing. Silence does not mean that all is well.** Let something else watch the server, for example a
+**A server that is off sends nothing. Silence does not mean that all is well.** Nor does it if a camera is off: only a message that is sent says
+whether anybody was watching, so send a rule about system problems too. Let something else watch the server, for example a
 ping from Home Assistant.
 
 ## If it does not work
@@ -109,5 +118,5 @@ self-hosted ntfy (in the server's container network, and on a port of the same c
 machine arrived. A chosen rule arrived at ntfy with no dashboard open, about 30 seconds after sending was switched on. The dashboard's own address, the
 broker, an address on the internet and an unknown name were refused.
 
-Not tried: Home Assistant (the example above follows its [documentation](https://www.home-assistant.io/triggers/webhook/)), a phone,
+Not tried: the words about whether anybody was watching with any receiver but the one in the automated tests, Home Assistant (the example above follows its [documentation](https://www.home-assistant.io/triggers/webhook/)), a phone,
 `https` outside the automated tests, and PostgreSQL outside them.

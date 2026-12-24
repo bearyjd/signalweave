@@ -92,6 +92,16 @@ section.unloaded > :not(.ownstate) { display:none; }
 #alertform fieldset[hidden] { display:none; } #alertform[hidden], #alertquiet[hidden] { display:none; }
 #alertform label, #alertform select { max-width:100%; } #alertform fieldset p { flex:1 1 100%; margin:0; }
 
+/* was it watching? */
+.stats .note { display:block; font-size:.85rem; } .watched { margin:0 0 .6rem; padding-left:1.2rem; overflow-wrap:anywhere; } .watched[hidden] { display:none; }
+.gone { margin:.6rem 0; } .gone p { flex:1 1 100%; margin:0; } #watchmsg { margin:.3rem 0; } #watchmsg:empty { margin:0; }
+.plot { position:relative; } .plot span { position:absolute; transform:translateX(-50%); pointer-events:none; line-height:1; }
+.plot .ask { top:45%; font-weight:700; padding:.1rem .2rem; border-radius:3px; background:var(--card); } .plot .changed { top:0; font-size:.7rem; }
+.chart .stripe { stroke:var(--muted); stroke-width:2.5; } .chart .missing { stroke:none; fill:url(#stripes); fill-opacity:.55; }
+.chart .sofar { stroke:var(--fg); stroke-width:1.5; stroke-dasharray:4 3; vector-effect:non-scaling-stroke; }
+.legend { display:flex; gap:.2rem 1.2rem; flex-wrap:wrap; margin:.4rem 0 0; font-size:.85rem; }
+.heat td.part { position:relative; min-width:1.4rem; } #histexport label { display:block; margin-top:.4rem; }
+.heat td.part::after { content:""; position:absolute; top:0; right:0; border:3px solid; border-color:var(--fg) var(--fg) transparent transparent; }
 /* internal names beside the plain ones */
 .code { color:var(--muted); font-family:ui-monospace, monospace; font-size:.75rem; font-weight:400; overflow-wrap:anywhere; }
 #retention label, #retention p { display:flex; flex-direction:column; gap:.2rem; margin:0; } #retention p { display:block; flex-basis:100%; }

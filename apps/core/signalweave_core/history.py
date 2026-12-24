@@ -13,8 +13,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Iterator, NamedTuple
+from datetime import datetime
+from typing import Any, Callable, Iterator, NamedTuple
 
+from signalweave_events import parse_ts
+
+from .coverage import EVERYTHING, Coverage, Scope, coverage
 from .service import CoreService, _only, _without, sort_key
 
 BATCH = 1000  # events read at a time for an export
@@ -65,6 +69,15 @@ class Selection:
                 args.append(value)
         only, names = _without(self.exclude, self.zones)
         return q + only + _only(self.synthetic), args + names
+
+
+def watched(c: CoreService, sel: Selection, now: datetime) -> Coverage:
+    """What was watched of the time of a list (ADR-0029): by all sensors, or those the filters leave. Call it within the
+    same `c.snapshot()` as the reads it is for."""
+    types = (sel.event_type,) if sel.event_type else EVERYTHING
+    return coverage(c, parse_ts(sel.since), parse_ts(sel.until), now, Scope(
+        types, others=True, node=sel.node, sensor=sel.sensor, zone=sel.zone, synthetic=sel.synthetic,
+        viewer_zones=sel.zones))
 
 
 class Position(NamedTuple):
@@ -123,9 +136,11 @@ def _mix(row: int) -> int:
     return (row % 1_000_003) ** 2 % 1_000_003  # as in SQL below: neither a square nor a sum of them overflows
 
 
-def batches(c: CoreService, sel: Selection, size: int = BATCH) -> Iterator[list[dict[str, Any]]]:
+def batches(c: CoreService, sel: Selection, size: int = BATCH, *,
+            beside: Callable[[], None] = lambda: None) -> Iterator[list[dict[str, Any]]]:
     """All matching events stored when this starts, oldest first, never more than `size` of them in memory. Raises
-    `EventsDeleted` at the end if a deletion or the retention sweep took one of them before it was read.
+    `EventsDeleted` at the end if a deletion or the retention sweep took one of them before it was read. `beside` is
+    called when this starts, to read what else is to be of the same state.
 
     One read transaction for all of it would give every event, but a slow receiver would then hold up the clean-up of
     the journal, and deleted events would stay readable in it and go out in the export for as long. So a loss is found
@@ -134,8 +149,8 @@ def batches(c: CoreService, sel: Selection, size: int = BATCH) -> Iterator[list[
     same event at the end, also if it had been read), and in PostgreSQL an insert that began earlier can appear late
     with a lower number."""
     q, args = sel.where()
-    with c.db:  # one state for both, and closed again before the first event leaves
-        c.storage.begin_snapshot()
+    with c.snapshot():  # one state for all of it, and closed again before the first event leaves
+        beside()
         *want, high = c.db.execute("SELECT COUNT(*), COALESCE(SUM(rowid % 1000000007), 0), COALESCE(SUM("
                                    "(rowid % 1000003) * (rowid % 1000003) % 1000003), 0), MAX(rowid) "
                                    f"FROM events WHERE {q}", args).fetchone()

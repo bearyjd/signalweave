@@ -35,6 +35,7 @@
         <p class="muted">While this page is open and someone is signed in, a rule that matches shows a banner on every view.
           Rules are sent to a phone or another system only if that is set up below. Hours and days are those of the site (<span id="alertsite"></span>).</p>
         <ul id="alertlist"></ul>
+        <p id="alertcameras" class="bad"></p>
         <p id="alertquietnow" class="muted"></p>
         <p><button id="alertadd" type="button" hidden>Add a rule</button></p>
         <form id="alertform" class="row" autocomplete="off" hidden>
@@ -92,9 +93,14 @@
           <option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label>
           <button class="quiet">Refresh</button></form>
         <p id="alertpastnote" role="status"></p>
+        <ul id="alertpastwatched" class="watched"></ul>
         <div class="scroll tall"><table id="alertpast" class="stack"></table></div>
       </details></div>
     <div id="stats" class="stats"></div>
+    <div class="card" id="watchcard"><h2>Was it watching? Last 24 hours</h2><ul id="watchday" class="watched"></ul>
+      <div id="watchgone"></div><p id="watchmsg" role="status" tabindex="-1"></p>
+      <p class="viewersread muted" hidden></p>
+      <p class="muted">Watched means that the camera kept reporting. It does not say that the picture was usable.</p></div>
     <div class="card"><h2>Recent events</h2><div class="scroll tall"><table id="feed" class="stack"></table></div></div>
     <div class="card" id="presencecard" hidden><h2>Household presence</h2><table id="presence"></table></div>
     <div class="card" id="previewcard" hidden><h2>Camera preview (privacy-masked)</h2><img id="preview" alt="Masked camera preview"></div>
@@ -157,13 +163,17 @@
       <table id="digestunusual" class="stack"></table>
       <p id="digestrule" class="muted"></p>
       <p class="muted">A summary computed when this page loads, from fixed sentences. Nothing is sent anywhere. Experimental: not checked against real data.</p></div>
+    <div class="card" id="watchedcard"><h2>Was it watching? Last 90 days</h2><ul id="watchperiod" class="watched"></ul>
+      <p class="viewersread muted" hidden></p>
+      <p class="muted">This holds for every figure below. Watched means that the camera kept reporting. It does not say that the picture was usable.</p></div>
     <div class="card"><h2>Vehicle arrivals per day</h2><div id="arrivals" class="chart"></div>
       <p class="muted">Click a day to see its arrivals in History.</p></div>
-    <div class="card"><h2>Per week</h2><table id="weeks"></table></div>
+    <div class="card"><h2>Per week</h2><table id="weeks" class="stack"></table></div>
     <div class="card"><h2>Rain and arrivals</h2><table id="weather"></table><p id="weathernote" class="muted"></p></div>
-    <div class="card"><h2>Visits by zone</h2><table id="zones"></table></div>
+    <div class="card"><h2>Visits by zone</h2><table id="zones" class="stack"></table><p class="viewersread muted" hidden></p></div>
     <div class="card"><h2>Arrivals by hour of week</h2><p class="swipe muted">Scroll sideways to see every hour.</p>
-      <div class="scroll"><table id="heatmap" class="heat"></table></div></div>
+      <div class="scroll"><table id="heatmap" class="heat"></table></div>
+      <p class="muted">A marked corner: this hour was not watched every time, or that is not known, so the number may be too low. ?: not known.</p></div>
     <div class="card"><h2>Typical arrivals by hour of week</h2>
       <p id="baselinenote" class="muted"></p>
       <p class="swipe muted">Scroll sideways to see every hour.</p>
@@ -189,9 +199,11 @@
     </form>
     <div class="card" id="histcard"><h2 id="histtitle"></h2>
       <p id="histstatus" role="status"></p>
+      <ul id="histwatched" class="watched"></ul>
       <p id="histnote" class="muted"></p>
       <p id="histexport" hidden><button id="histcsv" type="button">Export CSV</button>
-        <button id="histjsonl" type="button">Export JSONL</button> <span class="muted">All events of this selection, not only those listed.</span></p>
+        <button id="histjsonl" type="button">Export JSONL</button> <span class="muted">All events of this selection, not only those listed.</span>
+        <label><input type="checkbox" id="histcover" checked> Begin the file with rows that say when nobody was watching</label></p>
       <p id="histmsg" class="muted" aria-live="polite"></p>
       <div class="scroll"><table id="histrows" class="stack" aria-labelledby="histtitle"></table></div>
       <p><button id="histmore" type="button" hidden>Load more</button></p></div>
@@ -205,6 +217,7 @@
         <option value="all">Real and simulated together</option></select></label>
     </div>
     <p id="rf-source" class="sourceline" hidden></p>
+    <ul id="rfwatched" class="watched"></ul>
     <div id="rf"></div>
   </section>
 
@@ -251,6 +264,7 @@
         <label>Until, exclusive <span class="zonename"></span> <input type="date" name="until" required></label>
         <button type="button" id="export">Export JSONL</button>
         <button type="button" id="exportcsv">Export CSV</button>
+        <label><input type="checkbox" name="cover" checked> Begin the exported file with rows that say when nobody was watching</label>
         <label><input type="checkbox" name="simulated"> Delete simulated events only</label>
         <button type="button" id="delete" class="danger">Delete</button>
       </form>
@@ -273,6 +287,7 @@
 <script src="/static/alerts.js"></script>
 <script src="/static/places.js"></script>
 <script src="/static/names.js"></script>
+<script src="/static/coverage.js"></script>
 <script src="/static/options.js"></script>
 <script src="/static/app.js"></script>
 </body>

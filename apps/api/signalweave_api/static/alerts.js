@@ -59,7 +59,7 @@ function resetAlerts() {  // at sign-out: nothing of this user's rules, matches 
   alertState = alertTimer = alertAsOf = alertShown = alertEditing = quietFilled = alertProblem = null;
   alertPastGen++;
   banners = alertBanners(); alertDue = [];
-  ["#alertbanners", "#alertsummary", "#alertlist", "#alertmsg", "#alertquietnow", "#alerttype", "#alertzone", "#alertcooldown",
+  ["#alertbanners", "#alertsummary", "#alertlist", "#alertmsg", "#alertquietnow", "#alertcameras", "#alertpastwatched", "#alerttype", "#alertzone", "#alertcooldown",
     "#alertpast", "#alertpastnote", "#alertsite", "#deliverystate", "#deliveryrules", "#deliverymsg"].forEach((s) => $(s).replaceChildren());
   deliverySaving = $("#deliveryform").inert = false;
   deliveryGen++; deliveryFilled = deliveryDrawn = deliveryDraft = null;
@@ -109,6 +109,10 @@ function bannerText(rule, match) {
   const zones = rule.zone === null && match.zones.length ? ` in ${match.zones.join(", ")}` : "";
   return ` received in the last ${alertSpan(rule.cooldown)}${zones}, latest at ${when(match.latest)}`;
 }
+const needsCamera = (rule) => rule.kind === "activity" && rule.type.startsWith("vision.");
+// whether the coverage for these rules is that of cameras alone
+const alertsSayCameras = (rules) => rules.every((rule) => rule.kind !== "activity" || needsCamera(rule));
+
 function drawBanners() {
   const box = $("#alertbanners"), have = new Map([...box.querySelectorAll("[data-rule]")].map((n) => [n.dataset.rule, n]));
   const problem = alertProblem && `Alerts could not be checked: ${alertProblem}.${alertAsOf ? ` They were last checked at ${when(alertAsOf)}.` : ""}`;
@@ -120,7 +124,8 @@ function drawBanners() {
   for (const { rule, match } of alertDue) {
     let node = have.get(rule.id);
     have.delete(rule.id);
-    const text = JSON.stringify([rule, match, shownZone()]);
+    const more = needsCamera(rule) ? sayCamerasNow(alertState.cameras_now) : "";
+    const text = JSON.stringify([rule, match, more, shownZone()]);
     if (node?.dataset.shows === text) continue;  // unchanged: not read out again, and the focus stays
     if (!node) {
       node = el("div", null, "alertbanner");
@@ -135,7 +140,8 @@ function drawBanners() {
     }
     node.dataset.shows = text;
     const what = alertRuleText(rule), [say, open, dismiss] = node.children;
-    say.replaceChildren(el("b", `Alert: ${what}`), " — ", alertCount(match.count, match.simulated), bannerText(rule, match));
+    say.replaceChildren(el("b", `Alert: ${what}`), " — ", alertCount(match.count, match.simulated), bannerText(rule, match),
+      more && `. There may be more: ${more[0].toLowerCase()}${more.slice(1)}.`);
     open.textContent = rule.kind === "system" ? "Show problems" : "Show events";  // the rule may have changed its kind
     open.setAttribute("aria-label", `${open.textContent}: ${what}`);
     dismiss.setAttribute("aria-label", `Dismiss: ${what}`);
@@ -156,13 +162,16 @@ async function openAlert(id) {
 
 function drawAlertRules() {
   if (!alertState) return;
-  const key = JSON.stringify([alertState.rules, alertState.quiet, alertState.quiet_now, me.role]);
+  const key = JSON.stringify([alertState.rules, alertState.quiet, alertState.quiet_now, alertState.cameras_now, me.role]);
   if (key === alertShown) return;
   alertShown = key;
   // another list of rules can mean that a zone is masked now: what the history says of it goes as well
   if ($("#alertbox").open) loadAlertPast().catch(unlessSignedOut);
   const { rules, quiet } = alertState, may = me.role !== "viewer";
-  $("#alertsummary").textContent = rules.length ? `(${rules.length} rule${rules.length === 1 ? "" : "s"})` : "(no rules)";
+  // the server sends the word only if there is an activity rule: without it, no banner would read as "nothing happened"
+  const blind = sayCamerasNow(alertState.cameras_now);
+  $("#alertsummary").textContent = rules.length ? `(${rules.length} rule${rules.length === 1 ? "" : "s"}${blind ? `; ${blind[0].toLowerCase()}${blind.slice(1)}` : ""})` : "(no rules)";
+  $("#alertcameras").textContent = blind && `${blind}, so a rule can miss something.`;
   $("#alertsite").textContent = alertState.timezone;
   $("#alertlist").replaceChildren(...rules.map((rule) => {
     const li = el("li"), what = alertRuleText(rule);
@@ -438,6 +447,9 @@ async function loadAlertPast() {
   note.textContent = !past.rules.length ? "No rule is switched on, so there is nothing to look for."
     : past.more ? `The newest ${past.entries.length} are listed. Choose fewer days or a narrower rule to see the others.`
       : past.entries.length ? "" : `Nothing stored since ${when(past.since)} matches a rule.`;
+  const cover = past.coverage;
+  if (cover && !past.entries.length && cover.length_s && cover.state !== "watched") note.textContent += ` ${NOT_EMPTY}`;
+  drawLines("#alertpastwatched", sayCoverage(cover, atNow(), alertsSayCameras(past.rules)));
   if (past.problems_since) note.textContent += ` System problems that were over before ${when(past.problems_since)} cannot be listed: the reports needed to tell are no longer stored.`;
   if (!past.entries.length) { $("#alertpast").replaceChildren(); return; }
   table($("#alertpast"), ["Time", "Rule", "What matched", "Data"], past.entries.map((e) => {

@@ -14,6 +14,7 @@ before the capability is enabled.
 | Enrolled device presence (label, home/away) | Household presence | sensitive | 7d, erased on withdrawal | Only enrolled devices; consent recorded. |
 | Enrollment file (label, keyed hash, consent note) | Matching | sensitive | until withdrawn | The hash key sits in the same file: anyone who can read it can test guesses. |
 | Detection sidecar (optional, beside the preview frame): boxes of the latest detections with a class, and coarse start/stop/stand-still counts on a 16x12 grid (experimental) | Zone editor overlay and suggested zones | sensitive | overwritten with each frame, removed when the camera closes; counts only in the adapter's memory, 72 h | Operators only, through the guarded preview route; boxes touching a mask are left out; no id, image or path (ADR-0021). |
+| Checksums of the last 64 different pictures of a camera, one looked at a second (optional, `view_checks = ["frozen"]`, off by default, experimental) | Notice that a camera keeps sending the same picture | operational | in the camera process's memory only; gone when the camera is switched off or the node stops | Made with masks and masked zones blacked out, so nothing that happens there changes the answer. No picture is kept for it. Never sent, logged or written: the node reports only the fault `PictureFrozen` (ADR-0032). |
 | Sensor description and property-zone outlines (adapter name, version, zone polygons) | Dashboard map and adapter list | operational | 7d, operators only | Privacy masks are never reported. |
 | Settings commands (which adapters were switched, zone names, who sent them, result) | Accountability and delivery | operational | 90d; also in the audit log | Admin only to send; operators can read them. Carry no sensor data. |
 | Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |
@@ -86,6 +87,15 @@ before the capability is enabled.
   `complete` (false if it broke or the receiver went away; the count is then what was read for it, at most one batch
   more than what arrived). If a deletion or the retention sweep takes events that the export had yet to read, the answer
   breaks off and `complete` is false: export again. The export holds no lock and no read open, so it never delays a deletion.
+- Core keeps a list of the site's cameras that does not expire (ADR-0029): node and sensor names, since when each is expected, its software version and
+  its zones' names, each with a short hash of its shape. The audit log records each change of these for as long as it is kept. No shape, picture, event or time of
+  activity is in either. A zone that is no longer reported is called that, never "masked".
+- What was watched is worked out for each answer and not stored. A viewer is told when a camera was not watching, but no time of receipt, no loss, no
+  change of a zone, nothing about a forgotten node and no cause that is for operators; that something is withheld there reads "not certain". Every viewer reads
+  the same sentence about zones, whether or not one is masked.
+- The rows an export can begin with hold names of nodes, sensors and zones, and times of gaps: no events. The audit record counts the events only.
+- An alert that is sent says in one word whether the time since a given moment was watched, as a viewer is told. Home Assistant gets one word
+  for the day, made from all real cameras, like the count beside it.
 - A filter typed for an export or for Forget is recorded only if it is a name of this install (an event type of the schema, a
   node or sensor with stored events, a zone that a camera reported or that an event of the range is in). Anything else is
   recorded as `true`, because the box takes any text and an audit record outlives every deletion.

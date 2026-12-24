@@ -11,7 +11,8 @@ processed one frame per `poll`, stamped with the poll's time.
 config: source (device index, path or URL), detector ("yolox" | "motion"), model (ONNX path),
 zones / masks ([{name, polygon}]), preview_path, preview_period_s, min_hits, max_age_s,
 hit_period_s (the seconds one `min_hits` frame stands for, default 1; files count
-frames, default 0), max_fps (live sources only).
+frames, default 0), max_fps (live sources only), view_checks (["frozen"] or [], default []; live sources only,
+EXPERIMENTAL: view.py).
 
 With `preview_path` set, a sidecar `<preview_path>.tracks.json` is written beside each preview frame
 (EXPERIMENTAL, W10): the boxes of the latest detections (class, normalised corners; boxes touching a privacy
@@ -33,7 +34,8 @@ from signalweave_sdk import Capabilities, Reason, SensorAdapter, not_after, seco
 from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
 from .tracker import Tracker, Transition
-from .zones import apply_masks, parse_zones
+from .view import CHECKS, PERIOD_S, REPEATS, REPEATS_STREAM, Frozen
+from .zones import Blackout, parse_zones
 
 FRAME_STALE_S = 10.0
 MAX_FPS = 8.0  # see docs/HARDWARE.md for what it costs on a Pi 5
@@ -44,6 +46,10 @@ SIDECAR = ".tracks.json"  # beside the preview frame: latest boxes and coarse co
 MAX_BOXES = 50
 log = logging.getLogger("signalweave.camera")
 _IMPORTS = threading.Lock()
+
+
+class PictureFrozen(Exception):
+    """The camera keeps sending the same picture. Core knows this fault by the name of the class."""
 
 
 def _import_libraries() -> None:
@@ -168,6 +174,7 @@ class CameraAdapter(SensorAdapter):
     def __init__(self, *a, detector=None, **kw):
         super().__init__(*a, **kw)
         self.masks = parse_zones(self.config.get("masks", []))
+        self._blackout = Blackout()
         zones = parse_zones(self.config.get("zones", [{"name": "frame",
                                                        "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}]))
         self.tracker = Tracker(zones, min_hits=int(self.config.get("min_hits", 3)),
@@ -186,6 +193,14 @@ class CameraAdapter(SensorAdapter):
         if not 0 < max_fps < float("inf"):
             raise ValueError("max_fps must be a number above 0")
         self._frame_period = 1 / max_fps
+        checks = self.config.get("view_checks", [])
+        if not isinstance(checks, list) or any(c not in CHECKS for c in checks):
+            why = 'view_checks must be ["frozen"], or [] for no check'
+            log.error("%s: %s", self.sensor_id, why)  # the node logs only that a setting is wrong, not which
+            raise ValueError(why)
+        self._frozen = self._new_frozen()
+        self._look_at = 0.0  # monotonic
+        self._look_failed = False  # logged once
         self._lock = threading.Lock()  # tracker and event queue
         self._events: deque = deque(maxlen=MAX_QUEUED)
         self._coverage = Coverage(self.masks)
@@ -238,6 +253,11 @@ class CameraAdapter(SensorAdapter):
         source = self.config["source"]
         return isinstance(source, int) or str(source).startswith(("/dev/", "rtsp://", "rtsps://"))
 
+    def _new_frozen(self) -> Frozen | None:
+        if "frozen" not in self.config.get("view_checks", []) or not self._is_live():
+            return None
+        return Frozen(REPEATS_STREAM if str(self.config["source"]).startswith(("rtsp://", "rtsps://")) else REPEATS)
+
     def _open(self) -> None:
         source = self.config["source"]
         if self._is_live():
@@ -258,6 +278,7 @@ class CameraAdapter(SensorAdapter):
         """Blocks for up to 2.2 s per camera while a detection or a model load is under way."""
         self._close(wait=STOP_WAIT_S)
         self._fault = None
+        self._frozen = self._new_frozen()
         with self._lock:
             self._events.clear()  # switched off: nothing is left over for a later start
             self._coverage.clear()
@@ -350,6 +371,8 @@ class CameraAdapter(SensorAdapter):
         if frame is not None:
             self._attempts, self._last_frame_at = 0, now
             self._process(frame, now)
+        elif self._frozen and self._frozen.stuck:  # opened again or not: only new pictures end it
+            raise PictureFrozen("the camera keeps sending the same picture")  # detection goes on
         elif self._preview_error:
             raise OSError(Reason(f"preview not written ({self._preview_error})"))  # detection goes on
 
@@ -375,7 +398,10 @@ class CameraAdapter(SensorAdapter):
                 self._detector = self._make_detector()
 
     def _process(self, frame, when: datetime, cancel: threading.Event | None = None) -> None:
-        masked = apply_masks(frame, self.masks)
+        masked = self._blackout(frame, self.masks)
+        if self._frozen and time.monotonic() >= self._look_at:
+            self._look_at = time.monotonic() + PERIOD_S
+            self._look(masked)
         # a file is processed a frame a tick, however long the tick: its frames count, they are not timed
         timed = getattr(self._detector, "wants_time", False) and self._is_live()
         detections = self._detector.detect(masked, when=when) if timed else self._detector.detect(masked)
@@ -399,6 +425,16 @@ class CameraAdapter(SensorAdapter):
                             log.warning("%s: event queue full, dropping the oldest", self.sensor_id)
                     self._events.append(e)
         self._write_preview(masked, when, cancel)
+
+    def _look(self, masked) -> None:
+        """A check must never stop the counting. One that fails says nothing, so it ends a fault too."""
+        try:
+            self._frozen.sample(masked, self.masks + [z for z in self.tracker.zones if z.name in self.protected_zones])
+        except Exception as exc:  # noqa: BLE001 - the class only
+            self._frozen = self._new_frozen()
+            if not self._look_failed:
+                self._look_failed = True
+                log.warning("%s: the check for a frozen picture failed: %s", self.sensor_id, type(exc).__name__)
 
     def _event(self, t: Transition):
         from signalweave_events import make_event

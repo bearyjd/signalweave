@@ -166,6 +166,9 @@ TEXT: dict[str, tuple[str, str, str]] = {
                            "node; if it stays this way, see " + DOC + "."),
     "permission_denied": ("error", "This sensor is not allowed to open its device.",
                           "Give the edge service's user access to the device, as described in " + DOC + "."),
+    "picture_frozen": ("error", "This camera keeps sending the same picture.",
+                       "Unplug the camera and plug it in again, or restart it if it is on the network; then restart "
+                       "the edge service if it stays."),
     "degraded": ("warning", "This sensor is failing some of its readings.",
                  "Wait a few minutes; if it stays, check its device and cabling."),
     "no_data": ("warning", "This sensor has gone quiet.",
@@ -195,6 +198,7 @@ MISSING_ERRORS = frozenset({"FileNotFoundError", "NotADirectoryError", "NoSuchDe
 # (not a bare OSError: the edge sends only the class name, and that is also a full disk or an I/O error)
 UNREACHABLE_ERRORS = frozenset({"ConnectionError", "TimeoutError", "ConnectionRefusedError",
                                 "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError"})
+FROZEN_ERRORS = frozenset({"PictureFrozen"})  # adapters/vision: the same picture again and again (ADR-0032)
 # With one node there is no second one to compare: its silence may be the server's (the broker or core)
 ONLY_NODE_FIX = ("Only one node reports, so the cause may be on the server: check that the broker and core are running "
                  "(podman ps; podman logs on each). If they are, check that the node is powered and on the network, "
@@ -252,7 +256,8 @@ class Thresholds:
     # a node is offline only after 15 minutes of silence, a sensor fails only after repeated failures)
     raise_after_s: dict[str, float] = field(default_factory=lambda: {
         "degraded": 300.0, "delivery_backlog": 300.0, "adapter_error": 60.0, "device_missing": 60.0,
-        "device_unreachable": 60.0, "permission_denied": 60.0, "failed": 60.0})
+        "device_unreachable": 60.0, "permission_denied": 60.0, "failed": 60.0,
+        "picture_frozen": 60.0})
     backlog: int = 100  # events waiting in the node's spool
     sensor_window_days: int = 7  # a sensor with no health report for longer is gone, not broken
     clock_window_s: float = 900.0  # how long a deferred future timestamp counts (core notes one every 5 minutes)
@@ -324,6 +329,8 @@ def _health_cause(state: str, error: str | None) -> str:
         return "device_missing"
     if error in UNREACHABLE_ERRORS:
         return "device_unreachable"
+    if error in FROZEN_ERRORS:
+        return "picture_frozen"
     if error:
         return "adapter_error"
     return "failed" if state == "failed" else "degraded"

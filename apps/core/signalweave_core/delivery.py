@@ -28,8 +28,10 @@ from zoneinfo import ZoneInfo
 
 from signalweave_events import format_ts, parse_ts
 
-from .alertrules import DELIVERY_KEY, DELIVERY_STATE_KEY, OPERATOR_TYPES, AlertRules, site_clock
+from .alertrules import DELIVERY_KEY, DELIVERY_STATE_KEY, AlertRules, site_clock
 from .attention import reference
+from .cameras import OPERATOR_TYPES
+from .coverage import coverage
 from .service import CoreService
 
 log = logging.getLogger("signalweave.core")
@@ -418,9 +420,13 @@ def message(conf: dict[str, Any], alerts: list[dict[str, Any]], tz: ZoneInfo, *,
         simulated = f" ({a['simulated']} simulated)" if a["simulated"] else ""
         if a["kind"] == "activity":
             zones = f" in {', '.join(a['zones'])}" if a["zones"] else ""
-            at = parse_ts(a["latest"]).astimezone(tz)
+            at, since = (parse_ts(a[k]).astimezone(tz) for k in ("latest", "coverage_since"))
             lines.append(f"{SAYS.get(a['type'], a['type'])}{zones}: {a['count']}{simulated}, "
                          f"latest at {at:%H:%M} on {at:%Y-%m-%d}")
+            if a["coverage"] != "watched":
+                what = "camera" if a["type"].startswith("vision.") else "sensor"
+                lines.append(f"There may have been more: not every {what} is known to have been watching since "
+                             f"{since:%H:%M} on {since:%Y-%m-%d}.")
         elif a["kind"] == "storage":
             lines.append("The SignalWeave server cannot store events. Nothing else is sent until it can.")
         else:
@@ -533,9 +539,13 @@ class Sender:
                     self.core.storage.begin_snapshot()
                     if self._fault() or _load(self.core, DELIVERY_KEY) != conf:
                         return None
-                    alerts, marks, held["after"] = self._due(conf, reference(self.core, self._wall()))
+                    now = reference(self.core, self._wall())
+                    alerts, marks, held["after"] = self._due(conf, now)
+                    said = self._watched(alerts, now)
                 told = {i: [marks[i]["at"], m["told"]] for i, m in held["after"].items()}
-                return message(conf, alerts, self.tz, mark=_digest(conf["on"], told, alerts)) if alerts else None
+                # by the alerts alone: what was watched can change until the same message is sent again
+                alerts = [{k: v for k, v in a.items() if k not in ("rule", "begun")} for a in alerts]
+                return message(conf, said, self.tz, mark=_digest(conf["on"], told, alerts)) if alerts else None
             result = self._attempt(conf, make)
             if result is None:
                 return
@@ -600,9 +610,25 @@ class Sender:
                     continue
                 alerts.append({"kind": "activity", "type": rule["type"], "count": len(matches),
                                "zones": sorted({e.zone for e in matches if e.zone}), "latest": matches[-1].ts,
-                               "simulated": sum(bool(e.synthetic) for e in matches)})
+                               "simulated": sum(bool(e.synthetic) for e in matches), "rule": rule,
+                               "begun": min(since[rule["id"]], parse_ts(matches[0].ts))})
             after[rule["id"]] |= {"at": format_ts(now), "sent": True}
         return alerts, marks, after
+
+    def _watched(self, alerts: list[dict], now: datetime) -> list[dict]:
+        """The alerts with what is said beside them: in one word whether the time from `coverage_since` on was watched
+        (ADR-0029), as a viewer is told. The count leaves out what came in quiet hours or was told before."""
+        out, zones = [], None
+        for a in alerts:
+            a = dict(a)
+            if a["kind"] == "activity":
+                rule, begun = a.pop("rule"), a.pop("begun")
+                zones = AlertRules(self.core).zones_shown(now) if zones is None else zones
+                [scope] = AlertRules.scopes([rule], zones)
+                seen = coverage(self.core, begun, now, now, scope)
+                a |= {"coverage_since": format_ts(begun), "coverage": seen.times.state}
+            out.append(a)
+        return out
 
     def _pause(self) -> float:
         return min(GAP_S * 2 ** min(max(self._failures - 1, 0), 10), RETRY_MAX_S)

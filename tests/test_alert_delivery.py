@@ -354,7 +354,9 @@ def test_a_match_is_sent_once_with_no_name_or_id(site):
     [message] = site.after(seconds=10)
     assert message["test"] is False and re.fullmatch("[0-9a-f]{32}", message["id"])
     assert message["alerts"] == [{"kind": "activity", "type": "vision.vehicle.entered", "zones": [], "count": 2,
-                                  "latest": message["alerts"][0]["latest"], "simulated": 1}]
+                                  "latest": message["alerts"][0]["latest"], "simulated": 1,
+                                  "coverage_since": "2026-03-11T12:00:00.001Z",
+                                  "coverage": "unknown"}]  # no camera is listed
     text = json.dumps(message)
     assert event not in text and "pi" not in text.replace("simulated", "") and "t1" not in text
     assert site.after(minutes=1) == [] and site.after(hours=2) == []
@@ -829,7 +831,8 @@ def test_the_real_list_is_read_without_writing(tmp_path):
 
 def test_the_text_of_a_message():
     alerts = [{"kind": "activity", "type": "vision.vehicle.entered", "zones": ["Porch", "Yard"], "count": 2,
-               "latest": format_ts(NOW), "simulated": 1},
+               "latest": format_ts(NOW), "simulated": 1, "coverage_since": format_ts(NOW - timedelta(minutes=30)),
+               "coverage": "watched"},
               {"kind": "system", "count": 1, "error": False, "simulated": 0},
               {"kind": "storage", "count": 1, "error": True, "simulated": 0}]
     assert delivery.message({"format": "text"}, alerts, ZoneInfo("Europe/Berlin")).decode().splitlines() == [

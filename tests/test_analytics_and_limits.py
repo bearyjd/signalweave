@@ -32,7 +32,8 @@ def test_weather_effect_needs_enough_days_and_skips_unreliable_ones():
     daily = dict(zip(days, [2, 2, 2, 10, 10, 10, 99, 99], strict=True))
     obs = [rain(i, i < 3) for i in range(7)]  # day 7 has no observation
     out = weather_effect(daily, obs, skip={days[6]})
-    assert out == {"wet": {"days": 3, "median": 2}, "dry": {"days": 3, "median": 10}, "enough_data": True}
+    assert out == {"wet": {"days": 3, "median": 2}, "dry": {"days": 3, "median": 10}, "enough_data": True,
+                   "days_compared": 6, "days_left_out": 2}
     assert weather_effect(daily, obs[:4])["enough_data"] is False
 
 

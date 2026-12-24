@@ -7,6 +7,7 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 1. Check the server clock and the time of the latest report. Open **Needs attention**. After a server gap, wait for **checking** to resolve before treating a quiet panel as evidence of recovery.
 2. Check the source filter and the **SIMULATED** badges. Use real data for operational decisions. A simulated sensor can be healthy while the physical sensor is disconnected.
 3. Read **Learning progress** before interpreting an unusual hour or day. A gap in observations can mean missing coverage. Compare with sensor health and planned downtime.
+   Read the sentence beside a figure: it says when nobody was watching. "–" or "not known" is not zero.
 4. Open **Saved alerts** under Needs attention. Read the alert history for what matched since the last shift, and check that the
    rules you rely on are switched on, that their zones are still reported and when quiet hours apply. Banners show only
    while a signed-in dashboard is open. **Send alerts** says whether rules are also sent elsewhere and whether the last message was
@@ -19,6 +20,13 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **Finish setting up** (admins, Overview) lists each setup step as done or not done, computed from stored data, and gives the next command or a button to the right place. It pairs no node and changes no setting, and goes away once every step is done.
 - **Roles.** A viewer has no Admin view. An operator sees storage, nodes, sensors and retention there without the controls. Shell commands are shown to admins only.
 - **Radio.** "Busy" is the part of the band's frequencies that were above the noise in one reading. It is not a share of time.
+- **Was anybody watching?** (experimental) *Watched* means that no gap of over 15 minutes is known. It does not say that the picture was usable: a
+  covered or frozen camera still reports. *Not watched* means that a camera had a fault, was off, restarted or was silent; the real number may be
+  higher. *Not known* means that nothing more was heard, or that the data expired, was deleted or refused, or the node's clock was wrong. Late reports
+  can still turn "not known" into "watched".
+- **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.
+- **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
+- **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
 
 ## Respond to an alert
@@ -47,8 +55,10 @@ For planned work, an admin selects the node or sensor and duration, then **Put i
 Use an admin account. Record the approved scope and UTC interval without copying event bodies. Check **Storage** and **Audit log** first.
 
 - **Retention level** and **How long data is kept, in days** change future policy. Both follow one rule: keeping any category for less time first counts what the next sweep would delete, and nothing changes until you confirm that count. The confirmation names the days or the level it is for: a number changed after **Save** is not part of it. If the data changed meanwhile, or 15 minutes passed, the server refuses and you count again. Keeping data for longer is saved at once and brings nothing back. Review the preview by category before confirming. Health and node status age from receipt time. Review consent deadlines separately.
-- **A camera that was taken down or renamed** counts as missing, and every total says it is incomplete, until an admin says it was removed. There is no button
-  for that yet: `POST /api/cameras/remove` ([deployment guide](DEPLOYMENT.md)).
+- **A camera that was taken down or renamed** counts as missing, and every total says it is incomplete, until an admin says it was removed. Once it has
+  been silent for over 7 days, or was switched off for all of the last 24 hours, the sentence beside the figures on the Overview has a button **This camera was removed**, with a date from its last report on. The gap
+  before that date stays. A renamed camera is the old one removed and a new one. It is refused while the camera still reports, and a camera that reports
+  again is expected again. To do it sooner: `POST /api/cameras/remove` ([deployment guide](DEPLOYMENT.md)).
 - **Forget** removes matching non-operational, non-audit events. Enter the narrowest applicable sensor, zone or time range, then **Count**. Either event time or receipt time can qualify. If the count changes, repeat the preview and review it again before confirming. A count alone cannot establish that the same rows still match.
 - **Delete** uses event time and a literal type prefix. The start is inclusive and the end exclusive. A blank prefix covers every type in range, including operational events. Check the interval and prefix before confirming. **Delete simulated events only** keeps every real event of the range. Without it, a range that includes today also removes what the sensors said about themselves: the sensor lists and zones are then empty until the nodes describe their sensors again, which takes up to an hour.
 

@@ -66,6 +66,11 @@ name to the certificates (repeatable; the LAN address is always included); `--no
   events it had yet to read were deleted breaks off too: export again. For very
   large ranges use the API directly: `GET /api/export?since=...&until=...&format=csv`. A CSV cell that a spreadsheet could run as a formula
   starts with an apostrophe.
+- An export made from the dashboard begins with rows that say when nobody was watching, unless you untick the box beside the buttons. They are
+  no events: their type begins with `coverage.` and their `data` column says `coverage`. Leave them out before you count rows. `coverage.summary` has
+  the period, the filters and the seconds watched, not watched and not known; there is one `coverage.gap` for each gap and sensor, and one
+  `coverage.change` when a camera was added or removed or its setup changed. The API adds them only with `coverage=rows`. The answer always has the
+  header `X-SignalWeave-Coverage: partly; watched_s=...; length_s=...`.
 - Every view shows when it was last loaded. If a load fails, it says why, marks what it still shows as out of date, and offers a retry.
 
 ### Saved setup profile (experimental)
@@ -284,11 +289,16 @@ apart, *not watched* when it reported a fault, was switched off, restarted or wa
 or when the data expired, was deleted or was refused, or the node's clock was wrong. A total is watched only while all expected cameras were.
 - An hour of which any part was not watched is *incomplete*: it is never called unusual, and is left out of the typical value of its cell on
   that day only. A day is left out if more than 15 minutes of it are missing. Today is always left out.
-- `/api/summary` and `/api/digest` carry it as `coverage`: the state, seconds watched, not watched and not known, the gaps with their reasons, and
+- `/api/summary`, `/api/digest`, `/api/history` (first page), `/api/alerts/history` (if a rule about activity is on) and `/api/rf` carry it as
+  `coverage`: the state, seconds watched, not watched and not known, the gaps with their reasons, and
   when a camera's zones or software changed; the summary also by day, week, zone and hour of the week.
 - A camera is expected from its first report until an admin says it was removed (`POST /api/cameras/remove` with `node`, `sensor` and optionally
   `at`), or its node is forgotten. **Until then a dead or renamed camera makes every total incomplete.** A camera is recognised by what it says of
   itself or by its events, and otherwise by an id that ends in `-cam`.
+- In the history the filters decide which sensors had to be watched: a type, node, sensor or zone, else all that report their health. A list of
+  everything is known only for as long as all in it is kept: where a radio sends spectra that is 7 days, so filter by type to look further back.
+- `/api/alerts` has `cameras_now` (`watched`, `not_watched` or `unknown`) if a rule that is on waits for something a camera sees. It is read at most
+  every 30 seconds. The rain comparison says how many days it compared and left out (`days_compared`, `days_left_out`; today is in neither).
 - When core starts for the first time after the upgrade it builds an index over the health reports, which stops writing for that time (7 s for
   a synthetic year on a workstation; not measured on a Pi). The record of zone changes begins with the upgrade.
 - Give each node a right clock (NTP). Time stamped by a wrong clock counts as not known.
@@ -433,8 +443,13 @@ The states count real events only: simulated visits and simulated sensors never 
 entity says what the last two days hold (`real`, `simulated only`, `mixed` or `none`), so zeros on a simulated-only
 first run are not read as a quiet street.
 
+**When nobody was watching** (experimental, ADR-0029): `Vehicle arrivals today` is *unknown*, not 0, if nothing arrived and no real camera is known to
+have watched at any time since midnight. `Cameras watched today` says how far to trust the number: `watched`, `partly`, `not_watched` or `unknown`. With
+`partly` the real number may be higher. An automation that compares the number should first check that it is not `unknown`. Except for
+presence, every state becomes *unavailable* 10 minutes after core stops sending. These three were not tried with a running Home Assistant.
+
 ### More states for Home Assistant
-Besides the four above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
+Besides the five above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
 needing attention`), warnings, nodes and sensors in maintenance, nodes restarting in a loop, `Advisories (worth a
 look)` (the count on the dashboard's "Worth a look" list, as an operator sees it), and a
 `Needs attention` binary sensor (device class `problem`, on while any problem, warning or advisory stands, so it
@@ -454,6 +469,8 @@ discovery, retained), as before; nothing is sent to a cloud. Checked against the
 `signalweave_learning_{anomaly_baseline,hour_of_week,rain_comparison}_ready`
 (real data, 0 or 1), `signalweave_advisories{node,cause}`, and, only when a baseline exists,
 `signalweave_rf_unusual_bands{node}` (experimental).
+`signalweave_coverage_seconds{state}` (`watched`, `not_watched`, `unknown`; experimental) divides the last 24 hours by whether all real cameras were
+watched. `signalweave_events` counts stored rows: it falls when data expires or is deleted, and says nothing about activity.
 Storage: `signalweave_database_used_bytes` (what `SW_DB_WARN_MB` is about), `signalweave_database_bytes` (the file, which
 never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands), `signalweave_storage_free_warn_bytes`
 and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric: a digest needs notification delivery,
@@ -637,6 +654,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), or that the file the sensor reads exists, then restart the edge service. |
 | The sensor cannot reach its device or source | `device_unreachable` | Check the device's cable and power, or that its network address (a camera stream, gpsd) can be reached from the node. A restart does not help until that is so. |
 | Not allowed to open its device | `permission_denied` | Add the edge service's user to the device's group (video, plugdev, dialout), then restart it. |
+| This camera keeps sending the same picture | `picture_frozen` | Unplug the camera and plug it in again, or restart it if it is on the network. If it stays, restart the edge service. Only for cameras with `view_checks = ["frozen"]` (experimental). |
 | The sensor is failing some readings | `degraded` | Wait a few minutes; if it stays, check the device and cabling. |
 | The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |
 | The node's clock seems wrong | `clock_suspect` | Turn on time synchronisation on the node (`timedatectl set-ntp true`) and restart the edge service. |
@@ -702,6 +720,7 @@ detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
 # hit_period_s = 1                      # live: seconds one min_hits frame stands for; 0: count frames (files: 0)
 # max_fps = 8                           # live sources only: detections a second at most (docs/HARDWARE.md)
+# view_checks = ["frozen"]              # live sources only: report a picture that is stuck (experimental, off by default)
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
 masks = [{ name = "neighbour", polygon = [[0, 0], [0.2, 0], [0.2, 1], [0, 1]] }]
@@ -731,6 +750,21 @@ video), from the frames' timestamps. Video files are still processed one frame p
 defaults to 0 for them and the motion model is not timed). Stopping the
 node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
 to end. Experimental.
+
+`view_checks = ["frozen"]` reports a camera that sends the same picture, or the same up to 64 pictures, again and again.
+**Experimental, and off by default** for every camera: nobody has measured yet that a real camera in light never sends a
+picture twice. If yours does, the check would call good hours "not watched". Another word in the list is refused, and
+that camera does not start; `[]` is no check.
+- Once a second the node compares a checksum of the picture, with masks and masked zones blacked out, with the last 64.
+  After 60 repeats in a row (about a minute; 300 for `rtsp://`, about five) the camera reports a fault. The dashboard
+  lists "This camera keeps sending the same picture", and the time from the report on counts as not watched. The time
+  before the report still reads as watched.
+- Detection and counting go on, and nothing is lost. The camera is not opened again by itself.
+- The fault ends after 5 new pictures in a row, and the time counts as watched again about two minutes later, or with the
+  next event. Switching the camera off and on, or a restart, also starts the check anew.
+- Never judged: a picture that is black, very dark, overexposed or without detail, and a video file. So a camera that
+  freezes on a black picture is not found, and a fault that began in light can stay until there is light again.
+- If the camera already reported another fault when the picture froze, the list goes on showing that one.
 
 The presence adapter runs `ip -s neigh show` (package `iproute2`) against the host's neighbour table.
 The image has no `iproute2`, so run it on bare metal (`infrastructure/systemd/`), or add the package and

@@ -94,7 +94,12 @@ function coded(tag, kind, name, cls) {
 }
 const stateCell = (state) => el("td", plainName("state", state), ["ok", "recovered"].includes(state) ? "good" : state === "disabled" ? "muted" : "bad");
 const when = (t) => timeIn(t, shownZone());
-const stat = (label, value) => { const c = el("div", null, "card"); c.append(el("span", label, "muted"), el("b", value)); return c; };
+const stat = (label, value, note) => {
+  const c = el("div", null, "card");
+  c.append(el("span", label, "muted"), el("b", value));
+  if (note) c.append(el("span", note, "note"));
+  return c;
+};
 
 const kindCell = (e) => { const td = el("td", eventName(e.event_type)); td.title = e.event_type; return td; };
 
@@ -682,6 +687,55 @@ function drawTimeline(t) {
   box.append(axis);
 }
 
+// ---- was it watching? ---------------------------------------------------------------------------------------------
+// The words are in coverage.js. Everything here is drawn again only when it changed, so that a refresh takes neither the
+// focus nor a selection away.
+const atNow = () => ({ zone: shownZone(), now: serverNow() });
+function drawLines(id, lines) {
+  const box = $(id), shows = [...box.children].map((n) => n.textContent);
+  if (shows.length !== lines.length || shows.some((t, i) => t !== lines[i])) box.replaceChildren(...lines.map((t) => el("li", t)));
+  box.hidden = !lines.length;
+}
+function drawWatched(id, cover) {
+  drawLines(id, cover ? [...sayCoverage(cover, atNow()), ...sayChanges(cover, atNow())] : ["Not known: the server did not say whether a camera was watching."]);
+}
+// "This camera was removed" (admins): until then a dead camera makes every total incomplete. It takes a day: with none,
+// or that of its last report, the time of the last report counts.
+let goneShown = null;
+function drawGone(cams) {
+  const key = JSON.stringify([cams, shownZone()]), zone = zoneArg();  // the day chosen here is one of this zone
+  if (key === goneShown) return;
+  goneShown = key;
+  $("#watchgone").replaceChildren(...cams.map((cam) => {
+    const box = el("form", null, "row gone"), label = el("label", "Removed on "), day = el("input"), last = cam.last && dayIn(cam.last, shownZone());
+    const b = el("button", "This camera was removed", "quiet"), today = dayIn(serverNow(), shownZone());
+    Object.assign(day, { type: "date", max: today, min: last ?? "", value: last ?? "" });
+    day.setAttribute("aria-label", `Day on which ${cam.sensor} was removed`);
+    b.setAttribute("aria-label", `This camera was removed: ${cam.sensor} on ${cam.node}`);
+    label.append(day);
+    box.append(el("p", `${cam.sensor} ${cam.off ? "is switched off" : last ? `has sent nothing since ${sayDay(last, today)}` : "has sent nothing for so long that its reports are no longer kept"}. If it was removed, say so here.`), label, b);
+    box.onsubmit = (ev) => { ev.preventDefault(); removeCamera(cam, day.value === last ? "" : day.value, zone, b); };
+    return box;
+  }));
+}
+async function removeCamera({ node, sensor }, day, zone, button) {
+  const msg = $("#watchmsg");
+  if (!confirm(`Note that ${sensor} on ${node} was removed? From then on nothing counts as missing without it. Earlier gaps stay. If it reports again, it counts again.`)) return;
+  msg.textContent = ""; msg.className = "";
+  button.disabled = true;
+  try {
+    const at = day ? (await instants(day, "", zone)).since : undefined;
+    const out = await api("/api/cameras/remove", { method: "POST", body: JSON.stringify({ node, sensor, ...(at ? { at } : {}) }) });
+    msg.textContent = `Noted: ${sensor} was removed on ${sayDay(dayIn(out.at, shownZone()), dayIn(serverNow(), shownZone()))}.`;
+    msg.focus();  // the button goes
+    await load("Overview");
+  } catch (e) {
+    rethrowSignedOut(e);
+    msg.className = "error"; msg.textContent = `Not noted: ${e.message}.`;
+    button.disabled = false;
+  }
+}
+
 // A side card may fail alone; what it showed before is then marked as old, like a whole view (loadState).
 function sideCard(box, ok) {
   box.closest(".card").classList.toggle("stale", !ok && box.childElementCount > 0);
@@ -723,14 +777,18 @@ async function overview() {
   if (me.role === "admin") drawMaintenanceTools(sensors);
   const list = Object.entries(sensors);
   const only = firstSummary.provenance.mixed ? " (real only)" : "";
-  const present = summary.vehicles_present;
+  const cover = summary.coverage, present = summary.vehicles_present;
+  const arrived = Object.values(summary.arrivals_by_day).reduce((a, b) => a + b, 0);
+  const none = nobody(cover);  // then a 0 is no count
   const cards = [
     stat("Sensors reporting", `${list.filter(([, s]) => !s.stale).length} of ${list.length}`),
-    stat(`Arrivals, last 24 h${only}`, Object.values(summary.arrivals_by_day).reduce((a, b) => a + b, 0)),
-    stat(`Vehicles present${only}`, present),
+    none && !arrived ? stat(`Arrivals, last 24 h${only}`, "–", whyNothing(cover)) : stat(`Arrivals, last 24 h${only}`, arrived),
+    none && !present ? stat(`Vehicles present${only}`, "–", whyNothing(cover)) : stat(`Vehicles present${only}`, present, sayPresent(cover)),
     stat(`Typical visit${only}`, summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`)];
   if (summary.provenance.simulated > 0 && summary.source !== "real") cards.forEach((c) => c.append(simBadge()));
   $("#stats").replaceChildren(...cards);
+  drawWatched("#watchday", cover);
+  if (me.role === "admin") drawGone(longSilent(cover, sensors, serverNow()));
   table($("#sensors"), ["Sensor", "State", "Last heard", "Reading takes", "Data"], list.map(([id, s]) => {
     return [id, stateCell(s.stale ? "silent" : s.reported_state), when(s.last_seen),
       s.poll_ms == null ? "" : `${s.poll_ms} ms`, dataCell(s.synthetic)];
@@ -738,7 +796,9 @@ async function overview() {
   const feed = [...vision, ...health, ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
   table($("#feed"), ["Time", "Event", "Zone", "Detail", "Data"],
     feed.map((e) => [when(e.timestamp), kindCell(e), e.zone || "", sayEvent(e), dataCell(e.provenance.synthetic)]),
-    list.length ? "Nothing has been seen, and no sensor has reported a problem." : "Nothing is stored yet: no sensor has reported.");
+    !list.length ? "Nothing is stored yet: no sensor has reported."
+      : cover?.state === "watched" ? "Nothing has been seen, and no sensor has reported a problem."
+        : "Nothing is stored, but not every camera is known to have been watching.");
   loadState("Overview").part = true;
   if (me.role !== "viewer") {
     const zones = await api("/api/zones");
@@ -787,23 +847,40 @@ function framed(drawing, above, below) {
   const line = (texts) => { const d = el("div", null, "axis"); d.append(...texts.map((t) => el("span", t))); return d; };
   return [line(above), drawing, line(below)];
 }
-// `open(day)`: what a click on a day does. One day is in the tab order; arrow keys move, Enter opens.
-function bars(node, entries, open) {
+// `open(day)`: what a click on a day does. One day is in the tab order; arrow keys move, Enter opens. `cover`: what was
+// watched, by day; a day that was not watched throughout is striped, one of which nothing is known has a "?" and no bar.
+function bars(node, entries, open, cover) {
   if (!entries.length) { node.replaceChildren(el("p", "No arrivals are stored for the last 90 days.", "muted")); return; }
-  const W = 1000, H = 180, most = Math.max(...entries.map(([, v]) => v)), max = Math.max(1, most), w = W / Math.max(1, entries.length);
+  const unknown = ([k, v]) => cover && dayMark(cover.days?.[k], v) === "unknown";
+  const W = 1000, H = 180, most = Math.max(...entries.filter((e) => !unknown(e)).map(([, v]) => v)), max = Math.max(1, most), w = W / Math.max(1, entries.length);
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "group", "aria-label": "Arrivals per day" });
+  const stripes = svg("pattern", { id: "stripes", width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+  stripes.append(svg("path", { d: "M0 0V6", class: "stripe" })); s.append(stripes);
+  const plot = el("div", null, "plot"), used = new Set();
+  const today = dayIn(serverNow(), shownZone()), changed = new Set((cover?.changes ?? []).map((c) => dayIn(c.at, shownZone())));
+  const over = (i, text, cls) => { const m = el("span", text, cls); m.style.left = `${100 * (i * w + w / 2) / W}%`; m.setAttribute("aria-hidden", "true"); plot.append(m); };
   const held = node.querySelector(".day:focus")?.dataset.day;  // a periodic refresh must not lose the keyboard's place
   const at = entries.findIndex(([k]) => k === held), stop = at >= 0 ? at : entries.length - 1;
+  let asked = -1e9;  // where the last "?" stands: days in a row share one, or a phone could not show them
   entries.forEach(([k, v], i) => {
-    const h = (H - 14) * v / max, g = svg("g", { class: "day", role: "button", tabindex: i === stop ? 0 : -1,
-      "aria-label": `${k}: ${v} arrival${v === 1 ? "" : "s"}. Open this day` });
-    g.dataset.day = k;
-    const r = svg("rect", { x: i * w + 1, y: H - h, width: Math.max(1, w - 2), height: h });
-    const t = svg("title", {}); t.textContent = `${k}: ${v}`; r.append(t);
+    const t = cover?.days?.[k], seen = cover ? dayMark(t, v) : "", from = cover ? beginsAt(cover, k, shownZone()) : "";
+    const mark = seen || (from && "part"), now = k === today, h = (H - 14) * v / max;
+    const says = [mark === "unknown" ? "not known" : `${v} arrival${v === 1 ? "" : "s"}${now ? " so far" : ""}`,
+      from && `Only the time from ${from} on is counted here`, seen && sayMissing(t), changed.has(k) && "The cameras or their zones changed on this day"].filter(Boolean).join(". ");
+    const g = svg("g", { class: `day ${mark}${now ? " today" : ""}`, role: "button", tabindex: i === stop ? 0 : -1, "aria-label": `${k}: ${says}. Open this day` });
+    g.dataset.day = k; g.dataset.count = v;
+    const r = svg("rect", { x: i * w + 1, y: H - h, width: Math.max(1, w - 2), height: h, class: "bar" });
     // the whole column can be clicked: a quiet day has no bar to hit
     const hit = svg("path", { d: `M${i * w} 0h${w}v${H}h${-w}z`, class: "hit" });
-    const label = svg("title", {}); label.textContent = `${k}: ${v}. Open this day`; hit.append(label);
-    g.append(r, hit); g.onclick = () => open(k); s.append(g);
+    const label = svg("title", {}); label.textContent = `${k}: ${says}. Open this day`; hit.append(label);
+    g.append(r);
+    if (mark) g.append(svg("path", { d: `M${i * w} 0h${w}v${H}h${-w}z`, class: "missing" }));
+    if (now) g.append(svg("path", { d: `M${i * w} 1h${w}V${H - 1}h${-w}z`, class: "sofar" }));
+    g.append(hit); g.onclick = () => open(k); s.append(g);
+    if (mark) used.add(mark);
+    if (now) used.add("today");
+    if (mark === "unknown" && (i - asked) * w >= 45) { over(i, "?", "ask"); asked = i; }
+    if (changed.has(k)) { over(i, "▼", "changed"); used.add("changed"); }
   });
   s.onkeydown = (ev) => {
     const days = [...s.querySelectorAll(".day")], i = days.indexOf(ev.target);
@@ -815,7 +892,11 @@ function bars(node, entries, open) {
     const next = days[Math.max(0, Math.min(days.length - 1, to))];
     ev.target.setAttribute("tabindex", -1); next.setAttribute("tabindex", 0); next.focus();
   };
-  node.replaceChildren(...framed(s, [`most in a day: ${most}`], [entries[0][0], entries.at(-1)[0]]));
+  plot.prepend(s);
+  const legend = el("p", null, "legend muted"), key = { part: "Striped: not watched, not known or not counted here for part of the day.",
+    unknown: "?: not known, nobody is known to have been watching.", today: "Outlined: today so far.", changed: "▼: the cameras or their zones changed." };
+  legend.append(...Object.keys(key).filter((k) => used.has(k)).map((k) => el("span", key[k], `key ${k}`)));
+  node.replaceChildren(...framed(plot, [`most in a day: ${Number.isFinite(most) ? most : "not known"}`], [entries[0][0], entries.at(-1)[0]]), legend);
   if (at >= 0) s.querySelector('.day[tabindex="0"]').focus({ preventScroll: true });
 }
 
@@ -823,18 +904,29 @@ async function activity() {
   const n = ++activityGen, s = await activityData(), query = `source=${s.source}${zoneArg()}`;
   const [progress, digest] = await Promise.all([api(`/api/progress?days=90&${query}`), api(`/api/digest?${query}`)]);
   if (n !== activityGen) throw new Superseded();  // a newer load owns the page; nothing is drawn before everything is here
+  const cover = s.coverage;
   drawSource(s);
   drawProgress(progress);
   bars($("#arrivals"), Object.entries(s.arrivals_by_day), (day) => go("History", { day, type: "vision.vehicle.entered",
-    ...(s.source === "all" ? {} : { source: s.source }) }));
-  table($("#weeks"), ["Week", "Arrivals", "Departures"], Object.entries(s.arrivals_by_week).reverse().slice(0, 8)
-    .map(([w, n]) => [w, n, s.departures_by_week[w] ?? 0]), "No arrivals are stored for the last 90 days.");
+    ...(s.source === "all" ? {} : { source: s.source }) }), cover);
+  drawWatched("#watchperiod", cover);
+  const count = (n, t) => (nobody(t) && !n ? "–" : n);
+  table($("#weeks"), ["Week", "Arrivals", "Departures", "Watched"], Object.entries(s.arrivals_by_week).reverse().slice(0, 8)
+    .map(([w, n]) => { const t = cover?.weeks?.[w]; return [w, count(n, t), count(s.departures_by_week[w] ?? 0, t), sayShare(t) + (t?.over === false ? ", so far" : "")]; }),
+  "No arrivals are stored for the last 90 days.");
   const wx = s.weather;
   table($("#weather"), ["Days", "Count", "Median arrivals"], [["Wet", wx.wet.days, wx.wet.median ?? "–"], ["Dry", wx.dry.days, wx.dry.median ?? "–"]], "");
   $("#weathernote").textContent = wx.enough_data
     ? "An association only: weekdays and season are not accounted for."
     : "Not enough wet and dry days yet to compare (needs 3 of each).";
-  table($("#zones"), ["Zone", "Visits"], Object.entries(s.zones), "No visits are stored for the last 90 days.");
+  if (wx.days_compared !== undefined) {
+    const days = (n) => `${n} day${n === 1 ? " was" : "s were"}`;
+    $("#weathernote").textContent += ` ${days(wx.days_compared)} compared, ${days(wx.days_left_out)} left out: not watched throughout, or without a rain reading. Today is not counted here.`;
+  }
+  // a zone in which nothing was counted is listed too: who knows of it is told whether it was watched
+  const zones = cover?.zones, names = [...new Set([...Object.keys(s.zones), ...Object.keys(zones ?? {})])];
+  table($("#zones"), zones ? ["Zone", "Visits", "Watched", "Changes"] : ["Zone", "Visits"], names.map((z) => (zones
+    ? [z, count(s.zones[z] ?? 0, zones[z]), sayShare(zones[z]), sayZone(cover, z, atNow()) || "none known"] : [z, s.zones[z]])), "No visits are stored for the last 90 days.");
   const heat = $("#heatmap"), max = Math.max(1, ...s.heatmap.flat());
   heat.replaceChildren();
   const head = el("tr"); head.append(el("th", s.timezone));
@@ -843,7 +935,10 @@ async function activity() {
   ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].forEach((day, i) => {
     const tr = el("tr"); tr.append(el("th", day));
     s.heatmap[i].forEach((v, h) => {
-      const td = el("td", v || ""); td.title = `${day} ${h}:00, ${v}`;
+      const t = cover?.hour_of_week?.[i]?.[h], part = !!t && t.watched_s < t.length_s, ask = part && !t.watched_s && !v;
+      const td = el("td", ask ? "?" : v || "", part ? "part" : "");
+      td.title = `${day} ${h}:00, ${ask ? "not known: no time is known in which every camera was watching" : v}${part && !ask ? `, watched for ${duration(t.watched_s)} of ${duration(t.length_s)}` : ""}`;
+      td.setAttribute("aria-label", td.title);
       td.style.background = `color-mix(in srgb, var(--accent) ${Math.round(80 * v / max)}%, transparent)`;
       tr.append(td);
     });
@@ -859,8 +954,10 @@ async function activity() {
         : !judged ? "Not ready yet: no day can be judged so far. Learning progress above says what is missing."
           : `Nothing unusual in the ${judged} day${judged === 1 ? "" : "s"} judged so far.`);
   const waiting = s.anomalies.filter((a) => a.status === "insufficient_data").length;
+  const today = dayIn(serverNow(), shownZone()), left = s.incomplete_days.filter((d) => d !== today);
   $("#coverage").textContent = `${waiting} day(s) are not judged yet: see Learning progress above. ` +
-    `${s.incomplete_days.length} day(s) have incomplete data (${progress.gap_days} before today).`;
+    (left.length ? `Left out, because they were not watched throughout or that is not known: ${sayDays(left, today)}. Today is left out until it is over.`
+      : "No day before today is left out for a gap. Today is left out until it is over.");
 }
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -923,19 +1020,36 @@ function drawDigest(d) {
   $("#digestrule").textContent = d.rule;
 }
 
-function line(points) {
+// Drawn by time: a stretch without readings is empty, not bridged by a line. `end`: the end of the last 24 hours, in ms.
+const DAY_MS = 86400000;
+function line(points, end, cover) {
   const W = 1000, H = 180, ys = points.map((p) => p[1]), lo = Math.min(...ys) - 1, hi = Math.max(...ys) + 1;
-  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": "Band power" });
-  const d = points.map((p, i) => `${i ? "L" : "M"}${(i / Math.max(1, points.length - 1) * W).toFixed(1)} ${(H - (p[1] - lo) / (hi - lo) * H).toFixed(1)}`).join("");
+  const times = points.map((p) => Date.parse(p[0])), step = usualStep(times, cover);
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img" });
+  let gaps = 0;
+  const d = points.map((p, i) => {
+    const x = Math.max(0, W + (times[i] - end) / DAY_MS * W).toFixed(1), y = (H - (p[1] - lo) / (hi - lo) * H).toFixed(1);
+    const apart = !i || isGap(times[i - 1], times[i], step, cover);
+    if (i && apart) gaps++;
+    return `${apart ? "M" : "L"}${x} ${y}${apart ? "h.1" : ""}`;  // a reading on its own is a dot
+  }).join("");
+  if (isGap(times.at(-1), end, step, cover)) gaps++;
+  s.setAttribute("aria-label", `Signal level in the last 24 hours${gaps ? `, with ${gaps} gap${gaps === 1 ? "" : "s"} without readings` : ""}`);
   s.append(svg("path", { d, "vector-effect": "non-scaling-stroke" }));
-  return framed(s, [`${hi.toFixed(0)} dBm`], [`${lo.toFixed(0)} dBm`, "last 24 hours"]);
+  return framed(s, [`${hi.toFixed(0)} dBm`], [`${lo.toFixed(0)} dBm`, "last 24 hours, gaps are empty"]);
 }
 
-function waterfall(rows) {
-  const c = el("canvas"); c.width = rows[0][1].length; c.height = rows.length;
-  const values = rows.flatMap((r) => r[1]), lo = Math.min(...values), hi = Math.max(...values);
+function waterfall(rows, end, cover) {
+  const times = rows.map((r) => Date.parse(r[0])), step = usualStep(times, cover), lines = [];
+  rows.forEach(([, bins], i) => {  // a time without readings takes the rows it would have had
+    lines.push(bins);
+    const next = i + 1 < rows.length ? times[i + 1] : end;
+    if (isGap(times[i], next, step, cover)) for (let n = Math.min(500, Math.round((next - times[i]) / step)); n > 1; n--) lines.push([]);
+  });
+  const c = el("canvas"); c.width = rows[0][1].length; c.height = lines.length;
+  const lo = rows.reduce((a, r) => Math.min(a, ...r[1]), Infinity), hi = rows.reduce((a, r) => Math.max(a, ...r[1]), -Infinity);
   const ctx = c.getContext("2d"), img = ctx.createImageData(c.width, c.height);
-  rows.slice().reverse().forEach(([, bins], y) => bins.forEach((v, x) => {
+  lines.reverse().forEach((bins, y) => bins.forEach((v, x) => {
     const k = (v - lo) / Math.max(1, hi - lo), i = (y * c.width + x) * 4;
     img.data.set([255 * Math.min(1, 2 * k), 255 * Math.max(0, 2 * k - 1), 255 * Math.max(0, 0.6 - k), 255], i);
   }));
@@ -956,16 +1070,18 @@ async function radio() {
   rfDrawn = data.source;
   $("#rfbar").hidden = !mixed; $("#rfpick").value = data.source;
   const box = $("#rf");
-  const cards = [];
+  const cards = [], end = data.coverage ? Date.parse(data.coverage.until) : serverNow();
+  drawLines("#rfwatched", sayCoverage(data.coverage, atNow(), false));
   for (const band of new Set([...Object.keys(data.band_power), ...Object.keys(data.spectrum)])) {
     const card = el("div", null, "card"), points = data.band_power[band] || [];
     card.append(coded("h2", "band", band));
     if (points.length) {
-      const chart = el("div", null, "chart"); chart.append(...line(points));
-      card.append(chart, el("p", `Signal level. In the latest reading ${Math.round(points.at(-1)[3] * 100)} % of the band was busy.`, "muted"));
+      const chart = el("div", null, "chart"); chart.append(...line(points, end, data.coverage));
+      const old = Math.max(0, end - Date.parse(points.at(-1)[0])) / 1000;
+      card.append(chart, el("p", `Signal level. In the latest reading, ${duration(old)} old, ${Math.round(points.at(-1)[3] * 100)} % of the band was busy.`, old > 900 ? "bad" : "muted"));
     }
     const rows = data.spectrum[band];
-    if (rows?.length) card.append(el("p", "Waterfall: signal level across the band, brighter is stronger, newest at the top.", "muted"), waterfall(rows));
+    if (rows?.length) card.append(el("p", "Waterfall: signal level across the band, brighter is stronger, newest at the top. Empty where there were no readings.", "muted"), waterfall(rows, end, data.coverage));
     cards.push(card);
   }
   box.replaceChildren(...(cards.length ? cards : [el("p", "No radio readings in the last 24 hours.", "muted")]));
@@ -1259,11 +1375,11 @@ function consentButtons(days, r, label) {
 
 let forgetPlan = null;  // what the last count said: the exact request that Forget will confirm
 // The dates of a form are days of the time zone shown; the server says when they start.
-async function instants(since, until) {
+async function instants(since, until, zone = zoneArg()) {
   const q = new URLSearchParams();
   if (since) q.set("since", since);
   if (until) q.set("until", until);
-  return api(`/api/range?${q}${zoneArg()}`);
+  return api(`/api/range?${q}${zone}`);
 }
 async function forgetBody() {
   const f = $("#forgetform"), v = (n) => f[n].value.trim();
@@ -1410,7 +1526,7 @@ function forgetPlaces(keepAddress) {
   $("#tzpick").replaceChildren();
   document.querySelectorAll(".zonename").forEach((n) => n.replaceChildren());
   document.querySelectorAll(".stale, .unloaded").forEach((n) => n.classList.remove("stale", "unloaded"));
-  $("#histform").reset(); $("#histmore").hidden = true; $("#histexport").hidden = true;
+  $("#histform").reset(); $("#histcover").checked = true; $("#histmore").hidden = true; $("#histexport").hidden = true;
 }
 
 // ---- History: the events of one day ------------------------------------------------------------------------------
@@ -1419,7 +1535,7 @@ let list = {}, listGen = 0;  // what is listed: its query, day, next page, count
 
 function clearList() {
   list = {};
-  ["#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg"].forEach((s) => $(s).replaceChildren());
+  ["#histtitle", "#histstatus", "#histwatched", "#histnote", "#histrows", "#histmsg"].forEach((s) => $(s).replaceChildren());
   $("#histmore").hidden = true; $("#histexport").hidden = true;
 }
 async function eventHistory() {
@@ -1441,8 +1557,14 @@ async function eventHistory() {
   $("#histtitle").textContent = `${dayName(day)} (${page.timezone})`;
   const hours = (Date.parse(page.until) - Date.parse(page.since)) / 3600000;
   $("#histnote").textContent = [hours === 24 ? "" : `The clocks changed: this day has ${hours} hours.`,
-    me.role === "viewer" ? "Some kinds of events are listed for operators only, and nothing is shown of a zone that a camera may be masking." : ""].filter(Boolean).join(" ");
+    me.role === "viewer" ? "Some kinds of events are listed for operators only, and nothing is shown of a zone that a camera may be masking." : "",
+    me.role === "viewer" ? VIEWERS_READ : ""].filter(Boolean).join(" ");
   addPage(page);
+  // on the first page only; the list is of all kinds of sensors, unless it is filtered to what cameras see
+  const cover = page.coverage, seen = /^vision\./.test(kept.type || "");
+  if (!cover) return;
+  if (!list.listed && cover.length_s && cover.state !== "watched") $("#histstatus").textContent += ` ${NOT_EMPTY}`;
+  drawLines("#histwatched", [...sayCoverage(cover, { ...atNow(), mixed: !kept.type }, seen), ...sayChanges(cover, atNow())]);
 }
 function drawChoices(c) {
   const fill = (id, any, items, name = String) => {
@@ -1476,7 +1598,7 @@ function addPage(page) {
   list.listed += page.events.length;
   list.total = Math.max(list.total, list.listed);
   list.next = page.next;
-  $("#histexport").hidden = me.role !== "admin" || !list.listed;
+  $("#histexport").hidden = me.role !== "admin";  // of an empty list too: the file then says who was watching
   const stored = list.choices.types.length > 0;
   $("#histstatus").textContent = page.more && list.listed === list.total ? `${many(list.listed)} listed, and there are more.`
     : list.listed ? `${many(list.total)}, ${list.listed === list.total ? (page.limited ? "all that your account may see are listed" : "all listed") : `${list.listed} listed`}.`
@@ -1508,7 +1630,7 @@ document.querySelectorAll("#histform [data-filter]").forEach((pick) => {
 $("#histclear").onclick = () => go("History", { day: $("#histday").value });
 $("#histform").onsubmit = (ev) => ev.preventDefault();
 for (const format of ["csv", "jsonl"]) {
-  $(`#hist${format}`).onclick = () => save(list.query, format, `signalweave-${list.day}`, $("#histmsg"), [$("#histcsv"), $("#histjsonl")]);
+  $(`#hist${format}`).onclick = () => save(list.query, format, `signalweave-${list.day}`, $("#histmsg"), [$("#histcsv"), $("#histjsonl")], $("#histcover").checked);
 }
 
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
@@ -1520,6 +1642,7 @@ function forget(keepAddress) {
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
+    "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
     "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg",
     "#timeline", "#nodemsg", "#diagnostic", "#forgotten",
     "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
@@ -1528,6 +1651,7 @@ function forget(keepAddress) {
   $("#auditraw").checked = false; $("#audit").classList.remove("raw");
   attentionShown = null;
   attentionAsOf = null;
+  goneShown = null;
   delete $("#maintnode").dataset.key;
   URL.revokeObjectURL($("#preview").src);
   $("#preview").removeAttribute("src");
@@ -1559,6 +1683,7 @@ function signedIn(user) {
   $("#login").hidden = true; $("#tabs").hidden = false; $("#who").hidden = false;
   $("#whoname").textContent = `${user.name} (${user.role})`;
   document.querySelectorAll("#tabs button").forEach((b) => { b.hidden = !views().includes(b.textContent); });
+  document.querySelectorAll(".viewersread").forEach((n) => { n.hidden = user.role !== "viewer"; n.textContent = VIEWERS_READ; });
   startSignIn(user);
   arrive();
   startAlerts();
@@ -1672,15 +1797,19 @@ async function range() {
   return { since, until };
 }
 // An export is fetched and then saved, so a refusal or a break half-way is shown here and the page stays.
-async function save(query, format, name, msg, buttons) {
+// `cover`: the file begins with rows that say when nobody was watching.
+async function save(query, format, name, msg, buttons, cover) {
+  const mine = session;  // the count goes on after a sign-out, and the next user must not read what was exported
   buttons.forEach((b) => { b.disabled = true; });
   msg.textContent = "Exporting…";
   try {
-    const url = URL.createObjectURL(await api(`/api/export?${query}&format=${format}${zoneArg()}`, { as: "blob" }));
+    const file = await api(`/api/export?${query}&format=${format}${zoneArg()}${cover ? "&coverage=rows" : ""}`, { as: "blob" });
+    const url = URL.createObjectURL(file);
     const a = el("a"); a.href = url; a.download = `${name}.${format}`; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    msg.textContent = `Exported to ${a.download}.`;
-  } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `The export failed, no file was saved: ${e.message}.`; }
+    const { events, rows } = await countRows(file, format), many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+    if (mine === session) msg.textContent = `Exported to ${a.download}: ${many(events, "event")}${rows ? `, after ${many(rows, "row")} that say${rows === 1 ? "s" : ""} when nobody was watching` : ""}.`;
+  } catch (e) { if (!(e instanceof SignedOut) && mine === session) msg.textContent = `The export failed, no file was saved: ${e.message}.`; }
   finally { buttons.forEach((b) => { b.disabled = false; }); }
 }
 const EXPORTS = { "#export": "jsonl", "#exportcsv": "csv" };
@@ -1689,7 +1818,7 @@ for (const [id, format] of Object.entries(EXPORTS)) {
     const f = $("#data"), name = `signalweave-${f.since.value}-to-${f.until.value}`;
     try {
       const r = await range();
-      if (r) await save(new URLSearchParams(r), format, name, $("#datamsg"), Object.keys(EXPORTS).map($));
+      if (r) await save(new URLSearchParams(r), format, name, $("#datamsg"), Object.keys(EXPORTS).map($), f.cover.checked);
     } catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = `The export failed: ${e.message}.`; }
   };
 }

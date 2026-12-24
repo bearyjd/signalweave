@@ -291,6 +291,10 @@ never runs without it. The corners are parts of the width and height, from the t
     --set 'masks=[{"name": "neighbour", "polygon": [[0,0], [0.2,0], [0.2,1], [0,1]]}]'
 ```
 
+To be told when the camera gets stuck on one picture, add `--set 'view_checks=["frozen"]'`. This is experimental and off by
+default, because it was not measured yet that a good camera never repeats a picture
+([details](DEPLOYMENT.md#real-sensors)). A later switch of the camera drops it unless you give it again.
+
 Later switches of this camera keep its masks and zones. The dashboard cannot show the picture of a camera on another machine, so
 check a mask by walking through the masked part: nothing may be counted.
 

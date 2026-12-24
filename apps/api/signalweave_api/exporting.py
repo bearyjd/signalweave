@@ -25,6 +25,30 @@ def cell(value: Any) -> Any:
     return value
 
 
+def coverage_rows(told: dict[str, Any], filters: dict[str, Any], tz: tzinfo) -> list[dict[str, Any]]:
+    """What a file can begin with: one row for the period, then its gaps and the changes of the setup, oldest first
+    (ADR-0029). They are no events. `told`: `Coverage.as_json` with every gap."""
+    def row(at: str, kind: str, metadata: dict[str, Any], node: str | None = None, sensor: str | None = None,
+            zone: str | None = None) -> dict[str, Any]:
+        return {"timestamp": at, "event_type": f"coverage.{kind}", "node_id": node, "sensor_id": sensor, "zone": zone,
+                "metadata": metadata}
+
+    said = ("until", "state", "length_s", "watched_s", "not_watched_s", "unknown_s", "some_s", "known_from",
+            "changes_from", "losses", "rule")
+    out = [row(told["since"], "summary", {"timezone": str(tz), "filters": filters, **{k: told[k] for k in said}})]
+    for gap in reversed(told["gaps"]):
+        for s in gap["sensors"] or [{"node_id": None, "sensor_id": None}]:
+            out.append(row(gap["from"], "gap", {"until": gap["to"], "state": gap["state"], "reason": gap["reason"]},
+                           s["node_id"], s["sensor_id"]))
+    return out + [row(c["at"], "change", {"what": c["what"], "after": c["after"]}, c["node_id"], c["sensor_id"],
+                      c["zone"]) for c in reversed(told["changes"])]
+
+
+def _data(e: dict[str, Any]) -> str:
+    """The column that tells the kinds of rows apart."""
+    return "coverage" if "provenance" not in e else "simulated" if e["provenance"]["synthetic"] else "real"
+
+
 def jsonl(batches: Iterable[list[dict]]) -> Iterator[str]:
     for events in batches:
         yield "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in events)
@@ -36,9 +60,9 @@ def as_csv(batches: Iterable[list[dict]], tz: tzinfo) -> Iterator[str]:
     writer.writerow(COLUMNS)
     for events in batches:
         for e in events:
+            local = parse_ts(e["timestamp"]).astimezone(tz).isoformat(" ", "seconds")
             writer.writerow([cell(v) for v in (
-                e["timestamp"], parse_ts(e["timestamp"]).astimezone(tz).isoformat(" ", "seconds"), e["event_type"],
-                e["node_id"], e["sensor_id"], e.get("zone"), "simulated" if e["provenance"]["synthetic"] else "real",
+                e["timestamp"], local, e["event_type"], e["node_id"], e["sensor_id"], e.get("zone"), _data(e),
                 e.get("confidence"), json.dumps(e["metadata"], separators=(",", ":")))])
         yield out.getvalue()
         out.seek(0)

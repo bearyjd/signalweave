@@ -49,8 +49,8 @@ QUALITY_FLAGS = frozenset({"no_fix", "uncalibrated", "overflow", "rate_corrected
 # message that a node or an adapter wrote. Adding one needs its text in signalweave_core/attention.py.
 ATTENTION_CAUSES = frozenset({
     "no_data", "adapter_error", "device_missing", "device_unreachable", "permission_denied", "degraded", "failed",
-    "clock_suspect", "delivery_backlog", "node_offline", "node_conflict", "push_refused", "ingest_silent",
-    "server_clock"})
+    "picture_frozen", "clock_suspect", "delivery_backlog", "node_offline", "node_conflict", "push_refused",
+    "ingest_silent", "server_clock"})
 # Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
 # their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
 ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", "events_lost", "spool_damaged",
