@@ -1361,7 +1361,7 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 - That a sensor also sent readings of another kind than its newest one, in a list of everything: what is kept for days then does not limit its time (the simulated radio's `wireless.` and `rf.` events, and `presence.`, are looked for).
 - That a plugin asked for its events to be kept for less time than their type allows. No adapter in this repository does so for camera events.
 - For a viewer, about 2 hours after a camera returns from a long absence: its zones are not shown yet, so its events are still missing.
-- Where real and simulated cameras are mixed: a real camera that does not say which zones it sees (for a viewer: of which no zone is shown) may see any of them. A simulated camera then does not stand in for it, and its zone reads "not known", although it was watched.
+- Where real and simulated cameras are mixed: a real camera that never said which zones it sees may see any of them. A simulated camera then does not stand in for it, and its zone reads "not known". A viewer is told of the cameras that show them the zone, since only what those count is in a viewer's figures: if that is a simulated one alone, nothing says that a real one is there.
 - A refused event that is not a valid event at all, because its node and sensor cannot be trusted.
 - That a camera which an admin removed is back, if its clock is behind the date of its removal and never put right: its reports look like a backlog from before that date. Its counts land in that time as well. It is expected again from the first report with a right clock.
 - That a node was down for up to 15 minutes before a fault, as long as the fault lasts: only the report that ends it tells whether a new run had begun.

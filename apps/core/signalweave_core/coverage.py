@@ -670,13 +670,13 @@ class _Reader:
 
     def _may_cover(self, key: Key, entry: dict | None, zone: str | None) -> bool:
         """Whether this camera looks, or once looked, at this zone (None: at any), or never said at which it does. For
-        a viewer it said so only if they are shown a zone of it: when core took note of it may tell what else came."""
+        a viewer: whether they are shown this zone of it, since only what was counted there is in their figures. Nothing
+        else decides, or the answer would tell of a masked zone or of a report they may not read."""
         if zone is None or entry is None:
             return True
         zone = redact(zone)[:64]
         if self.viewer:
-            zones = {z for n, s, z in self.scope.viewer_zones if named(n, s) == key}
-            return not zones or zone in zones
+            return any(z == zone and named(n, s) == key for n, s, z in self.scope.viewer_zones)
         if not entry["described"]:
             return True
         return bool(self._history(key, entry).when(lambda setup: zone in setup["zones"])[0].spans)

@@ -860,7 +860,38 @@ def test_a_viewer_is_not_told_when_a_masked_camera_was_first_described(site):
     site.look(5)
     [entry] = [e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch"]
     assert entry["described"]
-    assert before == alerts(site, 5, viewer=True)["cameras_now"] == "unknown"
+    # a viewer's figures of Gate come from the simulated camera alone, whatever the other one may be hiding
+    assert before == alerts(site, 5, viewer=True)["cameras_now"] == "watched"
+
+
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_real_camera_whose_zone_reports_stopped_takes_nothing_from_another_zone(site, viewer):
+    """It only ever saw Drive, and is healthy. A viewer is not shown Drive any more, but Gate as before."""
+    site.running(48, "Drive")
+    site.beats(0, 48, sensor="sim", synthetic=True)
+    for hour in (0, 47.5, 48):
+        site.describe(hour, "Gate", sensor="sim", synthetic=True)
+    site.look(48)
+    shown = AlertRules(site.core).zones_shown(at(48))
+    assert {zone for _, _, zone in shown} == {"Gate"}
+    AlertRules(site.core).save({**RULE, "zone": "Gate"}, at(48), at(48), "ann")
+    assert alerts(site, 48, viewer)["cameras_now"] == "watched"
+    scope = {"viewer_zones": tuple(sorted(shown))} if viewer else {}
+    assert site.ask(47, 48, zone="Gate", **scope).times.seconds()["watched_s"] == 3600
+
+
+def test_a_simulated_camera_does_not_hide_the_fault_of_a_real_one_that_a_viewer_is_shown(site):
+    site.running(48, "Drive")
+    site.beats(0, 48, sensor="sim", synthetic=True)
+    for hour in (47.5, 48):
+        site.describe(hour, "Drive")
+        site.describe(hour, "Drive", sensor="sim", synthetic=True)
+    site.health(48.01, "failed")
+    site.look(48.1)
+    shown = tuple(sorted(AlertRules(site.core).zones_shown(at(48.1))))
+    assert ("n1", "porch", "Drive") in shown
+    AlertRules(site.core).save({**RULE, "zone": "Drive"}, at(48.1), at(48.1), "ann")
+    assert alerts(site, 48.1, viewer=True)["cameras_now"] == "not_watched"
 
 
 def test_a_removed_simulated_camera_costs_the_summary_nothing(site, monkeypatch):
