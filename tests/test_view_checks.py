@@ -612,10 +612,10 @@ def test_a_view_that_flaps_is_told_at_most_every_ten_minutes(rig):
 def test_a_short_fault_between_two_reports_is_told_when_the_next_is_due(rig):
     r, core = rig(), CoreService(node_rate=0)
     here = vs.look(world(1))
-    r.minutes(here, 70)
+    r.minutes(here, 61)
+    r.minutes(vs.covered(), 9)
     assert r.views()[-1] == (70, "ok", 3600)
-    r.minutes(here, 1)
-    r.minutes(vs.covered(), 17)
+    r.minutes(vs.covered(), 8)
     r.minutes(here, 14)
     blocked, fine = r.views()[-2:]
     assert blocked[1] == "blocked" and fine[1] == "ok", r.views()
@@ -624,7 +624,7 @@ def test_a_short_fault_between_two_reports_is_told_when_the_next_is_due(rig):
     Site(core).look(r.at())
     (note,) = coverage(core, T0, r.at(), r.at(), Scope(("vision.",))).notes
     assert note.what == "blocked"
-    assert abs(note.start - (T0 + 71 * M)) <= M and abs(note.end - (T0 + 88 * M)) <= M
+    assert abs(note.start - (T0 + 61 * M)) <= M and abs(note.end - (T0 + 78 * M)) <= M
     core.close()
 
 

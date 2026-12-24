@@ -28,7 +28,7 @@ from signalweave_api import users
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
 from signalweave_api.tokens import ADDRESSES, KEPT_S, MAX_LIVE, PER_MINUTE, Refused, Tokens
-from signalweave_core import CoreService
+from signalweave_core import CoreService, cameras
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES
 from test_viewer_zones import PW, SYSTEM, AlertRules, H, Site, stop_clock
@@ -263,6 +263,13 @@ def busy(site):
         site.store(kind, at, sensor=sensor, zone="Drive" if kind.startswith("vision.") else None, **said)
         site.marks.append(format_ts(site.ago(minutes=at))[:19])
         site.ok(at + 3, sensor=sensor)
+    # the camera is listed and was watched all along, or nothing would be noted of its view; and the light went on again
+    for minutes in range(195, 0, -5):
+        site.ok(minutes + 0.4)
+    lit = 7.123 + 7.7317 * list(OBSERVED).index("sensor.view") - 4.321
+    site.store("sensor.view", lit, view="ok")
+    site.marks.append(format_ts(site.ago(minutes=lit))[:19])
+    cameras.update(site.core, site.now)
     for kind in ("presence.enrolled_device", "vision.vehicle.entered"):
         AlertRules(site.core).save({"kind": "activity", "type": kind, "zone": None, "days": list(range(7)), "start": 0,
                                     "end": 0, "source": "all", "cooldown": 30, "enabled": True}, site.now, site.now,
