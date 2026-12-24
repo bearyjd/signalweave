@@ -62,6 +62,8 @@ SWITCH = "switch.json"  # the last switch that was asked for in the dashboard, a
 SWITCHER = "switcher.py"  # the installer of the version that worked, which carries the switch out
 SOFTWARE = "apps/edge/signalweave_edge/software.py"  # a version without it cannot be asked to switch back
 SWITCH_S = 300  # how long a new version may take until the server confirms an event that it made
+STEADY_S = 30  # how long the same process has to go on running after that
+KNOWN_S = 60  # how long it may take until it is clear which version a process is
 TRIES = 2  # so often a switch is begun: after the second interruption the old version comes back
 STOP_S = 150  # systemd waits 90 seconds for a program to stop before it kills it
 UNFINISHED = ("asked", "trying", "delivered", "returning")
@@ -122,10 +124,11 @@ def synced(directory):
 def replace(path, content):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = Path(f.name)
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
     try:
+        with tmp.open("wb") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
         tmp.replace(path)
         synced(path.parent)
     finally:
@@ -321,7 +324,8 @@ def stage(root, args):
     files = list(source_files())
     python = str(args.python.absolute()) if args.python else str(dest / "venv/bin/python")
     cfg = {"broker": args.broker, "port": args.port, "python": python, "source": source_digest(SOURCE, files),
-           "state_format": STATE_FORMAT}
+           "state_format": STATE_FORMAT,
+           "installer": hashlib.sha256((SOURCE / "scripts/pi_install.py").read_bytes()).hexdigest()}
     wanted = packages(args)
     if wanted:
         cfg["packages"] = hashlib.sha256(wanted.encode()).hexdigest()
@@ -482,9 +486,9 @@ def last_start(root, service):
     return began
 
 
-def fingerprint(root):
-    """Of the active version and everything else that the node reads at its start."""
-    parts = [str(selected(root, "current")).encode()]
+def fingerprint(root, release=None):
+    """Of the active version (or `release`) and everything else that the node reads at its start."""
+    parts = [str(release or selected(root, "current")).encode()]
     for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key"):
         parts.append((root / name).read_bytes() if (root / name).is_file() else b"")
     if (root / UPDATES).is_file():
@@ -522,9 +526,11 @@ def delivered(root, service, since, wait=DELIVERY_S):
 
 
 # -- a switch that was asked for in the dashboard (ADR-0037). The node writes `switch.json` and starts a second unit,
-# which runs `switch_version` from a copy of the installer of the version that worked. Each step can be cut off by a
-# kill or a power cut: the unit runs again, and `switch.json` and the links say where to go on. `current` is replaced in
-# one step, so it always leads to one of the two versions. No limit here uses the clock of the day.
+# which runs `switch_version` from a copy of the installer of the version that worked. While the new version is tried,
+# `current` stays at the one that worked: that the other is on trial says a small file in memory (`trial_file`), which
+# `run` follows. So the way back needs no write to the disk, which can be full or read-only then: without that file, as
+# after a reboot, the next start is one of the version that worked. `current` moves once the server has an event of the
+# new one. Each step can be cut off: the unit runs again and goes on. No limit here uses the clock of the day.
 def journal(root):
     """The last switch: {from, to, seq, state, reason, tries, settings}; None if there is none that can be read."""
     try:
@@ -564,12 +570,40 @@ def can_switch(root, release, like):
     return False
 
 
+def trial_file(root):
+    """In the account's own directory in memory, which systemd makes and a reboot empties."""
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / f"signalweave-{root.name}.trial"
+
+
+def this_boot():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def on_trial(root):
+    """The version that `run` has to start instead of `current`; None as a rule. The file alone does not count: a
+    person's command may have ended the switch meanwhile, and that directory might not be in memory everywhere."""
+    s = unfinished(root)
+    with contextlib.suppress(OSError, ValueError):
+        if (s and s["state"] in ("trying", "delivered") and selected(root, "current") == s["from"]
+                and trial_file(root).read_text().split() == [this_boot(), s["to"]]):
+            return s["to"]
+    return None
+
+
 def newest_event(root):
     """The number of the last event in the queue. Ask only while the node is stopped."""
     if not (root / "spool.db").is_file():
         return 0
     with contextlib.closing(sqlite3.connect(f"{(root / 'spool.db').as_uri()}?mode=ro", uri=True, timeout=10)) as db:
         return db.execute("SELECT COALESCE(MAX(seq), 0) FROM spool").fetchone()[0]
+
+
+def queue_file(root):
+    """Which file the queue is: a damaged one is set aside, and the numbers in the new one begin at 1 again."""
+    with contextlib.suppress(OSError):
+        there = (root / "spool.db").stat()
+        return there.st_dev, there.st_ino
+    return None
 
 
 def confirmed_after(root, number):
@@ -581,9 +615,29 @@ def confirmed_after(root, number):
     return False
 
 
-def crashed(service):
-    """Whether systemd says that the program does not run. No answer from systemd says nothing."""
-    return quiet("systemctl", "--user", "is-active", service)[1] not in ("active", "")
+def version_of(pid):
+    """The version whose program this process is, by what it was started with; None if that is not known (yet)."""
+    with contextlib.suppress(OSError, ValueError):
+        for item in Path(f"/proc/{int(pid)}/environ").read_bytes().split(b"\0"):
+            if item.startswith(b"PYTHONPATH="):
+                return (re.search(r"/releases/([^/:]+)/", item.decode()) or (None, None))[1]
+    return None
+
+
+def look(service):
+    """(what systemd says of the unit, the number of this start, the version that runs). "" if it gives no answer."""
+    told = quiet("systemctl", "--user", "show", "-p", "ActiveState", "-p", "InvocationID", "-p", "MainPID", service)[1]
+    said = dict(line.partition("=")[::2] for line in told.split("\n"))
+    state = said.get("ActiveState", "")
+    return state, said.get("InvocationID", ""), version_of(said.get("MainPID") or 0) if state == "active" else None
+
+
+def known(service):
+    """As `look`, once it is clear which version runs: the program begins with the checks of `run`."""
+    due = time.monotonic() + KNOWN_S
+    while (seen := look(service))[0] == "active" and seen[2] is None and time.monotonic() < due:
+        time.sleep(2)
+    return seen
 
 
 def remote_state(root):
@@ -596,22 +650,45 @@ def remote_state(root):
 
 
 def settings_before(root, before):
-    """The settings without what the version that did not work changed by itself, such as a choice that it gave up after
-    a crash; None if there is nothing to undo. What a person changed meanwhile stays: every command has a higher number
-    than those before it."""
+    """The settings without what the version that did not work changed by itself: a choice that it gave up after a crash
+    is on trial again, if it is still the same. Nothing else is touched, whoever changed it and however: a sensor that
+    is switched off now stays off. None if there is nothing to undo, or if the file cannot be read, because the node
+    then leaves its real sensors off."""
     if before is None:
         return None
-    was, now = json.loads(before), json.loads(remote_state(root) or "{}")
-    if (now.get("last_seq") or 0) <= (was.get("last_seq") or 0):
-        return None if now == was else before.encode()
-    changed = False
-    with contextlib.suppress(AttributeError, KeyError, TypeError):  # what cannot be read must not stop the way back
-        for sensor, choice in (now.get("options") or {}).items():
-            old = (was.get("options") or {}).get(sensor)
-            if old and old["state"] != "fallback" and all(choice[key] == old[key] for key in ("name", "digest")):
-                changed = changed or choice != old
+    if not os.path.lexists(root / "remote.json"):  # with it every "off" would be lost
+        return None if os.path.lexists(root / "remote.json.unreadable") else before.encode()
+    was, now, changed = json.loads(before), json.loads(remote_state(root) or "{}"), False
+    kept = was.get("options")
+    for sensor, choice in now["options"].items() if isinstance(now.get("options"), dict) else ():
+        with contextlib.suppress(AttributeError, KeyError, TypeError):
+            old = kept[sensor]
+            gave_up = choice["state"] == "fallback" != old["state"]
+            counted = choice["state"] == old["state"] == "trying" and choice["runs"] != old["runs"]
+            if (gave_up or counted) and all(choice[key] == old[key] for key in ("name", "digest")):
                 choice.update(state=old["state"], runs=old["runs"])
+                changed = True
     return json.dumps(now, sort_keys=True).encode() if changed else None
+
+
+def undo_settings(root, before):
+    """Whether there was something to put back, and it is back now."""
+    settings = settings_before(root, before)
+    if settings is not None:
+        replace(root / "remote.json", settings)
+    return settings is not None
+
+
+def to_undo(root, before):
+    """Whether something has to be put back and can be: a node is not stopped for what a full disk refuses then."""
+    with contextlib.suppress(Exception):
+        if (settings := settings_before(root, before)) is not None:
+            with tempfile.NamedTemporaryFile(dir=root, prefix=".room-") as f:
+                f.write(settings)
+                f.flush()
+                os.fsync(f.fileno())
+            return True
+    return False
 
 
 def forget_crashes(root):
@@ -621,57 +698,100 @@ def forget_crashes(root):
 
 
 def try_version(root, service, s):
-    """Start the new version. None once the server has confirmed an event that it made, else why it did not work."""
-    try:
-        systemctl("stop", service, timeout=STOP_S)
-        last = newest_event(root)
-        if "settings" not in s:  # after a cut the new version may have changed them already
-            note(root, s, settings=remote_state(root))
-        forget_crashes(root)
-        point(root, "current", s["to"])
-        systemctl("start", service)
-    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
-        return "not_started"
-    due = time.monotonic() + SWITCH_S
+    """Start the new version. None once the server has confirmed an event that it made and the same process has gone on
+    running for a while; else why it did not work."""
+    systemctl("stop", service, timeout=STOP_S)
+    last, queue = newest_event(root), queue_file(root)
+    if "settings" not in s:  # after a cut the new version may have changed them already
+        note(root, s, settings=remote_state(root))
+    forget_crashes(root)
+    trial_file(root).write_text(f"{this_boot()} {s['to']}")
+    systemctl("start", service)
+    due, first, since = time.monotonic() + SWITCH_S, None, None
     while True:
-        if confirmed_after(root, last):
-            return None
-        if crashed(service):  # systemd waits five seconds before it starts it again: a look every two sees it
+        seen = look(service)
+        state, start, version = seen
+        if state not in ("active", ""):  # systemd waits five seconds before it starts it again
             return "not_started"
-        if time.monotonic() >= due:
+        if version not in (None, s["to"]) or start and first not in (None, start):
+            return "not_started"  # another version, or another start of this one: it crashed between two looks
+        first = first or start or None
+        queue = queue or queue_file(root)
+        if queue_file(root) != queue:
+            return "not_delivered"  # it was damaged and set aside, so no number says any more what is new
+        now = time.monotonic()
+        # the same process before and after the queue was read, or a dead one could be taken for good
+        if since is None and state and start and version and confirmed_after(root, last) and look(service) == seen:
+            since = now
+        if since is None and now >= due or now >= due + 2 * STEADY_S:
             return "not_delivered"
+        if since is not None and state and now - since >= STEADY_S:
+            return None
         time.sleep(2)
 
 
+def end_trial(root):
+    """From here on `run` starts what `current` leads to."""
+    trial_file(root).unlink(missing_ok=True)
+
+
+def why_ended(root):
+    """Why a try is over whose end could not be written to the disk. A reboot forgets it."""
+    with contextlib.suppress(OSError, ValueError):
+        boot, word, why = trial_file(root).read_text().split()
+        if (boot, word) == (this_boot(), "ended") and why in WENT_BACK:
+            return why
+    return "interrupted"
+
+
 def keep_version(root, s):
+    """The new version runs already. Until `current` is moved, a reboot starts the one before."""
     for release in (s["from"], s["to"]):
         (root / "releases" / release / RAN).touch()
     point(root, "previous", s["from"])
+    point(root, "current", s["to"])
     if selected(root, "staged") == s["to"]:
         (root / "staged").unlink()
     note(root, s, state="done", reason=None)
+    end_trial(root)
 
 
-def go_back(root, service, s):
-    """The link first: whatever is cut off after it, the next start is one of the version that worked."""
-    moved = selected(root, "current") != s["from"]
-    if moved:
+def go_back(root, service, s, why, tried=False):
+    """Run the version that worked. Nothing but systemd can stop this: the disk may be full or read-only, and what is in
+    the files may be anything. What could not be written down is tried again when the unit starts again, and then the
+    node is left alone if it runs. `tried`: this process has just started the other version."""
+    s["reason"] = why
+    ended = None
+    try:
+        end_trial(root)
+    except OSError as exc:  # then the journal has to say it
+        ended = exc
+    with contextlib.suppress(OSError):
+        trial_file(root).write_text(f"{this_boot()} ended {why}")
+    try:
+        note(root, s, state="returning")
+    except OSError:
+        if ended:
+            raise
+    if selected(root, "current") != s["from"]:
         point(root, "current", s["from"])
-    # after a power cut the old version runs already, perhaps with what the new one made of the settings
-    if moved or outdated(root) or crashed(service) or settings_before(root, s.get("settings")) is not None:
-        systemctl("stop", service, timeout=STOP_S)
-        try:
-            settings = settings_before(root, s.get("settings"))
-            if settings is not None:
-                replace(root / "remote.json", settings)
-            forget_crashes(root)
-        except OSError as exc:  # a full disk must not keep the node from running
-            print(f"The settings of before the switch are not back: {type(exc).__name__}", file=sys.stderr)
+    # after a power cut it runs already, perhaps with what the new one made of the settings
+    if tried or known(service)[::2] != ("active", s["from"]) or to_undo(root, s.get("settings")):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):  # if it does not stop, the look below says so
+            systemctl("stop", service, timeout=STOP_S)
+        for step in (lambda: undo_settings(root, s.get("settings")), lambda: forget_crashes(root)):
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - whatever is wrong with a file, the node has to run
+                print(f"Not all is as before the switch: {type(exc).__name__}", file=sys.stderr)
         systemctl("start", service)
+        if known(service)[2] not in (None, s["from"]):
+            raise ValueError("the other version still runs")
     note(root, s, state="went_back")
+    end_trial(root)
 
 
-def refuse_switch(root, node, s):
+def refuse_switch(root, s):
     """Why the switch cannot begin, for the log; None if it can. Changes nothing, while the node goes on."""
     try:
         if selected(root, "current") != s["from"] or s["to"] not in (selected(root, "staged"),
@@ -679,16 +799,18 @@ def refuse_switch(root, node, s):
             return "the node has other versions now"
         if not can_switch(root, s["to"], s["from"]):
             return "the version does not know this command, or reads other files"
-        runtime(root, s["from"], node)  # what it may have to come back to
-        validate(root, s["to"], node)
+        if not trial_file(root).parent.is_dir():
+            return "this account has no directory in memory (XDG_RUNTIME_DIR)"
+        runtime(root, s["from"], root.name)  # what it may have to come back to
+        validate(root, s["to"], root.name)
     except BadConfig:
         return "the version would not start with this edge.toml"  # the reason can repeat a password
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except Exception as exc:  # noqa: BLE001 - what cannot be checked is not started
         return reason(exc)
     return None
 
 
-def switch_version(root, node, service):
+def switch_version(root, service):
     """Carry the switch out, or go on with it. Called with the lock."""
     s = unfinished(root)
     if s and selected(root, "current") not in (s["from"], s["to"]):  # an older installer went over it
@@ -696,23 +818,53 @@ def switch_version(root, node, service):
         s = None
     if not s:
         return None
-    if s["state"] == "asked":
-        if why := refuse_switch(root, node, s):
-            print(f"Not switched to {s['to']}: {why}", file=sys.stderr)
-            note(root, s, state="went_back", reason="refused")
-            return s
-        note(root, s, state="trying", tries=0)
-    if s["state"] == "trying":
-        if s["tries"] >= TRIES:
-            why = "interrupted"
-        else:
-            note(root, s, tries=s["tries"] + 1)
-            why = try_version(root, service, s)
-        note(root, s, state="returning" if why else "delivered", reason=why)
     if s["state"] == "delivered":
-        keep_version(root, s)
+        if selected(root, "current") == s["to"] or known(service)[2] == s["to"]:
+            keep_version(root, s)
+            return s
+        try:  # a reboot came before it was kept: it is tried again, not just started
+            note(root, s, state="trying", tries=0)
+        except OSError:
+            go_back(root, service, s, "interrupted")
+            return s
+        again = False
     else:
-        go_back(root, service, s)
+        again = s["state"] == "trying" and s["tries"] > 0
+    if s["state"] == "returning":
+        go_back(root, service, s, s["reason"])
+        return s
+    # a try that is over without a word: a reboot, or a way back that could not be written down
+    if again and (on_trial(root) is None or s["tries"] >= TRIES):
+        go_back(root, service, s, "interrupted" if on_trial(root) else why_ended(root))
+        return s
+    if why := refuse_switch(root, s):  # each time: what lies there may be another version by now
+        print(f"Not switched to {s['to']}: {why}", file=sys.stderr)
+        if again:
+            go_back(root, service, s, "refused")
+        else:
+            note(root, s, state="went_back", reason="refused")
+        return s
+    if not again:
+        end_trial(root)  # perhaps one is left from an earlier switch
+    try:
+        note(root, s, state="trying", tries=s["tries"] + 1)  # without this it would be tried for ever
+    except OSError:
+        if not again:
+            raise  # nothing has been touched: the node goes on, and the unit tries it again
+        go_back(root, service, s, "interrupted")
+        return s
+    try:
+        why = "not_started"
+        if not (why := try_version(root, service, s)):
+            why = "interrupted"
+            note(root, s, state="delivered", reason=None)
+            why = None
+    except Exception as exc:  # noqa: BLE001 - whatever went wrong, the version that worked has to run
+        print(f"The switch to {s['to']} broke off: {type(exc).__name__}", file=sys.stderr)
+    if why:
+        go_back(root, service, s, why, tried=True)
+    else:
+        keep_version(root, s)
     return s
 
 
@@ -723,12 +875,11 @@ def settle(root, service):
         return
     if s["state"] == "asked":
         note(root, s, state="went_back", reason="interrupted")
-    elif s["state"] == "delivered":
+    elif s["state"] == "delivered" and (selected(root, "current") == s["to"] or known(service)[2] == s["to"]):
         keep_version(root, s)
     else:
-        note(root, s, state="returning", reason=s["reason"] or "interrupted")
         with contextlib.suppress(subprocess.SubprocessError):  # perhaps this command brings one that starts
-            go_back(root, service, s)
+            go_back(root, service, s, s["reason"] or "interrupted")
 
 
 def allow_updates(root, node, release, on):
@@ -750,6 +901,7 @@ def allow_updates(root, node, release, on):
         systemctl("daemon-reload")
     for name in ("staged", SWITCH, SWITCHER):
         (root / name).unlink(missing_ok=True)
+    end_trial(root)
 
 
 def configured(root):
@@ -1049,18 +1201,24 @@ def install(args):
         if (root / name).is_symlink():
             raise ValueError("linked enrollment file")
     if args.action == "run":
-        current = selected(root, "current")
+        current = on_trial(root) or selected(root, "current")
         if not current:
             raise ValueError("no active release")
+        own = root / "releases" / current / "scripts/pi_install.py"
+        if on_trial(root) and Path(__file__).resolve() != own.resolve():  # it is started by its own installer
+            runtime(root, current, node)
+            os.execve(sys.executable, [sys.executable, "-I", str(own), "run", "--node", node], dict(os.environ))
         validate(root, current, node, sensors=False)
         python, env = runtime(root, current, node)
-        replace(root / STARTED, fingerprint(root).encode())
+        with contextlib.suppress(OSError):  # a full or read-only disk: the node runs, and the mark is out of date
+            replace(root / STARTED, fingerprint(root, current).encode())
         os.chdir(root)
         os.execve(python, [python, "-P", "-m", "signalweave_edge.main", str(root / "edge.toml")], env)
     if args.action == "switch":
-        with (root / "install.lock").open("a") as lock:
+        # opened for reading if it is there, because the disk may be read-only by now
+        with (root / "install.lock").open("r" if (root / "install.lock").exists() else "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)  # waits for a person's command, which may end the switch
-            return {"node": node, "switch": switch_version(root, node, service)}
+            return {"node": node, "switch": switch_version(root, service)}
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         old = selected(root, "current")

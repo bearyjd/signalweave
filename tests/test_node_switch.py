@@ -1,12 +1,15 @@
 """Switching the version of a node from the dashboard (ADR-0037): the installer that carries it out and comes back by
 itself, cut off at every step, with a stand-in for systemd; the node that writes it down; and what core and the API let
 through. No Raspberry Pi and no real systemd."""
+import contextlib
+import hashlib
 import json
 import os
 import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -20,7 +23,7 @@ from signalweave_core.service import StillWaiting
 from signalweave_edge.node import EdgeNode
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.remote import RemoteControl, RemoteState
-from signalweave_edge.software import AGAIN_S, Software, start_unit
+from signalweave_edge.software import AGAIN_S, GIVE_UP_S, Software, start_unit
 from signalweave_edge.spool import Spool
 from signalweave_edge.transport import MemoryTransport
 from signalweave_events import format_ts, make_event
@@ -37,6 +40,10 @@ KEY = b"k" * 64
 T0 = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
 
 
+def digest_of(where):
+    return hashlib.sha256((where / "scripts/pi_install.py").read_bytes()).hexdigest()
+
+
 def release(root, name, **record):
     """A small version of the software, complete by the installer's own rules."""
     where = root / "releases" / name
@@ -44,12 +51,20 @@ def release(root, name, **record):
         (where / path).parent.mkdir(parents=True, exist_ok=True)
         (where / path).write_text(f"# {name}\n")
     cfg = {"broker": "server.lan", "port": 8883, "python": sys.executable, "state_format": pi.STATE_FORMAT,
-           "source": pi.source_digest(where, pi.source_files(where)), **record}
+           "source": pi.source_digest(where, pi.source_files(where)), "installer": digest_of(where), **record}
     (where / "runtime.json").write_text(json.dumps({k: v for k, v in cfg.items() if v is not None}))
     return where
 
 
 CHOICE = {"name": "roof", "digest": "0" * 64, "state": "trying", "runs": 1, "instead_of_real": False}
+
+
+@pytest.fixture(autouse=True)
+def in_memory(tmp_path, monkeypatch):
+    """The account's own directory, which a reboot empties."""
+    (tmp_path / "run").mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    return tmp_path / "run"
 
 
 @pytest.fixture
@@ -81,12 +96,14 @@ class Machine:
 
     def __init__(self, root, monkeypatch, **does):
         self.root, self.does, self.calls, self.mono = root, {OLD: "works", NEW: "works", **does}, [], 1000.0
-        self.running, self.starts, self.failing = OLD, [], set()
+        self.running, self.starts, self.failing, self.boots = OLD, [], set(), 1
         pi.replace(root / pi.STARTED, pi.fingerprint(root).encode())
         monkeypatch.setattr(os, "fsync", lambda fd: None)  # slow on a real disk, and no test here can tell
         monkeypatch.setattr(pi, "systemctl", self.systemctl)
         monkeypatch.setattr(pi, "quiet", self.quiet)
         monkeypatch.setattr(pi, "validate", lambda *a, **k: pi.runtime(*a[:3]))
+        monkeypatch.setattr(pi, "this_boot", lambda: f"boot-{self.boots}")
+        monkeypatch.setattr(pi, "version_of", lambda pid: self.running if pid == "7" else None)
         monkeypatch.setattr(pi.time, "sleep", self.sleep)
         monkeypatch.setattr(pi.time, "monotonic", lambda: self.mono)
 
@@ -107,23 +124,29 @@ class Machine:
             self.boot()
 
     def boot(self):
-        """Start what `current` leads to, as systemd does."""
-        release = pi.selected(self.root, "current")
+        """Start the unit, as systemd does: `run` starts the version on trial, or what `current` leads to."""
+        release = pi.on_trial(self.root) or pi.selected(self.root, "current")
         assert (self.root / "releases" / release / "runtime.json").is_file()
         self.starts.append(release)
         self.waits = (self.root / "spool.db.restarts").exists()  # it would wait before it starts
-        pi.replace(self.root / pi.STARTED, pi.fingerprint(self.root).encode())
+        with contextlib.suppress(OSError):
+            pi.replace(self.root / pi.STARTED, pi.fingerprint(self.root, release).encode())
         self.running = None if self.does[release] == "crashes" else release
         if self.does[release] == "crashes":
             state = json.loads((self.root / "remote.json").read_text())
             state["options"]["porch-gps"].update(runs=3, state="fallback")
-            state["adapters"]["porch-gps"] = False
             (self.root / "remote.json").write_text(json.dumps(state))
             (self.root / "spool.db.restarts").write_text("crashed")
 
     def quiet(self, *command, timeout=20):
-        assert command[2] == "is-active"
-        return 0, "active" if self.running else "activating"
+        assert command[2] == "show"
+        return 0, (f"ActiveState=active\nInvocationID={len(self.starts)}\nMainPID=7" if self.running else
+                   "ActiveState=activating\nInvocationID=\nMainPID=0")
+
+    def reboot(self):
+        """What ran is gone, and what was in memory. The machine starts the node by itself."""
+        self.running, self.boots = None, self.boots + 1
+        self.boot()
 
     def sleep(self, seconds):
         self.mono += seconds
@@ -143,7 +166,7 @@ class Machine:
         (self.root / pi.SWITCH).write_text(json.dumps({"from": OLD, "to": to, "seq": 8, "state": "asked", **more}))
 
     def go(self):
-        return pi.switch_version(self.root, "porch", "signalweave-edge-porch.service")
+        return pi.switch_version(self.root, "signalweave-edge-porch.service")
 
     def ended(self):
         s = pi.journal(self.root)
@@ -154,6 +177,7 @@ class Machine:
         state, _ = self.ended()
         now = NEW if state == "done" else OLD
         assert pi.selected(self.root, "current") == now and self.running == now
+        assert pi.on_trial(self.root) is None
         assert (pi.selected(self.root, "previous"), pi.selected(self.root, "staged")) == (
             (OLD, None) if state == "done" else (None, NEW))
         assert self.spool("SELECT COUNT(*) FROM spool")[0][0] >= events
@@ -222,12 +246,21 @@ def test_a_crash_after_a_while_ends_the_trial(root, monkeypatch):
     assert m.ended() == ("went_back", "not_started") and m.mono < 1110
 
 
-def test_no_answer_from_systemd_is_no_crash(root, monkeypatch):
+def test_no_answer_from_systemd_is_no_crash_and_no_proof(root, monkeypatch):
     m = Machine(root, monkeypatch)
-    monkeypatch.setattr(pi, "quiet", lambda *a, **k: (127, ""))
+    answers, count = m.quiet, [0]
+
+    def now_and_then(*a, **k):
+        count[0] += 1
+        return answers(*a, **k) if count[0] % 5 > 1 else (127, "")
+    monkeypatch.setattr(pi, "quiet", now_and_then)
     m.ask()
     m.go()
     assert m.ended() == ("done", None)
+    monkeypatch.setattr(pi, "quiet", lambda *a, **k: (127, ""))
+    (root / pi.SWITCH).write_text(json.dumps({"from": NEW, "to": OLD, "seq": 9, "state": "asked"}))
+    m.go()
+    assert m.ended() == ("went_back", "not_delivered") and m.running == NEW
 
 
 @pytest.mark.parametrize("step", ["stop", "start"])
@@ -400,25 +433,30 @@ class Killed(BaseException):
     """What a kill leaves behind: no `except` of the installer sees it."""
 
 
-def run_until(m, line, only=None):
-    """Run the switch and kill it before the given line of the installer (`only`: of that function) is reached. False
-    if it ended before."""
-    count = 0
+def run_until(m, line, only=None, then=None):
+    """Run the switch and kill it (or do `then`) before the given line of the installer (`only`: of that function) is
+    reached. False if it ended before."""
+    count, visits = 0, {}
 
     def trace(frame, event, arg):
         nonlocal count
         if frame.f_code.co_filename != pi.__file__:
             return None
         if event == "line" and only in (None, frame.f_code.co_name):
-            count += 1
-            if count == line:
-                raise Killed
+            here = frame.f_code.co_name, frame.f_lineno
+            visits[here] = visits.get(here, 0) + 1
+            count += visits[here] <= 3  # a loop that waits does the same each time
+            if count == line and visits[here] <= 3:
+                if then is None:
+                    raise Killed
+                then()
         return trace
     before = sys.gettrace()
     sys.settrace(trace)
     try:
-        m.go()
-        return False
+        with contextlib.suppress(*((OSError, ValueError) if then else ())):
+            m.go()
+        return then is not None and count >= line
     except Killed:
         return True
     finally:
@@ -435,7 +473,7 @@ def whole(root):
 @pytest.mark.parametrize("power", [False, True], ids=["kill", "power cut"])
 @pytest.mark.parametrize("does", ["works", "crashes"])
 def test_a_switch_that_is_cut_off_at_any_line_goes_on_and_ends_well(root, monkeypatch, does, power, tmp_path):
-    fresh = tmp_path / "fresh"
+    fresh, ends = tmp_path / "fresh", set()
     shutil.copytree(root, fresh, symlinks=True)
     line = 0
     while True:
@@ -448,14 +486,18 @@ def test_a_switch_that_is_cut_off_at_any_line_goes_on_and_ends_well(root, monkey
         whole(root)
         if cut:
             events = m.spool("SELECT COUNT(*) FROM spool")[0][0]
-            if power:  # what ran is gone, and the machine starts what `current` leads to
-                m.running = None
-                m.boot()
+            if power:
+                m.reboot()
+                assert m.running == pi.selected(root, "current")
             m.go()
             m.check(events)
-        assert m.ended() == (("done", None) if does == "works" else ("went_back", "not_started")), line
+        ends.add(m.ended())
         if not cut:
             break
+    good = ("done", None) if does == "works" else ("went_back", "not_started")
+    assert m.ended() == good
+    # after a reboot, or a kill just before the trial or after it, nothing says how the try went: the safe way is back
+    assert good in ends and ends <= {good, ("went_back", "interrupted")}
     assert line > 100  # it was cut off at that many places
 
 
@@ -464,7 +506,7 @@ def test_after_the_second_interruption_the_old_version_comes_back(root, monkeypa
     fresh = tmp_path / "fresh"
     shutil.copytree(root, fresh, symlinks=True)
     ends = set()
-    for line in range(1, 30):
+    for line in range(1, 120, 2):
         shutil.rmtree(root)
         shutil.copytree(fresh, root, symlinks=True)
         m = Machine(root, monkeypatch)
@@ -480,13 +522,24 @@ def test_after_the_second_interruption_the_old_version_comes_back(root, monkeypa
     assert ends == {("done", None), ("went_back", "interrupted")}
 
 
-def test_a_confirmed_version_stays_although_the_end_was_cut_off_often(root, monkeypatch):
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_confirmed_version_stays_although_the_end_was_cut_off_often(root, monkeypatch, moved):
     m = Machine(root, monkeypatch)
     m.ask(state="delivered", tries=2)
-    pi.point(root, "current", NEW)
+    if moved:
+        pi.point(root, "current", NEW)
     m.running = NEW
     m.go()
     assert m.ended() == ("done", None) and not m.starts
+    m.check()
+
+
+@pytest.mark.parametrize("does, ended", [("works", ("done", None)), ("crashes", ("went_back", "not_started"))])
+def test_a_reboot_before_a_confirmed_version_was_kept_tries_it_again(root, monkeypatch, does, ended):
+    m = Machine(root, monkeypatch, **{NEW: does})
+    m.ask(state="delivered", tries=2)
+    m.go()  # the machine has started the one before
+    assert m.ended() == ended and m.starts[0] == NEW
     m.check()
 
 
@@ -507,7 +560,253 @@ def test_going_back_does_not_start_the_node_over_and_over(root, monkeypatch):
     assert m.starts == [NEW, OLD]
     monkeypatch.setattr(pi, "note", real)
     m.go()
+    assert m.ended() == ("went_back", "not_started")
     m.check()
+
+
+def disk(monkeypatch, root, kind):
+    """The disk of the node takes no writes from now on; its directory in memory does."""
+    def refuses(owner, name, at=lambda a, k: a[0]):
+        real = getattr(owner, name)
+
+        def call(*a, **k):
+            if Path(at(a, k)).is_relative_to(root):
+                raise OSError(28 if kind == "full" else 30, kind)
+            return real(*a, **k)
+        monkeypatch.setattr(owner, name, call)
+    refuses(pi.tempfile, "NamedTemporaryFile", lambda a, k: k["dir"])
+    for name in ("symlink_to", "touch", "write_text", "write_bytes") + (("replace", "unlink") if kind == "read-only"
+                                                                        else ()):
+        refuses(Path, name)
+
+
+@pytest.mark.parametrize("kind", ["full", "read-only"])
+@pytest.mark.parametrize("does", ["works", "crashes", "silent"])
+def test_a_disk_that_refuses_from_any_line_on_leaves_a_version_running(root, monkeypatch, tmp_path, does, kind):
+    fresh, line, seen = tmp_path / "fresh", 0, set()
+    shutil.copytree(root, fresh, symlinks=True)
+    while line < 2000:
+        line += 1
+        shutil.rmtree(root)
+        shutil.copytree(fresh, root, symlinks=True)
+        with monkeypatch.context() as here:
+            m = Machine(root, here, **{NEW: does})
+            m.ask()
+            with here.context() as broken:
+                over = not run_until(m, line, then=lambda: disk(broken, root, kind))
+                starts = len(m.starts)
+                for _ in range(3):  # as systemd starts the second unit again
+                    with contextlib.suppress(OSError, ValueError):
+                        m.go()
+                kept = pi.journal(root)["state"] in ("delivered", "done")
+                assert m.running == (NEW if kept else OLD), line
+                assert does == "works" or not kept
+                assert len(m.starts) <= starts + 1, line  # it is left alone then
+                m.reboot()
+                assert m.running == pi.selected(root, "current"), line
+                with contextlib.suppress(OSError, ValueError):
+                    m.go()
+                assert m.running in ((OLD, NEW) if kept else (OLD,)), line
+            m.go()  # there is room again
+            assert m.ended()[0] in ("done", "went_back"), line
+            assert m.running == pi.selected(root, "current") and m.running == (NEW if m.ended()[0] == "done" else OLD)
+            seen.add(m.ended())
+        if over:
+            break
+    assert over and line > 100 and ("went_back", "refused") not in seen
+    assert (("done", None) in seen) is (does == "works")
+
+
+@pytest.mark.parametrize("name", ["undo_settings", "settings_before", "forget_crashes", "to_undo", "end_trial"])
+@pytest.mark.parametrize("fault", [TypeError, RecursionError, sqlite3.DatabaseError, OSError])
+def test_whatever_goes_wrong_on_the_way_back_the_old_version_runs(root, monkeypatch, name, fault):
+    if name == "to_undo" or name == "end_trial" and fault is not OSError:
+        pytest.skip("cannot raise that")
+    m = Machine(root, monkeypatch, **{NEW: "crashes"})
+    m.ask()
+
+    def fails(*a):
+        if m.starts:
+            raise fault("odd")
+    real = getattr(pi, name)
+    monkeypatch.setattr(pi, name, lambda *a: fails(*a) or real(*a))
+    for _ in range(3):
+        with contextlib.suppress(OSError):
+            m.go()
+    assert m.running == OLD and m.starts.count(NEW) == 1 and pi.on_trial(root) is None
+
+
+@pytest.mark.parametrize("since", ["before", "during"])
+@pytest.mark.parametrize("what", ['"9"', "null", "[]", "-1", "1e400", '{"a": 1}'])
+def test_a_number_that_is_none_does_not_stop_the_way_back(root, monkeypatch, what, since):
+    m = Machine(root, monkeypatch, **{NEW: "crashes"})
+    boot = m.boot
+    text = json.dumps({"last_seq": "?", "adapters": {"porch-gps": False}, "options": {"porch-gps": CHOICE}})
+    (root / "remote.json").write_text(text.replace('"?"', what if since == "before" else "7"))
+
+    def boots():
+        boot()
+        if m.starts == [NEW]:
+            (root / "remote.json").write_text(text.replace('"?"', what))
+    m.boot = boots
+    m.ask()
+    m.go()
+    assert m.ended() == ("went_back", "not_started") and m.running == OLD
+    assert json.loads((root / "remote.json").read_text())["adapters"] == {"porch-gps": False}
+
+
+def test_a_sensor_that_a_person_switched_off_meanwhile_stays_off(root, monkeypatch):
+    """In the file itself, so without the number of a command."""
+    m = Machine(root, monkeypatch, **{NEW: "crashes"})
+    boot = m.boot
+
+    def edited():
+        boot()
+        if m.starts == [NEW]:
+            state = json.loads((root / "remote.json").read_text())
+            state["adapters"]["porch-gps"] = False
+            (root / "remote.json").write_text(json.dumps(state))
+    m.boot = edited
+    m.ask()
+    m.go()
+    state = json.loads((root / "remote.json").read_text())
+    assert state == {"last_seq": 7, "adapters": {"porch-cam": False, "porch-gps": False},
+                     "options": {"porch-gps": CHOICE}}
+
+
+def test_a_version_that_dies_with_the_first_confirmation_is_not_kept(root, monkeypatch):
+    m = Machine(root, monkeypatch)
+    real = pi.confirmed_after
+
+    def then_dead(*a):
+        got = real(*a)
+        if got and m.running == NEW:
+            m.running = None
+        return got
+    monkeypatch.setattr(pi, "confirmed_after", then_dead)
+    m.ask()
+    m.go()
+    assert m.ended() == ("went_back", "not_started") and m.running == OLD
+    m.check()
+
+
+@pytest.mark.parametrize("after, again, ended", [
+    (10, False, ("went_back", "not_started")), (10, True, ("went_back", "not_started")),
+    (pi.STEADY_S + 10, False, ("done", None))])
+def test_the_same_process_has_to_stay_up_for_a_while(root, monkeypatch, after, again, ended):
+    """`again`: systemd has started it again before the next look."""
+    m = Machine(root, monkeypatch)
+    sleep = m.sleep
+
+    def dies(seconds):
+        sleep(seconds)
+        if m.starts == [NEW] and m.mono - 1000 >= after:
+            m.running = None
+            if again:
+                m.boot()
+    monkeypatch.setattr(pi.time, "sleep", dies)
+    m.ask()
+    m.go()
+    assert m.ended() == ended
+
+
+def test_events_of_another_version_prove_nothing(root, monkeypatch):
+    """If the program does not see that a version is on trial, it starts the old one, which delivers."""
+    m = Machine(root, monkeypatch)
+    boot = pi.on_trial
+    monkeypatch.setattr(pi, "on_trial", lambda root: None if sys._getframe(1).f_code.co_name == "boot" else boot(root))
+    m.ask()
+    m.go()
+    assert m.ended() == ("went_back", "not_started") and m.running == OLD
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda r: release(r, NEW, state_format=pi.STATE_FORMAT + 1),
+    lambda r: (r / "releases" / NEW / pi.SOFTWARE).write_text("damaged")])
+@pytest.mark.parametrize("tries, on", [(0, False), (1, True)])
+def test_what_lies_there_is_checked_again_before_each_start(root, monkeypatch, spoil, tries, on):
+    m = Machine(root, monkeypatch)
+    m.ask(state="trying", tries=tries)
+    if on:  # the second unit was cut off while the new one ran
+        pi.trial_file(root).write_text(f"boot-1 {NEW}")
+        m.running = NEW
+    spoil(root)
+    m.go()
+    assert m.ended() == ("went_back", "refused") and NEW not in m.starts and m.running == OLD
+
+
+def test_a_queue_that_is_set_aside_during_the_trial_proves_nothing(root, monkeypatch):
+    m = Machine(root, monkeypatch, **{NEW: "silent"})
+    sleep = m.sleep
+
+    def damaged(seconds):
+        sleep(seconds)
+        if m.running == NEW and not (root / "spool.db.damaged-1").exists():
+            (root / "spool.db").rename(root / "spool.db.damaged-1")
+            m.spool("CREATE TABLE spool(seq INTEGER PRIMARY KEY AUTOINCREMENT, sent INTEGER, published_at REAL, "
+                    "outcome TEXT)")
+            for _ in range(20):
+                m.spool("INSERT INTO spool(sent, outcome) VALUES (1, 'accepted')")
+    monkeypatch.setattr(pi.time, "sleep", damaged)
+    m.ask()
+    m.go()
+    assert m.ended() == ("went_back", "not_delivered") and m.running == OLD and m.mono < 1100
+
+
+def test_a_version_on_trial_is_started_by_its_own_installer(root, monkeypatch, tmp_path):
+    ran = []
+
+    def execve(program, words, env):
+        ran.append(words)
+        raise Killed
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(pi.os, "execve", execve)
+    monkeypatch.setattr(pi, "validate", lambda *a, **k: None)
+    args = pi.parser().parse_intermixed_args(["run", "--node", "porch"])
+
+    def started():
+        monkeypatch.setattr(pi.os, "chdir", lambda where: None)
+        with pytest.raises(Killed):
+            pi.install(args)
+        return ran.pop()
+    own = root / "releases" / NEW / "scripts/pi_install.py"
+    assert started()[2:4] == ["-m", "signalweave_edge.main"]
+    (root / pi.SWITCH).write_text(json.dumps({"from": OLD, "to": NEW, "state": "trying", "tries": 1}))
+    pi.trial_file(root).write_text(f"{pi.this_boot()} {NEW}")
+    assert started()[1:] == ["-I", str(own), "run", "--node", "porch"]
+    monkeypatch.setattr(pi, "__file__", str(own))  # and that one starts itself
+    assert started()[2:4] == ["-m", "signalweave_edge.main"]
+    assert (root / pi.STARTED).read_text() == pi.fingerprint(root, NEW)
+    # a file that says anything else changes nothing, nor does one after the switch is over
+    for text in ("", NEW, f"another-boot {NEW}", f"{pi.this_boot()} {THIRD}", f"{pi.this_boot()} ended not_started"):
+        pi.trial_file(root).write_text(text)
+        assert pi.on_trial(root) is None
+    pi.trial_file(root).write_text(f"{pi.this_boot()} {NEW}")
+    for state in ("asked", "returning", "went_back", "done"):
+        (root / pi.SWITCH).write_text(json.dumps({"from": OLD, "to": NEW, "state": state}))
+        assert pi.on_trial(root) is None
+    # and a disk that takes no writes does not keep a node from starting
+    disk(monkeypatch, root, "read-only")
+    assert started()[2:4] == ["-m", "signalweave_edge.main"]
+
+
+def test_which_version_a_process_is():
+    with subprocess.Popen(["sleep", "60"], env={**os.environ, "PYTHONPATH": f"/x/releases/{NEW}/apps/edge:/y"}) as p, \
+            subprocess.Popen(["sleep", "60"], env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"}) as other:
+        due = time.monotonic() + 10
+        while pi.version_of(p.pid) != NEW and time.monotonic() < due:  # between fork and exec it is a copy of this one
+            time.sleep(0.01)
+        assert pi.version_of(p.pid) == NEW and pi.version_of(str(other.pid)) is None
+        p.kill(), other.kill()
+    assert pi.version_of("0") is None and pi.version_of("junk") is None
+
+
+def test_an_account_without_a_directory_in_memory_is_refused(root, monkeypatch):
+    m = Machine(root, monkeypatch)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(root / "nothing"))
+    m.ask()
+    m.go()
+    assert m.ended() == ("went_back", "refused") and not m.starts
 
 
 def test_what_a_person_changed_during_the_trial_stays(root, monkeypatch):
@@ -531,8 +830,14 @@ def test_what_a_person_changed_during_the_trial_stays(root, monkeypatch):
 
 @pytest.mark.parametrize("before, now, after", [
     (None, {"last_seq": 0}, {"last_seq": 0}),  # nothing was set before
-    ({"last_seq": 7}, None, {"last_seq": 7}),  # it was lost, and every "off" with it
-    ({"adapters": {"a": False}}, None, {"adapters": {"a": False}}),
+    ({"last_seq": 7}, "gone", {"last_seq": 7}),  # it was lost, and every "off" with it
+    ({"last_seq": 7}, None, None),  # the node then leaves its real sensors off
+    ({"last_seq": 7, "options": {"a": CHOICE}}, {"last_seq": 7, "options": {"a": {**CHOICE, "state": "kept"}}},
+     {"last_seq": 7, "options": {"a": {**CHOICE, "state": "kept"}}}),  # it has worked
+    ({"options": {"a": {**CHOICE, "state": "kept"}}}, {"options": {"a": {**CHOICE, "state": "fallback"}}},
+     {"options": {"a": {**CHOICE, "state": "kept"}}}),
+    ({"adapters": {"a": True}}, {"adapters": {"a": False}}, {"adapters": {"a": False}}),
+    ({"adapters": {"a": False}}, {"adapters": {}}, {"adapters": {}}),
     ({"adapters": {}}, {"last_seq": 1, "adapters": {"a": False}},  # the first command ever
      {"last_seq": 1, "adapters": {"a": False}}),
     ({"last_seq": 7, "options": {"a": {**CHOICE, "state": "fallback"}}}, {"last_seq": 8, "options": {"a": CHOICE}},
@@ -548,8 +853,13 @@ def test_what_a_person_changed_during_the_trial_stays(root, monkeypatch):
 ])
 def test_which_settings_come_back(root, before, now, after):
     (root / "remote.json").write_text("damaged" if now is None else json.dumps(now))
+    if now == "gone":
+        (root / "remote.json").unlink()
     got = pi.settings_before(root, before and json.dumps(before))
     assert (now if got is None else json.loads(got)) == after
+    if now == "gone":
+        (root / "remote.json.unreadable").write_text("")
+        assert pi.settings_before(root, json.dumps(before)) is None
 
 
 def test_a_full_disk_does_not_keep_the_node_from_running(root, monkeypatch, capsys):
@@ -564,7 +874,7 @@ def test_a_full_disk_does_not_keep_the_node_from_running(root, monkeypatch, caps
     monkeypatch.setattr(pi, "replace", replace)
     m.go()
     assert m.running == OLD and m.ended() == ("went_back", "not_started")
-    assert "are not back: OSError" in capsys.readouterr().err
+    assert "as before the switch: OSError" in capsys.readouterr().err
 
 
 # -- a person's own commands -----------------------------------------------------------------------------
@@ -577,8 +887,12 @@ def test_a_persons_command_ends_what_was_cut_off(root, monkeypatch, state, link,
     m.ask(state=state, tries=1, reason="not_delivered" if state == "returning" else None)
     pi.point(root, "current", link)
     m.running = None if state == "trying" else link
+    if state == "trying" and link == OLD:
+        pi.trial_file(root).write_text(f"boot-1 {NEW}")
+        m.running = NEW
     pi.settle(root, "x")
-    assert pi.selected(root, "current") == current and m.ended() == ended
+    assert pi.selected(root, "current") == current and m.ended() == ended and pi.on_trial(root) is None
+    assert m.running in (current, None)
     pi.settle(root, "x")
     assert m.ended() == ended
 
@@ -774,6 +1088,34 @@ def test_only_a_switch_that_has_not_begun_is_given_up(root):
     assert (root / "switch.json").read_text() == text
 
 
+def test_an_installer_that_is_damaged_does_not_begin_a_switch(root):
+    n = Node(root)
+    (root / "releases" / OLD / "scripts/pi_install.py").write_text("def broken(")
+    assert n.ask() == ("rejected", "failed") and not n.started
+    assert not (root / "switch.json").exists() and not (root / "switcher.py").exists()
+    for record in ("{}", "damaged", "[]"):
+        (root / "releases" / OLD / "runtime.json").write_text(record)
+        assert n.ask()[0] == "rejected"
+
+
+def test_a_unit_that_starts_and_never_begins_ends_the_switch(root):
+    import fcntl
+    n = Node(root)
+    assert n.ask() == ("applied", None)
+    n.tick(GIVE_UP_S - AGAIN_S)
+    assert n.software.report()["last_switch"] == "trying"
+    with (root / "install.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # it checks the versions, which takes long
+        n.tick(AGAIN_S + 1)
+        assert n.software.report()["last_switch"] == "trying"
+    n.tick(AGAIN_S)
+    assert n.software.report()["last_switch"] == "went_back" and n.software.report()["reason"] == "refused"
+    # the next one has its own time
+    assert n.ask() == ("applied", None)
+    n.tick(AGAIN_S)
+    assert n.software.report()["last_switch"] == "trying"
+
+
 def test_a_unit_that_does_not_start_ends_the_switch(root):
     n = Node(root, starts=False)
     assert n.ask() == ("applied", None)
@@ -887,6 +1229,26 @@ def test_core_goes_by_the_supervisors_last_word(core):
     assert set(porch) == {"node_id", "reported", "active", "previous", "staged", "switchable", "last_switch", "last_to",
                           "reason", "waiting"}
     assert yard["reported"] is None and yard["active"] is None and yard["switchable"] is None
+
+
+def test_a_node_that_starts_without_its_versions_is_not_offered_a_switch(core, app):
+    def status(boot, seq=1):
+        return put(core, kind="node.status", remote_settings=True, commands_refused=0, boot=boot, seq=seq)
+    put(core, boot=1, seq=1)
+    status(1)
+    assert core.node_software()[0]["switchable"] is True
+    status(1, 2)
+    assert core.node_software()[0]["staged"] == NEW
+    status(2)  # installed anew without --remote-updates
+    got = core.node_software()[0]
+    assert got["switchable"] is None and got["active"] is None and got["reported"] is None
+    assert push(client(app, "admin"), password=PW).status_code == 422
+    put(core, boot=2, seq=1)  # its report was only late
+    assert core.node_software()[0]["switchable"] is True
+    status(2, 2)
+    assert core.node_software()[0]["switchable"] is True
+    put(core, kind="node.status", remote_settings=True, commands_refused=0)  # a node that gives no run proves nothing
+    assert core.node_software()[0]["switchable"] is True
 
 
 def test_one_switch_waits_at_a_time_and_an_off_ends_it(core, tmp_path):

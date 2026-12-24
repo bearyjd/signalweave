@@ -183,11 +183,12 @@ TARGETS: dict[str, Target] = {
                        "_settled_zone")),
     "software": Target("apps/edge/signalweave_edge/software.py", ("tests/test_node_switch.py",)),
     "software_switch": Target("scripts/pi_install.py", ("tests/test_node_switch.py",),
-                              ("journal", "last_switch", "unfinished", "can_switch", "newest_event", "confirmed_after",
-                               "crashed", "settings_before", "forget_crashes", "try_version", "keep_version", "go_back",
-                               "refuse_switch", "switch_version", "settle")),
+                              ("journal", "last_switch", "unfinished", "can_switch", "on_trial", "newest_event",
+                               "queue_file", "confirmed_after", "version_of", "look", "known", "settings_before",
+                               "undo_settings", "to_undo", "forget_crashes", "try_version", "end_trial", "why_ended",
+                               "keep_version", "go_back", "refuse_switch", "switch_version", "settle")),
     "software_core": Target("apps/core/signalweave_core/service.py", ("tests/test_node_switch.py",),
-                            ("node_software",)),
+                            ("node_software", "_software_said")),
     "software_node": Target("apps/edge/signalweave_edge/node.py", ("tests/test_node_switch.py",), ("_versions",)),
 }
 

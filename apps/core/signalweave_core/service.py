@@ -1445,6 +1445,20 @@ class CoreService:
                 out.add((node, sensor))
         return out
 
+    def _software_said(self, node: str) -> dict[str, Any] | None:
+        """The node's current `node.software`. None if a later run of the node reported about itself without one: it
+        says its versions at each start, so it is installed without --remote-updates now, or with an older version."""
+        event = self._current_report(node, "node.software")
+        status = self._current_report(node)
+        if not event or not status:
+            return event
+        boot, running = (e.get("metadata", {}).get("boot") for e in (event, status))
+        if running is None or boot == running:
+            return event
+        first = self.db.execute("SELECT rowid FROM events WHERE node_id=? AND event_id=?", (node, event["event_id"]))
+        then = self.db.execute("SELECT rowid FROM events WHERE node_id=? AND event_id=?", (node, status["event_id"]))
+        return event if first.fetchone()[0] > then.fetchone()[0] else None
+
     def _current_report(self, node: str, kind: str = "node.status") -> dict[str, Any] | None:
         """The supervisor's current `node.status`, or another `kind` that carries `boot` and `seq` (another of the
         node's sensor ids, a plugin, must not speak for it). Goes by arrival, not timestamp, because the node's clock
@@ -1469,7 +1483,7 @@ class CoreService:
         out, forgotten = [], self.forgotten_nodes()
         for (node,) in self.db.execute("SELECT DISTINCT node_id FROM events ORDER BY node_id").fetchall():
             if node not in forgotten:
-                event = self._current_report(node, "node.software")
+                event = self._software_said(node)
                 said = conforming("node.software", event.get("metadata", {}) if event else {})
                 out.append({"node_id": node, "reported": event["timestamp"] if event else None,
                             **{k: v for k, v in said.items() if k not in ("boot", "seq")},

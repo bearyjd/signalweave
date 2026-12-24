@@ -28,18 +28,27 @@ def installed(tmp_path, monkeypatch):
     (keys / "porch.password").write_text("test-only")
     (keys / "porch.key").write_text("k" * 64)
     (tools / "systemctl").write_text(f"""#!{sys.executable} -I
-import os, signal, sqlite3, sys
+import json, os, signal, sqlite3, subprocess, sys
 from pathlib import Path
 root, here, args = Path({str(home)!r}), Path({str(tmp_path)!r}), sys.argv[2:]
 log = here / "log"
 log.write_text((log.read_text() if log.exists() else "") + " ".join(args) + "\\n")
-running = here / "running"
+running, process, count = here / "running", here / "process", here / "count"
 if args[0] in ("stop", "restart") or args[:2] == ["disable", "--now"] and "edge" in args[2]:
     running.unlink(missing_ok=True)
+    if process.exists():
+        os.kill(int(process.read_text()), signal.SIGKILL)
+        process.unlink()
 if args[0] in ("start", "restart"):
     now = os.readlink(root / "current")[9:]
+    trial = Path(os.environ["XDG_RUNTIME_DIR"]) / "signalweave-porch.trial"
+    if trial.exists() and " ended " not in trial.read_text():  # as `run` does
+        now = json.loads((root / "switch.json").read_text())["to"]
+    count.write_text(str(int(count.read_text()) + 1 if count.exists() else 1))
     running.write_text(now)
     if now not in os.environ.get("BAD", "none"):
+        env = dict(os.environ, PYTHONPATH=f"{{root}}/releases/{{now}}/apps/edge")
+        process.write_text(str(subprocess.Popen(["sleep", "300"], env=env, stdin=-3, stdout=-3, stderr=-3).pid))
         db = sqlite3.connect(root / "spool.db")
         db.execute("CREATE TABLE IF NOT EXISTS spool(seq INTEGER PRIMARY KEY AUTOINCREMENT, sent INTEGER, "
                    "published_at REAL, outcome TEXT)")
@@ -49,8 +58,13 @@ if args[0] in ("start", "restart"):
         running.unlink()
 if args[0] == "is-active":
     print("active" if running.exists() else "activating")
+if args[0] == "show":
+    on = running.exists()
+    print("ActiveState=" + ("active" if on else "activating"))
+    print("InvocationID=" + (count.read_text() if on else ""))
+    print("MainPID=" + (process.read_text() if on else "0"))
 kill = here / "kill"
-if kill.exists():
+if kill.exists() and args[0] != "show":
     left = int(kill.read_text()) - 1
     kill.write_text(str(left))
     if left == 0:
@@ -59,6 +73,8 @@ sys.exit(0 if args[0] != "is-active" or running.exists() else 3)
 """)
     (tools / "systemctl").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    (tmp_path / "run").mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
     monkeypatch.setattr(pi, "probe", lambda: {"linger": True})
     monkeypatch.setattr(pi, "log_lines", lambda *a, **k: "")
     monkeypatch.setattr(pi.time, "sleep", lambda s: None)
@@ -69,11 +85,16 @@ sys.exit(0 if args[0] != "is-active" or running.exists() else 3)
             "--credentials", str(keys), "--release", release, "--python", sys.executable, "--broker", "localhost",
             "--no-check", "--no-wait"])
         return pi.install(args)
-    return tmp_path, home, install
+    yield tmp_path, home, install
+    if (tmp_path / "process").exists():
+        os.kill(int((tmp_path / "process").read_text()), signal.SIGKILL)
 
 
 def switcher(tmp_path, home, **env):
-    """What the second unit runs."""
+    """What the second unit runs, with less patience."""
+    if (home / "switcher.py").exists():
+        text = (home / "switcher.py").read_text()
+        (home / "switcher.py").write_text(text.replace("\nSTEADY_S = 30 ", "\nSTEADY_S = 1 "))
     return subprocess.run([sys.executable, "-I", str(home / "switcher.py"), "switch", "--node", "porch"],
                           env={**os.environ, **env}, capture_output=True, text=True, timeout=300)
 
@@ -145,8 +166,9 @@ def test_a_real_kill_during_a_real_switch(installed, at):
     assert switcher(tmp, home, BAD=NEW if at == 3 else "none").returncode == -signal.SIGKILL
     assert pi.selected(home, "current") in (OLD, NEW)
     assert switcher(tmp, home, BAD=NEW if at == 3 else "none").returncode == 0
-    assert pi.journal(home)["state"] == ("went_back" if at == 3 else "done")
-    assert (tmp / "running").read_text() == pi.selected(home, "current") == (OLD if at == 3 else NEW)
+    # 1: before the new version was started, 2: just after it, 3: on the way back
+    assert pi.journal(home)["state"] == ("done" if at == 2 else "went_back")
+    assert (tmp / "running").read_text() == pi.selected(home, "current") == (NEW if at == 2 else OLD)
 
 
 def test_an_install_that_fails_takes_the_second_unit_back(installed, monkeypatch):

@@ -1956,17 +1956,24 @@ is out of reach for the dashboard, so the change has to undo itself.
 3. *A second user unit carries it out*, `signalweave-switch-<node>`: the node cannot replace itself. The node writes `switch.json` and starts
    that unit, which runs a copy of the working version's own installer. The main unit is unchanged to the byte. The unit has the rights the node's
    account has already, and it runs at each start of the machine to finish what was cut off.
-4. *Each step is written to the disk before it begins*: `asked`, `trying`, `delivered`, `done`, or `returning`, `went_back`. After a kill it goes on from there. A
-   version that is interrupted twice is given up. The link `current` is replaced in one step and always leads to a complete version.
-5. *A version is good once the server has confirmed an event that this version made*, within five minutes by the monotonic clock. The queue numbers its events, so
+4. *While the new version is tried, `current` stays at the one that worked.* That the other is on trial says a small file in the account's directory in memory
+   (`XDG_RUNTIME_DIR`), with the number of this start of the machine. So the way back needs no write to the disk, which can be full or read-only by then: the file
+   is deleted and the unit started again. After a reboot in the middle of it the old version starts by itself. `current` moves only when the new one has proved itself. How far it is, is in
+   `switch.json`: `asked`, `trying`, `delivered`, `done`, or `returning`, `went_back`. After a kill it goes on from there. A version that is
+   interrupted twice is given up, and one that a reboot interrupted at once. An account without such a directory is refused.
+5. *A version is good once the server has confirmed an event that this version made*, within five minutes by the monotonic clock, *and the same process has gone on
+   running for 30 seconds*. That it is the same process, and which version it is, is asked before and after the queue is read. The queue numbers its events, so
    "made since the switch" is a higher number. The plan had the time of the confirmation: a Pi without a clock battery can start with a wrong time,
    and an old confirmation would then have passed for a new one. The number is read after the old version has ended, so what that one still told
-   while it stopped (`last_events`) is below it: the new version sends it, but it proves nothing. If the program stops during that time, the old one comes back at once.
+   while it stopped (`last_events`) is below it: the new version sends it, but it proves nothing. If the program stops during that time, or if the queue is
+   set aside as damaged and its numbers begin again, the old version comes back at once.
 6. *Only between versions that read the same files*: each has a number (`STATE_FORMAT`), raised when a file changes its meaning or an older version would ignore
    a setting that limits what is collected. Others need the terminal, where a person sees what happens.
-7. *Before anything stops*, the files of both versions are checked against their checksum and the new one checks the `edge.toml`. If that fails, nothing changes.
-8. *Settings.* `edge.toml` is not touched. If the new version did not work, `remote.json` is as before, so that a crash does not make a prepared
-   choice fall back; if a person sent a command meanwhile, that one stays. The record of crashes is cleared at each change, or the node would wait up to
+7. *Before each start of the new version* the number of its files, the checksums of both versions and the `edge.toml` are checked, also when the switch goes on after an
+   interruption. If that fails, the old one stays or comes back. The installer that carries it out is checked before the node says "applied", and a switch that has not begun after five
+   minutes is given up.
+8. *Settings.* `edge.toml` is not touched. If the new version did not work, a prepared choice that fell back in the crash is on trial again. Nothing else in `remote.json` is put
+   back, so a sensor that was switched off meanwhile stays off. The record of crashes is cleared at each change, or the node would wait up to
    five minutes before it starts the other version.
 9. *In the API*: admins only, the password again (and a code, with a second step: ADR-0034), audited, and only what the node has reported. Shut to API tokens (ADR-0033). A switch that waits is dropped when an "off" goes ahead of
    it, and is not sent again by itself. "Applied" means that it has begun; how it ended is in the node's next report.
@@ -1977,5 +1984,7 @@ version: it needs a signing key and a source, which is a decision of the owner.
 **Limits.** "It delivers" is all that is checked: a version that counts wrongly passes. A node that cannot reach the server for those five minutes goes back
 although nothing is wrong with the version. So does one with so many waiting events that the first new one is not confirmed in time. During the switch nothing is
 collected for some seconds, and longer if the new version does not start. A damaged queue ends the switch.
+If the disk takes no writes at all, the old version runs, but the journal cannot say so: the dashboard shows "Switching" until there is room again. A kill in the moment between two
+steps can end a switch that nothing was wrong with ("interrupted"); it can be asked for again.
 
 **Cost of reversing.** Low: `--no-remote-updates` on each node, then drop `software.py`, the switch part of the installer, the event and the card.

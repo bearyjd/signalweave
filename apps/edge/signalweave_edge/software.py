@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ from signalweave_events.privacy import RELEASE
 
 log = logging.getLogger("signalweave.edge")
 HERE = "apps/edge/signalweave_edge/software.py"
+GIVE_UP_S = 300.0  # the second unit begins within seconds; one that cannot begin by then never will
 AGAIN_S = 60.0  # how often the second unit is started as long as the switch is not finished
 UNFINISHED = ("asked", "trying", "delivered", "returning")  # as in scripts/pi_install.py, which writes the later ones
 REASONS = ("not_delivered", "not_started", "interrupted", "refused")
@@ -66,6 +68,7 @@ class Software:
         # the version this process is, and not where the link leads now
         self.active = active or Path(__file__).resolve().parents[3].name
         self._nudged: float | None = None
+        self._asked: float | None = None  # since when the second unit has not begun
 
     # -- what is here --------------------------------------------------------
     def _link(self, slot: str) -> str | None:
@@ -126,29 +129,39 @@ class Software:
                 if not self._usable(wanted["to"]):
                     return "unsupported"
                 # the version that works judges the new one, so its installer is kept before anything changes
-                _write(self.root / "switcher.py",
-                       (self.root / "releases" / self.active / "scripts/pi_install.py").read_bytes())
+                works = self.root / "releases" / self.active
+                installer = (works / "scripts/pi_install.py").read_bytes()
+                known = json.loads((works / "runtime.json").read_text())["installer"]
+                if hashlib.sha256(installer).hexdigest() != known:
+                    log.warning("no switch to %s: the installer of the version that runs is damaged", wanted["to"])
+                    return "failed"
+                _write(self.root / "switcher.py", installer)
                 _write(self.root / "switch.json", json.dumps(
                     {"from": self.active, "to": wanted["to"], "seq": seq, "state": "asked"}).encode())
-        except OSError as exc:  # also BlockingIOError
+        except (OSError, ValueError, TypeError, KeyError) as exc:  # also BlockingIOError
             log.warning("a switch to another version cannot begin: %s", type(exc).__name__)
             return "failed"
-        self._nudged = None
+        self._nudged = self._asked = None
         return None
 
     def nudge(self) -> None:
         """Start the second unit if there is a switch to finish, and again now and then in case it was stopped."""
         said = self._journal()
+        if not said or said["state"] != "asked":
+            self._asked = None
         if not said or said["state"] not in UNFINISHED:
             return
+        if said["state"] == "asked":
+            self._asked = self.monotonic() if self._asked is None else self._asked
         if self._nudged is not None and self.monotonic() - self._nudged < AGAIN_S:
             return
         self._nudged = self.monotonic()
-        if not self._start(self.node_id) and said["state"] == "asked":
+        started = self._start(self.node_id)
+        if self._asked is not None and (not started or self.monotonic() - self._asked >= GIVE_UP_S):
             self._give_up()
 
     def _give_up(self) -> None:
-        """Nobody can carry it out, and nothing has changed yet."""
+        """Nobody can carry it out, and nothing has changed yet. The second unit has the lock while it checks."""
         try:
             with self._lock():
                 said = self._journal()
