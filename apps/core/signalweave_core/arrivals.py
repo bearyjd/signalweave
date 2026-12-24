@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, NamedTuple
 
 from signalweave_analytics import arrivals_by_day, local_midnight, visits_by_day
-from signalweave_analytics.metrics import KINDS
+from signalweave_analytics.metrics import KINDS, week_of
 from signalweave_analytics.spans import GAP, Spans, Times, day_periods, hours_of_week, over, reasons_in
 from signalweave_events import format_ts, parse_ts
 
@@ -63,7 +63,7 @@ def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
     weeks: dict[str, date] = {}
     for day in a.daily:
         monday = date.fromisoformat(day) - timedelta(days=date.fromisoformat(day).weekday())
-        weeks.setdefault(_week_name(monday), monday)
+        weeks.setdefault(week_of(monday), monday)
     return {
         **cov.as_json(), "days": by(days),
         "weeks": by([(key, *_week(monday, tz)) for key, monday in weeks.items()]),
@@ -76,11 +76,6 @@ def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
 def _week(monday: date, tz: tzinfo) -> tuple[datetime, datetime]:
     first, last = day_periods([monday.isoformat(), (monday + timedelta(days=6)).isoformat()], tz)
     return first[1], last[2]
-
-
-def _week_name(monday: date) -> str:
-    year, week, _ = monday.isocalendar()
-    return f"{year}-W{week:02d}"
 
 
 # -- reports ----------------------------------------------------------------------------------------------
@@ -105,7 +100,7 @@ def periods(since: date, until: date, by: str, now: datetime, tz: tzinfo) -> lis
         start, end = _week(first, tz) if by == "week" else day_periods([first.isoformat()], tz)[0][1:]
         if start >= now:
             break
-        out.append(Period(_week_name(first) if by == "week" else first.isoformat(), start, end, days))
+        out.append(Period(week_of(first) if by == "week" else first.isoformat(), start, end, days))
         first = days[-1] + DAY
     return out
 
@@ -149,9 +144,9 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
         changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]
         for zone, times, reasons, pending, of_cars in areas:
             lasted, why = times[p.name].seconds(), reasons[p.name]
-            # a visit that goes on past midnight is one of each day, but one of the week
+            # a visit is one of each day on which it was seen, but one of the week
             counts = {column: sum(visits[day.isoformat(), zone, kind] for day in p.days)
-                      - sum(again[day.isoformat(), zone, kind] for day in p.days[1:])
+                      - (again[p.name, zone, kind] if len(p.days) > 1 else 0)
                       for column, kind in COUNTS.items()}
             out.append({
                 "period": p.name, "starts": p.start.astimezone(tz).isoformat(" ", "seconds"),
