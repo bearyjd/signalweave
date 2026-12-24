@@ -48,7 +48,7 @@ Anyone who can sign in can make one, and each download is in the audit log.
   [Architecture](ARCHITECTURE.md).
 - **Choose `site` or `zone` in the column `area` before you add anything up.** The first row of each period is the whole site. A visit through two zones counts in
   both, and one outside every zone only for the site, so the zones do not add up to it.
-- **A week is whole**, whatever days were asked for, and is the sum of its days: a visit that goes on past midnight is one of each day, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
+- **A week is whole**, whatever days were asked for, and counts each visit once. One that goes on past midnight is one of each day, so the days can add up to a little more than the week, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
 - **A later file can differ.** If `may_change` is `yes`, the period is not over or a node may still hold something back. A deletion changes it too.
   `made_utc` says when the file was made.
 - **Download in time.** Events are kept for 90 days unless that was changed. Days from before that stay in the file, with empty numbers and the reason `expired`.

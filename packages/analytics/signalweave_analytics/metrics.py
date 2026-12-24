@@ -100,14 +100,26 @@ def sensor_health(events: Iterable[Ev], now: datetime, stale_after: timedelta = 
                   "reported_state": state.get(sid, "ok")} for sid, t in last.items()}
 
 
-def weekly(daily: dict[str, int]) -> dict[str, int]:
-    """ISO-week totals of a daily series."""
+def weekly(daily: dict[str, int], again: dict[str, int] | None = None) -> dict[str, int]:
+    """ISO-week totals of a daily series. `again`: how many of each day's visits were there the day before too (see
+    `visits_over_midnight`); within a week they count once."""
     out: dict[str, int] = {}
     for day, n in daily.items():
-        year, week, _ = date.fromisoformat(day).isocalendar()
+        year, week, weekday = date.fromisoformat(day).isocalendar()
         key = f"{year}-W{week:02d}"
-        out[key] = out.get(key, 0) + n
+        out[key] = out.get(key, 0) + n - ((again or {}).get(day, 0) if weekday > 1 else 0)
     return out
+
+
+def visits_over_midnight(events: Iterable[Ev], tz: tzinfo = timezone.utc,
+                         event_type: str = "vision.vehicle.entered") -> dict[str, int]:
+    """Of the visits that `arrivals_by_day` counts on a day, those that it counts on the day before as well."""
+    seen: dict[date, set[tuple]] = defaultdict(set)
+    for e in events:
+        if e["event_type"] == event_type and (track := e["metadata"].get("track_id")):
+            seen[local_time(e, tz).date()].add((e.get("node_id"), track))
+    return {day.isoformat(): len(both) for day, there in list(seen.items())
+            if (both := there & seen.get(day - timedelta(1), set()))}
 
 
 def weather_effect(daily: dict[str, int], events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
@@ -184,10 +196,12 @@ def zone_counts(events: Iterable[Ev]) -> dict[str, int]:
 KINDS = ("vehicle", "person", "animal", "package")
 
 
-def visits_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc) -> Counter[tuple[str, str | None, str]]:
+def visits_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc,
+                  again: Counter[tuple[str, str | None, str]] | None = None) -> Counter[tuple[str, str | None, str]]:
     """Visits by (local day, zone, kind), counted as in `arrivals_by_day` and `zone_counts`; the zone None is the whole
     site. A visit through two zones counts once in each and once for the site, so the zones do not add up to it.
-    `events` can be a year of them, read one after the other: in order of time, but for those of about a day."""
+    `events` can be a year of them, read one after the other: in order of time, but for those of about a day.
+    `again` gets, by the same keys, those that were counted on the day before too."""
     seen: dict[date, set[tuple]] = {}
     c: Counter[tuple[str, str | None, str]] = Counter()
     for e in events:
@@ -203,6 +217,10 @@ def visits_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc) -> Counter[tu
             if (key := (*visit, zone, kind)) not in seen[on]:
                 seen[on].add(key)
                 c[day, zone, kind] += 1
+                if again is not None:  # the two days can come in either order
+                    for later in (on, on + timedelta(1)):
+                        if key in seen.get(later, ()) and key in seen.get(later - timedelta(1), ()):
+                            again[later.isoformat(), zone, kind] += 1
     return c
 
 
