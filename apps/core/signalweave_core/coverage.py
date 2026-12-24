@@ -175,7 +175,7 @@ def _read_log(core: CoreService, types: tuple[str, ...], viewer: bool) -> _Log:
     row = core.db.execute("SELECT value FROM settings WHERE key='consents'").fetchone()
     for key, consent in json.loads(row[0]).items() if row else ():
         spans = out.ended.setdefault(named(*key.split("/", 1)), [])
-        if consent["state"] == "expired" and not (spans and spans[-1][1] == LAST):  # its record was pruned
+        if consent["state"] == "expired":  # also if its record was pruned
             spans.append((parse_ts(consent["deadline"]), LAST))
     return out
 
@@ -230,13 +230,13 @@ class _History:
 
     def when(self, test: Callable[[dict], bool | None]) -> tuple[Spans, Spans]:
         """The time in which it is so, and that in which it is not. A change happened between two descriptions, and
-        nobody knows when: that time is in neither."""
+        nobody knows when: that time is in neither. What only one description said is a moment, and not nothing."""
         found: dict[bool | None, list[Span]] = {True: [], False: [], None: []}
         start = self.began
         for after, at, new in self.changes:
             was, now = test(new["was"]), test(new)
             if was != now:
-                if start < after:
+                if start <= after:
                     found[was].append((start, after))
                 start = at
         if start < LAST:
@@ -277,9 +277,9 @@ class _Sensor:
                 near[0].received - near[0].stamp > LIVE or near[1].received - end <= LIVE):
             out.append((near[0].stamp, near[1].stamp))  # it fell between two reports of a backlog, or into its start
         for i, r in enumerate(self.reports):
-            if start <= r.received < end and not start <= r.stamp < end:
-                late = i and r.received - r.stamp > LIVE
-                out.append((self.stamps[i - 1] if late else r.stamp,
+            if start <= r.received < end:
+                late = i and r.received - r.stamp > LIVE  # then what came just before it may be from before `start`
+                out.append((self.stamps[i - 1] if late else r.stamp, r.stamp if start <= r.stamp < end else
                             self.stamps[i + 1] if i + 1 < len(self.stamps) else max(r.stamp, end)))
         return out
 
@@ -292,7 +292,9 @@ class _Sensor:
             before, after = self.around(start)[0], self.around(end)[1]
             start = before if before and start - before <= GAP else start
             end = after if after and after - end <= GAP else end
-        return [(start, end), *(self.received_in(d.start, min(d.end, d.at)) if d.received else ())]
+        # `forget` takes what came from the full second on
+        return [(start, end), *(self.received_in(d.start.replace(microsecond=0), min(d.end, d.at))
+                                if d.received else ())]
 
     def lay_known(self, log: _Log, zone: str | None, viewer: bool, zones: Iterable[tuple[str, str, str]]) -> Spans:
         """The time of which counted events were deleted."""
@@ -794,5 +796,4 @@ class _Reader:
                         add(s, when[0], "zone_not_reported", when[1], name)
                     elif was["zones"][name] != new["zones"][name]:
                         add(s, when[0], "zone_shape", when[1], name)
-        return sorted(out, key=lambda c: (parse_ts(c["at"]), c["node_id"], c["sensor_id"], c["what"], c["zone"] or ""),
-                      reverse=True)
+        return sorted(out, key=lambda c: (parse_ts(c["at"]), c["node_id"], c["sensor_id"], c["what"]), reverse=True)

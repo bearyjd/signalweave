@@ -1366,6 +1366,7 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 - That a node was down for up to 15 minutes before a fault, as long as the fault lasts: only the report that ends it tells whether a new run had begun.
 - After a repeated deletion that no longer finds anything: a deletion that removed nothing is ignored (not for viewers, see 7).
 - That a node was forgotten and came back while an older version of core ran, if both happened before the newer one looked again: its cameras count as expected, and so as missing, in that time.
+- All of what "Forget" deleted, if its range begins between two receipts of one backlog and the last report of that backlog was less than 5 minutes late: then only the range itself reads as deleted.
 - That an event was deleted after a backup, if it was stamped before the backup but arrived after it: once the backup is restored, that time still reads as watched.
 - What was stored before a sweep under a shorter "long" retention, once that setting is long again: the sweep's record does not say whether a fault was among what it took, so that time reads as `expired`.
 - A clock that is wrong for days while single reports seem to come live is judged by the reports of about five days around the period, not by all that are stored. So an hour that was sent late, after such a clock was put right, can read as "not known" when it is asked for alone, and as watched in a longer period. If no report at all came live, all of that camera's reports are read, as for the longest period.
