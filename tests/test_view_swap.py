@@ -1,0 +1,222 @@
+"""Another prepared camera is chosen (ADR-0031) while the view of the former one is checked (ADR-0035): nothing that was
+learned or said of one counts for the other. From the node to core, with made-up pictures and no camera."""
+import json
+from datetime import timedelta
+
+import pytest
+
+np = pytest.importorskip("numpy")
+pytest.importorskip("cv2")
+
+import view_scenes as vs
+from coverage_site import VEHICLES, Site, at
+from signalweave_adapter_vision import camera
+from signalweave_adapter_vision.camera import CameraAdapter
+from signalweave_core import CoreService, advisories, cameras
+from signalweave_core.coverage import Scope, coverage
+from signalweave_edge import config
+from test_sensor_options import T0, Rig
+from test_view_notes import camera as watched_camera
+from test_view_notes import say
+
+HERE, THERE = vs.look(vs.world(1)), vs.look(vs.world(1), 0.1)
+SQUARE = "[[0, 0], [1, 0], [1, 1], [0, 1]]"
+TOML = f"""
+[node]
+id = "porch"
+[privacy]
+masked_zones = []
+[[adapter]]
+type = "camera"
+id = "cam"
+source = "/dev/fake0"
+view_checks = ["blocked", "moved"]
+zones = [{{ name = "path", polygon = {SQUARE} }}]
+[[option]]
+sensor = "cam"
+name = "front"
+type = "camera"
+source = "/dev/fake1"
+view_checks = ["blocked", "moved"]
+masks = [{{ name = "window", polygon = [[0, 0], [0.2, 0], [0.2, 0.4], [0, 0.4]] }}]
+zones = [{{ name = "drive", polygon = {SQUARE} }}]
+[[option]]
+sensor = "cam"
+name = "plain"
+type = "camera"
+source = "/dev/fake2"
+[[option]]
+sensor = "cam"
+name = "simulated"
+type = "sim-vision"
+"""
+
+
+class Cars:
+    def detect(self, frame):
+        return []
+
+
+class Fake(CameraAdapter):
+    """A camera whose pictures are given by hand."""
+
+    def __init__(self, *a):
+        super().__init__(*a, detector=Cars())
+
+    def _advance(self, now):
+        pass
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    registry = config._registry()
+    monkeypatch.setattr(config, "_registry", lambda: {**registry, "camera": Fake})
+    clock = [5000.0]
+    monkeypatch.setattr(camera.time, "monotonic", lambda: clock[0])
+
+    class Both:
+        def __init__(self):
+            self.edge, self.core = Rig(tmp_path, TOML), CoreService(node_rate=0)
+            self.sent = []
+
+        def take(self, events):
+            for e in events:
+                assert self.core.ingest(json.dumps(e), self.edge.now) in ("accepted", "duplicate"), e
+            self.sent += events
+            return events
+
+        def minutes(self, picture, count):
+            for _ in range(count):
+                for _ in range(60):
+                    clock[0] += 1
+                    if isinstance(self.cam, CameraAdapter):
+                        self.cam._process(picture, self.edge.now)
+                self.take(self.edge.tick(60))
+            cameras.update(self.core, self.edge.now)
+            return self.said()
+
+        def choose(self, name):
+            result, reason, out = self.edge.choose("cam", name)
+            assert (result, reason) == ("applied", None)
+            self.at = self.edge.now
+            self.take(out)
+
+        @property
+        def cam(self):
+            return self.edge.sensor("cam")
+
+        def said(self):
+            return [e["metadata"]["view"] for e in self.sent if e["event_type"] == "sensor.view"]
+
+        def notes(self):
+            return coverage(self.core, T0, self.edge.now, self.edge.now, Scope(VEHICLES)).notes
+
+        def taken(self):
+            got = coverage(self.core, T0, self.edge.now, self.edge.now, Scope(VEHICLES)).as_json()
+            return [c for c in got["changes"] if c["what"] == "view_taken"]
+
+        def advised(self):
+            return [a["cause"] for a in advisories.views(self.core, set(), set(), self.edge.now)]
+    b = Both()
+    yield b
+    b.core.close()
+
+
+def test_the_new_camera_learns_anew_and_never_compares_with_the_outline_of_the_former(rig):
+    assert rig.minutes(HERE, 12)[-1] == "ok"
+    former = rig.cam
+    learned = former._view._reference
+    rig.choose("front")
+    assert rig.cam is not former and rig.cam._view._reference is None and former._view._reference is None
+    assert not np.shares_memory(learned.edges, rig.cam._view._sum + 0.0)
+    n = len(rig.said())
+    assert rig.minutes(THERE, 25)[n:] == ["learning", "ok"], "another view is no move"
+    assert [z.name for z in rig.cam.masks] == ["window"]
+    before = rig.cam._view
+    rig.choose("installed")
+    assert rig.cam._view is not before and [z.name for z in rig.cam.masks] == ["window"]
+    n = len(rig.said())
+    assert rig.minutes(HERE, 12)[n:] == ["learning", "ok"]
+    assert rig.taken() == []
+
+
+@pytest.mark.parametrize("to", ["front", "plain", "simulated"])
+def test_a_block_ends_with_the_camera_of_which_it_was_said(rig, to):
+    rig.minutes(HERE, 12)
+    rig.minutes(vs.covered(), 21)
+    assert rig.advised() == ["view_blocked"] and [n.what for n in rig.notes()] == ["blocked"]
+    rig.choose(to)
+    assert rig.advised() == [], "at once"
+    n = len(rig.said())
+    rig.minutes(HERE, 20)
+    assert set(rig.said()[n:]) == ({"learning", "ok"} if to == "front" else set())
+    (note,) = rig.notes()
+    assert note.what == "blocked" and note.end <= rig.at + timedelta(seconds=1), (note.end, rig.at)
+    assert rig.advised() == []
+    rig.choose("installed")
+    assert rig.advised() == [], "back again, it has said nothing yet"
+    n = len(rig.said())
+    rig.minutes(HERE, 12)
+    assert rig.said()[n:] == ["learning", "ok"] and rig.advised() == [] and len(rig.notes()) == 1
+
+
+def test_a_move_of_the_former_camera_is_not_taken_as_right_by_the_new_one(rig):
+    rig.minutes(HERE, 12)
+    assert rig.minutes(THERE, 15)[-1] == "moved" and rig.advised() == ["view_moved"]
+    rig.choose("front")
+    rig.minutes(HERE, 14)
+    assert rig.said()[-1] == "ok" and rig.taken() == [] and rig.advised() == []
+    assert [c["what"] for c in coverage(rig.core, T0, rig.edge.now, rig.edge.now, Scope(VEHICLES)).as_json()["changes"]
+            if c["what"] == "choice"] == ["choice"]
+
+
+def test_zones_of_a_choice_that_are_set_at_the_swap_are_no_word_of_a_person(rig):
+    rig.choose("front")
+    rig.minutes(HERE, 12)
+    rig.take(rig.edge.tick(zones={"porch-cam": [{"name": "gate", "polygon": json.loads(SQUARE)}]}))
+    rig.choose("installed")
+    rig.choose("front")
+    assert [z.name for z in rig.cam.tracker.zones] == ["gate"]
+    assert rig.cam._view._learned == "start" and rig.cam._view._accept is False
+
+
+# -- in core alone -----------------------------------------------------------------------------------------------------
+@pytest.fixture
+def site():
+    s = Site()
+    yield s
+    s.core.close()
+
+
+def offered(site, when, chosen, **kw):
+    for name in ("installed", "front"):
+        site.put("sensor.option", when, {"option": name, "adapter": "camera", "synthetic": False,
+                                         "chosen": name == chosen, "fallback": False}, **kw)
+
+
+def test_the_advisory_goes_by_the_choice_at_the_time_of_the_report(site):
+    watched_camera(site)
+    for h, name in ((22, "front"), (23, "front"), (23.6, "installed")):
+        site.describe(h, "Drive")
+        offered(site, h, name)
+    say(site, 23.5, "blocked", 20)
+    assert not advisories.views(site.core, set(), set(), at(24))
+    say(site, 23.7, "blocked", 0)
+    assert [a["cause"] for a in advisories.views(site.core, set(), set(), at(24))] == ["view_blocked"]
+
+
+def test_an_hourly_list_that_says_the_same_changes_no_advisory(site):
+    watched_camera(site)
+    for h in (22, 23, 23.6):
+        site.describe(h, "Drive")
+        offered(site, h, "front")
+    say(site, 23.5, "moved", 20)
+    assert [a["cause"] for a in advisories.views(site.core, set(), set(), at(24))] == ["view_moved"]
+
+
+def test_a_view_report_is_neither_a_sign_of_life_in_the_list_nor_in_the_strip(site):
+    from signalweave_core.nodecare import _NODE_ONLY
+    from signalweave_core.service import NO_READING, OPERATING_TYPES, SUPERVISOR_TYPES
+    assert "sensor.view" not in SUPERVISOR_TYPES and "sensor.view" not in OPERATING_TYPES
+    assert "'sensor.view'" in NO_READING and "sensor.view" in _NODE_ONLY
+    assert set(_NODE_ONLY) == {*SUPERVISOR_TYPES, "sensor.view"} and all(repr(t) in NO_READING for t in _NODE_ONLY)

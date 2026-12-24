@@ -212,6 +212,7 @@ const NAMES = {
     "seq": "number",
     "session_takeovers": "connections taken over",
     "simulated_only": "simulated events only",
+    "views_only": "only what cameras said of their view",
     "since": "from",
     "source": "source",
     "spool_damaged": "damaged stores replaced",

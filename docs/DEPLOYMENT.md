@@ -855,8 +855,14 @@ an advisory under "Worth a look". No alert or message is sent. The advisory does
   switch it off and on.
 - The times are counted in looks, one a second at most. With under one picture a second ten minutes take longer (20 at one
   picture in 2 seconds).
-- With only one of the two switched on, nothing is said of what the other would find. With only `"moved"`, a covered camera
-  reads as not checked, with no note.
+- With only one of the two switched on, nothing is said of what the other would find. With only `"moved"`, a camera that is
+  covered, or that was turned to a plain view, reads as not checked: no note and no advisory. So switch on both.
+- A viewer, and a token without single events, reads the times of these notes by whole hours of the site's time zone. In a
+  report for a time zone that differs from it by part of an hour, a note can therefore stand beside the next day (or the
+  day before) as well.
+- In an `[[option]]` block (a camera that can be chosen in the dashboard) `view_checks` belongs to that block alone: write it
+  into each. Another choice begins anew: the new camera learns for ten minutes, and nothing that was said of the former
+  one counts for it.
 - After ten errors in a row the check begins anew and learns the view it finds.
 - Not noticed: a move while the node or the camera was off, or just before a restart, because what the camera saw is kept
   in memory only. A restart takes the view it finds as the right one; operators read so under the figures.

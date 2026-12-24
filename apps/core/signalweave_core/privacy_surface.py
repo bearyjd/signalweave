@@ -522,6 +522,9 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
         # what matched is known: an event with that name was there
         named = ({k: redact(v)[:64] for k, v in (("sensor", sensor), ("zone", zone)) if v} if n else
                  recorded_filters(c, since=since, until=until, sensor=sensor, zone=zone))
+        # what a camera said of its view: without it nothing is missing in any count (`coverage._read_log`)
+        views_only = n > 0 and not c.db.execute(
+            f"SELECT 1 FROM events WHERE {where} AND event_type!='sensor.view' LIMIT 1", args).fetchone()
         c.db.execute(f"DELETE FROM events WHERE {where}", args)
         countcheck.drop(c, since=since, until=until, sensor=sensor, zone=zone)
         # presence_withdrawals rows are kept: they hold only a node and an enrolment label, and they are what refuses
@@ -529,6 +532,7 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
         # the record goes in before the one commit: a failed insert undoes the deletion, so nothing is deleted
         # without its record, and the caller is not left with an error for a deletion that happened
         c._audit_row(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
-                                                "sensor": None, "zone": None, **named, "removed": n})
+                                                "sensor": None, "zone": None, **named, "removed": n,
+                                                **({"views_only": True} if views_only else {})})
     c._truncate_wal_after_delete()
     return n

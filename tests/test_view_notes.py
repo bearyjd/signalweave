@@ -511,6 +511,49 @@ def test_forget_takes_it_and_the_notes_of_that_time(site, which):
     assert site.core.sensor_status(at(24))["porch"]["stale"] is False
 
 
+def test_forgetting_only_what_cameras_said_of_their_view_makes_no_time_unknown(site):
+    camera(site)
+    hourly(site, 0, 24, "ok")
+    site.car(20, "Drive")
+    before = site.ask(0, 24, 24.1).as_json()
+    crit = {"since": stamp(2), "until": stamp(8)}
+
+    def forget():
+        n = privacy_surface.forget_count(site.core, **crit)["count"]
+        privacy_surface.forget(site.core, at(24), "admin", expect=n, **crit)
+        said = [d for _, k, d in site.core.audit_log(10) if k == "privacy.forgotten"][-1]
+        return n, json.loads(said) if isinstance(said, str) else said
+    n, record = forget()
+    assert n == record["removed"] == 6 and record["views_only"] is True
+    after = site.ask(0, 24, 24.1).as_json()
+    assert after == before and after["watched_s"] == 24 * 3600
+    listed = site.ask(0, 24, 24.1, types=("sensor.view",), others=True).as_json()
+    assert "deleted" in {g["reason"] for g in listed["gaps"]}, "a list of just these lacks them"
+    assert "views_only" not in forget()[1], "nothing was left"
+    site.car(3, "Drive")
+    say(site, 4, "ok")
+    assert "views_only" not in forget()[1]
+    assert "deleted" in {g["reason"] for g in site.ask(0, 24, 24.1).as_json()["gaps"]}
+
+
+def test_a_forget_of_an_older_version_counts_as_before(site):
+    camera(site)
+    site.core.audit(at(24), "privacy.forgotten", {"by": "admin", "since": stamp(2), "until": stamp(8), "sensor": None,
+                                                  "zone": None, "removed": 6})
+    assert "deleted" in {g["reason"] for g in site.ask(0, 24, 24.1).as_json()["gaps"]}
+
+
+def test_a_note_ends_where_the_camera_was_started_again(site):
+    site.beats(0, 3, started=True)
+    site.describe(0, "Drive")
+    say(site, 2.9, "blocked", 30)
+    site.beats(3.1, 5, started=True)
+    site.look(5)
+    whole = notes(site.ask(0, 5).as_json())
+    assert [n[0][0] for n in whole] == [stamp(2.4)] and whole[0][0][1] <= stamp(3.1)
+    assert not site.ask(3.5, 5).notes, "also if it was started before the time asked for"
+
+
 def test_forget_by_zone_says_that_it_leaves_what_names_no_zone(site):
     blocked_day(site)
     site.car(3, "Drive")
@@ -586,8 +629,15 @@ def test_when_a_view_was_taken_as_right_is_told_by_the_hour_too(site):
     camera(site)
     say(site, 10.4, "moved")
     say(site, 16.7, "ok", 0, "person")
-    (change,) = [c for c in site.ask(5, 24, hours=UTC).as_json()["changes"] if c["what"] == "view_taken"]
-    assert (change["at"], change["after"]) == (stamp(16), stamp(10))
+
+    def taken(a, b):
+        return [(c["at"], c["after"]) for c in site.ask(a, b, 24, hours=UTC).as_json()["changes"]
+                if c["what"] == "view_taken"]
+    assert taken(5, 24) == [(stamp(16), stamp(10))]
+    for m in range(0, 60, 7):  # whichever minute is asked for
+        assert taken(16 + m / 60, 16 + (m + 1) / 60) == [(stamp(16 + m / 60), stamp(10))]
+    assert taken(15, 16) == taken(17, 18) == []
+    assert [c["what"] for c in site.ask(0, 1, 24, hours=UTC).as_json()["changes"]] == ["first_report"]
 
 
 # -- old and new ------------------------------------------------------------------------------------------------------

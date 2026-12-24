@@ -286,10 +286,11 @@ def capped_retention(event_type: str, wanted: str) -> str:
 
 # records about the install itself, not about what a sensor collects: they are kept (and read by monitoring) after a
 # consent ends, and a deletion by sensor or range leaves them (ADR-0022). Not `sensor.view`: it is made from
-# the picture, and tells when a light was switched on (ADR-0035)
-# What the supervisor of a node says, also for a sensor that is dead: it proves nothing about the sensor.
+# the picture, and tells when a light was switched on (ADR-0035).
+# SUPERVISOR_TYPES: what the supervisor of a node says, also for a sensor that is dead: it proves nothing about it.
 SUPERVISOR_TYPES = ("sensor.adapter", "sensor.zones", "sensor.option", "node.command", "node.status")
 OPERATING_TYPES = ("sensor.health", *SUPERVISOR_TYPES)
+# nor does what a camera says of its view: only its health and what it saw do
 NO_READING = f"event_type NOT IN ({', '.join(repr(t) for t in (*SUPERVISOR_TYPES, 'sensor.view'))})"
 
 
@@ -1324,6 +1325,14 @@ class CoreService:
                 lasted = timedelta(seconds=min(max(says["for_s"] or 0, 0), 1e6))
                 out.append(ViewReport(parse_ts(ts), says["view"], lasted, says["learned"]))
         return out
+
+    def starts(self, node: str, sensor: str, since: datetime, until: datetime, *, synthetic: bool) -> list[datetime]:
+        """When this sensor said that it had just been started, in a time that is short: it reads each report."""
+        return [parse_ts(ts) for ts, body in self.db.execute(
+            "SELECT ts, body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
+            f"AND synthetic={int(synthetic)} AND ts>=? AND ts<=?",
+            (node, sensor, sort_key(format_ts(since)), sort_key(format_ts(until))))
+            if conforming("sensor.health", json.loads(body)["metadata"])["started"]]
 
     def rain_observations(self, since: str, synthetic: bool | None = None) -> list[dict[str, Any]]:
         """Only the rain flag of each weather observation, shaped like the event so `weather_effect`

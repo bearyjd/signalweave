@@ -342,6 +342,23 @@ def _each(core: Any, node: str, which: Any, change: Any) -> None:
         _put(core, state)
 
 
+def swapped(core: Any, node: str, sensor: str, since: str) -> bool:
+    """Whether something else was in this sensor's place after `since` than at that time: another choice (ADR-0031), or
+    a simulated one for a real one. By the descriptions themselves, because the list takes them a minute later."""
+    was: dict[str, tuple] = {}  # by the stamp of the description
+    for ts, kind, simulated, body in core.db.execute(
+            "SELECT ts, event_type, synthetic, body FROM events WHERE node_id=? AND sensor_id=? AND ts>=? "
+            "AND event_type IN ('sensor.adapter', 'sensor.option') ORDER BY ts, rowid",
+            (node, sensor, format_ts(parse_ts(since) - 2 * timedelta(hours=1))[:19])):
+        name = was.get(ts, (INSTALLED,))[0]
+        if kind == "sensor.option":
+            meta = conforming(kind, json.loads(body)["metadata"])
+            name = meta["option"] if meta["chosen"] else name
+        was[ts] = name, bool(simulated)
+    before = [what for ts, what in was.items() if parse_ts(ts) <= parse_ts(since)]
+    return bool(before) and any(what != before[-1] for ts, what in was.items() if parse_ts(ts) > parse_ts(since))
+
+
 # -- what an admin does -------------------------------------------------------------------------------
 def remove(core: Any, node: str, sensor: str, at: datetime | None, now: datetime, actor: str,
            wall: datetime | None = None) -> datetime:

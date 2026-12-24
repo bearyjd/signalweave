@@ -183,20 +183,20 @@ VIEW_ITEMS = {"blocked": ("view_blocked", VIEW_BLOCKED), "moved": ("view_moved",
 
 def views(core: Any, quiet: set[str], resting: set[tuple[str, str]], now: datetime) -> list[dict[str, Any]]:
     """`resting`: the sensors in maintenance."""
-    newest: dict[tuple[str, str], tuple[str, str, str]] = {}
+    newest: dict[tuple[str, str], tuple[str, str, str, str]] = {}
     for node, sensor, ts, came, body in core.db.execute(
             "SELECT node_id, sensor_id, ts, received_at, body FROM events WHERE event_type='sensor.view' AND ts>=? "
             "ORDER BY rowid", (format_ts(now - SPEAKS)[:19],)):
         # the last one that was sent, not the last that came; none was sent after it came, whatever its clock said
         sent = min(ts, came, key=parse_ts)
         if (node, sensor) not in newest or parse_ts(sent) >= parse_ts(newest[node, sensor][0]):
-            newest[node, sensor] = sent, came, body
+            newest[node, sensor] = sent, came, body, ts
     if not newest:
         return []
     listed = (cameras.load(core) or {"cameras": []})["cameras"]
     gone = {(e["node"], e["sensor"]) for e in listed if e["expected"][-1][1]}
     out = []
-    for (node, sensor), (_, came, body) in sorted(newest.items()):
+    for (node, sensor), (_, came, body, ts) in sorted(newest.items()):
         view = conforming("sensor.view", json.loads(body)["metadata"])["view"]
         if view not in VIEW_ITEMS or node in quiet or (node, sensor) in resting or cameras.named(node, sensor) in gone \
                 or now - parse_ts(came) > SPEAKS:
@@ -205,6 +205,8 @@ def views(core: Any, quiet: set[str], resting: set[tuple[str, str]], now: dateti
             "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
             "ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
         if not health or json.loads(health[0])["metadata"].get("state") not in HEALTHY:
+            continue
+        if cameras.swapped(core, node, sensor, ts):  # it was said of the camera that was there before
             continue
         cause, said = VIEW_ITEMS[view]
         out.append(_item(node, cause, *said, experimental=True) | {
