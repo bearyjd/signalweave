@@ -124,7 +124,7 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
     Settings of the old block are dropped, because they belonged to another adapter type. A camera's zones and privacy
     masks are kept, and so is a GPS's `position`: nobody would miss them until it was too late.
     A GPS that was simulated until now sends no position unless `settings` ask for it. One that is real already goes on
-    as before, also if its block does not say (from before 2026-12-25)."""
+    as before, also if its block does not say (written by an older version)."""
     if kind not in _registry():
         raise FirstRunError(f"unknown adapter type; known: {', '.join(sorted(_registry()))}")
     if kind == "isolated":
@@ -208,6 +208,12 @@ def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None
     if options(text, sensor_id):  # a choice made in the dashboard counts only for the very same settings: change them
         had = next((a for a in tomllib.loads(text).get("adapter", []) if a.get("id") == sensor_id), {}).get("revision")
         settings = {**settings, "revision": (had if type(had) is int else 0) + 1}
+    if kind == "gpsd" and "position" not in settings and any(
+            o.get("type") == "gpsd" and o.get("position") is True for o in options(text, sensor_id)) and not any(
+            s["id"] == sensor_id and s["type"] == "gpsd" for s in sensors(text)):
+        # which choice is in use is not written here, and neither answer may be given without a word
+        raise FirstRunError(f"a choice that is prepared for {sensor_id} sends where it is. Say whether this one is to: "
+                            "add --set position=true or --set position=false")
     out = switch(text, sensor_id, kind, settings)
     tmp = _private(path, ".check", out)
     try:
@@ -428,10 +434,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{a.sensor_id} is now {a.adapter_type}. Restart the node to apply it (old file: {path}.bak).")
             if a.adapter_type == "gpsd":
                 gps = next(s for s in tomllib.loads(path.read_text())["adapter"] if s.get("id") == a.sensor_id)
-                print("Its readings say where it is, and the server stores that. To end it, add --set position=false."
+                print("With a fix, its readings say where it is. To end that, add --set position=false."
                       if gps.get("position", True) else
-                      "Its new readings do not say where it is (older ones that still wait to be sent may). To send that "
-                      "too, add --set position=true.")
+                      "Its new readings do not say where it is (older ones that still wait to be sent may). To "
+                      "send that too, add --set position=true.")
         elif a.cmd == "offer":
             name = offer(path, a.sensor_id, a.adapter_type, a.name, dict(parse_setting(s) for s in a.set))
             print(f"{name} can be chosen for {a.sensor_id} in the dashboard once the node was restarted "

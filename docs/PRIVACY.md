@@ -10,7 +10,7 @@ before the capability is enabled.
 | Vehicle/person/animal events (zone, random per-visit track id, category, colour, direction, dwell) | Activity statistics | sensitive | 90d | No plates, faces or embeddings are computed. |
 | Latest camera frame (optional) | Operator preview | sensitive | overwritten continuously | Masked before writing. People outside masks are visible. |
 | Band power, occupancy; coarse spectrum | RF environment | public | 90d; 7d | IQ samples never leave the adapter. |
-| GPS fix, clock offset | Location and time quality | sensitive | 90d | Exact coordinates only if they were asked for (`position = true`), or if the GPS was set up before 2026-12-25 or by hand without that setting. Viewers do not see them. |
+| GPS fix, clock offset | Location and time quality | sensitive | 90d | Exact coordinates only if they were asked for (`position = true`), or if the GPS was set up by an older version or by hand, without that setting. Viewers do not see them. |
 | Enrolled device presence (label, home/away) | Household presence | sensitive | 7d, erased on withdrawal | Only enrolled devices; consent recorded. |
 | Enrollment file (label, keyed hash, consent note) | Matching | sensitive | until withdrawn | The hash key sits in the same file: anyone who can read it can test guesses. |
 | Detection sidecar (optional, beside the preview frame): boxes of the latest detections with a class, and coarse start/stop/stand-still counts on a 16x12 grid (experimental) | Zone editor overlay and suggested zones | sensitive | overwritten with each frame, removed when the camera closes; counts only in the adapter's memory, 72 h | Operators only, through the guarded preview route; boxes touching a mask are left out; no id, image or path (ADR-0021). |

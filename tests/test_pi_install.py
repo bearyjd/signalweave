@@ -416,7 +416,7 @@ def test_a_sensor_whose_device_does_not_answer_is_not_a_success(installer, monke
     assert code == pi.NOT_YET == 3 and "does not work yet" in said and "adapter sample-gps failed: Connection" in said
     assert "new readings do not say where it is" in said
     code, said = sensor("use", "gps", "gpsd", "--set", f"port={closed_port()}", "--set", "position=true")
-    assert "readings say where it is, and the server stores that" in said and "Restart the node" not in said
+    assert "With a fix, its readings say where it is" in said and "Restart the node" not in said
     code, said = sensor("use", "cam", "sim-vision")  # another sensor's trouble is told, and is not this one's
     assert code == 0 and "no fault of this sensor" in said and "adapter sample-gps failed" in said
     assert sensor("list")[0] == 0

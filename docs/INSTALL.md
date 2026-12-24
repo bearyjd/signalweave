@@ -208,8 +208,8 @@ python3 scripts/pi_deploy.py sensor use gps gpsd --host user@192.168.1.60
 ```
 
 **This does not send where the Pi is, if the GPS was simulated until now.** Only the fix, its time, the time quality and the number of
-satellites are sent. A GPS that was real already goes on as it was, with or without the place. The command says which it is. A node with a
-version from before 2026-12-25 does send the place: update it first. If you need the place as well, ask for it:
+satellites are sent. A GPS that is real in `edge.toml` already goes on as it was, with or without the place. The command says which it is.
+If it says nothing about the place, the node has an older version, which sends it: update the node first. If you need the place as well, ask for it:
 
 ```sh
 python3 scripts/pi_deploy.py sensor use gps gpsd --set position=true --host user@192.168.1.60
@@ -221,7 +221,8 @@ Then the node sends its exact latitude and longitude once a minute. The server k
 still wait on the node are sent as they are.
 
 The setting stays when you update the node or switch this sensor again. A GPS whose block in
-`edge.toml` does not say sends its coordinates: that is so for one from before 2026-12-25, and for a block written by hand. A version from
+`edge.toml` does not say sends its coordinates: that is so for one that an older version
+set up, and for a block written by hand. A version from
 before 2026-12-24 does not know the setting: after a `rollback` to one, coordinates are sent again.
 
 ### Radio (bladeRF, receive only)

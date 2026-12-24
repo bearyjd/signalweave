@@ -224,7 +224,7 @@ def test_a_value_that_the_sensor_refuses_is_not_saved(tmp_path, capsys):
         assert firstrun.main(["--config", str(path), *words]) == 1
         assert "true or false" in capsys.readouterr().err and path.read_bytes() == before
     assert firstrun.main(["--config", str(path), "use", "gps", "gpsd", "--set", "position=false"]) == 0
-    for on, said in (("false", "new readings do not say where it is"), ("true", "readings say where it is")):
+    for on, said in (("false", "new readings do not say where it is"), ("true", "its readings say where it is")):
         assert firstrun.main(["--config", str(path), "use", "gps", "gpsd", "--set", f"position={on}"]) == 0
         assert said in capsys.readouterr().out
 
@@ -294,6 +294,24 @@ def test_a_real_gps_sends_its_place_only_on_demand_and_one_that_was_real_before_
     assert "position" not in gps()
     firstrun.use(path, "gps", "gpsd", {})
     assert gps()["position"] is False
+
+
+def test_a_place_that_a_prepared_choice_sends_is_neither_ended_nor_taken_over_without_a_word(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "n1")
+    firstrun.offer(path, "gps", "gpsd", "roof", {"position": True})
+    before = path.read_bytes()
+    with pytest.raises(firstrun.FirstRunError, match="position=true or --set position=false"):
+        firstrun.use(path, "gps", "gpsd", {"port": 1})
+    assert path.read_bytes() == before
+    for wanted in (False, True):
+        path.write_bytes(before)
+        firstrun.use(path, "gps", "gpsd", {"port": 1, "position": wanted})
+        firstrun.use(path, "gps", "gpsd", {"port": 2})  # it is real now, and goes on as it is
+        gps = next(a for a in tomllib.loads(path.read_text())["adapter"] if a["id"] == "gps")
+        assert gps["position"] is wanted and gps["port"] == 2
+    path.write_bytes(before)
+    firstrun.use(path, "gps", "sim-gps", {})
 
 
 def test_a_camera_keeps_its_masks_when_it_is_switched(tmp_path):
