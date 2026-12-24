@@ -360,6 +360,21 @@ def test_a_fault_that_is_still_reported_leaves_a_past_day_settled(site):
     assert "failed" in day["reasons"] and not day["may_change"]
 
 
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_silent_camera_leaves_the_rows_of_other_zones_settled(site, viewer):
+    site.running(DAY + 6, "Drive", sensor="drive")
+    site.describe(DAY + 6, "Drive", sensor="drive")
+    site.beats(0, 12)
+    site.describe(0, "Porch")
+    site.describe(12, "Porch")
+    site.health(12.1, "failed")
+    site.look(DAY + 6)
+    zones = (("n1", "drive", "Drive"), ("n1", "porch", "Porch")) if viewer else None
+    rows = {row["zone"]: row for row in ask(site, 0, 1, DAY + 6, zones=zones)}
+    assert {zone: row["may_change"] for zone, row in rows.items()} == {None: True, "Drive": False, "Porch": True}
+    assert rows["Drive"]["state"] == "watched"
+
+
 def test_a_late_backlog_changes_the_file(site):
     site.beats(0, 12)
     site.describe(0)

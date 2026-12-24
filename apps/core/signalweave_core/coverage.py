@@ -16,7 +16,7 @@ from collections.abc import Callable, Hashable, Iterable, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from functools import cached_property
+from functools import cache, cached_property
 from typing import Any, NamedTuple
 
 from signalweave_analytics.spans import (
@@ -336,7 +336,7 @@ class Coverage:
     may_change: bool
     to_list: tuple[str, ...]  # the zones that a list by zone names, also if nothing was counted in them
     _zone_names: tuple[str, ...] | None
-    _of_zone: Callable[[str], list[SiteStretch]]
+    _of_zone: Callable[[str], tuple[list[SiteStretch], Spans]]
     pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
 
     def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
@@ -353,11 +353,15 @@ class Coverage:
     @cached_property
     def zones(self) -> dict[str, list[SiteStretch]] | None:
         """The same as `site` for each zone that a camera names or named; None for a viewer."""
-        return None if self._zone_names is None else {zone: self._of_zone(zone) for zone in self._zone_names}
+        return None if self._zone_names is None else {zone: self.of_zone(zone) for zone in self._zone_names}
 
     def of_zone(self, zone: str) -> list[SiteStretch]:
         """The same as `site` for one zone. For a viewer it is that of the cameras which show them the zone now."""
-        return self._of_zone(zone)
+        return self._of_zone(zone)[0]
+
+    def pending_in(self, zone: str | None) -> Spans:
+        """`pending` for the cameras of one zone; None: for all."""
+        return self.pending if zone is None else self._of_zone(zone)[1]
 
     @cached_property
     def times(self) -> Times:
@@ -437,7 +441,8 @@ def _together(answers: Sequence[Coverage]) -> Coverage:
         first.since, first.until, first.now, combine_totals([c.site for c in answers], first.since, first.until),
         sensors, sorted(rows("changes"), key=lambda c: parse_ts(c["at"]), reverse=True), rows("losses"),
         newest(*(c.known_from for c in answers)), max(c.counted_from for c in answers),
-        newest(*(c.changes_from for c in answers)), any(c.may_change for c in answers), (), None, lambda name: [])
+        newest(*(c.changes_from for c in answers)), any(c.may_change for c in answers), (), None,
+        lambda name: ([], Spans()))
 
 
 class _Reader:
@@ -687,8 +692,9 @@ class _Reader:
             return True
         return bool(self._history(key, entry).when(lambda setup: zone in setup["zones"])[0].spans)
 
-    def _of_zone(self, name: str) -> list[SiteStretch]:
-        """The total of one zone. Which simulated cameras stand in differs from zone to zone."""
+    def _of_zone(self, name: str) -> tuple[list[SiteStretch], Spans]:
+        """The total of one zone, and what its cameras may hold back. Which simulated cameras stand in differs from zone
+        to zone."""
         def may_stand_in(e: dict) -> bool:
             key = e["node"], e["sensor"]
             if not e["simulated"] or not self._named_by_filter(key) or not self._may_cover(key, e, name):
@@ -696,9 +702,15 @@ class _Reader:
             return any(a < b for a, b in self._expected_in(e).clipped(self.since, self.until))
 
         if self.scope.synthetic is None and any(map(may_stand_in, (self.listed or {"cameras": []})["cameras"])):
-            return _Reader(self.core, self.since, self.until, self.now, replace(self.scope, zone=name),
-                           self.shared).read().site
-        return self._site(name)[0]
+            one = _Reader(self.core, self.since, self.until, self.now, replace(self.scope, zone=name),
+                          self.shared).read()
+            return one.site, one.pending
+        site, parts = self._site(name)
+        # if no camera names it, any may have sent what was counted there
+        return site, self._pending(self.found[key] for key in parts or self.found)
+
+    def _pending(self, sensors: Iterable[_Sensor]) -> Spans:
+        return Spans(x for s in sensors for x in self._unsettled(s))
 
     # -- one sensor, one zone or all ------------------------------------------------------------------------
     def _stretches(self, s: _Sensor, zone: str | None) -> list[Stretch]:
@@ -799,7 +811,7 @@ class _Reader:
             self._changes_from(there),
             any(map(self._unsettled, there.values())),
             tuple(sorted(shown)) if names is None else names, names,
-            self._of_zone, Spans(x for s in there.values() for x in self._unsettled(s)))
+            cache(self._of_zone), self._pending(there.values()))
 
     def _unsettled(self, s: _Sensor) -> list[Span]:
         """The time at the end of the period of which the node may still hold reports back."""

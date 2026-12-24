@@ -2368,8 +2368,12 @@ def report_left_waiting(page, tab, signed_out: list[bool]) -> None:
     page.click("#logout")
     settle_list(page, leaving, 1)
     held[2].fulfill(status=200, content_type="text/csv", body="period,zone\r\n2026-01-05,Secret\r\n")
+    page.click("#logout")  # an impatient second click
+    button.click(force=True)
     page.wait_for_timeout(500)
     check("report: nothing is saved once somebody signs out", not files, len(files))
+    check("report: nothing more is asked for once somebody signs out", len(held) == 3 and len(leaving) == 1,
+          (len(held), len(leaving)))
     leaving[0].continue_()
     page.unroute("**/api/logout")
     page.unroute("**/api/report**")

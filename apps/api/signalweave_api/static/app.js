@@ -13,6 +13,7 @@ const svg = (tag, attrs) => {
   return n;
 };
 let me = null, tab = "Overview", timer = null, poll = null;
+let leaving = false;  // from the click on "Sign out" until the sign-in form is up: nothing more is asked for
 let session = 0, shown = 0;  // bumped at each sign-out and each tab shown, so older work can tell it is stale
 
 // Times are shown in the site's time zone, or in UTC if the viewer asks for it (a choice kept in the address).
@@ -39,6 +40,7 @@ function refusal(r, body) {
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
 async function api(path, { as, ...options } = {}) {
+  if (leaving && path !== "/api/logout") throw new SignedOut();
   const mine = session, asked = performance.now();
   try {
     const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
@@ -1659,6 +1661,7 @@ function forget(keepAddress) {
 // a reload returns to it; whoever signs in as someone else gets another number, and the address is then not followed.
 function showLogin(keepAddress = false) {
   session += 1;
+  leaving = false;
   shown += 1;  // a view still loading must not start its refresh timer
   clearInterval(timer);
   clearTimeout(poll);
@@ -1692,7 +1695,9 @@ $("#login").onsubmit = async (ev) => {
   finally { button.disabled = false; }
 };
 $("#logout").onclick = async () => {
+  if (leaving) return;
   let failed = false;
+  leaving = true;
   session += 1;  // from here on nothing that is still under way is shown or saved: the next person may be at the screen
   try {
     // the time limit is for a server that never answers: the page must not stay filled while it hangs
