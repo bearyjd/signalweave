@@ -16,7 +16,7 @@ COLUMNS = ("time_utc", "time_local", "event_type", "node_id", "sensor_id", "zone
 REPORT_COLUMNS = (
     "period", "starts", "ends", "timezone", "ended", "area", "zone", "data", "vehicles", "people", "animals",
     "packages", "state", "length_s", "watched_s", "not_watched_s", "unknown_s", "some_s", "reasons", "setup_changes",
-    "may_change", "figures", "made_utc")
+    "may_change", "figures", "made_utc", "view_notes")
 # A spreadsheet takes a cell that starts with one of these for a formula (the wide forms too, in some locales), and may
 # skip blanks and control characters in front of it.
 FORMULA = tuple("=+-@\uff1d\uff0b\uff0d\uff20")
@@ -30,7 +30,8 @@ def cell(value: Any) -> Any:
 
 
 def coverage_rows(told: dict[str, Any], filters: dict[str, Any], tz: tzinfo) -> list[dict[str, Any]]:
-    """What a file can begin with: one row for the period, then its gaps and the changes of the setup, oldest first
+    """What a file can begin with: one row for the period, then its gaps, the notes about the
+    cameras' view and the changes of the setup, oldest first
     (ADR-0029). They are no events. `told`: `Coverage.as_json` with every gap."""
     def row(at: str, kind: str, metadata: dict[str, Any], node: str | None = None, sensor: str | None = None,
             zone: str | None = None) -> dict[str, Any]:
@@ -44,6 +45,10 @@ def coverage_rows(told: dict[str, Any], filters: dict[str, Any], tz: tzinfo) -> 
         for s in gap["sensors"] or [{"node_id": None, "sensor_id": None}]:
             out.append(row(gap["from"], "gap", {"until": gap["to"], "state": gap["state"], "reason": gap["reason"]},
                            s["node_id"], s["sensor_id"]))
+    for note in reversed(told["notes"]):
+        for s in note["sensors"]:
+            out.append(row(note["from"], "note", {"until": note["to"], "what": note["what"]}, s["node_id"],
+                           s["sensor_id"]))
     return out + [row(c["at"], "change", {"what": c["what"], "after": c["after"]}, c["node_id"], c["sensor_id"],
                       c["zone"]) for c in reversed(told["changes"])]
 

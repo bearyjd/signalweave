@@ -37,6 +37,7 @@ from signalweave_analytics import (
     rain_by_day,
     rain_totals,
     unusual_bands,
+    view_lines,
     weather_effect_by_day,
     weekly,
     wet_days,
@@ -485,10 +486,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
             period = [parse_ts(out["window"][edge]) for edge in ("start", "end")]
             counts = c.synthetic_counts(a["since"], zones=zones)
+            watched = coverage(c, *period, a["now"], seen.scope)
+            out["lines"] += view_lines(watched.notes, z)
             return {"source": source, **limited(who),
                     "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
-                    "experimental": True, "needs_detector": nd, **out,
-                    "coverage": coverage(c, *period, a["now"], seen.scope).as_json()}
+                    "experimental": True, "needs_detector": nd, **out, "coverage": watched.as_json()}
 
     def progress_of(c: CoreService, a: dict, z: ZoneInfo, syn: bool | None) -> dict:
         return learning_progress(daily=a["seen"].daily, skip=a["seen"].skip, baseline=baseline(a, z),
@@ -705,10 +707,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention). A viewer is
         not given the advisories made from what only operators may read, nor since when a node or the server has a
         problem (`first_seen` is null): that tells when a status report came."""
-        out = attention_report(c, allowed(c, who)["zones"])
+        zones = allowed(c, who)["zones"]
+        out = attention_report(c, zones)
         if who["role"] == "viewer":
             out["nodes"] = without_node_times(out["nodes"])
-            out["advisories"] = [a for a in out["advisories"] if a["cause"] not in advisories.OPERATOR_ONLY]
+            out["advisories"] = advisories.for_viewer(out["advisories"], zones)
         return out
 
     @app.get("/api/rf/baseline")

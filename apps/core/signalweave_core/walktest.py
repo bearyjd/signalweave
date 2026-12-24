@@ -54,6 +54,10 @@ NOT_WATCHED = "Not known: the camera was not reporting."
 NOT_WATCHED_FIX = ("Nothing can be said about this zone, because no working camera is known for the time of the walk.",
                    "Look at the camera under Needs attention. Once it reports, wait 10 minutes and run the test again.")
 REDRAWN = "This zone was changed around the time of the test: run it again."
+# What the camera said of its own view (ADR-0035), by the word of the note.
+VIEW_NOTES = {"dark": "It was too dark for the camera to see.", "blocked": "The view of the camera looked blocked.",
+              "moved": "The camera looked at another place than before.",
+              "other_view": "The view of the camera looked different than before."}
 # An event stamped earlier than the start by more than this is a replay (a spool flush after a reconnect), not the walk.
 MAX_LAG_S = 120
 
@@ -147,29 +151,30 @@ class WalkTests:
         except (ValueError, TypeError):
             return False
 
-    def _watched(self, t: dict, end: datetime, now: datetime) -> tuple[bool, set[str]]:
-        """Whether the camera is known to have watched for any part of the test, and the zones whose shape changed
-        between a report from before its end and one from after its start."""
+    def _watched(self, t: dict, end: datetime, now: datetime) -> tuple[bool, set[str], set[str]]:
+        """Whether the camera is known to have watched for any part of the test, the zones whose shape changed
+        between a report from before its end and one from after its start, and what was wrong with its view."""
         start, end = parse_ts(t["started"]), min(end, now)
         # a little more than the test, which may have begun this moment
         seen = coverage(self.core, start - timedelta(minutes=1), now, now,
                         Scope(("vision.",), sensors=((t["node"], t["sensor"]),)))
         changed = {c["zone"] for c in seen.changes if c["what"] == "zone_shape"
                    and parse_ts(c["at"]) > start and parse_ts(c["after"]) < end}
+        views = {n.what for n in seen.notes if n.start < max(end, start + timedelta(seconds=1)) and n.end > start}
         if end <= start:  # it began this moment: what the camera is doing now
-            return seen.state_now == "watched", changed
-        return bool(seen.over([("test", start, end)])["test"].watched), changed
+            return seen.state_now == "watched", changed, views
+        return bool(seen.over([("test", start, end)])["test"].watched), changed, views
 
     def _one(self, t: dict, names: list[str], now: datetime) -> dict[str, Any]:
         age = self._age_of(t, now)
         over = self._over(t, now)
         counts: dict[str, int] = dict.fromkeys(names, 0)
         simulated = False
-        watched, changed = True, set()
+        watched, changed, views = True, set(), set()
         if names:
             start = parse_ts(t["started"])
             end = start + timedelta(seconds=WALK_SECONDS)
-            watched, changed = self._watched(t, parse_ts(t["stopped"]) if t["stopped"] else end, now)
+            watched, changed, views = self._watched(t, parse_ts(t["stopped"]) if t["stopped"] else end, now)
             oldest = start - timedelta(seconds=MAX_LAG_S)
             sql = ("SELECT zone, received_at, synthetic, ts FROM events WHERE rowid>? AND node_id=? AND sensor_id=? "
                    "AND substr(event_type, 1, 7)='vision.' AND zone IS NOT NULL")
@@ -196,4 +201,5 @@ class WalkTests:
             zones.append(row)
         return {"node_id": t["node"], "sensor_id": t["sensor"], "state": "finished" if over else "running",
                 "started": t["started"], "by": t["by"], "seconds_left": 0 if over else max(0, int(WALK_SECONDS - age)),
-                "zones": zones, "simulated": simulated, "note": NOTE, "experimental": True}
+                "zones": zones, "simulated": simulated, "view": [VIEW_NOTES[what] for what in sorted(views)],
+                "note": NOTE, "experimental": True}

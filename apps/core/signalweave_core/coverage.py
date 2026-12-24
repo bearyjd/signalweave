@@ -22,18 +22,22 @@ from typing import Any, NamedTuple
 from signalweave_analytics.spans import (
     GAP,
     NOT_WATCHED,
+    REACHES,
     RULE,
+    SPEAKS,
     UNKNOWN,
     Report,
     SiteStretch,
     Spans,
     Stretch,
     Times,
+    ViewReport,
     combine,
     combine_totals,
     joined,
     lay_over,
     left_out,
+    noted,
     over,
     replay,
     unwatched,
@@ -78,6 +82,14 @@ class Scope:
     synthetic: bool | None = None  # only simulated, only real, or both
     viewer_zones: tuple[tuple[str, str, str], ...] | None = None  # as `allowed()` has them; None: operator or admin
     any_kind: bool = False  # a camera that can tell people, animals or packages watches, also if it can tell no vehicle
+
+
+class Note(NamedTuple):
+    """That the view of these cameras was not as it should be, in time that was watched (ADR-0035)."""
+    start: datetime
+    end: datetime
+    what: str
+    sensors: tuple[Key, ...]
 
 
 class Gap(NamedTuple):
@@ -339,8 +351,9 @@ class Coverage:
     may_change: bool
     to_list: tuple[str, ...]  # the zones that a list by zone names, also if nothing was counted in them
     _zone_names: tuple[str, ...] | None
-    _of_zone: Callable[[str], tuple[list[SiteStretch], Spans]]
+    _of_zone: Callable[[str], tuple[list[SiteStretch], Spans, list[Note]]]
     pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
+    notes: list[Note] = field(default_factory=list)  # newest first; they change no state and no time
     no_vehicles: bool = False  # with `any_kind`: a camera of these can tell no vehicle, for some of the time
 
     def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
@@ -366,6 +379,10 @@ class Coverage:
     def pending_in(self, zone: str | None) -> Spans:
         """`pending` for the cameras of one zone; None: for all."""
         return self.pending if zone is None else self._of_zone(zone)[1]
+
+    def notes_in(self, zone: str | None) -> list[Note]:
+        """`notes` for the cameras of one zone; None: for all."""
+        return self.notes if zone is None else self._of_zone(zone)[2]
 
     @cached_property
     def times(self) -> Times:
@@ -401,14 +418,17 @@ class Coverage:
             t = times(over(stretches, [("all", self.since, self.until)])["all"])
             del t["some_s"]
             rows.append({**sensor(key), **t})
-        gaps = self.gaps if limit is None else self.gaps[:limit]
+        gaps, notes = (rows_[:limit] for rows_ in (self.gaps, self.notes))
         return {"since": format_ts(self.since), "until": format_ts(self.until), **times(self.times),
                 "now": self.state_now, "may_change": self.may_change,
                 "known_from": self.known_from and format_ts(self.known_from),
                 "changes_from": self.changes_from and format_ts(self.changes_from),
                 "gaps": [{"from": format_ts(g.start), "to": format_ts(g.end), "state": g.state, "reason": g.reason,
                           "sensors": [sensor(key) for key in g.sensors]} for g in gaps],
-                "gaps_more": len(self.gaps) - len(gaps), "sensors": rows, "changes": self.changes,
+                "gaps_more": len(self.gaps) - len(gaps),
+                "notes": [{"from": format_ts(n.start), "to": format_ts(n.end), "what": n.what,
+                           "sensors": [sensor(key) for key in n.sensors]} for n in notes],
+                "notes_more": len(self.notes) - len(notes), "sensors": rows, "changes": self.changes,
                 "losses": self.losses, "rule": RULE}
 
 
@@ -422,6 +442,18 @@ def coverage(core: CoreService, since: datetime, until: datetime, now: datetime,
         shared: dict = {}  # what is the same for each is read once: 20 rules may need 20 scopes
         return _together([_Reader(core, since, max(since, min(until, now)), now, one, shared).read()
                           for one in (scope, *more)])
+
+
+def _notes(found: Iterable[tuple[Key, str, datetime, datetime]]) -> list[Note]:
+    """Newest first. Cameras with the same note share one; what touches or overlaps is one."""
+    each: dict[tuple[Key, str], list[Span]] = {}
+    for key, what, a, b in found:
+        each.setdefault((key, what), []).append((a, b))
+    same: dict[tuple[datetime, datetime, str], list[Key]] = {}
+    for (key, what), spans in each.items():
+        for a, b in Spans(spans).spans:
+            same.setdefault((a, b, what), []).append(key)
+    return [Note(*when, tuple(sorted(same[when]))) for when in sorted(same, reverse=True)]
 
 
 def _together(answers: Sequence[Coverage]) -> Coverage:
@@ -446,7 +478,8 @@ def _together(answers: Sequence[Coverage]) -> Coverage:
         sensors, sorted(rows("changes"), key=lambda c: parse_ts(c["at"]), reverse=True), rows("losses"),
         newest(*(c.known_from for c in answers)), max(c.counted_from for c in answers),
         newest(*(c.changes_from for c in answers)), any(c.may_change for c in answers), (), None,
-        lambda name: ([], Spans()))
+        lambda name: ([], Spans(), []),
+        notes=_notes((key, n.what, n.start, n.end) for c in answers for n in c.notes for key in n.sensors))
 
 
 class _Reader:
@@ -712,9 +745,9 @@ class _Reader:
             return True
         return bool(self._history(key, entry).when(lambda setup: zone in setup["zones"])[0].spans)
 
-    def _of_zone(self, name: str) -> tuple[list[SiteStretch], Spans]:
-        """The total of one zone, and what its cameras may hold back. Which simulated cameras stand in differs from zone
-        to zone."""
+    def _of_zone(self, name: str) -> tuple[list[SiteStretch], Spans, list[Note]]:
+        """The total of one zone, what its cameras may hold back, and the notes about their view. Which simulated
+        cameras stand in differs from zone to zone."""
         def may_stand_in(e: dict) -> bool:
             key = e["node"], e["sensor"]
             if not e["simulated"] or not self._named_by_filter(key) or not self._may_cover(key, e, name):
@@ -724,13 +757,44 @@ class _Reader:
         if self.scope.synthetic is None and any(map(may_stand_in, (self.listed or {"cameras": []})["cameras"])):
             one = _Reader(self.core, self.since, self.until, self.now, replace(self.scope, zone=name),
                           self.shared).read()
-            return one.site, one.pending
+            return one.site, one.pending, one.notes
         site, parts = self._site(name)
         # if no camera names it, any may have sent what was counted there
-        return site, self._pending(self.found[key] for key in parts or self.found)
+        return site, self._pending(self.found[key] for key in parts or self.found), self._noted(parts)
 
     def _pending(self, sensors: Iterable[_Sensor]) -> Spans:
         return Spans(x for s in sensors for x in self._unsettled(s))
+
+    # -- what they said of their view ------------------------------------------------------------------------
+    def _views(self, key: Key) -> list[ViewReport]:
+        simulated = self.found[key].simulated
+        return self._once(("views", key, simulated), lambda: self.core.view_reports(
+            *self.names[key], self.since - SPEAKS, self.until + REACHES, synthetic=simulated)
+            if key in self.names else [])
+
+    def _noted(self, parts: dict[Key, list[Stretch]]) -> list[Note]:
+        """Only of time that was watched. A viewer is told of the cameras that show them a zone, and of no other: that
+        another one is there, or that something was in front of it, is not theirs to know."""
+        if self.viewer:
+            shown = {named(n, s) for n, s, _ in self.scope.viewer_zones}
+            parts = {key: stretches for key, stretches in parts.items() if key in shown}
+        return _notes((key, what, a, b) for key, stretches in parts.items() if (views := self._views(key))
+                      for what, spans in noted(views, Spans((s.start, s.end) for s in stretches if s.some)).items()
+                      for a, b in spans)
+
+    def _views_taken(self, s: _Sensor) -> Iterable[tuple[datetime, datetime]]:
+        """(when, the last report before) of each time that a camera which had been moved took the view it had as the
+        right one: a person said so, or the node was started again."""
+        for r in self._views(s.key):
+            if not (r.learned and self.since <= r.stamp < self.until) or any(
+                    t.reason == "clock" and t.start <= r.stamp < t.end for t in s.said):
+                continue
+            # an hour apart, so this goes back for days in which it was dark, blocked or learning
+            before = self.core.view_reports(*self.names[s.key], r.stamp - 7 * DAY, r.stamp, synthetic=s.simulated)
+            last = next((b for b in reversed(before)
+                         if b.stamp < r.stamp and b.view in ("ok", "moved", "other_view")), None)
+            if last and last.view != "ok":
+                yield r.stamp, last.stamp
 
     # -- one sensor, one zone or all ------------------------------------------------------------------------
     def _stretches(self, s: _Sensor, zone: str | None) -> list[Stretch]:
@@ -835,7 +899,7 @@ class _Reader:
             self._changes_from(there),
             any(map(self._unsettled, there.values())),
             tuple(sorted(shown)) if names is None else names, names,
-            cache(self._of_zone), self._pending(there.values()), self.no_vehicles)
+            cache(self._of_zone), self._pending(there.values()), self._noted(parts), self.no_vehicles)
 
     def _unsettled(self, s: _Sensor) -> list[Span]:
         """The time at the end of the period of which the node may still hold reports back."""
@@ -867,6 +931,8 @@ class _Reader:
                 add(s, format_ts(start), "returned" if i else "first_report")
                 if end < LAST:
                     add(s, format_ts(end), "removed")
+            for stamp, before in self._views_taken(s) if s.entry and not self.viewer else ():
+                add(s, format_ts(stamp), "view_taken", format_ts(before))
             for _, _, new in s.history.changes if s.history and not self.viewer else ():
                 was, when = new["was"], (new["at"], new["after"])
                 if any(was[k] != new[k] for k in ("vision_events", "vehicle_events")):

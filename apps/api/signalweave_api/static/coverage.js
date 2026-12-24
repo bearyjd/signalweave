@@ -50,7 +50,7 @@ function coverageTimes({ zone, now }) {
 
 // Its name; with its node if two have the same.
 function sensorNames(c) {
-  const all = [...c.sensors, ...c.gaps.flatMap((g) => g.sensors)];
+  const all = [...c.sensors, ...[...c.gaps, ...(c.notes ?? [])].flatMap((g) => g.sensors)];
   const twice = (s) => all.some((o) => o.sensor_id === s.sensor_id && o.node_id !== s.node_id);
   return (s) => (twice(s) ? `${s.sensor_id} on ${s.node_id}` : s.sensor_id);
 }
@@ -121,9 +121,29 @@ function covered(gaps) {
 }
 const edge = (c, g) => g.reason === "expired" && g.from === c.since && length(g) <= 3600 && c.length_s > 2 * 86400;
 
+// What a camera said of its own view (ADR-0035): beside the figure, whatever was watched, because it changes no count.
+const VIEWS = {
+  dark: (who, when) => `It was too dark for ${who} to see ${when}.`,
+  blocked: (who, when) => `The view of ${who} looked blocked ${when}. Counts from then may be wrong.`,
+  moved: (who, when) => `${who} looked at another place than before ${when}. Counts from then may be wrong.`,
+  other_view: (who, when) => `The view of ${who} looked different than before ${when}. Counts from then may be wrong.`,
+};
+function sayViews(c, at) {
+  const { span } = coverageTimes(at), name = sensorNames(c), groups = new Map(), more = c.notes_more ?? 0;
+  for (const n of c.notes ?? []) if (Object.hasOwn(VIEWS, n.what)) groups.set(n.what, [...(groups.get(n.what) ?? []), n]);
+  const out = [...groups].map(([what, notes]) => {
+    const sensors = [...new Map(notes.flatMap((n) => n.sensors).map((s) => [`${s.node_id}/${s.sensor_id}`, s])).values()];
+    return VIEWS[what](sensorsSaid(sensors, name), notes.length === 1 ? span(notes[0])
+      : `${more ? "at least " : ""}${notes.length} times, the last time ${span(notes[0])}`);
+  });
+  return more ? [...out, `${more} earlier note${more === 1 ? " is" : "s are"} not listed here.`] : out;
+}
+
 // The sentences that stand beside a figure. `cameras`: false where the figure is not made from cameras alone.
 function sayCoverage(c, at, cameras = true) {
-  if (!c || !c.length_s) return [];
+  return !c || !c.length_s ? [] : [...sayWatched(c, at, cameras), ...sayViews(c, at)];
+}
+function sayWatched(c, at, cameras) {
   const lost = lossesOf(c), out = [];
   if (c.state === "watched") return [lost ? `No gap over 15 minutes known, but ${lost}. ${HIGHER}` : "No gap over 15 minutes known."];
   // the time before there was a camera is told on its own: it is no failure of one
@@ -206,6 +226,7 @@ const CHANGES = {
   zone_shape: (s, t, z) => `The zone ${z} was redrawn on ${t}. Counts before and after are not comparable.`,
   zone_not_reported: (s, t, z) => `The zone ${z} of ${s} is no longer reported since ${t}.`,
   detector: (s, t) => `What ${s} can detect changed on ${t}. Counts before and after are not comparable.`,
+  view_taken: (s, t) => `${s} took the view it had on ${t} as the right one, after it had looked different. Counts before and after are not comparable.`,
   software: (s, t) => `The software of ${s} changed on ${t}. Counts before and after may differ.`,
 };
 // The newest changes to the cameras. A viewer's answer holds only when a camera came or went.

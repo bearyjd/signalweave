@@ -20,7 +20,7 @@ HEARD_LATELY = timedelta(minutes=10)  # two heartbeats
 STATES = ("ok", "degraded", "failed", "disabled", "silent", "unknown")
 _WORSE = {"unknown": 0, "ok": 1, "disabled": 2, "degraded": 3, "failed": 4}
 _QUIET_WHEN = ("degraded", "failed")  # an edge reports these once and then says nothing more about the sensor
-_NODE_ONLY = ("sensor.adapter", "sensor.zones", "node.status", "node.command")  # the same list as `sensor_status`
+_NODE_ONLY = ("sensor.adapter", "sensor.zones", "sensor.view", "node.status", "node.command")  # as in `sensor_status`
 
 
 def _cell_of(at: str, start: datetime) -> int:

@@ -172,6 +172,19 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, site: Sequence[
             "unusual": unusual, "gaps": gaps, "rule": f"{RULE} {LEFT_OUT_RULE}", "lines": lines}
 
 
+VIEW_SAYS = {"dark": "too dark", "blocked": "blocked", "moved": "moved", "other_view": "not as before"}
+
+
+def view_lines(notes: Sequence[Any], tz: tzinfo, most: int = 3) -> list[str]:
+    """`notes`: `Coverage.notes`, newest first. One line, or none."""
+    if not notes:
+        return []
+    said = [f"{', '.join('/'.join(key) for key in n.sensors)} {VIEW_SAYS[n.what]} from {moment(n.start, tz)} to "
+            f"{moment(n.end, tz)}" for n in notes[:most]]
+    more = f"; and {len(notes) - most} more" if len(notes) > most else ""
+    return [f"Views that may not have been right, so that counts may be wrong: {'; '.join(said)}{more}."]
+
+
 NOT_MEASURED = ("not measured: the camera reports motion only, so no arrivals are counted. "
                 + DETECTOR_COMMAND)
 

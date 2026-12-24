@@ -15,7 +15,7 @@ from signalweave_events import format_ts, make_event
 UTC = timezone.utc
 NOW = datetime(2026, 3, 11, 12, 0, tzinfo=UTC)
 SQUARE = [0.1, 0.1, 0.9, 0.1, 0.9, 0.9]
-HIDDEN = ("presence.", "sensor.zones", "sensor.adapter", "node.command", "node.status")
+HIDDEN = ("presence.", "sensor.zones", "sensor.adapter", "sensor.view", "node.command", "node.status")
 RULE = {"kind": "activity", "type": "vision.vehicle.entered", "zone": None, "days": [0, 1, 2, 3, 4, 5, 6],
         "start": 0, "end": 0, "source": "all", "cooldown": 30, "enabled": True}
 SYSTEM = {"kind": "system", "level": "all", "cooldown": 30, "enabled": True}

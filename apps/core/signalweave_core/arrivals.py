@@ -141,11 +141,11 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
     for zone in (None, *sorted({*cov.to_list, *(zone for _, zone, _ in visits if zone)})):
         site = cov.site if zone is None else cov.of_zone(zone)
         areas.append((zone, over(site, spans), reasons_in(site, spans), cov.pending_in(zone),
-                      over(cars.site if zone is None else cars.of_zone(zone), spans)))
+                      over(cars.site if zone is None else cars.of_zone(zone), spans), cov.notes_in(zone)))
     out = []
     for p in asked:
         changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]
-        for zone, times, reasons, pending, of_cars in areas:
+        for zone, times, reasons, pending, of_cars, notes in areas:
             lasted, why = times[p.name].seconds(), reasons[p.name]
             counts = {column: sum(visits[day.isoformat(), zone, kind] for day in p.days)
                       for column, kind in COUNTS.items()}
@@ -160,5 +160,6 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
                 # what a node saw in the last minutes, or while it was not heard, may still come
                 # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
                 "may_change": now - p.end < GAP or "not_heard" in why or pending.hits(p.start, p.end),
-                "figures": "all" if viewer_zones is None else "limited"})
+                "figures": "all" if viewer_zones is None else "limited",
+                "view_notes": sorted({n.what for n in notes if n.start < p.end and n.end > p.start})})
     return out
