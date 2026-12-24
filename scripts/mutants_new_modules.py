@@ -387,11 +387,11 @@ EQUIVALENT: dict[str, str] = {
         "the row and the audit record are one transaction: the order is not visible",
     "countcheck:CountChecks.delete.remove:swap:checks.remove(check)#1":
         "the row and the audit record are one transaction: the order is not visible",
-    "countcheck:CountChecks.tidy.expire:cmp:parse_ts(c['started']) > now#1":
-        "one that started now is not old, so it never gets here",
     "countcheck:CountChecks._settle:ret:return False#1": "None is as false as False to the caller",
     "countcheck:CountChecks._judged:const:1#1":
         "nothing before the start is judged but the first 5 seconds: any lead above that does",
+    "countcheck:CountChecks._due:ret:return False#1": "None is as false as False to both callers",
+    "countcheck:CountChecks._judged:const:0#1": "any number that is not below -3 seconds says that there is no report",
     "countcheck:_redrawn:const:64#1": "a zone name is at most 32 characters (ZONE), so the cut never applies",
     "restart_guard:RestartGuard._ok:ret:return False#1": "None (the mutant's value) is as falsy as False",
     "nodecare:<module>:const:4#1": "failed is already the highest rank: 5 keeps the order",

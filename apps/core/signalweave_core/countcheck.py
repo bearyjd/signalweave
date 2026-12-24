@@ -16,8 +16,10 @@ A check goes through these states:
 
 Time bases: the page measures the time since the start with a clock that only runs forward, and core stamps the start.
 Core believes the page only while its own clock says the same (`SLACK_S`): not after the phone slept, not in a request
-that was held up, and not after core's clock was set. The camera's events have the node's clock. It is not corrected,
-because an offset cannot be told from a delay of the delivery; if it is out by more than `CLOCK_S`, there is no result.
+that was held up, and not after core's clock was set; if that is set back, the check is void (`seen`), as the age of its
+taps is not known any more. The camera's events have the node's clock. It is not corrected, because an offset cannot be
+told from a delay of the delivery. There is a result only if a health report came within `CLOCK_S` of its stamp both
+shortly before the check and shortly after it (`CLOCK_NEAR`).
 """
 from __future__ import annotations
 
@@ -34,7 +36,6 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES, redact
 
 from . import cameras
-from .attention import _age
 from .coverage import Scope, coverage
 from .service import sort_key
 
@@ -50,8 +51,11 @@ LOST_S = 120
 SLACK_S = 2.0
 CLOCK_S = 3.0
 CLOCK_NEAR = timedelta(minutes=10)
-# After the end: a description of the camera is several events, and is read once it is a minute old (`cameras.update`).
+# So long after a report from after the end came. A node sends in order, but offers what core could not store again
+# after 30 s; and a description of the camera is read once it is a minute old (`cameras.update`).
 SETTLE_S = 90
+BACK_S = 15.0  # further back than this is a clock that was set: a process may wait for the lock with an earlier time
+SEEN_S = 300  # how often the clock is noted while a check waits
 GIVE_UP_S = 23 * 3600  # so that no tap is a day old, also with the time until the next look
 TRACK_BACK = timedelta(days=1)  # how far back one that comes again is looked for
 MAX_OPEN = 16
@@ -102,7 +106,8 @@ def _ended(check: dict[str, Any], now: datetime) -> datetime | None:
     if check["ended"]:
         return parse_ts(check["ended"])
     started, contact = parse_ts(check["started"]), parse_ts(check["contact"])
-    if _age(now, contact, stored=True) < LOST_S and _age(now, started, stored=True) < MAX_SECONDS + GRACE_S:
+    if (-BACK_S <= (now - contact).total_seconds() < LOST_S
+            and (now - started).total_seconds() < MAX_SECONDS + GRACE_S):
         return None
     return min(contact, started + timedelta(seconds=MAX_SECONDS))
 
@@ -169,11 +174,12 @@ class CountChecks:
 
     # -- while it runs -----------------------------------------------------------------------------------
     def start(self, node: str, sensor: str, zone: str, kind: str, now: datetime, actor: str) -> dict[str, str]:
-        """`contact`: the last time the page and core agreed on. `taps`: number -> milliseconds since the start, or None
-        once undone, so that a request that comes late cannot bring it back."""
+        """`contact`: the last time the page and core agreed on. `seen`: the latest time that core's clock is known to
+        have shown. `taps`: number -> milliseconds since the start, or None once undone, so that a request that comes
+        late cannot bring it back."""
         check = {"id": secrets.token_hex(6), "node": node, "sensor": sensor, "zone": zone, "kind": kind, "by": actor,
                  "simulated": _simulated(self.core, node, sensor), "started": format_ts(now), "contact": format_ts(now),
-                 "ended": None, "taps": {}}
+                 "seen": format_ts(now), "ended": None, "taps": {}}
 
         def add(checks: list[dict[str, Any]]) -> None:
             opened = [c for c in checks if "taps" in c]
@@ -231,7 +237,7 @@ class CountChecks:
         check["taps"] = {**taps, **check["taps"], **dict.fromkeys(undo)}  # the first word on a tap counts
         if len(_live(check)) > MAX_TAPS:
             raise ValueError(f"a check has at most {MAX_TAPS} taps")
-        check["contact"] = format_ts(now)
+        check["contact"] = check["seen"] = format_ts(now)
         return True
 
     @staticmethod
@@ -253,7 +259,16 @@ class CountChecks:
         standard = self.core.retention.days["standard"] * 86400
 
         def late(c: dict[str, Any]) -> bool:
-            return "taps" in c and _age(now, parse_ts(c["started"]), stored=True) >= GIVE_UP_S
+            return "taps" in c and (now - parse_ts(c["started"])).total_seconds() >= GIVE_UP_S
+
+        def past(c: dict[str, Any]) -> float:  # how far the clock is past the last note of it
+            return (now - parse_ts(c["seen"])).total_seconds()
+
+        def set_back(c: dict[str, Any]) -> bool:  # how old its taps are is not known any more
+            return "taps" in c and past(c) < -BACK_S
+
+        def unseen(c: dict[str, Any]) -> bool:
+            return "taps" in c and past(c) >= SEEN_S
 
         def lapsed(c: dict[str, Any]) -> bool:  # contact was lost: from now on it has an end, also for `drop`
             return not c["ended"] and _over(c, now)
@@ -264,16 +279,20 @@ class CountChecks:
         def expire(checks: list[dict[str, Any]]) -> bool:
             for c in filter(lapsed, checks):
                 c["ended"] = format_ts(_ended(c, now))
-            for c in filter(late, checks):
-                ahead = parse_ts(c["started"]) > now  # core's clock was set back: how old it is, is not known
-                self._fix(c, parse_ts(c["ended"]), "clock" if ahead else "no_report")
-            fixed = sorted((c for c in checks if "taps" not in c), key=lambda c: parse_ts(c["ended"]), reverse=True)
-            kept = [c["id"] for c in fixed[:MAX_RESULTS] if not expired(c)]
-            checks[:] = [c for c in checks if "taps" in c or c["id"] in kept]
+            for c in checks:
+                if set_back(c):
+                    self._fix(c, parse_ts(c["ended"]), "clock")
+                elif late(c):
+                    self._fix(c, parse_ts(c["ended"]), "no_report")
+                elif unseen(c):
+                    c["seen"] = format_ts(now)
+            checks[:] = [c for c in checks if not expired(c)]
+            _trim(checks)
             return True
 
         checks = _load(self.core)
-        gone = any(late(c) or lapsed(c) or expired(c) for c in checks) and self._change(expire)
+        gone = any(late(c) or lapsed(c) or expired(c) or set_back(c) or unseen(c)
+                   for c in checks) and self._change(expire)
         due = [c["id"] for c in checks if self._due(c, now)]
         if due:
             cameras.update(self.core, now)  # so that a zone which was redrawn meanwhile is known to be
@@ -286,12 +305,21 @@ class CountChecks:
             self.core._truncate_wal_after_delete()
 
     def _due(self, check: dict[str, Any], now: datetime) -> bool:
-        """All that the camera counted has come: a node sends in order, and a later health report is here."""
-        end = _ended(check, now) if "taps" in check else None
-        return end is not None and (now - end).total_seconds() >= SETTLE_S and self.db.execute(
-            "SELECT 1 FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? AND synthetic=? "
-            "AND ts>? LIMIT 1", (check["node"], check["sensor"], int(check["simulated"]),
-                                 _ts(end + timedelta(seconds=AFTER_S)))).fetchone() is not None
+        """All that the camera counted has come: a health report from after the end has been here for `SETTLE_S`. One
+        that was long on its way does not vouch for the clock: the next ones are waited for while they would."""
+        if "taps" not in check or not _over(check, now):
+            return False
+        end = _ended(check, now)
+        came = [delay for delay, at in self._delays(check, end + timedelta(seconds=AFTER_S), now)
+                if (now - at).total_seconds() >= SETTLE_S]
+        return bool(came) and (min(came) <= CLOCK_S or now - end >= CLOCK_NEAR + timedelta(seconds=SETTLE_S))
+
+    def _delays(self, check: dict[str, Any], since: datetime, until: datetime) -> list[tuple[float, datetime]]:
+        """(seconds from the stamp to the receipt, the receipt) of the camera's health reports stamped after `since`."""
+        return [((parse_ts(came) - parse_ts(ts)).total_seconds(), parse_ts(came)) for ts, came in self.db.execute(
+            "SELECT ts, received_at FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
+            "AND synthetic=? AND ts>? AND ts<=?", (check["node"], check["sensor"], int(check["simulated"]), _ts(since),
+                                                   _ts(until)))]
 
     def _settle(self, checks: list[dict[str, Any]], check_id: str, now: datetime) -> bool:
         check = next((c for c in checks if c["id"] == check_id), None)
@@ -299,22 +327,23 @@ class CountChecks:
             return False
         end = _ended(check, now)
         self._fix(check, end, *self._judged(check, end, now))
+        _trim(checks)
         return True
 
     @staticmethod
     def _fix(check: dict[str, Any], end: datetime, reason: str | None, totals: dict[str, Any] | None = None) -> None:
         """The taps go, for good."""
         passes = _passes(check)
-        del check["taps"], check["contact"]
+        del check["taps"], check["contact"], check["seen"]
         check.update(ended=format_ts(end), reason=reason, passes=passes, rule=RULE_VERSION, **(totals or {}))
 
     def _judged(self, check: dict[str, Any], end: datetime, now: datetime) -> tuple[str | None, dict[str, Any] | None]:
         """(why there is no result, else None; the totals)"""
-        start, mine = parse_ts(check["started"]), (check["node"], check["sensor"], int(check["simulated"]))
-        delays = [(parse_ts(came) - parse_ts(ts)).total_seconds() for ts, came in self.db.execute(
-            "SELECT ts, received_at FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
-            "AND synthetic=? AND ts>=? AND ts<=?", (*mine, _ts(start - CLOCK_NEAR), _ts(end + CLOCK_NEAR)))]
-        if delays and abs(min(delays)) > CLOCK_S:
+        start = parse_ts(check["started"])
+        # the quickest report on each side: one alone would not show that the clock was set during the check
+        before, after, during = ([delay for delay, _ in self._delays(check, a, b)] for a, b in (
+            (start - CLOCK_NEAR, start), (end, end + CLOCK_NEAR), (start, end)))
+        if any(abs(min(side)) > CLOCK_S for side in (before, after) if side) or min(during, default=0) < -CLOCK_S:
             return "clock", None
         # a little more than the check, as for the walk test; up to now, for a change that was reported after it
         seen = coverage(self.core, start - timedelta(minutes=1), now, now, Scope(
@@ -330,9 +359,12 @@ class CountChecks:
         tally = judge([at / 1000 for at in _live(check)], map(seconds, self._counted(check, start, end)), seconds(end),
                       [(seconds(s.start), seconds(s.end)) for s in missing])
         watched = seen.over([("check", start, end)])["check"].watched.total_seconds()
-        if tally.passes == tally.not_judged and (tally.passes or not watched and end > start):
+        nothing = tally.passes == tally.not_judged and not tally.false  # a false count is said all the same
+        if nothing and (tally.passes or not watched and end > start):
             reasons = {why for s in missing if s.start < end and s.end > start for _, _, why in s.missing}
             return ("deleted" if "deleted" in reasons else "not_watched"), None
+        if not (before and after):
+            return "clock", None  # it could not be checked
         return None, {"hits": tally.hits, "misses": tally.misses, "false": tally.false, "close": tally.close,
                       "not_judged": tally.not_judged, "range": of_hundred(tally.hits, tally.hits + tally.misses),
                       "watched_s": int(watched)}
@@ -376,6 +408,13 @@ class CountChecks:
 
 def _ts(at: datetime) -> str:
     return sort_key(format_ts(at))
+
+
+def _trim(checks: list[dict[str, Any]]) -> None:
+    """Only the newest results are kept."""
+    fixed = sorted((c for c in checks if "taps" not in c), key=lambda c: parse_ts(c["ended"]), reverse=True)
+    for c in fixed[MAX_RESULTS:]:
+        checks.remove(c)
 
 
 def _simulated(core: Any, node: str, sensor: str) -> bool:

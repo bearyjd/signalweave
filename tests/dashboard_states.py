@@ -1328,6 +1328,43 @@ def count(browser, url: str, db: str, python: str, shots: str | None) -> None:
     check("count: over a slow connection nothing is started", page.locator(".tally").count() == 0
           and all(c["state"] != "running" for c in get(page, "api/countchecks")["checks"]))
 
+    # the same, and the request that takes it back is never answered
+    held = []
+    page.route("**/api/countchecks", lambda r: (page.wait_for_timeout(2300) if r.request.method == "POST" else None,
+                                                r.continue_()))
+    page.route("**/api/countchecks/*", lambda r: held.append(r) if r.request.method == "DELETE" else r.fallback())
+    page.tap("#countstart")
+    try:
+        page.wait_for_function("() => /too slow/.test(document.querySelector('#countmsg').textContent)", timeout=12000)
+    except Exception:  # noqa: BLE001 - the check below says what it was
+        pass
+    check("count: a server that goes silent after the start does not keep the page waiting", held
+          and "too slow" in text(page, "#countmsg") and page.locator("#countstart").is_enabled()
+          and page.evaluate("() => !countHides('/api/alerts')"), text(page, "#countmsg"))
+    page.unroute("**/api/countchecks")
+    page.unroute("**/api/countchecks/*")
+    for c in get(page, "api/countchecks")["checks"]:
+        page.request.delete(f"{url}/api/countchecks/{c['id']}", headers={"x-signalweave": "1"})
+    page.reload()
+    page.wait_for_selector("#countplace option", state="attached")
+
+    begin()
+    page.tap(".tallytap")
+    tapped(1)
+    page.wait_for_timeout(500)
+    stops: list = []
+    page.route("**/api/countchecks/*/stop", lambda r: stops.append(r))
+    page.tap(".tallyrow button:text-is('Stop')")
+    came(page, stops)
+    page.wait_for_timeout(2500)
+    page.evaluate("""() => { Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange")); delete document.hidden; }""")
+    came(page, stops, 2)
+    ends = [r.request.post_data_json.get("end_ms") for r in stops]
+    check("count: leaving the page after Stop does not move the end", ends[0] is not None and ends[0] == ends[1], ends)
+    stops[1].continue_()
+    page.unroute("**/api/countchecks/*/stop")
+
     begin()
     page.request.post(f"{url}/api/logout", headers={"x-signalweave": "1"})  # signed out in another tab
     page.wait_for_selector("#login:not([hidden])", timeout=15000)

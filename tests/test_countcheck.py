@@ -425,12 +425,19 @@ def test_it_waits_for_a_report_that_the_camera_made_after_all_it_could_have_coun
     tally(site, [100], 1200)
     end = START + 20 * M
     report(site, end - M)
-    person(site, 101, came=end + 40 * M)
     site.health(end + 10 * S)
-    assert settled(site, end + 5 * M)[0]["state"] == "settling"
-    site.health(end + 10 * S + timedelta(milliseconds=1))
-    assert settled(site, end + 89 * S)[0]["state"] == "settling"
-    assert settled(site, end + 90 * S)[0]["state"] == "done"
+    assert settled(site, end + 11 * S)[0]["state"] == "settling"
+    came = end + 13 * S
+    site.health(end + 10 * S + timedelta(milliseconds=1), came=came)
+    assert settled(site, came + 89 * S)[0]["state"] == "settling"
+    assert settled(site, came + 90 * S)[0]["state"] == "done"
+
+
+def test_the_last_report_before_that_is_not_enough(site):
+    tally(site, [100], 1200)
+    report(site, START + 19 * M)
+    site.health(START + 20 * M + 10 * S)
+    assert settled(site, START + 25 * M)[0]["state"] == "settling"
 
 
 def test_a_report_of_another_sensor_or_of_a_simulator_does_not_do(site):
@@ -444,12 +451,65 @@ def test_a_report_of_another_sensor_or_of_a_simulator_does_not_do(site):
 def test_a_backlog_that_comes_later_is_compared_all_the_same(site):
     tally(site, [100, 200])
     report(site, START + M)  # then the node was cut off
+    back = START + 24 * M
+    person(site, 101, came=back)
+    site.beats(START + 6 * M - 7 * S, back - M, came=back)
+    assert settled(site, back + 2 * M)[0]["state"] == "settling", "nothing vouches for the node's clock yet"
+    site.health(back + 4 * M)
+    [got] = settled(site, back + 6 * M)
+    assert (got["state"], got["hits"], got["misses"], got["not_judged"]) == ("done", 1, 1, 0)
+
+
+def test_a_node_that_was_cut_off_for_long_after_the_end_gives_no_result(site):
+    """Its clock may have been put right when it was back."""
+    tally(site, [100, 200])
+    report(site, START + M)
     back = START + 40 * M
     person(site, 101, came=back)
-    site.beats(START + 6 * M - 7 * S, START + 35 * M, came=back)
-    assert settled(site, back)[0]["state"] == "done"
-    [got] = settled(site, back + 2 * M)
-    assert (got["state"], got["hits"], got["misses"], got["not_judged"]) == ("done", 1, 1, 0)
+    site.beats(START + 6 * M - 7 * S, back - M, came=back)
+    site.health(back + 4 * M)
+    [got] = settled(site, back + 6 * M)
+    assert (got["state"], got["reason"]) == ("void", "clock")
+
+
+def test_a_count_that_the_node_had_to_send_again_is_not_a_miss(site):
+    """Core could not store it, so it comes 30 s later, after a report that was made after it."""
+    tally(site, [100, 1190])
+    person(site, 101)
+    end = START + 20 * M
+    site.beats(at(5) + 5 * M, end)
+    site.health(end + 4 * M)
+    assert settled(site, end + 4 * M + 10 * S)[0]["state"] == "settling"
+    person(site, 1191, came=end + 4 * M + 33 * S)
+    [got] = settled(site, end + 6 * M)
+    assert (got["state"], got["hits"], got["misses"]) == ("done", 2, 0)
+
+
+def test_a_redrawn_zone_that_is_reported_late_is_seen_before_the_result(site):
+    tally(site, [100, 600])
+    person(site, 101)
+    person(site, 601)
+    back = START + 24 * M
+    site.beats(at(5) + 5 * M, START + 4 * M)
+    site.describe(START + 5 * M, "Walkway", "Drive", shapes={"Walkway": WIDER}, came=back)
+    site.beats(START + 6 * M, back - M, came=back)
+    site.health(back + 2 * S)
+    assert settled(site, back + 5 * S)[0]["state"] == "settling"
+    [got] = settled(site, back + 3 * M)
+    assert (got["state"], got["reason"]) == ("void", "redrawn")
+
+
+@pytest.mark.parametrize("step", [-8, 8])
+def test_a_clock_of_the_node_that_is_set_during_the_check_gives_no_result(site, step):
+    """The reports from before it was set are quick, so all of them together would look right."""
+    tally(site, [100, 700])
+    person(site, 101)
+    site.put("vision.person.entered", START + (701 + step) * S, {"track_id": "b"}, zone="Walkway", came=START + 703 * S)
+    site.beats(at(5) + 5 * M, START + 6 * M)
+    for minute in range(12, 31, 5):
+        site.health(START + minute * M + step * S, came=START + minute * M + 2 * S)
+    [got] = settled(site, START + 40 * M)
+    assert (got["state"], got["reason"]) == ("void", "clock")
 
 
 @pytest.mark.parametrize("off, state", [(3.0, "done"), (3.1, "void"), (-3.0, "done"), (-3.1, "void")])
@@ -458,14 +518,14 @@ def test_a_clock_of_the_node_that_is_out_by_more_than_three_seconds_gives_no_res
     s = Site()
     s.running(5, "Walkway")
     tally(s, [100])
-    for i, when in enumerate(range(5, 31, 5)):
-        stamp = at(5) + when * M
-        s.health(stamp, came=stamp + (off if i == 3 else off + 9) * S)
     # reports from long before the check do not vouch for the clock
     s.core.db.execute("DELETE FROM events WHERE event_type='sensor.health' AND ts>=? AND ts<=?",
                       (countcheck._ts(START - 10 * M), countcheck._ts(START - S)))
     s.core.db.commit()
-    [got] = settled(s)
+    for minute in range(-9, 31, 3):
+        stamp = START + minute * M
+        s.health(stamp, came=stamp + (off if minute in (-3, 24) else off + 9) * S)
+    [got] = settled(s, START + 40 * M)
     assert (got["state"], got["reason"]) == (state, "clock" if state == "void" else None)
     assert ("hits" in got) == (state == "done") and got["passes"] == 1
     s.core.close()
@@ -492,6 +552,18 @@ def test_without_one_judged_pass_there_is_no_result(site):
     [got] = settled(site)
     assert (got["state"], got["reason"], got["passes"]) == ("void", "not_watched", 2)
     assert not {"hits", "misses", "false", "range"} & set(got)
+
+
+def test_a_false_count_is_said_also_if_no_pass_could_be_judged(site):
+    """"No result" would hide what is known, and it is against the camera."""
+    tally(site, [900, 1000])
+    person(site, 300)
+    site.beats(at(5) + 5 * M, START + 10 * M)
+    site.health(START + 12 * M, "failed")
+    site.health(START + 25 * M)
+    [got] = settled(site)
+    assert (got["state"], got["passes"], got["not_judged"], got["false"]) == ("done", 2, 2, 1)
+    assert (got["hits"], got["misses"], got["range"]) == (0, 0, None) and 0 < got["watched_s"] < 900
 
 
 def test_nor_with_no_pass_and_nobody_watching(site):
@@ -603,6 +675,28 @@ def test_one_check_that_cannot_be_worked_out_does_not_hold_up_the_others(site, m
     assert "could not be worked out" in caplog.text
 
 
+def test_also_if_the_clock_of_the_server_was_set_back_while_it_waits(site):
+    """How old the taps are is then not known."""
+    tally(site, [100])
+    checks = CountChecks(site.core)
+    for minutes in range(20, 20 * 60, 7):
+        checks.tidy(START + minutes * M)
+    assert "100000" in row(site)
+    checks.tidy(START + 18 * H)
+    assert "taps" not in row(site)
+    [got] = checks.results(START + 18 * H, SHOWN)
+    assert (got["state"], got["reason"]) == ("void", "clock")
+
+
+def test_a_note_of_the_time_by_another_process_is_not_a_clock_that_was_set_back(site):
+    checks, check = begun(site)
+    checks.contact(check, said(60), START + 60 * S, "ann")
+    checks.tidy(START + 45 * S)  # it waited for the lock
+    assert checks.results(START + 60 * S, SHOWN)[0]["state"] == "running"
+    checks.tidy(START + 44 * S)
+    assert checks.results(START + 60 * S, SHOWN)[0]["reason"] == "clock"
+
+
 def test_also_if_the_clock_of_the_server_was_set_back(site):
     tally(site, [100])
     checks = CountChecks(site.core)
@@ -693,6 +787,13 @@ def test_only_the_newest_results_are_kept(site, monkeypatch):
     checks.tidy(START + 26 * H)
     checks.tidy(START + 26 * H + H)
     assert [c["id"] for c in checks.results(START + 27 * H, SHOWN)][1:] == ids[:1:-1]
+
+
+def test_the_newest_results_are_kept_also_when_all_ended_as_they_should(site, monkeypatch):
+    monkeypatch.setattr(countcheck, "MAX_RESULTS", 2)
+    ids = [tally(site, start=START + i * 10 * M, length=60) for i in range(3)]
+    site.beats(at(5) + 5 * M, START + H)
+    assert [(c["id"], c["state"]) for c in settled(site, START + H)] == [(ids[2], "done"), (ids[1], "done")]
 
 
 # -- deletions ---------------------------------------------------------------------------------------------------------

@@ -42,6 +42,9 @@ assert.deepEqual(say({passes: 5, hits: 2, misses: 1, not_judged: 2, range: null,
   ["2 of 3 passes counted, 1 missed, 0 false counts in 20 min.",
    "2 more passes were not compared: the camera is not known to have been watching then.",
    "Too few passes for a range (10 needed)."]);
+assert.deepEqual(say({passes: 2, hits: 0, misses: 0, not_judged: 2, range: null, false: 1, watched_s: 600}).slice(0, 3),
+  ["No pass could be compared, 1 false count in 10 min.",
+   "2 passes were not compared: the camera is not known to have been watching then.", COUNT_LIMITS]);
 assert.ok(say({not_judged: 1})[1].startsWith("1 more pass was not compared"));
 assert.ok(say({hits: 1, misses: 0, passes: 1, range: null})[0].startsWith("1 of 1 pass counted, 0 missed"));
 assert.deepEqual(say({passes: 0, hits: 0, misses: 0, false: 2, range: null}),

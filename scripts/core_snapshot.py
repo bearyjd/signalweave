@@ -321,6 +321,8 @@ def recover(source: Path, target: Path, *, accounts: bool = False):
             if accounts:
                 drop_sign_ins(db)
             result = check(db)
+            if not accounts:
+                drop_tallies(db)
         offline(staged)
         publish(staged, target)
     if not any(os.path.lexists(str(source) + s) for s in SIDECARS):

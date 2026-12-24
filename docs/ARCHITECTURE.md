@@ -1391,16 +1391,20 @@ A person who stands there and taps can tell, but a list of taps is a list of the
    (`zone_counts`): one track is counted once per zone, and motion is no visit. Each result keeps the number of the rule.
 2. *Not everything is judged.* A pass whose window touches time that is not known to have been watched (ADR-0029) is left
    out, hit or miss. A count without a tap is false only if its whole possible time lies in the check and was watched.
-   There is no result if the node's clock is out by more than 3 seconds, if the zone was redrawn during the check, or if
-   nothing could be judged.
+   There is no result if the zone was redrawn during the check, or if nothing could be judged and no count was false. Nor
+   without a health report on each side of the check, within 10 minutes, that came within 3 seconds of its stamp: otherwise
+   the node's clock is wrong, was set during the check, or could not be checked.
 3. *The phone's clock is not used.* Core stamps the start; the page sends the time since then, and core believes it only
    while its own clock agrees within 2 seconds. Each tap has a number, so a repeated or late request changes nothing. After
    2 minutes without contact, or an hour, the check is over.
 4. *The camera's count would steer the person.* Until the result is there, no answer of these routes holds it, and
    the page that taps asks the server for nothing else. Another screen, or another tab, can still show it.
-5. *The taps are deleted* when the result is fixed: once the camera has reported from after the end, usually within minutes. Without
-   such a report they go 23 hours after the start, and the check has no result. They go at once with the check, with the
-   events of that time (delete, forget) or with the node. A snapshot (`core_snapshot.py`) leaves unfinished checks out. The
+5. *The taps are deleted* when the result is fixed: 90 seconds after core received a
+   report that the camera made after the end, usually within minutes. The 90 seconds are for a count that the node sends
+   again after 30 and for a description of the zones, which core reads after a minute. Without such a report the taps go 23
+   hours after the start, and the check has no result; nor has it one if core's clock is set back by more than 15 seconds
+   until then, because the age of the taps is then not known. They go at once with the check, with the
+   events of that time (delete, forget) or with the node. A snapshot or backup made by `core_snapshot.py` leaves unfinished checks out. The
    totals stay as long as standard data, at most 200 results.
 6. *What is said.* "18 of 20 passes counted", never a percentage, a score or "proven". From 10 judged passes on, a 95 % range
    (Wilson) in words. One place, one time, one person.
@@ -1411,7 +1415,10 @@ find fewer hits. Correcting the node's clock by its reports: an offset cannot be
 the check runs.
 
 **Limits.** Core deletes the taps, so while core is stopped they stay, until its next start. A copy of the database made
-by other means can hold them. Who taps can be wrong; the range covers only chance, and it assumes that passes are independent.
+by other means can hold them. Core notes the time every 5 minutes, so a clock that is set back by less than that while a
+check waits can go unnoticed, and the taps then stay that much longer. A count that core fails to store three times
+in a row can come after the 90 seconds, and is a miss. A node's clock that is set back and then right again during one check is
+not noticed: its reports look like slow ones. Who taps can be wrong; the range covers only chance, and it assumes that passes are independent.
 
 **Cost of reversing.** Low: drop the routes, the page part and the settings row. Changing the rule makes older results
 incomparable, so its number must be raised.

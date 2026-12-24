@@ -7,7 +7,7 @@
 // ---- in words: pure functions ------------------------------------------------------------------------------------
 const COUNT_KINDS = { person: "people", vehicle: "vehicles", animal: "animals", package: "packages" };
 const COUNT_VOID = {
-  clock: "a clock was wrong: the server's, or the node's by more than 3 seconds",
+  clock: "the clocks of the server and the node differed by more than 3 seconds, or that could not be checked",
   not_watched: "the camera is not known to have been watching",
   redrawn: "the zone was changed during the check",
   deleted: "the camera's reports of that time were deleted",
@@ -31,11 +31,11 @@ function sayCheck(check, zone) {
   const lines = [];
   if (check.state === "void") lines.push(`No result: ${COUNT_VOID[check.reason] ?? check.reason}. ${passesOf(passes)} tapped.`);
   else {
-    const said = passes ? `${hits} of ${passesOf(judged)} counted, ${misses} missed` : "Nobody passed";
+    const said = judged ? `${hits} of ${passesOf(judged)} counted, ${misses} missed` : passes ? "No pass could be compared" : "Nobody passed";
     lines.push(`${said}, ${wrong} false ${wrong === 1 ? "count" : "counts"} in ${duration(check.watched_s)}.`);
-    if (check.not_judged) lines.push(`${check.not_judged} more ${check.not_judged === 1 ? "pass was" : "passes were"} not compared: the camera is not known to have been watching then.`);
+    if (check.not_judged) lines.push(`${check.not_judged}${judged ? " more" : ""} ${check.not_judged === 1 ? "pass was" : "passes were"} not compared: the camera is not known to have been watching then.`);
     if (check.range) lines.push(`If passes like these were repeated, between about ${check.range[0]} and ${check.range[1]} of 100 would fit this result.`);
-    else if (passes) lines.push("Too few passes for a range (10 needed).");
+    else if (judged) lines.push("Too few passes for a range (10 needed).");
     if (close) lines.push(`${passesOf(close)} came less than 15 seconds after or before another. Which of them were missed cannot be told, only how many.`);
   }
   if (check.redrawn) lines.push(`The zone has been changed since (${timeIn(check.redrawn, zone).slice(0, 16)}): this is about its old shape.`);
@@ -135,7 +135,7 @@ async function startTally() {
       body: JSON.stringify({ node, sensor, zone, kind: $("#countkind").value }) });
     const waited = performance.now() - asked;
     if (waited > 2000 || document.hidden) {  // when the server started is not known well enough, or nobody is looking
-      await api(`/api/countchecks/${id}`, { method: "DELETE" }).catch(rethrowSignedOut);
+      await api(`/api/countchecks/${id}`, { method: "DELETE", signal: AbortSignal.timeout(COUNT_ANSWER_MS) }).catch(rethrowSignedOut);
       throw new LoadError("The connection is too slow just now, so nothing was started. Try again.");
     }
     if (tally !== mine) return;
@@ -209,7 +209,7 @@ async function keepContact(t) {
 async function stopTally(t) {
   if (t.stopping) return;
   t.stopping = true;
-  const end_ms = sinceStart(t);
+  const end_ms = t.end_ms = sinceStart(t);
   t.big.disabled = t.undo.disabled = t.stop.disabled = true;
   t.said.textContent = "Sending your last taps…";
   await t.sending;
@@ -232,7 +232,7 @@ function leaveTally() {
   const t = tally;
   if (!t?.id) return;
   t.stopping = true;
-  sendTaps(t, "stop", {}, true).catch(() => {});
+  sendTaps(t, "stop", { end_ms: t.end_ms ?? sinceStart(t) }, true).catch(() => {});
   endTally("The count check ended when you left its page.");
 }
 function endTally(said) {

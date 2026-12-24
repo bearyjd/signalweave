@@ -2248,7 +2248,7 @@ def count_check(page, tab, role: str) -> None:
     check("count check: a result is passes, a range in words and its limits, never a percentage",
           "between about 69 and 98 of 100" in said and "One place, one time" in said and "%" not in said, said[:400])
     check("count check: without a result the reason is told, and text from the server is shown as text",
-          "No result: a clock was wrong" in said and page.locator("#countlist img").count() == 0
+          "No result: the clocks of the server and the node" in said and page.locator("#countlist img").count() == 0
           and not page.evaluate("window.pwned"))
     check("count check: the older ones are folded away", page.locator("#countlist details .countcheck").count() == 2
           and page.locator("#countlist summary").inner_text() == "2 older")

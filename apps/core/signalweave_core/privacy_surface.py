@@ -511,5 +511,5 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
         # without its record, and the caller is not left with an error for a deletion that happened
         c._audit_row(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
                                                 "sensor": None, "zone": None, **named, "removed": n})
-    c._truncate_wal()
+    c._truncate_wal_after_delete()
     return n

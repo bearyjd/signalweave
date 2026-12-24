@@ -70,6 +70,67 @@ def test_taps_that_are_too_old_leave_the_journal_too(tmp_path):
     site.core.close()
 
 
+@pytest.mark.sqlite_only(reason="reads the files of SQLite")
+def test_so_do_those_of_a_check_that_got_its_result(tmp_path):
+    site = Site(CoreService(str(tmp_path / "core.db"), node_rate=0))
+    site.running(5, "Walkway")
+    tally(site, [100.123], 200)
+    checks = CountChecks(site.core)
+    checks.tidy(START + 9 * M)  # notes the time, so that the next look has nothing to do but the result
+    site.health(START + 9 * M)
+    assert any(b"100123" in p.read_bytes() for p in tmp_path.iterdir())
+    checks.tidy(START + 12 * M)
+    assert checks.results(START + 12 * M, SHOWN)[0]["state"] == "done"
+    assert not any(b"100123" in p.read_bytes() for p in tmp_path.iterdir())
+    site.core.close()
+
+
+def test_the_time_is_noted_every_five_minutes_and_not_at_each_look(site):
+    tally(site, [100], 200)
+    noted = lambda: json.loads(row(site))[0]["seen"]  # noqa: E731
+    first = noted()
+    CountChecks(site.core).tidy(START + 499 * S)
+    assert noted() == first
+    CountChecks(site.core).tidy(START + 500 * S)
+    assert noted() == format_ts(START + 500 * S)
+
+
+@pytest.mark.parametrize("late, state", [(3.0, "done"), (3.1, "settling")])
+def test_a_report_vouches_for_the_clock_if_it_came_within_three_seconds(site, late, state):
+    tally(site, [100])
+    report(site, END)
+    site.health(END + 60 * S, came=END + (60 + late) * S)
+    assert settled(site, END + (150 + late) * S)[0]["state"] == state
+
+
+def test_a_report_that_vouches_is_waited_for_as_long_as_one_would_count(site):
+    tally(site, [100])
+    report(site, END)
+    site.health(END + 60 * S, came=END + 90 * S)
+    assert settled(site, END + 10 * M + 89 * S)[0]["state"] == "settling"
+    [got] = settled(site, END + 10 * M + 90 * S)
+    assert (got["state"], got["reason"]) == ("void", "clock")
+
+
+@pytest.mark.parametrize("ahead, state", [(3.0, "done"), (3.1, "void")])
+def test_a_clock_that_was_wrong_only_during_the_check_is_seen_if_it_was_fast(site, ahead, state):
+    tally(site, [100])
+    report(site)
+    site.health(START + 7 * M, came=START + 7 * M - ahead * S)
+    assert settled(site)[0]["state"] == state
+
+
+def test_a_clock_that_could_not_be_checked_before_the_start_gives_no_result(site):
+    """The last report is up to 15 minutes old, so the camera is known to have been watching."""
+    start = START + H
+    tally(site, [100], start=start)
+    site.beats(at(5) + 5 * M, start - 10 * M - 7 * S)
+    site.beats(start + 2 * M, start + 35 * M)
+    [got] = settled(site, start + 36 * M)
+    assert (got["state"], got["reason"]) == ("void", "clock")
+    assert "hits" not in got
+
+
 def test_a_check_that_went_meanwhile_is_left_alone(site):
     checks, check = begun(site)
     stored = json.loads(row(site))

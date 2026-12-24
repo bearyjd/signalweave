@@ -52,8 +52,10 @@ def test_roundtrip(files, tmp_path):
     core.close()
 
 
-def test_a_copy_has_no_single_taps_of_a_count_check(files):
-    """They may not be kept for a day, and a copy may be. The results are kept."""
+@pytest.mark.parametrize("tool, journal", [("snapshot", False), ("recover", False), ("recover", True)])
+def test_a_copy_has_no_single_taps_of_a_count_check(files, tool, journal):
+    """`recover` makes the regular backups (scripts/server_upkeep.py). The taps may not be kept for a day, and a copy
+    may be. The results are kept."""
     mod, source, target = files
     done = {"id": "aa", "passes": 3, "hits": 3}
     open_ = {"id": "bb", "contact": "2026-12-24T00:00:00Z", "taps": {"1": 654321, "2": None}}
@@ -61,7 +63,18 @@ def test_a_copy_has_no_single_taps_of_a_count_check(files):
         db.execute("INSERT INTO settings VALUES ('countchecks', ?)", (json.dumps([done, open_]),))
         db.commit()
     assert b"654321" in source.read_bytes()
-    mod.snapshot(source, target)
+    if journal:
+        core = CoreService(str(source), profile="lab")  # it is stopped only after the copy, as a killed one
+        core.db.execute("UPDATE settings SET value=? WHERE key='countchecks'",
+                        (json.dumps([done, {**open_, "taps": {"1": 654321, "3": 765432}}]),))
+        core.db.commit()
+        mod.recover(source, target)
+        core.close()
+    elif tool == "recover":
+        mod.recover(source, target)
+    else:
+        mod.snapshot(source, target)
+    assert b"765432" not in target.read_bytes()
     with closing(sqlite3.connect(target)) as db:
         assert json.loads(db.execute("SELECT value FROM settings WHERE key='countchecks'").fetchone()[0]) == [done]
     assert b"654321" not in target.read_bytes() and b"654321" in source.read_bytes()
