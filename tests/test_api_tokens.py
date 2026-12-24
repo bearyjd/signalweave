@@ -29,7 +29,7 @@ from signalweave_api import users
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
 from signalweave_api.tokens import ADDRESSES, KEPT_S, MAX_LIVE, PER_MINUTE, Refused, Tokens
-from signalweave_core import CoreService
+from signalweave_core import CoreService, cameras
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES
 from test_viewer_zones import PW, SYSTEM, AlertRules, H, Site, stop_clock
@@ -246,6 +246,7 @@ OBSERVED = {
     "rf.spectrum": {"band": "ism_868", "bins_dbm": [-71.5, -80.0]}, "weather.observation": {"temp_c": 3.5},
     "presence.enrolled_device": {"enrollment_ref": "phone", "present": False},
     "vision.motion.detected": {"area_fraction": 0.3},
+    "sensor.view": {"view": "dark"},  # its end tells when a light was switched on
     **{kind: {"track_id": "marked"} for kind in EVENT_TYPES
        if kind.startswith("vision.") and kind != "vision.motion.detected"}}
 
@@ -254,14 +255,24 @@ OBSERVED = {
 def busy(site):
     """As `site`, and of each kind of event that says what happened there is one more, at a time nothing else has. They
     come from sensors of their own that report their health as well. Rules ask for two of the kinds."""
-    assert set(OBSERVED) == {k for k in EVENT_TYPES if not k.startswith(("sensor.", "node.", "audit."))}
+    assert set(OBSERVED) == {k for k in EVENT_TYPES
+                             if not k.startswith(("sensor.", "node.", "audit.")) or k == "sensor.view"}
     site.marks = []
     for n, (kind, said) in enumerate(OBSERVED.items()):
-        sensor = "a-cam" if kind.startswith("vision.") else f"s-{kind.split('.')[0]}"
+        sensor = "a-cam" if kind.startswith(("vision.", "sensor.view")) else f"s-{kind.split('.')[0]}"
         at = 7.123 + 7.7317 * n
-        site.store(kind, at, sensor=sensor, zone="Drive" if sensor == "a-cam" else None, **said)
+        while format_ts(site.ago(minutes=at))[17:19] == "00":  # it could be read as the label of an hour
+            at += 0.05
+        site.store(kind, at, sensor=sensor, zone="Drive" if kind.startswith("vision.") else None, **said)
         site.marks.append(format_ts(site.ago(minutes=at))[:19])
         site.ok(at + 3, sensor=sensor)
+    # the camera is listed and was watched all along, or nothing would be noted of its view; and the light went on again
+    for minutes in range(195, 0, -5):
+        site.ok(minutes + 0.4)
+    lit = 7.123 + 7.7317 * list(OBSERVED).index("sensor.view") - 4.321
+    site.store("sensor.view", lit, view="ok")
+    site.marks.append(format_ts(site.ago(minutes=lit))[:19])
+    cameras.update(site.core, site.now)
     for kind in ("presence.enrolled_device", "vision.vehicle.entered"):
         AlertRules(site.core).save({"kind": "activity", "type": kind, "zone": None, "days": list(range(7)), "start": 0,
                                     "end": 0, "source": "all", "cooldown": 30, "enabled": True}, site.now, site.now,
@@ -584,7 +595,8 @@ const location = { protocol: PROTOCOL, origin: `${PROTOCOL}//sw` };
   answer = { id: "new", token: "swr_new" };
   const field = { value: "x" };
   loadTokens = async () => {};
-  const target = { name: field, view: field, days: field, events: {}, password: field, querySelector: () => ({}) };
+  const target = { name: field, view: field, days: field, events: {}, password: field, code: field,
+    querySelector: () => ({}) };
   await $("#tokenform").onsubmit({ preventDefault() {}, target: { ...target, reset() {} } });
   assert.equal($("#tokentext").textContent, "swr_new");
   assert.equal($("#tokencurl").textContent.includes("--cacert ca.crt "), location.protocol === "https:");
@@ -1336,3 +1348,18 @@ def test_what_is_recorded_of_a_new_token(site):
     assert detail == {"by": "admin", "id": token.id, "name": "Home Assistant", "view": "operator", "events": True,
                       "days": 365}
     assert json.dumps(detail).count(token.id) == 1
+
+
+def test_a_token_that_there_is_no_room_for_is_refused_before_and_while_it_is_made(tmp_path):
+    """Before, so that no code of a second step is used up for it; and then without a record."""
+    store = AuthStore(str(tmp_path / "auth.db"))
+    store.set_user("admin", PW, "admin")
+    tokens, records = Tokens(store), []
+    maker = tokens.maker("admin")
+    tokens.room("one")
+    tokens.make("one", "viewer", False, 30, maker, records.append)
+    for attempt in (lambda: tokens.room("one"),
+                    lambda: tokens.make("one", "viewer", False, 30, maker, records.append)):
+        with pytest.raises(tokens_module.Refused):
+            attempt()
+    assert len(records) == 1

@@ -10,16 +10,21 @@
 <header>
   <h1>SignalWeave</h1>
   <nav id="tabs" hidden></nav>
-  <div id="who" hidden><label id="tzbox" hidden>Times in <select id="tzpick"></select></label> <span id="whoname"></span> <button id="logout" class="quiet">Sign out</button> <button id="logouteverywhere" class="quiet">Sign out everywhere</button></div>
+  <div id="who" hidden><label id="tzbox" hidden>Times in <select id="tzpick"></select></label> <span id="whoname"></span> <button id="mysignin" type="button" class="quiet">Your sign-in</button> <button id="logout" class="quiet">Sign out</button> <button id="logouteverywhere" class="quiet">Sign out everywhere</button></div>
 </header>
 <div id="simbanner" class="simbanner" role="status" hidden></div>
 <div id="alertbanners" role="status"></div>
+<div id="signinnote" class="simbanner info" role="status" hidden></div>
 <main>
   <form id="login" class="card narrow" hidden>
     <h2>Sign in</h2>
     <label>User name <input name="username" autocomplete="username" required></label>
     <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-    <button>Sign in</button>
+    <div id="logincode" hidden>
+      <label>Code from your authenticator app, or a recovery code <input name="code" autocomplete="one-time-code" maxlength="64" autocapitalize="off" spellcheck="false"></label>
+      <p class="muted">Without the phone you need two recovery codes: one to sign in, and one more to make eight new ones. Then change to another phone.</p>
+      <p class="clocknote bad" hidden></p></div>
+    <button>Sign in</button> <button id="loginagain" type="button" class="quiet" hidden>Start again</button>
     <p id="loginerror" class="error" role="alert"></p>
   </form>
 
@@ -292,6 +297,13 @@
         <button type="button" id="delete" class="danger">Delete</button>
       </form>
       <p id="datamsg" class="muted" aria-live="polite"></p></div>
+    <div class="card admin" id="accountscard"><h2 id="accountstitle">Sign-in <span class="muted">(experimental)</span></h2>
+      <p class="muted">With a second step, signing in takes a code from an app on the phone as well as the password. Everybody turns it on alone,
+        with <b>Your sign-in</b> at the top of the page. If somebody lost the phone and the recovery codes, <b>Reset</b> takes it away again.</p>
+      <div class="scroll"><table id="accounts" class="stack" aria-labelledby="accountstitle"></table></div>
+      <form id="ruleform" class="row"><label>Who must have a second step <select name="rule"><option value="nobody">nobody: everybody chooses</option>
+        <option value="admins">admins</option><option value="everyone">everyone</option></select></label><button>Change</button></form>
+      <p id="accountsmsg" role="status"></p></div>
     <div class="card admin" id="tokencard"><h2 id="tokentitle">API tokens <span class="muted">(experimental)</span></h2>
       <p class="muted">For a tool of your own on this network, such as Home Assistant or a script. A token only reads. It ends on its date, when it is
         revoked, or when whoever made it gets a new password, is no longer an admin or is deleted.</p>
@@ -305,6 +317,7 @@
         <label><input type="checkbox" name="events"> Also single events, not only figures and states</label>
         <p class="muted">Without single events a tool reads totals, and how the sensors and the server are. With them it can copy everything its view shows, with the time of each event. With an operator's view as well, it reads who is at home and where the site is.</p>
         <label>Your password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+        <label class="codefield" hidden>Code from your app <input name="code" maxlength="64" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
         <button>Make the token</button>
       </form>
       <p id="tokenmsg" role="status"></p>
@@ -323,11 +336,52 @@
     <div class="card"><h2>Profile</h2><p id="lab"></p></div>
   </section>
 </main>
+<dialog id="stepbox" aria-labelledby="steptitle">
+  <h2 id="steptitle" tabindex="-1"></h2>
+  <div id="stephome" hidden>
+    <p id="stepsaid"></p>
+    <p class="muted">With a second step, somebody who learns your password still cannot sign in. You need an authenticator app on your phone: any that shows a new
+      6-digit number every 30 seconds. It works without a network. It does not protect you if you type the code into a page that only looks like this one.</p>
+    <p class="stepbuttons"><button id="stepon" type="button">Turn it on</button> <button id="stepcodesnew" type="button">New recovery codes</button>
+      <button id="stepphone" type="button" class="quiet">Change to another phone</button> <button id="stepoff" type="button" class="danger">Turn it off</button></p>
+  </div>
+  <form id="stepask" autocomplete="off" hidden>
+    <p id="stepasktext"></p>
+    <label>Your password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+    <label class="codefield" hidden>Code from your app, or a recovery code <input name="code" maxlength="64" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
+    <p class="clocknote bad" hidden></p>
+    <p><button id="stepgo">Continue</button></p>
+  </form>
+  <form id="stepkey" autocomplete="off" hidden>
+    <p id="stepwhy"></p>
+    <ol>
+      <li>Install an authenticator app on your phone, if you have none.</li>
+      <li>In the app, add an account and choose to type in a key. Name it SignalWeave, and type this key (the spaces do not matter):
+        <pre id="stepkeytext"></pre>
+        <span id="steplinkrow">If this page is open on that phone: <a id="steplink">open it in the app</a>.</span></li>
+      <li><label>The app now shows 6 digits. Type them here: <input name="code" inputmode="numeric" maxlength="16" autocomplete="one-time-code" required></label></li>
+    </ol>
+    <p class="muted">The key is shown only now. Do not send it to anybody, and take no picture of it.</p>
+    <p class="clocknote bad" hidden></p>
+    <p><button>Turn it on</button></p>
+  </form>
+  <div id="stepcodes" hidden>
+    <p><b>Write these recovery codes on paper now. They are not shown again.</b></p>
+    <p>If you lose the phone, one of them signs you in instead of the code from the app. Each works once. Keep the paper where you keep keys, not with the phone.</p>
+    <ol id="stepcodelist"></ol>
+    <p><label><input type="checkbox" id="stepkept"> I have written them down</label></p>
+    <p><button id="stepdone" type="button" disabled>Continue</button></p>
+  </div>
+  <p id="stepmsg" role="alert"></p>
+  <p><button id="stepclose" type="button" class="quiet">Close</button></p>
+</dialog>
 <dialog id="askbox" aria-labelledby="asktitle">
   <form id="askform">
     <h2 id="asktitle"></h2>
     <p id="asktext"></p>
     <label id="askpwrow">Your password <input id="askpw" type="password" autocomplete="current-password" maxlength="256"></label>
+    <label id="askcoderow" class="codefield" hidden>Code from your app, or a recovery code <input name="code" maxlength="64" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
+    <p id="askclock" class="clocknote bad" hidden></p>
     <p id="askerror" class="error" role="alert"></p>
     <p><button id="askgo"></button> <button id="askcancel" type="button" class="quiet">Cancel</button></p>
   </form>

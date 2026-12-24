@@ -100,6 +100,14 @@
   that did not move (a static false positive, which fits the vehicle/person detections seen earlier) or people who moved
   less than 0.05 of the frame. Unconfirmed: the real run's per-event data was deleted with the database; rerun
   `pi_quickstart.py --camera` (it now keeps `camera-events.jsonl`) with timed walk-bys and `camera_report.py`.
+  Since ADR-0036 a track is also looked for where its own speed leads, so one missed detection no longer ends it. The first two boxes must still overlap.
+- [ ] Camera: do count checks at a real camera with people who pass sideways, before and after ADR-0036 (camera software 0.0.2 and 0.0.3). Zone counts are
+  expected to go up where people pass quickly one at a time, and down where several are in view. Look at doors, and at one person who goes
+  to a door and comes out again within five seconds (now two visits, before one). At a busy place count who is missed and who is counted twice
+  apart: the net count hides it. Only made-up tracks were tried (`scripts/tracker_cases.py`). Measure the cost with many tracks on a Pi too.
+- [ ] Camera: when the clock is set back by more than a moment while somebody is in a zone, the exit can carry a dwell time below 0, or be missing
+  (found with made-up tracks, `clock_back` in `scripts/tracker_cases.py`; the tracker did so before ADR-0036 too). `Tracker.update` restarts the
+  timers only of tracks that are not seen in that picture.
 - [x] Camera: the detector turns off onnxruntime's idle-thread spinning (2026-12-15, Pi 5, `max_fps` 8, three 60 s runs
   each way: 162% to about 103% of one core at 7.5 fps, 180% to about 116% at 30 fps; median detection 36-38 ms to
   43-45 ms, processed rate unchanged). Dark room; not measured with objects in view.
@@ -1018,7 +1026,12 @@
   the default. The same for a network camera with H.264 or H.265 and a still scene (longest run of the same picture).
 - [ ] Frozen picture: a camera that already reports another fault keeps that cause on the list, because the node reports only the first and the fifth
   failure in a row.
-- [ ] Camera view checks: a camera that is covered or was moved is still not noticed (roadmap item 5).
+- [x] A camera that is covered, in the dark or was moved gets a note beside its counts, and an advisory (ADR-0035, roadmap item 5 in part).
+  EXPERIMENTAL and off by default (`view_checks = ["blocked", "moved"]`). Tested with made-up pictures only.
+- [ ] Blocked and moved: a week in place and ten trials of each on a Raspberry Pi with a webcam, with numbers only. All limits in `view.py` are
+  first values. Then decide whether such time counts as not watched or not known.
+- [ ] Owner decisions on moved cameras: keep a coarse outline on the node's disk, so that a move across a restart is noticed (now: no); stop the preview
+  while a camera counts as moved, because its masks may not fit (now: only the advisory); whether an unlit night counts as not watched (now: a note).
 - [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
 
 ### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)
@@ -1093,7 +1106,30 @@
 - [ ] Try one with a real tool: Home Assistant (a REST sensor), Grafana.
 - [ ] Look at which address the audit log gets behind rootless podman. If it is always the gateway's, the limit of 5 addresses says nothing.
 - [ ] The copy button and the box with the new token on a real phone.
-- [ ] Second step at sign-in, the other half of ROADMAP item 8.
+- [x] Second step at sign-in, the other half of ROADMAP item 8: below.
+
+### Feet below the picture (2026-12-24, branch `fix/feet-at-the-edge`)
+- [x] A box that the lower edge of the picture cuts off ends at exactly 1.0, and no zone contained that point: whoever stood close to the camera all the time
+  was not counted, also in the zone of the whole picture. The camera's version is 0.0.2, so the dashboard says that counts before and after may differ.
+- [x] A camera with a zone of `masked_zones` does not guess. It does not follow by speed either (ADR-0036): tracks are those of before 0.0.2. Only the first
+  zone needs more than the last sighting if the feet were seen in the protected one: who walks out of it and is gone within about 3 s is not told of. Reviews found ever new ways in which a guess told of somebody in
+  such a zone under the name of the zone beside it (lost for a while and back with the feet cut off, motion at both sides of a body, the margin).
+- [ ] Tell a camera that runs as an isolated plugin which of its zones are protected. It has to treat every zone as one now: it follows nobody by speed,
+  tells of fewer people who cross two public zones quickly, and holds nobody in the protected zone until the feet were seen there for long enough (ADR-0036).
+- [ ] So somebody whose feet are cut off for the whole visit is still not counted by a camera with such a zone.
+- [ ] How often this happened with a real camera is not known. Compare a count check before and after on the Pi.
+
+### Second step at sign-in (2026-12-24, branch `feat/second-step`, experimental, ADR-0034)
+- [x] Codes of an authenticator app, recovery codes, the rule for admins or everyone, the ways back on the page and on the server: `secondstep.py`,
+  `static/signin.js`, `/api/account`, `/api/accounts`, three commands in `signalweave_api.users`, `signalweave_init.py --reset-second-step`.
+  `tests/test_second_step.py`; the browser part is in `tests/dashboard_smoke.py` (`SW_WRITE_TESTS=1`).
+- [ ] **Before anybody relies on it**: ten minutes with a real phone. Two different apps, the typed key and the link, a recovery code, another phone.
+- [ ] A password manager with the code field; a screen reader with the window.
+- [ ] A rollback to an image without it with real podman: what is asked of the old image is tried with its source only.
+- [ ] Owner decision: switch on "admins" on the real server, after the try with a phone and with the clock on NTP.
+- [ ] Owner decision: offer it to new installs during set-up. Recommended: not before it was used for some weeks.
+- [ ] Owner decision: a QR code, if typing the key turns out to be a nuisance.
+- [ ] A session made while the clock was far ahead lasts until that time (as before the second step). The browser drops its cookie after 12 hours.
 
 ### Versions of a node in the dashboard (2026-12-24, branch `feat/node-versions`, experimental, ADR-0037)
 - [x] The dashboard shows the versions of each node installed with `--remote-updates`, switches to the one that was brought there or the one before, and the node

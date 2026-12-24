@@ -40,6 +40,7 @@ from signalweave_analytics import (
     rain_by_day,
     rain_totals,
     unusual_bands,
+    view_lines,
     weather_effect_by_day,
     weekly,
     wet_days,
@@ -87,10 +88,12 @@ from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import secondstep
 from . import tokens as tokens_module
 from .auth import ROLES, SESSION_S, AuthStore
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
+from .secondstep import SecondStep, Wrong, is_app_code
 from .tokens import DAYS as TOKEN_DAYS
 from .tokens import MAX_LIVE, VIEWS, Refused, Tokens, carried
 from .tokens import NAME as TOKEN_NAME
@@ -139,6 +142,14 @@ Day = Annotated[str | None, Query(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
 Source = Annotated[str, Query(pattern="^(all|real|simulated)$")]
 
 
+class CodeNeeded(HTTPException):
+    """The password was right, and this is still missing. `need` is for the page: "code", or "setup" with a new key."""
+
+    def __init__(self, status: int, detail: str, need: str = "code", **more: str):
+        super().__init__(status, detail)
+        self.content = {"detail": detail, "need": need, **more}
+
+
 class SessionEnded(Exception):
     """The session that asked for an export was ended while it ran."""
 
@@ -176,6 +187,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                disk_warn_bytes: int = advisories.DISK_WARN_MB * 1_000_000) -> FastAPI:
     auth = AuthStore(auth_path)
     api_tokens = Tokens(auth)
+    second = SecondStep(auth)
     tz = ZoneInfo(tz_name)
     cursors = Cursors()
     first = CoreService(db_path, profile=profile, backfill=False)  # create schema up front
@@ -188,10 +200,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         async def tidy() -> None:
             waits = chain(tokens_module.TIDY_S, repeat(tokens_module.TIDY_S[-1]))
             while True:
-                try:
-                    await asyncio.to_thread(api_tokens.tidy)
-                except sqlite3.Error as exc:
-                    logging.getLogger("signalweave.api").warning("old tokens were not deleted (%s)", type(exc).__name__)
+                for what, job in (("tokens", api_tokens.tidy), ("tries and marks of second steps", second.tidy)):
+                    try:
+                        await asyncio.to_thread(job)
+                    except sqlite3.Error as exc:
+                        logging.getLogger("signalweave.api").warning("old %s were not deleted (%s)", what,
+                                                                     type(exc).__name__)
                 await asyncio.to_thread(tell_revoked)
                 await asyncio.sleep(next(waits))
         task = asyncio.create_task(tidy())
@@ -201,6 +215,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     # Interactive docs are off: they load assets from a CDN.
     app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None, lifespan=tidying)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+
+    @app.exception_handler(CodeNeeded)
+    async def code_needed(request: Request, exc: CodeNeeded):
+        return JSONResponse(exc.content, status_code=exc.status_code)
 
     @app.exception_handler(UnicodeEncodeError)
     async def unencodable_text(request: Request, exc: UnicodeEncodeError):
@@ -370,14 +388,82 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         ip = address(request)
         if not auth.attempt(ip, name):
             raise HTTPException(429, "too many attempts; try again later")
-        token = auth.login(name, password, ip)
-        # the supplied name is not recorded on failure: people type passwords into that box
-        c.audit(now(), "auth.login" if token else "auth.failed", {"user": name} if token else {"from": ip})
-        if not token:
-            raise HTTPException(401, "wrong user name or password")
+        refused = HTTPException(401, "wrong user name or password")
+        known = auth.password_of(name)
+        if not auth.confirm(name, password, ip):
+            # the supplied name is not recorded on failure: people type passwords into that box
+            c.audit(now(), "auth.failed", {"from": ip})
+            raise refused
+        # From here on the caller knows the password, and may be told what else is missing (ADR-0034).
+        said, state = {}, second.state(name)
+        if state == "off":
+            with auth._db() as db:
+                token, role = signed_in(db, name, known, stepped=False)
+            c.audit(now(), "auth.login", {"user": name})
+        else:
+            token, role, said = step_up(name, known, code_in(body), state, ip, c)
         response.set_cookie(COOKIE, token, max_age=SESSION_S, httponly=True, samesite="strict",
                             secure=secure_cookie, path="/")
-        return {"name": name, "role": auth.session(token)[1]}
+        return {"name": name, "role": role, **said}
+
+    def signed_in(db: sqlite3.Connection, name: str, known: bytes | None, *, stepped: bool) -> tuple[str, str]:
+        """(a session token that counts, the role). Else 401, which takes back the transaction it is asked in: the
+        password, the role or the rule was changed since it was looked at."""
+        token = auth.open_session(db, name, known, stepped=stepped)
+        who = token and auth.session(token, db)
+        if not who:
+            raise HTTPException(401, "your account was changed meanwhile; sign in again")
+        return token, who[1]
+
+    def code_in(body: dict) -> str:
+        """As text only: a number has lost its first zeros."""
+        code = body.get("code")
+        return code[:64] if isinstance(code, str) else ""
+
+    def step_up(name: str, known: bytes | None, code: str, state: str, ip: str, c: CoreService
+                ) -> tuple[str, str, dict]:
+        """(a session made with a second step, the role, what the page is told with it), or CodeNeeded. If an audit
+        record cannot be written there is no session, and the code is still good. The records are in another database
+        and are saved first: a crash just then can leave one of a sign-in that did not happen, never the reverse."""
+        # somebody has the password, and there may be no other record. The page asks without a code too, so it is once a
+        # day for an account and address. A wrong code for a second step that is on has a record of its own
+        if not code or state == "due":
+            api_tokens.try_once_a_day(f"code asked:{name}", ip,
+                                      lambda: record("auth.code_asked", {"user": name, "from": ip}))
+        if state == "due":
+            if not code:
+                raise CodeNeeded(401, "This server asks for a second step. Set it up now.", "setup",
+                                 **second.begin(name))
+            try:
+                with second.turning_on(name, code, first=True) as (db, codes):
+                    db.execute("DELETE FROM sessions WHERE name=?", (name,))
+                    token, role = signed_in(db, name, known, stepped=True)
+                    c.audit(now(), "auth.second_step_on", {"user": name, "from": ip})
+                    c.audit(now(), "auth.login", {"user": name})
+                    return token, role, {"codes": codes}
+            except Wrong as exc:
+                # without the key: the page still has it. `restart`: that one is void
+                raise CodeNeeded(401, str(exc), "setup", **({"restart": "1"} if exc.wait else {})) from None
+        if not code:
+            raise CodeNeeded(401, "Enter the code from your authenticator app, or a recovery code.")
+        with proving(name, code, ip, c, 401) as (db, _):
+            token, role = signed_in(db, name, known, stepped=True)
+            c.audit(now(), "auth.login", {"user": name})
+        return token, role, {k: v for k, v in second.about(name).items() if k in ("codes_left", "wrong_codes")}
+
+    @contextmanager
+    def proving(name: str, code: str, ip: str, c: CoreService, status: int):
+        """`SecondStep.proved`, with its records in the audit log, and CodeNeeded for a code that is not good."""
+        try:
+            with second.proved(name, code) as (db, how):
+                if how == "recovery":
+                    left = db.execute("SELECT count(*) FROM recovery_codes WHERE name=?", (name,)).fetchone()[0]
+                    c.audit(now(), "auth.recovery_used", {"user": name, "from": ip, "left": left})
+                yield db, how
+        except Wrong as exc:
+            if exc.counted:  # so there are at most as many records as tries
+                c.audit(now(), "auth.code_failed", {"user": name, "from": ip})
+            raise CodeNeeded(429 if exc.wait else status, str(exc)) from None
 
     @app.post("/api/logout")
     def logout(request: Request, response: Response, who=Depends(viewer)):
@@ -405,12 +491,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/me")
     def me(who=Depends(viewer)):
-        return {**who, "profile": profile, "timezone": tz_name}
+        return {**who, "profile": profile, "timezone": tz_name, "second_step": second.state(who["name"]) == "on"}
 
-    # -- API tokens (ADR-0033) ---------------------------------------------
-    def confirm_person(request: Request, who: dict, password, c: CoreService, why: str) -> None:
+    def confirm_person(request: Request, who: dict, password, c: CoreService, why: str, code: str = "") -> None:
         """Ask for the password again: an open session alone is not enough `why`. One answer for a missing and a wrong
-        one, and the limit on attempts is that of the login."""
+        one, and the limit on attempts is that of the login. An account with a second step has to give a `code` too.
+        That is used up, so check everything else before. A caller that passes none is refused for such an account."""
         refused = HTTPException(403, f"Not confirmed. Enter the password of your account {why}.")
         if not isinstance(password, str) or not 0 < len(password) <= 256:
             raise refused
@@ -420,7 +506,115 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if not auth.confirm(who["name"], password, ip):
             c.audit(now(), "auth.confirm_failed", {"user": who["name"], "from": ip})
             raise refused
+        state = second.state(who["name"])
+        if state == "due":  # since this request began: its session does not count any more
+            raise HTTPException(401, "not signed in")
+        if state == "on":
+            if not code:
+                raise CodeNeeded(403, f"Enter a code from your authenticator app as well {why}, or a recovery code.")
+            with proving(who["name"], code, ip, c, 403):
+                pass
 
+    # -- the second step (ADR-0034) -----------------------------------------
+    def on_account(kind: str, who: dict, request: Request, c: CoreService, **more):
+        """What writes the audit record of a change to a second step. Called inside the change: without it there is
+        none."""
+        return lambda: c.audit(now(), kind, {"user": who["name"], "from": address(request), **more})
+
+    @app.get("/api/account")
+    def account(who=Depends(viewer)):
+        """The second step of the account that asks. Never its key or a recovery code."""
+        about = second.about(who["name"])
+        since = about["since"] and format_ts(datetime.fromtimestamp(about["since"], timezone.utc))
+        return {"name": who["name"], **about, "since": since}
+
+    @app.post("/api/account/second-step")
+    def second_step_begin(request: Request, body: dict = Body(...), who=Depends(viewer),
+                          c: CoreService = Depends(core)):
+        """`{password, code}`: a new key, shown here and never again. What the account has now stays until a code of the
+        new one is confirmed, by the same session."""
+        confirm_person(request, who, body.get("password"), c, "to set up a second step", code_in(body))
+        return second.begin(who["name"], request.cookies.get(COOKIE, ""))
+
+    @app.post("/api/account/second-step/confirm")
+    def second_step_confirm(request: Request, body: dict = Body(...), who=Depends(viewer),
+                            c: CoreService = Depends(core)):
+        """`{code}` of the new key. It switches the second step on, ends the other sessions of the account, and returns
+        the recovery codes, once."""
+        try:
+            here = request.cookies.get(COOKIE, "")
+            with second.turning_on(who["name"], code_in(body), here, first=False) as (db, codes):
+                second.only_session(db, who["name"], here)
+                on_account("auth.second_step_on", who, request, c)()
+        except Wrong as exc:
+            raise HTTPException(409 if exc.wait else 403, str(exc)) from None
+        return {"codes": codes}
+
+    @app.post("/api/account/second-step/off")
+    def second_step_off(request: Request, body: dict = Body(...), who=Depends(viewer), c: CoreService = Depends(core)):
+        """`{password, code}`. Not while this server asks for a second step."""
+        about = second.about(who["name"])
+        if about["on"] and about["required"]:
+            raise HTTPException(409, "this server asks for a second step, so it cannot be turned off")
+        confirm_person(request, who, body.get("password"), c, "to turn off your second step", code_in(body))
+        try:
+            second.turn_off(who["name"], on_account("auth.second_step_off", who, request, c))
+        except secondstep.Refused as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"on": False}
+
+    @app.post("/api/account/recovery-codes")
+    def recovery_codes(request: Request, body: dict = Body(...), who=Depends(viewer), c: CoreService = Depends(core)):
+        """`{password, code}`: eight new recovery codes, shown once. The ones before are void."""
+        confirm_person(request, who, body.get("password"), c, "to make new recovery codes", code_in(body))
+        try:
+            return {"codes": second.new_codes(who["name"], on_account("auth.recovery_made", who, request, c))}
+        except secondstep.Refused as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.get("/api/accounts")
+    def accounts(who=Depends(admin)):
+        """Every account, its role and whether it has a second step, and who must have one."""
+        rule, listed = second.accounts()
+        return {"rule": rule, "rules": secondstep.RULES, "accounts": listed}
+
+    @app.put("/api/accounts/second-step-rule")
+    def second_step_rule(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`{rule, password, code}`. To ask it of more people the admin needs a second step, and a code from the app:
+        that shows that codes fit the server's clock."""
+        rule, code = body.get("rule"), code_in(body)
+        if rule not in secondstep.RULES:
+            raise HTTPException(422, "rule must be one of " + ", ".join(secondstep.RULES))
+        if second.asks_more(rule):
+            if second.state(who["name"]) != "on":
+                raise HTTPException(409, "turn on your own second step first")
+            if code and not is_app_code(code):
+                raise HTTPException(409, "enter the 6 digits from the app here, not a recovery code: they show that "
+                                         "the clock of the server is right")
+        confirm_person(request, who, body.get("password"), c, "to change who needs a second step", code)
+        try:
+            second.set_rule(rule, who["name"], on_account("auth.second_step_rule", who, request, c, rule=rule))
+        except secondstep.Refused as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"rule": rule}
+
+    @app.post("/api/accounts/second-step-reset")
+    def second_step_reset(request: Request, body: dict = Body(...), who=Depends(admin),
+                          c: CoreService = Depends(core)):
+        """`{name, password, code}`: takes away the second step of somebody who lost it, and ends the sessions of that
+        account. The name is in the body, because names are free text."""
+        name = body.get("name")
+        if not isinstance(name, str) or name not in {a["name"] for a in second.accounts()[1] if a["on"]}:
+            raise HTTPException(404, "no account of this name has a second step")
+        if name == who["name"]:
+            raise HTTPException(409, "for your own account use Your sign-in")
+        confirm_person(request, who, body.get("password"), c, "to reset a second step", code_in(body))
+        if not second.reset(name, lambda: c.audit(now(), "auth.second_step_reset", {
+                "user": name, "by": who["name"], "from": address(request)})):
+            raise HTTPException(404, "no account of this name has a second step")
+        return {"reset": True}
+
+    # -- API tokens (ADR-0033) ---------------------------------------------
     @app.get("/api/tokens")
     def tokens(who=Depends(admin)):
         """The tokens, also those that ended in the last 30 days. Never the secret of one."""
@@ -443,8 +637,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, "view must be viewer or operator, events true or false, and days one of "
                                      + ", ".join(map(str, TOKEN_DAYS)))
         maker = api_tokens.maker(who["name"])
-        confirm_person(request, who, body.get("password"), c, "to make a token")
         try:
+            api_tokens.room(name)  # a code is good once: not for something that is refused then
+            confirm_person(request, who, body.get("password"), c, "to make a token", code_in(body))
             return api_tokens.make(name, view, events, days, maker, lambda token_id: c.audit(
                 now(), "token.created", {"by": who["name"], "id": token_id, "name": name, "view": view,
                                          "events": events, "days": days}))
@@ -482,6 +677,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         themselves: when one was last heard would else be when somebody came home."""
         may = allowed(c, who)
         return may if who.get("events", True) else {**may, "exclude": tuple(sorted({*may["exclude"], *OBSERVED}))}
+
+    def by_hour(who: dict) -> ZoneInfo | None:
+        """For `Scope.hours`: who may not read single events is told of the view of a camera by the hour of the site,
+        because its end tells to the second when a light was switched on (ADR-0035)."""
+        return tz if who["role"] == "viewer" or not who.get("events", True) else None
 
     def limited(who: dict) -> dict:
         """What says that a role is given only part of the events. Not whether there are others: that would tell."""
@@ -554,7 +754,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, "this list cannot be continued; load it again") from None
         with c.snapshot():
             page = history.page(c, sel, limit, newest_first=order == "desc", position=at)
-            seen = {} if at else {"coverage": history.watched(c, sel, reference(c)).as_json()}
+            seen = {} if at else {"coverage": history.watched(c, sel, reference(c), by_hour(who)).as_json()}
         return {"timezone": str(when[2]), "since": sel.since, "until": sel.until,
                 "events": hide_location(page.events, who["role"]), "next": cursors.seal(page.position, context),
                 "more": page.more, "total": page.total, "late": page.late, **seen,
@@ -572,11 +772,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
 
-    def analysis(c: CoreService, since: str, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None) -> dict:
+    def analysis(c: CoreService, since: str, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None,
+                 hours: ZoneInfo | None = None) -> dict:
         """The arrivals, what was watched and the rain from `since` on, shared by the summary, the digest and the
         learning-progress card. Call it within `c.snapshot()` together with the other figures of the answer."""
         now_ = reference(c)
-        seen = arrivals(c, parse_ts(since), now_, z, synthetic, zones)
+        seen = arrivals(c, parse_ts(since), now_, z, synthetic, zones, hours)
         buckets = c.rain_by_bucket(since) if synthetic is None else None  # the rollup does not tell the two apart
         rain = None if buckets is None else rain_by_day(buckets, z)
         # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
@@ -610,7 +811,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():  # so that the counts and what was watched are of one state
             zones = allowed(c, who)["zones"]
-            a = analysis(c, window_for(who, c, days), z, syn, zones)
+            a = analysis(c, window_for(who, c, days), z, syn, zones, by_hour(who))
             seen, weather = a["seen"], a["weather"]
             evs, daily, skip = seen.events, seen.daily, seen.skip
             first, last = (date.fromisoformat(day(daily)) for day in (min, max)) if daily else (None, None)
@@ -663,7 +864,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
-            a = analysis(c, window_for(who, c, DIGEST_HISTORY_DAYS), z, syn, zones)
+            a = analysis(c, window_for(who, c, DIGEST_HISTORY_DAYS), z, syn, zones, by_hour(who))
             seen = a["seen"]
             nd = needs_detector(c, syn)
             out = (not_measured_digest(z, now=a["now"], hours=hours) if nd else
@@ -673,10 +874,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
             period = [parse_ts(out["window"][edge]) for edge in ("start", "end")]
             counts = c.synthetic_counts(a["since"], zones=zones)
+            watched = coverage(c, *period, a["now"], seen.scope)
+            out["lines"] += view_lines(watched.notes, z, by_hour=watched.by_hour)
             return {"source": source, **limited(who),
                     "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
-                    "experimental": True, "needs_detector": nd, **out,
-                    "coverage": coverage(c, *period, a["now"], seen.scope).as_json()}
+                    "experimental": True, "needs_detector": nd, **out, "coverage": watched.as_json()}
 
     def progress_of(c: CoreService, a: dict, z: ZoneInfo, syn: bool | None) -> dict:
         return learning_progress(daily=a["seen"].daily, skip=a["seen"].skip, baseline=baseline(a, z),
@@ -697,7 +899,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
-            a = analysis(c, window_for(who, c, days), z, syn, zones)
+            a = analysis(c, window_for(who, c, days), z, syn, zones, by_hour(who))
             out = progress_of(c, a, z, syn)
             out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
             counts = c.synthetic_counts(a["since"], zones=zones)
@@ -860,14 +1062,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                         c: CoreService = Depends(core)):
         """Put back what an applied push replaced, as a NEW command (ADR-0017): own sequence number, expiry and
         signature; the old command is never sent again. 404 unknown, 409 with a fixed reason if it cannot. A revert
-        that starts a real sensor needs the `password` (403)."""
+        that starts a real sensor needs the `password`, and the `code` of an account with a second step (403)."""
         seq = body.get("seq")
         if not NODE_ID.fullmatch(node) or not isinstance(seq, int) or isinstance(seq, bool) or not 1 <= seq < 2**63:
             raise HTTPException(422, "node must be a node id and seq a command number")
+        def send(rehearse: bool = False) -> int:
+            return c.revert_command(node, seq, now(), who["name"], real=real, allowed=lambda: still_admin(request),
+                                    rehearse=rehearse)
         try:
             if real := c.real_choices(node, c.replaced_by(node, seq)[1]):
-                confirm_person(request, who, body.get("password"), c, "to start a real sensor")
-            back = c.revert_command(node, seq, now(), who["name"], real=real, allowed=lambda: still_admin(request))
+                send(rehearse=True)  # a code is good once: not for something that is refused then
+                confirm_person(request, who, body.get("password"), c, "to start a real sensor", code_in(body))
+            back = send()
             return {"seq": back, "state": "pending", "reverts": seq}
         except Unrevertable as exc:
             raise HTTPException(404 if exc.code == "not_found" else 409, str(exc)) from None
@@ -890,12 +1096,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
         Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones (409 while it is
         not certain which it has: what is sent replaces them all), or choose by name what a sensor is, of what its
-        node offers (ADR-0031). Or, alone, `release`: switch to another version that is on the node (ADR-0037), always
-        with the `password`; "applied" then says that the switch began. A choice that starts a real sensor needs the
-        `password` as well, which goes no further. 409 too while an earlier change of the same sensor waits that this
-        one may not be mixed with. Switching off never waits:
-        it takes the place of what still waits for the same sensors."""
-        password = settings.pop("password", None)
+        node offers (ADR-0031). Or, alone, `release`: switch to another version that is on the node (ADR-0037);
+        "applied" then says that the switch began. That, and a choice that starts a real sensor, needs the `password`,
+        and the `code` of an account with a second step; both go no further. 409 too while an earlier change of the
+        same sensor waits that this one may not be mixed with. Switching off never waits: it takes the place of what
+        still waits for the same sensors."""
+        password, code = settings.pop("password", None), code_in(settings)
+        settings.pop("code", None)
         if {"real", "zones_for", "was"} & set(settings):  # the server's own word to the node, not the browser's
             raise HTTPException(422, "unknown or empty settings")
         if not NODE_ID.fullmatch(node) or not c.node_known(node):  # only ids that can hold a command key
@@ -911,17 +1118,22 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             offered = {(s, o["option"]) for (n, s), listed in c.sensor_options().items() if n == node for o in listed}
             if not offered.issuperset(options.items()):
                 raise HTTPException(422, "the node does not offer this choice")
-            if real := c.real_choices(node, settings):
-                confirm_person(request, who, password, c, "to start a real sensor")
-                settings = {**settings, "real": real}
-        if release := settings.get("release"):
-            may_switch(c, node, release)
-            confirm_person(request, who, password, c, "to switch the version of a node")
         def replaced() -> dict | None:
             return previous_settings(c, node, settings, certain_zones(c, node, settings.get("zones", {})))
+        def send(rehearse: bool = False) -> int:
+            return c.queue_command(node, settings, now(), who["name"], previous=replaced,
+                                   guard=lambda: still_admin(request), rehearse=rehearse)
         try:
-            out = {"seq": c.queue_command(node, settings, now(), who["name"], previous=replaced,
-                                          guard=lambda: still_admin(request)), "state": "pending"}
+            asked = None
+            if options and (real := c.real_choices(node, settings)):
+                settings, asked = {**settings, "real": real}, "to start a real sensor"
+            elif release := settings.get("release"):  # always alone
+                may_switch(c, node, release)
+                asked = "to switch the version of a node"
+            if asked:
+                send(rehearse=True)  # a code is good once: not for something that is refused then
+                confirm_person(request, who, password, c, asked, code)
+            out = {"seq": send(), "state": "pending"}
         except StillWaiting as exc:
             raise HTTPException(409, str(exc)) from None
         except TooLarge as exc:
@@ -969,10 +1181,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention). A viewer is
         not given the advisories made from what only operators may read, nor since when a node or the server has a
         problem (`first_seen` is null): that tells when a status report came."""
-        out = attention_report(c, allowed(c, who)["zones"])
+        zones = allowed(c, who)["zones"]
+        out = attention_report(c, zones)
         if who["role"] == "viewer":
             out["nodes"] = without_node_times(out["nodes"])
-            out["advisories"] = [a for a in out["advisories"] if a["cause"] not in advisories.OPERATOR_ONLY]
+            out["advisories"] = advisories.for_viewer(out["advisories"], zones)
         return out
 
     @app.get("/api/rf/baseline")
@@ -1345,7 +1558,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             powers, spectra = (c.events(t, since=since, synthetic=syn) for t in RADIO)
             ref = reference(c)
             seen = coverage(c, parse_ts(since), ref, ref, Scope(
-                RADIO, others=True, synthetic=syn, viewer_zones=allowed(c, who)["zones"]))
+                RADIO, others=True, synthetic=syn, viewer_zones=allowed(c, who)["zones"], hours=by_hour(who)))
         power: dict[str, list] = {}
         for e in powers:
             m = e["metadata"]
@@ -1492,7 +1705,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                     **({"source": "simulated" if sel.synthetic else "real"} if sel.synthetic is not None else {})}
             watched: dict = {}
             batches = history.batches(c, sel, beside=lambda: watched.update(
-                history.watched(c, sel, reference(c)).as_json(limit=None)))
+                history.watched(c, sel, reference(c), by_hour(who)).as_json(limit=None)))
             head = next(batches, None)  # a store that cannot be read is an error answer, not a cut-off file
             c.audit(now(), "data.export_started", what)
         except history.EventsDeleted as exc:
@@ -1530,7 +1743,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if asked is None:
             raise HTTPException(422, f"until must be 1 to {REPORT_DAYS} days after since")
         with c.snapshot():
-            rows = totals(c, asked, at, z, bool(SOURCES[source]), allowed(c, who)["zones"])
+            rows = totals(c, asked, at, z, bool(SOURCES[source]), allowed(c, who)["zones"], by_hour(who))
         def told() -> None:
             c.audit(now(), "data.report", {"by": who["name"], "since": since, "until": until, "timezone": str(z),
                                            "period": by, "source": source})
@@ -1615,12 +1828,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         try:
             counted = privacy_surface.forget_count(c, **crit)
             if body.get("confirm") is None:
-                return {"dry_run": True, **counted, "not_removed": privacy_surface.NOT_REMOVED}
+                return {"dry_run": True, **counted, "not_removed": privacy_surface.not_removed(crit["zone"])}
             expect = body.get("expect")
             if body["confirm"] != "forget" or isinstance(expect, bool) or not isinstance(expect, int):
                 raise HTTPException(422, "set confirm to 'forget' and expect to the counted number")
             removed = privacy_surface.forget(c, now(), who["name"], expect=expect, **crit)
-            return {"dry_run": False, "removed": removed, "not_removed": privacy_surface.NOT_REMOVED}
+            return {"dry_run": False, "removed": removed, "not_removed": privacy_surface.not_removed(crit["zone"])}
         except privacy_surface.ForgetChanged as exc:
             raise HTTPException(409, str(exc)) from None
         except ValueError as exc:

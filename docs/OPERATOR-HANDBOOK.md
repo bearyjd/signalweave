@@ -21,19 +21,27 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **Roles.** A viewer has no Admin view. An operator sees storage, nodes, sensors and retention there without the controls. Shell commands are shown to admins only.
 - **Radio.** "Busy" is the part of the band's frequencies that were above the noise in one reading. It is not a share of time.
 - **Was anybody watching?** (experimental) *Watched* means that no gap of over 15 minutes is known. It does not say that the picture was usable: a
-  covered or frozen camera still reports. *Not watched* means that a camera had a fault, was off, restarted or was silent; the real number may be
+  covered or frozen camera still reports. With the camera's view checks on, a note says when its view looked blocked (or was turned to
+  a plain view, such as the sky or a wall), too dark or moved; the counts stay as they are. If the camera was turned, check the privacy
+  masks on the node first, then the zones. If the new view is right, an admin switches the camera off and on; saving the zones is enough
+  only for "moved". Look at the camera first: off and on, or a restart, ends "blocked" even if it is still covered. *Not watched* means that a camera had a fault, was off, restarted or was silent; the real number may be
   higher. *Not known* means that nothing more was heard, or that the data expired, was deleted or refused, or the node's clock was wrong. Late reports
   can still turn "not known" into "watched".
+- **After the update to camera software 0.0.3, counts can change in both directions.** Up where people or cars pass quickly, one at a time: fewer are lost.
+  Down where several are in view at once: fewer are counted twice, but at busy places more are missed. One who walks to and fro, or stops and walks on, can be counted more often than before. One who goes out of view at a door and comes back within five seconds is now two visits. It does not mean that more or fewer came (tried with made-up tracks only). Compare with
+  the time before only with care, and do a new count check. A camera with a zone in `masked_zones` follows as before; there only fewer entries are told beside that zone. For that day the dashboard says that the software of the camera changed. The usual hours do
+  not know about the update: for some weeks days can be called unusual only because the camera counts differently.
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.
 - **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
 - **Count check** (experimental, admins start one, operators read it). It tells how many of those who entered a zone the camera counted.
   1. Stand where you see the whole zone, with a phone. Under **Property zones** choose the zone and what to count, then **Start count check**.
-  2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. Leave the screen on: another page, a locked phone or two
+  2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. At a door the camera counts that as two, which shows as a false count. Leave the screen on: another page, a locked phone or two
      minutes without a connection end the check.
   3. Count at least 20 passes, in at most an hour, then **Stop**. The result comes after the camera's next report, usually within minutes.
   4. Do one by day and one in poor light. They are two results: do not add them up.
 
+  If the camera's software or detector, or the zone, changes during a check, there is no result. If it changes later, the old result says so: do a new one.
   "18 of 20 passes counted" is about that place and that time. Do not look at another screen of the dashboard while you tap, and do not test while
   the node's clock is wrong: there is then no result.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
@@ -92,13 +100,43 @@ Use an admin account. Record the approved scope and UTC interval without copying
 
 During deletion, let active readers finish. SQLite journal cleanup can wait for readers. If a request times out, check the audit record and remaining count before retrying. Check the audit chain after the operation. A passing chain check alone cannot detect a missing tail. Escalate a failed check and preserve the database for review. Do not edit the audit table.
 
+## Sign in with a second step
+
+Experimental. With it, somebody who learns your password still cannot sign in. Any authenticator app will do that shows a new 6-digit number every 30
+seconds; none has been tried yet. The phone needs no network.
+
+1. **Your sign-in**, at the top of every page, then **Turn it on**. Enter your password.
+2. In the app, add an account by typing the key that the page shows. If the page is open on that phone, use the link instead.
+3. Type the 6 digits that the app shows. Your other devices are signed out.
+4. **Write the eight recovery codes on paper.** They are not shown again. Each signs you in once without the phone.
+
+From then on, signing in asks for the password and then for the code. So do making a token and starting a real sensor from the dashboard. A code works once: right after signing in, wait for the next one.
+
+- **No code fits?** A clock is wrong. The page says so if it can tell. Sign in with a recovery code and have the server's clock put right.
+- **New phone:** **Your sign-in**, **Change to another phone**. It takes a code from the old one, or a recovery code.
+  If you do not finish within 10 minutes, or close the window, the next try takes another code.
+- **Lost phone:** this takes **two recovery codes**. Sign in with one, and at once make **New recovery codes** with the other: you get eight, without the phone. Then **Change to another phone**
+  with one of the new ones. With fewer than two, another admin resets it (Admin, **Sign-in**, **Reset**):
+  be sure who asks. If there is no other admin: [on the server](DEPLOYMENT.md#lost-phone).
+- **Few codes left, or none on paper?** Make new ones (**Your sign-in**, **New recovery codes**). It takes one code: from the app, or a recovery code, also the last one.
+- **Sign out everywhere or Reset?** *Sign out everywhere* ends your sessions, for example after you used somebody else's computer. The phone's codes stay good. For a
+  lost phone that is not enough: change to another phone, or have it reset. Both also sign out the other devices. API tokens go on working after each of
+  them: an admin revokes them in Admin.
+- **"Somebody who knows your password entered wrong codes"**: if that was not you, have a new password set
+  [on the server](DEPLOYMENT.md#lost-phone).
+- **You are asked for a code and never turned this on?** Somebody knows your password and did. Tell an admin: you need a new password **and** a reset, then turn on your own.
+- **Type a code only into the page you always use.** It does not protect you from a page that only looks like this one.
+
+An admin can ask it of every admin or of everyone: Admin, **Sign-in**. Turn on your own first. Those without one are signed out and set it up when
+they next sign in, so tell them at once: whoever knows the password first can do it.
+
 ## Give a tool read access
 
 Experimental. An admin can make a token with which a tool of the site reads figures. It cannot change anything.
 
 1. On the Admin view, under **API tokens**, enter a name that says which tool it is for. Leave the other choices as they are unless the tool needs
    more. An operator's view together with single events shows the tool who is at home and where the site is.
-2. Enter your password and choose **Make the token**. Copy it now: it is not shown again.
+2. Enter your password, and a code if you have a second step, and choose **Make the token**. Copy it now: it is not shown again.
 3. Put it into a file that only the tool can read ([example](DEPLOYMENT.md#api-tokens-for-your-own-tools-experimental)). Do not send it by mail or chat.
 
 Look at the list now and then. **Revoke** what is no longer used, and at once what may have been seen by others. A tool stops when its token ends,
@@ -123,7 +161,7 @@ with `--dry-run` first.
    ([command](DEPLOYMENT.md#restore), with the project name after `-p`).
 2. `python3 scripts/server_upkeep.py restore <backup>`. It refuses to write over an existing install.
 3. Sign in and check the audit chain. Repeat the deletions, withdrawals, and account and retention changes made since the backup.
-   Tools need new API tokens: a backup has none.
+   Tools need new API tokens: a backup has none. Everybody with a second step makes new recovery codes: used ones are good again.
 4. Check that every node reports. Record that events confirmed after the backup are lost.
 
 **Upgrade**

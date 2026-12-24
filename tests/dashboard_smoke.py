@@ -11,7 +11,8 @@ states of a new, a simulated and a real install are in tests/dashboard_states.py
 SW_MASKED_ZONE names a zone that the one camera offering the preview masks (the editor checks that it never shows).
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
-exported day, replaces the saved alert rules, and makes and revokes API tokens, so use it on a throwaway copy of the
+exported day, replaces the saved alert rules, makes and revokes API tokens, and turns second steps at sign-in on and
+off, so use it on a throwaway copy of the
 database only. SW_SHOTS names a directory for screenshots of the
 History view and of views that could not load.
 """
@@ -20,11 +21,14 @@ from __future__ import annotations
 import base64
 import contextlib
 import csv
+import hashlib
+import hmac
 import json
 import os
 import re
 import struct
 import sys
+import time
 import zlib
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -95,6 +99,8 @@ LEFTOVERS = """() => [
       "versionsmsg", "asktitle", "asktext", "askgo", "askerror",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "tokens", "tokenmsg", "tokentext", "tokencurl", "tokencopied",
+      "accounts", "accountsmsg", "signinnote", "steptitle", "stepsaid", "stepasktext", "stepkeytext", "stepcodelist",
+      "stepmsg",
       "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
       "setupcount", "setupsteps", "setupnext",
       "watchgone", "watchmsg", "histwatched", "histtitle", "histstatus", "histnote", "histrows", "histmsg",
@@ -111,7 +117,8 @@ LEFTOVERS = """() => [
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
-  ...[...document.querySelectorAll("#data input, #zonename, #askpw, #histcover, #reportform input, #tokenform input")]
+  ...[...document.querySelectorAll(
+        "#data input, #zonename, #askform input, #histcover, #reportform input, #tokenform input")]
       .filter((i) => (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value))
       .map((i) => "typed " + (i.name || i.id))]"""
 
@@ -1204,7 +1211,7 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         not_run(f"{role} history: times in UTC", "the site's time zone is UTC")
 
     # the types a viewer may not see: not offered, and a made-up address for one lists nothing and offers nothing
-    hidden = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.")
+    hidden = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "sensor.view", "node.")
     offered = page.locator("#histtype option").evaluate_all("(o) => o.map((x) => x.value)")
     if role != "admin":
         check(f"{role} history: no operator-only kind is offered", len(offered) > 1
@@ -2223,7 +2230,7 @@ def zone_presets_and_walk_test(page, tab, role: str) -> None:
 COUNT_DONE = {"id": "aa", "node_id": "edge-1", "sensor_id": "cam", "zone": "Porch", "kind": "person", "by": "me",
               "started": "2026-12-24T14:00:00Z", "ended": "2026-12-24T14:20:00Z", "state": "done", "reason": None,
               "passes": 20, "hits": 18, "misses": 2, "false": 1, "not_judged": 0, "close": 0, "range": [69, 98],
-              "watched_s": 1200, "redrawn": None, "simulated": False, "rule": 1, "experimental": True}
+              "watched_s": 1200, "redrawn": None, "software": None, "simulated": False, "rule": 1, "experimental": True}
 
 
 def count_check(page, tab, role: str) -> None:
@@ -2740,13 +2747,17 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
               {"node_id": "porch", "sensor_id": "porch-gps", "waiting": True, "choices": [
                   choice("<b>roof</b>", "gpsd", False), choice("installed", "sim-gps", True, chosen=True)]}]
     refusal, posts = "Not confirmed. Enter the password of your account to start a real sensor.", []
+    code_wanted = [False]
     page.route("**/api/sensor-options",
                lambda r: r.fulfill(content_type="application/json", body=json.dumps(listed)))
 
     def push(route) -> None:
         posts.append(route.request.post_data_json)
         real = "front" in posts[-1].get("options", {}).values()
-        if real and posts[-1].get("password") != "right":
+        if real and posts[-1].get("password") == "right" and code_wanted[0] and posts[-1].get("code") != "123456":
+            route.fulfill(status=403, content_type="application/json",
+                          body=json.dumps({"detail": "Enter a code as well.", "need": "code"}))
+        elif real and posts[-1].get("password") != "right":
             route.fulfill(status=403, content_type="application/json", body=json.dumps({"detail": refusal}))
         else:
             route.fulfill(content_type="application/json", body=json.dumps({"seq": 7, "state": "pending"}))
@@ -2804,6 +2815,35 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
         expect(page.locator("#optionsmsg")).to_contain_text("Sent (command 7)")
         check("admin choices: only a name and the password are sent", box.is_hidden()
               and posts[-1] == {"options": {"porch-cam": "front"}, "password": "right"}, posts[-1].get("options"))
+        code_wanted[0] = True  # a second step that was turned on elsewhere since this page was loaded
+        code = page.locator("#askform input[name=code]")
+        buttons.first.click()
+        check("admin choices: no code is asked without a second step", code.is_hidden())
+        page.fill("#askpw", "right")
+        page.click("#askgo")
+        expect(page.locator("#askerror")).to_have_text("Enter a code as well.")
+        check("admin choices: a code that is needed is asked for in the same question", code.is_visible()
+              and page.input_value("#askpw") == "" and page.locator("#login").is_hidden())
+        snapshot(page, "phone-choices-code")
+        edges, sent_before = box.bounding_box(), len(posts)
+        page.fill("#askpw", "right")
+        page.click("#askgo")
+        check("admin choices phone: it fits with the code, and nothing is sent without one", len(posts) == sent_before
+              and edges["x"] >= 0 and edges["x"] + edges["width"] <= 390, edges)
+        code.fill("123456")
+        page.click("#askgo")
+        expect(box).to_be_hidden()
+        check("admin choices: the password and the code are sent, and neither stays", posts[-1] == {
+              "options": {"porch-cam": "front"}, "password": "right", "code": "123456"}
+              and page.locator("#askform input").evaluate_all("(n) => n.every((i) => !i.value)"))
+        buttons.first.click()
+        check("admin choices: the next question asks for both at once", code.is_visible())
+        page.click("#askcancel")
+        page.locator("#options button", has_text="no sensor").click()
+        check("admin choices: a simulated or absent sensor asks no code", code.is_hidden()
+              and page.locator("#askclock").is_hidden())
+        page.click("#askcancel")
+        page.evaluate("() => { me.second_step = false; codeFields(false); }")
         page.locator("#options button", has_text="no sensor").click()
         check("admin choices: a simulated or absent sensor asks no password", page.locator("#askpw").is_hidden())
         page.click("#askgo")
@@ -3087,6 +3127,282 @@ def api_tokens(page, tab) -> str:
     return last
 
 
+class Phone:
+    """An authenticator app of our own, for want of a real one. It never gives a code twice."""
+
+    def __init__(self, key: str):
+        self.key, self.given = base64.b32decode(key.replace(" ", "")), set()
+
+    def at(self, step: int) -> str:
+        digest = hmac.new(self.key, struct.pack(">Q", step), hashlib.sha1).digest()
+        at = digest[-1] & 15
+        return f"{(struct.unpack('>I', digest[at:at + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+    def code(self) -> str:
+        while True:
+            now = int(time.time() // 30)
+            for step in (now, now + 1):
+                if step not in self.given:
+                    self.given.add(step)
+                    return self.at(step)
+            time.sleep(1)
+
+    def wrong(self) -> str:
+        now = int(time.time() // 30)
+        return next(c for c in map(self.at, range(now + 9, now + 99)) if c not in map(self.at, range(now - 2, now + 4)))
+
+
+def set_up_second_step(page, who: str) -> tuple[Phone, list[str]]:
+    """From the window with the new key to the one after the recovery codes."""
+    key, codes, said = page.locator("#stepkeytext"), page.locator("#stepcodelist li"), page.locator("#stepmsg")
+    expect(key).to_be_visible()
+    shown_key = key.inner_text()
+    link = page.get_attribute("#steplink", "href")
+    check(f"second step, {who}: a key to type, and a link that has the same one",
+          re.fullmatch(r"([A-Z2-7]{4} ){7}[A-Z2-7]{4}", shown_key) and link.startswith("otpauth://totp/SignalWeave:")
+          and shown_key.replace(" ", "") in link)
+    fits_phone(page, f"second step, {who}: the key", "key")
+    phone_app = Phone(shown_key)
+    page.fill("#stepkey input[name=code]", phone_app.wrong())
+    page.keyboard.press("Enter")
+    expect(said).to_contain_text("does not fit")
+    check(f"second step, {who}: a wrong code turns nothing on, and the key stays", key.inner_text() == shown_key
+          and page.input_value("#stepkey input[name=code]") == "", said.inner_text())
+    page.fill("#stepkey input[name=code]", phone_app.code())
+    page.keyboard.press("Enter")
+    expect(codes).to_have_count(8)
+    listed = codes.all_inner_texts()
+    page.keyboard.press("Escape")
+    check(f"second step, {who}: the recovery codes stay until they are ticked off, and the key is gone",
+          page.locator("#stepcodes").is_visible() and page.locator("#stepdone").is_disabled()
+          and page.locator("#stepclose").is_hidden() and shown_key not in page.content()
+          and page.get_attribute("#steplink", "href") is None)
+    fits_phone(page, f"second step, {who}: the recovery codes", "codes")
+    page.check("#stepkept")
+    page.click("#stepdone")
+    return phone_app, listed
+
+
+def fits_phone(page, what: str, name: str) -> None:
+    size = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 700})
+    over = page.locator("#stepbox").evaluate("(b) => b.scrollWidth - b.clientWidth")
+    cut = page.locator("#stepbox :is(button, input, pre, a, li)").evaluate_all(
+        "(n) => n.filter((x) => x.offsetParent).map((x) => x.getBoundingClientRect())"
+        ".filter((r) => r.left < 0 || r.right > innerWidth).length")
+    check(f"{what}: fits 390 px", over <= 0 and not cut, (over, cut))
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/second-step-{name}.png")
+    page.set_viewport_size(size)
+
+
+def second_step(page, tab, signed_out: list[bool]) -> None:
+    """An admin turns a second step on, signs in with it, asks it of everyone, lets a viewer in again, and turns it
+    off."""
+    window, said, error = page.locator("#stepbox"), page.locator("#stepmsg"), page.locator("#loginerror")
+
+    def answer(password: str, code: str | None = None) -> None:
+        page.fill("#stepask input[name=password]", password)
+        if code is not None:
+            page.fill("#stepask input[name=code]", code)
+        page.click("#stepgo")
+
+    def sign_out() -> None:
+        signed_out[0] = True
+        page.click("#logout")
+        expect(page.locator("#login")).to_be_visible()
+
+    def begin_sign_in() -> None:
+        page.fill("#login input[name=username]", USER)
+        page.fill("#login input[name=password]", PASSWORD)
+        page.keyboard.press("Enter")
+        expect(page.locator("#logincode")).to_be_visible()
+
+    page.click("#mysignin")
+    expect(page.locator("#stepsaid")).to_contain_text("off")
+    check("second step: off until somebody turns it on", page.locator("#stepon").is_visible()
+          and page.locator("#stepoff").is_hidden() and page.locator("#tokenform .codefield").is_hidden())
+    fits_phone(page, "second step: the first page", "home")
+    page.click("#stepon")
+    answer(PASSWORD + "-wrong")
+    expect(said).to_contain_text("Not confirmed")
+    check("second step: a wrong password gets no key and is not kept", page.locator("#stepkey").is_hidden()
+          and page.input_value("#stepask input[name=password]") == "", said.inner_text())
+    answer(PASSWORD)
+    app, codes = set_up_second_step(page, "admin")
+    expect(page.locator("#stepsaid")).to_contain_text("8 recovery codes are left")
+    check("second step: on, and the codes are gone from the page", not [c for c in codes if c in page.content()]
+          and page.locator("#stepoff").is_visible(), page.inner_text("#stepsaid"))
+    page.click("#stepclose")
+    expect(window).to_be_hidden()
+
+    tab("Admin")
+    page.fill("#tokenform input[name=name]", "never made")
+    page.fill("#tokenform input[name=password]", PASSWORD)
+    page.fill("#tokenform input[name=code]", app.wrong())
+    page.click("#tokenform button")
+    expect(page.locator("#tokenmsg")).to_contain_text("No token was made")
+    check("second step: a token needs a code too", "not right" in page.inner_text("#tokenmsg")
+          and page.input_value("#tokenform input[name=code]") == "", page.inner_text("#tokenmsg"))
+
+    sign_out()
+    begin_sign_in()
+    check("second step: signing in asks for the code after the password, and the keyboard is there",
+          page.evaluate("() => document.activeElement.name") == "code" and error.inner_text() == ""
+          and page.locator("#tabs").is_hidden())
+    if SHOTS:
+        page.locator("#login").screenshot(path=f"{SHOTS}/second-step-sign-in.png")
+    page.keyboard.type(app.wrong())
+    page.keyboard.press("Enter")
+    expect(error).to_contain_text("not right")
+    check("second step: a wrong code does not sign in", page.locator("#tabs").is_hidden(), error.inner_text())
+    page.click("#loginagain")
+    check("second step: starting again forgets what was typed", page.locator("#logincode").is_hidden()
+          and page.input_value("#login input[name=password]") == "")
+    begin_sign_in()
+    page.keyboard.type(app.code())
+    page.keyboard.press("Enter")
+    page.wait_for_selector(TABS["Overview"])
+    signed_out[0] = False
+    check("second step: a right code signs in, and nothing is left in the form",
+          page.locator("#signinnote").is_hidden() and page.locator("#logincode").is_hidden()
+          and page.locator("#login input").evaluate_all("(n) => n.every((i) => !i.value)"))
+    sign_out()
+    begin_sign_in()
+    page.keyboard.type(codes[0].lower())
+    page.keyboard.press("Enter")
+    page.wait_for_selector(TABS["Overview"])
+    signed_out[0] = False
+    expect(page.locator("#signinnote")).to_contain_text("7 recovery codes are left")
+    check("second step: a recovery code signs in too, and the page says how many are left", True)
+    page.click("#signinnote button:text-is('Hide')")
+
+    def account(**more) -> None:
+        body = {"name": USER, "on": True, "since": "2026-01-01T00:00:00Z", "required": False, "codes_left": 8,
+                "wrong_codes": 0, **more}
+        page.route("**/api/account", lambda r: r.fulfill(content_type="application/json", body=json.dumps(body)))
+    for left, text in ((0, "ask another admin"), (1, "Use it now for New recovery codes"),
+                       (2, "Make new recovery codes now"), (8, "If you do not have them on paper")):
+        account(codes_left=left)
+        page.click("#mysignin")
+        expect(page.locator("#stepsaid")).to_contain_text(text)
+        page.click("#stepclose")
+        page.unroute("**/api/account")
+    said_of = page.evaluate("""() => {
+        const own = me.role, out = {};
+        for (const role of ["admin", "operator", "viewer"]) { me.role = role; out[role] = [0, 1, 2, 3].map(codesLeft); }
+        me.role = own;
+        return out;
+    }""")
+    check("second step: with few codes left the page says once how many, and what still works",
+          all(len(re.findall(r"recovery codes? (?:is|are) left", text)) == 1
+              for texts in said_of.values() for text in texts)
+          and all("without the phone" in texts[1] for texts in said_of.values()), said_of["admin"])
+    check("second step: only an admin is sent to another admin and to the server",
+          "another admin" in said_of["admin"][0] and "DEPLOYMENT.md" in said_of["admin"][0]
+          and all("ask an admin" in said_of[r][0] and "only an admin" in said_of[r][1]
+                  and not re.search("another admin|server|docs/", " ".join(said_of[r]))
+                  for r in ("operator", "viewer")))
+    page.evaluate("() => { me.second_step = false; codeFields(false); }")  # as if turned on in another tab
+    page.click("#mysignin")
+    expect(page.locator("#stepoff")).to_be_visible()
+    check("second step: opening the window learns what another tab changed", page.evaluate("me.second_step") is True)
+    # turned off, and then the page about it cannot be loaded (both made up)
+    page.route("**/api/account/second-step/off", lambda r: r.fulfill(content_type="application/json",
+                                                                     body='{"on": false}'))
+    page.route("**/api/account", lambda r: r.fulfill(status=500, content_type="application/json",
+                                                     body='{"detail": "made up"}'))
+    page.click("#stepoff")
+    answer(PASSWORD, "123456")
+    expect(said).to_contain_text("could not be loaded")
+    check("second step: a page that does not load after the change does not hide the change",
+          "The second step is off." in said.inner_text() and page.locator("#stepask").is_hidden()
+          and page.locator("#stepclose").is_enabled(), said.inner_text())
+    page.click("#stepclose")
+    page.unroute("**/api/account/second-step/off")
+    page.unroute("**/api/account")
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+    page.wait_for_function("() => Math.abs(clockSkew) < 30000")
+    page.evaluate("() => { clockSkew = 7200000; clockAsked = Infinity; document.querySelector('#mysignin').click(); }")
+    expect(page.locator("#stepoff")).to_be_visible()
+    page.click("#stepoff")
+    check("second step: clocks that are apart are named beside the code",
+          "120 minutes apart" in page.inner_text("#stepask .clocknote"), page.inner_text("#stepask .clocknote"))
+    page.click("#stepclose")
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+
+    if VIEWER and VIEWER_PASSWORD:
+        tab("Admin")
+        expect(page.locator("#accounts")).to_contain_text(VIEWER)
+        page.select_option("#ruleform select", "everyone")
+        page.click("#ruleform button")
+        expect(window).to_be_visible()
+        text = page.inner_text("#stepasktext")
+        check("second step: before it is asked of everyone, the page names who has none", VIEWER in text, text)
+        answer(PASSWORD, codes[1])
+        expect(said).to_contain_text("not a recovery code")
+        answer(PASSWORD, app.code())
+        expect(page.locator("#accountsmsg")).to_contain_text("everyone")
+
+        other = page.context.browser.new_context(viewport={"width": 390, "height": 700},
+                                                 ignore_https_errors=os.environ.get("SW_IGNORE_TLS") == "1")
+        phone_page = other.new_page()
+        errors: list[str] = []
+        phone_page.on("pageerror", lambda e: errors.append(str(e)))
+        phone_page.goto(URL + "/")
+        phone_page.fill("#login input[name=username]", VIEWER)
+        phone_page.fill("#login input[name=password]", VIEWER_PASSWORD)
+        phone_page.click("#login button")
+        theirs, _ = set_up_second_step(phone_page, "viewer at the sign-in")
+        expect(phone_page.locator("#whoname")).to_contain_text(VIEWER)
+        phone_page.click("#mysignin")
+        expect(phone_page.locator("#stepsaid")).to_contain_text("cannot be turned off")
+        check("second step: a viewer who has to have one signs in with it, and cannot turn it off",
+              phone_page.locator("#stepoff").is_hidden() and not errors, errors or "")
+        phone_page.click("#stepclose")
+
+        tab("Overview")
+        tab("Admin")
+        reset = page.locator("#accounts tr", has_text=VIEWER).locator("button")
+        reset.click()
+        answer(PASSWORD, codes[2])
+        expect(page.locator("#accountsmsg")).to_contain_text("is reset")
+        phone_page.reload()
+        expect(phone_page.locator("#login")).to_be_visible()
+        check("second step: after a reset the lost phone is signed out", phone_page.locator("#tabs").is_hidden()
+              and page.locator("#accounts tr", has_text=VIEWER).locator("button").count() == 0)
+        phone_page.fill("#login input[name=username]", VIEWER)
+        phone_page.fill("#login input[name=password]", VIEWER_PASSWORD)
+        phone_page.evaluate("() => askLoginCode(true)")  # as it was: the form still asks for a code of the lost phone
+        phone_page.fill("#logincode input", "123456")
+        phone_page.click("#login button")
+        expect(phone_page.locator("#loginerror")).to_contain_text("Start again")
+        check("second step: a sign-in form from before the reset stops asking for a code",
+              phone_page.locator("#logincode").is_hidden())
+        phone_page.click("#login button")
+        expect(phone_page.locator("#stepkeytext")).to_be_visible()
+        check("second step: and sets up a new one", Phone(phone_page.inner_text("#stepkeytext")).key != theirs.key)
+        other.close()
+        page.select_option("#ruleform select", "nobody")
+        page.click("#ruleform button")
+        answer(PASSWORD, codes[3])
+        expect(page.locator("#accountsmsg")).to_contain_text("nobody")
+    else:
+        not_run("second step: asked of everyone", "SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")
+    page.click("#mysignin")
+    expect(page.locator("#stepoff")).to_be_visible()
+    page.click("#stepoff")
+    answer(PASSWORD, codes[4])
+    expect(page.locator("#stepsaid")).to_contain_text("off")
+    page.click("#stepclose")
+    check("second step: off again, and a token takes the password alone",
+          page.locator("#tokenform .codefield").is_hidden() and answers(page, "/api/me")["second_step"] is False)
+    page.reload()  # what was typed for a token
+    page.wait_for_selector(TABS["Admin"])
+
+
 def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
@@ -3338,6 +3654,10 @@ def main() -> None:
                   r.status == 409 and "Only a change the node applied" in r.json().get("detail", ""), r.status)
             revert_push_check(page, tab)
 
+        if WRITE:
+            second_step(page, tab, signed_out)
+        else:
+            not_run("second step: turned on, used and turned off", "SW_WRITE_TESTS is not 1")
         token = api_tokens(page, tab) if WRITE else not_run("tokens: made, used and revoked", "SW_WRITE_TESTS is not 1")
         signed_out[0] = True
         page.click("#logout")
@@ -3399,6 +3719,8 @@ def main() -> None:
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
                     (403, "/api/tokens"),  # the wrong password that api_tokens sees refused
+                    (403, "/api/account/second-step"), (403, "/api/account/second-step/confirm"),  # by second_step
+                    (409, "/api/accounts/second-step-rule"), (500, "/api/account"),
                     (500, "/api/alerts"),  # made up by saved_alerts
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),

@@ -307,10 +307,13 @@ def test_the_rows_pass_the_formula_guard():
         {"at": stamp(0.5), "after": None, "node_id": "n1", "sensor_id": "porch", "what": "zone_added", "zone": "=1+1"}],
         "gaps": [{"from": stamp(0), "to": stamp(1), "state": "unknown", "reason": "other",
                   "sensors": [{"node_id": "@n1", "sensor_id": "-x"}]}],
+        "notes": [{"from": stamp(0), "to": stamp(1), "what": "dark", "sensors": [
+            {"node_id": "+n2", "sensor_id": "=y"}]}],
         **dict.fromkeys(("state", "length_s", "watched_s", "not_watched_s", "unknown_s", "some_s", "known_from",
                          "changes_from", "losses", "rule"))}
     text = "".join(exporting.as_csv([exporting.coverage_rows(answer, {}, UTC)], UTC))
-    _, gap, change = csv.DictReader(io.StringIO(text))
+    _, gap, note, change = csv.DictReader(io.StringIO(text))
+    assert (note["node_id"], note["sensor_id"]) == ("'+n2", "'=y")
     assert (gap["node_id"], gap["sensor_id"], change["zone"]) == ("'@n1", "'-x", "'=1+1")
 
 

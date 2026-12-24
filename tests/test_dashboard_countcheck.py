@@ -51,6 +51,11 @@ assert.deepEqual(say({passes: 0, hits: 0, misses: 0, false: 2, range: null}),
   ["Nobody passed, 2 false counts in 20 min.", COUNT_LIMITS]);
 assert.ok(say({close: 4}).some((l) => l.startsWith("4 passes came less than 15 seconds")));
 assert.ok(say({redrawn: "2026-12-25T10:00:00Z"}).some((l) => l.includes("changed since (2026-12-25 10:00)")));
+assert.ok(say({software: "2026-12-25T10:00:00Z"}).some(
+  (l) => l.startsWith("The camera's software or detector has changed since (2026-12-25 10:00)")));
+assert.ok(!say().some((l) => l.includes("software")));
+assert.deepEqual(say({state: "void", reason: "software", software: "2026-12-25T10:00:00Z"}),
+  ["No result: the camera's software or detector changed during the check. 20 passes tapped."]);
 assert.equal(say({simulated: true}).at(-1), "Simulated events, not a measurement.");
 assert.ok(!say({simulated: true}).includes(COUNT_LIMITS));
 """)

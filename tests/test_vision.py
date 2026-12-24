@@ -1,6 +1,7 @@
 import gc
 import math
 import os
+import random
 import time
 import tracemalloc
 import weakref
@@ -15,8 +16,8 @@ from signalweave_adapter_vision import zones as zones_module
 from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.coverage import box_masked, masked
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
-from signalweave_adapter_vision.tracker import Tracker
-from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, parse_zones
+from signalweave_adapter_vision.tracker import Track, Tracker, direction
+from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, near, parse_zones
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
 
@@ -55,6 +56,252 @@ def test_one_frame_false_positive_is_ignored_and_returning_is_a_new_track():
         ids.append(out[0].track.track_id)
         tr.update([], at(start + 20))
     assert ids[0] != ids[1]  # no re-identification across visits
+
+
+def _visits(zones, low, kind="person", x=0.4):
+    """Who stands there for 6 s, the lower edge of the box at `low`, and then goes."""
+    tr, out = Tracker(parse_zones(zones)), []
+    for i in range(60):
+        seen = [Detection(kind, (x, 0.3, x + 0.2, low), 0.9)] if i < 24 else []
+        out += [(e.action, e.zone) for e in tr.update(seen, at(i / 4))]
+    return out
+
+
+@pytest.mark.parametrize("kind", ["person", "vehicle", "motion"])
+@pytest.mark.parametrize("low", [0.9, 0.999, 1.0])
+def test_somebody_whose_feet_the_picture_cuts_off_is_counted(low, kind):
+    frame = {"name": "frame", "polygon": _box(0, 0, 1, 1)}
+    assert _visits([frame], low, kind) == [("entered", "frame"), ("exited", "frame")]
+    assert _visits([DRIVE], low, kind) == [("entered", "driveway"), ("exited", "driveway")]
+
+
+def test_a_zone_drawn_by_hand_almost_to_the_lower_edge_holds_cut_off_feet():
+    left, right = ({"name": n, "polygon": _box(a, 0.5, b, 0.985)} 
+                   for n, a, b in (("left", 0, 0.49), ("right", 0.49, 1)))
+    assert _visits([left, right], 1.0) == [("entered", "right"), ("exited", "right")]
+    assert _visits([right, left], 1.0, x=0.1) == [("entered", "left"), ("exited", "left")]
+    # feet that are in the picture are where they are, and a zone that ends well above the edge does not reach down
+    assert _visits([left, right], 0.995) == []
+    assert _visits([{"name": "far", "polygon": _box(0, 0.2, 1, 0.9)}], 1.0) == []
+    # in the order of the list, as everywhere: a private zone that ends just above the edge keeps its people
+    frame = {"name": "frame", "polygon": _box(0, 0, 1, 1)}
+    assert _visits([right, frame], 1.0) == [("entered", "right"), ("exited", "right")]
+    assert _visits([frame, right], 1.0) == [("entered", "frame"), ("exited", "frame")]
+    tr, out = Tracker(parse_zones([right, frame])), []
+    for i, low in enumerate([1.0] * 4 + [0.98] * 4 + [1.0] * 4):
+        out += tr.update([Detection("person", (0.4, 0.3, 0.6, low), 0.9)], at(i))
+    assert [(e.action, e.zone) for e in out] == [("entered", "right")]
+
+
+def test_cut_off_feet_stay_in_the_zone_they_are_in():
+    zones = [{"name": "step", "polygon": _box(0, 0.97, 1, 0.98)}, {"name": "porch", "polygon": _box(0, 0.5, 1, 0.99)}]
+    for last in (0.949, 0.985):
+        tr, out = Tracker(parse_zones(zones)), []
+        for i, low in enumerate([0.985] * 4 + [1.0] * 4 + [last] * 4):
+            out += tr.update([Detection("person", (0.4, 0.3, 0.6, low), 0.9)], at(i))
+        assert [(e.action, e.zone) for e in out] == [("entered", "porch")]
+
+
+def test_cut_off_feet_do_not_leave_a_private_zone_for_a_strip_at_the_edge():
+    zones = [{"name": "strip", "polygon": _box(0, 0.99, 1, 1)}, {"name": "private", "polygon": _box(0, 0.4, 1, 0.99)}]
+    tr, out = Tracker(parse_zones(zones)), []
+    for i, low in enumerate([0.989] * 4 + [1.0] * 4 + [0.989] * 4):
+        out += tr.update([Detection("person", (0.4, 0.3, 0.6, low), 0.9)], at(i))
+    assert [(e.action, e.zone) for e in out] == [("entered", "private")]
+
+
+def test_cut_off_feet_go_into_a_private_zone_listed_first():
+    left, band, frame = ({"name": n, "polygon": p} for n, p in (
+        ("private", _box(0, 0, 0.5, 1)), ("private", _box(0, 0.985, 1, 0.995)), ("frame", _box(0, 0, 1, 1))))
+
+    def zones_of(zones, path):
+        tr, out = Tracker(parse_zones(zones)), []
+        for i, (x, low) in enumerate(path):
+            out += tr.update([Detection("person", (x - 0.1, 0.3, x + 0.1, low), 0.9)], at(i))
+        return [(e.action, e.zone) for e in out]
+
+    low, thin = ({"name": "private", "polygon": p} for p in (_box(0, 0.99, 0.5, 1), _box(0, 0.988, 1, 0.989)))
+    assert zones_of([low, frame], [(0.51, 1.0)] * 4 + [(0.4, 1.0)] * 7) == [
+        ("entered", "frame"), ("exited", "frame"), ("entered", "private")]
+    assert zones_of([thin, frame], [(0.4, 1.0)] * 6) == [("entered", "private")]
+    # a zone is certain only if the feet were seen at every look that led to it
+    walk = [(0.45, 1.0)] * 3 + [(0.55, 1.0)] * 2 + [(0.55, 0.98)] + [(0.45, 1.0)] * 6
+    assert zones_of([left, frame], walk) == [("entered", "private"), ("exited", "private"), ("entered", "frame"),
+                                             ("exited", "frame"), ("entered", "private")]
+    # who was seen in a private zone that ends too far above the edge is not guessed into the frame
+    short = {"name": "private", "polygon": _box(0, 0.4, 1, 0.979)}
+    for looks in (1, 2, 4):
+        assert ("entered", "frame") not in zones_of([short, frame], [(0.5, 0.975)] * looks + [(0.5, 1.0)] * 8)
+    # looks at the feet count from the first one, also before the visit is told
+    strip, most = ({"name": n, "polygon": p}
+                   for n, p in (("strip", _box(0, 0.99, 1, 1)), ("private", _box(0, 0.4, 1, 0.99))))
+    # and they end a guess that the margin would hold
+    assert zones_of([strip, most], [(0.5, 1.0)] * 4 + [(0.5, 0.98)] * 3 + [(0.5, 1.0)] * 4) == [
+        ("entered", "strip"), ("exited", "strip"), ("entered", "private")]
+    walk = [(0.5, y) for y in (1.0, 0.985, 0.985, 0.985, 1.0, 1.0, 1.0, 1.0)]
+    assert zones_of([strip, most], walk) == [("entered", "private")]
+    # looks at the feet in the private zone do not speak for the frame around it
+    walk = [(0.52, 1.0)] * 4 + [(0.52, 0.98)] * 2 + [(0.48, 0.98)] + [(0.45, 1.0)] * 3
+    assert zones_of([left, frame], walk)[-1] == ("entered", "private")
+    # one look at the feet does not make a guess certain, three do
+    assert zones_of([left, frame], [(0.51, 1.0)] * 4 + [(0.51, 0.98)] + [(0.45, 1.0)] * 5)[-1] == ("entered", "private")
+    assert zones_of([left, frame], [(0.51, 1.0)] * 4 + [(0.51, 0.98)] * 3 + [(0.45, 1.0)] * 5) == [("entered", "frame")]
+    # seen in the frame, then cut off: it stays there, as nobody knows where the feet went
+    assert zones_of([low, frame], [(0.4, 0.95)] * 4 + [(0.4, 1.0)] * 7) == [("entered", "frame")]
+    walk = [(x, 1.0) for x in (0.55, 0.53, 0.51, 0.46, *[0.4] * 6)]
+    assert zones_of([left, frame], walk)[-1] == ("entered", "private")
+    assert zones_of([left, frame], [(0.4, 1.0)] * 6) == [("entered", "private")]
+    assert zones_of([band, frame], [(0.5, 1.0)] * 4 + [(0.5, 0.99)] * 6) == [("entered", "private")]
+
+
+def _seen(guess, *looks, kind="person", polygon=None):
+    """Zones entered by who is seen at (x, low), or not at all (None), once a second."""
+    tr, out = Tracker(parse_zones([{"name": "private", "polygon": polygon or _box(0, 0, 0.5, 0.97)},
+                                   {"name": "frame", "polygon": _box(0, 0, 1, 1)}])), []
+    tr.guess = guess
+    for i, look in enumerate(looks):
+        seen = [Detection(kind, (look[0] - 0.1, 0.3, look[0] + 0.1, look[1]), 0.9)] if look else []
+        out += tr.update(seen, at(i))
+    return [e.zone for e in out if e.action == "entered"]
+
+
+def test_without_guesses_nobody_leaves_a_private_zone_because_the_feet_are_cut_off():
+    lost = [(0.25, 0.94)] * 5 + [None] * 10 + [(0.25, 1.0)] * 9
+    margin = [(0.25, y) for y in (1.0, 1.0, 0.96, 0.975, 0.975, 0.975, 0.975)]
+    side = [(0.49, 1.0), (0.49, 1.0), (0.49, 0.95), *[(0.505, 0.95)] * 4]
+    for looks, polygon in ((lost, None), (margin, None), (side, _box(0, 0, 0.5, 1))):
+        assert _seen(False, *looks, polygon=polygon) == ["private"]
+        assert "frame" in _seen(True, *looks, polygon=polygon)
+    assert _seen(False, *[(0.7, 1.0)] * 9) == [] and _seen(False, *[(0.7, 0.99)] * 9) == ["frame"]
+
+
+def test_a_step_to_the_lower_edge_is_as_long_as_it_looks():
+    up, down = Track("person", (0.4, 0.3, 0.6, 0.95), at(0), at(0)), Track("person", (0.4, 0.3, 0.6, 1.0), at(0), at(0))
+    assert (direction(up.foot, down.foot), direction(down.foot, up.foot)) == ("down", "up")
+    assert direction(down.foot, down.foot) == "stationary"
+
+
+def _rule_before_guesses(tr, t):
+    """The zone of a track up to camera version 0.0.1, before it was debounced."""
+    x, y = (t.box[0] + t.box[2]) / 2, t.box[3]
+    hit = next((i for i, z in enumerate(tr.zones) if z.contains(x, y)), None)
+    current = next((i for i, z in enumerate(tr.zones) if z.name == t.zone), None)
+    if current is not None and (hit is None or hit >= current) and near(tr.zones[current], x, y, tr.margin):
+        return t.zone
+    return None if hit is None else tr.zones[hit].name
+
+
+class _BeforeGuesses(Tracker):
+    """One shaken box is enough for the first zone."""
+
+    def _zone_of(self, t):
+        return _rule_before_guesses(self, t)
+
+    def _seen_in(self, t, now):
+        return None
+
+
+@pytest.mark.parametrize("shake, before, now", [(0.0, 0, 0), (0.01, 5, 0), (0.03, 100, 40)])
+@pytest.mark.parametrize("low", [0.78, 1.0])
+@pytest.mark.parametrize("known", [None, frozenset({"private"})])
+def test_who_is_in_a_protected_zone_is_hardly_told_of_beside_it_if_the_edge_shakes(shake, before, now, low, known):
+    """Feet always 0.02 inside, or below the picture. Before: at least so many public entries; now at most."""
+    zones = parse_zones([{"name": "private", "polygon": _box(0, 0.3, 1, 0.8 if low < 1 else 1)},
+                         {"name": "frame", "polygon": _box(0, 0, 1, 1)}])
+    told = [0, 0]
+    for seed in range(150):
+        r, both = random.Random(seed), (_BeforeGuesses(zones), Tracker(zones))
+        for tr in both:
+            tr.guess, tr.protected = False, known
+        for i in range(100):
+            x, seen = 0.5 - 0.4 * math.cos(i / 8 * 1.2), []
+            if r.random() > 0.07:
+                seen = [Detection("person", (x - 0.05, 0.38, x + 0.05, min(1.0, low + r.gauss(0, shake))), 0.9)]
+            for k, tr in enumerate(both):
+                told[k] += sum((e.action, e.zone) == ("entered", "frame") for e in tr.update(seen, at(i / 8)))
+    if low == 1.0:
+        assert told == [0, 0]
+    else:
+        assert told[0] >= before and told[1] <= now
+
+
+def _first_zones(protected, *looks):
+    """Zones entered by who is seen once a second with the feet at x: a up to 0.3, private up to 0.6, then b."""
+    tr = Tracker(parse_zones([{"name": n, "polygon": _box(x, 0, y, 1)}
+                              for n, x, y in (("a", 0, 0.3), ("private", 0.3, 0.6), ("b", 0.6, 1))]))
+    tr.guess, tr.protected = False, protected
+    return [e.zone for i, x in enumerate(looks)
+            for e in tr.update([Detection("person", (x - 0.5, 0.3, x + 0.5, 0.9), 0.9)], at(i))
+            if e.action == "entered"]
+
+
+def test_only_feet_in_a_protected_zone_make_the_last_sighting_too_little():
+    known = frozenset({"private"})
+    assert _first_zones(known, 0.2, 0.2, 0.7) == ["b"]  # two public zones
+    assert _first_zones(None, 0.2, 0.2, 0.7) == []  # nobody said which one is protected
+    assert _first_zones(known, 0.4, 0.4, 0.7) == _first_zones(known, 0.4, 0.2, 0.7) == []
+    assert _first_zones(known, 0.2, 0.2, 0.4) == ["private"]  # into the protected one at once
+    assert _first_zones(None, 0.2, 0.2, 0.4) == []
+    assert _first_zones(known, 0.4, 0.4, 0.7, 0.7, 0.7) == ["b"]
+
+
+def test_a_zone_changes_after_exactly_the_span():
+    tr = Tracker(parse_zones([{"name": n, "polygon": _box(x, 0, x + 0.5, 1)} for n, x in (("l", 0), ("r", 0.5))]))
+    told = [(e.zone, e.at) for i in range(12) for e in tr.update(
+        [Detection("person", (x - 0.2, 0.3, x + 0.2, 0.9), 0.9)
+         for x in [0.4 if i < 6 else 0.6]], at(i * 0.6)) if e.action == "entered"]
+    assert told == [("l", at(1.8)), ("r", at(5.4))]
+
+
+def test_an_entry_with_feet_that_were_seen_is_no_guess():
+    """In l, then twice in r: entered r. Then cut off within the margin of r, where l could have the feet: still r."""
+    tr = Tracker(parse_zones([{"name": n, "polygon": _box(x, 0, x + 0.5, 1)} for n, x in (("l", 0), ("r", 0.5))]))
+    told = []
+    for i, (x, low) in enumerate([(0.47, 0.9), (0.52, 0.9), (0.52, 0.9), *[(0.49, 1.0)] * 6]):
+        told += [e.zone for e in tr.update([Detection("person", (x - 0.2, 0.3, x + 0.2, low), 0.9)], at(i))]
+        assert not tr.tracks[0].guessed
+    assert told == ["r"]
+
+
+def test_the_first_zone_beside_a_protected_one_needs_more_than_the_last_sighting():
+    assert _seen(False, (0.25, 0.9), (0.25, 0.9), (0.25, 0.99)) == []
+    assert _seen(True, (0.25, 0.9), (0.25, 0.9), (0.25, 0.99)) == ["frame"]
+    assert _seen(False, (0.25, 0.9), *[(0.25, 0.99)] * 2) == []
+    assert _seen(False, (0.25, 0.9), *[(0.25, 0.99)] * 3) == ["frame"]  # out there for as long as a change takes
+    assert _seen(False, (0.25, 0.99), *[(0.25, 0.9)] * 3) == ["private"]
+    assert _seen(False, *[(0.25, 0.99)] * 3) == ["frame"]
+
+
+@pytest.mark.parametrize("told, guess", [(None, False), ((), True), (("elsewhere",), True), (("private",), False)])
+def test_a_camera_guesses_only_if_it_knows_that_none_of_its_zones_is_protected(told, guess):
+    cam = CameraAdapter("cam", "n", {"source": "none.mp4", "zones": [
+        {"name": "private", "polygon": _box(0, 0, 0.5, 0.97)}, {"name": "frame", "polygon": _box(0, 0, 1, 1)}]})
+    if told is not None:
+        cam.protected_zones = frozenset(told)  # as the node sets it, after the camera was made
+    # two strips at the sides of somebody who moves, as motion is found, beside a narrow private zone
+    boxes = [Detection("motion", (x, 0.3, x + 0.02, 1.0), 0.9) for x in (0.15, 0.6)]
+    cam._detector = type("D", (), {"detect": lambda self, frame: boxes})()
+    for i in range(8):
+        cam._process(np.zeros((40, 40, 3), np.uint8), at(i))
+    assert {e.zone for e in cam._events} == ({"frame"} if guess else set())
+    assert cam.tracker.guess is guess and cam.tracker.protected == (None if told is None else frozenset(told))
+
+
+@pytest.mark.parametrize("low", [0.9, 0.99, 1.0])
+def test_the_margin_holds_at_every_polygon_of_a_name(low):
+    zones = parse_zones([{"name": "private", "polygon": _box(0, 0.5, 0.2, 1)},
+                         {"name": "private", "polygon": _box(0.4, 0.5, 0.6, 1)},
+                         {"name": "frame", "polygon": _box(0, 0, 1, 1)}])
+    tr, out = Tracker(zones), []
+    for i, (x, y) in enumerate([(0.59, low)] * 4 + [(0.61, 1.0 if low > 0.9 else low)] * 4 + [(0.59, low)] * 4):
+        out += tr.update([Detection("person", (x - 0.1, 0.3, x + 0.1, y), 0.9)], at(i))
+    assert [(e.action, e.zone) for e in out] == [("entered", "private")]
+
+
+def test_cut_off_feet_under_a_mask_leave_no_trace_in_the_zone_suggestions():
+    t = Track("person", (0.1, 0.3, 0.3, 1.0), at(0), at(0))
+    assert masked(parse_zones([MASK]), t.foot)
+    assert 0 < t.foot[1] < 1 and Track("person", (0.1, 0.3, 0.3, 0.8), at(0), at(0)).foot[1] == 0.8
 
 
 def test_masked_pixels_are_black_and_input_is_untouched():

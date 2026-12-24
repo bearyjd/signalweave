@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from signalweave_analytics.spans import Report, proofs
+from signalweave_analytics.spans import Report, ViewReport, proofs
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import (
     INSTALLED,
@@ -286,12 +286,14 @@ def capped_retention(event_type: str, wanted: str) -> str:
 
 
 # records about the install itself, not about what a sensor collects: they are kept (and read by monitoring) after a
-# consent ends, and a deletion by sensor or range leaves them (ADR-0022)
-# What the supervisor of a node says, also for a sensor that is dead: it proves nothing about the sensor.
+# consent ends, and a deletion by sensor or range leaves them (ADR-0022). Not `sensor.view`: it is made from
+# the picture, and tells when a light was switched on (ADR-0035).
+# SUPERVISOR_TYPES: what the supervisor of a node says, also for a sensor that is dead: it proves nothing about it.
 SUPERVISOR_TYPES = ("sensor.adapter", "sensor.zones", "sensor.option", "node.command", "node.status",
                     "node.software")
 OPERATING_TYPES = ("sensor.health", *SUPERVISOR_TYPES)
-NOT_SUPERVISOR = f"event_type NOT IN ({', '.join(repr(t) for t in SUPERVISOR_TYPES)})"
+# nor does what a camera says of its view: only its health and what it saw do
+NO_READING = f"event_type NOT IN ({', '.join(repr(t) for t in (*SUPERVISOR_TYPES, 'sensor.view'))})"
 
 
 def _event_ref(event_id: Any) -> str | None:
@@ -706,7 +708,7 @@ class CoreService:
 
     def queue_command(self, node: str, settings: dict, now: datetime, actor: str, ttl_s: int = COMMAND_TTL_S, *,
                       previous: dict | Callable[[], dict | None] | None = None, reverts: int | None = None,
-                      guard: Callable[[], None] | None = None) -> int:
+                      guard: Callable[[], None] | None = None, rehearse: bool = False) -> int:
         """Record a settings command for a node; core signs and publishes it. Returns its sequence number,
         which rises with every command, and with the clock so that wiping this database cannot make
         a node refuse every later command as a replay. `previous` is what the settings were before, kept so that
@@ -716,6 +718,7 @@ class CoreService:
         choice (ADR-0031) while the sensor is being switched on or off, and for zones while a choice waits: they would
         be saved for another camera than the one they were drawn for. That one is named in the command (`zones_for`),
         so that the node can refuse the zones if it has left it by itself. `TooLarge`: the node would drop it unread.
+        `rehearse`: only say whether it could be queued now, by raising the same, and write nothing.
 
         A command that only switches sensors off never waits (`due_commands`) and is never one too many. Its sensors
         are taken out of every older command that still waits; what is left of those follows it (`_put_in_order`)."""
@@ -751,6 +754,8 @@ class CoreService:
             seq = max(last + 1, int(now.timestamp()))
             if too_large(command(node, seq, now, settings)):
                 raise TooLarge("This change is too large to send at once. Send it in parts, one camera at a time.")
+            if rehearse:
+                return seq
             if not off and pending[2]:  # it may have to wait until those before it ran out, and has its own time then
                 ends = max(now, parse_ts(pending[2]))
             self.storage.begin_write("audit")
@@ -938,11 +943,12 @@ class CoreService:
         return None
 
     def revert_command(self, node: str, seq: int, now: datetime, actor: str, ttl_s: int = COMMAND_TTL_S, *,
-                       real: list[str] | None = None, allowed: Callable[[], None] | None = None) -> int:
+                       real: list[str] | None = None, allowed: Callable[[], None] | None = None,
+                       rehearse: bool = False) -> int:
         """Queue a NEW command that puts back what push `seq` replaced (ADR-0017). Nothing old is sent again: the
         revert has its own, higher sequence number, expiry and signature, so the node's replay guard treats it
         like any other change. `real`: the sensors for which this starts a real one, as the person confirmed;
-        `allowed` may raise, as the `guard` of `queue_command`. Raises `Unrevertable`."""
+        `allowed` may raise, as the `guard` of `queue_command`, and `rehearse` is as there. Raises `Unrevertable`."""
         def guard() -> None:
             if allowed is not None:
                 allowed()
@@ -954,7 +960,8 @@ class CoreService:
         for of_then in ("real", "zones_for", "was"):  # a revert of the revert asks again
             settings.pop(of_then, None)
         previous = {**previous, **({"real": real} if real else {})}
-        return self.queue_command(node, previous, now, actor, ttl_s, previous=settings, reverts=seq, guard=guard)
+        return self.queue_command(node, previous, now, actor, ttl_s, previous=settings, reverts=seq, guard=guard,
+                                  rehearse=rehearse)
 
     def replaced_by(self, node: str, seq: int) -> tuple[dict, dict]:
         """(what push `seq` set, what it replaced: the settings that a revert of it sends). Raises `Unrevertable`."""
@@ -1314,6 +1321,28 @@ class CoreService:
                             until if after in sure else after.stamp + step)
             step *= 2
 
+    def view_reports(self, node: str, sensor: str, since: datetime, until: datetime, *,
+                     synthetic: bool) -> list[ViewReport]:
+        """What a camera said of its view from `since` to `until`, for `spans.noted`."""
+        out = []
+        for ts, body in self.db.execute(
+                "SELECT ts, body FROM events WHERE event_type='sensor.view' AND ts>=? AND ts<=? AND "
+                f"node_id||''=? AND sensor_id||''=? AND synthetic={int(synthetic)} ORDER BY ts, event_id",
+                (sort_key(format_ts(since)), sort_key(format_ts(until)), node, sensor)):
+            says = conforming("sensor.view", json.loads(body)["metadata"])
+            if says["view"]:  # the lab stores events of any shape
+                lasted = timedelta(seconds=min(max(says["for_s"] or 0, 0), 1e6))
+                out.append(ViewReport(parse_ts(ts), says["view"], lasted, says["learned"]))
+        return out
+
+    def starts(self, node: str, sensor: str, since: datetime, until: datetime, *, synthetic: bool) -> list[datetime]:
+        """When this sensor said that it had just been started, in a time that is short: it reads each report."""
+        return [parse_ts(ts) for ts, body in self.db.execute(
+            "SELECT ts, body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
+            f"AND synthetic={int(synthetic)} AND ts>=? AND ts<=?",
+            (node, sensor, sort_key(format_ts(since)), sort_key(format_ts(until))))
+            if conforming("sensor.health", json.loads(body)["metadata"])["started"]]
+
     def rain_observations(self, since: str, synthetic: bool | None = None) -> list[dict[str, Any]]:
         """Only the rain flag of each weather observation, shaped like the event so `weather_effect`
         reads it unchanged. Skips parsing the rest of every observation."""
@@ -1373,7 +1402,7 @@ class CoreService:
                 continue
             (last,) = self.db.execute(
                 "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
-                f"AND {NOT_SUPERVISOR}{only}",
+                f"AND {NO_READING}{only}",
                 (node, sid, *hide)).fetchone()
             if last is not None:  # else only descriptions or supervisor reports: not a sensor
                 lasts[(node, sid)] = last
@@ -1384,7 +1413,7 @@ class CoreService:
             # node with a wrong clock gets wrong either way
             (heard,) = self.db.execute(
                 "SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
-                f"AND {NOT_SUPERVISOR}{only} "
+                f"AND {NO_READING}{only} "
                 "ORDER BY rowid DESC LIMIT 1", (node, sid, *hide)).fetchone()
             row = self.db.execute(
                 "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "

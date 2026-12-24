@@ -55,7 +55,10 @@ async function api(path, { as, ...options } = {}) {
     }
     // every response body is read: an unread one leaves the request open in the browser
     if (r.status === 401 && path !== "/api/login") { await r.text(); if (mine === session) showLogin(); throw new SignedOut(); }
-    if (!r.ok) throw Object.assign(new LoadError(refusal(r, await r.json().catch(() => ({})))), { status: r.status });
+    if (!r.ok) {  // `need`: what is missing beside the password (ADR-0034), with a new key if there is one to set up
+      const body = await r.json().catch(() => ({})), { need, key, link, restart } = body;
+      throw Object.assign(new LoadError(refusal(r, body)), { status: r.status, need, key, link, restart });
+    }
     if (as === "blob") return await r.blob();
     return await ((r.headers.get("content-type") || "").includes("json") ? r.json() : r.text());
   } catch (e) {
@@ -252,6 +255,7 @@ function drawWalk(out) {
       ul.append(li);
     });
     box.append(ul);
+    (t.view ?? []).forEach((text) => box.append(el("p", text, "muted")));  // what the camera said of its own view
     if (t.state === "running" && me.role === "admin") {
       const b = el("button", "Stop walk test", "quiet"); b.type = "button";
       b.onclick = () => walkCall("/api/walktests/stop", t.node_id, t.sensor_id);
@@ -470,7 +474,7 @@ function renderAttention(a) {
       const li = el("li");
       const head = el("p");
       const bad = i.severity === "error";
-      head.append(el("span", bad ? "Problem" : "Advisory", bad ? "sev error" : "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
+      head.append(el("span", bad ? "Problem" : "Advisory", bad ? "sev error" : "sev warning"), el("span", i.node ? `${i.sensor ? `${i.node}/${i.sensor}` : i.node}: ${i.text}` : i.text));
       li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
       ul.append(li);
     }
@@ -1201,6 +1205,7 @@ async function admin() {
   loadState("Admin").part = true;
   if (me.role !== "admin") return;
   await drawPrivacyControls();
+  await loadAccounts();
   await loadTokens();
   const log = await api("/api/audit?limit=100");
   if (n !== adminGen) throw new Superseded();
@@ -1664,6 +1669,7 @@ function forget(keepAddress) {
   resetAlerts();
   resetCount();
   resetTokens();
+  resetSecondStep();
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
@@ -1712,6 +1718,7 @@ function signedIn(user) {
   document.querySelectorAll("#tabs button").forEach((b) => { b.hidden = !views().includes(b.textContent); });
   document.querySelectorAll(".viewersread").forEach((n) => { n.hidden = user.role !== "viewer"; n.textContent = VIEWERS_READ; });
   startSignIn(user);
+  codeFields(user.second_step);
   arrive();
   startAlerts();
 }
@@ -1722,10 +1729,11 @@ $("#login").onsubmit = async (ev) => {
   const f = new FormData(ev.target), button = ev.target.querySelector("button");
   button.disabled = true;  // of two sign-ins at once, the page could show one user and the session be the other's
   try {
-    await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
-    ev.target.reset(); $("#loginerror").textContent = "";
+    const got = await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
+    ev.target.reset(); $("#loginerror").textContent = ""; askLoginCode(false);
     signedIn(await api("/api/me"));
-  } catch (e) { $("#loginerror").textContent = e.message; }
+    noteSignIn(got, f.get("code"));
+  } catch (e) { if (!loginNeeds(e, f)) $("#loginerror").textContent = e.message; }
   finally { button.disabled = false; }
 };
 async function signOut(path, more = "") {
@@ -1898,6 +1906,7 @@ $("#delete").onclick = async () => {
 
 setUpAlerts();
 setUpTokens();
+setUpSecondStep();
 api("/api/me").then(signedIn, (e) => {
   if (e instanceof SignedOut) return;  // api() has shown the sign-in form
   showLogin(true);

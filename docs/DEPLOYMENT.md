@@ -34,12 +34,12 @@ name to the certificates (repeatable; the LAN address is always included); `--no
 - **Idempotent.** A second run changes no file (not even a time stamp) and shows no secret. It never replaces or rotates an existing
   secret, certificate, settings file or account. A half-finished run is completed: missing files are made, existing ones kept.
   Replacing is explicit: `--reissue-certs` (new broker and API certificates, same CA; the stack is restarted),
-  `--reset-admin` (a new admin password), and the old way for a node password (delete `<id>.password`, run again).
+  `--reset-admin` (a new admin password), `--reset-second-step` ([Lost phone](#lost-phone)), and the old way for a node password (delete `<id>.password`, run again).
 - **The first admin password** is 24 characters from the operating system's random source. It is handed to the API's account tool on its
   standard input (never a command line, so not in `ps`), stored only as the salted scrypt hash the API always uses, and printed once. If
   standard output is not a terminal (a pipe, a file, a log), no account is made and nothing is printed; run it again in a terminal. It
   is not in any container log or file. **Lost it?** `python3 scripts/signalweave_init.py --reset-admin` makes a new one and ends the
-  admin's sessions. Login limits and password rules are untouched. If the stack cannot be asked whether an admin exists, none is made.
+  admin's sessions. It keeps the admin's second step, and says so. Login limits and password rules are untouched. If the stack cannot be asked whether an admin exists, none is made.
 - **File permissions.** `secrets/` is mode 0700, `ca.key` and `clients.json` 0600. The other files in it (certificates, keys the
   broker and API read, node passwords) are world-readable *inside* that directory because rootless containers run as other user ids
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
@@ -376,7 +376,7 @@ nodes". A command that is not answered within an hour of being sent expires.
   next report (at most an hour) or restart the edge, then open the editor again. If the node's clock is or was wrong,
   correct it; then it takes two hours.
 - **Choose what a sensor is (experimental, ADR-0031):** if the node was installed with `--offer`, or an `[[option]]` block was
-  written for a sensor, Admin has a card "What a sensor is". A choice is only a name; a real sensor needs your password again.
+  written for a sensor, Admin has a card "What a sensor is". A choice is only a name; a real sensor needs your password again, and a code if you have a second step.
   In a container, write the blocks to the mounted `edge.toml` with `python -m signalweave_edge.firstrun offer`. Whatever is
   changed for that sensor on the node ends the choice. "An earlier change of this sensor waits for the node's answer": try again when
   that has a result; a node gets its changes one at a time and in order. After a long outage the answer comes only when the node has sent
@@ -487,11 +487,60 @@ never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands)
 and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric: a digest needs notification delivery,
 which is still an owner decision. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
 
+## A second step at sign-in (experimental)
+After the password the page asks for a code from an authenticator app on the phone (ADR-0034). How to use it is in the
+[handbook](OPERATOR-HANDBOOK.md#sign-in-with-a-second-step). Tested with codes made by the tests, **not with a real app or phone**.
+
+- **It is off** until somebody turns it on, and nobody has to have it. An install that does not use it works as before.
+- An admin can ask it of `admins` or `everyone` (Admin, **Sign-in**). Before you do: turn on your own, sign in with it once, have the recovery codes on paper, and
+  see that the server's clock is set by NTP (`timedatectl`). Password-only sessions of those concerned end at once.
+- The server's clock and the phone's may differ by about half a minute. Recovery codes do not depend on a clock.
+- 5 wrong codes in 5 minutes, or 20 in a day, stop the app's codes of that account for that time. A recovery code still works, and a new password set on the server ends it.
+- API tokens go on when a second step is turned on. Look through the list then, and revoke what you do not know.
+- The audit log has "Right password, and a code was asked for" with the account and the address: once a day for each address, at most 5 addresses. Your own sign-ins make it too. From an
+  address that you do not know, with no "Signed in" after it, it means that somebody has the password.
+  **No such record does not mean that nobody has it.** "Signed in" has no address, so compare the times. Behind a container port the address can be that of the gateway for everybody: then your
+  own sign-in can make the only record of the day.
+- While core cannot write its audit log, nobody can sign in, as before. No code is used up by trying.
+- It does not protect against a false page that passes the code on at once. Look at the address, and trust the CA certificate instead of clicking a warning away.
+
+### Lost phone
+From the easiest to the last resort. Nobody is locked out for good as long as somebody can use a shell on the server.
+
+1. **Two** recovery codes: one to sign in, one more for **Your sign-in**, **New recovery codes**. That gives eight, without the phone. Write them down, and use one of them for
+   **Change to another phone**. In this order, because a change that is not finished within 10 minutes, or whose window is closed, uses its code up.
+   With only one left, signing in alone leads nowhere: you are in, but new codes and another phone need a code. If you are signed in somewhere, use the last one there for **New recovery
+   codes**. Else go on with 2 or 3.
+2. Another admin: Admin, **Sign-in**, **Reset**. It ends the sessions of that account, so the lost phone is signed out too. API tokens that the account made go on
+   working: revoke them if whoever has the phone may have seen one. **Sign out everywhere** alone is not enough: the app on the lost phone still shows good codes.
+3. On the server, for the first admin: `python3 scripts/signalweave_init.py --reset-second-step`. For any account (the container's name may differ: `podman ps`):
+
+```sh
+podman exec signalweave_api_1 python -m signalweave_api.users second-steps            # who has one, and who must
+podman exec signalweave_api_1 python -m signalweave_api.users second-step-off NAME    # the password alone signs in again
+podman exec signalweave_api_1 python -m signalweave_api.users second-step-rule nobody # ask it of nobody
+```
+
+The last one is for a server whose clock is wrong and cannot be put right now, while the rule keeps out everybody who has none. The audit log gets a record of both, or the command says that it
+could not. If the disk is full, make room first: turning it off has to write too. If the command says that the accounts cannot be written, nothing was changed.
+
+A new password for an account that exists. It keeps the role, and it does **not** remove the second step:
+
+```sh
+podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME
+```
+
+**Somebody else turned on a second step for your account.** Whoever knows a password can do that while the account has none, also if nobody has to have one. You then cannot sign in, or are
+signed out. Do both, in this order: the new password above, then `second-step-off NAME` (or **Reset** by another admin), and turn on your own at once.
+
+**After a stolen backup or accounts file** a new password is not enough: the file has the keys of the apps. For everybody a new password, and **Change to another phone** or
+`second-step-off`.
+
 ## API tokens for your own tools (experimental)
 With a token a tool of yours reads from the API without an account (ADR-0033). It can only read. Tested with made-up data and `curl`-like requests, not
 with Home Assistant, Grafana or another real tool.
 
-An admin makes one on the Admin view, under **API tokens**, and enters the password again. The token is shown once.
+An admin makes one on the Admin view, under **API tokens**, and enters the password again, and a code if the account has a second step. The token is shown once.
 
 | Choice | Default | Meaning |
 |---|---|---|
@@ -510,7 +559,7 @@ where the site is.** Without single events, two answers are shorter than for a p
 reports of its own health, not by its last event (a sensor that never does is left out), and `/api/storage` leaves out how many events there are of each
 kind. **The totals still tell something of when.** `/api/summary` says how many vehicles were there at once in each of the last 48 hours with traffic (`occupancy`), so also the
 hour of a past arrival. After a single visit `dwell_median_s` is how long that one stayed. A tool that asks every few seconds sees a total rise, and so
-about when. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
+about when; and it sees about when the view of a camera began or ceased to be dark or blocked, though those notes are given by whole hours. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
 down, and its last 35 days (or any number) begin on the hour. A chart of the radio (Grafana, Home Assistant) needs **single events**: each of its points is one measurement.
 
 Keep the token in a file, not on the command line: other users of the machine can see that, and the shell keeps it. In bash:
@@ -742,6 +791,8 @@ admins only.
 | Alerts are not being delivered | `alert_delivery` | The last 3 or more attempts to send alerts failed; the text says why. See [Alerts](ALERTS.md#if-it-does-not-work). Ends with the next message or test that is accepted |
 | This node lost N events | `events_lost` | They were dropped before the server confirmed them: from a full spool, or from the node's memory while its disk took no writes. Goes 7 days after the last loss the server heard of. An empty backlog or a restart of the node does not end it |
 | This node's store was damaged and replaced | `spool_damaged` | See [Pi operations](PI-OPERATIONS.md#a-nodes-own-disk). Goes 7 days after the last one |
+| Something seems to cover this camera, or it was turned to a view with little detail | `view_blocked` | Only with `view_checks = ["blocked"]` (experimental). If the camera was turned, check the privacy masks on the node first, then the zones; if the new view is right, switch the camera off and on (saving zones does not end this). Else clean the lens and remove what is in front of it. Thick fog looks the same and passes |
+| This camera seems to look at another place than before | `view_moved` | Only with `view_checks = ["moved"]` (experimental). Check the privacy masks on the node first, then the zones. If the view is right, save the zones or switch the camera off and on |
 | This node cannot write to its own disk | `node_storage` | From the node's latest report, so up to 5 minutes old. The node goes on, with new events in memory |
 
 - `events_lost` can count too much: an event that arrived but whose confirmation was lost. It leaves out what was only in
@@ -789,7 +840,7 @@ detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
 # hit_period_s = 1                      # live: seconds one min_hits frame stands for; 0: count frames (files: 0)
 # max_fps = 8                           # live sources only: detections a second at most (docs/HARDWARE.md)
-# view_checks = ["frozen"]              # live sources only: report a picture that is stuck (experimental, off by default)
+# view_checks = ["frozen", "blocked", "moved"]  # live sources only (experimental, off by default; see below)
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
 masks = [{ name = "neighbour", polygon = [[0, 0], [0.2, 0], [0.2, 1], [0, 1]] }]
@@ -809,7 +860,7 @@ enrollments = "/data/enrollments.json" # python -m signalweave_adapter_env.prese
 A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and tracked on a thread of its own, at the
 camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped
 with the frame's time. Tracking matches boxes between consecutive detections, so a low `max_fps` misses people who
-move fast, and a higher one costs CPU. `min_hits` frames must also span time: they once arrived a second apart, so a track is confirmed (and a zone
+move fast (also since ADR-0036: the first two boxes of somebody must overlap), and a higher one costs CPU. `min_hits` frames must also span time: they once arrived a second apart, so a track is confirmed (and a zone
 change accepted) only after `min_hits` sightings covering at least `(min_hits - 1) * hit_period_s` seconds
 (default `hit_period_s = 1`, 90% of it allowed for timing jitter: about 1.8 s for `min_hits = 3`), whatever the
 frame rate. That also means something in view for under that time is not reported, which at 8 fps is more than
@@ -820,7 +871,9 @@ defaults to 0 for them and the motion model is not timed). Stopping the
 node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
 to end. Experimental.
 
-`view_checks = ["frozen"]` reports a camera that sends the same picture, or the same up to 64 pictures, again and again.
+`view_checks` takes any of `"frozen"`, `"blocked"` and `"moved"`.
+
+`"frozen"` reports a camera that sends the same picture, or the same up to 64 pictures, again and again.
 **Experimental, and off by default** for every camera: nobody has measured yet that a real camera in light never sends a
 picture twice. If yours does, the check would call good hours "not watched". Another word in the list is refused, and
 that camera does not start; `[]` is no check.
@@ -834,6 +887,44 @@ that camera does not start; `[]` is no check.
 - Never judged: a picture that is black, very dark, overexposed or without detail, and a video file. So a camera that
   freezes on a black picture is not found, and a fault that began in light can stay until there is light again.
 - If the camera already reported another fault when the picture froze, the list goes on showing that one.
+
+`"blocked"` and `"moved"` compare the picture with how it looked in the first ten minutes after the start (ADR-0035).
+**Experimental, off by default, and tried with made-up pictures only.** They change no count and no "watched": they put a
+note beside the figures, in the export (`coverage.note`), in the last column of the report and in the daily summary, and
+an advisory under "Worth a look". No alert or message is sent. The advisory does count in Home Assistant's
+`Needs attention`, as every advisory does.
+- *Blocked:* most of the detail is gone for 10 minutes. A cover, dirt, thick fog and a van right in front of the lens look
+  the same, and so does **a camera that was turned to the sky, a wall or another plain view**: then the masks come first (see
+  below). A picture that is only out of focus is not noticed.
+- *Too dark:* the picture is nearly black for 10 minutes. A lens cap and a night without a lamp look the same, so this is a
+  note and no advisory. An unlit yard has it every night.
+- *Moved:* the scene is shifted by 2 to 25% of the width for 10 minutes. *Looks different:* it matches nowhere for an hour,
+  as when the camera was turned far away, or something large stands before it.
+- **After a move the privacy masks may cover the wrong place, because they stay where they were in the picture.** Check them
+  first. Masks and zones are never changed by themselves, and the preview goes on.
+- If the new view is right, save the zones of the camera on the dashboard or switch it off and on there; without
+  `--remote-settings`, restart the edge service. It then learns for ten minutes. Saving zones does this every time, also if
+  the camera was moved without anybody knowing. While the camera is called blocked, saving zones does not end that:
+  switch it off and on.
+- **A restart, or switching the camera off and on, also ends "blocked", even if the camera is still covered or turned to the
+  sky.** The note and the advisory go, and the camera may take what it sees then as right. So look at the camera first.
+  Operators read under the figures when a view was taken as right after it had looked blocked or moved.
+- The times are counted in looks, one a second at most. With under one picture a second ten minutes take longer (20 at one
+  picture in 2 seconds).
+- With only one of the two switched on, nothing is said of what the other would find. With only `"moved"`, a camera that is
+  covered, or that was turned to a plain view, reads as not checked: no note and no advisory. So switch on both.
+- A viewer, and a token without single events, reads the times of these notes by whole hours of the site's time zone. In a
+  report for a time zone that differs from it by part of an hour, a note can therefore stand beside the next day (or the
+  day before) as well.
+- In an `[[option]]` block (a camera that can be chosen in the dashboard) `view_checks` belongs to that block alone: write it
+  into each. Another choice begins anew: the new camera learns for ten minutes, and nothing that was said of the former
+  one counts for it.
+- After ten errors in a row the check begins anew and learns the view it finds.
+- Not noticed: a move while the node or the camera was off, or just before a restart, because what the camera saw is kept
+  in memory only. A restart takes the view it finds as the right one; operators read so under the figures.
+- Not judged: masks and masked zones (with a border), a picture of which they leave less than about a third, a scene without
+  detail, and a video file. A camera that turns by itself must have `"moved"` off.
+- Upgrade the server first. An older one refuses these reports and notes it in its audit log; its counts stay right.
 
 The presence adapter runs `ip -s neigh show` (package `iproute2`) against the host's neighbour table.
 The image has no `iproute2`, so run it on bare metal (`infrastructure/systemd/`), or add the package and
@@ -879,11 +970,11 @@ directory that is left has no `backup.json`; `restore` refuses it and the next b
 | In the backup | Not in it |
 |---|---|
 | events, audit log, settings, zones pushed from the dashboard (`core.db`) | sign-in sessions (everyone signs in again), API tokens (make new ones) |
-| accounts (`auth.db`) | what waits in the broker (the nodes send it again) |
+| accounts, with the second steps at sign-in, hashes of the recovery codes and the rule (`auth.db`) | what waits in the broker (the nodes send it again) |
 | all of `secrets/`: CA key, certificates, node passwords, command keys | the spool, `edge.toml` and masks of the nodes |
 | `signalweave.env` | the image and the source tree |
 
-**It holds personal data and every key of the server.** Directories are 0700 and files 0600; nothing is encrypted. An existing
+**It holds personal data and every key of the server**, those of the authenticator apps too. Directories are 0700 and files 0600; nothing is encrypted. An existing
 backup is never written over.
 
 ### Restore
@@ -915,6 +1006,9 @@ A restore goes into a project, secrets directory and settings file that do not e
    port closed in the firewall until it is done (`SW_MQTT_PORT` in the settings file, 8883 if it is not there;
    `unset SW_MQTT_PORT` before you type a compose command, because a variable of the shell wins over the file). An edge in the same stack does not go through that port: start with `--profile server` instead of
    `full` until then.
+
+**Second steps** are those of the backup. Recovery codes that were used since are good again: everybody makes new ones (**Your sign-in**). Who changed the phone since needs a code of
+the old one, or [Lost phone](#lost-phone). A backup from before a second step was turned on has none: the password alone signs in, until it is turned on again.
 
 If a restore is interrupted, or the server does not get healthy, after the data was put in place, it ends with status 3. The restored
 volume, secrets and settings file stay; the output names them and gives the commands to start or to remove them. Before that point
@@ -966,6 +1060,9 @@ A failed upgrade also puts back every settings and secret file that it changed, 
 upgrade made (it printed the command). It works the same way. Before a schema change this keeps everything; after one, the settings
 and pushed zones are those of the backup, and accounts stay as they are. Whether an edge is started with it follows the containers that
 are there; if the stack was taken down (`down`, without `-v`), it follows the backup.
+
+**A version from before the second step at sign-in does not know it: while it runs, the password alone signs in.** The command says so and names how many accounts have one.
+Nothing of it is lost. After the next upgrade it is on again, and sessions made in between without it end. If the accounts too are replaced by the backup's, it is as after a restore.
 
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
@@ -1048,11 +1145,12 @@ are stored, and when each consent ends. Admins get "Privacy controls" on the Adm
   sensor off (it needs the node to have settings pushes on). Renewing sets a new deadline and does not turn the sensor back
   on; use the adapter switch for that. Renewing (or clearing a deadline) also cancels a stop that was still waiting.
   Meanwhile core itself refuses to store anything new from that sensor after the deadline, even if the node never
-  applies the stop (health and status records are still kept). On a new install the first grant may ask you to try
+  applies the stop (health and status records are still kept; what a camera says of its view is not). On a new install the first grant may ask you to try
   again in a minute: the consent clock needs two readings.
 - *Forget* deletes events for a time range, a sensor or a zone. Press Count first (nothing is changed or logged), then
   Forget; the deletion is refused if the count changed in between and is recorded in the audit log as `privacy.forgotten`.
-  Backups made earlier still hold the data.
+  Backups made earlier still hold the data. What a camera said of its own view names no zone: Forget for a zone keeps it, and
+  says so; forget the time or the camera to delete it.
 
 ## Certificate expiry
 

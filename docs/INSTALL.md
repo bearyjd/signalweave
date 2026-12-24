@@ -66,7 +66,8 @@ python3 scripts/signalweave_init.py --node porch --timezone Europe/Berlin
 
 The first run downloads and builds the server image, which takes some minutes. At the end it prints the address of the
 dashboard, where the CA certificate is, and the **password of the first admin, once**. Write it down. If you lose it:
-`python3 scripts/signalweave_init.py --reset-admin`.
+`python3 scripts/signalweave_init.py --reset-admin`. If you turned on a second step at sign-in and lost the phone and the recovery codes: the same with
+`--reset-second-step`.
 
 If the computer already has a server image from an earlier try, it is **kept**, even if this folder is newer. The check and
 the install then say `server_image` WARN. For a first install, add `--rebuild` to the command: the image is built anew. A
@@ -303,6 +304,8 @@ never runs without it. The corners are parts of the width and height, from the t
 To be told when the camera gets stuck on one picture, add `--set 'view_checks=["frozen"]'`. This is experimental and off by
 default, because it was not measured yet that a good camera never repeats a picture
 ([details](DEPLOYMENT.md#real-sensors)). A later switch of the camera drops it unless you give it again.
+The list can also hold `"blocked"` and `"moved"`: a note beside the figures when the camera seems covered or turned away. They are
+experimental and off by default too.
 
 Later switches of this camera keep its masks and zones. The dashboard cannot show the picture of a camera on another machine, so
 check a mask by walking through the masked part: nothing may be counted.

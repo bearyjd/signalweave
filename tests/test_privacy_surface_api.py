@@ -207,7 +207,7 @@ def test_forget_dry_run_then_confirm(setup):
     dry = c.post("/api/privacy/forget", json={"sensor": "cam1", "zone": "yard"}, headers=H).json()
     assert {k: dry[k] for k in ("dry_run", "count", "by_type")} == {"dry_run": True, "count": 5,
                                                                     "by_type": {"weather.observation": 5}}
-    assert dry["not_removed"] == ps.NOT_REMOVED and any("preview" in t for t in dry["not_removed"])
+    assert dry["not_removed"] == [*ps.NOT_REMOVED, ps.VIEWS_KEPT] and any("preview" in t for t in dry["not_removed"])
     assert any("Backups" in t for t in dry["not_removed"])
     assert n_events(setup) == before
     assert c.post("/api/privacy/forget", json={"sensor": "cam1", "confirm": "yes", "expect": 5},
@@ -218,7 +218,7 @@ def test_forget_dry_run_then_confirm(setup):
     assert n_events(setup) == before
     done = c.post("/api/privacy/forget", json={"sensor": "cam1", "zone": "yard", "confirm": "forget", "expect": 5},
                   headers=H).json()
-    assert done == {"dry_run": False, "removed": 5, "not_removed": ps.NOT_REMOVED} and n_events(setup) == before - 5
+    assert done == {"dry_run": False, "removed": 5, "not_removed": dry["not_removed"]} and n_events(setup) == before - 5
     audit = c.get("/api/audit").json()
     assert audit["chain_intact"]
     rec = [r for r in audit["records"] if r[1] == "privacy.forgotten"]

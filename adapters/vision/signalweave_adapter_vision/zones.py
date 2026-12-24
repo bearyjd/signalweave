@@ -42,6 +42,14 @@ def near(zone: Zone, x: float, y: float, margin: float) -> bool:
         _segment_distance(x, y, a, b) <= margin for a, b in zip(pts, pts[1:] + pts[:1], strict=True))
 
 
+def reaches(zone: Zone, x: float, top: float, bottom: float) -> bool:
+    """Whether the zone has any part of the upright line at `x` from `top` to `bottom`."""
+    pts = zone.polygon
+    return zone.contains(x, top) or zone.contains(x, bottom) or any(
+        (x1 > x) != (x2 > x) and top <= (y2 - y1) * (x - x1) / (x2 - x1) + y1 <= bottom
+        for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1], strict=True))
+
+
 def parse_zones(specs: list[dict]) -> list[Zone]:
     zones = []
     for s in specs:

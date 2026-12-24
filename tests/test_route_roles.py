@@ -94,6 +94,14 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/tokens"): "admin",  # what a token itself may read: tests/test_api_tokens.py
     ("POST", "/api/tokens"): "admin",
     ("POST", "/api/tokens/{token_id}/revoke"): "admin",
+    ("GET", "/api/account"): "viewer",  # the second step (tests/test_second_step.py)
+    ("POST", "/api/account/second-step"): "viewer",
+    ("POST", "/api/account/second-step/confirm"): "viewer",
+    ("POST", "/api/account/second-step/off"): "viewer",
+    ("POST", "/api/account/recovery-codes"): "viewer",
+    ("GET", "/api/accounts"): "admin",
+    ("PUT", "/api/accounts/second-step-rule"): "admin",
+    ("POST", "/api/accounts/second-step-reset"): "admin",
     ("GET", "/api/retention"): "operator",
     ("GET", "/api/setup"): "admin",
     ("PUT", "/api/retention"): "admin",
@@ -120,11 +128,17 @@ URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert"
         "/api/countchecks/{check_id}": "/api/countchecks/0123456789ab",
         "/api/tokens/{token_id}/revoke": "/api/tokens/01234567/revoke",
         "/api/alerts/delivery/rules/{rule_id}": "/api/alerts/delivery/rules/0123456789abcdef"}
+# what asks for the password again: this is checked before anything else of the body
+ASK_THE_PASSWORD = {("POST", "/api/account/second-step"), ("POST", "/api/account/second-step/off"),
+                    ("POST", "/api/account/recovery-codes"), ("PUT", "/api/accounts/second-step-rule"),
+                    ("POST", "/api/accounts/second-step-reset")}
 # a body the route cannot accept, so a call that gets past the role check never changes anything
 BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/privacy/consent": {},
           "/api/privacy/consent/clear": {}, "/api/privacy/level": {}, "/api/retention": {"standard": 0},
           "/api/walktests": {}, "/api/walktests/stop": {}, "/api/attention/ignore": {}, "/api/tokens": {},
-          "/api/tokens/{token_id}/revoke": {},
+          "/api/tokens/{token_id}/revoke": {}, "/api/account/second-step": {}, "/api/account/second-step/confirm": {},
+          "/api/account/second-step/off": {}, "/api/account/recovery-codes": {},
+          "/api/accounts/second-step-rule": {}, "/api/accounts/second-step-reset": {},
           "/api/countchecks": {}, "/api/countchecks/{check_id}/taps": {}, "/api/countchecks/{check_id}/stop": {},
           "/api/attention/unignore": {}, "/api/attention/maintenance": {}, "/api/attention/maintenance/end": {},
           "/api/alerts/rules": {}, "/api/alerts/rules/{rule_id}": {}, "/api/alerts/quiet": {},
@@ -196,6 +210,8 @@ def test_each_route_as_each_role(app, role):
         assert r.status_code < 500, label
         if me < rank[need]:
             assert r.status_code == (401 if role == "anonymous" else 403), (label, r.status_code, r.text[:200])
+        elif r.status_code == 403 and (method, pattern) in ASK_THE_PASSWORD:  # past the role: the password is missing
+            assert r.json()["detail"].startswith("Not confirmed."), (label, r.text[:200])
         else:
             assert r.status_code not in (401, 403), (label, r.status_code, r.text[:200])
 

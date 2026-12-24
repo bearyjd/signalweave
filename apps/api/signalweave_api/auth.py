@@ -7,12 +7,21 @@ import os
 import secrets
 import sqlite3
 import time
+from contextlib import nullcontext
 
 ROLES = ("viewer", "operator", "admin")  # each includes the ones before it
 SESSION_S = 12 * 3600
 MAX_FAILURES, LOCKOUT_S = 5, 300
 MAX_FAILURES_PER_IP = 20  # bounds guessing across names, and the audit rows it can create
 MIN_PASSWORD = 12
+
+# secondstep.py. Whether the account `u` has a second step, and whether the rule of this server asks for one. A rule
+# that this version does not know counts as the strictest: who is concerned sets one up at the next sign-in.
+HAS_STEP = "EXISTS(SELECT 1 FROM second_step x WHERE x.name=u.name)"
+RULE = "COALESCE((SELECT value FROM sign_in_rules WHERE key='second_step'), 'nobody')"
+MUST_STEP = f"(CASE {RULE} WHEN 'nobody' THEN 0 WHEN 'admins' THEN u.role='admin' ELSE 1 END)"
+STARTED = ("CREATE TABLE IF NOT EXISTS second_step_started (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
+           " at REAL NOT NULL, tries INTEGER NOT NULL, session TEXT NOT NULL)")
 
 
 def _name_key(ip: str, name: str) -> str:
@@ -23,6 +32,17 @@ def _name_key(ip: str, name: str) -> str:
 
 def _hash(password: str, salt: bytes) -> bytes:
     return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+
+
+def session_key(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def forget_step(db: sqlite3.Connection, name: str) -> None:
+    """All that belongs to the second step of an account, with nothing left of the key in the file's free space."""
+    db.execute("PRAGMA secure_delete=ON")
+    for table in ("second_step", "second_step_started", "used_codes", "recovery_codes", "code_tries"):
+        db.execute(f"DELETE FROM {table} WHERE name=?", (name,))
 
 
 class AuthStore:
@@ -41,7 +61,27 @@ class AuthStore:
                 " view TEXT NOT NULL, events INTEGER NOT NULL, maker TEXT NOT NULL, maker_salt BLOB NOT NULL,"
                 " made REAL NOT NULL, expires REAL NOT NULL, revoked REAL, used_at REAL, used_from TEXT);"
                 "CREATE TABLE IF NOT EXISTS token_days (what TEXT NOT NULL, day TEXT NOT NULL, address TEXT NOT NULL,"
-                " PRIMARY KEY (what, day, address));")
+                " PRIMARY KEY (what, day, address));"
+                # secondstep.py (ADR-0034), for the same reason in tables of its own
+                "CREATE TABLE IF NOT EXISTS second_step (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
+                " since REAL NOT NULL);"
+                f"{STARTED};"
+                "CREATE TABLE IF NOT EXISTS used_codes (name TEXT NOT NULL, step INTEGER NOT NULL,"
+                " PRIMARY KEY (name, step));"
+                "CREATE TABLE IF NOT EXISTS recovery_codes (name TEXT NOT NULL, hash TEXT NOT NULL,"
+                " PRIMARY KEY (name, hash));"
+                "CREATE TABLE IF NOT EXISTS code_tries (name TEXT NOT NULL, at REAL NOT NULL);"
+                "CREATE TABLE IF NOT EXISTS stepped (token_hash TEXT PRIMARY KEY);"  # sessions made with a second step
+                "CREATE TABLE IF NOT EXISTS sign_in_rules (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            if not self._has_session(db):  # of a build that was never released. It has only set-ups not finished
+                db.execute("BEGIN IMMEDIATE")
+                if not self._has_session(db):  # or another process was at it first, and somebody has begun one since
+                    db.execute("DROP TABLE second_step_started")
+                    db.execute(STARTED)
+
+    @staticmethod
+    def _has_session(db: sqlite3.Connection) -> bool:
+        return any(column[1] == "session" for column in db.execute("PRAGMA table_info(second_step_started)"))
 
     def _db(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=10)
@@ -53,6 +93,12 @@ class AuthStore:
             raise ValueError(f"password must be at least {MIN_PASSWORD} characters")
         salt = os.urandom(16)
         with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+                forget_step(db, name)  # of an account that an older version deleted: nobody could sign in to this one
+            # the second step stays: a lost password must not remove it. But who tried codes with the old one is out
+            db.execute("DELETE FROM code_tries WHERE name=?", (name,))
+            db.execute("DELETE FROM second_step_started WHERE name=?", (name,))
             db.execute("INSERT OR REPLACE INTO users VALUES (?,?,?,?)", (name, role, salt, _hash(password, salt)))
             db.execute("DELETE FROM sessions WHERE name=?", (name,))  # credential change ends sessions
 
@@ -61,6 +107,7 @@ class AuthStore:
             db.execute("DELETE FROM users WHERE name=?", (name,))
             db.execute("DELETE FROM sessions WHERE name=?", (name,))
             db.execute("DELETE FROM tokens WHERE maker=?", (name,))
+            forget_step(db, name)
 
     def attempt(self, ip: str, name: str) -> bool:
         """Count a login attempt; False if this caller is over a limit. Recorded before the password is
@@ -69,7 +116,8 @@ class AuthStore:
         db.isolation_level = None
         try:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("DELETE FROM failures WHERE at<?", (time.time() - LOCKOUT_S,))
+            # those that seem to come later were made with a clock that was ahead: they would lock out until it is then
+            db.execute("DELETE FROM failures WHERE at<? OR at>?", (time.time() - LOCKOUT_S, time.time() + LOCKOUT_S))
             by_name = db.execute("SELECT COUNT(*) FROM failures WHERE key=?", (_name_key(ip, name),)).fetchone()[0]
             by_ip = db.execute("SELECT COUNT(*) FROM failures WHERE key=?", (ip,)).fetchone()[0]
             allowed = by_name < MAX_FAILURES and by_ip < MAX_FAILURES_PER_IP
@@ -93,28 +141,47 @@ class AuthStore:
             db.execute("DELETE FROM failures WHERE rowid=(SELECT rowid FROM failures WHERE key=? LIMIT 1)", (ip,))
         return True
 
-    def login(self, name: str, password: str, ip: str) -> str | None:
-        """Return a session token, or None. Call attempt() first."""
-        if not self.confirm(name, password, ip):
-            return None
-        token = secrets.token_urlsafe(32)
+    def password_of(self, name: str) -> bytes | None:
+        """What stands for the password as it is now. Ask before `confirm`: `open_session` wants the same one."""
         with self._db() as db:
-            db.execute("DELETE FROM sessions WHERE expires<?", (time.time(),))
-            db.execute("INSERT INTO sessions VALUES (?,?,?)",
-                       (hashlib.sha256(token.encode()).hexdigest(), name, time.time() + SESSION_S))
+            row = db.execute("SELECT salt FROM users WHERE name=?", (name,)).fetchone()
+        return row and row[0]
+
+    def open_session(self, db: sqlite3.Connection, name: str, password: bytes | None, *, stepped: bool) -> str | None:
+        """A session token, or None if the password was changed meanwhile. `stepped`: a second step was shown."""
+        token = secrets.token_urlsafe(32)
+        db.execute("DELETE FROM sessions WHERE expires<?", (time.time(),))
+        if not db.execute("INSERT INTO sessions SELECT ?, name, ? FROM users WHERE name=? AND salt=?",
+                          (session_key(token), time.time() + SESSION_S, name, password)).rowcount:
+            return None
+        if stepped:
+            db.execute("INSERT INTO stepped VALUES (?)", (session_key(token),))
         return token
 
-    def session(self, token: str) -> tuple[str, str] | None:
-        """(name, role) for a live session. Role is read fresh so demotion applies at once."""
+    def login(self, name: str, password: str, ip: str) -> str | None:
+        """Return a session token made with the password alone, or None. Call attempt() first. Where a second step is
+        needed, `session` does not take it."""
+        now = self.password_of(name)
+        if not self.confirm(name, password, ip):
+            return None
         with self._db() as db:
+            return self.open_session(db, name, now, stepped=False)
+
+    def session(self, token: str, db: sqlite3.Connection | None = None) -> tuple[str, str] | None:
+        """(name, role) for a live session. Role is read fresh so demotion applies at once. The one place that decides
+        whether a session counts: with a second step, or a rule that asks for one, only one that was made with it. So it
+        does not matter who made the others, and when: an older version, or this one before that. `db`: to ask inside a
+        transaction."""
+        with nullcontext(db) if db else self._db() as db:
             return db.execute(
                 "SELECT u.name, u.role FROM sessions s JOIN users u ON u.name=s.name "
-                "WHERE s.token_hash=? AND s.expires>?",
-                (hashlib.sha256(token.encode()).hexdigest(), time.time())).fetchone()
+                "WHERE s.token_hash=? AND s.expires>? "
+                "AND (EXISTS(SELECT 1 FROM stepped t WHERE t.token_hash=s.token_hash)"
+                f" OR NOT ({HAS_STEP} OR {MUST_STEP}))", (session_key(token), time.time())).fetchone()
 
     def logout(self, token: str) -> None:
         with self._db() as db:
-            db.execute("DELETE FROM sessions WHERE token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),))
+            db.execute("DELETE FROM sessions WHERE token_hash=?", (session_key(token),))
 
     def logout_everywhere(self, name: str) -> int:
         """End every session of this account, the one that asks included. Returns how many there were."""

@@ -1,28 +1,36 @@
 "use strict";
 // What a sensor is, chosen by name from what was prepared on its node (ADR-0031), and the question before it. Like the rest
-// of the page: text only, and nothing is kept in the browser. A password typed here is sent once and never held.
+// of the page: text only, and nothing is kept in the browser. A password or code typed here is sent once and never held.
 // `api`, `$`, `el` and the rest come from app.js, which runs after this file.
 const sentText = (out) => (out.pushes === "off" ? `Sent (command ${out.seq}), but this node has settings pushes switched off.`
   : `Sent (command ${out.seq}); waiting for the node.`);
 
-// Ask, with the password if `secret`. `send` gets what to add to the request; `done` its answer. A refusal keeps the box open.
+function askCode(on) {  // the code of a second step (ADR-0034), beside the password
+  const field = $("#askform").elements.code;
+  field.value = ""; field.required = !!on; $("#askcoderow").hidden = !on;
+  clockNote();
+  if (!on) $("#askclock").hidden = true;
+}
+// Ask, with the password if `secret`, and with a code if the account has a second step. `send` gets what to add to the request; `done` its answer. A refusal keeps the box open.
 let asking = 0;
 function askFirst(title, text, go, secret, send, done) {
-  const mine = ++asking, box = $("#askbox"), pw = $("#askpw");
+  const mine = ++asking, box = $("#askbox"), pw = $("#askpw"), code = $("#askform").elements.code;
   $("#asktitle").textContent = title; $("#asktext").textContent = text; $("#askgo").textContent = go;
   $("#askerror").textContent = ""; $("#askgo").disabled = false;
   pw.value = ""; pw.required = secret; $("#askpwrow").hidden = !secret;
+  askCode(secret && me.second_step);
   $("#askform").onsubmit = async (ev) => {
     ev.preventDefault();
-    const more = secret ? { password: pw.value } : {};
-    pw.value = ""; $("#askgo").disabled = true; $("#askerror").textContent = "";
+    const more = secret ? { password: pw.value, ...(me.second_step ? { code: code.value } : {}) } : {};
+    pw.value = code.value = ""; $("#askgo").disabled = true; $("#askerror").textContent = "";
     try {
       const out = await send(more);
       if (mine === asking) closeAsk();
       done(out);
     } catch (e) {
       if (e instanceof SignedOut) return;  // the sign-in form is already up
-      if (mine === asking) { $("#askerror").textContent = e.message; $("#askgo").disabled = false; if (secret) pw.focus(); }
+      if (e.need === "code" && me && !me.second_step) { me.second_step = true; codeFields(true); }  // turned on elsewhere since
+      if (mine === asking) { askCode(secret && me.second_step); $("#askerror").textContent = e.message; $("#askgo").disabled = false; if (secret) pw.focus(); }
     }
   };
   $("#askcancel").onclick = closeAsk;
@@ -31,7 +39,7 @@ function askFirst(title, text, go, secret, send, done) {
 }
 function closeAsk() {
   asking++;
-  $("#askpw").value = "";
+  $("#askpw").value = $("#askform").elements.code.value = "";
   if ($("#askbox").open) $("#askbox").close();
 }
 

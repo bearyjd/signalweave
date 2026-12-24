@@ -101,6 +101,12 @@ for n in sorted(os.listdir("/data")):
     if n.startswith(("core.db", "auth.db")):
         s = os.stat(f"/data/{n}")
         print(n, s.st_ino, s.st_size, s.st_mtime_ns)"""
+# How many accounts have a second step, if the code of this image does not know what that is
+STEPS_LOST = """import importlib.util, sqlite3
+db = sqlite3.connect("file:/data/auth.db?mode=ro", uri=True)
+there = db.execute("SELECT 1 FROM sqlite_master WHERE name='second_step'").fetchone()
+known = importlib.util.find_spec("signalweave_api.secondstep")
+print(0 if known or not there else db.execute("SELECT count(*) FROM second_step").fetchone()[0])"""
 # All of it or nothing: what was moved is moved back. The live file has a second name until its successor is there.
 PUT_IN_PLACE = """import os, pwd, shutil, sys
 work, *names = sys.argv[1:]
@@ -1134,6 +1140,8 @@ class Upkeep:
                     old, "python", "-c", PUT_IN_PLACE, WORK, *ready, mounts=[(self.volume, "/data", "rw")])))
                 for line in sum(ready.values(), []):
                     self.say(f"    {line}")
+            if not self.dry:
+                self.say_steps_lost(old)
             self.change(f"write the image {old} to {self.env_file}", lambda: self.set_image(old))
             self.change("start that version", lambda: self.up(self.settings()))
             if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
@@ -1168,6 +1176,18 @@ class Upkeep:
                     f"If the database had to be replaced, the replaced one is in {aside}; do not delete it. "
                     if aside else "") + "See \"Upgrade and roll back\" in "
                 "docs/DEPLOYMENT.md.") from exc
+
+    def say_steps_lost(self, old: str) -> None:
+        """An older version signs people in with the password alone, and says nothing of it. No reason to stay on a
+        version that does not work, so it is said and not more."""
+        code, text = self.box(old, "python", "-c", STEPS_LOST, mounts=[(self.volume, "/data", "ro")])
+        count = text.strip()
+        if code or not count.isdigit():
+            self.say(f"    Whether {old} knows the second step at sign-in could not be checked. If it does not, the "
+                     "password alone is enough while it runs.")
+        elif int(count):
+            self.say(f"    THE SECOND STEP AT SIGN-IN IS OFF while {old} runs: it does not know it, so the password "
+                     f"alone is enough. Accounts that have one: {count}. It is on again after the next upgrade.")
 
     def step(self, what: str, result: tuple[int, str]) -> str:
         if result[0]:

@@ -97,6 +97,14 @@ class Report(NamedTuple):
         return self.state not in HEALTHY and self.state != "disabled"
 
 
+class ViewReport(NamedTuple):
+    """What a camera said of its own view (`sensor.view`): how it was at `stamp`, and since when."""
+    stamp: datetime
+    view: str
+    lasted: timedelta
+    learned: str | None = None
+
+
 class Stretch(NamedTuple):
     """What is known of one sensor from `start` up to `end`. `reason` is None only while it was watched."""
     start: datetime
@@ -311,6 +319,32 @@ def replay(reports: Iterable[Report], since: datetime, until: datetime, now: dat
     whole = [Stretch(a, b, *(s[2:] if s else (UNKNOWN, "not_heard")))
              for a, b, (s,) in _pieces([said], since, min(until, now))]
     return lay_over(whole, doubt, "clock")
+
+
+NOTED = ("dark", "blocked", "moved", "other_view")
+SPEAKS = timedelta(minutes=75)  # they come every hour, so after this long nothing is known of the view any more
+REACHES = timedelta(days=1)  # so long before its stamp a report can say that it had begun
+
+
+def noted(reports: Iterable[ViewReport], watched: Spans) -> dict[str, list[tuple[datetime, datetime]]]:
+    """When the view of a camera was not as it should be, by what was wrong (ADR-0035). A report speaks for the time it
+    names before its stamp, and after it until the next one says otherwise, but not for long. Only within `watched`: of
+    any other time something stronger is said already. It changes nothing in what `replay` says.
+
+    `reports`: all that are stamped from `SPEAKS` before the period to `REACHES` after it, in any order."""
+    said: dict[str, list[tuple[datetime, datetime]]] = {what: [] for what in NOTED}
+    for r, after in pairwise([*sorted(reports, key=lambda r: (r.stamp, r.view)), None]):
+        if r.view not in said:
+            continue
+        end = r.stamp + SPEAKS
+        if after:  # the next one may know when this ended
+            end = min(end, after.stamp if after.view == r.view else max(r.stamp, after.stamp - after.lasted))
+        said[r.view].append((r.stamp - min(r.lasted, REACHES), end))
+    out = {}
+    for what, spans in said.items():
+        if parts := [(a, b) for start, end in Spans(spans).spans for a, b in watched.clipped(start, end) if a < b]:
+            out[what] = parts
+    return out
 
 
 def combine(per_sensor: Mapping[Hashable, Sequence[Stretch]], since: datetime, until: datetime) -> list[SiteStretch]:

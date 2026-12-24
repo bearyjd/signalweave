@@ -122,6 +122,12 @@ section.unloaded > :not(.ownstate) { display:none; }
 #setupnext pre { margin:.3rem 0; padding:.5rem .6rem; border:1px solid var(--line); border-radius:6px; background:var(--bg); white-space:pre-wrap; overflow-wrap:anywhere; }
 #tokenform input, #tokenform select { max-width:100%; } #tokenform p { flex:1 1 100%; margin:0; } #tokennew { margin-top:.8rem; } #tokennew p { margin:.4rem 0; }
 #tokennew pre { margin:.3rem 0; padding:.5rem .6rem; border:1px solid var(--line); border-radius:6px; background:var(--bg); white-space:pre-wrap; overflow-wrap:anywhere; }
+#stepbox { width:min(34rem, 100vw - 1rem); max-width:none; max-height:calc(100dvh - 1rem); overflow:auto; border:1px solid var(--line); border-radius:10px; padding:1rem;
+  background:var(--card); color:var(--fg); } #stepbox::backdrop { background:#0009; } #stepbox p { margin:.6rem 0; } #stepbox label:not(:has([type=checkbox])) { display:block; margin:.6rem 0; }
+#stepbox input:not([type=checkbox]) { display:block; width:100%; max-width:20rem; } #stepbox .stepbuttons { display:flex; flex-wrap:wrap; gap:.6rem; } #stepbox ol { padding-left:1.4rem; } #stepbox li { margin:.5rem 0; }
+#stepkeytext, #stepcodelist { font:600 1.1rem/1.6 ui-monospace, monospace; } #stepkeytext { margin:.3rem 0; white-space:pre-wrap; } #stepbox #stepcodelist { padding-left:2.4rem; } #stepbox #stepcodelist li { margin:.1rem 0; }
+#stepbox #steptitle:focus { outline:none; } #stepbox #stepwhy:empty { display:none; } #stepbox [hidden], #ruleform [hidden], #tokenform [hidden] { display:none !important; }
+#signinnote button { padding:.1rem .5rem; margin-left:.6rem; } #accountsmsg:empty, #stepmsg:empty { display:none; }
 .swipe { display:none; margin:0 0 .3rem; }
 /* phone: one block per row, each cell with its column's name, so that no column or button is out of sight */
 @media (max-width: 640px) {

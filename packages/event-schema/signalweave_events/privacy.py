@@ -57,9 +57,14 @@ ATTENTION_CAUSES = frozenset({
 # Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
 # their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
 ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", "events_lost", "spool_damaged",
-                             "node_storage", "server_storage", "disk_low", "alert_delivery"})
+                             "node_storage", "server_storage", "disk_low", "alert_delivery", "view_blocked",
+                             "view_moved"})
 # what a node says about its own store of undelivered events (`node.status.spool_fault`)
 SPOOL_STATES = frozenset({"ok", "full", "unwritable", "damaged"})
+# What a camera says of its own view (`sensor.view`, ADR-0035). The last four are faults of the view. "ok": it was
+# compared, and none of the checks that are on for this camera finds a fault. A camera that has only one of them on says
+# nothing of what the other would find.
+VIEWS = frozenset({"ok", "learning", "not_checked", "dark", "blocked", "moved", "other_view"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 
 # what a sensor can be prepared as (`sensor.option`, ADR-0031): never a plugin, nor the sensor of enrolled devices
@@ -94,6 +99,10 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "sensor.adapter": {"adapter": LABEL, "version": VERSION, "synthetic": BOOL, "requires_hardware": BOOL,
                        "timestamp_precision_ms": NUM, "vision_events": BOOL, "vehicle_events": BOOL},
     "sensor.zones": {"polygon": NUMS},
+    # how the view of a camera compares with how it was. `for_s`: how long it had been so. `learned`: the first "ok"
+    # after the view was learned anew, at the start of the node, because a person said that
+    # it is right, or because the check had failed for a while
+    "sensor.view": {"view": VIEWS, "for_s": NUM, "learned": frozenset({"start", "person", "error"})},
     # one per choice that the node offers for this sensor (ADR-0031): its name and type, never its settings.
     # `adapter` is null for "absent" (no sensor)
     "sensor.option": {"option": OPTION, "adapter": OPTION_TYPES, "synthetic": BOOL, "chosen": BOOL, "fallback": BOOL},
@@ -127,6 +136,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "sensor.health": ("state",),
     "sensor.adapter": ("adapter", "synthetic"),
     "sensor.zones": ("polygon",),
+    "sensor.view": ("view",),
     "sensor.option": ("option", "synthetic", "chosen"),
     "node.command": ("seq", "result"),
     "node.status": ("remote_settings", "commands_refused"),
