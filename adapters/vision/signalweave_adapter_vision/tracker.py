@@ -94,9 +94,10 @@ class Tracker:
         if (current is not None and (hit is None or hit >= current)
                 and near(self.zones[current], *t.foot, self.margin)):
             return t.zone
-        if hit is None and t.box[3] >= 1:  # cut off by the picture: a zone drawn by hand may end just above its edge
-            x, y = t.foot
-            hit = next((i for i, z in enumerate(self.zones) if z.contains(x, y - self.margin)), None)
+        if t.box[3] >= 1:  # cut off by the picture: a zone drawn by hand may end just above its edge. The first listed
+            x, y = t.foot  # goes before one that reaches the edge: it may be one that is not to be reported
+            hit = next((i for i, z in enumerate(self.zones)
+                        if z.contains(x, y) or z.contains(x, y - self.margin)), None)
         return None if hit is None else self.zones[hit].name
 
     def _confirmed(self, t: Track) -> bool:

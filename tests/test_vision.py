@@ -82,9 +82,14 @@ def test_a_zone_drawn_by_hand_almost_to_the_lower_edge_holds_cut_off_feet():
     # feet that are in the picture are where they are, and a zone that ends well above the edge does not reach down
     assert _visits([left, right], 0.995) == []
     assert _visits([{"name": "far", "polygon": _box(0, 0.2, 1, 0.9)}], 1.0) == []
-    # the zone that has the point goes before one that is only near it
-    assert _visits([left | {"polygon": _box(0, 0.5, 1, 0.985)}, right | {"polygon": _box(0.3, 0.5, 1, 1)}], 1.0) == [
-        ("entered", "right"), ("exited", "right")]
+    # in the order of the list, as everywhere: a private zone that ends just above the edge keeps its people
+    frame = {"name": "frame", "polygon": _box(0, 0, 1, 1)}
+    assert _visits([right, frame], 1.0) == [("entered", "right"), ("exited", "right")]
+    assert _visits([frame, right], 1.0) == [("entered", "frame"), ("exited", "frame")]
+    tr, out = Tracker(parse_zones([right, frame])), []
+    for i, low in enumerate([1.0] * 4 + [0.98] * 4 + [1.0] * 4):
+        out += tr.update([Detection("person", (0.4, 0.3, 0.6, low), 0.9)], at(i))
+    assert [(e.action, e.zone) for e in out] == [("entered", "right")]
 
 
 def test_cut_off_feet_stay_in_the_zone_they_are_in():
