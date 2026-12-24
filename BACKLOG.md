@@ -1002,6 +1002,10 @@
 - [ ] Coverage, page: a sighted keyboard user cannot open a single cell of "Arrivals by hour of week" (the marked corner is explained below the table).
 - [ ] Coverage (ADR-0029): a camera that cannot write its preview picture should not count as a faulty camera; the node should report whether its clock
   is synchronised, and its detector's model, threshold and frame rate.
+- [x] Count check (ADR-0030, experimental): `accuracy.py`, `countcheck.py`, `static/countcheck.js`, five routes under `/api/countchecks`. Tested with
+  made-up data; the browser part, with a whole check at phone width, is `tests/dashboard_states.py count`.
+- [ ] Count check: do one at a real camera, by day and in poor light, on a real phone (iOS Safari as well), and record it in the benchmark log.
+- [ ] Count check: the tolerance of 5 s before and 10 s after a tap is reasoned, not measured.
 - [x] Daily and weekly CSV reports (experimental, ROADMAP item 7): `GET /api/report`, `arrivals.totals`, a card on the Activity view.
   `tests/test_reports.py` checks that they say what the dashboard says of the same day.
 - [ ] Coverage: a camera only says whether it can tell vehicles. A report goes by what else it sent, so one that tells people but no vehicles (none of ours)

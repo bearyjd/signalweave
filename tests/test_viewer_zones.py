@@ -335,8 +335,8 @@ def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, monkeypatch,
 
 def test_what_is_over_the_whole_store_stays_with_operators(masked):
     viewer = masked.client("viewer")
-    for url in ("/api/storage", "/api/zones", "/api/walktests", "/api/zones/suggestions", "/api/preview",
-                "/api/preview/detections", "/api/alerts/choices"):
+    for url in ("/api/storage", "/api/zones", "/api/walktests", "/api/countchecks",
+                "/api/zones/suggestions", "/api/preview", "/api/preview/detections", "/api/alerts/choices"):
         assert viewer.get(url).status_code == 403, url
     assert viewer.get("/api/export", params=masked.range()).status_code == 403
 

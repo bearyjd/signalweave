@@ -26,6 +26,7 @@ before the capability is enabled.
 | Where alerts are sent: address, token, format, chosen rules; per rule when it was last sent (one time, overwritten) and hashes of the problems told; the last result | Sending alerts (ADR-0028) | sensitive (the path and the token are secrets) | until the address is removed; a rule's part goes with the rule | Off by default. Not shown again, not audited; in backups. No copy of a message is kept. |
 | Which sensors have lost zone reports (node, sensor, an arrival number) | So that a late report cannot bring a masked zone back to viewers | operational | kept, also after the sensor's events are deleted | At most 1000 sensors. Not shown anywhere. No sensor data, no zone names. |
 | When the last walk test of each real camera started (node and sensor id, time) | Setup checklist | operational | the latest 64 cameras, no age limit | Nothing about what was seen: the result of a test is dropped after a day. |
+| Count checks (ADR-0030): node, sensor, zone, kind, start, end, who tapped, and the totals: passes, hits, misses, false counts | Say how many the camera counted | operational | as standard data (90d), at most 200; gone with "Delete" or "Forget" of that time | Admins and operators only. The single taps are times at which somebody passed: they are deleted once the result is worked out, at the latest a day after the start (while core is stopped: at its next start). Snapshots leave them out. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 
 ## Enforced in code (tested)

@@ -41,7 +41,10 @@ function refusal(r, body) {
 }
 async function api(path, { as, ...options } = {}) {
   if (leaving && path !== "/api/logout") throw new SignedOut();
-  const mine = session, asked = performance.now();
+  const mine = session;
+  await countOver(path);  // while a person taps for a count check, nothing else is asked for or handed out
+  if (mine !== session) throw new SignedOut();  // it waited for that, and somebody signed out meanwhile
+  const asked = performance.now();
   try {
     const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
@@ -60,6 +63,7 @@ async function api(path, { as, ...options } = {}) {
     throw new LoadError(e.name === "TimeoutError" ? "the server did not answer in time"
       : e instanceof SyntaxError ? "the answer could not be read" : "the server could not be reached");
   } finally {
+    await countOver(path);
     // signed out since the request was made: its answer, good or bad, must not reach the next user's page
     if (mine !== session) throw new SignedOut();
   }
@@ -809,6 +813,8 @@ async function overview() {
     }
     const walk = await api("/api/walktests");
     if (newest("walk", n)) drawWalk(walk);
+    const counts = await api("/api/countchecks");
+    if (newest("counts", n)) drawCounts(counts, zones);
     const home = await api("/api/presence");
     if (newest("presence", n)) {
       $("#presencecard").hidden = !home.length;
@@ -1465,7 +1471,7 @@ async function show(name) {
   drawLoadState();
   await load(name);
   if (mine !== shown) return;  // a later click or sign-in owns the refresh timer
-  if (name in REFRESH_MS) timer = setInterval(() => load(tab), REFRESH_MS[name]);  // also after a failure: it recovers by itself
+  if (name in REFRESH_MS) timer = setInterval(() => { if (!countHides()) load(tab); }, REFRESH_MS[name]);  // also after a failure: it recovers by itself
 }
 
 // ---- addresses ---------------------------------------------------------------------------------------------------
@@ -1630,6 +1636,7 @@ function forget(keepAddress) {
   forgetFirstRun();
   forgetPlaces(keepAddress);
   resetAlerts();
+  resetCount();
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",

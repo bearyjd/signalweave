@@ -7,6 +7,7 @@ retention and withdrawal really remove from the database file. Synthetic data on
 import json
 import re
 import sqlite3
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,7 +16,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from signalweave_core import CoreService
 from signalweave_core import privacy_surface as ps
-from signalweave_events import make_event
+from signalweave_core.countcheck import CountChecks
+from signalweave_events import format_ts, make_event
 from signalweave_events import privacy as P
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -382,6 +384,28 @@ def test_forget_leaves_no_trace_of_the_forgotten_rows_in_the_database_file_or_it
     data = file_bytes(path)
     assert b"band-zzmark" not in data
     assert b"band-kept" in data
+
+
+@pytest.mark.sqlite_only("checks deleted data in the SQLite file and its WAL or journal")
+def test_forget_empties_the_journal_once_a_reader_that_was_in_the_way_is_done(filecore, monkeypatch):
+    """A single tap of a count check (ADR-0030) is what must be gone most."""
+    monkeypatch.setattr("signalweave_core.service.SCRUB_WAIT_S", 0.2)
+    core, path = filecore
+    checks = CountChecks(core)
+    check = checks.start("n1", "cam", "Walkway", "person", T0, "ann")["id"]
+    checks.contact(check, {"elapsed_ms": 100000, "taps": [{"n": 1, "at_ms": 98765}]}, T0 + timedelta(seconds=100),
+                   "ann")
+    assert b"98765" in file_bytes(path)
+    reader = sqlite3.connect(path)
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM events").fetchone()
+    ps.forget(core, T0 + timedelta(hours=1), "ann", expect=0, since=format_ts(T0))
+    assert b"98765" in file_bytes(path), "the reader was not in the way: this test shows nothing"
+    reader.close()
+    until = time.monotonic() + 20
+    while b"98765" in file_bytes(path) and time.monotonic() < until:
+        time.sleep(0.05)
+    assert b"98765" not in file_bytes(path)
 
 
 @pytest.mark.sqlite_only("checks deleted data in the SQLite file and its WAL or journal")

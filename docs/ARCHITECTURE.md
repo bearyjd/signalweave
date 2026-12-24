@@ -1389,6 +1389,56 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 
 **Cost of reversing.** Low for the function and the fields. The setup records stay in the audit log until they expire, and the list is one row that older code ignores. Learning starts to leave out more hours than before, so some typical values may show "learning" again.
 
+### ADR-0030: A count check compares a person's taps with the camera's counts, and the taps do not outlive the result
+
+**Accepted** (2026-12-24), built, experimental: `signalweave_analytics/accuracy.py`, `signalweave_core/countcheck.py`,
+`static/countcheck.js`. Waiting for the owner: the choices marked in ROADMAP.md.
+
+**Context.** Nothing says how many of those who pass a camera are counted. A walk test shows only that a zone sees somebody.
+A person who stands there and taps can tell, but a list of taps is a list of the times at which somebody passed.
+
+**Decision.**
+1. *Rule 1 of matching.* A count belongs to a tap if it is stamped from 5 seconds before to 10 seconds after it: the
+   tracker needs about 2 seconds to report an entry, and people tap a little late. Taps and counts are paired one to one,
+   in order of time. All windows are equally long, so no other pairing finds more hits. A camera's count is a visit as in the site's totals
+   (`zone_counts`): one track is counted once per zone, and motion is no visit. Each result keeps the number of the rule.
+2. *Not everything is judged.* A pass whose window touches time that is not known to have been watched (ADR-0029) is left
+   out, hit or miss. A count without a tap is false only if its whole possible time lies in the check and was watched.
+   There is no result if the zone was redrawn during the check, or was not reported for a part of it, or if nothing could be judged and no count was false. Nor
+   without a health report on each side of the check, within 10 minutes, that came within 3 seconds of its stamp: otherwise
+   the node's clock is wrong, was set during the check, or could not be checked.
+3. *The phone's clock is not used.* Core stamps the start; the page sends the time since then, and core believes it only
+   while its own clock agrees within 2 seconds. Each tap has a number, so a repeated or late request changes nothing. After
+   2 minutes without contact, or an hour, the check is over.
+4. *The camera's count would steer the person.* Until the result is there, no answer of these routes holds it, and
+   the page that taps asks the server for nothing else and shows no other answer; what was begun before goes on afterwards. Another screen, or another tab, can still show it.
+5. *The taps are deleted* when the result is fixed: 90 seconds after core received a
+   report that the camera made after the end, usually within minutes. The 90 seconds are for a count that the node sends
+   again after 30 and for a description of the zones, which core reads after a minute. Without such a report the taps go 23
+   hours after the start, and the check has no result; nor has it one if core's clock is set back by more than 15 seconds
+   until then, because the age of the taps is then not known. They go at once with the check, with the
+   events of that time (delete, forget) or with the node. A snapshot or backup made by `core_snapshot.py` leaves unfinished checks out;
+   its working copy has them for a moment, and one that a killed run left is deleted by the next run. A record that core
+   cannot read is deleted, and does not stop the others. The
+   totals stay as long as standard data, at most 200 results.
+6. *What is said.* "18 of 20 passes counted", never a percentage, a score or "proven". From 10 judged passes on, a 95 % range
+   (Wilson) in words. One place, one time, one person.
+7. *Everything is one row of `settings`*, written under the `audit` lock that deletions hold as well, so none can miss a check.
+
+**Rejected.** Taps stored as events: they would be kept, exported and sent like sensor data. Nearest-first pairing: it can
+find fewer hits. Correcting the node's clock by its reports: an offset cannot be told from a slow delivery. A result while
+the check runs.
+
+**Limits.** Core deletes the taps, so while core is stopped they stay, until its next start. A copy of the database made
+by other means can hold them: so can the raw copy that an upgrade which goes back keeps (docs/DEPLOYMENT.md), and the
+working copy of a killed snapshot until the next run in the same place. Core notes the time every 5 minutes, so a clock that is set back by less than that while a
+check waits can go unnoticed, and the taps then stay that much longer. A count that core fails to store three times
+in a row can come after the 90 seconds, and is a miss. A node's clock that is set back and then right again during one check is
+not noticed: its reports look like slow ones. Who taps can be wrong; the range covers only chance, and it assumes that passes are independent.
+
+**Cost of reversing.** Low: drop the routes, the page part and the settings row. Changing the rule makes older results
+incomparable, so its number must be raised.
+
 ### ADR-0032: A camera that keeps sending the same picture reports a fault
 
 **Accepted** (2026-12-24), experimental, off by default. Builds on ADR-0018 and ADR-0029 and changes no protocol. Part of item 5 of the roadmap.

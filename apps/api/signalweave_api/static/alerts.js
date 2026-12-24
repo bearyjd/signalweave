@@ -69,7 +69,7 @@ function resetAlerts() {  // at sign-out: nothing of this user's rules, matches 
 }
 function startAlerts() {
   clearInterval(alertTimer);
-  alertTimer = setInterval(() => pollAlerts().catch(unlessSignedOut), ALERT_POLL_MS);
+  alertTimer = setInterval(() => { if (!countHides()) pollAlerts().catch(unlessSignedOut); }, ALERT_POLL_MS);
   pollAlerts().catch(unlessSignedOut);
 }
 async function pollAlerts() {

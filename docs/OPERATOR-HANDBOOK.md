@@ -27,6 +27,15 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.
 - **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
+- **Count check** (experimental, admins start one, operators read it). It tells how many of those who entered a zone the camera counted.
+  1. Stand where you see the whole zone, with a phone. Under **Property zones** choose the zone and what to count, then **Start count check**.
+  2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. Leave the screen on: another page, a locked phone or two
+     minutes without a connection end the check.
+  3. Count at least 20 passes, in at most an hour, then **Stop**. The result comes after the camera's next report, usually within minutes.
+  4. Do one by day and one in poor light. They are two results: do not add them up.
+
+  "18 of 20 passes counted" is about that place and that time. Do not look at another screen of the dashboard while you tap, and do not test while
+  the node's clock is wrong: there is then no result.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
 
 ### Daily and weekly reports
