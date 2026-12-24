@@ -49,6 +49,10 @@
   10 to 20% many were not.
 - [ ] SDR: libbladeRF writes some messages to standard error by itself, past SoapySDR and our log filter. In the source of version
   2025.10 (read, not tried) one kind holds a serial number: a gain calibration file made for another radio. No such file is part of our setup.
+- **Two radios on one node:** while one is asked for its serial number, driver messages of the other are logged without
+  their text, so an error of its device can lack its detail.
+- **A hidden contact event and a viewer's camera totals:** a sensor that never described itself and whose only event is in
+  a zone that is not shown may still change what a viewer reads about the cameras. Rare: every present node describes its sensors.
 - [ ] SDR: quiet input that is also padded (this radio's defect) stays `rate_suspect` below about 0.8 steps of noise
   (synthetic), because chance equalities stretch the held runs.
 - [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500
