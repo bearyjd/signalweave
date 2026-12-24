@@ -206,12 +206,22 @@ def views(core: Any, quiet: set[str], resting: set[tuple[str, str]], now: dateti
             "ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
         if not health or json.loads(health[0])["metadata"].get("state") not in HEALTHY:
             continue
-        if cameras.swapped(core, node, sensor, ts):  # it was said of the camera that was there before
+        if cameras.swapped(core, node, sensor, ts, now):  # it was said of the camera that was there before
+            continue
+        if _started_since(core, node, sensor, ts):  # it has learned nothing yet, or its checks were switched off
             continue
         cause, said = VIEW_ITEMS[view]
         out.append(_item(node, cause, *said, experimental=True) | {
             "id": hashlib.sha256("\0".join((node, sensor, cause)).encode()).hexdigest()[:16], "sensor": sensor})
     return out
+
+
+def _started_since(core: Any, node: str, sensor: str, ts: str) -> bool:
+    """Whether the sensor said after `ts`, by the clock of its node, that it had just been started."""
+    return any(parse_ts(at) > parse_ts(ts) and conforming("sensor.health", json.loads(body)["metadata"])["started"]
+               for at, body in core.db.execute(
+                   "SELECT ts, body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "
+                   "AND ts>=?", (node, sensor, ts[:19])))
 
 
 def for_viewer(items: list[dict[str, Any]], zones: Iterable[tuple[str, str, str]]) -> list[dict[str, Any]]:

@@ -229,11 +229,13 @@ def test_a_simulated_report_says_nothing_of_the_real_camera(site):
 
 # -- what counts as somebody's word that the view is right ------------------------------------------------------------
 @pytest.mark.parametrize("before,taken", [
-    ([(10, "moved")], 10), ([(10, "other_view")], 10), ([(10, "ok")], None), ([], None), ([(12, "blocked")], None),
+    ([(10, "moved")], 10), ([(10, "other_view")], 10), ([(10, "ok")], None), ([], None),
+    ([(10, "blocked")], 10),  # maybe still covered: the restart ended note and advisory, so this says it
+    ([(9, "blocked"), (10, "ok")], None),
     ([(9, "moved"), (10, "ok")], None),
-    ([(10, "moved"), (11, "learning"), (12, "dark"), (13, "blocked"), (14, "not_checked")], 10)])
+    ([(10, "moved"), (11, "learning"), (12, "dark"), (14, "not_checked")], 10)])
 @pytest.mark.parametrize("learned", ["start", "person"])
-def test_a_moved_view_that_was_taken_as_right_is_a_change(site, before, taken, learned):
+def test_a_moved_or_blocked_view_that_was_taken_as_right_is_a_change(site, before, taken, learned):
     camera(site)
     for h, view in before:
         say(site, h, view)
@@ -359,6 +361,21 @@ def test_an_advisory_goes_after_75_minutes_and_with_the_camera(site):
     assert advised(site, 23.8)
     site.health(23.9, "failed")
     assert not advised(site, 24), "its own problem is on the list"
+
+
+def test_an_advisory_ends_when_the_camera_is_started_again(site):
+    """Its checks may be switched off now, and then no report would end it."""
+    camera(site)
+    site.health(23.4, started=True)
+    say(site, 23.5, "blocked", 10)
+    assert advised(site, 23.6), "a start before the report ends nothing"
+    site.health(23.7)
+    assert advised(site, 23.8)
+    site.health(23.85, started=True)
+    site.health(23.9)
+    assert not advised(site, 23.95)
+    say(site, 24.1, "blocked", 0)
+    assert advised(site, 24.2)
 
 
 def test_a_report_that_came_late_is_no_news(site):

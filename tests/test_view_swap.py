@@ -205,6 +205,44 @@ def test_the_advisory_goes_by_the_choice_at_the_time_of_the_report(site):
     assert [a["cause"] for a in advisories.views(site.core, set(), set(), at(24))] == ["view_blocked"]
 
 
+def test_a_description_whose_choice_is_still_on_its_way_ends_no_advisory(site):
+    watched_camera(site)
+    site.describe(23, "Drive")
+    offered(site, 23, "front")
+    say(site, 23.5, "moved", 20)
+
+    def advised(when):
+        return [a["cause"] for a in advisories.views(site.core, set(), set(), at(when))]
+    s = 1 / 3600
+    site.describe(23.6, "Drive")
+    assert advised(23.6 + 5 * s) == ["view_moved"]
+    site.put("sensor.option", 23.6, {"option": "installed", "adapter": "camera", "synthetic": False, "chosen": False,
+                                     "fallback": False})
+    assert advised(23.6 + 5 * s) == ["view_moved"], "a part of the list"
+    assert advised(23.6 + 90 * s) == [], "no more is expected: there is no choice any more"
+    site.put("sensor.option", 23.6, {"option": "front", "adapter": "camera", "synthetic": False, "chosen": True,
+                                     "fallback": False})
+    assert advised(23.6 + 90 * s) == ["view_moved"]
+
+
+def test_a_simulated_camera_ends_the_advisory_before_its_choice_has_come(site):
+    watched_camera(site)
+    say(site, 23.5, "moved", 20)
+    site.describe(23.6, "Drive", synthetic=True)
+    assert not advisories.views(site.core, set(), set(), at(23.6 + 5 / 3600))
+
+
+def test_a_camera_that_is_switched_on_again_while_it_is_blocked_leaves_a_word_of_it(rig):
+    rig.minutes(HERE, 12)
+    rig.minutes(vs.covered(), 21)
+    assert rig.advised() == ["view_blocked"]
+    for on in (False, True):
+        rig.take(rig.edge.tick(adapters={"porch-cam": {"enabled": on}}))
+    assert rig.advised() == []
+    rig.minutes(THERE, 14)
+    assert rig.said()[-1] == "ok" and rig.advised() == [] and len(rig.taken()) == 1
+
+
 def test_the_choice_alone_ends_the_note_if_the_report_of_the_start_was_lost(site):
     site.beats(0, 8)
     for h, name in ((0, "front"), (5, "installed")):  # in the order in which they come

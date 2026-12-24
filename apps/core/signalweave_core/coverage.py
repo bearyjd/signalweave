@@ -854,11 +854,12 @@ class _Reader:
         return [ViewReport(at, BEGUN, timedelta(0)) for at in {*before, *(r.stamp for r in s.reports if r.started)}]
 
     def _views_taken(self, s: _Sensor) -> Iterable[tuple[datetime, datetime]]:
-        """(when, the last report before) of each time that a camera which had been moved took the view it had as the
-        right one: a person said so, or the node was started again."""
+        """(when, the last report before) of each time that a camera which had been moved or blocked took the view it
+        had as the right one: a person said so, or the node was started again. After "blocked" too: one that is still
+        covered, or turned to the sky, may take that as right."""
         views = self._views(s.key)
-        # an hour apart, so this goes back for days in which it was dark, blocked or learning
-        told = sorted((r for r in views if r.view in ("ok", "moved", "other_view", SWAPPED)),
+        # an hour apart, so this goes back for days in which it was dark or learning
+        told = sorted((r for r in views if r.view in ("ok", "blocked", "moved", "other_view", SWAPPED)),
                       key=lambda r: (r.stamp, r.view != SWAPPED))
         stamps = [r.stamp for r in told]
         for r in views:

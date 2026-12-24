@@ -853,6 +853,9 @@ an advisory under "Worth a look". No alert or message is sent. The advisory does
   `--remote-settings`, restart the edge service. It then learns for ten minutes. Saving zones does this every time, also if
   the camera was moved without anybody knowing. While the camera is called blocked, saving zones does not end that:
   switch it off and on.
+- **A restart, or switching the camera off and on, also ends "blocked", even if the camera is still covered or turned to the
+  sky.** The note and the advisory go, and the camera may take what it sees then as right. So look at the camera first.
+  Operators read under the figures when a view was taken as right after it had looked blocked or moved.
 - The times are counted in looks, one a second at most. With under one picture a second ten minutes take longer (20 at one
   picture in 2 seconds).
 - With only one of the two switched on, nothing is said of what the other would find. With only `"moved"`, a camera that is
