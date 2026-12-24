@@ -915,6 +915,23 @@ def test_a_request_with_nothing_to_record_takes_no_place(site):
     assert seen == [1]
 
 
+def test_who_is_recorded_already_does_not_wait_for_the_record_of_another_address(site):
+    site.tokens.once_a_day("used:x", "a", lambda: None)
+    inside, go = threading.Event(), threading.Event()
+
+    def slow():
+        inside.set()
+        assert go.wait(20)
+    with ThreadPoolExecutor(1) as pool:
+        other = pool.submit(site.tokens.once_a_day, "used:x", "b", slow)
+        try:
+            assert inside.wait(20)
+            assert site.tokens.once_a_day("used:x", "a", lambda: pytest.fail("twice")) is True
+        finally:
+            go.set()
+        assert other.result() is True
+
+
 def test_a_thread_that_cannot_be_started_blocks_nothing(site, monkeypatch):
     def start(self):
         raise RuntimeError("can't start new thread")
