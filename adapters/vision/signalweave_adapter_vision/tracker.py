@@ -9,7 +9,7 @@ from datetime import datetime
 from signalweave_sdk import seconds_since
 
 from .detector import Detection
-from .zones import Zone, near
+from .zones import Zone, near, reaches
 
 LOWEST = 1 - 1e-6  # just above the lower edge of the picture
 
@@ -39,6 +39,14 @@ class Track:
     candidate_hits: int = 0
     candidate_since: datetime | None = None
     confirmed: bool = False  # has had `min_hits` sightings over at least the minimum span
+    guessed: bool = False  # the zone was taken while the feet were below the picture, and not confirmed since
+    sure_hits: int = 0  # sightings of the feet in a guessed zone, in a row, and the first of them
+    sure_since: datetime | None = None
+
+    @property
+    def cut(self) -> bool:
+        """Whether the lower edge of the picture cuts the box off, so that nobody knows where the feet are."""
+        return self.box[3] >= 1
 
     @property
     def foot(self) -> tuple[float, float]:
@@ -89,24 +97,35 @@ class Tracker:
 
     def _zone_of(self, t: Track) -> str | None:
         x, y = t.foot
-        # Cut off by the lower edge of the picture: the feet are somewhere below, so look at the last bit above it.
-        # A zone that has all of it has the feet for certain. One that has some of it is taken only by who is in none.
-        ys = [y - self.margin * k / 8 for k in range(9)] if t.box[3] >= 1 else [y]
-        hit = next((i for i, z in enumerate(self.zones) if all(z.contains(x, v) for v in ys)), None)
+        if t.cut:  # the feet are somewhere below: any zone that reaches the last bit above the edge may have them
+            hit = next((i for i, z in enumerate(self.zones) if reaches(z, x, y - self.margin, y)), None)
+        else:
+            hit = next((i for i, z in enumerate(self.zones) if z.contains(x, y)), None)
         current = next((i for i, z in enumerate(self.zones) if z.name == t.zone), None)
-        # the margin never holds a track back from a zone listed earlier (nested or overlapping zones)
-        if (current is not None and (hit is None or hit >= current)
+        # the margin never holds a track back from a zone listed earlier (nested or overlapping zones). But while the
+        # feet are cut off, a zone in which they were seen holds before all others; a guess gives way as usual.
+        if (current is not None and (hit is None or hit >= current or (t.cut and not t.guessed))
                 and near(self.zones[current], x, y, self.margin)):
             return t.zone
-        hit = next((i for i, z in enumerate(self.zones) if any(z.contains(x, v) for v in ys)), None)
         return None if hit is None else self.zones[hit].name
 
     def _confirmed(self, t: Track) -> bool:
         """Seen `min_hits` times, over at least the minimum span."""
         return t.hits >= self.min_hits and seconds_since(t.last_seen, t.first_seen) >= self.min_span_s
 
+    def _check_guess(self, t: Track, now: datetime) -> None:
+        """A guess is one no more when the feet were seen in the zone, without a break for as long as a change takes."""
+        if t.cut or not any(z.name == t.zone and z.contains(*t.foot) for z in self.zones):
+            t.sure_hits, t.sure_since = 0, None
+            return
+        t.sure_hits, t.sure_since = t.sure_hits + 1, t.sure_since or now
+        if t.sure_hits >= self.min_hits and seconds_since(now, t.sure_since) >= self.min_span_s:
+            t.guessed = False
+
     def _settled_zone(self, t: Track, now: datetime) -> str | None:
         """The zone to report, after debouncing."""
+        if t.guessed:
+            self._check_guess(t, now)
         seen = self._zone_of(t)
         if seen == t.zone:
             t.candidate, t.candidate_hits, t.candidate_since = None, 0, None
@@ -161,7 +180,7 @@ class Tracker:
                 if zone:
                     t.entered = now
                     out.append(Transition("entered", t, zone, now, direction=direction(t.origin, t.foot)))
-                t.zone = zone
+                t.zone, t.guessed, t.sure_hits, t.sure_since = zone, t.cut, 0, None
             t.confirmed = t.confirmed or self._confirmed(t)
             if not expired:
                 keep.append(t)

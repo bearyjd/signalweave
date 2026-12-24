@@ -119,6 +119,15 @@ def test_cut_off_feet_go_into_a_private_zone_listed_first():
             out += tr.update([Detection("person", (x - 0.1, 0.3, x + 0.1, low), 0.9)], at(i))
         return [(e.action, e.zone) for e in out]
 
+    low, thin = ({"name": "private", "polygon": p} for p in (_box(0, 0.99, 0.5, 1), _box(0, 0.988, 1, 0.989)))
+    assert zones_of([low, frame], [(0.51, 1.0)] * 4 + [(0.4, 1.0)] * 7) == [
+        ("entered", "frame"), ("exited", "frame"), ("entered", "private")]
+    assert zones_of([thin, frame], [(0.4, 1.0)] * 6) == [("entered", "private")]
+    # one look at the feet does not make a guess certain, three do
+    assert zones_of([left, frame], [(0.51, 1.0)] * 4 + [(0.51, 0.98)] + [(0.45, 1.0)] * 5)[-1] == ("entered", "private")
+    assert zones_of([left, frame], [(0.51, 1.0)] * 4 + [(0.51, 0.98)] * 3 + [(0.45, 1.0)] * 5) == [("entered", "frame")]
+    # seen in the frame, then cut off: it stays there, as nobody knows where the feet went
+    assert zones_of([low, frame], [(0.4, 0.95)] * 4 + [(0.4, 1.0)] * 7) == [("entered", "frame")]
     walk = [(x, 1.0) for x in (0.55, 0.53, 0.51, 0.46, *[0.4] * 6)]
     assert zones_of([left, frame], walk)[-1] == ("entered", "private")
     assert zones_of([left, frame], [(0.4, 1.0)] * 6) == [("entered", "private")]
