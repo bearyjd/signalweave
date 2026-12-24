@@ -35,7 +35,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("apps/api", "apps/core", "packages/analytics", "packages/event-schema",
                                         "packages/plugin-sdk")]
 from signalweave_api.auth import ROLES  # noqa: E402
-from signalweave_api.secondstep import KEY_BYTES, RULES  # noqa: E402
 from signalweave_core import CoreService, storage  # noqa: E402
 from signalweave_core.service import DEFAULT_RETENTION, ROLLUP_FROM_EVENTS, sort_key  # noqa: E402
 from signalweave_events import format_ts, parse_ts  # noqa: E402
@@ -46,7 +45,9 @@ TABLES = {"events", "audit", "settings", "node_commands", "node_command_meta", "
 ADDED_LATER = {"attention_forgotten"}  # a core from before it may lack it; the next version to open the file adds it
 ACCOUNT_TABLES = {"users": ["name", "role", "salt", "hash"], "sessions": ["token_hash", "name", "expires"],
                   "failures": ["key", "at"]}
-# what a second step is (ADR-0034). An older version has none of these
+# What a second step is (ADR-0034). An older version has none of these tables, and not the module either. This file is
+# also run in its image (server_upkeep.py), so nothing newer is imported: the numbers are those of secondstep.py.
+KEY_BYTES, RULES = 20, ("nobody", "admins", "everyone")
 STEP_TABLES = {"second_step": ["name", "secret", "since"], "used_codes": ["name", "step"],
                "recovery_codes": ["name", "hash"], "sign_in_rules": ["key", "value"]}
 NOT_COPIED = ("sessions", "failures", "tokens", "token_days", "code_tries", "stepped", "second_step_started")
