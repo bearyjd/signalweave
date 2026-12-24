@@ -3,6 +3,7 @@ progress and the drift check, on the dashboard and for Home Assistant, all begin
 days. `totals` counts the same way for the reports."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
@@ -135,7 +136,8 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
         cov = coverage(core, since, until, now, scope)
         # a 0 is one for vehicles only while a camera that can tell them watched
         cars = coverage(core, since, until, now, replace(scope, any_kind=False)) if cov.no_vehicles else cov
-        visits = visits_by_day(_in_parts(core, cov.counted_from, until, synthetic, viewer_zones), tz)
+        again: Counter[tuple[str, str | None, str]] = Counter()
+        visits = visits_by_day(_in_parts(core, cov.counted_from, until, synthetic, viewer_zones), tz, again)
     spans = [(p.name, p.start, p.end) for p in asked]
     areas = []
     for zone in (None, *sorted({*cov.to_list, *(zone for _, zone, _ in visits if zone)})):
@@ -147,7 +149,9 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
         changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]
         for zone, times, reasons, pending, of_cars in areas:
             lasted, why = times[p.name].seconds(), reasons[p.name]
+            # a visit that goes on past midnight is one of each day, but one of the week
             counts = {column: sum(visits[day.isoformat(), zone, kind] for day in p.days)
+                      - sum(again[day.isoformat(), zone, kind] for day in p.days[1:])
                       for column, kind in COUNTS.items()}
             out.append({
                 "period": p.name, "starts": p.start.astimezone(tz).isoformat(" ", "seconds"),
