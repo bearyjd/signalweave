@@ -504,3 +504,60 @@ def test_the_detector_tells_idle_threads_not_to_spin(monkeypatch):
     monkeypatch.setattr(ort, "InferenceSession", session)
     YoloxDetector("unused.onnx")
     assert given[0].get_session_config_entry("session.intra_op.allow_spinning") == "0"
+
+
+def test_a_camera_that_an_earlier_reader_still_holds_works_once_that_lets_go(monkeypatch):
+    """A swap (ADR-0031) or off and on again while a driver read hangs: the device is busy for the new camera, which
+    says so and tries again by itself."""
+    holder, stuck = [], threading.Event()
+
+    class Exclusive(FakeCapture):
+        def __init__(self, blocks):
+            super().__init__(lambda t: 0)
+            self.mine = not holder
+            self.blocks = blocks
+            if self.mine:
+                holder.append(self)
+
+        def isOpened(self):  # noqa: N802
+            return self.mine
+
+        def read(self):
+            if self.blocks:
+                stuck.wait(20)
+            return super().read()
+
+        def release(self):
+            if self.mine:
+                holder.remove(self)
+            super().release()
+
+    made = []
+    monkeypatch.setattr(camera, "_capture", lambda source: made.append(Exclusive(not made)) or made[-1])
+    old, new = (camera.CameraAdapter("cam", "n", {"source": 0}, detector=MarkerDetector()) for _ in range(2))
+    old.poll(utcnow())
+    until(lambda: holder)
+    old.stop()  # comes back although the read does not
+    assert holder
+    at, faults = utcnow(), []
+    try:
+        for step in range(40):
+            if step == 8:
+                stuck.set()
+                until(lambda: not holder)
+            try:
+                new.poll(at + timedelta(seconds=step))
+            except ConnectionError as exc:
+                faults.append(str(exc))
+            time.sleep(0.1)
+        assert "cannot open camera source, or the stream ended" in faults
+        assert holder == [made[-1]] and new._reader.received > 0
+    finally:
+        new.stop()
+
+
+def until(true, seconds=5):
+    due = time.monotonic() + seconds
+    while not true() and time.monotonic() < due:
+        time.sleep(0.01)
+    assert true()

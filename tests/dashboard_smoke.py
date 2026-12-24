@@ -91,7 +91,7 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
       "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
-      "cmdmsg", "commands", "pushresults",
+      "cmdmsg", "commands", "pushresults", "options", "optionsmsg", "asktitle", "asktext", "askgo", "askerror",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "tokens", "tokenmsg", "tokentext", "tokencurl", "tokencopied",
       "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
@@ -100,7 +100,7 @@ LEFTOVERS = """() => [
       "histtype", "histzone", "histnode", "histsensor", "loaderror", "reportmsg"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #countbox, "
-                                   + "#previewcard, #maintenancetools, #setupcard, .admin")]
+                                   + "#previewcard, #maintenancetools, #setupcard, #optionscard, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.textContent.slice(0, 40))),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
@@ -110,7 +110,7 @@ LEFTOVERS = """() => [
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
-  ...[...document.querySelectorAll("#data input, #zonename, #histcover, #reportform input, #tokenform input")]
+  ...[...document.querySelectorAll("#data input, #zonename, #askpw, #histcover, #reportform input, #tokenform input")]
       .filter((i) => (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value))
       .map((i) => "typed " + (i.name || i.id))]"""
 
@@ -1203,7 +1203,7 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         not_run(f"{role} history: times in UTC", "the site's time zone is UTC")
 
     # the types a viewer may not see: not offered, and a made-up address for one lists nothing and offers nothing
-    hidden = ("presence.", "sensor.zones", "sensor.adapter", "node.")
+    hidden = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.")
     offered = page.locator("#histtype option").evaluate_all("(o) => o.map((x) => x.value)")
     if role != "admin":
         check(f"{role} history: no operator-only kind is offered", len(offered) > 1
@@ -2617,8 +2617,8 @@ EMPTY_CARDS = """() => [...document.querySelectorAll(".card")].filter((c) => c.c
 COMMAND = re.compile(r"firstrun|pi_deploy|podman|journalctl|python -m|scripts/|--\w")
 # every control that changes something on the server or a node: an admin's
 ADMIN_CONTROLS = ("#maintenancetools, #zonetools, #setupcard, #attention button, #adapters button, #commands button, "
-                  "#retention input, #retention button, #nodes button[aria-label^=Forget], #forgotten button, "
-                  "#privacycontrols, #data, #audit, #histexport")
+                  "#options button, #retention input, #retention button, #nodes button[aria-label^=Forget], "
+                  "#forgotten button, #privacycontrols, #data, #audit, #histexport")
 
 
 def shown_to(page, tab, role: str) -> None:
@@ -2722,6 +2722,132 @@ def phone(page, tab, role: str) -> None:
     if role == "admin":
         check("admin phone: there were buttons in tables to reach", buttons >= 2, buttons)
     page.set_viewport_size({"width": 1100, "height": 900})
+    tab("Overview")
+
+
+def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
+    """What a sensor is, chosen by name (ADR-0031), on a phone. The server's answers are made up here."""
+    def choice(option, adapter, synthetic, chosen=False, fallback=False) -> dict:
+        return {"option": option, "adapter": adapter, "synthetic": synthetic, "chosen": chosen, "fallback": fallback,
+                "real": not synthetic}
+    listed = [{"node_id": "porch", "sensor_id": "porch-cam", "waiting": False, "choices": [
+                  choice("front", "camera", False, fallback=True),
+                  choice("installed", "sim-vision", True, chosen=True)]},
+              {"node_id": "porch", "sensor_id": "porch-wx", "waiting": False, "choices": [
+                  choice("absent", None, True), choice("installed", "sim-weather", True, chosen=True)]},
+              {"node_id": "porch", "sensor_id": "porch-gps", "waiting": True, "choices": [
+                  choice("<b>roof</b>", "gpsd", False), choice("installed", "sim-gps", True, chosen=True)]}]
+    refusal, posts = "Not confirmed. Enter the password of your account to start a real sensor.", []
+    page.route("**/api/sensor-options",
+               lambda r: r.fulfill(content_type="application/json", body=json.dumps(listed)))
+
+    def push(route) -> None:
+        posts.append(route.request.post_data_json)
+        real = "front" in posts[-1].get("options", {}).values()
+        if real and posts[-1].get("password") != "right":
+            route.fulfill(status=403, content_type="application/json", body=json.dumps({"detail": refusal}))
+        else:
+            route.fulfill(content_type="application/json", body=json.dumps({"seq": 7, "state": "pending"}))
+    page.route("**/api/nodes/porch/settings", push)
+    setup = {"complete": False, "cameras": [],
+             "steps": [{"id": "real_sensor", "title": "A real sensor", "done": False}],
+             "next": {"step": "real_sensor", "text": "Choose the real one here.", "command": None, "view": None,
+                      "choose": {"node_id": "porch", "sensor_id": "porch-cam", "options": ["front"]}}}
+    page.route("**/api/setup**", lambda r: r.fulfill(content_type="application/json", body=json.dumps(setup)))
+    # one that a person switched off, and one that the node switched off because it had lost what was set
+    off = [{"node_id": "porch", "sensor_id": sensor, "adapter": "camera", "version": "1", "synthetic": False,
+            "requires_hardware": True, "state": "disabled", "enabled": False, "left_off": left_off}
+           for sensor, left_off in (("porch-cam", False), ("porch-side", True))]
+    page.route("**/api/adapters", lambda r: r.fulfill(content_type="application/json", body=json.dumps(off)))
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("#tabs button:text-is('Admin')")
+    card, box = page.locator("#optionscard"), page.locator("#askbox")
+    expect(card).to_be_visible()
+    expect(card).to_contain_text("as installed (simulated camera)")
+    said, buttons = card.inner_text(), card.locator("button")
+    check(f"{role} choices: what is in use, what was given up and what waits are said, and a name stays text",
+          "kept crashing with front (real camera)" in said and "waiting for the node" in said
+          and card.locator("b").count() == 0, said[:300])
+    if role != "admin":
+        check(f"{role} choices: no button", buttons.count() == 0, buttons.count())
+    else:
+        check("admin choices: a button for each other choice, and none while a change waits",
+              buttons.all_inner_texts() == ["front (real camera)", "no sensor"], buttons.all_inner_texts())
+        check("admin choices phone: the card fits", page.evaluate(
+            "document.documentElement.scrollWidth - innerWidth") <= 0 and not page.evaluate(UNREACHABLE))
+        card.scroll_into_view_if_needed()
+        snapshot(page, "phone-choices")
+        buttons.first.click()
+        expect(box).to_be_visible()
+        edges = box.bounding_box()
+        check("admin choices phone: the question is on the screen and asks for the password",
+              edges["x"] >= 0 and edges["x"] + edges["width"] <= 390 and page.locator("#askpw").is_visible()
+              and "starts a real sensor on porch" in box.inner_text(), edges)
+        snapshot(page, "phone-choices-question")
+        page.click("#askgo")
+        check("admin choices: nothing is sent without a password", not posts, posts)
+        page.fill("#askpw", "wrong")
+        page.click("#askgo")
+        expect(page.locator("#askerror")).to_have_text(refusal)
+        check("admin choices: a refusal keeps the question open, the password box empty and the session",
+              box.is_visible() and page.input_value("#askpw") == "" and page.locator("#login").is_hidden())
+        page.fill("#askpw", "typed")
+        page.keyboard.press("Escape")
+        expect(box).to_be_hidden()
+        page.wait_for_function("() => document.querySelector('#askpw').value === ''")
+        check("admin choices: Escape sends nothing and forgets what was typed", len(posts) == 1, len(posts))
+        buttons.first.click()
+        page.fill("#askpw", "right")
+        page.click("#askgo")
+        expect(page.locator("#optionsmsg")).to_contain_text("Sent (command 7)")
+        check("admin choices: only a name and the password are sent", box.is_hidden()
+              and posts[-1] == {"options": {"porch-cam": "front"}, "password": "right"}, posts[-1].get("options"))
+        page.locator("#options button", has_text="no sensor").click()
+        check("admin choices: a simulated or absent sensor asks no password", page.locator("#askpw").is_hidden())
+        page.click("#askgo")
+        expect(box).to_be_hidden()
+        check("admin choices: and none is sent", posts[-1] == {"options": {"porch-wx": "absent"}}, posts[-1])
+        # two changes wait, of two nodes: when one is answered, the card shows it although the other still waits
+        def waits(node: str) -> dict:
+            return {"seq": 7, "node_id": node, "settings": {"options": {"porch-cam": "front"}}, "actor": "me",
+                    "issued": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}", "state": "pending", "reason": None,
+                    "result": "no_answer", "result_text": "No answer yet", "waiting_s": 1, "revertable": False}
+        commands = [waits("porch"), waits("yard")]
+        page.route("**/api/commands", lambda r: r.fulfill(content_type="application/json", body=json.dumps(commands)))
+        page.click("#tabs button:text-is('Admin')")
+        expect(page.locator("#commands td", has_text="No answer yet")).to_have_count(2)
+        keep = page.locator("#adapters button", has_text="Keep off")
+        check("admin choices: only what the node switched off by itself can be kept off", keep.count() == 1
+              and "porch-side" in page.locator("#adapters tr", has_text="Keep off").inner_text())
+        keep.click()
+        expect(page.locator("#cmdmsg")).to_contain_text("Sent (command 7)")
+        check("admin choices: keeping it off sends an off",
+              posts[-1] == {"adapters": {"porch-side": {"enabled": False}}}, posts[-1])
+        page.wait_for_timeout(1000)
+        commands[0] = {**commands[0], "state": "applied", "result": "applied", "result_text": "Applied"}
+        listed[0]["choices"][0].update(chosen=True, fallback=False)
+        listed[0]["choices"][1]["chosen"] = False
+        expect(card.locator("tr", has_text="porch-cam").locator("td").nth(2)).to_have_text(
+            "front (real camera)", timeout=15000)
+        check("admin choices: an answered change shows although another node has not answered", True)
+        page.unroute("**/api/commands")
+        tab("Overview")
+        step = page.locator("#setupnext")
+        expect(step.locator("button")).to_have_text("front (real)")
+        check("admin choices: the checklist has the button and no command", step.locator("pre").count() == 0)
+        step.scroll_into_view_if_needed()
+        snapshot(page, "phone-choices-checklist")
+        step.locator("button").click()
+        check("admin choices: the checklist asks the same question", page.locator("#askpw").is_visible())
+        page.click("#askcancel")
+        expect(box).to_be_hidden()
+        page.wait_for_timeout(300)
+        bad_responses[:] = [r for r in bad_responses if r != (403, "/api/nodes/porch/settings")]
+    for path in ("**/api/sensor-options", "**/api/nodes/porch/settings", "**/api/setup**", "**/api/adapters"):
+        page.unroute(path)
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.click("#tabs button:text-is('Admin')")
+    page.wait_for_timeout(500)
     tab("Overview")
 
 
@@ -3016,6 +3142,7 @@ def main() -> None:
         reading_order(page, tab)
         shown_to(page, tab, "admin")
         phone(page, tab, "admin")
+        sensor_choices(page, tab, "admin", bad_responses)
         analytics_cards(page, tab, "admin")
         reports(page, tab, "admin", bad_responses)
         event_history(page, tab, "admin", bad_responses)
@@ -3133,6 +3260,16 @@ def main() -> None:
                   token not in page.content() and not left, left)
         status = page.evaluate("() => fetch('/api/me').then((r) => r.status)")
         check("sign out ends the session", status == 401, status)
+        sign_in(page, USER, PASSWORD)
+        other = p.request.new_context(base_url=URL, ignore_https_errors=os.environ.get("SW_IGNORE_TLS") == "1")
+        other.post("/api/login", headers={"x-signalweave": "1"}, data={"username": USER, "password": PASSWORD})
+        check("another device is signed in", other.get("/api/me").status == 200)
+        page.once("dialog", lambda d: d.accept())
+        page.click("#logouteverywhere")
+        expect(page.locator("#loginerror")).to_have_text("Signed out on every device.")
+        check("sign out everywhere ends the sessions here and on the other device", other.get("/api/me").status == 401
+              and page.request.get(URL + "/api/me").status == 401)
+        other.dispose()
 
         logout_failure(page, tab, bad_responses)
 
@@ -3141,6 +3278,7 @@ def main() -> None:
             signed_out[0] = False
             shown_to(page, tab, "operator")
             phone(page, tab, "operator")
+            sensor_choices(page, tab, "operator", bad_responses)
             privacy_panel(page, tab, "operator")
             signed_out[0] = True
             page.click("#logout")

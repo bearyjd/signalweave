@@ -872,6 +872,8 @@ class _Reader:
                     add(s, when[0], "detector", when[1])
                 if any(was[k] != new[k] for k in ("adapter", "version")):
                     add(s, when[0], "software", when[1])
+                if was.get(cameras.CHOICE) != new.get(cameras.CHOICE):
+                    add(s, when[0], "choice", when[1])
                 for name in sorted({*was["zones"], *new["zones"]}):
                     if name not in was["zones"]:
                         add(s, when[0], "zone_added", when[1], name)

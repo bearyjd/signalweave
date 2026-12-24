@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+import copy
+import errno
 import hashlib
 import json
 import logging
+import os
+import re
 import secrets
+import socket
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from signalweave_events import Event, make_event, parse_ts
-from signalweave_events.commands import open_command, validate_settings
-from signalweave_events.privacy import redact
-from signalweave_sdk import SensorAdapter, not_after, seconds_since
+from signalweave_events.commands import INSTALLED, open_command, starts_real, validate_settings
+from signalweave_events.privacy import STATE_UNREADABLE, redact
+from signalweave_sdk import Reason, SensorAdapter, not_after, seconds_since
 
+from .options import FALLBACK_STARTS, FORGIVEN_S, TRIED_S, SensorOptions
 from .privacy import PrivacyFilter
 from .remote import RemoteControl
 from .restart_guard import RestartGuard
@@ -21,6 +27,36 @@ from .transport import Backpressure, Transport
 
 log = logging.getLogger("signalweave.edge")
 MAX_CONSECUTIVE_FAILURES = 5
+SAVE_AGAIN_S = 300.0  # how soon the settings are saved again after that failed
+
+
+def in_words(exc: Exception) -> str:
+    """An exception for the log: its class and what can be said without repeating a setting. Its text is given only if
+    our own code wrote it (`Reason`): any other may quote a path, an address or a password. Never raises: a driver can
+    put anything into an exception, and one sensor must not stop the others."""
+    try:
+        return _in_words(exc)
+    except Exception:  # noqa: BLE001
+        return type(exc).__name__
+
+
+def _in_words(exc: Exception) -> str:
+    why = None
+    if exc.args and isinstance(exc.args[0], Reason):
+        why = redact(exc.args[0])
+    elif isinstance(exc, ImportError):
+        # the name of a Python package, never of a file
+        named = exc.name if re.fullmatch(r"[A-Za-z0-9_.]{1,80}", exc.name or "") else None
+        why = f"the Python package {named} is missing or does not work" if named else None
+    elif isinstance(exc, socket.gaierror):
+        why = "the address was not found"
+    elif isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        why = os.strerror(exc.errno)  # the system's fixed text for this number
+    if why is None and (at := exc.__traceback__):  # then at least where to look
+        while at.tb_next:
+            at = at.tb_next
+        why = f"in {os.path.basename(at.tb_frame.f_code.co_filename)}, line {at.tb_lineno}"
+    return type(exc).__name__ + (f": {why}" if why else "")
 
 
 class EdgeNode:
@@ -35,7 +71,7 @@ class EdgeNode:
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
                  remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None,
                  status_s: float = 0.0, instance: int = 0, salt_ids: bool = True,
-                 guard: RestartGuard | None = None):
+                 guard: RestartGuard | None = None, options: SensorOptions | None = None):
         if not require_ack and not transport.confirms_delivery:
             raise ValueError("this transport does not confirm delivery: require_ack must be on, "
                              "or events would be delivered at most once")
@@ -48,6 +84,12 @@ class EdgeNode:
         for a in adapters:
             a.protected_zones = privacy.policy.masked_zones
         self.remote = remote  # None: this node takes no settings from the server
+        self.options = options if remote else None  # prepared settings, chosen by name (ADR-0031)
+        self._offered: dict[str, datetime] = {}  # when the choices of a sensor were last reported
+        self._works_since: dict[str, float] = {}  # a choice on trial: since when it has worked without a break
+        self._began = self.options.monotonic() if self.options else 0.0
+        self._counted: set[str] = set()  # the choices on trial that this run counts for
+        self._unsaved: datetime | None = None  # when the state could last not be saved
         self.disabled: set[str] = set()
         self.remote_refused: dict[str, int] = {}
         self.privacy, self.spool, self.transport = privacy, spool, transport
@@ -68,15 +110,17 @@ class EdgeNode:
 
     def start(self) -> None:
         if self.remote:  # what the server last set, before anything starts
-            by_id = {a.sensor_id: a for a in self.adapters}
-            for sensor, zones in self.remote.state.zones.items():
-                a = by_id.get(sensor)
-                if a and "zones" in a.remote_settings and not self._masked_names(zones):
-                    try:
-                        a.apply_remote("zones", zones)
-                    except ValueError:
-                        log.warning("saved zones for %s are not valid any more", sensor)
-            self.disabled = {s for s, enabled in self.remote.state.adapters.items() if not enabled and s in by_id}
+            state = self.remote.state
+            if state.unreadable:
+                self._leave_real_sensors_off()
+            if self.options and state.known_from is None:
+                state.remember_from(int(self.command_clock().timestamp()))
+                self._save_state()
+            self._restore_choices()
+            for a in self.adapters:
+                self._restore_zones(a)
+            known = self._known_sensors()
+            self.disabled = {s for s, enabled in self.remote.state.adapters.items() if not enabled and s in known}
         for a in self.adapters:
             if a.sensor_id not in self.disabled:
                 try:
@@ -90,18 +134,30 @@ class EdgeNode:
                 a.stop()
             except Exception as exc:  # noqa: BLE001 - the others must still stop, and the acks still be kept
                 log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
+        if self._counted:
+            for sensor, choice in self.remote.state.options.items():  # type: ignore[union-attr]
+                if sensor in self._counted and choice["state"] == "trying":
+                    choice["runs"] -= 1  # this run has ended cleanly
+            self._save_state()
         self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
         self.spool.finish()
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []
+        if self._unsaved and seconds_since(self.command_clock(), self._unsaved) >= SAVE_AGAIN_S:
+            self._save_state()
+        answers: list[Event] = []  # go last: when core has one, it has what the command changed as well
         for raw in self.transport.drain_commands():
             try:
-                collected.extend(self._on_command(raw, now))
+                for e in self._on_command(raw, now):
+                    (answers if e.event_type == "node.command" else collected).append(e)
             except Exception as exc:  # noqa: BLE001 - a bad command must never stop the node
                 log.warning("could not handle a settings command: %s", type(exc).__name__)
+        self._keep_what_works()
         for a in self.adapters:
-            collected.extend(self._describe(a, now))
+            described = self._describe(a, now)
+            collected.extend(described)
+            collected.extend(self._offers(a.sensor_id, now, a.synthetic, bool(described)))
             if a.sensor_id in self.disabled:  # off on purpose: say so, so that silence is not read as a fault
                 if self.heartbeat_s and seconds_since(now, self._beats.get(a.sensor_id)) >= self.heartbeat_s:
                     self._beats[a.sensor_id] = now
@@ -135,6 +191,9 @@ class EdgeNode:
                 first = a.sensor_id not in self._beats  # tells core that earlier tracks are gone
                 self._beats[a.sensor_id] = now
                 collected.append(self._health_event(a, now, "ok", started=first))
+        for sensor in self._known_sensors() - {a.sensor_id for a in self.adapters}:  # chosen to be absent
+            collected.extend(self._offers(sensor, now, True))
+        collected.extend(answers)
         report = self.status_s and seconds_since(now, self._status_at) >= self.status_s
         if report:  # the backlog before this tick's events are added: they have had no chance to leave yet
             self.spool.confirm(self.transport.drain_acks())
@@ -152,6 +211,176 @@ class EdgeNode:
     def _masked_names(self, zones: list[dict]) -> list[str]:
         masked = self.privacy.policy.masked_zones
         return [z["name"] for z in zones if z["name"] in masked]
+
+    def _restore_zones(self, a: SensorAdapter) -> None:
+        zones = self.remote.state.zones_of(a.sensor_id)  # type: ignore[union-attr]
+        if zones and "zones" in a.remote_settings and not self._masked_names(zones):
+            try:
+                a.apply_remote("zones", zones)
+            except ValueError:
+                log.warning("saved zones for %s are not valid any more", a.sensor_id)
+
+    # -- prepared settings, chosen by name (ADR-0031) -------------------------
+    def _known_sensors(self) -> set[str]:
+        """Those that run or are switched off, and those that were chosen to be absent."""
+        return {a.sensor_id for a in self.adapters} | set(self.options.sensors() if self.options else ())
+
+    def _restore_choices(self) -> None:
+        """Before anything starts. What was edited on the node wins: a choice counts only for the very settings that
+        it was made for. One that never worked for long, on a node that crashed again and again with it, is given up.
+        The node never does so to start a real sensor in the place of one that is not: only a person decides that."""
+        state, changed = self.remote.state, False  # type: ignore[union-attr]
+        for sensor, choice in list(state.options.items()):
+            offered = self.options.choices(sensor).get(choice["name"]) if self.options else None
+            if offered is None or offered.digest != choice["digest"]:
+                log.warning("the choice for %s has lapsed: its settings on this node were changed", sensor)
+                del state.options[sensor]
+                changed = True
+                if self.options and sensor in self.options.unusable:  # that is no decision for what is installed
+                    self._leave_off(sensor, choice)
+                continue
+            instead = self.options.choices(sensor)[INSTALLED].real and not offered.real  # type: ignore[union-attr]
+            changed = changed or instead is not choice["instead_of_real"]
+            choice["instead_of_real"] = instead
+            # one that is switched off is not started, so it crashes nothing
+            if choice["state"] == "trying" and not instead and state.adapters.get(sensor, True):
+                changed = True
+                if choice["runs"] >= FALLBACK_STARTS:
+                    log.warning("%s goes back to what is installed: the node ended uncleanly %d times with %s on trial",
+                                sensor, choice["runs"], choice["name"])
+                    choice["state"] = "fallback"
+                else:
+                    choice["runs"] += 1  # until this run has ended cleanly (`stop`)
+                    self._counted.add(sensor)
+            if choice["state"] == "fallback":
+                continue
+            try:
+                self._put(sensor, self.options.build(sensor, choice["name"]))  # type: ignore[union-attr]
+            except Exception as exc:  # noqa: BLE001 - what is installed is there already
+                log.warning("the choice for %s cannot be made: %s", sensor, type(exc).__name__)
+                choice["state"], changed = "fallback", True
+                self._leave_off(sensor, choice)
+        for sensor, by_name in list(state.option_zones.items()):
+            offers = self.options.choices(sensor) if self.options else {}
+            kept = {n: z for n, z in by_name.items() if n in offers and offers[n].digest == z["digest"]}
+            if kept != by_name:
+                changed = True
+                state.option_zones.pop(sensor)
+                if kept:
+                    state.option_zones[sensor] = kept
+        if changed:
+            self._save_state()
+
+    def _leave_off(self, sensor: str, choice: dict) -> None:
+        installed = next((a for a in self.adapters if a.sensor_id == sensor), None)
+        if choice["instead_of_real"] is not False and installed and self._is_real(installed):
+            log.warning("%s is switched off: what is installed is a real sensor, and a person chose another", sensor)
+            self.remote.state.adapters[sensor] = False  # type: ignore[union-attr]
+
+    @staticmethod
+    def _is_real(a: SensorAdapter) -> bool:
+        return starts_real(INSTALLED, a.adapter_name, a.synthetic)
+
+    def _leave_real_sensors_off(self) -> None:
+        """The state is lost, and with it every "off" and every simulated choice in the place of a real sensor. A sensor
+        that is off by mistake shows as off, and a person switches it on; one that runs by mistake shows as nothing."""
+        for a in self.adapters:
+            if self._is_real(a):
+                log.warning("%s stays switched off until a person switches it on", a.sensor_id)
+                self.remote.state.adapters[a.sensor_id] = False  # type: ignore[union-attr]
+                self.remote.state.left_off.append(a.sensor_id)  # type: ignore[union-attr]
+        self._save_state()
+
+    def _save_state(self) -> bool:
+        try:
+            self.remote.state.save()  # type: ignore[union-attr]
+            self._unsaved = None
+            return True
+        except OSError as exc:  # kept in memory, and tried again later; the node goes on either way
+            self._unsaved = self.command_clock()
+            log.warning("could not save remote settings: %s", type(exc).__name__)
+            return False
+
+    def _put(self, sensor: str, new: SensorAdapter | None) -> None:
+        """Put `new` (None: nothing) in the place of this sensor's adapter. Starts and stops nothing."""
+        others = [a for a in self.adapters if a.sensor_id != sensor]
+        if new is not None:
+            new.protected_zones = self.privacy.policy.masked_zones
+        self.adapters = self.options.in_order(others + ([new] if new else []))  # type: ignore[union-attr]
+
+    def _swap(self, sensor: str, new: SensorAdapter | None, now: datetime) -> list[Event]:
+        """Stop what this sensor was and start what it is now, unless it is switched off: a choice never switches a
+        sensor on."""
+        events: list[Event] = []
+        off = sensor in self.disabled
+        for a in self.adapters:
+            if a.sensor_id != sensor:
+                continue
+            if not off:
+                try:
+                    a.stop()
+                except Exception as exc:  # noqa: BLE001 - it is replaced either way
+                    log.warning("adapter %s did not stop cleanly: %s", sensor, type(exc).__name__)
+            if new is None and not off:  # so that its silence is not read as a fault
+                a.health.last_error, a.health.consecutive_failures = None, 0
+                events.append(self._health_event(a, now, "disabled"))
+        for kept in (self._beats, self._failed_at, self._described, self._offered, self._works_since):
+            kept.pop(sensor, None)
+        self._not_ready.discard(sensor)
+        self._put(sensor, new)
+        if new is not None:
+            self._restore_zones(new)
+            if not off:
+                try:
+                    new.start()
+                except Exception as exc:  # noqa: BLE001 - polling will report it like any other fault
+                    log.warning("adapter %s did not start: %s", sensor, type(exc).__name__)
+        return events
+
+    def _keep_what_works(self) -> None:
+        """A choice is on trial until it has worked for five minutes in one run of the node. One that is switched off or
+        whose device is missing stays on trial, because its driver has not been tried."""
+        trying = {s for s, c in self.remote.state.options.items() if c["state"] == "trying"} if self.options else ()
+        if not trying:
+            return
+        running = {a.sensor_id for a in self.adapters
+                   if a.sensor_id not in self.disabled and a.health.state == "running" and a.ready}
+        at, done = self.options.monotonic(), []  # type: ignore[union-attr]
+        choices = self.remote.state.options  # type: ignore[union-attr]
+        if at - self._began >= FORGIVEN_S and (tried := [
+                s for s in trying if choices[s]["runs"] > (s in self._counted)]):
+            for sensor in tried:  # this is no crash loop (any more)
+                choices[sensor]["runs"] = int(sensor in self._counted)
+            self._save_state()
+        for sensor in trying:
+            absent = all(a.sensor_id != sensor for a in self.adapters)  # nothing that could crash
+            if sensor not in running and not absent:
+                self._works_since.pop(sensor, None)
+            elif at - self._works_since.setdefault(sensor, at) >= TRIED_S:
+                done.append(sensor)
+        for sensor in done:
+            self.remote.state.options[sensor]["state"] = "kept"  # type: ignore[union-attr]
+        if done and not self._save_state():
+            for sensor in done:
+                self.remote.state.options[sensor]["state"] = "trying"  # type: ignore[union-attr]
+                self._works_since[sensor] = at  # not at every tick
+
+    def _offers(self, sensor: str, now: datetime, synthetic: bool, again: bool = False) -> list[Event]:
+        """What can be chosen for this sensor: names and types, never a setting. Always with the sensor's description
+        (`again`), so that core can tell a list that still counts from one of an earlier version of the settings."""
+        choices = self.options.choices(sensor) if self.options else {}
+        if not choices or not again and seconds_since(now, not_after(self._offered.get(sensor), now)) < 3600:
+            return []
+        self._offered[sensor] = now
+        state = self.remote.state  # type: ignore[union-attr]
+        given_up = state.options.get(sensor, {}).get("name") if state.running(sensor) == INSTALLED else None
+        return [make_event(
+            sensor_id=sensor, node_id=self.node_id, event_type="sensor.option", when=now, adapter="edge-supervisor",
+            stage="normalized", retention_category="standard", privacy_class="operational", synthetic=synthetic,
+            event_id=self._event_id(f"{sensor}:sensor.option:{c.name}:{now.isoformat()}"),
+            metadata={"option": c.name, "adapter": c.adapter, "synthetic": c.synthetic,
+                      "chosen": c.name == state.running(sensor), "fallback": c.name == given_up})
+            for c in choices.values()]
 
     def _refused(self, why: str) -> None:
         """Count a refused command and say so at the first one and at every power of ten after it, so that a
@@ -181,33 +410,47 @@ class EdgeNode:
             expired = wall > expires or expires - wall > timedelta(hours=25)  # core never issues more than 24 h
         except ValueError:
             expired = True
-        if expired:
+        was = [] if validate_settings(doc["set"]) else doc["set"].get("was", [])
+        if set(was) & set(state.done):  # it was done under an earlier number, and what came after that stays
+            result, reason = "applied", None
+        elif was and (state.known_from is None or min(was) < state.known_from):  # nobody knows: a person has to say
+            log.warning("settings command %d may have been carried out before", seq)
+            result, reason = "rejected", "failed"
+        elif expired:
             result, reason = "rejected", "expired"
         else:
             try:
-                result, reason = self._apply_settings(doc["set"], now, events)
+                result, reason = self._apply_settings(doc["set"], now, events, seq)
             except Exception as exc:  # noqa: BLE001 - answer instead of crashing, or core would send it again forever
                 log.warning("settings command %d failed: %s", seq, type(exc).__name__)
                 result, reason = "rejected", "failed"
-        state.last_seq, state.last_result, state.last_reason = seq, result, reason
-        try:
-            state.save()
-        except OSError as exc:  # kept in memory; the node answers either way
-            log.warning("could not save remote settings: %s", type(exc).__name__)
+        state.answered(seq, result, reason)
+        self._save_state()  # kept in memory if it fails; the node answers either way
         log.warning("settings command %d: %s%s", seq, result, f" ({reason})" if reason else "")
         events.append(self._command_result(now, seq, result, reason))
         return events
 
-    def _apply_settings(self, settings: dict, now: datetime, events: list[Event]) -> tuple[str, str | None]:
+    def _apply_settings(self, settings: dict, now: datetime, events: list[Event],
+                        seq: int = 0) -> tuple[str, str | None]:
         """All or nothing: every change is checked first, so a bad one leaves the node untouched."""
         if validate_settings(settings):
             return "rejected", "invalid_setting"
         by_id = {a.sensor_id: a for a in self.adapters}
         adapters, zones = settings.get("adapters", {}), settings.get("zones", {})
-        if any(s not in by_id for s in (*adapters, *zones)):  # only adapters this node already has
+        known = self._known_sensors()  # one that is absent can be switched off, or it would come back running
+        if any(s not in known for s in adapters) or any(s not in by_id for s in zones):  # only what this node has
             return "rejected", "invalid_setting"
+        chosen = settings.get("options", {})
+        if any(not self.options or name not in self.options.choices(s) for s, name in chosen.items()):
+            return "rejected", "invalid_setting"
+        real = {s for s, name in chosen.items() if self.options.choices(s)[name].real}  # type: ignore[union-attr]
+        if real != set(settings.get("real", [])):  # the person was asked about something else than what is here now
+            return "rejected", "invalid_setting"
+        state = self.remote.state  # type: ignore[union-attr]
         for sensor, listed in zones.items():
             a = by_id[sensor]
+            if settings.get("zones_for", {}).get(sensor, INSTALLED) != state.running(sensor):
+                return "rejected", "invalid_setting"  # drawn on the picture of another camera
             if "zones" not in a.remote_settings:
                 return "rejected", "unsupported"
             if self._masked_names(listed):  # a zone must not reuse the name of a masked one
@@ -216,15 +459,66 @@ class EdgeNode:
                 a.check_remote("zones", listed)
             except ValueError:
                 return "rejected", "invalid_setting"
-        state = self.remote.state  # type: ignore[union-attr]
+        chosen = {s: n for s, n in chosen.items() if n != state.running(s) or s in state.options and n == INSTALLED}
+        # made before anything is stopped: if it cannot be made, the old one goes on
+        new = {s: self.options.build(s, n)  # type: ignore[union-attr]
+               for s, n in chosen.items() if n != state.running(s)}
+        off = [s for s, change in adapters.items() if not change["enabled"]]
+        saved = not (off or chosen) or self._save_first(
+            chosen, off, zones, seq, len(off) == len(adapters))
         for sensor, change in adapters.items():
-            events.extend(self._set_enabled(by_id[sensor], change["enabled"], now))
+            if change["enabled"] and not saved:
+                continue
+            if sensor in state.left_off:  # now somebody has decided: say so at once
+                state.left_off.remove(sensor)
+                self._beats.pop(sensor, None)
+            if sensor in by_id:
+                events.extend(self._set_enabled(by_id[sensor], change["enabled"], now))
+            else:
+                self.disabled.discard(sensor) if change["enabled"] else self.disabled.add(sensor)
             state.adapters[sensor] = change["enabled"]
+        if not saved:  # what goes off is off all the same, but it is not said that it stays so
+            return "rejected", "failed"
+        for sensor, adapter in new.items():
+            events.extend(self._swap(sensor, adapter, now))
+        for sensor in chosen:
+            self._offered.pop(sensor, None)
         for sensor, listed in zones.items():
             by_id[sensor].apply_remote("zones", listed)
-            state.zones[sensor] = listed
+            state.set_zones(sensor, listed)
             self._described.pop(sensor, None)  # report the new zones now, not in an hour
         return "applied", None
+
+    def _save_first(self, chosen: dict[str, str], off: list[str], zones: dict, seq: int,
+                    whole: bool) -> bool:
+        """Write down what goes off and what is chosen before a sensor is stopped, because its driver, or the new one,
+        may take the whole node down. With a choice also the answer to this command, or the server would send it again
+        to a node that crashes on it. What is switched on is not in it: it is saved once it has started, so that a
+        driver that crashes the node is not started for ever. If it does, the answer is that the command failed
+        (`whole`: nothing is switched on). False: not saved, and the state is as it was."""
+        state = self.remote.state  # type: ignore[union-attr]
+        before, counted = copy.deepcopy(vars(state)), set(self._counted)
+        for sensor, name in chosen.items():
+            if name == INSTALLED:
+                state.options.pop(sensor, None)
+            else:
+                offers = self.options.choices(sensor)  # type: ignore[union-attr]
+                instead = offers[INSTALLED].real and not offers[name].real
+                counts = not instead and sensor not in self.disabled
+                state.options[sensor] = {"name": name, "digest": offers[name].digest, "state": "trying",
+                                         "runs": int(counts), "instead_of_real": instead}
+                (counted.add if counts else counted.discard)(sensor)
+        for sensor in off:
+            state.adapters[sensor] = False
+        for sensor, listed in zones.items():
+            state.set_zones(sensor, listed)
+        if chosen:
+            state.answered(seq, *(("applied", None) if whole else ("rejected", "failed")))
+        if self._save_state():
+            self._counted = counted
+            return True
+        vars(state).update(before)
+        return False
 
     def _set_enabled(self, a: SensorAdapter, enabled: bool, now: datetime) -> list[Event]:
         off = a.sensor_id in self.disabled
@@ -233,6 +527,11 @@ class EdgeNode:
         self._beats[a.sensor_id] = now
         if enabled:
             self.disabled.discard(a.sensor_id)
+            choice = self.remote.state.options.get(a.sensor_id) if self.remote else None
+            if (choice and choice["state"] == "trying" and not choice["instead_of_real"]
+                    and a.sensor_id not in self._counted):
+                choice["runs"] += 1
+                self._counted.add(a.sensor_id)
             a.health.consecutive_failures, a.health.last_error = 0, None
             try:
                 a.start()
@@ -332,7 +631,7 @@ class EdgeNode:
         h = a.health
         self._failed_at[a.sensor_id] = now
         h.consecutive_failures += 1
-        h.last_error = redact(f"{type(exc).__name__}: {exc}")[:300]
+        h.last_error = in_words(exc)[:300]
         h.state = "failed" if h.consecutive_failures >= MAX_CONSECUTIVE_FAILURES else "degraded"
         # warn on state changes only: a dead sensor would otherwise fill the journal
         level = logging.WARNING if h.consecutive_failures in (1, MAX_CONSECUTIVE_FAILURES) else logging.DEBUG
@@ -343,6 +642,7 @@ class EdgeNode:
         return []
 
     def _health_event(self, a: SensorAdapter, now: datetime, state: str, *, started: bool = False) -> Event:
+        lost = state == "disabled" and self.remote and a.sensor_id in self.remote.state.left_off
         return make_event(
             sensor_id=a.sensor_id, node_id=self.node_id, event_type="sensor.health", when=now,
             adapter="edge-supervisor", stage="normalized",
@@ -350,7 +650,8 @@ class EdgeNode:
             privacy_class="operational", confidence=1.0, synthetic=a.synthetic,
             event_id=self._event_id(f"{a.sensor_id}:{state}:{int(now.timestamp())}"),
             # the class name only: messages can carry addresses, names or credentials. Detail is logged here.
-            metadata={"state": state, "error": (a.health.last_error or "").split(":")[0] or None,
+            metadata={"state": state,
+                      "error": STATE_UNREADABLE if lost else (a.health.last_error or "").split(":")[0] or None,
                       "consecutive_failures": a.health.consecutive_failures,
                       **({"started": True} if started else {}),
                       **({"poll_ms": a.health.resource["poll_ms"]}
@@ -381,7 +682,7 @@ class EdgeNode:
                     break
                 except Exception as exc:  # noqa: BLE001 - keep spooling while offline
                     if log.isEnabledFor(logging.INFO):
-                        log.info("publish failed (%s); %d buffered", exc, self.spool.backlog())
+                        log.info("publish failed (%s); %d buffered", in_words(exc), self.spool.backlog())
                     break
                 if not t.pipelined:  # accepted means acknowledged; a pipelined one says so later
                     self.spool.mark_published(seq) if self.require_ack else self.spool.mark_sent(seq)

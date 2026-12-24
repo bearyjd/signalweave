@@ -592,6 +592,88 @@ def test_a_zone_that_was_redrawn_during_the_check_gives_no_result(site):
     assert (got["state"], got["reason"]) == ("void", "redrawn")
 
 
+# -- another camera ----------------------------------------------------------------------------------------------------
+def lists(site, when, chosen, synthetic=False, describes=True):
+    """What the node says when something is chosen (ADR-0031), and every hour."""
+    if describes:
+        site.describe(when, "Walkway", "Drive", synthetic=synthetic)
+    for name in ("installed", "front", "simulated"):
+        site.put("sensor.option", when, {"option": name, "adapter": "camera", "synthetic": name == "simulated",
+                                         "chosen": name == chosen, "fallback": False}, synthetic=synthetic)
+
+
+@pytest.mark.parametrize("synthetic", [False, True])
+@pytest.mark.parametrize("back", [False, True])
+def test_a_camera_that_was_changed_during_the_check_gives_no_result(site, back, synthetic):
+    lists(site, START - 20 * M, "installed")
+    tally(site, [100, 1100])
+    person(site, 101)
+    person(site, 1101)
+    lists(site, START + 5 * M, "simulated" if synthetic else "front", synthetic)
+    if back:
+        lists(site, START + 6 * M, "installed")
+    report(site)
+    [got] = settled(site)
+    assert (got["state"], got["reason"]) == ("void", "other_camera") and "hits" not in got
+
+
+@pytest.mark.parametrize("when", [-60, 0, 1201])
+def test_a_camera_that_was_changed_before_or_after_the_check_does_no_harm(site, when):
+    lists(site, START - 20 * M, "installed")
+    tally(site, [100])
+    person(site, 101)
+    lists(site, START + when * S, "front")
+    report(site)
+    [got] = settled(site)
+    assert (got["state"], got["hits"]) == ("done", 1)
+
+
+def test_a_list_that_says_the_same_again_is_no_change(site):
+    lists(site, START - 20 * M, "front")
+    tally(site, [100])
+    person(site, 101)
+    lists(site, START + 5 * M, "front")
+    lists(site, START + 6 * M, "front", describes=False)
+    report(site)
+    assert settled(site)[0]["state"] == "done"
+
+
+@pytest.mark.parametrize("how", ["the lists are gone", "another kind"])
+def test_a_change_that_only_the_description_tells_counts_as_well(site, how):
+    tally(site, [100])
+    person(site, 101)
+    if how == "another kind":
+        site.put("sensor.adapter", START + 5 * M, {"adapter": "camera", "version": "1.0", "synthetic": False,
+                                                   "vision_events": True, "vehicle_events": True})
+        for zone in ("Walkway", "Drive"):
+            site.put("sensor.zones", START + 5 * M, {"polygon": SQUARE}, zone=zone)
+    else:
+        lists(site, START + 5 * M, "front")
+    report(site)
+    site.look(START + 12 * M)
+    with site.core.db:
+        site.core.db.execute("DELETE FROM events WHERE event_type='sensor.option'")
+    assert settled(site)[0]["reason"] == "other_camera"
+
+
+def test_another_version_of_the_same_camera_is_no_other_camera(site):
+    tally(site, [100])
+    person(site, 101)
+    site.describe(START + 5 * M, "Walkway", "Drive", version="1.1")
+    report(site)
+    assert settled(site)[0]["state"] == "done"
+
+
+def test_a_choice_is_named_among_the_changes_of_the_setup_and_not_which(site):
+    lists(site, at(5) - 30 * M, "front")
+    site.look(at(5) + M)
+    seen = site.ask(0, 5, 6)
+    [change] = [c for c in seen.changes if c["what"] == "choice"]
+    assert change["zone"] is None and "front" not in json.dumps(change)
+    viewer = site.ask(0, 5, 6, viewer_zones=(("n1", "porch", "Drive"),))
+    assert [c["what"] for c in viewer.changes] == ["first_report"]
+
+
 @pytest.mark.parametrize("looks", [True, False])
 @pytest.mark.parametrize("shape", [WIDER, SQUARE])
 def test_nor_one_that_was_not_reported_for_a_part_of_the_check(site, shape, looks):
