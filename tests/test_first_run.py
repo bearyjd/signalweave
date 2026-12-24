@@ -224,7 +224,7 @@ def test_a_value_that_the_sensor_refuses_is_not_saved(tmp_path, capsys):
         assert firstrun.main(["--config", str(path), *words]) == 1
         assert "true or false" in capsys.readouterr().err and path.read_bytes() == before
     assert firstrun.main(["--config", str(path), "use", "gps", "gpsd", "--set", "position=false"]) == 0
-    for on, said in (("false", "stays on this machine"), ("true", "sends where it is")):
+    for on, said in (("false", "new readings do not say where it is"), ("true", "readings say where it is")):
         assert firstrun.main(["--config", str(path), "use", "gps", "gpsd", "--set", f"position={on}"]) == 0
         assert said in capsys.readouterr().out
 

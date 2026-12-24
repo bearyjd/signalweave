@@ -207,8 +207,9 @@ several minutes and needs a view of the sky. Then, on the server:
 python3 scripts/pi_deploy.py sensor use gps gpsd --host user@192.168.1.60
 ```
 
-**Where the Pi is stays on the Pi.** Only the fix, its time, the time quality and the number of satellites are sent. If you need the
-place as well, ask for it:
+**This does not send where the Pi is, if the GPS was simulated until now.** Only the fix, its time, the time quality and the number of
+satellites are sent. A GPS that was real already goes on as it was, with or without the place. The command says which it is. A node with a
+version from before 2026-12-25 does send the place: update it first. If you need the place as well, ask for it:
 
 ```sh
 python3 scripts/pi_deploy.py sensor use gps gpsd --set position=true --host user@192.168.1.60
@@ -216,10 +217,11 @@ python3 scripts/pi_deploy.py sensor use gps gpsd --set position=true --host user
 
 Then the node sends its exact latitude and longitude once a minute. The server keeps them for 90 days, unless you set another time for
 "Standard data" under Admin, and they are in its backups for as long as you keep those. Admins and operators can see them, viewers cannot.
-`--set position=false` ends it, but does not delete what is stored already (Admin, Export or delete).
+`--set position=false` ends it for new readings. It does not delete what is stored already (Admin, Export or delete), and readings that
+still wait on the node are sent as they are.
 
-The setting stays when you update the node or switch this sensor again. **A GPS that was set up before 2026-12-25 goes on as it was**: it
-sends its coordinates unless its block in `edge.toml` says `position = false`. So does a block written by hand that does not say. A version from
+The setting stays when you update the node or switch this sensor again. A GPS whose block in
+`edge.toml` does not say sends its coordinates: that is so for one from before 2026-12-25, and for a block written by hand. A version from
 before 2026-12-24 does not know the setting: after a `rollback` to one, coordinates are sent again.
 
 ### Radio (bladeRF, receive only)

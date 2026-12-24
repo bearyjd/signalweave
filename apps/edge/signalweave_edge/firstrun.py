@@ -428,9 +428,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{a.sensor_id} is now {a.adapter_type}. Restart the node to apply it (old file: {path}.bak).")
             if a.adapter_type == "gpsd":
                 gps = next(s for s in tomllib.loads(path.read_text())["adapter"] if s.get("id") == a.sensor_id)
-                print("It sends where it is, to be stored on the server; to end that, add --set position=false."
+                print("Its readings say where it is, and the server stores that. To end it, add --set position=false."
                       if gps.get("position", True) else
-                      "Where it is stays on this machine; to send that too, add --set position=true.")
+                      "Its new readings do not say where it is (older ones that still wait to be sent may). To send that "
+                      "too, add --set position=true.")
         elif a.cmd == "offer":
             name = offer(path, a.sensor_id, a.adapter_type, a.name, dict(parse_setting(s) for s in a.set))
             print(f"{name} can be chosen for {a.sensor_id} in the dashboard once the node was restarted "
