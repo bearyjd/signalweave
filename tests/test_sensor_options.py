@@ -1521,6 +1521,14 @@ def test_a_link_that_leads_nowhere_is_not_a_node_on_which_nothing_was_set(tmp_pa
     assert not RemoteState(str(tmp_path / "new.json")).unreadable
 
 
+def test_nor_is_a_directory_that_cannot_be_entered(tmp_path, monkeypatch):
+    def refused(*_, **__):
+        raise PermissionError
+    monkeypatch.setattr(os, "lstat", refused)
+    monkeypatch.setattr("pathlib.Path.read_text", refused)
+    assert RemoteState(str(tmp_path / "s.json")).unreadable
+
+
 def test_a_choice_that_is_kept_has_no_runs_to_count(tmp_path):
     rig = Rig(tmp_path)
     rig.choose("cam", "front")

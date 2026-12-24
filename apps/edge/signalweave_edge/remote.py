@@ -51,6 +51,17 @@ def _zones_of(saved: Any) -> dict[str, dict[str, dict[str, Any]]]:
     return out
 
 
+def _is_there(path: str) -> bool:
+    """False only if there is no such file: in a directory that cannot be entered there may be one."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 @dataclass
 class RemoteState:
     path: str | None = None  # None keeps it in memory only (tests, simulation)
@@ -77,9 +88,9 @@ class RemoteState:
     def __post_init__(self) -> None:
         if not self.path:
             return
-        if not os.path.lexists(self.path):  # a link that leads nowhere is not "nothing was set"
+        if not _is_there(self.path):  # a link that leads nowhere is not "nothing was set"
             # `save` was cut off between its two renames, or a person deleted the new file and not this one
-            self.unreadable = os.path.lexists(self._kept)
+            self.unreadable = _is_there(self._kept)
             if self.unreadable:
                 log.warning("the remote settings are gone, and those before could not be read: what was switched off "
                             "is not known")
