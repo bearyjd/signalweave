@@ -134,6 +134,17 @@ def test_cut_off_feet_go_into_a_private_zone_listed_first():
     assert zones_of([band, frame], [(0.5, 1.0)] * 4 + [(0.5, 0.99)] * 6) == [("entered", "private")]
 
 
+@pytest.mark.parametrize("low", [0.9, 0.99, 1.0])
+def test_the_margin_holds_at_every_polygon_of_a_name(low):
+    zones = parse_zones([{"name": "private", "polygon": _box(0, 0.5, 0.2, 1)},
+                         {"name": "private", "polygon": _box(0.4, 0.5, 0.6, 1)},
+                         {"name": "frame", "polygon": _box(0, 0, 1, 1)}])
+    tr, out = Tracker(zones), []
+    for i, (x, y) in enumerate([(0.59, low)] * 4 + [(0.61, 1.0 if low > 0.9 else low)] * 4 + [(0.59, low)] * 4):
+        out += tr.update([Detection("person", (x - 0.1, 0.3, x + 0.1, y), 0.9)], at(i))
+    assert [(e.action, e.zone) for e in out] == [("entered", "private")]
+
+
 def test_cut_off_feet_under_a_mask_leave_no_trace_in_the_zone_suggestions():
     t = Track("person", (0.1, 0.3, 0.3, 1.0), at(0), at(0))
     assert masked(parse_zones([MASK]), t.foot)

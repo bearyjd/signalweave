@@ -101,11 +101,12 @@ class Tracker:
             hit = next((i for i, z in enumerate(self.zones) if reaches(z, x, y - self.margin, y)), None)
         else:
             hit = next((i for i, z in enumerate(self.zones) if z.contains(x, y)), None)
-        current = next((i for i, z in enumerate(self.zones) if z.name == t.zone), None)
+        # its zone, if the feet are in it or within the margin; several polygons may share the name
+        current = next((i for i, z in enumerate(self.zones)
+                        if z.name == t.zone and near(z, x, y, self.margin)), None)
         # the margin never holds a track back from a zone listed earlier (nested or overlapping zones). But while the
         # feet are cut off, a zone in which they were seen holds before all others; a guess gives way as usual.
-        if (current is not None and (hit is None or hit >= current or (t.cut and not t.guessed))
-                and near(self.zones[current], x, y, self.margin)):
+        if current is not None and (hit is None or hit >= current or (t.cut and not t.guessed)):
             return t.zone
         return None if hit is None else self.zones[hit].name
 
