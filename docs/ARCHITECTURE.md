@@ -1526,10 +1526,12 @@ pictures: one missed detection ended the track, the pieces were too short to be 
    kind, and the best pair first.
 2. Speed is the mean of the old speed and the last step of the middle of the box, measured over at least 0.1 s. A clock set back leaves it as it was.
 3. The box is moved on by at most 1 s, and only for a track that was seen in the last 1.5 s. After that only the last box counts, for 5 s in all, as before.
-4. *A guess is checked.* If only the moved box fits, the detection starts a track of its own that is not reported yet. It becomes the old one if it goes on at least half as fast, the
-   same way (judged once a quarter of a box is due). Otherwise, or after 1.5 s, it is somebody else. Meanwhile the old track takes no other box.
-5. *At a door* (a commit of its own, can be left out). A track that moved by more than 0.25 of its box a second, and was missing from the pictures for 0.7 s, does not simply go on
-   at its last box: that is a guess too. Who stays there for a second, or moves on in the old direction, is the same one. Who moves back by a quarter of a box is somebody else.
+4. *A guess is checked.* If only the moved box fits, or somebody without a track is nearer to the last box, the detection ahead starts a track of its own that is not reported yet. It
+   becomes the old one if it goes on at least half as fast, the same way (judged once a quarter of a box is due). Otherwise, or after 1.5 s, it is somebody else, and whoever stayed at the last
+   box is the old one. Meanwhile the old track takes no other box. Once a guess is settled, its sightings count for the old track with their own times, as if that had been known at once.
+5. *At a door that is reached sideways.* A track that moved by more than 0.25 of its box a second (taken over about 2 s, so that swaying is not walking), and was missing from the pictures for
+   0.7 s, does not simply go on at its last box: that is a guess too, and any track that is in view goes first. Who moves back by a quarter of a box within a second is somebody else;
+   everybody else there is the same one.
 6. Speed is held in memory with the track and goes with it. It is in no event, log, file or preview. No new identity: one camera, one visit, nothing about looks.
 7. The camera's `adapter_version` is 0.0.2. So the dashboard says that the software of the camera changed and that "Counts before and after may differ." A count check during the change has no result, and
    an older one says that it is about the old software (ADR-0030). Raise the version again with every change that moves counts.
@@ -1540,12 +1542,15 @@ Mean of clean runs in 100, before / rules 1 to 3 only / now:
 
 | Cases | 8 a second, easy | 8, hard | 5, easy | 5, hard |
 |---|---|---|---|---|
-| 48 that the rules were made with | 41 / 68 / 78 | 34 / 65 / 75 | 37 / 64 / 74 | 31 / 61 / 68 |
-| 10 written later; the limits in 5 were then changed because of one of them | 25 / 46 / 69 | 18 / 41 / 62 | 16 / 37 / 60 | 13 / 34 / 51 |
-| 4 written last, nothing changed after them | 33 / 46 / 46 | 20 / 47 / 49 | 21 / 43 / 45 | 18 / 44 / 43 |
+| 48 that the rules were made with | 41 / 68 / 78 | 34 / 65 / 75 | 37 / 64 / 74 | 31 / 61 / 69 |
+| 10 written later; the limits in 5 were then changed because of one of them | 25 / 46 / 69 | 18 / 41 / 63 | 16 / 37 / 60 | 13 / 34 / 51 |
+| 4 written after that | 33 / 46 / 44 | 20 / 47 / 48 | 21 / 43 / 43 | 18 / 44 / 43 |
+| 4 after the second review; the 2 s in rule 5 were chosen with one of them | 63 / 65 / 68 | 54 / 59 / 62 | 55 / 56 / 58 | 45 / 49 / 51 |
+| 4 written last, nothing changed after them | 65 / 75 / 68 | 51 / 72 / 66 | 50 / 69 / 60 | 30 / 60 / 50 |
 
-So on the cases that had no part in the choice, rules 4 and 5 left the share of clean runs as it was; fewer were missed (130 to 85 in 100 runs, 8 a second, easy). At 2 a second it is 18 / 25 / 27 (easy), at 1 a second about 10 throughout: nearly everybody who
-passes sideways is still lost there, because the first two boxes must overlap before there is a speed.
+So where the cases had no part in the choice, rules 4 and 5 do not raise the share of clean runs over rules 1 to 3 alone, and in the last row they lower it (by the one case "in and out again" below).
+What they do is miss fewer people (last row, 8 a second, easy: 29 against 2 in 100 runs) and count more twice (2 against 28). At 2 a second it is 18 / 25 / 27 (easy), at 1 a second about 10
+throughout: nearly everybody who passes sideways is still lost there, because the first two boxes must overlap before there is a speed.
 
 Single cases at 8 a second, before / now:
 
@@ -1553,57 +1558,69 @@ Single cases at 8 a second, before / now:
 |---|---|---|---|---|
 | Walks across in 5 s | 98 / 100 | 79 / 100 | 12 / 0 | 9 / 0 |
 | Walks across in 2.5 s | 40 / 99 | 10 / 85 | 90 / 15 | 0 / 0 |
-| Two pass each other at the same height, 5 s | 0 / 85 | 0 / 73 | 0 / 1 | 50 / 6 |
-| Two side by side, one almost covered | 0 / 9 | 0 / 27 | 155 / 62 | 0 / 0 |
+| Two pass each other at the same height, 5 s | 0 / 85 | 0 / 72 | 0 / 0 | 50 / 7 |
+| Two side by side, one almost covered | 0 / 9 | 0 / 28 | 155 / 60 | 0 / 0 |
 | One close behind another | 40 / 99 | 5 / 99 | 73 / 0 | 6 / 0 |
-| One stops, the other goes on | 7 / 99 | 1 / 88 | 74 / 1 | 1 / 1 |
-| One turns back into the one behind | 3 / 27 | 4 / 23 | 14 / 31 | 41 / 4 |
-| Six people, both ways | 0 / 61 | 0 / 22 | 0 / 22 | 316 / 18 |
-| Through two zones that touch, two people | 0 / 83 | 2 / 64 | 155 / 66 | 2 / 0 |
+| One stops, the other goes on | 7 / 100 | 1 / 89 | 74 / 1 | 1 / 0 |
+| One turns back into the one behind | 3 / 26 | 4 / 19 | 14 / 33 | 41 / 4 |
+| Six people, both ways | 0 / 58 | 0 / 19 | 0 / 18 | 316 / 25 |
+| Through two zones that touch, two people | 0 / 84 | 2 / 63 | 155 / 66 | 2 / 0 |
 | Hidden for 1 s | 4 / 100 | 15 / 95 | 0 / 0 | 85 / 5 |
 | Hidden for 3 s | 5 / 5 | 12 / 12 | 0 / 0 | 88 / 88 |
 | Stops just as he is hidden | 95 / 93 | 92 / 88 | 0 / 0 | 8 / 12 |
-| Walks on for 0.4 s, stops, hidden for 1.4 to 2.9 s | 11 / 8 | 29 / 12 | 0 / 0 | 71 / 88 |
+| Walks on for 0.4 s, stops, hidden for 1.4 to 2.9 s | 11 / 8 | 29 / 11 | 0 / 0 | 71 / 89 |
 | The detector fails in bursts | 66 / 92 | 46 / 90 | 51 / 10 | 3 / 0 |
-| One in at a door, another out the same way, 2.5 s | 0 / 98 | 0 / 94 | 99 / 8 | 0 / 0 |
-| One in, another on in the same direction (written later) | 2 / 2 | 0 / 1 | 108 / 106 | 0 / 0 |
-| In and out by a slanting way (written last) | 1 / 1 | 6 / 6 | 93 / 94 | 0 / 0 |
-| A minute at a busy door (written last) | 0 / 8 | 1 / 7 | 403 / 236 | 0 / 1 |
-| Another appears 0.3 further on, both fast | 0 / 0 | 6 / 0 | 51 / 109 | 9 / 0 |
+| Stands and sways, the detector fails in bursts | 94 / 92 | 82 / 83 | 0 / 0 | 19 / 20 |
+| Paces to and fro, the detector fails in bursts | 5 / 7 | 2 / 5 | 0 / 0 | 304 / 286 |
+| One in at a door, another out the same way, 2.5 s | 0 / 98 | 0 / 94 | 99 / 7 | 0 / 0 |
+| One in, another on in the same direction | 2 / 2 | 0 / 1 | 108 / 103 | 0 / 0 |
+| In and out by a slanting way | 1 / 1 | 6 / 6 | 93 / 94 | 0 / 0 |
+| In at a door 8 to 14 m away, another out, in perspective | 0 / 14 | 0 / 15 | 100 / 85 | 0 / 0 |
+| A minute at a busy door | 0 / 7 | 1 / 7 | 403 / 281 | 0 / 1 |
+| One goes to a door and comes out again (one person) | 100 / 0 | 83 / 3 | 0 / 0 | 17 / 97 |
+| Another appears 0.3 further on, both fast | 0 / 0 | 6 / 1 | 51 / 106 | 9 / 0 |
 | A false box ahead of a walker for 0.6 s | 5 / 98 | 14 / 95 | 15 / 0 | 39 / 5 |
-| Paces to and fro, detector fails in bursts (written later) | 5 / 2 | 2 / 0 | 0 / 0 | 304 / 560 |
 
 **Do counts go up or down?** Both. Counted for each 100 people, before / now:
 
 | | 8 a second, easy | 8, hard | 5, easy | 5, hard |
 |---|---|---|---|---|
 | One alone, across in 2.5 s | 40 / 99 | 10 / 85 | 0 / 1 | 0 / 4 |
-| 4 people a minute | 100 / 98 | 99 / 99 | 106 / 81 | 111 / 85 |
-| 12 people a minute | 101 / 94 | 133 / 94 | 156 / 91 | 176 / 97 |
-| 30 people a minute | 113 / 92 | 135 / 96 | 158 / 118 | 162 / 122 |
+| 4 people a minute | 100 / 98 | 99 / 99 | 106 / 81 | 111 / 86 |
+| 12 people a minute | 101 / 93 | 133 / 93 | 156 / 92 | 176 / 99 |
+| 30 people a minute | 113 / 85 | 135 / 90 | 158 / 113 | 162 / 121 |
 
 Up where people pass quickly and alone. Down where several are in view: broken tracks were counted twice there, and that often hid those who were missed. With rules 1 to 3 only
 it was 58 to 104 at 30 a minute.
 
 **What is worse than before.**
-- *Pacing to and fro* before a detector that fails in bursts: up to twice as many counts too many (237 / 407 easy, 304 / 560 hard, for 100 people). This is the price of rule 5.
-- *Who walks on a little and stops out of sight* is counted twice more often: clean 34 / 11 and 74 / 19 at 5 a second. Before, one of the two pieces was often too short to count.
-  Who stops just as he is hidden loses less (93 / 80 at worst, 5 a second, hard).
-- *Another who appears further on, going the same way as fast,* is taken for the one who left (missed 51 / 109 at 8, 103 / 167 at 5 a second, hard).
-- *One who turns back into another* (missed 35 / 64 at 5 a second, hard), and *two who pass each other while the detector fails in bursts* (24 / 40 at 5, easy): fewer mixed up, more missed.
-- *Two who disappear behind a pillar* are counted twice more often (9 / 28) at 8 a second, easy. *Two in and one out* at 5 a second, hard: missed 15 / 75, double 58 / 0.
-- *A false box that flickers beside the path* is counted more often as a person of its own (81 / 94), because the walker's track no longer takes it over.
-- With 50 in view the tracker took 8 ms a picture instead of 4.9 ms (median, very busy development machine, not a Raspberry Pi).
+- *One person who goes to a door and comes out again the same way* within 5 s was one visit and is now two (clean 100 / 0 at 8 a second, easy). The boxes are the same as when another comes
+  out, so rule 5 cannot tell; the same holds for who turns round behind a pillar.
+- *Who walks on a little and stops out of sight* is counted twice more often: clean 34 / 11 and 74 / 19 at 5 a second. Before, one of the two pieces was often too short to count. The same for who is
+  hidden for 2 s and walks on: an independent simulation found clean 36 / 10, the case here 47 / 40 at worst (3 s, 5 a second, hard). Who stops just as he is hidden loses less (93 / 81 at worst).
+- *Who stands, and walks off while he is hidden:* clean 73 / 60 and 68 / 60 at 5 a second; no change at 8.
+- *Another who appears further on, going the same way as fast,* is taken for the one who left (missed 51 / 106 at 8, 103 / 133 at 5 a second, hard).
+- *One who turns back into another* (missed 35 / 51 at 5 a second, hard) and *six people both ways* (missed 0 / 15 to 0 / 19, but double 316 / 25 and more).
+- *Two who disappear behind a pillar* are counted twice more often (9 / 27) at 8 a second, easy. *Two in and one out* at 5 a second, hard: missed 15 / 58, double 58 / 0.
+- *A false box that flickers beside the path* is counted more often as a person of its own (81 / 96), because the walker's track no longer takes it over.
+- *Pacing* with a detector that fails in bursts is about as before (237 / 244 easy, 304 / 286 hard, counts too many for 100 people).
+- After a guess an entry is told up to 1.5 s later than before, with the right time in it.
+- With 50 in view the tracker took about 7 ms a picture instead of 4 ms (median, very busy development machine, not a Raspberry Pi).
+
+**Doors far away.** Rule 5 is for doors that are reached sideways. At the back of the picture somebody hardly moves and only grows or shrinks, and it helps little: clean 0 / 14 easy and 0 / 15 hard
+here, 0 / 6 and 1 / 12 in an independent simulation.
 
 **`motion`** has a speed too. With the real `MotionDetector` on 60 made-up films each, before / now: one passer 1.00 / 1.00 events at 8 a second and 0.87 / 1.00 at 5, two 1.85 / 1.88 and 2.18 / 1.80,
-five 3.53 / 4.23 and 5.88 / 4.75. Without speed for motion the numbers were those of before. A box that only grew on one side gives a false speed, but rule 4 finds that nothing moved.
+five 3.53 / 4.25 and 5.88 / 4.78. Without speed for motion the numbers were those of before. A box that only grew on one side gives a false speed, but rule 4 finds that nothing moved.
 
 **Rejected.** *The last box first, and the speed only for what is left:* two who pass each other are then swapped as often as before, and four times in five a
 false box ahead still counts as a person. *Joining at once when only the moved box fits* (rules 1 to 3): somebody new just ahead of one who left inherits the visit, the dwell time and the zone.
-*No last box after 1.5 s for one who walked:* as good at doors, but who stops out of sight is then clean in 13 runs of 100 instead of 95. *1 s instead of 0.7 s in rule 5:* a little better for the
-pacing, but who comes out after a second is missed much more often. *A shorter time for the speed* (0.02 s): at 30 pictures a second, hard, 57 clean instead of 63; 0.2 s is no better than 0.1.
+*No last box after 1.5 s for one who walked:* as good at doors, but who stops out of sight is then clean in 13 runs of 100 instead of 95. *1 s instead of 0.7 s in rule 5:* who comes out
+after a second is missed much more often. *The momentary speed in rule 5:* somebody who sways before a bad detector was then clean in 26 runs of 100 instead of 92. *The last place of a lost track before the
+tracks in view:* who paced for a while or walked past there was split. *A shorter time for the speed* (0.02 s): at 30 pictures a second, hard, 57 clean instead of 63; 0.2 s is no better than 0.1.
 *Knowing people again by colour or looks:* AGENTS.md.
 
 **Limits.** Made-up boxes are not a detector: size, shake and gaps are guesses. A count check (ADR-0030) at a real camera, before and after, is still to be done.
+A clock that is set back while somebody is in view can still lose an exit, as before (431 / 539 of 6000 made-up runs). Guesses are not the cause: without them it was 537; the tracks last longer.
 
 **Cost of reversing.** Low: compare with the last box only, and raise the version again. Nothing is stored.
