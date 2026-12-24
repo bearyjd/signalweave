@@ -42,7 +42,6 @@ from .service import sort_key
 KEY = "countchecks"  # row of `settings`: a list of checks, see `CountChecks.start`
 KINDS = {kind: tuple(sorted(EVENT_TYPES.keys() & {f"vision.{kind}.entered", f"vision.{kind}.detected"}))
          for kind in ("person", "vehicle", "animal", "package")}  # what counts as a visit, as in `zone_counts`
-REASONS = ("clock", "not_watched", "redrawn", "deleted", "no_report")
 MAX_SECONDS = 3600  # of one check
 GRACE_S = 30  # so that the last taps of a check of that length can still arrive
 MAX_TAPS = 500
@@ -63,10 +62,11 @@ MAX_RESULTS = 200
 NOTE = ("Experimental. A person's tally of one camera, one zone and one time. "
         f"A count belongs to a tap if it came from {BEFORE_S:.0f} seconds before to {AFTER_S:.0f} seconds after it. "
         "The single taps are deleted once the result is worked out, at the latest after a day.")
-REASONS = ("clock", "not_watched", "redrawn", "deleted", "no_report")
+REASONS = ("clock", "not_watched", "redrawn", "software", "deleted", "no_report")
 TOTALS = {"hits", "misses", "false", "close", "not_judged", "range", "watched_s"}
 # A zone that went and came back can have any shape, and in between it was not counted in.
 REDRAWN = ("zone_shape", "zone_added", "zone_not_reported")
+CAMERA = ("software", "detector")  # another version or detector counts differently
 log = logging.getLogger("signalweave.core")
 
 
@@ -381,9 +381,11 @@ class CountChecks:
         # a little more than the check, as for the walk test; up to now, for a change that was reported after it
         seen = coverage(self.core, start - timedelta(minutes=1), now, now, Scope(
             KINDS[check["kind"]], sensors=((check["node"], check["sensor"]),), zone=check["zone"]))
-        if any(c["what"] in REDRAWN and parse_ts(c["at"]) > start and parse_ts(c["after"]) < end
-               for c in seen.changes):
-            return "redrawn", None
+        changed = {c["what"] for c in seen.changes  # only what a camera says of itself has an `after`
+                   if c["after"] and parse_ts(c["at"]) > start and parse_ts(c["after"]) < end}
+        for reason, what in (("redrawn", REDRAWN), ("software", CAMERA)):
+            if changed.intersection(what):
+                return reason, None
 
         def seconds(at: datetime) -> float:
             return (at - start).total_seconds()
@@ -432,7 +434,8 @@ class CountChecks:
                "kind": check["kind"], "by": check["by"], "started": check["started"], "ended": end and format_ts(end),
                "state": state, "passes": _passes(check), "simulated": check["simulated"], "experimental": True}
         if state in ("done", "void"):
-            out.update(reason=check["reason"], rule=check["rule"], redrawn=_redrawn(check, records))
+            out.update(reason=check["reason"], rule=check["rule"], redrawn=_redrawn(check, records),
+                       software=_other_software(check, records))
         if state == "done":
             out.update({key: check[key] for key in ("hits", "misses", "false", "not_judged", "close", "range",
                                                     "watched_s")})
@@ -482,3 +485,10 @@ def _redrawn(check: dict[str, Any], records: dict[tuple[str, str], Any]) -> str 
             if shape and change["zones"].get(zone, shape) != shape:
                 return change["at"]
     return None
+
+
+def _other_software(check: dict[str, Any], records: dict[tuple[str, str], Any]) -> str | None:
+    """When the camera first reported other software or another detector than during the check."""
+    changes, _ = records.get(cameras.named(check["node"], check["sensor"]), ((), None))
+    return next((change["at"] for change in changes if parse_ts(change["at"]) > parse_ts(check["started"])
+                 and any(change[key] != change["was"][key] for key in cameras.SAYS if key != "zones")), None)

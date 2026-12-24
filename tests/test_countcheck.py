@@ -83,7 +83,7 @@ def test_twenty_passes_of_which_the_camera_counted_eighteen_and_one_more(site):
         "id": check, "node_id": "n1", "sensor_id": "porch", "zone": "Walkway", "kind": "person", "by": "ann",
         "started": format_ts(START), "ended": format_ts(START + 20 * M), "state": "done", "reason": None,
         "passes": 20, "hits": 18, "misses": 2, "false": 1, "not_judged": 0, "close": 0, "range": [69, 98],
-        "watched_s": 1200, "redrawn": None, "simulated": False, "rule": 1, "experimental": True}
+        "watched_s": 1200, "redrawn": None, "software": None, "simulated": False, "rule": 1, "experimental": True}
 
 
 def test_with_the_result_the_single_taps_are_gone(site):
@@ -648,6 +648,49 @@ def test_a_result_says_that_the_zone_was_changed_since(site):
     assert settled(site, masked + 30 * M)[0]["redrawn"] is None
     site.look(back + 90 * M)
     assert settled(site, back + 90 * M)[0]["redrawn"] == format_ts(back)
+
+
+@pytest.mark.parametrize("change", [{"version": "1.1"}, {"vehicles": False}])
+def test_a_camera_whose_software_or_detector_changed_during_the_check_gives_no_result(site, change):
+    tally(site, [100, 1100])
+    person(site, 101)
+    person(site, 1101)
+    site.describe(START + 5 * M, "Walkway", "Drive", **change)
+    report(site)
+    [got] = settled(site)
+    assert (got["state"], got["reason"]) == ("void", "software") and "hits" not in got
+
+
+def test_a_zone_that_was_redrawn_with_the_new_software_is_the_reason_that_is_said(site):
+    tally(site, [100])
+    site.describe(START + 5 * M, "Walkway", "Drive", version="1.1", shapes={"Walkway": WIDER})
+    report(site)
+    assert settled(site)[0]["reason"] == "redrawn"
+
+
+def test_new_software_before_the_check_does_not_matter(site):
+    site.describe(START - 10 * M, "Walkway", "Drive", version="1.1")
+    site.look(START - 8 * M)
+    tally(site, [100])
+    person(site, 101)
+    report(site)
+    [got] = settled(site)
+    assert (got["state"], got["hits"], got["software"]) == ("done", 1, None)
+
+
+@pytest.mark.parametrize("change", [{"version": "1.1"}, {"vehicles": False}])
+def test_a_result_says_that_the_software_or_the_detector_changed_since(site, change):
+    tally(site, [100])
+    report(site)
+    assert settled(site)[0]["software"] is None
+    redrawn, new = START + H, START + 2 * H
+    site.describe(redrawn, "Walkway", "Drive", shapes={"Drive": WIDER})  # a change, but not of the software
+    site.describe(new, "Walkway", "Drive", shapes={"Drive": WIDER}, **change)
+    site.describe(new + H, "Walkway", "Drive", version="1.2")
+    site.beats(redrawn, new + 2 * H)
+    site.look(new + 90 * M)
+    [got] = settled(site, new + 90 * M)
+    assert (got["state"], got["redrawn"], got["software"]) == ("done", None, format_ts(new))
 
 
 def test_a_result_of_a_zone_that_may_be_masked_now_is_not_listed(site):
