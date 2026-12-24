@@ -162,6 +162,10 @@ EQUIVALENT: dict[str, str] = {
         "reads a period without length, in which there is no note",
     "view_coverage:_whole_hours.widened:cmp:f[2] < f[3]#1":
         "a note without length is left out by `Spans` as well",
+    "view:View.sample:cmp:self._blind.ended > self.said[1]#1":
+        "it cannot end at the look at which it is first told, because that takes 120 looks",
+    "view_camera:CameraAdapter._view_report:swap:tell.append((0.0, view, clock - since, learned))#1":
+        "what is told was already copied out of the faults that are cleared here",
     "spans:_touching:const:1#1":
         "looks at one stretch more, which ended before",
     "view:_Lasting.__init__:const:0.0#1":
