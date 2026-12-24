@@ -903,6 +903,61 @@ def test_a_report_for_operators_only_changes_no_answer_about_a_simulated_camera(
     assert next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "sim")["described"]
 
 
+@pytest.mark.parametrize("simulated", [False, True])
+def test_a_viewer_does_not_learn_from_an_answer_that_a_node_reported_its_state(site, simulated):
+    site.beats(0, 11 / 12, synthetic=simulated)
+    site.describe(1, "Gate", synthetic=simulated)
+
+    def seen():
+        site.look(3)
+        return site.ask(0, 3, viewer_zones=(("n1", "porch", "Gate"),), synthetic=simulated).site
+    before = seen()
+    site.put("node.status", 2, {"remote_settings": True, "commands_refused": 0}, sensor="n1-supervisor",
+             synthetic=simulated)
+    assert seen() == before
+    site.beats(2.5, 2.5, synthetic=simulated)
+    assert seen() != before
+
+
+def test_zones_that_change_while_a_camera_fails_are_taken_with_its_next_description(site):
+    """It sends no health then, and nothing else on its node does. Another camera that sees the zone is fine."""
+    site.beats(0, 9, sensor="yard", node="n2")
+    site.beats(0, 2.4)
+    for hour in range(9):
+        site.describe(hour, "Gate", sensor="yard", node="n2")
+        site.describe(hour, *(("Drive",) if hour < 3 else ("Drive", "Gate")))
+        site.look(hour + 0.1)
+        if hour == 2:
+            for late in (2.5, 2.6):
+                site.health(late, "failed")
+    got = site.ask(0, 8.05, zone="Gate")
+    assert [(s.state, s.reason) for s in got.sensors["n1", "porch"]][-1] == ("not_watched", "failed")
+    assert [e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch"][0]["setup"]["zones"].keys() == {
+        "Drive", "Gate"}
+
+
+def test_a_camera_that_was_failing_long_before_the_list_was_made_is_described(site):
+    site.beats(0, 0.4)
+    site.health(0.5, "failed")
+    for hour in range(8 * 24, 9 * 24):
+        site.describe(hour, "Drive")
+    site.look(9 * 24)
+    [entry] = cameras.load(site.core)["cameras"]
+    assert entry["described"] and list(entry["setup"]["zones"]) == ["Drive"]
+
+
+def test_a_report_of_the_same_instant_does_not_complete_a_description(site):
+    """A node gives all reports of one round the same stamp, so zones of this one may still be on their way."""
+    site.beats(0, 0.5)
+    site.beats(0, 1, sensor="yard")
+    site.describe(1, "Drive")
+    site.look(1.1)
+    assert not next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch")["described"]
+    site.beats(1.05, 1.05, sensor="yard")
+    site.look(1.2)
+    assert next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch")["described"]
+
+
 def test_a_simulated_camera_does_not_hide_the_fault_of_a_real_one_that_a_viewer_is_shown(site):
     site.running(48, "Drive")
     site.beats(0, 48, sensor="sim", synthetic=True)
