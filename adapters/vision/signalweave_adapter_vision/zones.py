@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
 
 from signalweave_events.privacy import IDENTIFIER_RE, ZONE
 
@@ -71,8 +70,7 @@ def _enclosed(pts, height: int, width: int):
     return turns[:, :width] != 0
 
 
-@lru_cache(maxsize=8)
-def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
+def _to_keep(masks: list[Zone], height: int, width: int):
     """255 where a pixel may be seen, 0 in every mask. Each is drawn by itself: in one call, OpenCV leaves out where two
     of them overlap."""
     import cv2
@@ -86,11 +84,26 @@ def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
     return keep
 
 
-def apply_masks(frame, masks: list[Zone]):
-    """Return a copy of the frame with mask polygons blacked out. Runs before detection and
-    preview, so nothing downstream ever sees those pixels."""
-    if not masks:
-        return frame
-    import cv2
+class Blackout:
+    """Blacks out the masks of one camera. Runs before detection and preview, so nothing downstream ever sees those
+    pixels. What is to be hidden is drawn again only when the masks or the size of the frames change, and is gone with
+    the camera."""
 
-    return cv2.bitwise_and(frame, frame, mask=_to_keep(tuple(masks), *frame.shape[:2]))
+    def __init__(self) -> None:
+        self._drawn: tuple[object, object] = None, None
+
+    def __call__(self, frame, masks: list[Zone]):
+        """A copy of the frame with the masks black, or the frame itself if there are none."""
+        if not masks:
+            return frame
+        import cv2
+
+        wanted, drawn = (frame.shape[:2], tuple(masks)), self._drawn
+        if drawn[0] != wanted:
+            drawn = self._drawn = wanted, _to_keep(list(wanted[1]), *wanted[0])
+        return cv2.bitwise_and(frame, frame, mask=drawn[1])
+
+
+def apply_masks(frame, masks: list[Zone]):
+    """`Blackout` for a single frame."""
+    return Blackout()(frame, masks)
