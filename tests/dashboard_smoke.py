@@ -2742,7 +2742,7 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
 
     def push(route) -> None:
         posts.append(route.request.post_data_json)
-        real = "front" in posts[-1]["options"].values()
+        real = "front" in posts[-1].get("options", {}).values()
         if real and posts[-1].get("password") != "right":
             route.fulfill(status=403, content_type="application/json", body=json.dumps({"detail": refusal}))
         else:
@@ -2753,6 +2753,11 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
              "next": {"step": "real_sensor", "text": "Choose the real one here.", "command": None, "view": None,
                       "choose": {"node_id": "porch", "sensor_id": "porch-cam", "options": ["front"]}}}
     page.route("**/api/setup**", lambda r: r.fulfill(content_type="application/json", body=json.dumps(setup)))
+    # one that a person switched off, and one that the node switched off because it had lost what was set
+    off = [{"node_id": "porch", "sensor_id": sensor, "adapter": "camera", "version": "1", "synthetic": False,
+            "requires_hardware": True, "state": "disabled", "enabled": False, "left_off": left_off}
+           for sensor, left_off in (("porch-cam", False), ("porch-side", True))]
+    page.route("**/api/adapters", lambda r: r.fulfill(content_type="application/json", body=json.dumps(off)))
     page.set_viewport_size({"width": 390, "height": 844})
     page.click("#tabs button:text-is('Admin')")
     card, box = page.locator("#optionscard"), page.locator("#askbox")
@@ -2810,6 +2815,13 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
         page.route("**/api/commands", lambda r: r.fulfill(content_type="application/json", body=json.dumps(commands)))
         page.click("#tabs button:text-is('Admin')")
         expect(page.locator("#commands td", has_text="No answer yet")).to_have_count(2)
+        keep = page.locator("#adapters button", has_text="Keep off")
+        check("admin choices: only what the node switched off by itself can be kept off", keep.count() == 1
+              and "porch-side" in page.locator("#adapters tr", has=keep).inner_text())
+        keep.click()
+        expect(page.locator("#cmdmsg")).to_contain_text("Sent (command 7)")
+        check("admin choices: keeping it off sends an off",
+              posts[-1] == {"adapters": {"porch-side": {"enabled": False}}}, posts[-1])
         page.wait_for_timeout(1000)
         commands[0] = {**commands[0], "state": "applied", "result": "applied", "result_text": "Applied"}
         listed[0]["choices"][0].update(chosen=True, fallback=False)
@@ -2830,7 +2842,7 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
         expect(box).to_be_hidden()
         page.wait_for_timeout(300)
         bad_responses[:] = [r for r in bad_responses if r != (403, "/api/nodes/porch/settings")]
-    for path in ("**/api/sensor-options", "**/api/nodes/porch/settings", "**/api/setup**"):
+    for path in ("**/api/sensor-options", "**/api/nodes/porch/settings", "**/api/setup**", "**/api/adapters"):
         page.unroute(path)
     page.set_viewport_size({"width": 1100, "height": 900})
     page.click("#tabs button:text-is('Admin')")
