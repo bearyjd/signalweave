@@ -10,6 +10,7 @@ np = pytest.importorskip("numpy")
 cv2 = pytest.importorskip("cv2")
 
 from signalweave_adapter_vision.camera import CameraAdapter
+from signalweave_adapter_vision.coverage import box_masked, masked
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
 from signalweave_adapter_vision.tracker import Tracker
 from signalweave_adapter_vision.zones import _segment_distance, _to_keep, apply_masks, parse_zones
@@ -82,6 +83,16 @@ def test_what_two_masks_cover_is_as_black_as_what_one_does(polygons, inside):
     alone = [apply_masks(frame, [m]) for m in masks]
     assert (out == np.minimum.reduce(alone)).all(), "each mask hides the same with others as without"
     assert (frame == 200).all(), "the frame itself is not changed"
+
+
+@pytest.mark.parametrize("polygon, inside", [(STAR, (0.5, 0.55)), (_box(0.1, 0.1, 0.6, 0.6) * 2, (0.3, 0.3)),
+                                             (_box(0.1, 0.1, 0.6, 0.6), (0.3, 0.3))])
+def test_what_is_blacked_out_also_counts_as_masked(polygon, inside):
+    """Else the zone editor could suggest a zone within a mask."""
+    masks = parse_zones([{"name": "m", "polygon": polygon}])
+    x, y = inside
+    assert masked(masks, inside) and box_masked(masks, (x - 0.01, y - 0.01, x + 0.01, y + 0.01))
+    assert not masked(masks, (0.95, 0.02))
 
 
 RING = [[0, 0], [1, 0], [1, 0.490], [0.9, 0.490], [0.9, 0.1], [0.1, 0.1], [0.1, 0.9], [0.9, 0.9], [0.9, 0.494],

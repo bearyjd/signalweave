@@ -336,6 +336,30 @@ def test_a_deletion_does_not_hide_that_a_silent_node_may_still_send(site, zones)
     assert counted(ask(site, 1, 2, 3 * DAY, zones=zones)) == [1]
 
 
+def test_a_fault_does_not_hide_that_a_silent_node_may_still_send(site):
+    """It recovered while it was offline, and sends the rest of that day later."""
+    site.beats(0, 12)
+    site.describe(0)
+    site.health(12.1, "failed")
+    site.look(12.1)
+    [before] = ask(site, 0, 1, DAY + 6)
+    assert (before["vehicles"], before["ended"], before["may_change"]) == (0, True, True)
+    site.beats(12.2, DAY + 6, came=DAY + 6)
+    site.car(20, came=DAY + 6)
+    [after] = ask(site, 0, 1, DAY + 6)
+    assert (after["vehicles"], after["may_change"]) == (1, False)
+
+
+def test_a_fault_that_is_still_reported_leaves_a_past_day_settled(site):
+    site.beats(0, 12)
+    site.describe(0)
+    for quarter in range(4 * 18):
+        site.health(12.1 + quarter / 4, "failed")
+    site.look(DAY + 6)
+    [day] = ask(site, 0, 1, DAY + 6)
+    assert "failed" in day["reasons"] and not day["may_change"]
+
+
 def test_a_late_backlog_changes_the_file(site):
     site.beats(0, 12)
     site.describe(0)

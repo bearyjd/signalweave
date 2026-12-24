@@ -20,6 +20,15 @@ class Zone:
         return inside
 
 
+def encloses(zone: Zone, x: float, y: float) -> bool:
+    """For masks: inside by the rule that they are drawn with (`_enclosed`), also where the line goes around twice."""
+    turns, pts = 0, zone.polygon
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1], strict=True):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            turns += 1 if y2 > y1 else -1
+    return turns != 0
+
+
 def _segment_distance(x, y, a, b) -> float:
     (x1, y1), (x2, y2) = a, b
     dx, dy = x2 - x1, y2 - y1

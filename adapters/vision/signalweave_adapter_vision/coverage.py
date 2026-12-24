@@ -12,7 +12,7 @@ from datetime import datetime
 
 from signalweave_sdk import seconds_since
 
-from .zones import Zone
+from .zones import Zone, encloses
 
 COLS, ROWS = 16, 12
 BUCKET_S = 3600.0
@@ -27,7 +27,7 @@ def cell_of(x: float, y: float) -> int:
 
 
 def masked(masks: list[Zone], *points: tuple[float, float]) -> bool:
-    return any(m.contains(*p) for m in masks for p in points)
+    return any(encloses(m, *p) for m in masks for p in points)
 
 
 def _crosses(a, b, c, d) -> bool:
@@ -46,7 +46,7 @@ def box_masked(masks: list[Zone], box) -> bool:
     corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
     for m in masks:
         poly = list(m.polygon)
-        if any(m.contains(*p) for p in pts) or any(x1 <= px <= x2 and y1 <= py <= y2 for px, py in poly):
+        if any(encloses(m, *p) for p in pts) or any(x1 <= px <= x2 and y1 <= py <= y2 for px, py in poly):
             return True
         if any(_crosses(a, b, c, d) for a, b in zip(poly, poly[1:] + poly[:1], strict=True)
                for c, d in zip(corners, corners[1:] + corners[:1], strict=True)):
