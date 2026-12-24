@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
 
 from signalweave_events.privacy import IDENTIFIER_RE, ZONE
 
@@ -18,6 +17,15 @@ class Zone:
             if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
                 inside = not inside
         return inside
+
+
+def encloses(zone: Zone, x: float, y: float) -> bool:
+    """For masks: inside by the rule that they are drawn with (`_enclosed`), also where the line goes around twice."""
+    turns, pts = 0, zone.polygon
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1], strict=True):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            turns += 1 if y2 > y1 else -1
+    return turns != 0
 
 
 def _segment_distance(x, y, a, b) -> float:
@@ -62,8 +70,7 @@ def _enclosed(pts, height: int, width: int):
     return turns[:, :width] != 0
 
 
-@lru_cache(maxsize=8)
-def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
+def _to_keep(masks: list[Zone], height: int, width: int):
     """255 where a pixel may be seen, 0 in every mask. Each is drawn by itself: in one call, OpenCV leaves out where two
     of them overlap."""
     import cv2
@@ -77,11 +84,26 @@ def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
     return keep
 
 
-def apply_masks(frame, masks: list[Zone]):
-    """Return a copy of the frame with mask polygons blacked out. Runs before detection and
-    preview, so nothing downstream ever sees those pixels."""
-    if not masks:
-        return frame
-    import cv2
+class Blackout:
+    """Blacks out the masks of one camera. Runs before detection and preview, so nothing downstream ever sees those
+    pixels. What is to be hidden is drawn once for the size of its frames, and is gone with the camera."""
 
-    return cv2.bitwise_and(frame, frame, mask=_to_keep(tuple(masks), *frame.shape[:2]))
+    def __init__(self, masks: list[Zone]):
+        self.masks = masks
+        self._drawn: tuple[tuple[int, int], object] | None = None
+
+    def __call__(self, frame):
+        """A copy of the frame with the masks black, or the frame itself if there are none."""
+        if not self.masks:
+            return frame
+        import cv2
+
+        size, drawn = frame.shape[:2], self._drawn
+        if drawn is None or drawn[0] != size:
+            drawn = self._drawn = size, _to_keep(self.masks, *size)
+        return cv2.bitwise_and(frame, frame, mask=drawn[1])
+
+
+def apply_masks(frame, masks: list[Zone]):
+    """`Blackout` for a single frame."""
+    return Blackout(masks)(frame)

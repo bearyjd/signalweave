@@ -1,7 +1,9 @@
+import gc
 import math
 import os
 import time
 import tracemalloc
+import weakref
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -9,10 +11,12 @@ import pytest
 np = pytest.importorskip("numpy")
 cv2 = pytest.importorskip("cv2")
 
+from signalweave_adapter_vision import zones as zones_module
 from signalweave_adapter_vision.camera import CameraAdapter
+from signalweave_adapter_vision.coverage import box_masked, masked
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
 from signalweave_adapter_vision.tracker import Tracker
-from signalweave_adapter_vision.zones import _segment_distance, _to_keep, apply_masks, parse_zones
+from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, parse_zones
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
 
@@ -84,6 +88,16 @@ def test_what_two_masks_cover_is_as_black_as_what_one_does(polygons, inside):
     assert (frame == 200).all(), "the frame itself is not changed"
 
 
+@pytest.mark.parametrize("polygon, inside", [(STAR, (0.5, 0.55)), (_box(0.1, 0.1, 0.6, 0.6) * 2, (0.3, 0.3)),
+                                             (_box(0.1, 0.1, 0.6, 0.6), (0.3, 0.3))])
+def test_what_is_blacked_out_also_counts_as_masked(polygon, inside):
+    """Else the zone editor could suggest a zone within a mask."""
+    masks = parse_zones([{"name": "m", "polygon": polygon}])
+    x, y = inside
+    assert masked(masks, inside) and box_masked(masks, (x - 0.01, y - 0.01, x + 0.01, y + 0.01))
+    assert not masked(masks, (0.95, 0.02))
+
+
 RING = [[0, 0], [1, 0], [1, 0.490], [0.9, 0.490], [0.9, 0.1], [0.1, 0.1], [0.1, 0.9], [0.9, 0.9], [0.9, 0.494],
         [1, 0.494], [1, 1], [0, 1]]  # its narrow opening closes in the pixels of a small frame
 SEAM = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0], [0.1, 0.1], [0.1, 0.9], [0.9, 0.9], [0.9, 0.1], [0.1, 0.1]]
@@ -114,7 +128,7 @@ def test_masks_hide_all_that_is_inside_at_any_size():
 def test_the_masks_of_a_large_frame_need_little_memory():
     [zone] = parse_zones([MASK])
     tracemalloc.start()
-    keep = _to_keep((zone,), 2160, 3840)
+    keep = _to_keep([zone], 2160, 3840)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert not keep[:, :1900].any() and peak < 2 * 3840 * 2160 * 3, "less than two copies of the frame"
@@ -128,11 +142,23 @@ def test_a_mask_with_many_corners_does_not_hold_up_the_camera():
     assert not out[120, 160].any() and out[5, 5].all() and time.monotonic() - began < 10
 
 
-def test_masks_follow_the_size_of_the_frame():
-    masks = parse_zones([{"name": "left", "polygon": _box(0, 0, 0.5, 1)}])
-    for h, w in ((120, 160), (48, 64), (120, 160)):
-        out = apply_masks(np.full((h, w, 3), 200, np.uint8), masks)
+def test_masks_follow_the_size_of_the_frame_and_are_drawn_once_for_it(monkeypatch):
+    drawn, real = [], zones_module._to_keep
+    monkeypatch.setattr(zones_module, "_to_keep", lambda *a: drawn.append(a[1:]) or real(*a))
+    hide = Blackout(parse_zones([{"name": "left", "polygon": _box(0, 0, 0.5, 1)}]))
+    for h, w in ((120, 160), (120, 160), (48, 64), (120, 160)):
+        out = hide(np.full((h, w, 3), 200, np.uint8))
         assert not out[:, :w // 2 - 1].any() and (out[:, w // 2 + 1:] == 200).all()
+    assert drawn == [(120, 160), (48, 64), (120, 160)]
+
+
+def test_a_camera_that_is_gone_keeps_no_drawn_masks():
+    hide = Blackout(parse_zones([MASK]))
+    hide(np.zeros((48, 64, 3), np.uint8))
+    kept = weakref.ref(hide._drawn[1])
+    del hide
+    gc.collect()
+    assert kept() is None
 
 
 def test_bad_polygons_are_refused():
