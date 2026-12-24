@@ -704,7 +704,7 @@ class CoreService:
 
     def queue_command(self, node: str, settings: dict, now: datetime, actor: str, ttl_s: int = COMMAND_TTL_S, *,
                       previous: dict | Callable[[], dict | None] | None = None, reverts: int | None = None,
-                      guard: Callable[[], None] | None = None) -> int:
+                      guard: Callable[[], None] | None = None, rehearse: bool = False) -> int:
         """Record a settings command for a node; core signs and publishes it. Returns its sequence number,
         which rises with every command, and with the clock so that wiping this database cannot make
         a node refuse every later command as a replay. `previous` is what the settings were before, kept so that
@@ -714,6 +714,7 @@ class CoreService:
         choice (ADR-0031) while the sensor is being switched on or off, and for zones while a choice waits: they would
         be saved for another camera than the one they were drawn for. That one is named in the command (`zones_for`),
         so that the node can refuse the zones if it has left it by itself. `TooLarge`: the node would drop it unread.
+        `rehearse`: only say whether it could be queued now, by raising the same, and write nothing.
 
         A command that only switches sensors off never waits (`due_commands`) and is never one too many. Its sensors
         are taken out of every older command that still waits; what is left of those follows it (`_put_in_order`)."""
@@ -747,6 +748,8 @@ class CoreService:
             seq = max(last + 1, int(now.timestamp()))
             if too_large(command(node, seq, now, settings)):
                 raise TooLarge("This change is too large to send at once. Send it in parts, one camera at a time.")
+            if rehearse:
+                return seq
             if not off and pending[2]:  # it may have to wait until those before it ran out, and has its own time then
                 ends = max(now, parse_ts(pending[2]))
             self.storage.begin_write("audit")
@@ -934,11 +937,12 @@ class CoreService:
         return None
 
     def revert_command(self, node: str, seq: int, now: datetime, actor: str, ttl_s: int = COMMAND_TTL_S, *,
-                       real: list[str] | None = None, allowed: Callable[[], None] | None = None) -> int:
+                       real: list[str] | None = None, allowed: Callable[[], None] | None = None,
+                       rehearse: bool = False) -> int:
         """Queue a NEW command that puts back what push `seq` replaced (ADR-0017). Nothing old is sent again: the
         revert has its own, higher sequence number, expiry and signature, so the node's replay guard treats it
         like any other change. `real`: the sensors for which this starts a real one, as the person confirmed;
-        `allowed` may raise, as the `guard` of `queue_command`. Raises `Unrevertable`."""
+        `allowed` may raise, as the `guard` of `queue_command`, and `rehearse` is as there. Raises `Unrevertable`."""
         def guard() -> None:
             if allowed is not None:
                 allowed()
@@ -950,7 +954,8 @@ class CoreService:
         for of_then in ("real", "zones_for", "was"):  # a revert of the revert asks again
             settings.pop(of_then, None)
         previous = {**previous, **({"real": real} if real else {})}
-        return self.queue_command(node, previous, now, actor, ttl_s, previous=settings, reverts=seq, guard=guard)
+        return self.queue_command(node, previous, now, actor, ttl_s, previous=settings, reverts=seq, guard=guard,
+                                  rehearse=rehearse)
 
     def replaced_by(self, node: str, seq: int) -> tuple[dict, dict]:
         """(what push `seq` set, what it replaced: the settings that a revert of it sends). Raises `Unrevertable`."""

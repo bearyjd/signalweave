@@ -1093,7 +1093,7 @@
 - [ ] Try one with a real tool: Home Assistant (a REST sensor), Grafana.
 - [ ] Look at which address the audit log gets behind rootless podman. If it is always the gateway's, the limit of 5 addresses says nothing.
 - [ ] The copy button and the box with the new token on a real phone.
-- [ ] Second step at sign-in, the other half of ROADMAP item 8.
+- [x] Second step at sign-in, the other half of ROADMAP item 8: below.
 
 ### Feet below the picture (2026-12-24, branch `fix/feet-at-the-edge`)
 - [x] A box that the lower edge of the picture cuts off ends at exactly 1.0, and no zone contained that point: whoever stood close to the camera all the time
@@ -1102,3 +1102,15 @@
   such a zone under the name of the zone beside it (lost for a while and back with the feet cut off, motion at both sides of a body, the margin).
 - [ ] So somebody whose feet are cut off for the whole visit is still not counted by a camera with such a zone.
 - [ ] How often this happened with a real camera is not known. Compare a count check before and after on the Pi.
+
+### Second step at sign-in (2026-12-24, branch `feat/second-step`, experimental, ADR-0034)
+- [x] Codes of an authenticator app, recovery codes, the rule for admins or everyone, the ways back on the page and on the server: `secondstep.py`,
+  `static/signin.js`, `/api/account`, `/api/accounts`, three commands in `signalweave_api.users`, `signalweave_init.py --reset-second-step`.
+  `tests/test_second_step.py`; the browser part is in `tests/dashboard_smoke.py` (`SW_WRITE_TESTS=1`).
+- [ ] **Before anybody relies on it**: ten minutes with a real phone. Two different apps, the typed key and the link, a recovery code, another phone.
+- [ ] A password manager with the code field; a screen reader with the window.
+- [ ] A rollback to an image without it with real podman: what is asked of the old image is tried with its source only.
+- [ ] Owner decision: switch on "admins" on the real server, after the try with a phone and with the clock on NTP.
+- [ ] Owner decision: offer it to new installs during set-up. Recommended: not before it was used for some weeks.
+- [ ] Owner decision: a QR code, if typing the key turns out to be a nuisance.
+- [ ] A session made while the clock was far ahead lasts until that time (as before the second step). The browser drops its cookie after 12 hours.

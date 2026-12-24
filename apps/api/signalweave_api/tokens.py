@@ -73,6 +73,21 @@ class Tokens:
         with self._db() as db:
             return db.execute("SELECT name, salt FROM users WHERE name=? AND role='admin'", (name,)).fetchone()
 
+    @staticmethod
+    def _room(db: sqlite3.Connection, name: str, now: float) -> None:
+        live = [n for n, state in db.execute(f"SELECT t.name, {STATE} FROM {MADE_BY}", {"now": now})
+                if state == "active"]
+        if name in live:
+            raise Refused("there is a token with this name already")
+        if len(live) >= MAX_LIVE:
+            raise Refused(f"there can be {MAX_LIVE} tokens; revoke one first")
+
+    def room(self, name: str) -> None:
+        """Raises Refused if there cannot be one more of this name now. Ask before a code is used up: `make` asks
+        again."""
+        with self._db() as db:
+            self._room(db, name, time.time())
+
     def make(self, name: str, view: str, events: bool, days: int, maker: tuple[str, bytes] | None,
              record: Callable[[str], None]) -> dict:
         """The new token, whole, for the only time. `record` writes the audit record; if it fails there is no token."""
@@ -82,12 +97,7 @@ class Tokens:
             if not maker or not db.execute("SELECT 1 FROM users WHERE name=? AND salt=? AND role='admin'",
                                            maker).fetchone():
                 raise Refused("your account was changed meanwhile; sign in again")
-            live = [n for n, state in db.execute(f"SELECT t.name, {STATE} FROM {MADE_BY}", {"now": now})
-                    if state == "active"]
-            if name in live:
-                raise Refused("there is a token with this name already")
-            if len(live) >= MAX_LIVE:
-                raise Refused(f"there can be {MAX_LIVE} tokens; revoke one first")
+            self._room(db, name, now)
             record(token_id)
             db.execute("INSERT INTO tokens (id, hash, name, view, events, maker, maker_salt, made, expires) "
                        "VALUES (?,?,?,?,?,?,?,?,?)",
@@ -154,7 +164,7 @@ class Tokens:
             try:
                 self._once(what, address, record)
             except Exception as exc:  # noqa: BLE001 - nobody waits for it
-                logging.getLogger("signalweave.api").warning("a use or refusal of a token was not recorded (%s)",
+                logging.getLogger("signalweave.api").warning("a record that is made once a day was not made (%s)",
                                                              type(exc).__name__)
             finally:
                 slot.release()

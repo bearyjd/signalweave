@@ -9,6 +9,7 @@
     python3 scripts/signalweave_init.py --check --camera /dev/video0 --node porch   # edge side: camera and node id
     python3 scripts/signalweave_init.py --save-profile setup.toml --api-port 9443 --host sw.lan   # keep the choices
     python3 scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
+    python3 scripts/signalweave_init.py --reset-second-step    # the admin lost the phone and the recovery codes
 
 Back up, restore, upgrade and roll back a server: scripts/server_upkeep.py. Running this script again keeps the image
 that is there, so it does not start the code of a newer source tree. It says so if the image is from another source;
@@ -761,6 +762,26 @@ def set_admin(host: Host, eng: str, cid: str, password: str) -> bool:
     return bool(got and got[0] == 0)
 
 
+def second_step(host: Host, eng: str, cid: str) -> bool | None:
+    """Whether the first admin has a second step at sign-in. None if the version that runs does not say."""
+    got = host.run([eng, "exec", cid, "python", "-m", "signalweave_api.users", "second-steps"], timeout=60)
+    if not got or got[0] != 0:
+        return None
+    return any(re.fullmatch(rf"on +\S+ +{ADMIN}", line) for line in got[1].splitlines())
+
+
+def reset_second_step(host: Host, eng: str, cid: str) -> tuple[bool, str]:
+    """The same command as for any other account. Works without a terminal: it has no secret to show."""
+    if (has := second_step(host, eng, cid)) is None:
+        return False, "could not be looked at; nothing was changed. Is the server older than this source tree?"
+    if not has:
+        return True, "there is none; nothing was changed"
+    got = host.run([eng, "exec", cid, "python", "-m", "signalweave_api.users", "second-step-off", ADMIN], timeout=60)
+    if got and got[0] == 0:
+        return True, "turned off; sign in with the password and set it up again"
+    return False, "could not be turned off. Is the disk full? See docs/DEPLOYMENT.md, \"Lost phone\""
+
+
 def set_retention(host: Host, eng: str, cid: str, days: dict[str, int]) -> str:
     """Set retention days in the running core's database (the same call the dashboard's admin makes). Days only; no
     secret. Returns unchanged | changed | failed."""
@@ -797,7 +818,7 @@ def logins(secrets_dir: Path) -> list[bytes | None]:
 
 
 def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool,
-         rebuild: bool = False) -> int:
+         rebuild: bool = False, reset_step: bool = False) -> int:
     if os.path.lexists(cfg.env_path) and not cfg.env_path.is_file():
         out.write(f"{cfg.env_path} is there, but it is not a file, or it is a link to one that is gone. Remove it, or "
                   "give another path with --env-file. Nothing was changed.\n")
@@ -960,6 +981,13 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         else:
             password = None
             out.write("  first admin account:      could not be made; run this again\n")
+    step_done = True
+    if reset_step:
+        step_done, said = reset_second_step(host, eng[0], cid)
+        out.write(f"  second step of {ADMIN}:     {said}\n")
+    elif password and count and second_step(host, eng[0], cid):
+        out.write(f"  second step of {ADMIN}:     kept: a new password does not remove it. Lost the phone as well? Use "
+                  "a recovery code, or run this with --reset-second-step\n")
 
     # the stack listens on the LAN address (or loopback if there is none): a loopback-only name would not connect
     reachable = [n for n in names if n != "localhost" and not n.startswith("127.")]
@@ -980,7 +1008,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     out.write("\nNext: open the dashboard, sign in and trust the CA certificate. "
               + (f"Then install the Pi: python3 scripts/pi_deploy.py --host user@pi --node {nodes[0]}" if nodes else
                  "Then add a Pi: run this again with --node <name>") + " (docs/INSTALL.md).\n")
-    return 0
+    return 0 if step_done else 1
 
 
 def in_use(host: Host, engine: str, project: str) -> bool:
@@ -1033,6 +1061,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--rebuild", action="store_true",
                     help="first install only: build the server image from this folder although there is one")
     ap.add_argument("--reset-admin", action="store_true", help="make a NEW password for the admin account")
+    ap.add_argument("--reset-second-step", action="store_true",
+                    help="the admin lost the phone and the recovery codes: turn the second step at sign-in off")
     ap.add_argument("--allow-public-bind", action="store_true",
                     help="bind to a LAN address that is not private (open to whoever can reach it)")
     ap.add_argument("--reissue-certs", action="store_true", help="replace the broker and API certificates")
@@ -1049,6 +1079,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         ap.error("project name: lowercase letters, digits, - and _")
     if a.rebuild and (a.check or a.no_start):
         ap.error("--rebuild goes with neither --check nor --no-start")
+    if a.reset_second_step and (a.check or a.no_start):
+        ap.error("--reset-second-step goes with neither --check nor --no-start")
     if a.json and not a.check:
         ap.error("--json goes with --check")
     return a
@@ -1126,7 +1158,7 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
             return 1
         out.write(f"Setup profile {a.save_profile}: {state}. It holds choices only, no secret.\n")
     return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs,
-                rebuild=a.rebuild)
+                rebuild=a.rebuild, reset_step=a.reset_second_step)
 
 
 if __name__ == "__main__":
