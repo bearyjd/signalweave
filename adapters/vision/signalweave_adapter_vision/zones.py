@@ -19,6 +19,15 @@ class Zone:
         return inside
 
 
+def encloses(zone: Zone, x: float, y: float) -> bool:
+    """For masks: inside by the rule that they are drawn with (`_enclosed`), also where the line goes around twice."""
+    turns, pts = 0, zone.polygon
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1], strict=True):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            turns += 1 if y2 > y1 else -1
+    return turns != 0
+
+
 def _segment_distance(x, y, a, b) -> float:
     (x1, y1), (x2, y2) = a, b
     dx, dy = x2 - x1, y2 - y1
@@ -46,16 +55,55 @@ def parse_zones(specs: list[dict]) -> list[Zone]:
     return zones
 
 
-def apply_masks(frame, masks: list[Zone]):
-    """Return a copy of the frame with mask polygons blacked out. Runs before detection and
-    preview, so nothing downstream ever sees those pixels."""
-    if not masks:
-        return frame
+def _enclosed(pts, height: int, width: int):
+    """The pixels that the closed line goes around, however often (the nonzero winding rule). OpenCV instead leaves out
+    what is enclosed twice, such as the middle of a line that crosses itself."""
+    import numpy as np
+
+    turns = np.zeros((height, width + 1), np.int16)  # small: a node has little memory, and a frame may be 4K
+    for (x1, y1), (x2, y2) in zip(pts, [*pts[1:], pts[0]], strict=True):
+        if y1 != y2:
+            rows = np.arange(min(y1, y2), max(y1, y2))
+            at = np.ceil(x1 + (rows - y1) * (x2 - x1) / (y2 - y1)).astype(int)
+            turns[rows, at] += 1 if y2 > y1 else -1  # each row comes once
+    np.cumsum(turns, axis=1, dtype=np.int16, out=turns)
+    return turns[:, :width] != 0
+
+
+def _to_keep(masks: list[Zone], height: int, width: int):
+    """255 where a pixel may be seen, 0 in every mask. Each is drawn by itself: in one call, OpenCV leaves out where two
+    of them overlap."""
     import cv2
     import numpy as np
 
-    h, w = frame.shape[:2]
-    out = frame.copy()
-    cv2.fillPoly(out, [np.array([(round(x * (w - 1)), round(y * (h - 1))) for x, y in m.polygon], np.int32)
-                       for m in masks], (0, 0, 0))
-    return out
+    keep = np.full((height, width), 255, np.uint8)
+    for m in masks:
+        pts = [(round(x * (width - 1)), round(y * (height - 1))) for x, y in m.polygon]
+        cv2.fillPoly(keep, [np.array(pts, np.int32)], 0)  # with the line itself
+        keep[_enclosed(pts, height, width)] = 0
+    return keep
+
+
+class Blackout:
+    """Blacks out the masks of one camera. Runs before detection and preview, so nothing downstream ever sees those
+    pixels. What is to be hidden is drawn again only when the masks or the size of the frames change, and is gone with
+    the camera."""
+
+    def __init__(self) -> None:
+        self._drawn: tuple[object, object] = None, None
+
+    def __call__(self, frame, masks: list[Zone]):
+        """A copy of the frame with the masks black, or the frame itself if there are none."""
+        if not masks:
+            return frame
+        import cv2
+
+        wanted, drawn = (frame.shape[:2], tuple(masks)), self._drawn
+        if drawn[0] != wanted:
+            drawn = self._drawn = wanted, _to_keep(list(wanted[1]), *wanted[0])
+        return cv2.bitwise_and(frame, frame, mask=drawn[1])
+
+
+def apply_masks(frame, masks: list[Zone]):
+    """`Blackout` for a single frame."""
+    return Blackout()(frame, masks)
