@@ -5,12 +5,14 @@ import csv
 import io
 import json
 import random
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
 from coverage_site import T0, WIDER, D, H, M, Site, at, stamp
-from signalweave_analytics import visits_by_day, visits_over_midnight, weekly, zone_counts
+from signalweave_adapter_vision.sim import SimVision
+from signalweave_analytics import arrivals_by_day, visits_by_day, visits_over_midnight, weekly, zone_counts
 from signalweave_core import CoreService
 from signalweave_core import arrivals as arrivals_module
 from signalweave_core.arrivals import COUNTS, arrivals, coverage_json, periods, totals
@@ -407,6 +409,19 @@ def test_a_visit_over_midnight_is_one_of_each_day_and_one_of_the_week(site, firs
     seen = arrivals(site.core, at(0), at(now), UTC, False)
     told = weekly(seen.daily, visits_over_midnight(seen.events, UTC))
     assert [told[r["period"]] for r in weeks if r["zone"] is None] == want
+
+
+def test_visits_of_a_simulator_that_was_restarted_do_not_run_together_in_the_week():
+    events, monday = [], datetime(2026, 11, 30, tzinfo=UTC)
+    for n in (1, 2):  # Tuesday and Wednesday, each with a simulator that has just started
+        cam = SimVision("cam", "n", {"seed": n})
+        events += [e.to_dict() for e in cam.poll(monday + n * D + timedelta(hours=23, minutes=59))]
+    for kind in ("vision.vehicle.entered", "vision.vehicle.exited"):
+        daily = arrivals_by_day(events, UTC, kind)
+        assert min(daily.values()) > 4 and not visits_over_midnight(events, UTC, kind)
+    again = Counter()
+    visits_by_day(events, UTC, again)
+    assert not again
 
 
 @pytest.mark.parametrize("zones", [None, ()], ids=["operator", "viewer"])

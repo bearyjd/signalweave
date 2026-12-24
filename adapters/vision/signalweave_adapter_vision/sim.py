@@ -25,7 +25,6 @@ class SimVision(SimulatedAdapter):
         super().__init__(*a, **kw)
         self._pending: list[tuple[datetime, str, dict, str]] = []
         self._planned_days: set = set()
-        self._track = 0
         self._inside: set[str] = set()  # entries reported, exit still owed
 
     def capabilities(self) -> Capabilities:
@@ -58,11 +57,10 @@ class SimVision(SimulatedAdapter):
         if day.isoformat() in self.config.get("anomaly_days", []):
             visits *= 4
         base = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-        for _ in range(visits):
+        for n in range(1, visits + 1):
             hour = self.rng.choices(range(24), weights=HOUR_WEIGHT)[0]
             t = base + timedelta(hours=hour, seconds=self.rng.randrange(3600))
-            self._track += 1
-            tid = f"trk{self._track:05d}"
+            tid = f"trk{day:%y%m%d}{n:05d}"  # with the day: after a restart it must not go on as a visit of yesterday
             dwell = timedelta(minutes=self.rng.choice([3, 5, 10, 45, 120, 480]))
             meta = {"track_id": tid, "category": self.rng.choice(CATEGORIES),
                     "color": self.rng.choice(COLORS)}
@@ -76,7 +74,7 @@ class SimVision(SimulatedAdapter):
         for _ in range(3):
             t = base + timedelta(seconds=self.rng.randrange(86400))
             self._pending.append((t, "vision.person.detected",
-                                  {"track_id": "pmask", "direction": "unknown"}, "neighbor_masked"))
+                                  {"track_id": f"pmask{day:%y%m%d}", "direction": "unknown"}, "neighbor_masked"))
 
     def on_outage(self, now: datetime) -> None:
         self._plan_day(now.date())
