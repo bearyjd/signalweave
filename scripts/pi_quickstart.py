@@ -445,7 +445,9 @@ class Run:
         if self.ssh(self.pi_python("import paho.mqtt.client, jsonschema"), check=False).returncode:
             raise Refused("~/sw-venv on the Pi is missing, or lacks paho-mqtt or jsonschema")
         if self.a.sdr == "soapy":
-            code = "import numpy, SoapySDR; print(len(SoapySDR.Device.enumerate('driver=bladerf')))"
+            # a driver may log the radio's serial number while it looks, below this level
+            code = ("import numpy, SoapySDR; SoapySDR.setLogLevel(SoapySDR.SOAPY_SDR_WARNING); "
+                    "print(len(SoapySDR.Device.enumerate('driver=bladerf')))")
             p = self.ssh(self.pi_python(code), check=False)
             found = (p.stdout.strip().splitlines() or ["0"])[-1]
             if not self.dry and (p.returncode or not found.isdigit() or int(found) < 1):

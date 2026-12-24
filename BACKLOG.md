@@ -47,6 +47,8 @@
 - [ ] SDR: the price of that: in very quiet input some real repetition passes unflagged. Synthetic noise of 0.2 to 0.3
   converter steps, 20 buffers per case: with 5% of samples duplicated or overwritten at random none was reported; with
   10 to 20% many were not.
+- [ ] SDR: libbladeRF writes some messages to standard error by itself, past SoapySDR and our log filter. In the source of version
+  2025.10 (read, not tried) one kind holds a serial number: a gain calibration file made for another radio. No such file is part of our setup.
 - [ ] SDR: quiet input that is also padded (this radio's defect) stays `rate_suspect` below about 0.8 steps of noise
   (synthetic), because chance equalities stretch the held runs.
 - [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500

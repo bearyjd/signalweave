@@ -19,6 +19,7 @@ from .spool import Spool
 from .transport import MqttTransport
 
 FLUSH_EVERY_S = 0.1
+LOG_FORMAT = "%(asctime)s %(name)s %(levelname)s %(message)s"  # scripts/pi_install.py reads such lines
 
 
 def wait_and_flush(node: EdgeNode, seconds: float, stop: list[int]) -> None:
@@ -43,7 +44,7 @@ def wait_out(seconds: float, stop: list[int]) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.WARNING, format=LOG_FORMAT)
     env = os.environ
     spool_path = env.get("SW_SPOOL_PATH", "/data/spool.db")
     guard = RestartGuard(None if spool_path == ":memory:"
@@ -85,7 +86,7 @@ def main() -> None:
                                    or (None if spool_path == ":memory:" else f"{spool_path}.instance"))
     # a number that will not survive a restart is reported, but kept out of event ids (ADR-0016)
     try:
-        adapters = build_adapters(cfg, instance if kept else 0)
+        adapters = build_adapters(cfg, instance if kept else 0, strict=False)
     except ValueError as exc:
         logging.getLogger("signalweave.edge").error("the configuration cannot be used (%s): a restart will not fix it",
                                                     type(exc).__name__)

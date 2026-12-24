@@ -68,6 +68,8 @@ The rules behind this are in [AGENTS.md](AGENTS.md) and [docs/PRIVACY.md](docs/P
 consenting test devices stay separate from the product (ADR-0007).
 
 ## Waiting for an owner decision
+- Whether a real GPS sends its exact coordinates by default. Today it does, and the server keeps them for 90 days; `position = false`
+  leaves them out ([guide](docs/INSTALL.md#gps)).
 - Pairing a new node from the dashboard instead of over SSH (part of item 3).
 - What "deleted" means to a person who deletes data, given backups and journals.
 - Whether the server starts by itself after a reboot, without anyone signing in.

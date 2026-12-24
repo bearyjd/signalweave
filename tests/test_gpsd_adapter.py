@@ -3,7 +3,7 @@ import socket
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from signalweave_adapter_gps import GpsdGps
+from signalweave_adapter_gps import GpsdGps, SimGps
 from signalweave_events import validate_event
 
 NOW = datetime(2026, 1, 5, 12, 0, 0, tzinfo=timezone.utc)
@@ -76,6 +76,28 @@ def test_no_fix_does_not_trust_receiver_time_or_position(gpsd):
     assert e.timestamp == "2026-01-05T12:00:00Z" and "lat" not in e.metadata
     assert e.quality["flags"] == ["no_fix"] and e.confidence == 0.0
     a.stop()
+
+
+def test_position_false_sends_the_fix_without_the_place(gpsd):
+    a = gpsd.adapter(position=False)
+    connect(gpsd, a)
+    gpsd.send({"class": "SKY", "uSat": 9}, TPV)
+    [e] = poll_until_event(a, NOW)
+    assert e.metadata == {"fix": "3d", "pps": False, "satellites": 9} and e.timestamp == "2026-01-05T11:59:59Z"
+    assert validate_event(e.to_dict()) == []
+    a.stop()
+    with pytest.raises(ValueError, match="true or false"):  # "False" or "no" would be text, and count as yes
+        gpsd.adapter(position="False")
+
+
+def test_position_false_holds_for_the_simulated_gps_too():
+    place = {"lat": 12.5, "lon": 45.25}
+    [e] = SimGps("gps", "node", {**place, "position": False}).poll(NOW)
+    assert not {"lat", "lon"} & set(e.metadata) and validate_event(e.to_dict()) == []
+    [e] = SimGps("gps", "node", place).poll(NOW)
+    assert round(e.metadata["lat"], 2) == 12.5
+    with pytest.raises(ValueError, match="true or false"):
+        SimGps("gps", "node", {"position": "False"})
 
 
 def test_emits_at_most_once_per_period(gpsd):

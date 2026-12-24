@@ -1,7 +1,7 @@
 """GPS adapter reading from a running gpsd over its JSON protocol.
 
-Tested only against a fake server written from the gpsd_json documentation; never against a real
-gpsd or receiver. Protocol: https://gpsd.gitlab.io/gpsd/gpsd_json.html
+Tested against a fake server written from the gpsd_json documentation, and tried with a real gpsd and one USB receiver
+on a Raspberry Pi 5. Accuracy and PPS were not measured. Protocol: https://gpsd.gitlab.io/gpsd/gpsd_json.html
 
 The adapter reports time quality; it does not discipline the system clock (that is chrony's job).
 `clock_offset_ms` is system clock minus GPS time, and is only present when gpsd reports PPS.
@@ -20,14 +20,24 @@ WATCH = b'?WATCH={"enable":true,"json":true,"pps":true};\n'
 MAX_BUFFER = 256 * 1024
 
 
+def sends_position(config: dict) -> bool:
+    """The setting `position`. Anything but true or false is refused: a slip must not send what was to stay here."""
+    wanted = config.get("position", True)
+    if not isinstance(wanted, bool):
+        raise ValueError("position takes true or false")
+    return wanted
+
+
 class GpsdGps(SensorAdapter):
     """config: host, port, period_s (min seconds between events), stale_after_s, retry_s (wait after a failed
-    connect). Connecting happens in a worker thread, so that an unreachable gpsd never holds up `poll`."""
+    connect), position (false: latitude and longitude are left out, and only fix, time quality and satellites are sent).
+    Connecting happens in a worker thread, so that an unreachable gpsd never holds up `poll`."""
 
     adapter_name = "gpsd"
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
+        self._sends_position = sends_position(self.config)
         self._sock: socket.socket | None = None
         self._attempt: dict | None = None  # {"thread", "sock", "error", "cancel"} of a connect in progress
         self._failed_at: datetime | None = None  # the last failed connect
@@ -154,7 +164,7 @@ class GpsdGps(SensorAdapter):
         mode = tpv.get("mode", 0)
         locked = mode >= 2 and "time" in tpv  # without a fix the receiver's time may be random
         meta: dict = {"fix": {2: "2d", 3: "3d"}.get(mode, "none"), "pps": self._pps is not None}
-        if locked:
+        if locked and self._sends_position:
             meta.update({k: tpv[k] for k in ("lat", "lon") if k in tpv})
         if self._satellites is not None:
             meta["satellites"] = self._satellites
