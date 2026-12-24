@@ -41,6 +41,7 @@ class Track:
     confirmed: bool = False  # has had `min_hits` sightings over at least the minimum span
     guessed: bool = False  # the feet were not seen in every sighting that led to the zone, nor for long enough since
     unsure: bool = False  # the feet were cut off in one of the sightings that count for the next zone
+    seen_in: set[str] = field(default_factory=set, repr=False)  # every zone in which the feet were seen
     sure_zone: str | None = None  # where the feet were seen last, how often in a row, and since when
     sure_hits: int = 0
     sure_since: datetime | None = None
@@ -101,6 +102,8 @@ class Tracker:
         x, y = t.foot
         if t.cut:  # the feet are somewhere below: any zone that reaches the last bit above the edge may have them
             hit = next((i for i, z in enumerate(self.zones) if reaches(z, x, y - self.margin, y)), None)
+            if hit is not None and not t.guessed and t.seen_in - {self.zones[hit].name}:
+                hit = None  # the feet were seen in another zone: no guess takes the track out of it
         else:
             hit = next((i for i, z in enumerate(self.zones) if z.contains(x, y)), None)
         # its zone, if the feet are in it or within the margin; several polygons may share the name
@@ -119,6 +122,8 @@ class Tracker:
     def _seen_in(self, t: Track, now: datetime) -> str | None:
         """The zone in which the feet were seen, without a break for as long as a change takes, up to now."""
         at = None if t.cut else next((z.name for z in self.zones if z.contains(*t.foot)), None)
+        if at is not None:
+            t.seen_in.add(at)
         if at is None or at != t.sure_zone:
             t.sure_zone, t.sure_hits, t.sure_since = at, 0, now
         t.sure_hits += 1
@@ -133,18 +138,18 @@ class Tracker:
             t.candidate, t.candidate_hits, t.candidate_since, t.unsure = None, 0, None, False
             return certain
         seen = self._zone_of(t)
+        # a track born in a zone is already guarded by min_hits: all its sightings count for the first zone
+        first_entry = t.zone is None and t.entered is None and not t.confirmed
+        t.unsure = t.cut or (t.unsure and (first_entry or seen == t.candidate))
         if seen == t.zone:
             t.candidate, t.candidate_hits, t.candidate_since = None, 0, None
             return t.zone
-        # a track born in a zone is already guarded by min_hits
-        first_entry = t.zone is None and t.entered is None and not t.confirmed
         if seen == t.candidate and t.candidate_since is not None:
             t.candidate_hits += 1
         else:
             t.candidate_hits, t.candidate_since = 1, now
-            t.unsure = t.unsure and first_entry  # all sightings count for the first zone
         t.candidate = seen
-        t.unsure = (t.unsure or t.cut) and certain != seen
+        t.unsure = t.unsure and certain != seen
         steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
         return seen if first_entry or steady else t.zone
 
@@ -188,7 +193,7 @@ class Tracker:
                 if zone:
                     t.entered = now
                     out.append(Transition("entered", t, zone, now, direction=direction(t.origin, t.foot)))
-                t.zone, t.guessed = zone, t.unsure
+                t.zone, t.guessed = zone, t.unsure and zone is not None
             t.confirmed = t.confirmed or self._confirmed(t)
             if not expired:
                 keep.append(t)
