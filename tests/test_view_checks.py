@@ -219,6 +219,7 @@ def test_a_camera_covered_by_day_is_blocked_again_after_a_black_night():
     w.look(shots(np.zeros_like(picture), 2), 1200)
     w.look(shots(vs.covered()), 200)
     assert [v for _, v in w.said] == ["ok", "blocked", "dark", "blocked"]
+    assert w.lasted() == 200  # and not since the day: the night between was dark
 
 
 @pytest.mark.parametrize("hidden", [(), MASKS], ids=["no mask", "masks"])

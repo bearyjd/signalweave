@@ -326,6 +326,15 @@ def test_the_newest_report_makes_an_advisory(site, view, cause):
     assert advised(site, 24, quiet=["n1"]) == advised(site, 24, resting=[("n1", "porch")]) == []
 
 
+def test_a_report_that_comes_late_does_not_take_the_place_of_a_newer_one(site):
+    camera(site)
+    say(site, 23.8, "moved", 10)
+    say(site, 23.5, "ok")
+    assert advised(site, 24) == [("n1", "porch", "view_moved")]
+    say(site, 23.9, "ok")
+    assert advised(site, 24) == []
+
+
 def test_an_advisory_goes_after_75_minutes_and_with_the_camera(site):
     camera(site, 23)
     say(site, 23, "moved", 10)

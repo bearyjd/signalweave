@@ -185,7 +185,10 @@ def views(core: Any, quiet: set[str], resting: set[tuple[str, str]], now: dateti
     for node, sensor, ts, came, body in core.db.execute(
             "SELECT node_id, sensor_id, ts, received_at, body FROM events WHERE event_type='sensor.view' AND ts>=? "
             "ORDER BY rowid", (format_ts(now - SPEAKS)[:19],)):
-        newest[node, sensor] = ts, came, body
+        # the last one that was sent, not the last that came; none was sent after it came, whatever its clock said
+        sent = min(ts, came, key=parse_ts)
+        if (node, sensor) not in newest or parse_ts(sent) >= parse_ts(newest[node, sensor][0]):
+            newest[node, sensor] = sent, came, body
     if not newest:
         return []
     listed = (cameras.load(core) or {"cameras": []})["cameras"]

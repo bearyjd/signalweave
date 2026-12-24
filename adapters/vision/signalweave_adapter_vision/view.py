@@ -204,6 +204,8 @@ class View:
             since, before = now, self.said and self.said[0]
             if view in faults:
                 since = faults[view].since
+                if before in faults and not faults[before].so:  # it was hidden behind the other one until that ended
+                    since = max(since, faults[before].ended)
                 self._learned = None if self._reference else self._learned
             elif view == "ok" and before in faults:
                 since = faults[before].ended
