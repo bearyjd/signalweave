@@ -62,7 +62,8 @@ and queued events before reconnecting anything. If this cannot be done, keep the
 Apply deletion and expiry rules to every copy, including temporary files left by an abrupt shutdown.
 Use encrypted storage and dispose of superseded copies under the same policy as the original.
 A killed run leaves a `.sw-copy-*` directory with a copy of the data next to the new file. The next run in the
-same place deletes it, unless another run is using it: then it names it. If there will be no next run within a day,
+same place deletes it, unless another run is using it: then it names it. `server_upkeep.py backup` and `upgrade` do so in
+all backups of the server beside the new one. If there will be no next run within a day,
 delete it yourself: it can hold single taps of a count check, which may not be kept for longer (ADR-0030).
 
 ### Database damaged

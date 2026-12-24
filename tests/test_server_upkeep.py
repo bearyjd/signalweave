@@ -338,21 +338,48 @@ def test_no_secret_is_printed_passed_as_an_argument_or_in_the_manifest(server):
     assert len(values) > 8 and not [v for v in values if v in shown]
 
 
-def test_the_next_run_takes_the_unfinished_copy_out_of_a_killed_backup(server):
-    """The copy can hold single taps of a count check, which may not be kept for a day (ADR-0030). The rest stays."""
+def test_the_next_run_takes_the_unfinished_copies_out_of_killed_runs(server):
+    """A copy can hold single taps of a count check, which may not be kept for a day (ADR-0030). The rest stays."""
+    assert cli(server, "backup")[0] == 0
+    (good,) = backups(server)
+    good = good.rename(good.with_name("signalweave-20260102T000000Z"))  # the next one can be in the same second
+    before = {p for p in good.rglob("*")}
     killed = server.tmp / "backups" / "signalweave-20260101T000000Z"
-    old, new = killed / ".sw-copy-old", killed / ".sw-copy-new"  # a new one can be of a backup that runs now
-    for d in (old, new):
+    old, used, new = (killed / f".sw-copy-{name}" for name in ("old", "used", "new"))
+    check = good / "replaced-20260101T000000Z" / ".sw-copy-check"  # of a rollback
+    for d in (old, used, new, check):
         d.mkdir(parents=True)
         (d / "core.db").write_bytes(b"x")
+        if d != new:
+            os.utime(d, (d.stat().st_mtime - 60,) * 2)
     (killed / "secrets").mkdir()
-    os.utime(old, (old.stat().st_mtime - 2 * su.COPY_S - 60,) * 2)
-    os.utime(new, (new.stat().st_mtime - 2 * su.COPY_S + 600,) * 2)
-    code, text = cli(server, "backup", "--dry-run")
-    assert code == 0 and "would: remove an unfinished copy" in text and old.exists()
+    fd = os.open(used, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        code, text = cli(server, "backup", "--dry-run")
+        assert code == 0 and f"would: remove an unfinished copy: {old}" in text and old.exists() and check.exists()
+        code, text = cli(server, "backup")
+    finally:
+        os.close(fd)
+    assert code == 0 and text.count("not a usable backup") == 1
+    assert not old.exists() and not check.exists() and used.exists() and new.exists() and (killed / "secrets").exists()
+    assert [d for d in (old, used, new, check) if f"It is still there, in use or not removable: {d}" in text] == [
+        used, new]
+    assert before <= {p for p in good.rglob("*")}
+
+
+def test_an_unfinished_copy_that_cannot_be_removed_is_named(server, monkeypatch):
+    left = server.tmp / "backups" / "signalweave-20260101T000000Z" / ".sw-copy-a"
+    left.mkdir(parents=True)
+    os.utime(left, (left.stat().st_mtime - 60,) * 2)
+
+    def refuse(path, *a, real=su.shutil.rmtree, **k):
+        if Path(path) == left:
+            raise PermissionError(13, "no")
+        return real(path, *a, **k)
+    monkeypatch.setattr(su.shutil, "rmtree", refuse)
     code, text = cli(server, "backup")
-    assert code == 0 and "remove an unfinished copy in it: .sw-copy-old" in text and "not a usable backup" in text
-    assert not old.exists() and new.exists() and (killed / "secrets").exists()
+    assert code == 0 and f"not removable: {left}" in text
 
 
 def test_a_backup_that_fails_halfway_is_removed_and_the_server_started_again(server):

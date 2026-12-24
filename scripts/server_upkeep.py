@@ -685,19 +685,39 @@ class Upkeep:
             raise Stop(f"Not enough free space at {place}: this needs {need // 1024 ** 2 + 1} MiB. {advice} "
                        "Nothing was changed.")
 
+    def drop_copy(self, left: Path) -> None:
+        """Remove what a killed copy left: it can hold single taps of a count check, which no copy may keep
+        (ADR-0030). One in use stays: the snapshot tool holds a lock on it (`staging` in core_snapshot.py), and one just
+        made may be about to."""
+        def remove():
+            try:
+                fd = os.open(left, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    if time.time() - os.fstat(fd).st_mtime >= 5:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        shutil.rmtree(left)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass  # said below
+            if os.path.lexists(left):
+                self.say(f"    It is still there, in use or not removable: {left}. Remove it within a day: it can hold "
+                         "single taps of a count check.")
+        self.change(f"remove an unfinished copy: {left}", remove)
+
     def new_backup_dir(self, parent: Path, need: int) -> Path:
         parent = parent.absolute()
         target = parent / f"{self.project}-{self.stamp}"
         if re.search(r"[:\n]", str(target)):
             raise Stop("The path of the backup must not contain a colon or a line break. Nothing was changed.")
         for old in sorted(parent.glob(f"{self.project}-*")) if parent.is_dir() else []:
-            if old.is_dir() and not (old / MANIFEST).exists():
+            if not old.is_dir():
+                continue
+            if not (old / MANIFEST).exists():
                 self.say(f"  Left by an interrupted run, not a usable backup: {old} (it can hold events and secrets; "
                          "remove it if no other backup is running)")
-                for left in old.glob("**/.sw-copy-*"):  # of a killed copy: it holds what no copy may keep
-                    if time.time() - left.lstat().st_mtime > 2 * COPY_S:
-                        self.change(f"remove an unfinished copy in it: {left.name}",
-                                    lambda left=left: shutil.rmtree(left, ignore_errors=True))
+            for left in sorted(old.glob("**/.sw-copy-*")):  # also of a check that a rollback was killed in
+                self.drop_copy(left)
         self.need_space(parent, need, "Give another place with --to.")
 
         def make():
