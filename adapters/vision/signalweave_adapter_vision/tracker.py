@@ -41,7 +41,8 @@ class Track:
     confirmed: bool = False  # has had `min_hits` sightings over at least the minimum span
     guessed: bool = False  # the feet were not seen in every sighting that led to the zone, nor for long enough since
     unsure: bool = False  # the feet were cut off in one of the sightings that count for the next zone
-    sure_hits: int = 0  # sightings of the feet in a guessed zone, in a row, and the first of them
+    sure_zone: str | None = None  # where the feet were seen last, how often in a row, and since when
+    sure_hits: int = 0
     sure_since: datetime | None = None
 
     @property
@@ -115,19 +116,22 @@ class Tracker:
         """Seen `min_hits` times, over at least the minimum span."""
         return t.hits >= self.min_hits and seconds_since(t.last_seen, t.first_seen) >= self.min_span_s
 
-    def _check_guess(self, t: Track, now: datetime) -> None:
-        """A guess is one no more when the feet were seen in the zone, without a break for as long as a change takes."""
-        if t.cut or next((z.name for z in self.zones if z.contains(*t.foot)), None) != t.zone:
-            t.sure_hits, t.sure_since = 0, None
-            return
-        t.sure_hits, t.sure_since = t.sure_hits + 1, t.sure_since or now
-        if t.sure_hits >= self.min_hits and seconds_since(now, t.sure_since) >= self.min_span_s:
-            t.guessed = False
+    def _seen_in(self, t: Track, now: datetime) -> str | None:
+        """The zone in which the feet were seen, without a break for as long as a change takes, up to now."""
+        at = None if t.cut else next((z.name for z in self.zones if z.contains(*t.foot)), None)
+        if at is None or at != t.sure_zone:
+            t.sure_zone, t.sure_hits, t.sure_since = at, 0, now
+        t.sure_hits += 1
+        steady = t.sure_hits >= self.min_hits and seconds_since(now, t.sure_since) >= self.min_span_s
+        return at if steady else None
 
     def _settled_zone(self, t: Track, now: datetime) -> str | None:
         """The zone to report, after debouncing."""
-        if t.guessed:
-            self._check_guess(t, now)
+        certain = self._seen_in(t, now)
+        t.guessed = t.guessed and certain != t.zone
+        if t.guessed and certain is not None and t.confirmed:  # the margin holds no guess against what was seen
+            t.candidate, t.candidate_hits, t.candidate_since, t.unsure = None, 0, None, False
+            return certain
         seen = self._zone_of(t)
         if seen == t.zone:
             t.candidate, t.candidate_hits, t.candidate_since = None, 0, None
@@ -140,7 +144,7 @@ class Tracker:
             t.candidate_hits, t.candidate_since = 1, now
             t.unsure = t.unsure and first_entry  # all sightings count for the first zone
         t.candidate = seen
-        t.unsure = t.unsure or t.cut
+        t.unsure = (t.unsure or t.cut) and certain != seen
         steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
         return seen if first_entry or steady else t.zone
 
@@ -184,7 +188,7 @@ class Tracker:
                 if zone:
                     t.entered = now
                     out.append(Transition("entered", t, zone, now, direction=direction(t.origin, t.foot)))
-                t.zone, t.guessed, t.sure_hits, t.sure_since = zone, t.unsure, 0, None
+                t.zone, t.guessed = zone, t.unsure
             t.confirmed = t.confirmed or self._confirmed(t)
             if not expired:
                 keep.append(t)

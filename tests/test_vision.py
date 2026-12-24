@@ -127,6 +127,14 @@ def test_cut_off_feet_go_into_a_private_zone_listed_first():
     walk = [(0.45, 1.0)] * 3 + [(0.55, 1.0)] * 2 + [(0.55, 0.98)] + [(0.45, 1.0)] * 6
     assert zones_of([left, frame], walk) == [("entered", "private"), ("exited", "private"), ("entered", "frame"),
                                              ("exited", "frame"), ("entered", "private")]
+    # looks at the feet count from the first one, also before the visit is told
+    strip, most = ({"name": n, "polygon": p}
+                   for n, p in (("strip", _box(0, 0.99, 1, 1)), ("private", _box(0, 0.4, 1, 0.99))))
+    # and they end a guess that the margin would hold
+    assert zones_of([strip, most], [(0.5, 1.0)] * 4 + [(0.5, 0.98)] * 3 + [(0.5, 1.0)] * 4) == [
+        ("entered", "strip"), ("exited", "strip"), ("entered", "private")]
+    walk = [(0.5, y) for y in (1.0, 0.985, 0.985, 0.985, 1.0, 1.0, 1.0, 1.0)]
+    assert zones_of([strip, most], walk) == [("entered", "private")]
     # looks at the feet in the private zone do not speak for the frame around it
     walk = [(0.52, 1.0)] * 4 + [(0.52, 0.98)] * 2 + [(0.48, 0.98)] + [(0.45, 1.0)] * 3
     assert zones_of([left, frame], walk)[-1] == ("entered", "private")
