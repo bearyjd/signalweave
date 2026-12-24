@@ -431,6 +431,10 @@ EQUIVALENT: dict[str, str] = {
         "a failed read leaves nothing open on SQLite; PostgreSQL refuses every query until the rollback",
     "storagewatch:LossClock._move:drop:self.core.storage.begin_write('audit')#1":
         "SQLite takes the write lock with the first of the writes, and only core writes these rows",
+    "report_counts:visits_by_day:const:3#1":
+        "one day more is held in memory, and no event comes that late",
+    "coverage:_Reader._tells_others:ret:return []#1":
+        "the only caller asks whether it is true, and None is not",
     "coverage:_rest:cmp:at < a#1":
         "it adds a moment in the year 1, and a moment has no length",
     "coverage:_rest:cmp:at < LAST#1":

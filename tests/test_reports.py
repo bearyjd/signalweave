@@ -411,6 +411,18 @@ def test_a_visit_over_midnight_is_one_of_each_day_and_one_of_the_week(site, firs
     assert [told[r["period"]] for r in weeks if r["zone"] is None] == want
 
 
+def test_a_visit_is_one_of_its_week_also_if_its_events_come_a_day_late():
+    """The events come in the order of time but for about a day: this one is a day and some seconds behind."""
+    def car(when, track):
+        return {"node_id": "n1", "event_id": track, "event_type": "vision.vehicle.entered", "timestamp": stamp(when),
+                "metadata": {"track_id": track}}
+    again = Counter()
+    second = 1 / 3600
+    late = [car(DAY - 0.1, "t1"), car(3 * DAY + second, "t2"), car(2 * DAY - second, "t1")]
+    assert visits_by_day(late, UTC, again) == {(str(day(n)), None, "vehicle"): 1 for n in (0, 1, 3)}
+    assert again == {(str(day(1)), None, "vehicle"): 1}
+
+
 def test_visits_of_a_simulator_that_was_restarted_do_not_run_together_in_the_week():
     events, monday = [], datetime(2026, 11, 30, tzinfo=UTC)
     for n in (1, 2):  # Tuesday and Wednesday, each with a simulator that has just started

@@ -20,11 +20,16 @@ from signalweave_analytics.spans import (
 )
 from signalweave_core import cameras, privacy_surface
 from signalweave_core.alertrules import AlertRules
+from signalweave_core.arrivals import periods, totals
 from signalweave_core.attention import Attention
+from signalweave_core.coverage import EVERYTHING, Scope, coverage
 from signalweave_core.service import DEFAULT_RETENTION, RetentionPolicy
 from signalweave_events import format_ts
 
 DAY = 24
+BAND = {"band": "ism433", "power_dbm": -50.0, "noise_floor_dbm": -90.0, "occupancy": 0.1}
+SPECTRUM = {"band": "ism433", "bins_dbm": [-90.0, -80.0]}
+TAG, RAIN = {"enrollment_ref": "tablet", "present": True}, {"temp_c": 4.0, "raining": True}
 S, US = timedelta(seconds=1), timedelta(microseconds=1)
 LONG = "a" * 70  # a name may have 128 characters, and the audit log keeps 64 of them
 TWO_DAYS = {"retention": RetentionPolicy({**DEFAULT_RETENTION, "standard": 2})}
@@ -285,6 +290,95 @@ def test_the_days_on_the_list_outlive_the_vehicle_events(short):
     assert short.told(62, 110, viewer_zones=())[1] == (63, 90, "other"), "a viewer's come from the events alone"
 
 
+def test_a_sweep_under_an_earlier_setting_is_remembered_by_a_core_that_is_given_its_retention(tmp_path):
+    """Else the time whose spectra are gone would read as watched, and none as a measurement."""
+    path = str(tmp_path / "core.db")
+    site = Site(db_path=path)
+    site.beats(0, 6 * DAY, sensor="radio")
+    for day in range(6):
+        site.put("rf.spectrum", day * DAY + 1, SPECTRUM, sensor="radio")
+    site.core.set_retention({"short": 1}, at(5 * DAY), "ann")
+    assert site.core.apply_retention(at(5 * DAY)) == 4
+    site.core.set_retention({"short": 7}, at(5 * DAY + 1), "ann")
+    asked = dict(types=("rf.spectrum",), sensors=(("n1", "radio"),))
+    want = [(0, 4 * DAY, "expired"), (4 * DAY, 6 * DAY, "watched")]
+    assert site.told(0, 6 * DAY, **asked) == want
+    site.core.close()
+    given = Site(db_path=path, retention=RetentionPolicy(dict(DEFAULT_RETENTION)))
+    assert given.told(0, 6 * DAY, **asked) == want
+    given.core.close()
+
+
+def test_what_several_figures_need_is_known_only_from_the_latest_of_their_limits(site):
+    """As for alert rules about vehicles, which are kept for 90 days, and about devices, which are kept for 7."""
+    now = 100 * DAY
+    site.beats(0, now, every=10 * M)
+    site.describe(0)
+    site.look(now)
+    cars, tags = Scope(("vision.vehicle.entered",)), Scope(("presence.enrolled_device",), others=True)
+
+    def ask(since, *scopes):
+        return coverage(site.core, at(since), at(now), at(now), *scopes)
+    for scopes in ((cars, tags), (tags, cars)):
+        got = ask(0, *scopes)
+        assert got.known_from == got.counted_from == at(93 * DAY)
+        got = ask(50 * DAY, *scopes)  # the vehicles are known for all of it
+        assert got.known_from == got.counted_from == at(93 * DAY)
+        assert got.as_json()["known_from"] == stamp(93 * DAY)
+        assert ask(95 * DAY, *scopes).known_from is None
+    assert ask(0, cars).known_from == at(10 * DAY)
+
+
+def test_a_device_that_now_sends_something_else_still_sent_what_is_kept_for_a_week(site):
+    """So a list of everything from before that week is not whole, though the newest thing it sent is kept longer."""
+    site.running(10 * DAY)
+    site.beats(0, 10 * DAY, sensor="hub")
+    site.put("presence.enrolled_device", 9 * DAY, TAG, sensor="hub")
+    site.put("weather.observation", 9 * DAY + 1, RAIN, sensor="hub")
+    kw = dict(types=EVERYTHING, others=True)
+    assert site.told(0, 10 * DAY, **kw) == [(0, 3 * DAY, "expired"), (3 * DAY, 10 * DAY, "watched")]
+
+
+def test_a_camera_that_was_there_for_a_moment_only_does_not_cut_what_is_known(site):
+    """Heard once by mistake and removed, and installed for good within the last week: of the time in which it was
+    there everything is still stored, also the devices, which are kept for a week."""
+    site.beats(0, 20 * DAY)
+    site.describe(0)
+    site.health(DAY, sensor="yard")
+    site.describe(DAY, sensor="yard")
+    site.look(DAY + 1)
+    cameras.remove(site.core, "n1", "yard", None, at(DAY + 1), "ann")
+    site.beats(15 * DAY, 20 * DAY, sensor="yard")
+    site.describe(15 * DAY, sensor="yard")
+    site.put("presence.enrolled_device", 16 * DAY, TAG, sensor="yard")
+    site.look(20 * DAY)
+    assert listed(site, "yard")["expected"] == [[stamp(DAY), stamp(DAY)], [stamp(15 * DAY), None]]
+    got = site.ask(0, 20 * DAY, types=EVERYTHING, others=True)
+    assert got.known_from is None and told(got.site) == [(0, 20 * DAY, "watched")]
+
+
+def test_a_period_at_either_end_of_time_is_answered_from_thirty_days_within(site):
+    """A year of 1 or 9999 is a typing mistake, not a reason to fail: the answer says from when on it is."""
+    first, last = (t.replace(tzinfo=timezone.utc) for t in (datetime.min, datetime.max))
+    site.running(5)
+    for since, answered in ((first, first + 30 * D), (last, last - 30 * D)):
+        assert site.ask(since, last, 5).as_json()["since"] == format_ts(answered)
+
+
+def test_a_motion_detector_of_which_nothing_is_left_does_not_stop_a_report(short):
+    """Its reports have expired and it stays on the list: what it also could tell cannot be looked up any more."""
+    short.beats(0, 5)
+    short.describe(0, "Porch", vehicles=False)
+    short.look(5)
+    short.core.apply_retention(at(20 * DAY))
+    assert short.core._sensors() == []
+    since = T0.date()
+    for zones in (None, ()):
+        rows = totals(short.core, periods(since, since + 2 * D, "day", at(20 * DAY), timezone.utc), at(20 * DAY),
+                      timezone.utc, False, zones)
+        assert {(r["vehicles"], r["people"], r["watched_s"]) for r in rows} == {(None, None, 0)}
+
+
 # -- what a viewer is told ------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("described", [None, 3])
 def test_a_viewer_can_ask_when_nothing_of_a_camera_is_left(short, described):
@@ -295,6 +389,57 @@ def test_a_viewer_can_ask_when_nothing_of_a_camera_is_left(short, described):
     short.core.apply_retention(at(200))
     assert short.core._sensors() == []
     assert short.told(0, 200, viewer_zones=()) == [(0, 200, "not_shown")]
+
+
+def test_a_failed_camera_is_not_hidden_from_a_viewer_by_a_simulated_one_of_the_same_zone(site):
+    """Real and simulated data together, as in a list without a filter: while the real camera has failed nobody
+    watches the zone, so that nothing was seen there is no measurement."""
+    site.beats(0, 10)
+    site.describe(0, "Drive")
+    site.health(10.05, "failed")
+    site.describe(19, "Drive")
+    site.running(20, "Drive", sensor="demo", synthetic=True)
+    site.describe(19, "Drive", sensor="demo", synthetic=True)
+    site.look(20)
+    both = tuple(("n1", sensor, "Drive") for sensor in ("demo", "porch"))
+    assert set(both) == AlertRules(site.core).zones_shown(at(20))
+    for zones in (None, both):
+        whole = site.ask(0, 20, viewer_zones=zones)
+        asked = site.ask(0, 20, zone="Drive", viewer_zones=zones)
+        for stretches in (asked.site, whole.of_zone("Drive")):
+            assert told(stretches) == [(0, 10.05, "watched"), (10.05, 20, "failed")]
+            assert over(stretches, [("all", at(0), at(20))])["all"].some == 10.05 * H
+        assert set(asked.sensors) == {("n1", "porch")}
+
+
+def test_a_simulated_camera_stands_in_for_a_viewer_only_in_a_zone_that_no_real_one_shows_them(site):
+    site.running(20, "Drive")
+    site.running(12, "Drive", "Garden", sensor="demo", synthetic=True)
+    site.look(20)
+    zones = (("n1", "porch", "Drive"), ("n1", "demo", "Drive"), ("n1", "demo", "Garden"))
+    for shown in (None, zones):
+        got = site.ask(0, 20, viewer_zones=shown)
+        assert told(got.of_zone("Drive")) == [(0, 20, "watched")], "that the simulated one is silent changes nothing"
+        assert told(got.of_zone("Garden")) == [(0, 12, "watched"), (12, 20, "not_heard")]
+
+
+def test_a_list_of_presence_is_about_its_devices_for_an_operator_and_about_nothing_for_a_viewer(site):
+    site.beats(0, 5, sensor="hub")
+    site.beats(6, 20, sensor="hub")
+    site.put("presence.enrolled_device", 1, TAG, sensor="hub")
+    kw = dict(types=("presence.enrolled_device",), others=True)
+    assert site.told(0, 20, **kw) == [(0, 5, "watched"), (5, 6, "silent"), (6, 20, "watched")]
+    assert site.told(0, 20, viewer_zones=(), **kw) == [(0, 20, "no_camera")]
+
+
+def test_a_sensor_that_may_be_a_camera_makes_a_list_of_everything_uncertain(site):
+    """It has not said what it is, so that it reports does not show that anything was watched."""
+    site.beats(0, 20, sensor="thing")
+    site.look(20)
+    assert listed(site, "thing")["kind"] == "unknown"
+    for zones in (None, ()):
+        why = "not_recorded" if zones is None else "other"
+        assert site.told(0, 20, types=EVERYTHING, others=True, viewer_zones=zones) == [(0, 20, why)]
 
 
 def test_which_camera_named_a_zone_earlier_is_not_told_by_its_gaps():
@@ -542,6 +687,20 @@ def test_what_the_lab_lets_through_neither_stops_the_list_nor_makes_a_zone():
     with site.core.db:
         site.core.db.execute(site.core.storage.upsert_setting_sql, ("consents", consents))
     assert {g.sensors for g in site.ask(0, 2).gaps if g.reason == "refused"} == {(("n1", "roof/a-cam"),)}
+    site.core.close()
+
+
+def test_a_camera_or_zone_with_a_long_name_is_found_by_its_whole_name():
+    """The list and the log keep 64 characters. A real sensor and node may have that long a name, and in the lab the
+    zone of a simulated camera."""
+    site = Site(profile="lab")
+    site.running(20, sensor=LONG, node=LONG)
+    site.running(20, LONG, sensor="demo", synthetic=True)
+    site.look(20)
+    got = site.ask(0, 20, node=LONG, sensor=LONG)
+    assert told(got.site) == [(0, 20, "watched")] and set(got.sensors) == {(LONG[:64], LONG[:64])}
+    assert told(site.ask(0, 20).of_zone(LONG)) == [(0, 20, "watched")]
+    assert told(site.ask(0, 20, synthetic=True).of_zone(LONG)) == [(0, 20, "watched")]
     site.core.close()
 
 
