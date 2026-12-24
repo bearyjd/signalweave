@@ -129,7 +129,7 @@ TARGETS: dict[str, Target] = {
                            ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
-                   ("tests/test_view_frozen.py", "tests/test_view_checks.py")),
+                   ("tests/test_view_rules.py", "tests/test_view_frozen.py", "tests/test_view_checks.py")),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
                           ("tests/test_view_frozen.py", "tests/test_view_checks.py"),
                           ("_new_frozen", "_look", "_new_view", "_view_report", "_look_broke")),
@@ -149,6 +149,50 @@ EQUIVALENT: dict[str, str] = {
         "saves reading the list of cameras",
     "spans:_touching:const:1#1":
         "looks at one stretch more, which ended before",
+    "view:_Lasting.__init__:const:0.0#1":
+        "`since` is set by the first look at which it is so",
+    "view:_Lasting.__init__:const:0.0#2":
+        "`ended` is set by the first look at which it is no longer so",
+    "view:_Lasting.__init__:const:0#2":
+        "only decides whether `ended` is set, which nobody reads before it was so",
+    "view:match:const:0#1":
+        "more room around it",
+    "view:match:const:8#1":
+        "more room around it",
+    "view:match:const:16#1":
+        "more room around it",
+    "view:match:const:1.0#1":
+        "a shift with so few common cells is left out a line later",
+    "view:match:const:0#3":
+        "a variance under 1 over all cells is a flat outline",
+    "view:match:cmp:both > 0.3 * a_there.sum()#1":
+        "the two differ at one exact number of cells",
+    "view:match:cmp:spread > 1e-06#1":
+        "guards a division by zero",
+    "view:match:const:1e-06#1":
+        "guards a division by zero",
+    "view:match:const:1e-06#2":
+        "guards a division by zero",
+    "view:View._begin:const:0#2":
+        "the first shift is at least 3 cells away from either",
+    "view:View._begin:const:0#3":
+        "the first shift is at least 3 cells away from either",
+    "view:View._begin:const:0.0#3":
+        "set by the first minute that does not match",
+    "view:View._draw:guard:if keep is self._drawn:     return#1":
+        "saves drawing the same again",
+    "view:View._judge:swap:self._moved.step(False, now)#1":
+        "neither looks at the other",
+    "view:View._outline:const:1e-06#1":
+        "guards a division by zero",
+    "view:View._outline:const:1e-06#2":
+        "guards a division by zero",
+    "view_coverage:_Reader._views_taken:cmp:self.since <= r.stamp < self.until#2":
+        "`add` leaves out what is not in the period",
+    "view:View._judge:const:1.0#1":
+        "at no shift it is the same view, however good the match",
+    "view:View._judge:const:1.0#2":
+        "at no shift it is the same view, however good the match",
     "view:Frozen.__init__:const:0#2":
         "new pictures only end a fault, and the repeat before one sets this to 0",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":
