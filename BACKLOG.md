@@ -1002,6 +1002,12 @@
 - [ ] Coverage, page: a sighted keyboard user cannot open a single cell of "Arrivals by hour of week" (the marked corner is explained below the table).
 - [ ] Coverage (ADR-0029): a camera that cannot write its preview picture should not count as a faulty camera; the node should report whether its clock
   is synchronised, and its detector's model, threshold and frame rate.
+- [x] Daily and weekly CSV reports (experimental, ROADMAP item 7): `GET /api/report`, `arrivals.totals`, a card on the Activity view.
+  `tests/test_reports.py` checks that they say what the dashboard says of the same day.
+- [ ] Coverage: a camera only says whether it can tell vehicles. A report goes by what else it sent, so one that tells people but no vehicles (none of ours)
+  reads `motion_only` there until its first person, and always on the dashboard. The node would have to report which kinds its detector can tell.
+- [ ] `/api/summary` reads all camera events of its period into memory (a report reads a day at a time).
+- [ ] Reports: try one with data of a real camera and in the spreadsheet programs people use (some locales expect semicolons, as for the raw export).
 - [x] A camera that keeps sending the same picture reports a fault, and its time counts as not watched (2026-12-24, ADR-0032, roadmap item 5 in part).
   EXPERIMENTAL and off by default (`view_checks = ["frozen"]`). Tested with made-up pictures only.
 - [ ] Frozen picture: measure on a Raspberry Pi with a webcam, by day and by night for a week, whether a good camera ever repeats a picture. Then decide

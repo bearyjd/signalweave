@@ -13,6 +13,7 @@ const svg = (tag, attrs) => {
   return n;
 };
 let me = null, tab = "Overview", timer = null, poll = null;
+let leaving = false;  // from the click on "Sign out" until the sign-in form is up: nothing more is asked for
 let session = 0, shown = 0;  // bumped at each sign-out and each tab shown, so older work can tell it is stale
 
 // Times are shown in the site's time zone, or in UTC if the viewer asks for it (a choice kept in the address).
@@ -39,6 +40,7 @@ function refusal(r, body) {
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
 async function api(path, { as, ...options } = {}) {
+  if (leaving && path !== "/api/logout") throw new SignedOut();
   const mine = session, asked = performance.now();
   try {
     const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
@@ -527,7 +529,7 @@ const simBadge = () => el("span", "SIMULATED", "simbadge");
 const dataCell = (synthetic) => { const td = el("td"); if (synthetic) td.append(simBadge()); else td.textContent = "real"; return td; };
 function markHeadings(root, on) {  // a badge in every card title under root while it shows simulated data
   root.querySelectorAll("h2 .simbadge").forEach((n) => n.remove());
-  if (on) root.querySelectorAll("h2").forEach((h) => h.append(simBadge()));
+  if (on) root.querySelectorAll("h2").forEach((h) => { if (!h.closest(".ownstate")) h.append(simBadge()); });
 }
 
 function drawFirstRun(fr) {
@@ -900,6 +902,7 @@ function bars(node, entries, open, cover) {
 }
 
 async function activity() {
+  reportDates();
   const n = ++activityGen, s = await activityData(), query = `source=${s.source}${zoneArg()}`;
   const [progress, digest] = await Promise.all([api(`/api/progress?days=90&${query}`), api(`/api/digest?${query}`)]);
   if (n !== activityGen) throw new Superseded();  // a newer load owns the page; nothing is drawn before everything is here
@@ -1627,6 +1630,7 @@ function forget(keepAddress) {
   forgetFirstRun();
   forgetPlaces(keepAddress);
   resetAlerts();
+  $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
@@ -1657,6 +1661,7 @@ function forget(keepAddress) {
 // a reload returns to it; whoever signs in as someone else gets another number, and the address is then not followed.
 function showLogin(keepAddress = false) {
   session += 1;
+  leaving = false;
   shown += 1;  // a view still loading must not start its refresh timer
   clearInterval(timer);
   clearTimeout(poll);
@@ -1690,7 +1695,10 @@ $("#login").onsubmit = async (ev) => {
   finally { button.disabled = false; }
 };
 $("#logout").onclick = async () => {
+  if (leaving) return;
   let failed = false;
+  leaving = true;
+  session += 1;  // from here on nothing that is still under way is shown or saved: the next person may be at the screen
   try {
     // the time limit is for a server that never answers: the page must not stay filled while it hangs
     await api("/api/logout", { method: "POST", signal: AbortSignal.timeout(10000) });
@@ -1780,6 +1788,34 @@ async function range() {
   const { since, until } = await instants(f.since.value, f.until.value);
   return { since, until };
 }
+function keep(file, name) {
+  const a = el("a"), url = URL.createObjectURL(file);
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return name;
+}
+// The report. Until a person picks a date it is for the last 7 days, or the last 4 weeks, that are over.
+let reportPicked = false;
+function reportDates() {
+  const f = $("#reportform");
+  if (!reportPicked) [f.since.value, f.until.value] = reportRange(dayIn(serverNow(), shownZone()), f.by.value);
+}
+$("#reportform").onchange = (ev) => { if (ev.target.type === "date") reportPicked = true; else reportDates(); };
+$("#reportform").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const mine = session, f = ev.target, msg = $("#reportmsg"), button = f.querySelector("button"), q = new URLSearchParams(new FormData(f));
+  const kind = f.by.value === "week" ? "weekly" : "daily";
+  button.disabled = true;
+  msg.textContent = "Making the report…";
+  try {
+    const file = await api(`/api/report?${q}${zoneArg()}`, { as: "blob" });
+    const periods = (await file.text()).trim().split("\n").slice(1).map((row) => row.split(",", 1)[0]);
+    if (mine !== session) return;
+    msg.textContent = !periods.length ? "No file was saved: none of these days has begun yet."
+      : `Saved ${keep(file, `signalweave-${kind}-${periods[0]}-to-${periods.at(-1)}.csv`)}. The columns state and reasons say when nobody was watching.`;
+  } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `The report failed, no file was saved: ${e.message}.`; }
+  finally { if (mine === session) button.disabled = false; }  // else it is the next user's
+};
 // An export is fetched and then saved, so a refusal or a break half-way is shown here and the page stays.
 // `cover`: the file begins with rows that say when nobody was watching.
 async function save(query, format, name, msg, buttons, cover) {
@@ -1788,11 +1824,9 @@ async function save(query, format, name, msg, buttons, cover) {
   msg.textContent = "Exporting…";
   try {
     const file = await api(`/api/export?${query}&format=${format}${zoneArg()}${cover ? "&coverage=rows" : ""}`, { as: "blob" });
-    const url = URL.createObjectURL(file);
-    const a = el("a"); a.href = url; a.download = `${name}.${format}`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    const saved = keep(file, `${name}.${format}`);
     const { events, rows } = await countRows(file, format), many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-    if (mine === session) msg.textContent = `Exported to ${a.download}: ${many(events, "event")}${rows ? `, after ${many(rows, "row")} that say${rows === 1 ? "s" : ""} when nobody was watching` : ""}.`;
+    if (mine === session) msg.textContent = `Exported to ${saved}: ${many(events, "event")}${rows ? `, after ${many(rows, "row")} that say${rows === 1 ? "s" : ""} when nobody was watching` : ""}.`;
   } catch (e) { if (!(e instanceof SignedOut) && mine === session) msg.textContent = `The export failed, no file was saved: ${e.message}.`; }
   finally { buttons.forEach((b) => { b.disabled = false; }); }
 }

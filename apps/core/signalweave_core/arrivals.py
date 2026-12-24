@@ -1,14 +1,17 @@
 """The arrivals of a period, day by day, with what was watched of it (ADR-0029). The summary, the digest, the learning
 progress and the drift check, on the dashboard and for Home Assistant, all begin here, so that they leave out the same
-days."""
+days. `totals` counts the same way for the reports."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
-from typing import Any
+from typing import Any, NamedTuple
 
-from signalweave_analytics import arrivals_by_day
-from signalweave_analytics.spans import Spans, Times, day_periods, hours_of_week, over
+from signalweave_analytics import arrivals_by_day, local_midnight, visits_by_day
+from signalweave_analytics.metrics import KINDS, week_of
+from signalweave_analytics.spans import GAP, Spans, Times, day_periods, hours_of_week, over, reasons_in
 from signalweave_events import format_ts, parse_ts
 
 from .coverage import Coverage, Scope, coverage
@@ -60,8 +63,7 @@ def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
     weeks: dict[str, date] = {}
     for day in a.daily:
         monday = date.fromisoformat(day) - timedelta(days=date.fromisoformat(day).weekday())
-        year, week, _ = monday.isocalendar()
-        weeks.setdefault(f"{year}-W{week:02d}", monday)
+        weeks.setdefault(week_of(monday), monday)
     return {
         **cov.as_json(), "days": by(days),
         "weeks": by([(key, *_week(monday, tz)) for key, monday in weeks.items()]),
@@ -74,3 +76,88 @@ def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
 def _week(monday: date, tz: tzinfo) -> tuple[datetime, datetime]:
     first, last = day_periods([monday.isoformat(), (monday + timedelta(days=6)).isoformat()], tz)
     return first[1], last[2]
+
+
+# -- reports ----------------------------------------------------------------------------------------------
+DAY = timedelta(days=1)
+COUNTS = {"vehicles": "vehicle", "people": "person", "animals": "animal", "packages": "package"}
+
+
+class Period(NamedTuple):
+    name: str  # as the summary names its days and weeks
+    start: datetime
+    end: datetime
+    days: tuple[date, ...]
+
+
+def periods(since: date, until: date, by: str, now: datetime, tz: tzinfo) -> list[Period]:
+    """The local days from `since` up to `until`, which is not among them, or (`by` "week") every ISO week they touch,
+    always whole. Those that have not begun are left out."""
+    out: list[Period] = []
+    first = since - since.weekday() * DAY if by == "week" else since
+    while first < until:
+        days = tuple(first + n * DAY for n in range(7 if by == "week" else 1))
+        start, end = _week(first, tz) if by == "week" else day_periods([first.isoformat()], tz)[0][1:]
+        if start >= now:
+            break
+        out.append(Period(week_of(first) if by == "week" else first.isoformat(), start, end, days))
+        first = days[-1] + DAY
+    return out
+
+
+def _in_parts(core: CoreService, since: datetime, until: datetime, synthetic: bool, viewer_zones) -> Iterator[dict]:
+    """What the cameras saw, a day at a time: a year of it need not fit into memory."""
+    while since < until:
+        end = min(since + DAY, until)
+        for kind in (*(f"vision.{kind}.entered" for kind in KINDS), "vision.person.detected"):
+            yield from core.events(kind, since=format_ts(since), until=format_ts(end), synthetic=synthetic,
+                                   zones=viewer_zones)
+        since = end
+
+
+def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, synthetic: bool,
+           viewer_zones: tuple[tuple[str, str, str], ...] | None = None) -> list[dict[str, Any]]:
+    """The visits in each period, one row for the site and one for each zone, with what was watched of it. A count that
+    is not known is None: nothing was counted, and nobody is known to have been watching. Any other is what was counted,
+    so in a period that was only partly watched the real number may be higher."""
+    if not asked:
+        return []
+    with core.snapshot():
+        # from the first instant of the first date to the last of the last one, also where midnight comes twice
+        since = local_midnight(asked[0].days[0], tz, until=True)
+        # but nothing of tomorrow, which a clock that is fast may name, as on the dashboard
+        until = local_midnight(min(asked[-1].days[-1], now.astimezone(tz).date()) + DAY, tz)
+        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones, any_kind=True)
+        cov = coverage(core, since, until, now, scope)
+        # a 0 is one for vehicles only while a camera that can tell them watched
+        cars = coverage(core, since, until, now, replace(scope, any_kind=False)) if cov.no_vehicles else cov
+        again: Counter[tuple[str, str | None, str]] = Counter()
+        visits = visits_by_day(_in_parts(core, cov.counted_from, until, synthetic, viewer_zones), tz, again)
+    spans = [(p.name, p.start, p.end) for p in asked]
+    areas = []
+    for zone in (None, *sorted({*cov.to_list, *(zone for _, zone, _ in visits if zone)})):
+        site = cov.site if zone is None else cov.of_zone(zone)
+        areas.append((zone, over(site, spans), reasons_in(site, spans), cov.pending_in(zone),
+                      over(cars.site if zone is None else cars.of_zone(zone), spans)))
+    out = []
+    for p in asked:
+        changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]
+        for zone, times, reasons, pending, of_cars in areas:
+            lasted, why = times[p.name].seconds(), reasons[p.name]
+            # a visit is one of each day on which it was seen, but one of the week
+            counts = {column: sum(visits[day.isoformat(), zone, kind] for day in p.days)
+                      - (again[p.name, zone, kind] if len(p.days) > 1 else 0)
+                      for column, kind in COUNTS.items()}
+            out.append({
+                "period": p.name, "starts": p.start.astimezone(tz).isoformat(" ", "seconds"),
+                "ends": p.end.astimezone(tz).isoformat(" ", "seconds"), "timezone": str(tz), "ended": p.end <= now,
+                "area": "site" if zone is None else "zone", "zone": zone, "data": "simulated" if synthetic else "real",
+                **{column: n if n or (of_cars if column == "vehicles" else times)[p.name].seconds()["some_s"] else None
+                   for column, n in counts.items()},
+                "state": times[p.name].state, **lasted, "reasons": sorted(why),
+                "setup_changes": sorted({c["what"] for c in changes if zone in (None, c["zone"])}),
+                # what a node saw in the last minutes, or while it was not heard, may still come
+                # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
+                "may_change": now - p.end < GAP or "not_heard" in why or pending.hits(p.start, p.end),
+                "figures": "all" if viewer_zones is None else "limited"})
+    return out
