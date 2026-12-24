@@ -132,8 +132,9 @@ def test_history_counts_and_pages_without_them(masked):
 
 
 @pytest.mark.parametrize("order", ["asc", "desc"])
-def test_a_hidden_zone_is_answered_as_an_unknown_one(masked, order):
+def test_a_hidden_zone_is_answered_as_an_unknown_one(masked, order, monkeypatch):
     viewer = masked.client("viewer")
+    stop_clock(monkeypatch, masked.now)  # the answers say up to when they are
 
     def ask(**kw):
         r = viewer.get("/api/history", params=masked.range(order=order, **kw))

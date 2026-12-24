@@ -295,9 +295,12 @@ def test_prometheus_lines_are_well_formed_and_labels_come_from_closed_sets():
     assert r.status_code == 200
     closed = {"event_type": set(P.EVENT_TYPES), "source": {"real", "simulated"},
               "cause": P.ATTENTION_CAUSES | P.ADVISORY_CAUSES,
-              "state": {"attention", "advisory", "checking", "ignored", "clear"},
+              "state": {"attention", "advisory", "checking", "ignored", "clear", "watched", "not_watched", "unknown"},
               "version": {"unknown"}}  # fixed when the image is built; nothing a node or a person sends reaches it
     for line in r.text.splitlines():
+        if line.startswith("#"):
+            assert re.fullmatch(r"# HELP signalweave_[a-z_]+ [A-Za-z0-9 .,:]+", line), line  # fixed words
+            continue
         m = PROM.match(line)
         assert m, f"not a metric line: {line!r}"
         for name, value in LABEL_PAIR.findall(m.group(2) or ""):
@@ -323,7 +326,9 @@ def test_home_assistant_states_carry_counts_and_enrolment_labels_only():
     for topic, payload in msgs:
         assert topic.startswith(("homeassistant/", homeassistant.PREFIX))
         if topic.startswith(homeassistant.PREFIX) and "/presence/" not in topic:
-            assert re.fullmatch(r"\d+|ON|OFF|real|mixed|simulated only|none", payload), (topic, payload)
+            words = {"arrivals_today": "None", "arrivals_coverage": "watched|partly|not_watched|unknown"}
+            more = words.get(topic.rsplit("/", 1)[-1], "none")
+            assert re.fullmatch(rf"\d+|ON|OFF|real|mixed|simulated only|none|{more}", payload), (topic, payload)
     assert not P.IDENTIFIER_RE.search(blob)
     core.close()
 

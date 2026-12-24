@@ -588,6 +588,17 @@ def test_a_camera_added_yesterday_does_not_spoil_last_week_and_a_removed_one_not
     assert told(got.site) == [(0, 90, "watched")] and got.changes[0]["what"] == "removed"
 
 
+@pytest.mark.parametrize("viewer", [None, ()])
+def test_a_camera_that_comes_back_does_not_report_for_the_first_time(site, viewer):
+    site.running(24)
+    cameras.remove(site.core, "n1", "porch", None, at(48), "ann")
+    site.beats(96, 97)
+    site.describe(96)
+    site.look(97)
+    for since, what in ((0, ["returned", "removed", "first_report"]), (90, ["returned"])):
+        assert [c["what"] for c in site.ask(since, 97, viewer_zones=viewer).changes] == what
+
+
 def test_without_a_list_or_a_camera_nothing_is_known(site):
     assert site.told(0, 5) == [(0, 5, "not_recorded")]
     site.look(5)

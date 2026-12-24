@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Hashable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from typing import Any, NamedTuple
@@ -40,7 +40,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES, redact
 
 from . import cameras, storagewatch
-from .cameras import LIVE, named
+from .cameras import LIVE, OPERATING, named
 from .problems import readable_from
 from .service import RETENTION_CAP, CoreService, _in_zones, sort_key
 
@@ -52,6 +52,18 @@ DUE = timedelta(hours=1)  # a sensor describes itself this often
 STRONG = ("expired", "deleted", "refused", "clock")  # these come before every other reason
 FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown")
 VEHICLE = ("vision.vehicle.entered", "vision.vehicle.exited")
+# what a list of all events holds, without what a node says of its settings, which nobody counts
+LISTED = ("audit.", "contact.", "gps.", "sensor.health", "vision.", "weather.")
+SOON_GONE = ("presence.", "rf.", "wireless.")  # the same, of which some is kept for days only
+
+
+def everything(core: CoreService, zones: tuple[tuple[str, str, str], ...] | None) -> tuple[str, ...]:
+    """The types of a list that is not limited to some. It is known only for as long as all in it are kept, so what is
+    kept for days counts only where there is any."""
+    only, names = _in_zones(zones)
+    return LISTED + tuple(kind for kind in SOON_GONE if core.db.execute(
+        f"SELECT 1 FROM events WHERE event_type>=? AND event_type<?{only} LIMIT 1",
+        (kind, f"{kind[:-1]}/", *names)).fetchone())
 
 
 @dataclass(frozen=True)
@@ -59,6 +71,9 @@ class Scope:
     """What a figure is made of."""
     types: tuple[str, ...]  # event types, or prefixes of them, that are counted
     sensors: tuple[Key, ...] | None = None  # (node, sensor), such as radios; None: the cameras
+    others: bool = False  # with `sensors` None, for a list of events: whatever sends such events, not only cameras
+    node: str | None = None  # of those only the ones of this node
+    sensor: str | None = None  # and with this name
     zone: str | None = None
     synthetic: bool | None = None  # only simulated, only real, or both
     viewer_zones: tuple[tuple[str, str, str], ...] | None = None  # as `allowed()` has them; None: operator or admin
@@ -135,7 +150,9 @@ def _read_log(core: CoreService, types: tuple[str, ...], viewer: bool) -> _Log:
             else:
                 reached = counted(prefix) or any(t.startswith(prefix) for t in types)
             if (d["removed"] or viewer) and (health or reached):
-                out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]), parse_ts(d["until"]), health=health,
+                # a record without its range may have been any
+                out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]) if "since" in d else FIRST,
+                                            parse_ts(d["until"]) if "until" in d else LAST, health=health,
                                             simulated=bool(d.get("simulated_only"))))
         elif kind == "privacy.forgotten":
             if d["removed"] or viewer:
@@ -358,15 +375,23 @@ class Coverage:
 def coverage(core: CoreService, since: datetime, until: datetime, now: datetime, scope: Scope) -> Coverage:
     """See the module. `now` is the time that the counts go by. Call it within `core.snapshot()` together with the
     counts it is for, or a backlog that lands in between makes time watched whose events were not counted."""
+    since = min(max(since, FIRST + 30 * DAY), LAST - 30 * DAY)  # so that a little can be added to any time
     with core.snapshot():
         return _Reader(core, since, max(since, min(until, now)), now, scope).read()
 
 
 class _Reader:
     def __init__(self, core: CoreService, since: datetime, until: datetime, now: datetime, scope: Scope):
-        self.core, self.since, self.until, self.now, self.scope = core, since, until, now, scope
         self.viewer = scope.viewer_zones is not None
-        self.names: dict[Key, Key] = {named(*pair): pair for pair in core._sensors()}
+        if self.viewer:  # that there are such events is not for a viewer
+            scope = replace(scope, types=tuple(t for t in scope.types if not t.startswith(cameras.OPERATOR_TYPES)))
+        self.core, self.since, self.until, self.now, self.scope = core, since, until, now, scope
+        self.of_cameras = scope.sensors is None and (
+            not scope.others or any(t.startswith(("vision", "sensor", "audit", "node")) for t in scope.types))
+        self.forgotten = core.forgotten_since()
+        # a viewer is told nothing of a forgotten node: it is as if it had never been there
+        self.names: dict[Key, Key] = {named(*pair): pair for pair in core._sensors()
+                                      if not (self.viewer and pair[0] in self.forgotten)}
         self.listed = cameras.load(core)
         self.found: dict[Key, _Sensor] = {}
 
@@ -395,22 +420,59 @@ class _Reader:
                    if not (self.viewer and e["forgotten"])}
         if self.viewer:
             entries = {key: e for key, e in ((key, self._for_viewer(key, e)) for key, e in entries.items()) if e}
-        when = {key: self._expected_in(e) for key, e in entries.items()}
+        found = {key: (e, e["simulated"], self._expected_in(e)) for key, e in entries.items()}
         if self.scope.sensors is None:
-            if self.scope.synthetic is None:  # simulated cameras stand in only while the site has no real one
-                real = Spans(s for key, e in entries.items() if not e["simulated"] for s in when[key].spans)
-                for key, e in entries.items():
-                    if e["simulated"]:
-                        when[key] = Spans(s for a, b in _rest(real).spans for s in when[key].clipped(a, b))
-            wanted = {key: (e, e["simulated"], when[key]) for key, e in entries.items()}
+            wanted = found if self.of_cameras else {}
+            if self.scope.others:
+                wanted = {**wanted, **self._others(entries)}
+            wanted = {key: w for key, w in wanted.items() if self._named_by_filter(key)}
+            if self.scope.synthetic is None:
+                # simulated cameras stand in only while there is no real one, other sensors only while nothing is real
+                real = [(e, when) for e, simulated, when in wanted.values() if not simulated]
+                free = {cams: _rest(Spans(s for e, when in real if e or not cams for s in when.spans))
+                        for cams in (True, False)}
+                wanted = {key: (e, simulated, Spans(s for a, b in free[bool(e)].spans for s in when.clipped(a, b))
+                                if simulated else when) for key, (e, simulated, when) in wanted.items()}
         else:
             wanted = {}
             for key in {named(*pair) for pair in self.scope.sensors}:
-                if key in entries:
-                    wanted[key] = entries[key], entries[key]["simulated"], when[key]
-                elif not any(key == (e["node"], e["sensor"]) for e in (self.listed or {"cameras": []})["cameras"]):
-                    wanted[key] = None, *self._unlisted(key)
+                if key in found:
+                    wanted[key] = found[key]
+                elif unlisted := self._unlisted(key):
+                    wanted[key] = None, *unlisted
+                elif not self.viewer:  # nothing was ever heard; a viewer's may be of a forgotten node
+                    wanted[key] = None, bool(self.scope.synthetic), Spans([(FIRST, LAST)])
         return {key: w for key, w in wanted.items() if self.scope.synthetic in (None, w[1])}
+
+    def _named_by_filter(self, key: Key) -> bool:
+        return all(want is None or redact(want)[:64] == name
+                   for want, name in zip((self.scope.node, self.scope.sensor), key, strict=True))
+
+    def _others(self, entries: dict[Key, dict]) -> dict[Key, tuple[None, bool, Spans]]:
+        """The sensors on no list that report their health and send what is counted, by the newest thing they sent.
+        What is said of a refusal is nothing they sent, but a sensor of which something counted was refused sends it."""
+        families = {t.split(".")[0] for t in self.scope.types}
+        only, names = _in_zones(self.scope.viewer_zones)
+        marks = ", ".join("?" * len(OPERATING))
+        near = None
+        if self.scope.zone is not None:
+            near = {named(*pair) for pair in self.core.db.execute(
+                "SELECT DISTINCT node_id, sensor_id FROM events WHERE event_type>='contact.' AND event_type<'contact/'"
+                f" AND zone=?{only}", (self.scope.zone, *names))}
+        out: dict[Key, tuple[None, bool, Spans]] = {}
+        for key, pair in self.names.items():
+            if key in entries or near is not None and key not in near or not self._named_by_filter(key):
+                continue
+            if not families & {"sensor", "audit", "node"} and key not in self.log.refused:  # else it does
+                newest = self.core.db.execute(
+                    f"SELECT event_type FROM events WHERE node_id=? AND sensor_id=? AND event_type NOT IN ({marks}) "
+                    f"AND NOT (event_type>='audit.' AND event_type<'audit/'){only} ORDER BY rowid DESC LIMIT 1",
+                    (*pair, *OPERATING, *names)).fetchone()
+                if not newest or newest[0].split(".")[0] not in families:
+                    continue
+            if unlisted := self._unlisted(key):
+                out[key] = None, *unlisted
+        return out
 
     def _for_viewer(self, key: Key, entry: dict) -> dict | None:
         """The list may know that it is a camera only from an event that the viewer is not shown."""
@@ -425,15 +487,17 @@ class _Reader:
         away = entry["away"] if self.viewer else []
         return Spans((parse_ts(a), parse_ts(b) if b else LAST) for a, b in [*entry["expected"], *away])
 
-    def _unlisted(self, key: Key) -> tuple[bool, Spans]:
-        """A sensor that is no camera is on no list: it is expected from the first report that is stored."""
+    def _unlisted(self, key: Key) -> tuple[bool, Spans] | None:
+        """A sensor that is no camera is on no list: it is expected from the first report that is stored, until its node
+        is forgotten. None if there is no report."""
         row = key in self.names and self.core.db.execute(
             "SELECT ts, synthetic FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
             "ORDER BY ts LIMIT 1", self.names[key]).fetchone()
         if not row:
-            return bool(self.scope.synthetic), Spans([(FIRST, LAST)])
+            return None
         first = parse_ts(row[0])
-        return bool(row[1]), Spans([(first if first > self.health_from + GAP else FIRST, LAST)])
+        return bool(row[1]), Spans([(first if first > self.health_from + GAP else FIRST,
+                                     self.forgotten.get(self.names[key][0], LAST))])
 
     def _sensor(self, key: Key, entry: dict | None, simulated: bool, expected: Spans) -> _Sensor:
         reports = self.core.health_reports(*self.names[key], self.since, self.until, synthetic=simulated) \
@@ -537,7 +601,7 @@ class _Reader:
                 parts[key] = _within(parts[key], _rest(away))
         parts = {key: stretches for key, stretches in parts.items() if stretches}
         layers: dict[Key | None, Sequence[Stretch]] = dict(parts)
-        if self.scope.sensors is None and (self.listed is None or self.listed["full"]):
+        if self.of_cameras and (self.listed is None or self.listed["full"]):
             why = "other" if self.viewer else "not_recorded"  # there may be cameras that are not on the list
             layers[None] = lay_over([Stretch(self.since, self.until, UNKNOWN, why)], Spans([(FIRST, self.known_from)]),
                                     "expired") if self.since < self.until else []
@@ -603,8 +667,8 @@ class _Reader:
                             "zone": name})
 
         for s in there.values():
-            for start, end in self._expected_in(s.entry).spans if s.entry else ():
-                add(s, format_ts(start), "first_report")
+            for i, (start, end) in enumerate(self._expected_in(s.entry).spans if s.entry else ()):
+                add(s, format_ts(start), "returned" if i else "first_report")
                 if end < LAST:
                     add(s, format_ts(end), "removed")
             for _, _, new in s.history.changes if s.history and not self.viewer else ():

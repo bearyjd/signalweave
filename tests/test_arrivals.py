@@ -221,6 +221,7 @@ def test_the_routes_and_home_assistant_leave_out_the_same_days(served):
     # the period begins in the middle of a day; just after midnight, less than a gap of that day is missing
     cut = [(now - 60 * D).date().isoformat()] if now - midnight >= timedelta(minutes=15) else []
     assert s["incomplete_days"] == [*cut, *lost], "the days after the last event are named too"
+    assert s["weather"]["days_left_out"] == len(s["arrivals_by_day"]) - 1, "without rain no day is compared"
     assert all(s["arrivals_by_day"][day] == 0 for day in lost)
     assert {s["coverage"]["days"][day]["state"] for day in lost} <= {"not_watched", "unknown"}
     assert {x["day"] for x in s["anomalies"] if x["status"] == "suppressed_incomplete_data"} == {*cut, *lost}

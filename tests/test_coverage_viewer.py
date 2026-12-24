@@ -24,7 +24,7 @@ def answer(site, since, until, now=None, zones=None, **kw):
     assert got.zones is None and got.changes_from is None and got.losses == []
     out = got.as_json()
     assert {g["reason"] for g in out["gaps"]} <= SEEN
-    assert {c["what"] for c in out["changes"]} <= {"first_report", "removed"}
+    assert {c["what"] for c in out["changes"]} <= {"first_report", "removed", "returned"}
     return out
 
 
