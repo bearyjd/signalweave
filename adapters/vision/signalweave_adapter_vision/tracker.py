@@ -9,7 +9,7 @@ from datetime import datetime
 from signalweave_sdk import seconds_since
 
 from .detector import Detection
-from .zones import Zone, near, reaches, touches
+from .zones import Zone, near, reaches
 
 LOWEST = 1 - 1e-6  # just above the lower edge of the picture
 
@@ -96,20 +96,17 @@ class Tracker:
         self.hit_period_s = hit_period_s
         self.min_span_s = max(0, min_hits - 1) * hit_period_s * self.SPAN_SLACK
         self.margin = margin
-        self.protected: frozenset[str] = frozenset()  # zones that are not to be reported: the camera sets them
+        # Whether somebody whose feet are cut off is given a zone. Off for a camera with a zone that is not to be
+        # reported (the camera sets it): a guess could tell of somebody in there under the name of the zone beside it.
+        self.guess = True
         self.tracks: list[Track] = []
 
     def _zone_of(self, t: Track) -> str | None:
-        x, y = t.foot
+        x, y = t.foot if self.guess else (t.foot[0], t.box[3])  # without guesses all is as it was before them
         if t.cut:  # the feet are somewhere below: any zone that reaches the last bit above the edge may have them
-            hit = next((i for i, z in enumerate(self.zones) if reaches(z, x, y - self.margin, y)), None)
+            hit = next((i for i, z in enumerate(self.zones) if self.guess and reaches(z, x, y - self.margin, y)), None)
             if hit is not None and not t.guessed and t.seen_in - {self.zones[hit].name}:
                 hit = None  # the feet were seen in another zone: no guess takes the track out of it
-            # A track that was lost begins again and does not know where the feet were seen. So whoever may be in a
-            # protected zone is never guessed into another one, even if that means that somebody is not counted.
-            if hit is not None and self.zones[hit].name not in self.protected and any(
-                    z.name in self.protected and touches(z, t.box, self.margin) for z in self.zones):
-                hit = None
         else:
             hit = next((i for i, z in enumerate(self.zones) if z.contains(x, y)), None)
         # its zone, if the feet are in it or within the margin; several polygons may share the name
@@ -139,14 +136,14 @@ class Tracker:
     def _settled_zone(self, t: Track, now: datetime) -> str | None:
         """The zone to report, after debouncing."""
         certain = self._seen_in(t, now)
-        t.guessed = t.guessed and certain != t.zone
+        t.guessed = self.guess and t.guessed and certain != t.zone
         if t.guessed and certain is not None and t.confirmed:  # the margin holds no guess against what was seen
             t.candidate, t.candidate_hits, t.candidate_since, t.unsure = None, 0, None, False
             return certain
         seen = self._zone_of(t)
         # a track born in a zone is already guarded by min_hits: all its sightings count for the first zone
         first_entry = t.zone is None and t.entered is None and not t.confirmed
-        t.unsure = t.cut or (t.unsure and (first_entry or seen == t.candidate))
+        t.unsure = self.guess and t.cut or (t.unsure and (first_entry or seen == t.candidate))
         if seen == t.zone:
             t.candidate, t.candidate_hits, t.candidate_since = None, 0, None
             return t.zone

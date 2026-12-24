@@ -411,7 +411,9 @@ class CameraAdapter(SensorAdapter):
                 return
             before = {id(t): t.confirmed for t in self.tracker.tracks}
             old = list(self.tracker.tracks)
-            self.tracker.protected = frozenset(self.protected_zones)
+            # not either if nobody has told this camera which zones are protected (an isolated one is not told)
+            self.tracker.guess = "protected_zones" in vars(self) and not any(
+                z.name in self.protected_zones for z in self.tracker.zones)
             transitions = self.tracker.update(detections, when)
             alive = {id(t) for t in self.tracker.tracks}
             self._coverage.observe(

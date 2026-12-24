@@ -1,6 +1,7 @@
 import gc
 import math
 import os
+import random
 import time
 import tracemalloc
 import weakref
@@ -16,7 +17,7 @@ from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.coverage import box_masked, masked
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
 from signalweave_adapter_vision.tracker import Track, Tracker
-from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, parse_zones, touches
+from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, near, parse_zones
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
 
@@ -153,55 +154,74 @@ def test_cut_off_feet_go_into_a_private_zone_listed_first():
     assert zones_of([band, frame], [(0.5, 1.0)] * 4 + [(0.5, 0.99)] * 6) == [("entered", "private")]
 
 
-def _lost_and_found(protected, polygon=None, x=0.25, first=0.94, later=1.0):
-    """Seen in the private zone, away for longer than a track is kept, and then back with the feet cut off."""
+def _seen(guess, *looks, kind="person", polygon=None):
+    """Zones entered by who is seen at (x, low), or not at all (None), once a second."""
     tr, out = Tracker(parse_zones([{"name": "private", "polygon": polygon or _box(0, 0, 0.5, 0.97)},
                                    {"name": "frame", "polygon": _box(0, 0, 1, 1)}])), []
-    tr.protected = frozenset(protected)
-    for i in range(30):
-        low = first if i < 5 else later
-        seen = [] if 5 <= i < 15 else [Detection("person", (x - 0.1, 0.3, x + 0.1, low), 0.9)]
-        out += [(e.action, e.zone) for e in tr.update(seen, at(i))]
-    return out
+    tr.guess = guess
+    for i, look in enumerate(looks):
+        seen = [Detection(kind, (look[0] - 0.1, 0.3, look[0] + 0.1, look[1]), 0.9)] if look else []
+        out += tr.update(seen, at(i))
+    return [e.zone for e in out if e.action == "entered"]
 
 
-def test_who_may_be_in_a_protected_zone_is_never_guessed_into_a_public_one():
-    private, public = [("entered", "private"), ("exited", "private")], ("entered", "frame")
-    assert _lost_and_found({"private"}) == private
-    # seen beside it, and then only the box reaches a little into it: told once, not again when the feet are cut off
-    assert _lost_and_found({"private"}, x=0.59) == [("entered", "frame"), ("exited", "frame")]
-    assert public in _lost_and_found({"private"}, x=0.7)  # wholly beside it
-    assert public in _lost_and_found({"private"}, later=0.99)  # the feet are seen, outside of the zone
-    assert public in _lost_and_found(())  # an ordinary zone, listed first: as for any two zones
-    # wherever the zone is in the box: behind the head, a line across it, all around it
-    for polygon in (_box(0, 0.31, 0.5, 0.35), _box(0, 0.5, 1, 0.5001), _box(0.2, 0.5, 0.21, 0.51), _box(0, 0, 1, 0.97),
-                    [(0, 0), (1, 0.8), (0, 0.9)]):
-        assert public not in _lost_and_found({"private"}, polygon, first=1.0)
-        assert public in _lost_and_found((), polygon, first=1.0) or polygon == _box(0, 0, 1, 0.97)
+def test_without_guesses_nobody_leaves_a_private_zone_because_the_feet_are_cut_off():
+    lost = [(0.25, 0.94)] * 5 + [None] * 10 + [(0.25, 1.0)] * 9
+    margin = [(0.25, y) for y in (1.0, 1.0, 0.96, 0.975, 0.975, 0.975, 0.975)]
+    side = [(0.49, 1.0), (0.49, 1.0), (0.49, 0.95), *[(0.505, 0.95)] * 4]
+    for looks, polygon in ((lost, None), (margin, None), (side, _box(0, 0, 0.5, 1))):
+        assert _seen(False, *looks, polygon=polygon) == ["private"]
+        assert "frame" in _seen(True, *looks, polygon=polygon)
+    assert _seen(False, *[(0.7, 1.0)] * 9) == [] and _seen(False, *[(0.7, 0.99)] * 9) == ["frame"]
 
 
-def test_what_a_box_touches():
-    def meets(polygon, box=(0.4, 0.4, 0.6, 0.6), margin=0.02):
-        return touches(parse_zones([{"name": "z", "polygon": polygon}])[0], box, margin)
+def _rule_before_guesses(tr, t):
+    """The zone of a track up to camera version 0.0.1."""
+    x, y = (t.box[0] + t.box[2]) / 2, t.box[3]
+    hit = next((i for i, z in enumerate(tr.zones) if z.contains(x, y)), None)
+    current = next((i for i, z in enumerate(tr.zones) if z.name == t.zone), None)
+    if current is not None and (hit is None or hit >= current) and near(tr.zones[current], x, y, tr.margin):
+        return t.zone
+    return None if hit is None else tr.zones[hit].name
 
-    assert meets(_box(0, 0, 1, 1)) and meets(_box(0.45, 0.45, 0.5, 0.5)) and meets(_box(0.61, 0.4, 0.9, 0.6))
-    assert not meets([(0.3, 0.45), (0.45, 0.3), (0.3, 0.3)]) and meets([(0.3, 0.6), (0.6, 0.3), (0.3, 0.3)])
-    assert not meets(_box(0.63, 0, 1, 1)) and not meets(_box(0, 0, 1, 0.37)) and not meets(_box(0, 0.63, 1, 1))
-    assert not meets(_box(0, 0, 0.37, 1)) and meets(_box(0, 0, 0.39, 1))
+
+@pytest.mark.parametrize("period", [0, 1.0])
+def test_without_guesses_everything_is_as_before_them(period):
+    r = random.Random(7)
+    for _ in range(400):
+        edge = r.choice([0.9, 0.97, 0.98, 0.985, 0.995, 1.0])  # 0.98: just the margin above the edge
+        zones = parse_zones([{"name": "private", "polygon": _box(0, 0.2, r.choice([0.3, 0.5, 1]), edge)},
+                             {"name": "frame", "polygon": _box(0, r.choice([0, 0.985]), 1, 1)}])
+        r.shuffle(zones)
+        new, old = (Tracker(zones, hit_period_s=period) for _ in range(2))
+        new.guess = False
+        old._zone_of = lambda t, tr=old: _rule_before_guesses(tr, t)
+        old._seen_in = lambda t, now: None
+        people = [[r.uniform(0.2, 0.8), r.uniform(0.93, 1.05), 0.0] for _ in range(r.choice([1, 1, 2]))]
+        for i in range(60):
+            seen = []
+            for p in people:
+                p[0], p[1] = min(0.9, max(0.1, p[0] + r.gauss(0, 0.02))), min(1.1, max(0.8, p[1] + r.gauss(0, 0.015)))
+                p[2] = r.uniform(1, 8) if p[2] <= 0 and r.random() < 0.08 else p[2] - 1
+                if p[2] <= 0:
+                    seen.append(Detection("person", (p[0] - 0.1, 0.3, p[0] + 0.1, min(1.0, p[1])), 0.9))
+            told = [[(e.action, e.zone, e.at, e.dwell_s, e.direction) for e in tr.update(seen, at(i / 2))]
+                    for tr in (new, old)]
+            assert told[0] == told[1]
 
 
-def test_the_camera_tells_its_tracker_which_zones_are_protected():
+@pytest.mark.parametrize("told, guess", [(None, False), ((), True), (("elsewhere",), True), (("private",), False)])
+def test_a_camera_guesses_only_if_it_knows_that_none_of_its_zones_is_protected(told, guess):
     cam = CameraAdapter("cam", "n", {"source": "none.mp4", "zones": [
         {"name": "private", "polygon": _box(0, 0, 0.5, 0.97)}, {"name": "frame", "polygon": _box(0, 0, 1, 1)}]})
-    cam.protected_zones = frozenset({"private"})  # as the node sets it, after the camera was made
-    cam._detector = type("D", (), {"detect": lambda self, frame: [Detection("person", (0.15, 0.3, 0.35, 1.0), 0.9)]})()
+    if told is not None:
+        cam.protected_zones = frozenset(told)  # as the node sets it, after the camera was made
+    # two strips at the sides of somebody who moves, as motion is found, beside a narrow private zone
+    boxes = [Detection("motion", (x, 0.3, x + 0.02, 1.0), 0.9) for x in (0.15, 0.6)]
+    cam._detector = type("D", (), {"detect": lambda self, frame: boxes})()
     for i in range(8):
         cam._process(np.zeros((40, 40, 3), np.uint8), at(i))
-    assert not [e for e in cam._events if e.zone == "frame"]
-    cam.protected_zones = frozenset()
-    for i in range(8, 16):
-        cam._process(np.zeros((40, 40, 3), np.uint8), at(i))
-    assert [e.zone for e in cam._events if e.event_type.endswith("entered")] == ["frame"]
+    assert {e.zone for e in cam._events} == ({"frame"} if guess else set())
 
 
 @pytest.mark.parametrize("low", [0.9, 0.99, 1.0])

@@ -50,28 +50,6 @@ def reaches(zone: Zone, x: float, top: float, bottom: float) -> bool:
         for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1], strict=True))
 
 
-def touches(zone: Zone, box, margin: float) -> bool:
-    """Whether any part of the zone is in the box or within `margin` beside it."""
-    left, top, right, bottom = box[0] - margin, box[1] - margin, box[2] + margin, box[3] + margin
-    if zone.contains((left + right) / 2, (top + bottom) / 2):
-        return True  # also a box that is wholly inside the zone, where no line meets it
-    pts = zone.polygon
-    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1], strict=True):
-        first, last = 0.0, 1.0  # the part of the line that is in the box
-        for start, step, low, high in ((x1, x2 - x1, left, right), (y1, y2 - y1, top, bottom)):
-            if step == 0:
-                if not low <= start <= high:
-                    break
-                continue
-            a, b = sorted(((low - start) / step, (high - start) / step))
-            first, last = max(first, a), min(last, b)
-            if first > last:
-                break
-        else:
-            return True
-    return False
-
-
 def parse_zones(specs: list[dict]) -> list[Zone]:
     zones = []
     for s in specs:

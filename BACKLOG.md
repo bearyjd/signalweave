@@ -1098,6 +1098,7 @@
 ### Feet below the picture (2026-12-24, branch `fix/feet-at-the-edge`)
 - [x] A box that the lower edge of the picture cuts off ends at exactly 1.0, and no zone contained that point: whoever stood close to the camera all the time
   was not counted, also in the zone of the whole picture. The camera's version is 0.0.2, so the dashboard says that counts before and after may differ.
-- [x] Nobody whose box touches a zone of `masked_zones` is guessed into another zone: a person who was lost for a while in such a zone and came back
-  with the feet cut off was reported in the public zone beside it (in about half of 300 made-up runs of a minute; now in none, as before 0.0.2).
+- [x] A camera with a zone of `masked_zones` does not guess: it counts as before 0.0.2. Reviews found ever new ways in which a guess told of somebody in
+  such a zone under the name of the zone beside it (lost for a while and back with the feet cut off, motion at both sides of a body, the margin).
+- [ ] So somebody whose feet are cut off for the whole visit is still not counted by a camera with such a zone.
 - [ ] How often this happened with a real camera is not known. Compare a count check before and after on the Pi.
