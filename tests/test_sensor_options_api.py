@@ -1,16 +1,22 @@
 """Choosing what a sensor is through the API (ADR-0031): who may, the password for a real one, and what is refused."""
 import contextlib
 import json
+import logging
+import re
+import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 from signalweave_api import auth as auth_module
+from signalweave_api import secondstep
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
 from signalweave_core import CoreService
+from signalweave_core import mqtt_ingest as mi
 from signalweave_events import format_ts, make_event
 
 PW, H = "correct horse battery", {"x-signalweave": "1"}
@@ -389,3 +395,208 @@ def test_a_change_that_no_node_would_read_is_refused_and_an_off_goes_past_what_w
     rows = a.get("/api/commands").json()
     assert [c["result"] for c in rows] == ["no_answer"] + ["replaced"] * 5
     assert "switch-off" in rows[1]["result_text"] and not rows[0]["revertable"]
+
+
+# -- with a second step at sign-in (ADR-0034) ---------------------------------------------------------
+class Phone:
+    """An admin with a second step, and the clock of the accounts, which stands still."""
+
+    def __init__(self, app, clock):
+        self.clock, self.page = clock, client(app, "admin")
+        self.key = self.page.post("/api/account/second-step", json={"password": PW}).json()["key"]
+        r = self.page.post("/api/account/second-step/confirm", json={"code": self.code()})
+        assert r.status_code == 200, r.text
+        self.recovery = r.json()["codes"]
+        clock.now += 30
+
+    def code(self, steps=0):
+        secret = secondstep.base64.b32decode(self.key.replace(" ", ""))
+        return secondstep.code_at(secret, int(self.clock.now // 30) + steps)
+
+
+@pytest.fixture
+def phone(app, monkeypatch):
+    clock = SimpleNamespace(now=time.time() // 30 * 30 + 15)
+    for module in (auth_module, secondstep):
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: clock.now))
+    return Phone(app, clock)
+
+
+def codes_left(phone):
+    return phone.page.get("/api/account").json()["codes_left"]
+
+
+def revertable(core, page):
+    """A push whose revert starts a real sensor."""
+    report(core, "front")
+    seq = push(page, options={CAM: "installed"}).json()["seq"]
+    answer(core, seq)
+    report(core)
+    return seq
+
+
+@pytest.mark.parametrize("revert", [False, True])
+def test_with_a_second_step_a_real_sensor_needs_a_code_that_is_right_and_new(revert, core, app, phone):
+    report(core)
+    seq = revertable(core, phone.page) if revert else None
+
+    def start(**given):
+        if revert:
+            return phone.page.post("/api/nodes/porch/settings/revert", json={"seq": seq, **given})
+        return push(phone.page, options={CAM: "front"}, **given)
+    before = len(sent(core))
+    used = phone.code()
+    assert client_with(app, used).status_code == 200  # this code signed somebody in
+    for given in ({}, {"code": phone.code(1)}):  # without the password the code is not even looked at
+        r = start(**given)
+        assert r.status_code == 403 and "need" not in r.json()
+    for code in (None, "", 123456, phone.code(9), used, phone.recovery[0][:-1] + "?"):
+        r = start(password=PW, code=code)
+        assert r.status_code == 403 and r.json()["need"] == "code", (code, r.text)
+        assert not code or str(code) not in r.text
+    assert len(sent(core)) == before and codes_left(phone) == 8
+    assert start(password="wrong", code=phone.code(1)).status_code == 403
+    assert start(password=PW, code=phone.code(1)).status_code == 200, "and the wrong password used no code up"
+    assert len(sent(core)) == before + 1 and sent(core)[-1]["real"] == [CAM]
+
+
+def client_with(app, code):
+    c = TestClient(app, base_url="http://localhost", headers=H)
+    r = c.post("/api/login", json={"username": "admin", "password": PW, "code": code})
+    r.client = c
+    return r
+
+
+def test_a_recovery_code_starts_a_real_sensor_once_and_a_simulated_one_needs_none(core, app, phone):
+    report(core)
+    assert push(phone.page, options={WX: "absent"}).status_code == 200
+    r = push(phone.page, options={CAM: "front"}, password=PW, code=phone.recovery[0])
+    assert r.status_code == 200 and codes_left(phone) == 7
+    answer(core, r.json()["seq"])
+    report(core, "front")
+    r = push(phone.page, options={CAM: "back"}, password=PW, code=phone.recovery[0])
+    assert r.status_code == 403 and r.json()["need"] == "code" and len(sent(core)) == 2
+    assert [d["left"] for _, k, d in core.audit_log() if k == "auth.recovery_used"] == [7]
+
+
+@pytest.mark.parametrize("revert", [False, True])
+def test_what_cannot_be_sent_uses_no_code_up(revert, core, app, phone):
+    report(core)
+    seq = revertable(core, phone.page) if revert else None
+    push(phone.page, adapters={CAM: {"enabled": False}})
+    body = {"password": PW, "code": phone.recovery[0]}
+    before, audited = len(sent(core)), len(core.audit_log(1000))
+    r = (phone.page.post("/api/nodes/porch/settings/revert", json={"seq": seq, **body}) if revert
+         else push(phone.page, options={CAM: "front"}, **body))
+    assert r.status_code == 409 and codes_left(phone) == 8
+    assert len(sent(core)) == before and len(core.audit_log(1000)) == audited
+
+
+def test_a_code_goes_no_further_than_the_check(core, app, phone, tmp_path, monkeypatch, caplog):
+    """Not into the command, the audit log, an error or a log line, nor to the node and its remote.json."""
+    from test_sensor_options import KEY, T0, Real, Rig, config
+    caplog.set_level(logging.DEBUG)
+    known = config._registry()
+    monkeypatch.setattr(config, "_registry", lambda: {**known, "camera": Real, "gpsd": Real})
+    report(core)
+    wrong, good, spare = phone.code(9), phone.code(), phone.recovery[0]
+    answers = [push(phone.page, options={CAM: "front"}, password=PW, code=wrong),
+               push(phone.page, options={CAM: "front"}, password=PW, code=good)]
+    assert [r.status_code for r in answers] == [403, 200]
+    keys, node = tmp_path / "keys", tmp_path / "node"
+    keys.mkdir()
+    node.mkdir()
+    (keys / "porch.key").write_bytes(KEY)
+    rig = Rig(node, clock=int((datetime.now(timezone.utc) - T0).total_seconds()) + 1)
+    rig.tick()
+
+    def deliver():
+        out = []
+        mi.publish_commands(core, keys, lambda _, p: out.append(p), rig.now)
+        assert len(out) == 1
+        rig.t.commands.extend(out)
+        rig.tick()
+        return out
+    on_the_wire = deliver()
+    assert rig.saved["options"][CAM]["name"] == "front" and Real.made, "the real node took it"
+    answer(core, answers[1].json()["seq"])
+    report(core, "front")
+    answers.append(push(phone.page, options={CAM: "back"}, password=PW, code=spare))
+    assert answers[-1].status_code == 200
+    on_the_wire += deliver()
+    assert rig.saved["options"][CAM]["name"] == "back"
+    answers.append(push(phone.page, options={CAM: "front"}, password=PW, code=spare))
+    everything = {
+        "answers": [r.text for r in answers], "wire": [str(p) for p in on_the_wire],
+        "node log": [str(x) for x in rig.t.log],
+        "remote.json": (node / "remote.json").read_text(), "log": caplog.text,
+        "core": [str([tuple(row) for row in core.db.execute(f"SELECT * FROM {t}")]) for t in (
+            "node_commands", "node_command_meta", "audit", "settings", "events")]}
+    secrets = {"password": PW, "wrong code": wrong, "code": good, "recovery": spare, "typed": spare.replace(" ", "")}
+    for name, secret in secrets.items():
+        for place, text in everything.items():
+            # six digits alone may also be part of a time or a number: a code would stand by itself
+            found = re.findall(rf"(?<![0-9.]){secret}(?![0-9])", str(text))
+            assert not found, (name, place)
+    assert not [s for s in sent(core) if set(s) - {"options", "real"}]
+
+
+@pytest.mark.parametrize("when", ["before", "while the password is checked", "after it was checked"])
+def test_a_rule_that_is_raised_stops_an_admin_without_one_who_starts_a_sensor(
+        when, core, app, phone, monkeypatch, tmp_path):
+    report(core)
+    AuthStore(str(tmp_path / "auth.db")).set_user("bob", PW, "admin")
+    bob = TestClient(app, base_url="http://localhost", headers=H)
+    assert bob.post("/api/login", json={"username": "bob", "password": PW}).status_code == 200
+    second, confirm = secondstep.SecondStep(AuthStore(str(tmp_path / "auth.db"))), AuthStore.confirm
+    state = secondstep.SecondStep.state
+
+    def checked(self, name, password, ip):
+        ok = confirm(self, name, password, ip)
+        second.set_rule("admins")
+        return ok
+
+    def looked(self, name):
+        was = state(self, name)
+        second.set_rule("admins")
+        return was
+    if when == "before":
+        second.set_rule("admins")
+    elif when == "after it was checked":
+        monkeypatch.setattr(secondstep.SecondStep, "state", looked)
+    else:
+        monkeypatch.setattr(AuthStore, "confirm", checked)
+    assert push(bob, options={CAM: "front"}, password=PW).status_code == 401 and not sent(core)
+    monkeypatch.undo()
+    assert bob.get("/api/me").status_code == 401 and not sent(core)
+
+
+def test_sign_out_everywhere_with_a_second_step_keeps_it_and_ends_a_set_up_that_was_begun(core, app, phone, tmp_path):
+    there = client_with(app, phone.code()).client
+    begun = there.post("/api/account/second-step", json={"password": PW, "code": phone.code(1)}).json()["key"]
+    assert phone.page.post("/api/logout-everywhere").status_code == 200
+    for c in (there, phone.page):
+        assert c.get("/api/me").status_code == 401
+    phone.clock.now += 60
+    new = secondstep.code_at(secondstep.base64.b32decode(begun.replace(" ", "")), int(phone.clock.now // 30))
+    assert there.post("/api/account/second-step/confirm", json={"code": new}).status_code == 401
+    assert client_with(app, "").json()["need"] == "code" and client_with(app, new).status_code == 401
+    assert client_with(app, phone.code()).status_code == 200, "the phone is as before"
+    second = secondstep.SecondStep(AuthStore(str(tmp_path / "auth.db")))
+    second.tidy()
+    with second.auth._db() as db:
+        assert db.execute("SELECT count(*) FROM stepped").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("how", ["reset", "everywhere"])
+def test_neither_a_reset_nor_sign_out_everywhere_ends_a_token(how, core, app, phone, tmp_path):
+    """Both texts say so."""
+    token = phone.page.post("/api/tokens", json={"name": "tool", "view": "viewer", "events": False, "days": 30,
+                                                 "password": PW, "code": phone.code()}).json()["token"]
+    if how == "reset":
+        assert secondstep.SecondStep(AuthStore(str(tmp_path / "auth.db"))).reset("admin")
+    else:
+        phone.page.post("/api/logout-everywhere")
+    assert phone.page.get("/api/me").status_code == 401
+    tool = TestClient(app, base_url="http://localhost", headers={"authorization": f"Bearer {token}"})
+    assert tool.get("/api/summary").status_code == 200

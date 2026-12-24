@@ -66,7 +66,8 @@ python3 scripts/signalweave_init.py --node porch --timezone Europe/Berlin
 
 The first run downloads and builds the server image, which takes some minutes. At the end it prints the address of the
 dashboard, where the CA certificate is, and the **password of the first admin, once**. Write it down. If you lose it:
-`python3 scripts/signalweave_init.py --reset-admin`.
+`python3 scripts/signalweave_init.py --reset-admin`. If you turned on a second step at sign-in and lost the phone and the recovery codes: the same with
+`--reset-second-step`.
 
 If the computer already has a server image from an earlier try, it is **kept**, even if this folder is newer. The check and
 the install then say `server_image` WARN. For a first install, add `--rebuild` to the command: the image is built anew. A
