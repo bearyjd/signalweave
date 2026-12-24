@@ -1029,6 +1029,8 @@
 - [ ] `sensor use` and `sensor remove` keep the settings of before in `edge.toml.bak`, as they always did; only `sensor withdraw` deletes it.
 - [ ] While an earlier command has no answer, a later one to the same node waits, for an hour at most each, unless it only switches sensors off.
   The answer leaves behind the node's stored events, so after a long outage it can take minutes. Answers could go first.
+- [ ] An "off" that names several sensors is refused as a whole if the node no longer has one of them, and the older "off" it replaced is closed. The dashboard
+  sends one sensor at a time, so this needs a script that uses the API.
 - [ ] Not limited: how many "off" commands an admin session may queue in a row. Each replaces the one before, but leaves a row and audit records.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
