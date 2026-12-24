@@ -529,6 +529,11 @@ def test_or_by_the_api_itself_however_late(site, clock, monkeypatch):
     assert stored(site, "tokens") == stored(site, "token_days") == []
 
 
+def test_who_ends_a_token_gets_its_name_once(site):
+    token = make(site.client("admin"), "grafana")
+    assert [site.tokens.revoke(i) for i in (token.id, token.id, "0" * 8)] == ["grafana", "", None]
+
+
 def test_it_is_recorded_too_if_the_account_that_made_the_token_is_deleted_first(site, monkeypatch):
     ((kind, told),) = revoked_untold(site, monkeypatch)
     AuthStore(site.auth).delete_user("admin")
