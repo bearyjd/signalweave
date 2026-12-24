@@ -241,8 +241,15 @@ class CameraAdapter(SensorAdapter):
         # usual debounce.
         with self._lock:  # not in the middle of a tracker update
             kept = [z for z in self.tracker.zones if z.name in self.protected_zones]
+            zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
+            self.tracker.guess = self._may_guess(self.tracker.zones) and self._may_guess(zones)
             self._queue(self.tracker.settle())  # what was seen until now belongs to the zones of until now
-            self.tracker.zones = kept + [z for z in parse_zones(value) if z.name not in self.protected_zones]
+            self.tracker.zones = zones
+
+    def _may_guess(self, zones: list) -> bool:
+        """Not with a protected zone, and not if nobody has told this camera which zones are (an isolated one is not
+        told)."""
+        return "protected_zones" in vars(self) and not any(z.name in self.protected_zones for z in zones)
 
     def describe_zones(self):
         return [(z.name, [round(v, 4) for p in z.polygon for v in p]) for z in self.tracker.zones]
@@ -419,6 +426,7 @@ class CameraAdapter(SensorAdapter):
                 return
             before = {id(t): t.confirmed for t in self.tracker.tracks}
             old = list(self.tracker.tracks)
+            self.tracker.guess = self._may_guess(self.tracker.zones)
             transitions = self.tracker.update(detections, when)
             alive = {id(t) for t in self.tracker.tracks}
             self._coverage.observe(

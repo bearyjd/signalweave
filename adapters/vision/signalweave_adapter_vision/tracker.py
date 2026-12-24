@@ -147,7 +147,8 @@ class Transition:
 
 
 def direction(origin, now) -> str:
-    dx, dy = now[0] - origin[0], now[1] - origin[1]
+    first, last = (1.0 if y >= LOWEST else y for y in (origin[1], now[1]))  # `foot` stops just above the edge
+    dx, dy = now[0] - origin[0], last - first
     if max(abs(dx), abs(dy)) < 0.05:
         return "stationary"
     if abs(dx) >= abs(dy):
@@ -177,13 +178,17 @@ class Tracker:
         self.hit_period_s = hit_period_s
         self.min_span_s = max(0, min_hits - 1) * hit_period_s * self.SPAN_SLACK
         self.margin = margin
+        # Whether somebody whose feet are cut off is given a zone. Off for a camera with a zone that is not to be
+        # reported (the camera sets it): a guess could tell of somebody in there under the name of the zone beside it.
+        self.guess = True
+        self._guess = True  # as it was for the pictures so far
         self.tracks: list[Track] = []
         self._looked: datetime | None = None  # the time of the picture before this one
 
     def _zone_of(self, t: Track) -> str | None:
-        x, y = t.foot
+        x, y = t.foot if self.guess else (t.foot[0], t.box[3])  # without guesses all is as it was before them
         if t.cut:  # the feet are somewhere below: any zone that reaches the last bit above the edge may have them
-            hit = next((i for i, z in enumerate(self.zones) if reaches(z, x, y - self.margin, y)), None)
+            hit = next((i for i, z in enumerate(self.zones) if self.guess and reaches(z, x, y - self.margin, y)), None)
             if hit is not None and not t.guessed and t.seen_in - {self.zones[hit].name}:
                 hit = None  # the feet were seen in another zone: no guess takes the track out of it
         else:
@@ -220,14 +225,14 @@ class Tracker:
     def _settled_zone(self, t: Track, now: datetime) -> str | None:
         """The zone to report, after debouncing."""
         certain = self._seen_in(t, now)
-        t.guessed = t.guessed and certain != t.zone
+        t.guessed = self.guess and t.guessed and certain != t.zone
         if t.guessed and certain is not None and t.confirmed:  # the margin holds no guess against what was seen
             t.candidate, t.candidate_hits, t.candidate_since, t.unsure = None, 0, None, False
             return certain
         seen = self._zone_of(t)
         # a track born in a zone is already guarded by min_hits: all its sightings count for the first zone
         first_entry = t.zone is None and t.entered is None and not t.confirmed
-        t.unsure = t.cut or (t.unsure and (first_entry or seen == t.candidate))
+        t.unsure = self.guess and t.cut or (t.unsure and (first_entry or seen == t.candidate))
         if seen == t.zone:
             t.candidate, t.candidate_hits, t.candidate_since = None, 0, None
             return t.zone
@@ -278,7 +283,15 @@ class Tracker:
 
     def settle(self) -> list[Transition]:
         """End every guess as it looks now, as before the zones change or the camera is switched off."""
-        return self._guarded(lambda: self._settle(None))
+        return self._guarded(self._settle_all)
+
+    def _settle_all(self) -> list[Transition]:
+        """With the switch as it was for the pictures so far and as it is now: off if it was off for either."""
+        wanted, self.guess = self.guess, self.guess and self._guess
+        try:
+            return self._settle(None)
+        finally:
+            self.guess = self._guess = wanted
 
     def _settle(self, now: datetime | None) -> list[Transition]:
         """A guess becomes the track it was thought to be, or one of its own, as if that had been known at once. Then
@@ -362,6 +375,8 @@ class Tracker:
                                direction(t.origin, foot), view) for t, zone, entered, at, foot, view in told]
 
     def _update(self, detections: list[Detection], now: datetime) -> list[Transition]:
+        # what was seen before the switch changed is not gone through with the other setting
+        before = self._settle_all() if self.guess != self._guess else []
         pairs = self._pairs(detections, now)
         after = {j: (self.tracks[i], guess == "still") for i, j, guess in pairs if guess}
         for i, j, guess in pairs:
@@ -385,7 +400,7 @@ class Tracker:
                     j = max(near_by)[1]
                     t.stayed, new[j].seen = new[j], [(detections[j], now)]
                     new[j].seen_in = set(t.after.seen_in)
-        out = self._settle(now)
+        out = before + self._settle(now)
         self._looked = now
         waiting = {id(t.after) for t in self.tracks if t.after}
 

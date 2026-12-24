@@ -884,3 +884,97 @@ def test_the_script_prints_its_table(capsys):
 def test_the_limits_are_those_of_the_adr():
     assert (tracker.BRISK, tracker.STEADY_S, tracker.GONE_S, tracker.WAIT_S) == (0.25, 2.0, 0.7, 1.0)
     assert (tracker.AHEAD_S, tracker.GUESS_S, tracker.MIN_STEP_S, tracker.PROOF) == (1.0, 1.5, 0.1, 0.25)
+
+
+@pytest.mark.parametrize("then,now", [(True, True), (True, False), (False, True), (False, False)])
+def test_a_replay_guesses_only_if_the_camera_might_then_and_may_now(then, now):
+    """Walks with the feet cut off, is hidden, is seen again, and the switch changes before it is known who it is."""
+    tr, end = Tracker(parse_zones([ZONE])), at(len(UNSETTLED) / 8)
+    tr.guess = then
+    for i, x in enumerate(UNSETTLED):
+        assert not tr.update([] if x is None else [feet(x, 1.0)], at(i / 8))
+    assert tr.tracks[1].after
+    tr.guess = now
+    assert not [m for m in tr.update([feet(0.3, 1.0)], end) if m.at < end]
+    assert [m.action for m in tr.settle()] == (["entered"] if then and now else [])
+
+
+def test_the_switch_stays_as_it_was_set_when_the_guesses_end():
+    tr = Tracker(parse_zones([ZONE]))
+    for wanted in (False, True, True, False):
+        tr.guess = wanted
+        tr.settle()
+        assert tr.guess is wanted
+
+
+INSIDE = [("private", 0, 1, 0.4, 0.97), ("frame", 0, 1, 0, 1)], [("private", 0, 0.6, 0.3, 1), ("frame", 0, 1, 0, 1)]
+
+
+def pictures(seed):
+    """Up to four who pace, walk or stop with the feet always in the protected zone or cut off, now and then only one
+    or both sides of the body, and a detector that fails for up to 2 s."""
+    r = random.Random(seed)
+    zones, fps, dark = r.choice(INSIDE), r.choice((8, 5, 3, 2)), 0.0
+    right = zones[0][2]
+    people = [(r.random() < 0.4, r.uniform(0.1, right - 0.1), r.choice((-1, 1)) * r.uniform(0.05, 0.4), r.uniform(0, 5),
+               r.uniform(0.5, 0.965) if r.random() < 0.5 else 1.0, r.uniform(1, 4)) for _ in range(r.randint(1, 4))]
+    shown = []
+    for k in range(12 * fps):
+        dark = r.uniform(0.3, 2) if r.random() < 0.3 / fps else dark - 1 / fps
+        found = []
+        for paces, x, v, start, low, rest in people:
+            t = k / fps - start
+            if t < 0 or dark > 0 or r.random() < 0.12 or (t + rest) % 5 < 1:
+                continue
+            if paces:
+                way = (v * t) % (2 * (right - 0.2))
+                x = 0.1 + min(way, 2 * (right - 0.2) - way)
+            else:
+                x += v * min(t, rest)
+            if 0.1 <= x <= right - 0.1:
+                sides = [(-0.07, -0.02), (0.02, 0.07)]
+                for a, b in r.sample(sides, r.randint(1, 2)) if r.random() < 0.3 else [(-0.07, 0.07)]:
+                    found.append(Detection("motion", (x + a, low - 0.4, x + b, low), 0.9))
+        shown.append((at(k / fps), found))
+    shown.append((at(60), []))
+    return parse_zones([{"name": n, "polygon": [[a, c], [b, c], [b, d], [a, d]]} for n, a, b, c, d in zones]), shown
+
+
+def test_who_is_always_in_a_protected_zone_is_told_of_in_no_other():
+    told = Counter()
+    for seed in range(400):
+        zones, shown = pictures(seed)
+        tr = Tracker(zones)
+        tr.guess = False
+        told.update(m.zone for now, found in shown for m in tr.update(found, now))
+    assert told["private"] > 400 and not told["frame"]
+
+
+def test_when_the_switch_changes_nothing_is_guessed_of_the_time_it_was_off():
+    told = 0
+    for seed in range(400):
+        zones, shown = pictures(seed)
+        tr, r, might = Tracker(zones), random.Random(seed), {}
+        for now, found in shown:
+            tr.guess = tr.guess != (r.random() < 0.08)
+            might[now] = tr.guess
+            for m in tr.update(found, now):
+                if m.action == "entered" and not (tr.guess and might[m.at]):
+                    box, told = m.view.box, told + 1
+                    assert next(z.name for z in zones if z.contains((box[0] + box[2]) / 2, box[3])) == m.zone
+    assert told > 100
+
+
+def test_new_zones_make_no_entry_out_of_the_guesses_of_a_camera_with_a_protected_zone():
+    def low(name):
+        return {**ZONE, "name": name}
+
+    for protected in (frozenset(), frozenset({"old"})):
+        camera = CameraAdapter("cam", "n", {"source": "x", "hit_period_s": 1, "zones": [low("old")]}, detector=Given())
+        camera.protected_zones = protected
+        for i, x in enumerate(UNSETTLED):
+            camera._detector.boxes = [] if x is None else [feet(x, 1.0)]
+            camera._process(np.zeros((24, 32, 3), np.uint8), at(i / 8))
+        assert camera.tracker.guess is not bool(protected) and camera.tracker.tracks[1].after
+        camera.apply_remote("zones", [low("new")])
+        assert [m.zone for m in camera._collect()] == ([] if protected else ["old"])

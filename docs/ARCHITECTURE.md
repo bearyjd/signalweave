@@ -1772,8 +1772,12 @@ it was 58 to 104 at 30 a minute.
 
 **What is worse than before.** This is the list to decide on.
 - *Busy places:* more people are missed, see the table above (up to 15 instead of 3 in 100).
-- *A protected zone keeps more to itself.* Whoever appears beside or ahead of somebody whose feet were seen in a protected zone, and whose own feet are cut off by the lower edge, may be the
-  same person. He is therefore not guessed into any other zone, even if he is really somebody else: the public zone misses him until his feet are seen there.
+- *A camera with a protected zone (`masked_zones`), or one that runs as an isolated plugin, does not guess a zone at all.* Whoever has the feet cut off by the lower edge gets no new zone there, as before 0.0.2, and
+  a guess that is settled later is gone through without guessing too. So somebody whose feet are never seen is not counted by it. Tracks are still followed by their speed there. With feet that were seen in
+  the protected zone or cut off in every picture, nobody was told of in another zone (6000 made-up scenes with pacing, a failing detector and boxes of one side of the body). *But* a box whose lower
+  edge is found outside the zone by mistake (shaken by 1% or 3%, or only a part of the body) can give an entry in the zone beside it, as before; fewer in all, but not always in the same scenes: see the table below.
+- *Without a protected zone* whoever appears beside or ahead of somebody may be the same person, so with the feet cut off he is not guessed into another zone than the feet of the first were seen in. If he is somebody
+  else, that other zone misses him until his feet are seen there.
 - *Who walks in, stops and walks on* is counted twice more often at low rates. An independent review found clean 85 / 67 at 5 a second, hard, and 98 / 84 at 3 a second.
 - *One person who goes to a door and comes out again the same way* within 5 s was one visit and is now two (clean 100 / 0 at 8 a second, easy). The boxes are the same as when another comes
   out, so rule 5 cannot tell; the same holds for who turns round behind a pillar.
@@ -1788,6 +1792,17 @@ it was 58 to 104 at 30 a minute.
   269 / 279 and 280 / 293 at 5, 300 / 312 and 308 / 333 at 3. An independent simulation found 13 to 24% more extra counts with outages, and 28% more at 5 a second with a poor detector.
 - After a guess an entry is told later than before, with the right time in it: usually by up to 1.5 s, at low rates by up to about 2.2 s.
 - With 50 in view the tracker took about 7 ms a picture instead of 4 ms (median, very busy development machine, not a Raspberry Pi).
+
+**Entries outside a protected zone by a wrong lower edge.** People whose real feet are always inside it or below the picture, 3000 made-up scenes each, no guessing: entries in the zone beside it before / now, and
+scenes in which there was none before and is one now.
+
+| Lower edge shaken by | Whole boxes | One side of the body now and then | Any part of the body now and then |
+|---|---|---|---|
+| 0 | 0 / 0, 0 | 0 / 0, 0 | 311 / 284, 25 |
+| 1% | 81 / 71, 15 | 162 / 152, 11 | 374 / 345, 33 |
+| 3% | 250 / 214, 31 | 428 / 398, 19 | 459 / 403, 25 |
+
+Only the pairing of before (the last box, no speed) for such a camera would give exactly the entries of before; it would also lose what this decision is for.
 
 **Doors far away.** Rule 5 is for doors that are reached sideways. At the back of the picture somebody hardly moves and only grows or shrinks, and it helps little: clean 0 / 14 easy and 0 / 15 hard
 here, 0 / 6 and 1 / 12 in an independent simulation.
