@@ -908,6 +908,9 @@ run the image it went back to; otherwise it ends with status 3. Ctrl-C does not 
   Zones that the new server had sent for such a sensor cannot be reverted there: the old server answers 200 and sends them, and only the
   new node refuses them. A node that went back too runs what is installed, and would take the zones of the other camera.
 - Revert of a choice answers with an error (500) and changes nothing.
+- A node that goes back too forgets all its saved zones if more than 8 cameras have some, and which sensors are off if there are more than 16: the old version reads each
+  as one command, which may not name more. It then has the zones of `edge.toml`, and **starts those sensors**. Look at both afterwards.
+- A change that waits because an "off" went ahead of it can be refused after either side went back ("Refused"). Send it again.
 - A choice that still waits is sent by the old server too, and a node of the new version carries it out. Wait for its answer before you go back.
 
 **Schema version.** Core's database says which schema it has (ADR-0026). Older code refuses a newer one with one message and

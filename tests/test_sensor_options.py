@@ -12,9 +12,9 @@ from signalweave_core import mqtt_ingest as mi
 from signalweave_core.attention import Attention
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool, config, firstrun
 from signalweave_edge import options as opt
-from signalweave_edge.remote import RemoteControl, RemoteState
+from signalweave_edge.remote import KEEP_DONE, RemoteControl, RemoteState
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.commands import open_command, sign, validate_settings
+from signalweave_events.commands import MIN_KEY_LENGTH, open_command, sign, validate_settings
 from signalweave_sdk import Capabilities, SensorAdapter
 
 T0 = datetime(2026, 1, 5, 12, tzinfo=timezone.utc)
@@ -114,8 +114,8 @@ class Rig:
     """A node as main.py makes it, from the text of edge.toml, with its state in `path`. `prior`: so many runs with what
     is on trial have ended uncleanly."""
 
-    def __init__(self, path, text=BASE + OPTIONS, prior=0, remote=True, guard=None):
-        self.path, self.mono, self.clock = path, 0.0, 0
+    def __init__(self, path, text=BASE + OPTIONS, prior=0, remote=True, guard=None, clock=0):
+        self.path, self.mono, self.clock = path, 0.0, clock
         (path / "edge.toml").write_text(text)
         if prior:
             for choice in (state := self.saved).get("options", {}).values():
@@ -1243,6 +1243,181 @@ def test_the_state_says_whether_a_choice_stands_in_for_a_real_sensor_and_counts_
     rig = Rig(tmp_path, BASE + SIMULATED)
     rig.choose("cam", "simulated")
     assert rig.saved["options"]["porch-cam"]["instead_of_real"] is False and runs(rig) == 1
+
+
+def test_runs_in_which_the_sensor_is_switched_off_do_not_count_against_its_choice(tmp_path, caplog):
+    rig = Rig(tmp_path)
+    rig.tick(adapters={"porch-cam": {"enabled": False}})
+    rig.choose("cam", "front")
+    assert runs(rig) == 0
+    for _ in range(5):  # something else crashes the node
+        rig = Rig(tmp_path)
+    assert runs(rig) == 0 and rig.node.remote.state.running("porch-cam") == "front" and "goes back" not in caplog.text
+    rig.tick(adapters={"porch-cam": {"enabled": True}})
+    assert runs(rig) == 1  # from here on it may be the one
+    rig.node.stop(rig.now)
+    assert runs(rig) == 0
+    for _ in range(4):
+        rig = Rig(tmp_path)
+    assert rig.sensor("cam").synthetic and "ended uncleanly 3 times" in caplog.text
+
+
+@pytest.mark.parametrize("damage", ["{", "[]", "5", "null", "", '{"adapters": 5}', "[" * 100_000, None])
+def test_a_state_that_cannot_be_read_starts_no_real_sensor(damage, tmp_path, monkeypatch, caplog):
+    rig = Rig(tmp_path, REAL_CAM + SIMULATED)
+    rig.choose("cam", "simulated")
+    Real.made = []
+    if damage is None:  # as a file of another user
+        read = type(tmp_path).read_text
+
+        def refuse(path, *a, **kw):
+            if path.name == "remote.json":
+                raise PermissionError(13, "no")
+            return read(path, *a, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(type(tmp_path), "read_text", refuse)
+            rig = Rig(tmp_path, REAL_CAM + SIMULATED)
+    else:
+        (tmp_path / "remote.json").write_text(damage)
+        rig = Rig(tmp_path, REAL_CAM + SIMULATED)
+    out = rig.tick()
+    assert rig.node.disabled == {"porch-cam"} and not any(starts()) and "cannot be read" in caplog.text
+    assert "disabled" in [e["metadata"].get("state") for e in out if e["sensor_id"] == "porch-cam"]
+    rig = Rig(tmp_path, REAL_CAM + SIMULATED)  # nor at the next start, when the file is good again
+    assert rig.node.disabled == {"porch-cam"}
+    rig.tick(adapters={"porch-cam": {"enabled": True}})  # a person may
+    assert rig.sensor("cam").starts == 1
+
+
+def test_without_a_state_file_nothing_was_set(tmp_path, caplog):
+    rig = Rig(tmp_path, REAL_CAM + SIMULATED)
+    assert not rig.node.disabled and rig.sensor("cam").starts == 1 and "cannot be read" not in caplog.text
+
+
+def test_an_on_that_takes_the_node_down_is_not_called_applied(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, REAL_CAM + OPTIONS)
+    rig.tick(adapters={"porch-cam": {"enabled": False}})
+    monkeypatch.setattr(Real, "start", lambda self: (_ for _ in ()).throw(KeyboardInterrupt))
+    change = {"adapters": {"porch-cam": {"enabled": True}}, "options": {"porch-wx": "absent"}}
+    with pytest.raises(KeyboardInterrupt):
+        rig.tick(**change)
+    rig = Rig(tmp_path, REAL_CAM + OPTIONS, clock=rig.clock)
+    state = rig.node.remote.state
+    assert "porch-cam" in rig.node.disabled and state.running("porch-wx") == "absent"
+    assert (state.last_result, state.last_reason) == ("rejected", "failed")
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("text, name, instead", [
+    (REAL_CAM + SIMULATED, "simulated", True), (REAL_CAM + OPTIONS, "front", False), (BASE + OPTIONS, "front", False)])
+def test_a_choice_that_an_older_version_saved_learns_whether_it_stands_in_for_a_real_sensor(
+        text, name, instead, tmp_path):
+    rig = Rig(tmp_path, text)
+    rig.choose("cam", name)
+    saved = rig.saved
+    del saved["options"]["porch-cam"]["instead_of_real"]
+    saved["options"]["porch-cam"]["runs"] = 3 if instead else 0
+    (tmp_path / "remote.json").write_text(json.dumps(saved))
+    Real.made = []
+    rig = Rig(tmp_path, text)
+    assert rig.saved["options"]["porch-cam"]["instead_of_real"] is instead
+    assert rig.node.remote.state.running("porch-cam") == name and any(starts()) is not instead
+
+
+@pytest.mark.parametrize("wrong", ["Infinity", "-Infinity", "NaN", "1.5", "-1", "true", "null", '"7"', "1e400",
+                                   "9223372036854775808"])
+def test_a_number_that_is_none_does_not_stop_the_node_nor_forget_the_rest(wrong, tmp_path):
+    (tmp_path / "remote.json").write_text(
+        '{"adapters": {"porch-gps": false}, "zones": {}, "last_seq": %s, "known_from": %s, "done": [%s]}' % (
+            (wrong,) * 3))
+    rig = Rig(tmp_path)
+    state = rig.node.remote.state
+    assert rig.node.disabled == {"porch-gps"} and (state.last_seq, state.done) == (0, []) and state.known_from
+
+
+def test_the_numbers_that_are_kept_are_the_last_ones_and_a_damaged_list_counts_as_none(tmp_path):
+    path = str(tmp_path / "s.json")
+    state = RemoteState(path)
+    state.remember_from(7)
+    for seq in range(10, 10 + KEEP_DONE):
+        state.answered(seq, "applied", None)
+        state.answered(seq, "applied", None)
+    state.answered(500, "rejected", "failed")
+    assert (state.known_from, len(state.done), state.last_seq) == (7, KEEP_DONE, 500)
+    state.answered(501, "applied", None)
+    assert (state.known_from, state.done[0], state.done[-1], len(state.done)) == (11, 11, 501, KEEP_DONE)
+    state.save()
+    again = RemoteState(path)
+    assert (again.known_from, again.done) == (11, state.done)
+    (tmp_path / "s.json").write_text('{"last_seq": 5, "last_result": "rejected", "known_from": 3, "done": 5}')
+    again = RemoteState(path)
+    assert (again.known_from, again.done) == (None, [])
+    again.remember_from(9)
+    assert (again.known_from, again.done) == (5, [])
+
+
+def said(rig, seq, settings, ends):
+    raw = sign(KEY, {"v": 1, "id": "c" * 32, "node": "porch", "seq": seq, "set": settings,
+                     "expires": format_ts(rig.now + ends)})
+    return [e.metadata for e in rig.node._on_command(raw, rig.now) if e.event_type == "node.command"]
+
+
+def test_a_command_that_is_not_for_the_node_gets_no_answer_at_all(tmp_path):
+    rig, off = Rig(tmp_path), {"adapters": {"porch-gps": {"enabled": False}}}
+    assert rig.node._on_command(b"{}", rig.now) == []
+    said(rig, 7, off, timedelta(hours=1))
+    assert said(rig, 6, off, timedelta(hours=1)) == [] and rig.node.remote_refused["replay"] == 1
+    assert said(Rig(tmp_path, remote=False), 8, off, timedelta(hours=1)) == []
+
+
+def test_without_options_too_a_state_that_cannot_be_read_is_replaced_at_once(tmp_path):
+    (tmp_path / "remote.json").write_text("{")
+    assert Rig(tmp_path, REAL_CAM).saved["adapters"] == {"porch-cam": False}
+
+
+@pytest.mark.parametrize("ends, ok", [(timedelta(0), True), (timedelta(seconds=-1), False), (timedelta(hours=25), True),
+                                      (timedelta(hours=25, seconds=1), False)])
+def test_a_command_is_good_until_its_very_end_and_for_a_day_at_most(ends, ok, tmp_path, caplog):
+    rig = Rig(tmp_path)
+    answer = {"seq": 7, "result": "applied" if ok else "rejected", "reason": None if ok else "expired"}
+    for _ in range(2):  # asked again, it says the same
+        assert said(rig, 7, {"adapters": {"porch-gps": {"enabled": False}}}, ends) == [answer]
+    assert ("settings command 7: applied" if ok else "settings command 7: rejected (expired)") in caplog.messages
+
+
+@pytest.mark.parametrize("was, reason", [([100], None), ([100, 101], None), ([99], "failed"), ([99, 100], "failed")])
+def test_a_command_is_refused_if_any_earlier_number_is_from_before_the_node_kept_them(was, reason, tmp_path):
+    rig = Rig(tmp_path)
+    rig.node.remote.state.known_from = 100
+    (answer,) = said(rig, 200, {"adapters": {"porch-gps": {"enabled": True}}, "was": was}, timedelta(hours=1))
+    assert answer["reason"] == reason
+
+
+def test_switching_on_what_is_on_does_nothing_and_a_switch_forgets_the_failures(tmp_path):
+    rig = Rig(tmp_path, REAL_CAM + OPTIONS)
+    cam = rig.sensor("cam")
+    assert rig.node._set_enabled(cam, True, rig.now) == [] and (cam.starts, cam.stops) == (1, 0)
+    for on in (False, True):
+        cam.health.consecutive_failures, cam.health.last_error = 4, "TimeoutError"
+        assert len(rig.node._set_enabled(cam, on, rig.now)) == 1
+        assert (cam.health.consecutive_failures, cam.health.last_error) == (0, None)
+
+
+def test_a_broken_block_does_not_switch_off_a_real_sensor_that_had_a_real_choice(tmp_path):
+    Rig(tmp_path, REAL_CAM + OPTIONS).choose("cam", "front")
+    rig = Rig(tmp_path, REAL_CAM + OPTIONS + '\n[[option]]\nsensor = "cam"\nname = "x"\ntype = "gpsd"\n')
+    assert not rig.node.disabled and rig.node.remote.state.running("porch-cam") == "installed"
+
+
+def test_a_state_that_cannot_be_read_has_no_last_number_and_a_short_key_is_none(tmp_path):
+    (tmp_path / "s.json").write_text("{")
+    state = RemoteState(str(tmp_path / "s.json"))
+    assert state.unreadable and state.last_seq == 0
+    (tmp_path / "s.json").write_text('{"known_from": 0}')
+    assert RemoteState(str(tmp_path / "s.json")).known_from == 0
+    assert RemoteControl(b"k" * MIN_KEY_LENGTH, state).key
+    with pytest.raises(ValueError):
+        RemoteControl(b"k" * (MIN_KEY_LENGTH - 1), state)
 
 
 def test_a_choice_that_is_kept_has_no_runs_to_count(tmp_path):

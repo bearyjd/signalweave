@@ -37,7 +37,8 @@ REVERT_REFUSALS = {"not_found": "No such settings change.",
                    "already_reverted": "This change was already reverted.",
                    "superseded": "A newer change touches the same sensors; revert that one first.",
                    "other_choice": "The sensor is something else now than what these zones were drawn for."}
-SETTING_KEYS = ("adapters", "zones", "options", "real", "zones_for")
+SETTING_KEYS = ("adapters", "zones", "options", "real", "zones_for", "was")
+MAX_WAS = 50  # earlier numbers of one command
 _DOC_KEYS = {"v", "id", "node", "seq", "expires", "set"}
 
 
@@ -92,6 +93,11 @@ def validate_settings(settings: Any) -> str | None:
     if not isinstance(drawn_for, dict) or "zones_for" in settings and not drawn_for or not all(
             s in zones and option_name_ok(name) for s, name in drawn_for.items()):
         return "zones_for names the choice of sensors that zones are sent for"
+    # the numbers under which this was sent before: the node does not carry out again what it did under one of them
+    was = settings.get("was", [])
+    if not isinstance(was, list) or "was" in settings and not was or len(was) > MAX_WAS or not all(
+            type(n) is int and 0 < n < 2**63 for n in was):
+        return "was lists the earlier numbers of this command"
     for sensor in options:
         if sensor in adapters or sensor in zones:  # another choice has other zones, and nothing may switch it on
             return "choose an option alone, without another change of the same sensor"

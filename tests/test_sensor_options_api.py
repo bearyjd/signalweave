@@ -328,8 +328,8 @@ def test_sign_out_everywhere_ends_an_export_that_runs(core, app, monkeypatch):
         put(core, WX, "sensor.health", {"state": "ok"}, now - timedelta(seconds=i))
     a, real = client(app, "admin"), app_module.history.batches
 
-    def batches(c, sel):
-        for n, events in enumerate(real(c, sel, 2)):
+    def batches(c, sel, **kw):
+        for n, events in enumerate(real(c, sel, 2, **kw)):
             if n == 2:
                 assert a.post("/api/logout-everywhere").status_code == 200
             yield events

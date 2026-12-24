@@ -21,6 +21,7 @@ from signalweave_analytics.spans import Report, proofs
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import (
     INSTALLED,
+    MAX_WAS,
     PUSH_RESULTS,
     REVERT_REFUSALS,
     command,
@@ -770,7 +771,9 @@ class CoreService:
         ahead of them, and nothing older undoes it. An older "off" stays, unless the node has carried out a later
         command or cannot refuse a later "off" without refusing this one too. The old rows are closed as replaced: a
         node carries out nothing with a lower number than the last one it had, so a copy that is still on its way does
-        no harm. When it was given and until when it is good stay as they were. In the caller's write transaction."""
+        no harm. When it was given and until when it is good stay as they were. The node may have carried it out under
+        the old number and its answer be late, so the new one says which numbers it had (`was`): the node does not do it
+        twice, because it may have decided something else since. In the caller's write transaction."""
         rows = self.db.execute(
             "SELECT c.seq, c.settings, c.issued, c.expires, c.actor, c.state, m.previous, m.reverts "
             "FROM node_commands c LEFT JOIN node_command_meta m ON m.node_id=c.node_id AND m.seq=c.seq "
@@ -784,12 +787,16 @@ class CoreService:
             settings = json.loads(raw)
             if state == "pending" and seq != new:
                 over = expires <= sort_key(format_ts(now))  # may not come back if the clock is set back
+                numbers = [*settings.get("was", []), seq]
+                over = over or len(numbers) > MAX_WAS
                 self._close_command(node, seq, "expired", None if over else REPLACED, now, in_txn=True)
                 left = _what_is_left(settings, settled, off, [sensors for until, sensors in said if until >= expires])
                 if left and not over:
                     was = json.loads(previous) if previous else {}
                     was = {kind: {s: v for s, v in was.get(kind, {}).items() if s in left[kind]}
                            for kind in left if kind not in ("real", "zones_for")}
+                    if not only_switches_off(left):  # an "off" may come twice: it undoes nothing
+                        left["was"] = numbers
                     again.append((seq, left, issued, expires, actor,
                                   {k: v for k, v in was.items() if v} or None, reverts))
             off |= _switched_off(settings)
@@ -836,7 +843,8 @@ class CoreService:
         out = []
         for r in rows.fetchall():
             result = self._result(r[6], r[7])
-            out.append({"seq": r[0], "node_id": r[1], "settings": json.loads(r[2]), "issued": r[3], "expires": r[4],
+            out.append({"seq": r[0], "node_id": r[1], "issued": r[3],
+                        "settings": {k: v for k, v in json.loads(r[2]).items() if k != "was"}, "expires": r[4],
                         "actor": r[5], "state": r[6], "reason": None if result == "replaced" else r[7],
                         "result": result, "result_text": PUSH_RESULTS[result], "reverts": r[8],
                         "revertable": bool(r[9]) and self.revert_blocker(r[1], r[0]) is None})
@@ -853,7 +861,8 @@ class CoreService:
         closed reason), no answer yet, or timed out. The newest is the highest `seq`, not the latest `issued`."""
         out = []
         for r in self.db.execute("SELECT c.node_id, c.seq, c.issued, c.state, c.reason FROM node_commands c "
-                                 "WHERE c.seq=(SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id) "
+                                 "WHERE c.seq=(SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id "
+                                 "AND COALESCE(reason, '')!='replaced') "
                                  "ORDER BY c.node_id").fetchall():
             result = self._result(r[3], r[4])
             out.append({"node_id": r[0], "seq": r[1], "issued": r[2], "result": result,
@@ -931,7 +940,7 @@ class CoreService:
                 raise Unrevertable(code)
 
         settings, previous = self.replaced_by(node, seq)
-        for of_then in ("real", "zones_for"):  # a revert of the revert asks again
+        for of_then in ("real", "zones_for", "was"):  # a revert of the revert asks again
             settings.pop(of_then, None)
         previous = {**previous, **({"real": real} if real else {})}
         return self.queue_command(node, previous, now, actor, ttl_s, previous=settings, reverts=seq, guard=guard)
@@ -970,6 +979,10 @@ class CoreService:
                                  "WHERE state='pending' ORDER BY seq").fetchall():
             settings, oldest = json.loads(r[2]), r[1] not in first
             first.add(r[1])
+            # only a node that has reported choices can read `was`; an older one refuses what it does not know
+            if "was" in settings and not self.db.execute(
+                    "SELECT 1 FROM events WHERE node_id=? AND event_type='sensor.option' LIMIT 1", (r[1],)).fetchone():
+                del settings["was"]
             if not oldest and not only_switches_off(settings):
                 continue
             # seconds_since: infinite when core's clock stepped back past the publish, so it is sent again at once
@@ -993,8 +1006,17 @@ class CoreService:
 
     def _command_result(self, d: dict, now: datetime) -> None:
         meta = d["metadata"]
-        # the node's word is final, even if core gave up waiting a moment before it arrived
-        self._close_command(d["node_id"], int(meta["seq"]), meta["result"], meta.get("reason"), now, late_ok=True)
+        node, seq = d["node_id"], int(meta["seq"])
+        with self.db:
+            self.storage.begin_write("commands")
+            self.storage.begin_write("audit")
+            # the node's word is final, even if core gave up waiting a moment before it arrived
+            self._close_command(node, seq, meta["result"], meta.get("reason"), now, late_ok=True, in_txn=True)
+            if meta["result"] == "applied":  # then what follows it under a new number is done as well
+                for copy, raw in self.db.execute("SELECT seq, settings FROM node_commands WHERE node_id=? "
+                                                 "AND state='pending' AND seq>?", (node, seq)).fetchall():
+                    if seq in json.loads(raw).get("was", []):
+                        self._close_command(node, copy, "expired", REPLACED, now, in_txn=True)
 
     def _close_command(self, node: str, seq: int, state: str, reason: str | None, now: datetime, *,
                        late_ok: bool = False, in_txn: bool = False) -> None:

@@ -724,7 +724,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         while an earlier change of the same sensor waits that this one may not be mixed with. Switching off never waits:
         it takes the place of what still waits for the same sensors."""
         password = settings.pop("password", None)
-        if {"real", "zones_for"} & set(settings):  # the server's own word to the node, not the browser's
+        if {"real", "zones_for", "was"} & set(settings):  # the server's own word to the node, not the browser's
             raise HTTPException(422, "unknown or empty settings")
         if not NODE_ID.fullmatch(node) or not c.node_known(node):  # only ids that can hold a command key
             raise HTTPException(404, "unknown node")

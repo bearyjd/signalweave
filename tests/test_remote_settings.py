@@ -231,7 +231,7 @@ def test_settings_survive_a_restart_and_a_damaged_file_is_ignored(tmp_path):
     assert again.node.disabled == {"s1"} and again.probe.starts == 0  # switched off before it could start
     assert [n for n, _ in again.cam.describe_zones()] == ["garden"] and again.state.last_seq == 5
     (tmp_path / "remote.json").write_text('{"adapters": {"s1": {"enabled": false}}, "zones": 7, "last_seq": "x"')
-    assert Rig(path).node.disabled == set()
+    assert Rig(path).node.disabled == {"s1"}  # nobody knows what was off: what is not simulated is (ADR-0031)
     (tmp_path / "remote.json").write_text(json.dumps({"last_seq": 3, "adapters": {"bad id!": False}}))
     fresh = Rig(path)
     assert fresh.node.disabled == set() and fresh.state.last_seq == 3  # bad entries dropped, replay guard kept

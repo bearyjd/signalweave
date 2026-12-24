@@ -162,6 +162,18 @@ commands out of order, which the released one does not. Core refuses to queue or
 signed (`too_large`): a node drops such a message unread, and what waits behind it would wait for nothing.
 `tests/test_settings_model.py` runs random orders against a real core and node.
 
+**Nothing is carried out twice.** The node may have carried out the command under its old number while the answer is late, and the node or
+its terminal may have decided something else since (a choice was given up, `sensor use`). So a command with a new number lists those that it
+had before (`was`, at most 50; then it runs out), unless it only switches sensors off, which undoes nothing. The node keeps the numbers of the last 200 commands that it
+carried out in `remote.json`. If it did one of those listed, it answers "applied" and does nothing. If it cannot know (its state was lost, or the number is from before
+it kept them), it refuses with `failed`, and a person decides. After a lost state "before" is judged by the node's clock: if that is
+behind, it can take an old number for a new one. When "applied" arrives for an old number, core closes the copy that waits.
+- `was` goes only to a node that has reported choices (ADR-0031), because the released version refuses a key that it does not know. **For every
+  other node, also one of this version without `[[option]]` blocks, it remains as it was:** an "on" or zones can be carried out a second time when an "off" went ahead of
+  them and the first answer is late. Such a node has no choices to undo, but a sensor that was switched off in between by an ended consent
+  or a person stays off, because core takes it out of what is sent again.
+- If a node had choices and went back to the released version, it refuses such a command, and a person sends it again.
+
 **The answer can be late.** The node's answer leaves with its stored events, in order. After a long outage it comes when
 those have been sent (a review of this change found 302 s for 20,000 events; not tried on a Pi), and until then any other change
 waits. The node has carried out the command by then; only core does not know it yet. The node's word wins over core's own
@@ -1486,7 +1498,7 @@ place; a power cut may then still bring the old state back.
 
 **Falling back.** A choice is on trial until the sensor has worked for five minutes in one run without a fault. The state holds
 how many runs of the node have begun with it on trial and not ended cleanly; after three such runs the node goes back to what is installed
-and says so. Only runs since the choice count, a clean stop does not, and a run of 30 minutes forgives those before it.
+and says so. Only runs since the choice count, and only those in which the sensor was not switched off, a clean stop does not, and a run of 30 minutes forgives those before it.
 No clock of the day is used, because that of a Pi can be wrong at boot. The node cannot tell what ended a run, so another fault or
 power cuts in that time also end the trial. A device that is only missing is no crash: the sensor reports a fault, the others go on, and the choice stays.
 
@@ -1495,6 +1507,16 @@ simulated one (or none), crashes do not end the choice. If it cannot be had at a
 `edge.toml` cannot be used), the sensor is switched off and stays so until a person switches it on. Only a person starts the
 real one: by a choice, with the password; by the ordinary switch; or by editing that sensor's blocks at the node, which ends the
 choice ("the terminal wins"). A real choice may fall back to an installed real sensor: that is what the owner of the node set up.
+
+**If the state cannot be read** (`remote.json` is there, but damaged or not readable), every "off" and every choice is lost with it. The node
+then switches off **every sensor that is really one**, with or without options, says so in its log, and they stay off until a person switches them on. Zones,
+masks and simulated sensors are as in `edge.toml`. A sensor that is off by mistake is shown as switched off, and one click ends that; one that runs
+by mistake (a camera that somebody switched off, or the real one in place of the chosen simulated one) is not seen by anybody. Only those with options would not be
+enough: an "off" can have been for any sensor. `node.status` has no word for it, so the page shows only the switched off sensors. A single entry that is wrong is left out, the rest
+counts. A file that is missing means that nothing was set, as on a new node: whoever deletes it starts what is installed.
+
+**A choice together with an "on" of another sensor** is saved as `failed` until that sensor has started. If the start takes the node down, the choice stays, the
+sensor is off, and the answer says that the change was not carried out as a whole.
 
 **Zones** are kept per choice, because another camera has another view. The state's top-level `zones` stay those of the
 installed one, which is what an older version applies. A command with zones says which choice they were drawn for (`zones_for`; core
