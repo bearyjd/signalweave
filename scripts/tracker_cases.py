@@ -44,7 +44,7 @@ class Before(Tracker):
 class Thing:
     """Somebody or something. `path(t)` is the bottom centre of the box, or None while it is not to be seen."""
     path: Callable[[float], tuple[float, float] | None]
-    size: tuple[float, float] = (0.1, 0.4)
+    size: tuple[float, float] | Callable[[float], tuple[float, float]] = (0.1, 0.4)  # or by time
     kind: str = "person"
     want: tuple[str, ...] = ("frame",)  # the zones it should be reported to enter, once each
     way: str | None = None  # the direction its exit should have
@@ -382,8 +382,8 @@ def clock_ahead(r):
     return Scene([Thing(across(s), way="right")], s, clock=lambda t: t if t < at else t + by)
 
 
-# Written after the rules, to see whether they hold elsewhere. Two limits (BRISK, FAR) were then changed because of
-# `held_door_at_the_back`; the `new_` cases below were written after that, and nothing was changed because of them.
+# Written after the rules, to see whether they hold elsewhere. Two limits (BRISK, and what is now PROOF) were then
+# changed because of `held_door_at_the_back`; the `new_` cases below came after that, and nothing was changed for them.
 TUNED = list(CASES)
 
 
@@ -506,6 +506,85 @@ def new_child_and_adult(r):
 NEW = [n for n in CASES if n.startswith("new_")]
 
 
+# Written after the second review. STEADY_S was chosen with the first one of these.
+@case
+def sways_before_a_bad_detector(r):
+    far, each = r.uniform(0.01, 0.04), r.uniform(2, 5)
+    return Scene([Thing(lambda t: (0.5 + far * math.sin(math.tau * t / each), 0.9))], 40, burst=0.3)
+
+
+@case
+def stands_then_leaves_unseen(r):
+    a, gap, s, way = r.uniform(4, 10), r.uniform(1, 3), r.uniform(2, 4), r.choice((-1, 1))
+    go = a + gap - 0.3
+    return Scene([Thing(hidden(points((0, 0.5), (go, 0.5), (go + s, 0.5 + way / 2)), (a, a + gap)))], a + gap + s)
+
+
+@case
+def paces_before_a_good_detector(r):
+    leg, near, far = r.uniform(2, 5), r.uniform(0.2, 0.4), r.uniform(0.6, 0.8)
+    return Scene([Thing(points(*((leg * k, far if k % 2 else near) for k in range(37))))], 60)
+
+
+def _perspective(near, far, start, end, x):
+    """Somebody of 1.7 m walks straight between two distances (m) from a camera 2.5 m up that looks a little down."""
+    def z(t):
+        return near + (far - near) * (t - start) / (end - start)
+    return Thing(lambda t: (x, 0.25 + 1.0 * 2.5 / z(t)) if start <= t <= end else None,
+                 lambda t: (0.34 / z(t), 1.7 / z(t)))
+
+
+@case
+def door_far_away(r):
+    """In at a door 8 to 14 m from the camera, and somebody else out of it towards the camera."""
+    z, s, u, wait = r.uniform(8, 14), r.uniform(3, 6), r.uniform(3, 6), r.uniform(0.8, 4.5)
+    out = s + wait
+    return Scene([_perspective(3.5, z, 0, s, 0.5), _perspective(z, 3.5, out, out + u, 0.5)], out + u)
+
+
+REVIEW = ["sways_before_a_bad_detector", "stands_then_leaves_unseen", "paces_before_a_good_detector", "door_far_away"]
+
+
+# Written last, and nothing was changed because of them.
+@case
+def last_queue(r):
+    """Three wait behind each other and move up by one place every few seconds."""
+    each, place = r.uniform(4, 8), 0.13
+    def path(k):
+        stops = [(0, 0.8 - place * k)]
+        for n in range(k + 1):
+            t = each * (n + 1)
+            stops += [(t, stops[-1][1]), (t + 0.7, stops[-1][1] + place)]
+        return points(*stops, (stops[-1][0] + 1, 1.05))
+    return Scene([Thing(path(k)) for k in range(3)], each * 3 + 3, burst=0.1)
+
+
+@case
+def last_waits_while_others_pass(r):
+    far, each = r.uniform(0.01, 0.03), r.uniform(2, 5)
+    things = [Thing(lambda t: (0.5 + far * math.sin(math.tau * t / each), 0.95), (0.11, 0.42))]
+    things += [Thing(across(r.uniform(3, 6), 3 + 7 * k + r.uniform(0, 3), r.random() < 0.5, 0.85)) for k in range(4)]
+    return Scene(things, 38)
+
+
+@case
+def last_looks_in_and_leaves(r):
+    """Goes to a door, is gone for 1 to 4 s, and comes out again the same way: one person, two visits at most."""
+    s, x, wait, u = r.uniform(2.5, 4), r.uniform(0.4, 0.7), r.uniform(1, 4), r.uniform(2.5, 4)
+    path = points((0, 0), (s, x), (s + wait, x), (s + wait + u, 0))
+    return Scene([Thing(hidden(path, (s, s + wait)))], s + wait + u)
+
+
+@case
+def last_two_cars_and_a_walker(r):
+    a, b, s = r.uniform(3, 5), r.uniform(1, 3), r.uniform(4, 6)
+    return Scene([Thing(across(s, y=0.95), way="right"), Thing(line(1.15, -0.15, 0, a, 0.8), way="left", **CAR),
+                  Thing(line(1.15, -0.15, b, b + a, 0.8), way="left", **CAR)], max(s, a + b))
+
+
+LAST = [n for n in CASES if n.startswith("last_")]
+
+
 def _site(a_minute):
     """A minute at a site: people come at random, both ways, at different speeds and depths; one in seven stops."""
     def make(r):
@@ -554,7 +633,7 @@ def frames(scene: Scene, r: random.Random, fps: float, level: str):
         seen: list[tuple[Thing, tuple]] = []
         for thing in scene.things:
             place = thing.path(t)
-            w, h = thing.size
+            w, h = thing.size(t) if callable(thing.size) else thing.size
             miss, jumps = r.random() < gone, r.random() < scene.jump
             e = [r.gauss(0, shake) for _ in range(4)]
             off = r.choice((-1, 1)) * r.uniform(0.4, 0.9) * w if jumps else 0.0
@@ -577,6 +656,22 @@ def _covered(box, by) -> float:
     return max(0.0, w) * max(0.0, h) / ((box[2] - box[0]) * (box[3] - box[1]))
 
 
+def _guesses(tr: Tracker) -> list[tuple]:
+    """(track that is perhaps an older one, that older one, its sightings)."""
+    found = []
+    for t in tr.tracks:
+        if old := getattr(t, "after", None):
+            found += [(x, old, old.hits) for x in (t, getattr(t, "stayed", None)) if x]
+    return found
+
+
+def _join(holds: dict[str, Counter], guesses: list[tuple], tr: Tracker) -> None:
+    """What was taken for an older track is gone, and that one, which got no box meanwhile, holds its sightings."""
+    for t, old, hits in guesses:
+        if old.hits > hits and not any(t is x for x in tr.tracks):
+            holds.setdefault(old.track_id, Counter()).update(holds.pop(t.track_id, Counter()))
+
+
 def run(tracker: Callable[..., Tracker], name: str, seed: int, fps: float, level: str) -> Result:
     r = random.Random(crc32(f"{name}/{seed}/{fps}/{level}".encode()))
     scene = CASES[name](r)
@@ -586,12 +681,16 @@ def run(tracker: Callable[..., Tracker], name: str, seed: int, fps: float, level
     t = 0.0
     for t, seen in frames(scene, r, fps, level):
         now = T0 + timedelta(seconds=scene.clock(t))
+        guesses = _guesses(tr)
         moves += tr.update([Detection(thing.kind, box, 0.9) for thing, box in seen], now)
+        _join(holds, guesses, tr)
         who = {id(box): k for thing, box in seen for k, x in enumerate(scene.things) if x is thing}
         for track in tr.tracks:
             if id(track.box) in who:
                 holds.setdefault(track.track_id, Counter())[who[id(track.box)]] += 1
+    guesses = _guesses(tr)
     moves += tr.update([], T0 + timedelta(seconds=scene.clock(t) + 60))
+    _join(holds, guesses, tr)
     got = Counter((m.track.kind, m.zone) for m in moves if m.action == "entered")
     want = Counter((x.kind, z) for x in scene.things if x.real for z in x.want)
     left = [m for m in moves if m.action == "exited"]

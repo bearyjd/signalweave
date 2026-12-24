@@ -141,18 +141,13 @@ TARGETS: dict[str, Target] = {
                           ("_new_frozen", "_look")),
     "tracker": Target("adapters/vision/signalweave_adapter_vision/tracker.py",
                       ("tests/test_tracker_follow.py", "tests/test_vision.py", "tests/test_review_correctness.py"),
-                      ("_gone", "_in_boxes", "ahead", "see", "brisk", "goes_on", "_pairs", "_settle", "update")),
+                      ("_gone", "_in_boxes", "ahead", "see", "brisk", "goes_on", "_pairs", "_settle", "_look",
+                       "update")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
-    "tracker:Tracker._settle:swap:old.see(Detection(t.kind, t.box, t.score, t.category, t.color), now, t#1":
-        "the older track takes the box and the guess leaves the list, in either order",
-    "tracker:Tracker._pairs:swap:used_t.add(i)#1":
-        "two notes about one pair, in either order",
-    "tracker:Tracker._pairs:swap:used_d.add(j)#1":
-        "a note about a pair and the pair itself, in either order",
     "spans:_touching:const:1#1":
         "looks at one stretch more, which ended before",
     "view:Frozen.__init__:const:0#2":

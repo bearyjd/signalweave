@@ -1,7 +1,9 @@
 """A track goes on where its own speed takes it (ADR-0036). Made-up tracks only: nothing here says how well a real
 camera counts. The whole comparison is `scripts/tracker_cases.py`; a small part of it runs here."""
 import importlib.util
+import math
 import sys
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 
@@ -131,11 +133,121 @@ def test_a_guess_is_never_reported_and_is_given_up_after_a_second_and_a_half():
 def test_a_guess_is_judged_after_a_quarter_of_a_box_and_by_half_of_the_way():
     def judge(seconds, gone):
         old, box = tracker.Track("person", (0, 0, 0.5, 0.5), at(0), at(0), speed=(0.5, 0)), (0.0, 0.0, 0.5, 0.5)
-        t = tracker.Track("person", (gone, 0, 0.5 + gone, 0.5), at(1), at(1), start=box, after=old)
+        t = tracker.Track("person", (gone, 0, 0.5 + gone, 0.5), at(1), at(1), after=old,
+                          seen=[(Detection("person", box, 0.9), at(1))])
         return t.goes_on(at(1 + seconds))
 
     assert [judge(0.125, 0.0625), judge(0.249, 0.12), judge(0.25, 0.0625), judge(0.25, 0.061)] == [
         None, None, True, False]
+
+
+def told(centres, zones=(ZONE,)):
+    """What is reported of these pictures at 8 a second (the middles of all boxes, 0.1 wide) and of 8 s without any."""
+    tr, out = Tracker(parse_zones(list(zones))), []
+    for i, xs in enumerate([*centres, *[[]] * 64]):
+        out += tr.update([person(x - 0.05) for x in xs], at(i / 8))
+    said = [(m.action, m.zone, (m.at - at(0)).total_seconds(), m.dwell_s) for m in out]
+    return said, len({m.track.track_id for m in out})
+
+
+def steps(start, step, n):
+    return [[start + step * i] for i in range(n)]
+
+
+def test_who_walks_back_over_the_place_of_a_lost_track_keeps_his_own():
+    """The older track is not seen any more, but its last box fits best there."""
+    tr = follow(*[(i / 8, 0.1 + 0.05 * i) for i in range(9)])  # to 0.5
+    lost = tr.tracks[0]
+    for i in range(9, 22):
+        tr.update([person(0.8)] if i > 20 else [], at(i / 8))  # too far off: a track of its own
+    walker = tr.tracks[1]
+    for i, x in enumerate((0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4)):
+        tr.update([person(x + 0.004 * (i % 2))], at((22 + i) / 8))
+        assert tr.tracks == [lost, walker] and walker.last_seen == at((22 + i) / 8), x
+
+
+def test_a_false_box_ahead_does_not_take_the_track_of_who_stays_behind():
+    walk = [[0.1]] * 8 + steps(0.1, 0.05, 9)
+    one = [("entered", "frame", 1.875, None), ("exited", "frame", 4.25, 2.375)], 1
+    assert told([*walk, [0.49, 0.55], *[[0.49]] * 17]) == one
+    assert told([*walk, [0.6], *[[0.49]] * 17]) == one  # he was missed in the picture with the false box
+
+
+def test_who_stays_behind_is_somebody_new_if_the_one_ahead_goes_on():
+    """One was hidden by the other."""
+    tr = follow(*[(i / 8, 0.05 * i) for i in range(9)])  # to 0.4
+    first = tr.tracks[0]
+    tr.update([person(0.45), person(0.41)], at(9 / 8))
+    assert len(tr.tracks) == 3 and tr.tracks[1].after is first
+    tr.update([person(0.5), person(0.41)], at(10 / 8))
+    assert first.box[0] == 0.5 and len(tr.tracks) == 2 and tr.tracks[1].hits == 2 and not tr.tracks[1].seen
+
+
+def test_who_stayed_behind_is_the_nearest_and_only_if_near_enough():
+    def after_a_false_box(*xs, **kw):
+        """He was last seen at 0 to 0.25; a false box is where he should be next, and then others are found."""
+        tr = Tracker([], **kw)
+        for i in range(5):
+            tr.update([Detection("person", (0.125 * i - 0.5, 0, 0.125 * i - 0.25, 1), 0.9)], at(i / 8))
+        tr.update([], at(0.625))
+        tr.update([Detection("person", (0.25, 0, 0.5, 1), 0.9)], at(0.75))
+        tr.update([Detection("person", (x, 0, x + 0.25, 1), 0.9) for x in xs], at(0.875))
+        return tr.tracks[1].stayed
+
+    assert after_a_false_box(0.0625, 0.03125, -0.09375).box[0] == 0.03125
+    assert after_a_false_box(-0.166).box[0] == -0.166 and after_a_false_box(-0.1675) is None  # two thirds of the width
+    assert after_a_false_box(-0.125, min_iou=1 / 3) and after_a_false_box(-0.126, min_iou=1 / 3) is None
+
+
+def test_two_boxes_that_fit_the_last_place_equally_well_are_no_reason_to_guess():
+    tr = Tracker([])
+    for i in range(5):
+        tr.update([Detection("person", (0.125 * i, 0, 0.125 * i + 0.25, 1), 0.9)], at(i / 8))
+    tr.update([Detection("person", (x, 0, x + 0.25, 1), 0.9) for x in (0.375, 0.625)], at(0.625))
+    assert len(tr.tracks) == 2 and all(t.after is None for t in tr.tracks)
+
+
+def test_the_pace_follows_slowly_and_in_both_directions():
+    def pace(*seen):
+        t = tracker.Track("person", (0, 0, 0.5, 0.5), at(0), at(0))
+        for s, x, y in seen:
+            t.see(Detection("person", (x, y, x + 0.5, y + 0.5), 0.9), at(s))
+        return t.pace
+
+    assert pace((0.5, 0.25, -0.125)) == (0.125, -0.0625) and pace((2, 0.5, 1)) == (0.25, 0.5)
+    assert pace((4, 1, 2)) == (0.25, 0.5)  # never more than the speed itself
+    assert pace((2, 0.5, 1), (3, 0.5, 1)) == (0.125, 0.25)
+
+
+def test_a_short_stay_after_a_door_is_told_with_all_sightings_together():
+    assert told([*steps(0.2, 0.02, 13), *[[]] * 7, *[[0.44]] * 6]) == (
+        [("entered", "frame", 2.5, None), ("exited", "frame", 3.125, 0.625)], 1)
+
+
+def test_the_zone_is_judged_also_by_what_was_seen_while_it_was_a_guess():
+    zones = [{"name": n, "polygon": [[a, 0], [b, 0], [b, 1], [a, 1]]} for n, a, b in (("l", 0, 0.5), ("r", 0.5, 1))]
+    assert told([*steps(0.09, 0.025, 17), *[[]] * 7, *[[0.53]] * 17], zones) == (
+        [("entered", "l", 1.875, None), ("exited", "l", 4.875, 3.0), ("entered", "r", 4.875, None),
+         ("exited", "r", 5.0, 0.125)], 1)
+
+
+def test_who_sways_and_is_missed_for_a_while_is_one():
+    pictures = [[] if i % 24 in range(8, 16) else [0.5 + 0.03 * math.sin(math.tau * i / 24)] for i in range(200)]
+    assert told(pictures)[1] == 1
+    assert tc.total(Tracker, "sways_before_a_bad_detector", 12, 8, "easy").clean >= 11
+
+
+def test_a_merged_guess_gives_its_sightings_to_the_older_track_in_the_script():
+    tr = follow(*WALK)
+    first, holds = tr.tracks[0], {tr.tracks[0].track_id: Counter({0: 5})}
+    tr.update([], at(0.625))
+    tr.update([person(0.4)], at(0.75))
+    guess, before = tr.tracks[1], tc._guesses(tr)
+    holds[guess.track_id] = Counter({1: 1})
+    tr.update([person(0.45)], at(0.875))
+    tc._join(holds, before, tr)
+    assert holds == {first.track_id: Counter({0: 5, 1: 1})}
+    assert vars(tc.run(Tracker, "crowd", 42, 8, "hard"))["mixed"] >= 1
 
 
 def gone_in(later=1.0, zones=(ZONE,), **kw):
@@ -201,9 +313,9 @@ def test_who_did_not_walk_is_the_same_one_at_once():
 
 def test_the_limits_of_the_guess_at_the_last_box():
     def judge(seconds, gone, down=0.0, speed=(0.5, 0.0)):
-        old = tracker.Track("person", (0, 0, 0.5, 1), at(0), at(0), speed=speed)
-        t = tracker.Track("person", (gone, down, 0.5 + gone, 1 + down), at(1), at(1), start=(0.0, 0.0, 0.5, 1.0),
-                          after=old, still=True)
+        old = tracker.Track("person", (0, 0, 0.5, 1), at(0), at(0), pace=speed)
+        t = tracker.Track("person", (gone, down, 0.5 + gone, 1 + down), at(1), at(1), after=old, still=True,
+                          seen=[(Detection("person", (0.0, 0.0, 0.5, 1.0), 0.9), at(1))])
         return t.goes_on(at(1 + seconds))
 
     assert [judge(0.9, 0), judge(1, 0), judge(0.5, 0.125), judge(0.5, 0.126), judge(0.5, -0.126)] == [
@@ -219,8 +331,8 @@ def test_the_limits_of_the_guess_at_the_last_box():
     assert tr.tracks[1].after is tr.tracks[0]  # 0.7 s without him is enough
 
     def brisk(speed):
-        return tracker.Track("person", (0, 0, 0.5, 1), at(0), at(0), speed=speed).brisk()
-    assert [brisk(v) for v in (None, (0.125, 0.25), (0.126, 0), (-0.126, 0), (0, 0.26), (0, -0.26))] == [
+        return tracker.Track("person", (0, 0, 0.5, 1), at(0), at(0), pace=speed).brisk()
+    assert [brisk(v) for v in ((0, 0), (0.125, 0.25), (0.126, 0), (-0.126, 0), (0, 0.26), (0, -0.26))] == [
         False, False, True, True, True, True]
 
 
@@ -328,8 +440,8 @@ def test_dwell_and_direction_of_a_fast_walker_with_gaps():
         out += tr.update([] if i % 3 == 2 else [person(0.02 + 0.046 * i)], at(i / 8))
     out += tr.update([], at(12))
     assert [(m.action, m.direction) for m in out] == [("entered", "right"), ("exited", "right")]
-    # found again in the picture before that: known one picture later
-    assert out[0].at == at(16 / 8) and out[1].at == at(19 / 8) and out[1].dwell_s == 0.375
+    # found again in the picture before that; it is known one picture later, and told with the right time
+    assert out[0].at == at(15 / 8) and out[1].at == at(19 / 8) and out[1].dwell_s == 0.5
 
 
 def test_the_speed_never_leaves_the_tracker():
@@ -419,5 +531,5 @@ def test_the_script_prints_its_table(capsys):
 
 
 def test_the_limits_are_those_of_the_adr():
-    assert (tracker.BRISK, tracker.GONE_S, tracker.WAIT_S, tracker.FAR) == (0.25, 0.7, 1.0, 0.25)
+    assert (tracker.BRISK, tracker.STEADY_S, tracker.GONE_S, tracker.WAIT_S) == (0.25, 2.0, 0.7, 1.0)
     assert (tracker.AHEAD_S, tracker.GUESS_S, tracker.MIN_STEP_S, tracker.PROOF) == (1.0, 1.5, 0.1, 0.25)
