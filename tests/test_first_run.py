@@ -58,7 +58,7 @@ def test_switch_changes_one_block_and_keeps_the_rest(tmp_path):
     assert "# a note of mine" in after and "visits_per_day = 1000" in after  # untouched
     cfg = load(str(path), {})
     gps = next(a for a in cfg.adapters if a["id"] == "gps")
-    assert gps == {"type": "gpsd", "id": "gps", "host": "10.0.0.5", "port": 2947}  # preset + the override
+    assert gps == {"type": "gpsd", "id": "gps", "host": "10.0.0.5", "port": 2947, "position": False}
     built = {a.sensor_id: a for a in build_adapters(cfg)}
     assert built["node-1-gps"].synthetic is False and built["node-1-sdr"].synthetic is True
 
@@ -224,6 +224,9 @@ def test_a_value_that_the_sensor_refuses_is_not_saved(tmp_path, capsys):
         assert firstrun.main(["--config", str(path), *words]) == 1
         assert "true or false" in capsys.readouterr().err and path.read_bytes() == before
     assert firstrun.main(["--config", str(path), "use", "gps", "gpsd", "--set", "position=false"]) == 0
+    for on, said in (("false", "stays on this machine"), ("true", "sends where it is")):
+        assert firstrun.main(["--config", str(path), "use", "gps", "gpsd", "--set", f"position={on}"]) == 0
+        assert said in capsys.readouterr().out
 
 
 def test_a_sensor_that_cannot_be_made_fails_alone(caplog):
@@ -271,6 +274,26 @@ def test_a_gps_that_keeps_its_position_to_itself_stays_so(tmp_path):
         assert gps["type"] == kind and gps["position"] is False
     firstrun.use(path, "gps", "gpsd", {"position": True})  # only on demand
     assert "position = true" in path.read_text()
+
+
+def test_a_real_gps_sends_its_place_only_on_demand_and_one_that_was_real_before_goes_on(tmp_path):
+    path = tmp_path / "edge.toml"
+
+    def gps():
+        return next(a for a in tomllib.loads(path.read_text())["adapter"] if a["id"] == "gps")
+    firstrun.init(path, "n1")
+    firstrun.use(path, "gps", "gpsd", {"position": True})
+    assert gps()["position"] is True
+    firstrun.use(path, "gps", "gpsd", {"port": 1})
+    assert gps()["position"] is True
+    before = path.read_text().replace("position = true\n", "")  # as every version before wrote it
+    path.write_text(before)
+    firstrun.use(path, "gps", "gpsd", {"port": 2})
+    assert "position" not in gps() and gps()["port"] == 2
+    firstrun.use(path, "gps", "sim-gps", {})
+    assert "position" not in gps()
+    firstrun.use(path, "gps", "gpsd", {})
+    assert gps()["position"] is False
 
 
 def test_a_camera_keeps_its_masks_when_it_is_switched(tmp_path):

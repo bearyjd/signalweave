@@ -122,7 +122,9 @@ def sensors(text: str) -> list[dict[str, Any]]:
 def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None = None) -> str:
     """The config with the adapter `sensor_id` replaced by one of type `kind` (same id), everything else untouched.
     Settings of the old block are dropped, because they belonged to another adapter type. A camera's zones and privacy
-    masks are kept, and so is a GPS's `position`: nobody would miss them until it was too late."""
+    masks are kept, and so is a GPS's `position`: nobody would miss them until it was too late.
+    A GPS that was simulated until now sends no position unless `settings` ask for it. One that is real already goes on
+    as before, also if its block does not say (from before 2026-12-25)."""
     if kind not in _registry():
         raise FirstRunError(f"unknown adapter type; known: {', '.join(sorted(_registry()))}")
     if kind == "isolated":
@@ -143,7 +145,8 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
         raise FirstRunError(f"the block of {sensor_id} is not valid TOML ({exc}); nothing was written") from None
     keep = {"camera": ("zones", "masks"), "sim-vision": ("zones", "masks"),
             "gpsd": ("position",), "sim-gps": ("position",)}.get(kind, ())
-    merged = {**PRESETS.get(kind, {}), **{k: had[k] for k in keep if k in had}, **(settings or {})}
+    place = {"position": False} if kind == "gpsd" and had.get("type") != "gpsd" else {}
+    merged = {**PRESETS.get(kind, {}), **place, **{k: had[k] for k in keep if k in had}, **(settings or {})}
     trailing = body[len(body.rstrip("\n")):]  # keep the blank line before the next block
     chunks[found[0]] = block(kind, sensor_id, merged) + trailing + tail
     out = head + "".join(chunks)
@@ -423,6 +426,11 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "use":
             use(path, a.sensor_id, a.adapter_type, dict(parse_setting(s) for s in a.set))
             print(f"{a.sensor_id} is now {a.adapter_type}. Restart the node to apply it (old file: {path}.bak).")
+            if a.adapter_type == "gpsd":
+                gps = next(s for s in tomllib.loads(path.read_text())["adapter"] if s.get("id") == a.sensor_id)
+                print("It sends where it is, to be stored on the server; to end that, add --set position=false."
+                      if gps.get("position", True) else
+                      "Where it is stays on this machine; to send that too, add --set position=true.")
         elif a.cmd == "offer":
             name = offer(path, a.sensor_id, a.adapter_type, a.name, dict(parse_setting(s) for s in a.set))
             print(f"{name} can be chosen for {a.sensor_id} in the dashboard once the node was restarted "
