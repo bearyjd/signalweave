@@ -357,7 +357,8 @@ def test_the_next_run_takes_the_unfinished_copies_out_of_killed_runs(server):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         code, text = cli(server, "backup", "--dry-run")
-        assert code == 0 and f"would: remove an unfinished copy: {old}" in text and old.exists() and check.exists()
+        assert code == 0 and f"would: remove an unfinished copy, unless a run is using it: {old}" in text
+        assert old.exists() and check.exists()
         code, text = cli(server, "backup")
     finally:
         os.close(fd)
@@ -366,6 +367,24 @@ def test_the_next_run_takes_the_unfinished_copies_out_of_killed_runs(server):
     assert [d for d in (old, used, new, check) if f"It is still there, in use or not removable: {d}" in text] == [
         used, new]
     assert before <= {p for p in good.rglob("*")}
+
+
+def test_the_unfinished_copy_of_another_project_stays(server):
+    left = server.tmp / "backups" / "signalweave-test-20260101T000000Z" / ".sw-copy-a"
+    left.mkdir(parents=True)
+    os.utime(left, (left.stat().st_mtime - 60,) * 2)
+    code, text = cli(server, "backup")
+    assert code == 0 and left.exists() and "signalweave-test" not in text
+
+
+def test_too_little_space_after_a_clean_up_does_not_say_that_nothing_was_changed(server):
+    left = server.tmp / "backups" / "signalweave-20260101T000000Z" / ".sw-copy-a"
+    left.mkdir(parents=True)
+    os.utime(left, (left.stat().st_mtime - 60,) * 2)
+    server.free_bytes = lambda path: 1
+    code, text = cli(server, "backup")
+    assert code == 1 and not left.exists()
+    assert "Not enough free space" in text and "No backup was made." in text and "Nothing was changed" not in text
 
 
 def test_an_unfinished_copy_that_cannot_be_removed_is_named(server, monkeypatch):
