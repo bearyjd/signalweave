@@ -47,36 +47,32 @@ def parse_zones(specs: list[dict]) -> list[Zone]:
     return zones
 
 
-def _crosses_itself(pts: tuple[tuple[float, float], ...]) -> bool:
-    """Whether two sides that are not neighbours touch or cross."""
-    def turn(a, b, c) -> float:
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+def _enclosed(pts, height: int, width: int):
+    """The pixels that the closed line goes around, however often (the nonzero winding rule). OpenCV instead leaves out
+    what is enclosed twice, such as the middle of a line that crosses itself."""
+    import numpy as np
 
-    def meet(a, b, c, d) -> bool:
-        return (turn(a, b, c) * turn(a, b, d) <= 0 and turn(c, d, a) * turn(c, d, b) <= 0
-                and all(max(min(a[i], b[i]), min(c[i], d[i])) <= min(max(a[i], b[i]), max(c[i], d[i])) for i in (0, 1)))
-
-    sides = list(zip(pts, pts[1:] + pts[:1], strict=True))
-    return any(meet(*sides[i], *sides[j]) for i in range(len(sides)) for j in range(i + 2, len(sides))
-               if (i, j) != (0, len(sides) - 1))
+    turns = np.zeros((height, width + 1), np.int32)
+    for (x1, y1), (x2, y2) in zip(pts, [*pts[1:], pts[0]], strict=True):
+        if y1 != y2:
+            rows = np.arange(min(y1, y2), max(y1, y2))
+            at = np.ceil(x1 + (rows - y1) * (x2 - x1) / (y2 - y1)).astype(int)
+            turns[rows, at] += 1 if y2 > y1 else -1  # each row comes once
+    return np.cumsum(turns, axis=1)[:, :width] != 0
 
 
 @lru_cache(maxsize=8)
 def _to_keep(masks: tuple[Zone, ...], height: int, width: int):
-    """255 where a pixel may be seen, 0 in every mask. Each mask is drawn by itself: OpenCV leaves out what is enclosed
-    twice, where masks overlap or the line of one crosses itself. Such a line is filled up to its outer edge."""
+    """255 where a pixel may be seen, 0 in every mask. Each is drawn by itself: in one call, OpenCV leaves out where two
+    of them overlap."""
     import cv2
     import numpy as np
 
     keep = np.full((height, width), 255, np.uint8)
     for m in masks:
-        one = np.zeros_like(keep)
-        cv2.fillPoly(one, [np.array([(round(x * (width - 1)), round(y * (height - 1))) for x, y in m.polygon],
-                                    np.int32)], 255)
-        if _crosses_itself(m.polygon):
-            outer, _ = cv2.findContours(one, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-            cv2.drawContours(one, outer, -1, 255, cv2.FILLED)
-        keep[one > 0] = 0
+        pts = [(round(x * (width - 1)), round(y * (height - 1))) for x, y in m.polygon]
+        cv2.fillPoly(keep, [np.array(pts, np.int32)], 0)  # with the line itself
+        keep[_enclosed(pts, height, width)] = 0
     return keep
 
 

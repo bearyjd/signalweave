@@ -1,4 +1,6 @@
+import math
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -9,7 +11,7 @@ cv2 = pytest.importorskip("cv2")
 from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
 from signalweave_adapter_vision.tracker import Tracker
-from signalweave_adapter_vision.zones import apply_masks, parse_zones
+from signalweave_adapter_vision.zones import _segment_distance, apply_masks, parse_zones
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
 
@@ -69,6 +71,7 @@ STAR = [[0.5, 0.0], [0.8, 1.0], [0.0, 0.4], [1.0, 0.4], [0.2, 1.0]]  # its line 
     ([_box(0.0, 0.0, 1.0, 1.0), _box(0.4, 0.4, 0.6, 0.6)], (0.5, 0.5)),
     ([_box(0.1, 0.1, 0.6, 0.6), _box(0.3, 0.3, 0.8, 0.8), _box(0.2, 0.2, 0.5, 0.5)], (0.45, 0.45)),
     ([STAR], (0.5, 0.55)),
+    ([_box(0.1, 0.1, 0.6, 0.6) * 2], (0.3, 0.3)),  # the same way round twice
 ])
 def test_what_two_masks_cover_is_as_black_as_what_one_does(polygons, inside):
     frame = np.full((120, 160, 3), 200, np.uint8)
@@ -80,12 +83,39 @@ def test_what_two_masks_cover_is_as_black_as_what_one_does(polygons, inside):
     assert (frame == 200).all(), "the frame itself is not changed"
 
 
-def test_a_mask_around_an_open_place_leaves_it_open():
-    """Its narrow opening closes in the pixels of a small frame, and the place is still not masked."""
-    ring = [[0, 0], [1, 0], [1, 0.490], [0.9, 0.490], [0.9, 0.1], [0.1, 0.1], [0.1, 0.9], [0.9, 0.9], [0.9, 0.494],
-            [1, 0.494], [1, 1], [0, 1]]
+RING = [[0, 0], [1, 0], [1, 0.490], [0.9, 0.490], [0.9, 0.1], [0.1, 0.1], [0.1, 0.9], [0.9, 0.9], [0.9, 0.494],
+        [1, 0.494], [1, 1], [0, 1]]  # its narrow opening closes in the pixels of a small frame
+SEAM = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0], [0.1, 0.1], [0.1, 0.9], [0.9, 0.9], [0.9, 0.1], [0.1, 0.1]]
+
+
+@pytest.mark.parametrize("ring", [RING, [*RING, RING[0]], RING[::-1], SEAM])
+def test_a_mask_around_an_open_place_leaves_it_open(ring):
     out = apply_masks(np.full((240, 320, 3), 200, np.uint8), parse_zones([{"name": "ring", "polygon": ring}]))
     assert (out[30:210, 40:280] == 200).all() and not out[:20].any() and not out[:, :25].any()
+
+
+def test_masks_hide_all_that_is_inside_at_any_size():
+    rng = np.random.default_rng(7)
+    for n in range(60):
+        h, w = (int(v) for v in rng.integers(2, 90, 2))
+        polygon = rng.random((int(rng.integers(3, 9)), 2)).tolist()
+        [zone] = parse_zones([{"name": "m", "polygon": polygon}])
+        sides = list(zip(zone.polygon, zone.polygon[1:] + zone.polygon[:1], strict=True))
+        out = apply_masks(np.full((h, w), 200, np.uint8), [zone])
+        for y in range(h):
+            for x in range(w):
+                at = x / (w - 1), y / (h - 1)
+                if min(_segment_distance(*at, *side) for side in sides) < 1.5 / min(h - 1, w - 1):
+                    continue  # a corner is moved to the nearest pixel
+                assert out[y, x] == 0 or not zone.contains(*at), (n, x, y)
+
+
+def test_a_mask_with_many_corners_does_not_hold_up_the_camera():
+    round_ = [[0.5 + 0.4 * math.cos(a / 13000 * math.tau), 0.5 + 0.4 * math.sin(a / 13000 * math.tau)]
+              for a in range(13000)]
+    began = time.monotonic()
+    out = apply_masks(np.full((240, 320, 3), 200, np.uint8), parse_zones([{"name": "round", "polygon": round_}]))
+    assert not out[120, 160].any() and out[5, 5].all() and time.monotonic() - began < 10
 
 
 def test_masks_follow_the_size_of_the_frame():
