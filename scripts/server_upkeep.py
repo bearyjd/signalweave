@@ -1390,8 +1390,8 @@ class Upkeep:
             return 0
         self.say(f"\nRestore complete: {manifest['events']} events and {manifest['accounts']} accounts as of "
                  f"{manifest['created']}, {'running' if start else 'not started,'} as {image}.\n"
-                 "  Everyone signs in again with the password of that time. Nodes need no new enrolment if they reach "
-                 "the server under the same name or address and port.\n"
+                 "  Everyone signs in again with the password of that time. API tokens are not in it: make new ones.\n"
+                 "  Nodes need no new enrolment if they reach the server under the same name or address and port.\n"
                  "  What was deleted, withdrawn or changed after the backup is NOT known here: repeat it now "
                  "(docs/PI-OPERATIONS.md, After a restore). Events confirmed after the backup are not in it.")
         return 0

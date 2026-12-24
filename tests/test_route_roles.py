@@ -88,6 +88,9 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/preview/detections"): "operator",
     ("GET", "/api/zones/suggestions"): "operator",
     ("GET", "/api/audit"): "admin",
+    ("GET", "/api/tokens"): "admin",  # what a token itself may read: tests/test_api_tokens.py
+    ("POST", "/api/tokens"): "admin",
+    ("POST", "/api/tokens/{token_id}/revoke"): "admin",
     ("GET", "/api/retention"): "operator",
     ("GET", "/api/setup"): "admin",
     ("PUT", "/api/retention"): "admin",
@@ -111,11 +114,13 @@ URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert"
         "/api/countchecks/{check_id}/taps": "/api/countchecks/0123456789ab/taps",
         "/api/countchecks/{check_id}/stop": "/api/countchecks/0123456789ab/stop",
         "/api/countchecks/{check_id}": "/api/countchecks/0123456789ab",
+        "/api/tokens/{token_id}/revoke": "/api/tokens/01234567/revoke",
         "/api/alerts/delivery/rules/{rule_id}": "/api/alerts/delivery/rules/0123456789abcdef"}
 # a body the route cannot accept, so a call that gets past the role check never changes anything
 BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/privacy/consent": {},
           "/api/privacy/consent/clear": {}, "/api/privacy/level": {}, "/api/retention": {"standard": 0},
-          "/api/walktests": {}, "/api/walktests/stop": {}, "/api/attention/ignore": {},
+          "/api/walktests": {}, "/api/walktests/stop": {}, "/api/attention/ignore": {}, "/api/tokens": {},
+          "/api/tokens/{token_id}/revoke": {},
           "/api/countchecks": {}, "/api/countchecks/{check_id}/taps": {}, "/api/countchecks/{check_id}/stop": {},
           "/api/attention/unignore": {}, "/api/attention/maintenance": {}, "/api/attention/maintenance/end": {},
           "/api/alerts/rules": {}, "/api/alerts/rules/{rule_id}": {}, "/api/alerts/quiet": {},

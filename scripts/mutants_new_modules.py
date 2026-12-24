@@ -133,6 +133,9 @@ TARGETS: dict[str, Target] = {
     "storagewatch": Target("apps/core/signalweave_core/storagewatch.py",
                            ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
+    "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
+    "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_api_tokens.py", "tests/test_api.py"),
+                       ("confirm", "login", "session", "delete_user")),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py", ("tests/test_view_frozen.py",)),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py", ("tests/test_view_frozen.py",),
                           ("_new_frozen", "_look")),
@@ -510,6 +513,30 @@ EQUIVALENT: dict[str, str] = {
         "every failed write sets it before it is read",
     "losses:LossRecord.retry:cmp:time.monotonic() >= self._retry_at#1":
         "one instant of the clock",
+    "tokens:Tokens.make:swap:record(token_id)#1":
+        "both happen before the commit, and a record that fails takes the token back",
+    "tokens:Tokens.once_a_day:const:1#1":
+        "how long one waits for the record of another: any second or two",
+    "tokens:Tokens._due:cmp:len(seen) < ADDRESSES#1":
+        "only saves a try: `_once` counts again before it marks",
+    "tokens:Tokens.tidy:swap:db.execute('DELETE FROM tokens WHERE COALESCE(revoked, expires)<? AND #1":
+        "in one transaction, and the second leaves the marks that the first asks for",
+    "tokens:Tokens.wait:ret:return 0#1":
+        "None is no wait either: the route only asks whether there is one",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM users WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.confirm:const:16#1":
+        "the salt for a name that does not exist: any gives the same work and no match",
+    "accounts:AuthStore.confirm:ret:return False#1":
+        "None is no confirmation either",
+    "accounts:AuthStore.confirm:swap:db.execute('DELETE FROM failures WHERE key=?', (_name_key(ip, name),))#1":
+        "the two delete different rows, in one transaction",
+    "accounts:AuthStore.login:const:32#1":
+        "a byte more or less of a random token",
+    "accounts:AuthStore.login:swap:db.execute('DELETE FROM sessions WHERE expires<?', (time.time(),))#1":
+        "the new session is not over, so it does not matter which comes first",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

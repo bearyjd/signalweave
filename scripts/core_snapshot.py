@@ -112,11 +112,15 @@ def verify_accounts(db):
 
 
 def drop_sign_ins(db):
-    """A copy must not bring back a session that was signed out since, nor keep the addresses of failed sign-ins."""
+    """A copy must not bring back a session or an API token that was ended since, nor keep the addresses of failed
+    sign-ins."""
     db.execute("PRAGMA temp_store=MEMORY")  # VACUUM's working copy
     db.execute("PRAGMA secure_delete=ON")
     db.execute("DELETE FROM sessions")
     db.execute("DELETE FROM failures")
+    for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tokens', 'token_days')"
+                               ).fetchall():  # an older version has neither
+        db.execute(f"DELETE FROM {table}")
     db.commit()
     db.execute("VACUUM")  # and nothing deleted before the copy lingers in its free pages
 
@@ -712,7 +716,8 @@ def main():
     if args.action == "changes":
         print("\n".join(lines or ["No deletion, consent or retention change was found after the snapshot"]))
     elif args.accounts:
-        print(f"{result[0]} accounts, {result[1]} admin. Not included: sessions (everyone signs in again)")
+        print(f"{result[0]} accounts, {result[1]} admin. Not included: sessions (everyone signs in again) "
+              "and API tokens (make new ones)")
     else:
         print(f"{result[0]} events, audit tail {result[1] or 'empty'}")
     for note in notes:

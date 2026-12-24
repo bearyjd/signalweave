@@ -1188,6 +1188,7 @@ async function admin() {
   loadState("Admin").part = true;
   if (me.role !== "admin") return;
   await drawPrivacyControls();
+  await loadTokens();
   const log = await api("/api/audit?limit=100");
   if (n !== adminGen) throw new Superseded();
   $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
@@ -1463,6 +1464,7 @@ function answering(problem) {
 async function show(name) {
   const mine = ++shown;
   tab = name;
+  if (name !== "Admin") leaveTokens();
   refreshFirstRun();
   clearInterval(timer);
   clearTimeout(poll);
@@ -1637,6 +1639,7 @@ function forget(keepAddress) {
   forgetPlaces(keepAddress);
   resetAlerts();
   resetCount();
+  resetTokens();
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
@@ -1866,6 +1869,7 @@ $("#delete").onclick = async () => {
 };
 
 setUpAlerts();
+setUpTokens();
 api("/api/me").then(signedIn, (e) => {
   if (e instanceof SignedOut) return;  // api() has shown the sign-in form
   showLogin(true);

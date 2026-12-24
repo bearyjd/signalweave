@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "apps/api/signalweave_api/static/names.js").read_text()
 NAMES = json.loads(re.search(r"^const NAMES = (\{.*?^\});", SOURCE, re.S | re.M)[1])
 AUDIT_KIND = re.compile(r"(alert|attention|audit|auth|camera|consent|countcheck|data|defer|node|presence|privacy|"
-                        r"reject|restore|retention|sensor|walktest)\.[a-z_.]+")
+                        r"reject|restore|retention|sensor|token|walktest)\.[a-z_.]+")
 
 
 def bands_of(node) -> set[str]:
