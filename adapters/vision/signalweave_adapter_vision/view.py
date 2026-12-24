@@ -57,7 +57,7 @@ class Frozen:
         import numpy as np
 
         visible = cv2.resize(self._blackout.keep(picture.shape[:2], hidden), GRID, interpolation=cv2.INTER_AREA) == 255
-        visible = cv2.erode(visible.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0  # not the edges of the masks
+        visible = cv2.erode(visible.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0  # not the edges of the masks
         if not visible.any():
             return False
         grey = cv2.cvtColor(cv2.resize(picture, GRID, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)

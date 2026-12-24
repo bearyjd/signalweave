@@ -1386,7 +1386,7 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 
 **What it cannot say.**
 - When the picture froze: the report comes about a minute later (five for `rtsp://`), and that time still reads as watched. The report is not stamped back, because a healthy report made in between would then seem to end the fault.
-- That a camera is stuck on a black, overexposed or flat picture, or in a loop of more than 64 pictures.
+- That a camera is stuck on a black, overexposed or flat picture, or in a loop of more than 64 pictures; or if the masks leave only strips that are narrower than about a thirtieth of the picture's height.
 - That a camera recovered in the dark, if its black pictures are all the same: the fault then stays until there is light.
 - The cause, if the camera was already reporting another fault: the node reports only the first and the fifth failure in a row, so the older cause stays on the list. The time is not watched either way.
 - That a camera is covered or was moved.

@@ -123,9 +123,9 @@ def test_detail_is_measured_away_from_the_edges_of_a_mask(monkeypatch):
     assert Frozen()._shows_something(slope, sides) and not Frozen()._shows_something(slope, [])
 
 
-@pytest.mark.parametrize("away,seen", [(1, False), (2, False), (3, True)])
+@pytest.mark.parametrize("away,seen", [(1, False), (2, True), (3, True)])
 @pytest.mark.parametrize("side", ["left", "right", "above", "below"])
-def test_two_cells_beside_a_mask_are_left_out(monkeypatch, side, away, seen):
+def test_one_cell_beside_a_mask_is_left_out(monkeypatch, side, away, seen):
     monkeypatch.setattr(view, "MIN_DETAIL", 0.0)
     monkeypatch.setattr(view, "MIN_LIT", 0.001)
     picture, box = np.zeros((90, 160, 3), np.uint8), ((60, 30), (100, 30), (100, 60), (60, 60))  # corners masked too
@@ -138,6 +138,14 @@ def test_two_cells_beside_a_mask_are_left_out(monkeypatch, side, away, seen):
         picture[:, :63], picture[:, 98:] = 0, 0
     mask = Zone("m", tuple((x / 159, y / 89) for x, y in box))
     assert Frozen()._shows_something(picture, [mask]) is seen
+
+
+@pytest.mark.parametrize("rows,judged", [(44, True), (12, False)])
+def test_a_narrow_strip_between_two_masks_is_judged(rows, judged):
+    """Of a picture 720 high: 44 rows are five cells and a half, 12 are not enough for one away from both masks."""
+    top, end = 340 / 720, (340 + rows) / 720
+    masks = [Zone("a", ((0, 0), (1, 0), (1, top), (0, top))), Zone("b", ((0, end), (1, end), (1, 1), (0, 1)))]
+    assert feed(Frozen(), [scene(width=1280, height=720)] * 62, masks)[-1] is judged
 
 
 @pytest.mark.filterwarnings("error")  # numpy warns at the mean of nothing
