@@ -11,7 +11,8 @@ states of a new, a simulated and a real install are in tests/dashboard_states.py
 SW_MASKED_ZONE names a zone that the one camera offering the preview masks (the editor checks that it never shows).
 SW_CHROMIUM picks a browser binary other than Playwright's default. SW_IGNORE_TLS=1 accepts a certificate from a
 private CA. It only reads and exports, unless SW_WRITE_TESTS=1: that also saves retention settings and DELETES the
-exported day, replaces the saved alert rules, and makes and revokes API tokens, so use it on a throwaway copy of the
+exported day, replaces the saved alert rules, makes and revokes API tokens, and turns second steps at sign-in on and
+off, so use it on a throwaway copy of the
 database only. SW_SHOTS names a directory for screenshots of the
 History view and of views that could not load.
 """
@@ -20,11 +21,14 @@ from __future__ import annotations
 import base64
 import contextlib
 import csv
+import hashlib
+import hmac
 import json
 import os
 import re
 import struct
 import sys
+import time
 import zlib
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -94,6 +98,8 @@ LEFTOVERS = """() => [
       "cmdmsg", "commands", "pushresults",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "tokens", "tokenmsg", "tokentext", "tokencurl", "tokencopied",
+      "accounts", "accountsmsg", "signinnote", "steptitle", "stepsaid", "stepasktext", "stepkeytext", "stepcodelist",
+      "stepmsg",
       "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
       "setupcount", "setupsteps", "setupnext",
       "watchgone", "watchmsg", "histwatched", "histtitle", "histstatus", "histnote", "histrows", "histmsg",
@@ -2874,6 +2880,229 @@ def api_tokens(page, tab) -> str:
     return last
 
 
+class Phone:
+    """An authenticator app of our own, for want of a real one. It never gives a code twice."""
+
+    def __init__(self, key: str):
+        self.key, self.given = base64.b32decode(key.replace(" ", "")), set()
+
+    def at(self, step: int) -> str:
+        digest = hmac.new(self.key, struct.pack(">Q", step), hashlib.sha1).digest()
+        at = digest[-1] & 15
+        return f"{(struct.unpack('>I', digest[at:at + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+    def code(self) -> str:
+        while True:
+            now = int(time.time() // 30)
+            for step in (now, now + 1):
+                if step not in self.given:
+                    self.given.add(step)
+                    return self.at(step)
+            time.sleep(1)
+
+    def wrong(self) -> str:
+        now = int(time.time() // 30)
+        return next(c for c in map(self.at, range(now + 9, now + 99)) if c not in map(self.at, range(now - 2, now + 4)))
+
+
+def set_up_second_step(page, who: str) -> tuple[Phone, list[str]]:
+    """From the window with the new key to the one after the recovery codes."""
+    key, codes, said = page.locator("#stepkeytext"), page.locator("#stepcodelist li"), page.locator("#stepmsg")
+    expect(key).to_be_visible()
+    shown_key = key.inner_text()
+    link = page.get_attribute("#steplink", "href")
+    check(f"second step, {who}: a key to type, and a link that has the same one",
+          re.fullmatch(r"([A-Z2-7]{4} ){7}[A-Z2-7]{4}", shown_key) and link.startswith("otpauth://totp/SignalWeave:")
+          and shown_key.replace(" ", "") in link)
+    fits_phone(page, f"second step, {who}: the key", "key")
+    phone_app = Phone(shown_key)
+    page.fill("#stepkey input[name=code]", phone_app.wrong())
+    page.keyboard.press("Enter")
+    expect(said).to_contain_text("does not fit")
+    check(f"second step, {who}: a wrong code turns nothing on, and the key stays", key.inner_text() == shown_key
+          and page.input_value("#stepkey input[name=code]") == "", said.inner_text())
+    page.fill("#stepkey input[name=code]", phone_app.code())
+    page.keyboard.press("Enter")
+    expect(codes).to_have_count(8)
+    listed = codes.all_inner_texts()
+    page.keyboard.press("Escape")
+    check(f"second step, {who}: the recovery codes stay until they are ticked off, and the key is gone",
+          page.locator("#stepcodes").is_visible() and page.locator("#stepdone").is_disabled()
+          and page.locator("#stepclose").is_hidden() and shown_key not in page.content()
+          and page.get_attribute("#steplink", "href") is None)
+    fits_phone(page, f"second step, {who}: the recovery codes", "codes")
+    page.check("#stepkept")
+    page.click("#stepdone")
+    return phone_app, listed
+
+
+def fits_phone(page, what: str, name: str) -> None:
+    size = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 700})
+    over = page.locator("#stepbox").evaluate("(b) => b.scrollWidth - b.clientWidth")
+    cut = page.locator("#stepbox :is(button, input, pre, a, li)").evaluate_all(
+        "(n) => n.filter((x) => x.offsetParent).map((x) => x.getBoundingClientRect())"
+        ".filter((r) => r.left < 0 || r.right > innerWidth).length")
+    check(f"{what}: fits 390 px", over <= 0 and not cut, (over, cut))
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/second-step-{name}.png")
+    page.set_viewport_size(size)
+
+
+def second_step(page, tab, signed_out: list[bool]) -> None:
+    """An admin turns a second step on, signs in with it, asks it of everyone, lets a viewer in again, and turns it
+    off."""
+    window, said, error = page.locator("#stepbox"), page.locator("#stepmsg"), page.locator("#loginerror")
+
+    def answer(password: str, code: str | None = None) -> None:
+        page.fill("#stepask input[name=password]", password)
+        if code is not None:
+            page.fill("#stepask input[name=code]", code)
+        page.click("#stepgo")
+
+    def sign_out() -> None:
+        signed_out[0] = True
+        page.click("#logout")
+        expect(page.locator("#login")).to_be_visible()
+
+    def begin_sign_in() -> None:
+        page.fill("#login input[name=username]", USER)
+        page.fill("#login input[name=password]", PASSWORD)
+        page.keyboard.press("Enter")
+        expect(page.locator("#logincode")).to_be_visible()
+
+    page.click("#mysignin")
+    expect(page.locator("#stepsaid")).to_contain_text("off")
+    check("second step: off until somebody turns it on", page.locator("#stepon").is_visible()
+          and page.locator("#stepoff").is_hidden() and page.locator("#tokenform .codefield").is_hidden())
+    fits_phone(page, "second step: the first page", "home")
+    page.click("#stepon")
+    answer(PASSWORD + "-wrong")
+    expect(said).to_contain_text("Not confirmed")
+    check("second step: a wrong password gets no key and is not kept", page.locator("#stepkey").is_hidden()
+          and page.input_value("#stepask input[name=password]") == "", said.inner_text())
+    answer(PASSWORD)
+    app, codes = set_up_second_step(page, "admin")
+    expect(page.locator("#stepsaid")).to_contain_text("8 recovery codes are left")
+    check("second step: on, and the codes are gone from the page", not [c for c in codes if c in page.content()]
+          and page.locator("#stepoff").is_visible(), page.inner_text("#stepsaid"))
+    page.click("#stepclose")
+    expect(window).to_be_hidden()
+
+    tab("Admin")
+    page.fill("#tokenform input[name=name]", "never made")
+    page.fill("#tokenform input[name=password]", PASSWORD)
+    page.fill("#tokenform input[name=code]", app.wrong())
+    page.click("#tokenform button")
+    expect(page.locator("#tokenmsg")).to_contain_text("No token was made")
+    check("second step: a token needs a code too", "not right" in page.inner_text("#tokenmsg")
+          and page.input_value("#tokenform input[name=code]") == "", page.inner_text("#tokenmsg"))
+
+    sign_out()
+    begin_sign_in()
+    check("second step: signing in asks for the code after the password, and the keyboard is there",
+          page.evaluate("() => document.activeElement.name") == "code" and error.inner_text() == ""
+          and page.locator("#tabs").is_hidden())
+    if SHOTS:
+        page.locator("#login").screenshot(path=f"{SHOTS}/second-step-sign-in.png")
+    page.keyboard.type(app.wrong())
+    page.keyboard.press("Enter")
+    expect(error).to_contain_text("not right")
+    check("second step: a wrong code does not sign in", page.locator("#tabs").is_hidden(), error.inner_text())
+    page.click("#loginagain")
+    check("second step: starting again forgets what was typed", page.locator("#logincode").is_hidden()
+          and page.input_value("#login input[name=password]") == "")
+    begin_sign_in()
+    page.keyboard.type(app.code())
+    page.keyboard.press("Enter")
+    page.wait_for_selector(TABS["Overview"])
+    signed_out[0] = False
+    check("second step: a right code signs in, and nothing is left in the form",
+          page.locator("#signinnote").is_hidden() and page.locator("#logincode").is_hidden()
+          and page.locator("#login input").evaluate_all("(n) => n.every((i) => !i.value)"))
+    sign_out()
+    begin_sign_in()
+    page.keyboard.type(codes[0].lower())
+    page.keyboard.press("Enter")
+    page.wait_for_selector(TABS["Overview"])
+    signed_out[0] = False
+    expect(page.locator("#signinnote")).to_contain_text("7 recovery codes are left")
+    check("second step: a recovery code signs in too, and the page says how many are left", True)
+    page.click("#signinnote button:text-is('Hide')")
+    page.wait_for_function("() => Math.abs(clockSkew) < 30000")
+    page.evaluate("() => { clockSkew = 7200000; clockAsked = Infinity; document.querySelector('#mysignin').click(); }")
+    expect(page.locator("#stepoff")).to_be_visible()
+    page.click("#stepoff")
+    check("second step: clocks that are apart are named beside the code",
+          "120 minutes apart" in page.inner_text("#stepask .clocknote"), page.inner_text("#stepask .clocknote"))
+    page.click("#stepclose")
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+
+    if VIEWER and VIEWER_PASSWORD:
+        tab("Admin")
+        expect(page.locator("#accounts")).to_contain_text(VIEWER)
+        page.select_option("#ruleform select", "everyone")
+        page.click("#ruleform button")
+        expect(window).to_be_visible()
+        text = page.inner_text("#stepasktext")
+        check("second step: before it is asked of everyone, the page names who has none", VIEWER in text, text)
+        answer(PASSWORD, codes[1])
+        expect(said).to_contain_text("not a recovery code")
+        answer(PASSWORD, app.code())
+        expect(page.locator("#accountsmsg")).to_contain_text("everyone")
+
+        other = page.context.browser.new_context(viewport={"width": 390, "height": 700},
+                                                 ignore_https_errors=os.environ.get("SW_IGNORE_TLS") == "1")
+        phone_page = other.new_page()
+        errors: list[str] = []
+        phone_page.on("pageerror", lambda e: errors.append(str(e)))
+        phone_page.goto(URL + "/")
+        phone_page.fill("#login input[name=username]", VIEWER)
+        phone_page.fill("#login input[name=password]", VIEWER_PASSWORD)
+        phone_page.click("#login button")
+        theirs, _ = set_up_second_step(phone_page, "viewer at the sign-in")
+        expect(phone_page.locator("#whoname")).to_contain_text(VIEWER)
+        phone_page.click("#mysignin")
+        expect(phone_page.locator("#stepsaid")).to_contain_text("cannot be turned off")
+        check("second step: a viewer who has to have one signs in with it, and cannot turn it off",
+              phone_page.locator("#stepoff").is_hidden() and not errors, errors or "")
+        phone_page.click("#stepclose")
+
+        tab("Overview")
+        tab("Admin")
+        reset = page.locator("#accounts tr", has_text=VIEWER).locator("button")
+        reset.click()
+        answer(PASSWORD, codes[2])
+        expect(page.locator("#accountsmsg")).to_contain_text("is reset")
+        phone_page.reload()
+        expect(phone_page.locator("#login")).to_be_visible()
+        check("second step: after a reset the lost phone is signed out", phone_page.locator("#tabs").is_hidden()
+              and page.locator("#accounts tr", has_text=VIEWER).locator("button").count() == 0)
+        phone_page.fill("#login input[name=username]", VIEWER)
+        phone_page.fill("#login input[name=password]", VIEWER_PASSWORD)
+        phone_page.click("#login button")
+        expect(phone_page.locator("#stepkeytext")).to_be_visible()
+        check("second step: and sets up a new one", Phone(phone_page.inner_text("#stepkeytext")).key != theirs.key)
+        other.close()
+        page.select_option("#ruleform select", "nobody")
+        page.click("#ruleform button")
+        answer(PASSWORD, codes[3])
+        expect(page.locator("#accountsmsg")).to_contain_text("nobody")
+    else:
+        not_run("second step: asked of everyone", "SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")
+    page.click("#mysignin")
+    expect(page.locator("#stepoff")).to_be_visible()
+    page.click("#stepoff")
+    answer(PASSWORD, codes[4])
+    expect(page.locator("#stepsaid")).to_contain_text("off")
+    page.click("#stepclose")
+    check("second step: off again, and a token takes the password alone",
+          page.locator("#tokenform .codefield").is_hidden() and answers(page, "/api/me")["second_step"] is False)
+    page.reload()  # what was typed for a token
+    page.wait_for_selector(TABS["Admin"])
+
+
 def main() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("SW_CHROMIUM") or None)
@@ -3123,6 +3352,10 @@ def main() -> None:
                   r.status == 409 and "Only a change the node applied" in r.json().get("detail", ""), r.status)
             revert_push_check(page, tab)
 
+        if WRITE:
+            second_step(page, tab, signed_out)
+        else:
+            not_run("second step: turned on, used and turned off", "SW_WRITE_TESTS is not 1")
         token = api_tokens(page, tab) if WRITE else not_run("tokens: made, used and revoked", "SW_WRITE_TESTS is not 1")
         signed_out[0] = True
         page.click("#logout")
@@ -3172,6 +3405,8 @@ def main() -> None:
         expected = {(401, "/api/me"), (401, "/api/login"), (404, "/api/preview"),
                     (500, "/api/attention"), (500, "/api/attention/ignore"),
                     (403, "/api/tokens"),  # the wrong password that api_tokens sees refused
+                    (403, "/api/account/second-step"), (403, "/api/account/second-step/confirm"),  # by second_step
+                    (409, "/api/accounts/second-step-rule"),
                     (500, "/api/alerts"),  # made up by saved_alerts
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),
