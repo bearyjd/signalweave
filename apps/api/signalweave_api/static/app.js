@@ -255,6 +255,7 @@ function drawWalk(out) {
       ul.append(li);
     });
     box.append(ul);
+    (t.view ?? []).forEach((text) => box.append(el("p", text, "muted")));  // what the camera said of its own view
     if (t.state === "running" && me.role === "admin") {
       const b = el("button", "Stop walk test", "quiet"); b.type = "button";
       b.onclick = () => walkCall("/api/walktests/stop", t.node_id, t.sensor_id);
@@ -473,7 +474,7 @@ function renderAttention(a) {
       const li = el("li");
       const head = el("p");
       const bad = i.severity === "error";
-      head.append(el("span", bad ? "Problem" : "Advisory", bad ? "sev error" : "sev warning"), el("span", i.node ? `${i.node}: ${i.text}` : i.text));
+      head.append(el("span", bad ? "Problem" : "Advisory", bad ? "sev error" : "sev warning"), el("span", i.node ? `${i.sensor ? `${i.node}/${i.sensor}` : i.node}: ${i.text}` : i.text));
       li.append(head, el("p", `What to do: ${toDo(i)}`), el("p", i.experimental ? `(${i.cause}, experimental)` : `(${i.cause})`, "muted"));
       ul.append(li);
     }

@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from signalweave_analytics.spans import Report, proofs
+from signalweave_analytics.spans import Report, ViewReport, proofs
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import (
     INSTALLED,
@@ -285,11 +285,13 @@ def capped_retention(event_type: str, wanted: str) -> str:
 
 
 # records about the install itself, not about what a sensor collects: they are kept (and read by monitoring) after a
-# consent ends, and a deletion by sensor or range leaves them (ADR-0022)
-# What the supervisor of a node says, also for a sensor that is dead: it proves nothing about the sensor.
+# consent ends, and a deletion by sensor or range leaves them (ADR-0022). Not `sensor.view`: it is made from
+# the picture, and tells when a light was switched on (ADR-0035).
+# SUPERVISOR_TYPES: what the supervisor of a node says, also for a sensor that is dead: it proves nothing about it.
 SUPERVISOR_TYPES = ("sensor.adapter", "sensor.zones", "sensor.option", "node.command", "node.status")
 OPERATING_TYPES = ("sensor.health", *SUPERVISOR_TYPES)
-NOT_SUPERVISOR = f"event_type NOT IN ({', '.join(repr(t) for t in SUPERVISOR_TYPES)})"
+# nor does what a camera says of its view: only its health and what it saw do
+NO_READING = f"event_type NOT IN ({', '.join(repr(t) for t in (*SUPERVISOR_TYPES, 'sensor.view'))})"
 
 
 def _event_ref(event_id: Any) -> str | None:
@@ -1315,6 +1317,28 @@ class CoreService:
                             until if after in sure else after.stamp + step)
             step *= 2
 
+    def view_reports(self, node: str, sensor: str, since: datetime, until: datetime, *,
+                     synthetic: bool) -> list[ViewReport]:
+        """What a camera said of its view from `since` to `until`, for `spans.noted`."""
+        out = []
+        for ts, body in self.db.execute(
+                "SELECT ts, body FROM events WHERE event_type='sensor.view' AND ts>=? AND ts<=? AND "
+                f"node_id||''=? AND sensor_id||''=? AND synthetic={int(synthetic)} ORDER BY ts, event_id",
+                (sort_key(format_ts(since)), sort_key(format_ts(until)), node, sensor)):
+            says = conforming("sensor.view", json.loads(body)["metadata"])
+            if says["view"]:  # the lab stores events of any shape
+                lasted = timedelta(seconds=min(max(says["for_s"] or 0, 0), 1e6))
+                out.append(ViewReport(parse_ts(ts), says["view"], lasted, says["learned"]))
+        return out
+
+    def starts(self, node: str, sensor: str, since: datetime, until: datetime, *, synthetic: bool) -> list[datetime]:
+        """When this sensor said that it had just been started, in a time that is short: it reads each report."""
+        return [parse_ts(ts) for ts, body in self.db.execute(
+            "SELECT ts, body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
+            f"AND synthetic={int(synthetic)} AND ts>=? AND ts<=?",
+            (node, sensor, sort_key(format_ts(since)), sort_key(format_ts(until))))
+            if conforming("sensor.health", json.loads(body)["metadata"])["started"]]
+
     def rain_observations(self, since: str, synthetic: bool | None = None) -> list[dict[str, Any]]:
         """Only the rain flag of each weather observation, shaped like the event so `weather_effect`
         reads it unchanged. Skips parsing the rest of every observation."""
@@ -1374,7 +1398,7 @@ class CoreService:
                 continue
             (last,) = self.db.execute(
                 "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
-                f"AND {NOT_SUPERVISOR}{only}",
+                f"AND {NO_READING}{only}",
                 (node, sid, *hide)).fetchone()
             if last is not None:  # else only descriptions or supervisor reports: not a sensor
                 lasts[(node, sid)] = last
@@ -1385,7 +1409,7 @@ class CoreService:
             # node with a wrong clock gets wrong either way
             (heard,) = self.db.execute(
                 "SELECT received_at FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
-                f"AND {NOT_SUPERVISOR}{only} "
+                f"AND {NO_READING}{only} "
                 "ORDER BY rowid DESC LIMIT 1", (node, sid, *hide)).fetchone()
             row = self.db.execute(
                 "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.health' "

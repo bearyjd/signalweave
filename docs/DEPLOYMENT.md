@@ -555,7 +555,7 @@ where the site is.** Without single events, two answers are shorter than for a p
 reports of its own health, not by its last event (a sensor that never does is left out), and `/api/storage` leaves out how many events there are of each
 kind. **The totals still tell something of when.** `/api/summary` says how many vehicles were there at once in each of the last 48 hours with traffic (`occupancy`), so also the
 hour of a past arrival. After a single visit `dwell_median_s` is how long that one stayed. A tool that asks every few seconds sees a total rise, and so
-about when. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
+about when; and it sees about when the view of a camera began or ceased to be dark or blocked, though those notes are given by whole hours. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
 down, and its last 35 days (or any number) begin on the hour. A chart of the radio (Grafana, Home Assistant) needs **single events**: each of its points is one measurement.
 
 Keep the token in a file, not on the command line: other users of the machine can see that, and the shell keeps it. In bash:
@@ -787,6 +787,8 @@ admins only.
 | Alerts are not being delivered | `alert_delivery` | The last 3 or more attempts to send alerts failed; the text says why. See [Alerts](ALERTS.md#if-it-does-not-work). Ends with the next message or test that is accepted |
 | This node lost N events | `events_lost` | They were dropped before the server confirmed them: from a full spool, or from the node's memory while its disk took no writes. Goes 7 days after the last loss the server heard of. An empty backlog or a restart of the node does not end it |
 | This node's store was damaged and replaced | `spool_damaged` | See [Pi operations](PI-OPERATIONS.md#a-nodes-own-disk). Goes 7 days after the last one |
+| Something seems to cover this camera, or it was turned to a view with little detail | `view_blocked` | Only with `view_checks = ["blocked"]` (experimental). If the camera was turned, check the privacy masks on the node first, then the zones; if the new view is right, switch the camera off and on (saving zones does not end this). Else clean the lens and remove what is in front of it. Thick fog looks the same and passes |
+| This camera seems to look at another place than before | `view_moved` | Only with `view_checks = ["moved"]` (experimental). Check the privacy masks on the node first, then the zones. If the view is right, save the zones or switch the camera off and on |
 | This node cannot write to its own disk | `node_storage` | From the node's latest report, so up to 5 minutes old. The node goes on, with new events in memory |
 
 - `events_lost` can count too much: an event that arrived but whose confirmation was lost. It leaves out what was only in
@@ -834,7 +836,7 @@ detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
 # hit_period_s = 1                      # live: seconds one min_hits frame stands for; 0: count frames (files: 0)
 # max_fps = 8                           # live sources only: detections a second at most (docs/HARDWARE.md)
-# view_checks = ["frozen"]              # live sources only: report a picture that is stuck (experimental, off by default)
+# view_checks = ["frozen", "blocked", "moved"]  # live sources only (experimental, off by default; see below)
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
 masks = [{ name = "neighbour", polygon = [[0, 0], [0.2, 0], [0.2, 1], [0, 1]] }]
@@ -865,7 +867,9 @@ defaults to 0 for them and the motion model is not timed). Stopping the
 node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
 to end. Experimental.
 
-`view_checks = ["frozen"]` reports a camera that sends the same picture, or the same up to 64 pictures, again and again.
+`view_checks` takes any of `"frozen"`, `"blocked"` and `"moved"`.
+
+`"frozen"` reports a camera that sends the same picture, or the same up to 64 pictures, again and again.
 **Experimental, and off by default** for every camera: nobody has measured yet that a real camera in light never sends a
 picture twice. If yours does, the check would call good hours "not watched". Another word in the list is refused, and
 that camera does not start; `[]` is no check.
@@ -879,6 +883,44 @@ that camera does not start; `[]` is no check.
 - Never judged: a picture that is black, very dark, overexposed or without detail, and a video file. So a camera that
   freezes on a black picture is not found, and a fault that began in light can stay until there is light again.
 - If the camera already reported another fault when the picture froze, the list goes on showing that one.
+
+`"blocked"` and `"moved"` compare the picture with how it looked in the first ten minutes after the start (ADR-0035).
+**Experimental, off by default, and tried with made-up pictures only.** They change no count and no "watched": they put a
+note beside the figures, in the export (`coverage.note`), in the last column of the report and in the daily summary, and
+an advisory under "Worth a look". No alert or message is sent. The advisory does count in Home Assistant's
+`Needs attention`, as every advisory does.
+- *Blocked:* most of the detail is gone for 10 minutes. A cover, dirt, thick fog and a van right in front of the lens look
+  the same, and so does **a camera that was turned to the sky, a wall or another plain view**: then the masks come first (see
+  below). A picture that is only out of focus is not noticed.
+- *Too dark:* the picture is nearly black for 10 minutes. A lens cap and a night without a lamp look the same, so this is a
+  note and no advisory. An unlit yard has it every night.
+- *Moved:* the scene is shifted by 2 to 25% of the width for 10 minutes. *Looks different:* it matches nowhere for an hour,
+  as when the camera was turned far away, or something large stands before it.
+- **After a move the privacy masks may cover the wrong place, because they stay where they were in the picture.** Check them
+  first. Masks and zones are never changed by themselves, and the preview goes on.
+- If the new view is right, save the zones of the camera on the dashboard or switch it off and on there; without
+  `--remote-settings`, restart the edge service. It then learns for ten minutes. Saving zones does this every time, also if
+  the camera was moved without anybody knowing. While the camera is called blocked, saving zones does not end that:
+  switch it off and on.
+- **A restart, or switching the camera off and on, also ends "blocked", even if the camera is still covered or turned to the
+  sky.** The note and the advisory go, and the camera may take what it sees then as right. So look at the camera first.
+  Operators read under the figures when a view was taken as right after it had looked blocked or moved.
+- The times are counted in looks, one a second at most. With under one picture a second ten minutes take longer (20 at one
+  picture in 2 seconds).
+- With only one of the two switched on, nothing is said of what the other would find. With only `"moved"`, a camera that is
+  covered, or that was turned to a plain view, reads as not checked: no note and no advisory. So switch on both.
+- A viewer, and a token without single events, reads the times of these notes by whole hours of the site's time zone. In a
+  report for a time zone that differs from it by part of an hour, a note can therefore stand beside the next day (or the
+  day before) as well.
+- In an `[[option]]` block (a camera that can be chosen in the dashboard) `view_checks` belongs to that block alone: write it
+  into each. Another choice begins anew: the new camera learns for ten minutes, and nothing that was said of the former
+  one counts for it.
+- After ten errors in a row the check begins anew and learns the view it finds.
+- Not noticed: a move while the node or the camera was off, or just before a restart, because what the camera saw is kept
+  in memory only. A restart takes the view it finds as the right one; operators read so under the figures.
+- Not judged: masks and masked zones (with a border), a picture of which they leave less than about a third, a scene without
+  detail, and a video file. A camera that turns by itself must have `"moved"` off.
+- Upgrade the server first. An older one refuses these reports and notes it in its audit log; its counts stay right.
 
 The presence adapter runs `ip -s neigh show` (package `iproute2`) against the host's neighbour table.
 The image has no `iproute2`, so run it on bare metal (`infrastructure/systemd/`), or add the package and
@@ -1099,11 +1141,12 @@ are stored, and when each consent ends. Admins get "Privacy controls" on the Adm
   sensor off (it needs the node to have settings pushes on). Renewing sets a new deadline and does not turn the sensor back
   on; use the adapter switch for that. Renewing (or clearing a deadline) also cancels a stop that was still waiting.
   Meanwhile core itself refuses to store anything new from that sensor after the deadline, even if the node never
-  applies the stop (health and status records are still kept). On a new install the first grant may ask you to try
+  applies the stop (health and status records are still kept; what a camera says of its view is not). On a new install the first grant may ask you to try
   again in a minute: the consent clock needs two readings.
 - *Forget* deletes events for a time range, a sensor or a zone. Press Count first (nothing is changed or logged), then
   Forget; the deletion is refused if the count changed in between and is recorded in the audit log as `privacy.forgotten`.
-  Backups made earlier still hold the data.
+  Backups made earlier still hold the data. What a camera said of its own view names no zone: Forget for a zone keeps it, and
+  says so; forget the time or the camera to delete it.
 
 ## Certificate expiry
 

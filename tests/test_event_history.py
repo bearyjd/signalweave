@@ -727,5 +727,5 @@ def test_nothing_reaches_export_or_history_without_a_session(tmp_path):
     c.cookies.clear()
     for path in ("/api/history", "/api/history/choices", "/api/export", "/api/range"):
         assert c.get(f"{path}?day=2026-03-03").status_code == 401, path
-    assert app_module.OPERATOR_ONLY == ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
-                                        "node.status")
+    assert app_module.OPERATOR_ONLY == ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "sensor.view",
+                                        "node.command", "node.status")

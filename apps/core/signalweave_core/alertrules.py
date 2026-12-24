@@ -503,7 +503,8 @@ class AlertRules:
         return state["quiet"] is not None and in_range(minute, *state["quiet"])
 
     @staticmethod
-    def scopes(rules: list[dict], zones: Iterable[tuple[str, str, str]] | None, *, others: bool = True) -> list[Scope]:
+    def scopes(rules: list[dict], zones: Iterable[tuple[str, str, str]] | None, *, others: bool = True,
+               hours: ZoneInfo | None = None) -> list[Scope]:
         """What these rules about activity need to have been watched. Rules of another source, zone or kind need other
         sensors, so they are not put together: a real camera would stand for a simulated one."""
         types: dict[tuple[str, str | None, str], set[str]] = {}
@@ -511,7 +512,7 @@ class AlertRules:
             types.setdefault((r["source"], r["zone"], r["type"].split(".")[0]), set()).add(r["type"])
         return [Scope(tuple(sorted(those)), others=others, zone=zone,
                       synthetic={"all": None, "real": False, "simulated": True}[source],
-                      viewer_zones=None if zones is None else tuple(sorted(zones)))
+                      viewer_zones=None if zones is None else tuple(sorted(zones)), hours=hours)
                 for (source, zone, _), those in types.items()]
 
     def cameras_now(self, now: datetime, *scopes: Scope) -> str | None:
@@ -605,7 +606,8 @@ class AlertRules:
             rules = [r for r in self._shown(state, names, viewer, hidden) if r["enabled"]]
             events = self._events(rules, since)
             if activity := [r for r in rules if r["kind"] == "activity"]:
-                seen["coverage"] = coverage(self.core, since, now, now, *self.scopes(activity, zones)).as_json()
+                seen["coverage"] = coverage(
+                    self.core, since, now, now, *self.scopes(activity, zones, hours=tz if viewer else None)).as_json()
         for rule in rules:
             if rule["kind"] == "system":
                 continue

@@ -62,8 +62,8 @@ def test_zone_seen_only_when_the_camera_reports_an_event_in_it_during_the_test()
     assert {z["zone"]: (z["seen"], z["count"], z["text"]) for z in r["zones"]} == {
         "Driveway": (False, 0, "Not seen yet"), "Porch": (True, 2, "Seen")}
     assert r["simulated"] is True and r["experimental"] is True and "does not measure" in r["note"]
-    assert set(r) == {"node_id", "sensor_id", "state", "started", "by", "seconds_left", "zones", "simulated", "note",
-                      "experimental"}
+    assert set(r) == {"node_id", "sensor_id", "state", "started", "by", "seconds_left", "zones", "simulated", "view",
+                      "note", "experimental"}
 
 
 def test_a_finished_test_uses_the_needs_attention_wording_for_a_silent_zone_and_ignores_late_events():

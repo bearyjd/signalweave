@@ -1,5 +1,5 @@
 from .baseline import detect_anomalies
-from .digest import build_digest, hour_report, not_measured_digest
+from .digest import build_digest, hour_report, not_measured_digest, view_lines
 from .drift import baseline_drift
 from .metrics import (
     arrivals_by_day,
@@ -29,6 +29,6 @@ __all__ = [
     "hour_of_week_heatmap", "hour_report",
     "learning_progress", "local_midnight", "local_time",
     "occupancy_series", "RULE", "rain_by_day", "rain_totals", "sensor_health", "Spans",
-    "visits_by_day", "counted_again",
+    "view_lines", "visits_by_day", "counted_again",
     "weather_effect", "weather_effect_by_day", "weekly", "wet_days", "zone_counts",
 ]
