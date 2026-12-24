@@ -578,7 +578,8 @@ const location = { protocol: PROTOCOL, origin: `${PROTOCOL}//sw` };
   answer = { id: "new", token: "swr_new" };
   const field = { value: "x" };
   loadTokens = async () => {};
-  const target = { name: field, view: field, days: field, events: {}, password: field, querySelector: () => ({}) };
+  const target = { name: field, view: field, days: field, events: {}, password: field, code: field,
+    querySelector: () => ({}) };
   await $("#tokenform").onsubmit({ preventDefault() {}, target: { ...target, reset() {} } });
   assert.equal($("#tokentext").textContent, "swr_new");
   assert.equal($("#tokencurl").textContent.includes("--cacert ca.crt "), location.protocol === "https:");

@@ -109,7 +109,11 @@ ROUTES = [
     ("GET", "/api/export", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "format"),
      (), (), "admin"),
     ("GET", "/api/report", ("since", "until", "by", "source", "tz"), (), (), "viewer"),
-    ("POST", "/api/login", (), ("username", "password"), (), None),
+    ("POST", "/api/login", (), ("username", "password", "code"), (), None),
+    ("POST", "/api/account/second-step/confirm", (), ("code",), (), "viewer"),
+    ("POST", "/api/account/second-step", (), ("code",), (), "viewer"),  # without the password, whose failure is audited
+    ("PUT", "/api/accounts/second-step-rule", (), ("rule", "code"), (), "admin"),
+    ("POST", "/api/accounts/second-step-reset", (), ("name", "code"), (), "admin"),
     ("POST", "/api/nodes/{node}/settings/revert", (), ("seq",), ("node",), "admin"),
     ("POST", "/api/nodes/{node}/settings", (), ("adapters", "zones"), ("node",), "admin"),
     ("POST", "/api/attention/ignore", (), ("id", "hours"), (), "admin"),
@@ -412,7 +416,10 @@ def test_non_finite_json_is_a_422_not_a_500(master, tmp_path):
         for raw in NON_FINITE:
             before = table_dump(db)
             r = clients[role].request(method, path, content=raw, headers={**H, "content-type": "application/json"})
-            assert r.status_code in (401, 404, 422), (method, path, raw, r.status_code, r.text[:200])
+            missing = r.status_code == 403 and "Not confirmed." in r.text  # the password, which these ask for first
+            none_begun = r.status_code == 409 and path == "/api/account/second-step/confirm"
+            assert missing or none_begun or r.status_code in (401, 404, 422), (
+                method, path, raw, r.status_code, r.text[:200])
             assert "input" not in r.text and "Traceback" not in r.text
             if path != "/api/login":  # a failed sign-in is audited
                 assert table_dump(db) == before, (method, path, raw)

@@ -87,10 +87,12 @@ from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import secondstep
 from . import tokens as tokens_module
 from .auth import ROLES, SESSION_S, AuthStore
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
+from .secondstep import SecondStep, Wrong, is_app_code
 from .tokens import DAYS as TOKEN_DAYS
 from .tokens import MAX_LIVE, VIEWS, Refused, Tokens, carried
 from .tokens import NAME as TOKEN_NAME
@@ -139,6 +141,14 @@ Day = Annotated[str | None, Query(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
 Source = Annotated[str, Query(pattern="^(all|real|simulated)$")]
 
 
+class CodeNeeded(HTTPException):
+    """The password was right, and this is still missing. `need` is for the page: "code", or "setup" with a new key."""
+
+    def __init__(self, status: int, detail: str, need: str = "code", **more: str):
+        super().__init__(status, detail)
+        self.content = {"detail": detail, "need": need, **more}
+
+
 class SecurityHeaders:
     """Fixed headers on every answer, and no large bodies. Plain ASGI on purpose: a `@app.middleware("http")` function
     ends the answer normally when a stream breaks, so an export cut off half-way would look whole to the receiver."""
@@ -172,6 +182,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                disk_warn_bytes: int = advisories.DISK_WARN_MB * 1_000_000) -> FastAPI:
     auth = AuthStore(auth_path)
     api_tokens = Tokens(auth)
+    second = SecondStep(auth)
     tz = ZoneInfo(tz_name)
     cursors = Cursors()
     first = CoreService(db_path, profile=profile, backfill=False)  # create schema up front
@@ -184,10 +195,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         async def tidy() -> None:
             waits = chain(tokens_module.TIDY_S, repeat(tokens_module.TIDY_S[-1]))
             while True:
-                try:
-                    await asyncio.to_thread(api_tokens.tidy)
-                except sqlite3.Error as exc:
-                    logging.getLogger("signalweave.api").warning("old tokens were not deleted (%s)", type(exc).__name__)
+                for what, job in (("tokens", api_tokens.tidy), ("tries and marks of second steps", second.tidy)):
+                    try:
+                        await asyncio.to_thread(job)
+                    except sqlite3.Error as exc:
+                        logging.getLogger("signalweave.api").warning("old %s were not deleted (%s)", what,
+                                                                     type(exc).__name__)
                 await asyncio.to_thread(tell_revoked)
                 await asyncio.sleep(next(waits))
         task = asyncio.create_task(tidy())
@@ -197,6 +210,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     # Interactive docs are off: they load assets from a CDN.
     app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None, lifespan=tidying)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+
+    @app.exception_handler(CodeNeeded)
+    async def code_needed(request: Request, exc: CodeNeeded):
+        return JSONResponse(exc.content, status_code=exc.status_code)
 
     @app.exception_handler(UnicodeEncodeError)
     async def unencodable_text(request: Request, exc: UnicodeEncodeError):
@@ -366,14 +383,74 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         ip = address(request)
         if not auth.attempt(ip, name):
             raise HTTPException(429, "too many attempts; try again later")
-        token = auth.login(name, password, ip)
-        # the supplied name is not recorded on failure: people type passwords into that box
-        c.audit(now(), "auth.login" if token else "auth.failed", {"user": name} if token else {"from": ip})
-        if not token:
-            raise HTTPException(401, "wrong user name or password")
+        refused = HTTPException(401, "wrong user name or password")
+        known = auth.password_of(name)
+        if not auth.confirm(name, password, ip):
+            # the supplied name is not recorded on failure: people type passwords into that box
+            c.audit(now(), "auth.failed", {"from": ip})
+            raise refused
+        # From here on the caller knows the password, and may be told what else is missing (ADR-0034).
+        said, state = {}, second.state(name)
+        if state == "off":
+            with auth._db() as db:
+                token = auth.open_session(db, name, known, stepped=False)
+            if token:
+                c.audit(now(), "auth.login", {"user": name})
+        else:
+            token, said = step_up(name, known, code_in(body), state, ip, c)
+        who = token and auth.session(token)
+        if not who:  # the password or the rule was changed since it was looked at
+            raise HTTPException(401, "your account was changed meanwhile; sign in again")
         response.set_cookie(COOKIE, token, max_age=SESSION_S, httponly=True, samesite="strict",
                             secure=secure_cookie, path="/")
-        return {"name": name, "role": auth.session(token)[1]}
+        return {"name": name, "role": who[1], **said}
+
+    def code_in(body: dict) -> str:
+        """As text only: a number has lost its first zeros."""
+        code = body.get("code")
+        return code[:64] if isinstance(code, str) else ""
+
+    def step_up(name: str, known: bytes | None, code: str, state: str, ip: str, c: CoreService
+                ) -> tuple[str | None, dict]:
+        """(a session made with a second step, what the page is told with it), or CodeNeeded. The session, the use of
+        the code and the audit records are one: if one of them fails there is none, and the code is still good."""
+        changed = HTTPException(401, "your account was changed meanwhile; sign in again")
+        if state == "due":
+            if not code:
+                raise CodeNeeded(401, "This server asks for a second step. Set it up now.", "setup",
+                                 **second.begin(name))
+            try:
+                with second.turning_on(name, code, first=True) as (db, codes):
+                    db.execute("DELETE FROM sessions WHERE name=?", (name,))
+                    if not (token := auth.open_session(db, name, known, stepped=True)):
+                        raise changed
+                    c.audit(now(), "auth.second_step_on", {"user": name, "from": ip})
+                    c.audit(now(), "auth.login", {"user": name})
+                    return token, {"codes": codes}
+            except Wrong as exc:
+                # without the key: the page still has it. `restart`: that one is void
+                raise CodeNeeded(401, str(exc), "setup", **({"restart": "1"} if exc.wait else {})) from None
+        if not code:
+            raise CodeNeeded(401, "Enter the code from your authenticator app, or a recovery code.")
+        with proving(name, code, ip, c, 401) as (db, _):
+            if not (token := auth.open_session(db, name, known, stepped=True)):
+                raise changed
+            c.audit(now(), "auth.login", {"user": name})
+        return token, {k: v for k, v in second.about(name).items() if k in ("codes_left", "wrong_codes")}
+
+    @contextmanager
+    def proving(name: str, code: str, ip: str, c: CoreService, status: int):
+        """`SecondStep.proved`, with its records in the audit log, and CodeNeeded for a code that is not good."""
+        try:
+            with second.proved(name, code) as (db, how):
+                if how == "recovery":
+                    left = db.execute("SELECT count(*) FROM recovery_codes WHERE name=?", (name,)).fetchone()[0]
+                    c.audit(now(), "auth.recovery_used", {"user": name, "from": ip, "left": left})
+                yield db, how
+        except Wrong as exc:
+            if exc.counted:  # so there are at most as many records as tries
+                c.audit(now(), "auth.code_failed", {"user": name, "from": ip})
+            raise CodeNeeded(429 if exc.wait else status, str(exc)) from None
 
     @app.post("/api/logout")
     def logout(request: Request, response: Response, who=Depends(viewer)):
@@ -383,12 +460,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/me")
     def me(who=Depends(viewer)):
-        return {**who, "profile": profile, "timezone": tz_name}
+        return {**who, "profile": profile, "timezone": tz_name, "second_step": second.state(who["name"]) == "on"}
 
-    # -- API tokens (ADR-0033) ---------------------------------------------
-    def confirm_person(request: Request, who: dict, password, c: CoreService, why: str) -> None:
+    def confirm_person(request: Request, who: dict, password, c: CoreService, why: str, code: str = "") -> None:
         """Ask for the password again: an open session alone is not enough `why`. One answer for a missing and a wrong
-        one, and the limit on attempts is that of the login."""
+        one, and the limit on attempts is that of the login. An account with a second step has to give a `code` too.
+        That is used up, so check everything else before. A caller that passes none is refused for such an account."""
         refused = HTTPException(403, f"Not confirmed. Enter the password of your account {why}.")
         if not isinstance(password, str) or not 0 < len(password) <= 256:
             raise refused
@@ -398,7 +475,114 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if not auth.confirm(who["name"], password, ip):
             c.audit(now(), "auth.confirm_failed", {"user": who["name"], "from": ip})
             raise refused
+        state = second.state(who["name"])
+        if state == "due":  # since this request began: its session does not count any more
+            raise HTTPException(401, "not signed in")
+        if state == "on":
+            if not code:
+                raise CodeNeeded(403, f"Enter a code from your authenticator app as well {why}, or a recovery code.")
+            with proving(who["name"], code, ip, c, 403):
+                pass
 
+    # -- the second step (ADR-0034) -----------------------------------------
+    def on_account(kind: str, who: dict, request: Request, c: CoreService, **more):
+        """What writes the audit record of a change to a second step. Called inside the change: without it there is
+        none."""
+        return lambda: c.audit(now(), kind, {"user": who["name"], "from": address(request), **more})
+
+    @app.get("/api/account")
+    def account(who=Depends(viewer)):
+        """The second step of the account that asks. Never its key or a recovery code."""
+        about = second.about(who["name"])
+        since = about["since"] and format_ts(datetime.fromtimestamp(about["since"], timezone.utc))
+        return {"name": who["name"], **about, "since": since}
+
+    @app.post("/api/account/second-step")
+    def second_step_begin(request: Request, body: dict = Body(...), who=Depends(viewer),
+                          c: CoreService = Depends(core)):
+        """`{password, code}`: a new key, shown here and never again. What the account has now stays until a code of the
+        new one is confirmed."""
+        confirm_person(request, who, body.get("password"), c, "to set up a second step", code_in(body))
+        return second.begin(who["name"])
+
+    @app.post("/api/account/second-step/confirm")
+    def second_step_confirm(request: Request, body: dict = Body(...), who=Depends(viewer),
+                            c: CoreService = Depends(core)):
+        """`{code}` of the new key. It switches the second step on, ends the other sessions of the account, and returns
+        the recovery codes, once."""
+        try:
+            with second.turning_on(who["name"], code_in(body), first=False) as (db, codes):
+                second.only_session(db, who["name"], request.cookies.get(COOKIE, ""))
+                on_account("auth.second_step_on", who, request, c)()
+        except Wrong as exc:
+            raise HTTPException(409 if exc.wait else 403, str(exc)) from None
+        return {"codes": codes}
+
+    @app.post("/api/account/second-step/off")
+    def second_step_off(request: Request, body: dict = Body(...), who=Depends(viewer), c: CoreService = Depends(core)):
+        """`{password, code}`. Not while this server asks for a second step."""
+        about = second.about(who["name"])
+        if about["on"] and about["required"]:
+            raise HTTPException(409, "this server asks for a second step, so it cannot be turned off")
+        confirm_person(request, who, body.get("password"), c, "to turn off your second step", code_in(body))
+        try:
+            second.turn_off(who["name"], on_account("auth.second_step_off", who, request, c))
+        except secondstep.Refused as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"on": False}
+
+    @app.post("/api/account/recovery-codes")
+    def recovery_codes(request: Request, body: dict = Body(...), who=Depends(viewer), c: CoreService = Depends(core)):
+        """`{password, code}`: eight new recovery codes, shown once. The ones before are void."""
+        confirm_person(request, who, body.get("password"), c, "to make new recovery codes", code_in(body))
+        try:
+            return {"codes": second.new_codes(who["name"], on_account("auth.recovery_made", who, request, c))}
+        except secondstep.Refused as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.get("/api/accounts")
+    def accounts(who=Depends(admin)):
+        """Every account, its role and whether it has a second step, and who must have one."""
+        rule, listed = second.accounts()
+        return {"rule": rule, "rules": secondstep.RULES, "accounts": listed}
+
+    @app.put("/api/accounts/second-step-rule")
+    def second_step_rule(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`{rule, password, code}`. To ask it of more people the admin needs a second step, and a code from the app:
+        that shows that codes fit the server's clock."""
+        rule, code = body.get("rule"), code_in(body)
+        if rule not in secondstep.RULES:
+            raise HTTPException(422, "rule must be one of " + ", ".join(secondstep.RULES))
+        if second.asks_more(rule):
+            if second.state(who["name"]) != "on":
+                raise HTTPException(409, "turn on your own second step first")
+            if code and not is_app_code(code):
+                raise HTTPException(409, "use a code from your app here, not a recovery code: it shows that the clock "
+                                         "of the server is right")
+        confirm_person(request, who, body.get("password"), c, "to change who needs a second step", code)
+        try:
+            second.set_rule(rule, who["name"], on_account("auth.second_step_rule", who, request, c, rule=rule))
+        except secondstep.Refused as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"rule": rule}
+
+    @app.post("/api/accounts/second-step-reset")
+    def second_step_reset(request: Request, body: dict = Body(...), who=Depends(admin),
+                          c: CoreService = Depends(core)):
+        """`{name, password, code}`: takes away the second step of somebody who lost it, and ends the sessions of that
+        account. The name is in the body, because names are free text."""
+        name = body.get("name")
+        if not isinstance(name, str) or name not in {a["name"] for a in second.accounts()[1] if a["on"]}:
+            raise HTTPException(404, "no account of this name has a second step")
+        if name == who["name"]:
+            raise HTTPException(409, "for your own account use Your sign-in")
+        confirm_person(request, who, body.get("password"), c, "to reset a second step", code_in(body))
+        if not second.reset(name, lambda: c.audit(now(), "auth.second_step_reset", {
+                "user": name, "by": who["name"], "from": address(request)})):
+            raise HTTPException(404, "no account of this name has a second step")
+        return {"reset": True}
+
+    # -- API tokens (ADR-0033) ---------------------------------------------
     @app.get("/api/tokens")
     def tokens(who=Depends(admin)):
         """The tokens, also those that ended in the last 30 days. Never the secret of one."""
@@ -421,7 +605,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, "view must be viewer or operator, events true or false, and days one of "
                                      + ", ".join(map(str, TOKEN_DAYS)))
         maker = api_tokens.maker(who["name"])
-        confirm_person(request, who, body.get("password"), c, "to make a token")
+        confirm_person(request, who, body.get("password"), c, "to make a token", code_in(body))
         try:
             return api_tokens.make(name, view, events, days, maker, lambda token_id: c.audit(
                 now(), "token.created", {"by": who["name"], "id": token_id, "name": name, "view": view,
