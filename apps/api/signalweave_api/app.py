@@ -188,6 +188,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                     await asyncio.to_thread(api_tokens.tidy)
                 except sqlite3.Error as exc:
                     logging.getLogger("signalweave.api").warning("old tokens were not deleted (%s)", type(exc).__name__)
+                await asyncio.to_thread(tell_revoked)
                 await asyncio.sleep(next(waits))
         task = asyncio.create_task(tidy())
         yield
@@ -240,6 +241,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """An audit record from where a route has no core."""
         with contextmanager(core)() as c:
             c.audit(now(), kind, detail)
+
+    def tell_revoked() -> bool:
+        """Whether the audit log now has every revocation of a token. If not, the next look tries again."""
+        try:
+            api_tokens.tell(lambda detail: record("token.revoked", detail))
+        except Exception as exc:  # noqa: BLE001 - the token is revoked all the same, and nothing else may stop for this
+            logging.getLogger("signalweave.api").warning("a revoked token was not recorded (%s)", type(exc).__name__)
+            return False
+        return True
 
     def address(request: Request) -> str:
         return request.client.host if request.client else "?"
@@ -311,6 +321,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     def window(c: CoreService, hours: float) -> str:
         return format_ts(reference(c) - timedelta(hours=hours))
+
+    def window_for(who: dict, c: CoreService, days: int) -> str:
+        """As `window`. For a token without single events it begins with an hour of the site: else a tool that asks each
+        second would see to the second when something of a past day leaves the figures."""
+        start = window(c, days * 24)
+        if who.get("events", True):
+            return start
+        hour = parse_ts(start).astimezone(tz).replace(minute=0, second=0, microsecond=0)
+        return format_ts(hour.astimezone(timezone.utc))
 
     def zone(name: str | None) -> ZoneInfo:
         try:
@@ -412,13 +431,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.post("/api/tokens/{token_id}/revoke")
     def token_revoke(token_id: str, who=Depends(admin)):
-        """From the next request on. It is revoked before it is recorded: a full disk must not keep a token alive."""
-        name = api_tokens.revoke(token_id)
-        if name is None:
+        """From the next request on. It is revoked before it is recorded: a full disk must not keep a token alive.
+        `recorded`: false if the audit log cannot be written now; the record is then made later."""
+        if api_tokens.revoke(token_id, who["name"]) is None:
             raise HTTPException(404, "no such token")
-        if name:
-            record("token.revoked", {"by": who["name"], "id": token_id, "name": name})
-        return {"revoked": True}
+        return {"revoked": True, "recorded": tell_revoked()}
 
     # -- data --------------------------------------------------------------
     def hide_location(events: list[dict], role: str) -> list[dict]:
@@ -533,10 +550,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
 
-    def analysis(c: CoreService, days: int, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None) -> dict:
-        """The arrivals, what was watched, and the rain of one window, shared by the summary, the digest and the
+    def analysis(c: CoreService, since: str, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None) -> dict:
+        """The arrivals, what was watched and the rain from `since` on, shared by the summary, the digest and the
         learning-progress card. Call it within `c.snapshot()` together with the other figures of the answer."""
-        since = window(c, days * 24)
         now_ = reference(c)
         seen = arrivals(c, parse_ts(since), now_, z, synthetic, zones)
         buckets = c.rain_by_bucket(since) if synthetic is None else None  # the rollup does not tell the two apart
@@ -572,7 +588,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():  # so that the counts and what was watched are of one state
             zones = allowed(c, who)["zones"]
-            a = analysis(c, days, z, syn, zones)
+            a = analysis(c, window_for(who, c, days), z, syn, zones)
             seen, weather = a["seen"], a["weather"]
             evs, daily, skip = seen.events, seen.daily, seen.skip
             first, last = (date.fromisoformat(day(daily)) for day in (min, max)) if daily else (None, None)
@@ -585,7 +601,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 base = {**base, "all": [[None] * 24 for _ in range(7)]}
             base["measured"] = not nd
             # provenance covers every span a figure uses: the window, and the week `vehicles_present` looks back over
-            since = min(a["since"], window(c, PRESENT_SPAN_DAYS * 24))
+            present_since = window_for(who, c, PRESENT_SPAN_DAYS)
+            since = min(a["since"], present_since)
             counts = c.synthetic_counts(since, zones=zones)
             weather_counts = c.synthetic_counts(since, "weather.")
             total = {k: counts[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
@@ -602,7 +619,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "zones": zone_counts(evs),
                 "heatmap": hour_of_week_heatmap(evs, tz=z),
                 "dwell_median_s": median(dwell) if dwell else None,
-                "vehicles_present": c.vehicles_present(a["now"], synthetic=syn, zones=zones),
+                "vehicles_present": c.vehicles_present(a["now"], a["now"] - parse_ts(present_since), syn, zones),
                 "visits": len(dwell),
                 "occupancy": dict(list(occupancy.items())[-48:]),
                 "busiest_hours": sorted(occupancy.items(), key=lambda kv: -kv[1])[:5],
@@ -624,7 +641,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
-            a = analysis(c, DIGEST_HISTORY_DAYS, z, syn, zones)
+            a = analysis(c, window_for(who, c, DIGEST_HISTORY_DAYS), z, syn, zones)
             seen = a["seen"]
             nd = needs_detector(c, syn)
             out = (not_measured_digest(z, now=a["now"], hours=hours) if nd else
@@ -647,7 +664,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def progress_for(c: CoreService) -> dict:
         """What the metrics read: real data only, the card's default window."""
         with c.snapshot():
-            return progress_of(c, analysis(c, 35, tz, False), tz, False)
+            return progress_of(c, analysis(c, window(c, 35 * 24), tz, False), tz, False)
 
     @app.get("/api/progress")
     def progress(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
@@ -658,7 +675,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
-            a = analysis(c, days, z, syn, zones)
+            a = analysis(c, window_for(who, c, days), z, syn, zones)
             out = progress_of(c, a, z, syn)
             out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
             counts = c.synthetic_counts(a["since"], zones=zones)

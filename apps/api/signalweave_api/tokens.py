@@ -27,6 +27,7 @@ KEPT_S = 30 * 86400  # one that is over stays in the list so long, to explain wh
 PER_MINUTE = 60
 ADDRESSES = 5  # a day, for which the audit log gets a record
 DAYS_KEPT = 3  # what was recorded on a day is remembered so much longer: the clock may be put back across midnight
+UNTOLD = "revoked, not recorded:"  # with an id, in token_days: the audit log does not have this revocation yet
 AHEAD_S = 300  # a token that seems to be made later than this from now was made with a wrong clock
 TIDY_S = (300, 3600)  # from the start to the second look at what is past, and between any two after it
 # a token ends with its maker's password, role or account: set_user makes a new salt each time, in older versions too
@@ -62,6 +63,7 @@ class Tokens:
         self._noted: dict[str, float] = {}  # id -> when its last use was written down
         self._slots: dict[str, threading.Lock] = {}  # what -> held while it is recorded, which may wait for core
         self._unmarked: set[tuple[str, str, str]] = set()  # recorded, but the accounts could not take the mark
+        self._telling = threading.Lock()
         self._looked: float | None = None  # the clock at the last `tidy`
 
     def maker(self, name: str) -> tuple[str, bytes] | None:
@@ -189,9 +191,10 @@ class Tokens:
             return
         first, last = min(before, now), max(before, now)
         with self._db() as db:
-            db.execute("DELETE FROM tokens WHERE COALESCE(revoked, expires)<?", (first - KEPT_S,))
-            db.execute("DELETE FROM token_days WHERE day<? OR day>?",
-                       (_day(first - DAYS_KEPT * 86400), _day(last + DAYS_KEPT * 86400)))
+            db.execute("DELETE FROM tokens WHERE COALESCE(revoked, expires)<? "
+                       "AND ?||id NOT IN (SELECT what FROM token_days)", (first - KEPT_S, UNTOLD))
+            db.execute("DELETE FROM token_days WHERE (day<? OR day>?) AND substr(what, 1, ?)<>?",
+                       (_day(first - DAYS_KEPT * 86400), _day(last + DAYS_KEPT * 86400), len(UNTOLD), UNTOLD))
 
     def listed(self) -> list[Mapping]:
         """Every token but its secret, the newest first."""
@@ -203,10 +206,25 @@ class Tokens:
                 f" {STATE} AS state FROM {MADE_BY} WHERE COALESCE(t.revoked, t.expires)>=:kept "
                 "ORDER BY t.made DESC, t.id", {"now": now, "kept": now - KEPT_S})]
 
-    def revoke(self, token_id: str) -> str | None:
-        """Its name if this ended it, "" if it was revoked before, None if there is none."""
+    def revoke(self, token_id: str, by: str | None = None) -> str | None:
+        """Its name if this ended it, "" if it was revoked before, None if there is none. `by`: who did it, for the
+        audit log; `tell` makes that record."""
         with self._db() as db:
             row = db.execute("SELECT name FROM tokens WHERE id=?", (token_id,)).fetchone()
             done = db.execute("UPDATE tokens SET revoked=?, hash='' WHERE id=? AND revoked IS NULL",
                               (time.time(), token_id)).rowcount
+            if done and by:
+                db.execute("INSERT INTO token_days VALUES (?,?,?)", (UNTOLD + token_id, _day(time.time()), by))
         return row and (row[0] if done else "")
+
+    def tell(self, record: Callable[[dict], None]) -> None:
+        """Calls `record` for each revocation that the audit log does not have yet. What fails is still there the next
+        time; a crash in between gives a second record, never none."""
+        with self._telling:
+            with self._db() as db:
+                rows = db.execute("SELECT t.id, t.name, d.address FROM token_days d JOIN tokens t ON d.what=?||t.id "
+                                  "ORDER BY t.revoked, t.id", (UNTOLD,)).fetchall()
+            for token_id, name, by in rows:
+                record({"by": by, "id": token_id, "name": name})
+                with self._db() as db:
+                    db.execute("DELETE FROM token_days WHERE what=?", (UNTOLD + token_id,))

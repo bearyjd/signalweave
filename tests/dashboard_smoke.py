@@ -2865,6 +2865,10 @@ def api_tokens(page, tab) -> str:
     last = text.inner_text()
     check("tokens: with both choices it reads the events of an operator", ask(last, "/api/events") == 200
           and ask(last, "/api/nodes") == 200 and ask(last, "/api/presence") == 401)
+    page.once("dialog", lambda d: d.accept())
+    page.locator("#tokens tr", has_text="lost on the way").locator("button").click()
+    expect(said).to_contain_text("lost on the way is revoked")
+    check("tokens: revoking another one leaves the new one on the page", text.inner_text() == last)
     fill("typed", "typed as well")
     tool.close()
     return last

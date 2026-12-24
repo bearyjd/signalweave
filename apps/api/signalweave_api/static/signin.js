@@ -4,11 +4,12 @@
 const TOKEN_STATE = { active: "active", ended: "ended", revoked: "revoked", maker_changed: "ended: its maker's account was changed",
   ahead: "refused: made later than the server's clock says it is. Check that clock first. If it is right now, revoke the token and make another" };
 const tokenSees = (t) => `${t.view === "operator" ? "an operator's view" : "a viewer's view"}, ${t.events ? "with single events" : "figures only"}`;
-let tokensGen = 0;
+let tokensGen = 0, tokenShown = null;  // the id of the new one that is in the page
 
 function hideToken() {
   ["#tokentext", "#tokencurl", "#tokencopied"].forEach((s) => $(s).replaceChildren());
   $("#tokennew").hidden = true;
+  tokenShown = null;
 }
 function leaveTokens() {  // the view is left, or somebody signed out
   hideToken();
@@ -37,8 +38,15 @@ async function loadTokens() {
 async function revokeToken(t) {
   if (!confirm(`Revoke the token ${t.name}? Whatever uses it stops at once. This cannot be undone.`)) return;
   let said = `${t.name} is revoked.`;
-  try { await api(`/api/tokens/${t.id}/revoke`, { method: "POST" }); hideToken(); }
-  catch (e) { if (e instanceof SignedOut) return; said = `Could not revoke ${t.name}: ${e.message}`; }
+  try {
+    const { recorded } = await api(`/api/tokens/${t.id}/revoke`, { method: "POST" });
+    if (t.id === tokenShown) hideToken();  // another new one may still have to be copied
+    if (!recorded) said += " The audit log could not be written; the server tries again within an hour.";
+  } catch (e) {
+    if (e instanceof SignedOut) return;
+    said = e.status < 500 ? `Could not revoke ${t.name}: ${e.message}`
+      : `Not known whether ${t.name} was revoked: ${e.message}. The list shows its state.`;
+  }
   await tokensChanged(said);
 }
 async function tokensChanged(said) {
@@ -57,12 +65,13 @@ function setUpTokens() {
     $("#tokenmsg").textContent = "";
     let said = "";
     try {
-      const { token } = await api("/api/tokens", { method: "POST", body: JSON.stringify(body) });
+      const { id, token } = await api("/api/tokens", { method: "POST", body: JSON.stringify(body) });
       if (mine !== shown) said = `The token ${body.name} was made while you were away, so it was not shown. Revoke it and make another.`;
       else {
         f.reset();
         $("#tokentext").textContent = token;
-        $("#tokencurl").textContent = `curl -H @token-header ${location.origin}/api/summary`;
+        tokenShown = id;
+        $("#tokencurl").textContent = `curl ${location.protocol === "https:" ? "--cacert ca.crt " : ""}-H @token-header ${location.origin}/api/summary`;
         $("#tokennew").hidden = false;
         $("#tokennew").focus();
         said = `The token ${body.name} is made.`;

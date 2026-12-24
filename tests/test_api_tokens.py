@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -353,6 +354,36 @@ def test_a_token_without_events_gets_the_figures_in_the_time_zone_of_the_site(si
         assert ask(full, "Asia/Kathmandu") == ask(admin, "Asia/Kathmandu") == 200
 
 
+@pytest.mark.parametrize("view", ["viewer", "operator"])
+def test_a_token_without_events_does_not_see_to_the_second_when_a_past_visit_leaves_the_figures(tmp_path, monkeypatch,
+                                                                                               view):
+    """The days before now would begin at any second: with a tool that asks each second, that one of the visit."""
+    site = Site(tmp_path)
+    site.app = create_app(site.db, site.auth, secure_cookie=False, tz_name="Asia/Kolkata")
+    came = (site.now - timedelta(days=9)).replace(minute=52, second=10, microsecond=0)  # 22 past the hour there
+    minutes = (site.now - came).total_seconds() / 60
+    site.report(minutes + 1, "Drive")
+    site.visit(minutes, "Drive", "t1")
+    site.store("vision.vehicle.entered", minutes, zone="Drive", track_id="t2")  # and is still there
+    site.report(1, "Drive")
+    admin = site.client("admin")
+    made = {events: make(admin, f"{events}", view=view, events=events).token for events in (False, True)}
+    asked = [f"{path}?days={days}" for path in ("/api/summary", "/api/progress") for days in (9, 10)]
+
+    def answers(events, after, at):
+        stop_clock(monkeypatch, at + timedelta(seconds=after))
+        tool = reader(site, made[events])
+        got = [tool.get(path).json() for path in (*asked, "/api/digest")]
+        return [[a.get(k) for k in ("provenance", "vehicles_present", "arrivals_by_day", "visits")] for a in got]
+    for at in (came + timedelta(days=9), came + timedelta(days=7)):
+        assert answers(False, -1, at) == answers(False, 1, at) == answers(False, 7 * 60, at)
+        assert answers(True, -1, at) != answers(True, 1, at)  # or the line above shows nothing
+    on_the_hour = came + timedelta(days=9)
+    on_the_hour += timedelta(minutes=38)  # the next full hour there
+    assert answers(False, -11, on_the_hour) != answers(False, 11, on_the_hour)
+    site.core.close()
+
+
 def test_the_weakest_token_is_what_one_gets_without_choosing(site):
     admin = site.client("admin")
     made = make(admin)
@@ -456,9 +487,92 @@ def test_there_is_no_token_without_its_record(site, monkeypatch, store_error):
     token = make(admin)
     with monkeypatch.context() as m:  # but one can always be stopped
         m.setattr(CoreService, "audit", fails)
-        assert admin.post(f"/api/tokens/{token.id}/revoke", headers=H).status_code == 503
+        for _ in range(2):
+            r = admin.post(f"/api/tokens/{token.id}/revoke", headers=H)
+            assert (r.status_code, r.json()) == (200, {"revoked": True, "recorded": False})
     r = reader(site, token.token).get("/api/range")
     assert (r.status_code, r.json()) == NOT_VALID
+
+
+def revoked_untold(site, monkeypatch):
+    """An app whose audit log failed when a token was revoked."""
+    admin = site.client("admin")
+    token = make(admin)
+    with monkeypatch.context() as m:
+        m.setattr(CoreService, "audit", lambda *a: 1 / 0)
+        admin.post(f"/api/tokens/{token.id}/revoke", headers=H)
+    assert audited(site, "token.revoked") == []
+    return [("token.revoked", {"by": "admin", "id": token.id, "name": "tool"})]
+
+
+def test_a_revocation_that_could_not_be_recorded_is_recorded_with_the_next_one(site, monkeypatch):
+    first, admin = revoked_untold(site, monkeypatch), site.client("admin")
+    other = make(admin)
+    for _ in range(2):
+        assert admin.post(f"/api/tokens/{other.id}/revoke", headers=H).json() == {"revoked": True, "recorded": True}
+    found = audited(site, "token.revoked")
+    assert sorted(found, key=str) == sorted([*first, ("token.revoked", {**first[0][1], "id": other.id})], key=str)
+
+
+def test_or_by_the_api_itself_however_late(site, clock, monkeypatch):
+    monkeypatch.setattr(tokens_module, "TIDY_S", (0.05, 0.05))
+    told = revoked_untold(site, monkeypatch)
+    tokens = Tokens(AuthStore(site.auth))
+    for _ in range(2):  # the store was away for longer than anything else is kept
+        clock.now += KEPT_S + 1
+        tokens.tidy()
+    for _ in range(2):
+        with TestClient(create_app(site.db, site.auth, secure_cookie=False), base_url="http://localhost"):
+            time.sleep(0.5)
+        assert audited(site, "token.revoked") == told
+    assert stored(site, "tokens") == stored(site, "token_days") == []
+
+
+SIGNIN = ROOT / "apps/api/signalweave_api/static/signin.js"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+@pytest.mark.parametrize("protocol", ["http:", "https:"])
+def test_the_card_keeps_a_new_token_while_another_is_revoked(protocol):
+    done = subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+const part = () => ({ textContent: "", hidden: true, focus() {}, reset() {}, querySelector: () => ({}),
+  replaceChildren() { this.textContent = ""; } });
+const parts = {}, $ = (s) => parts[s] ??= part();
+let answer;
+class SignedOut extends Error {}
+const api = async () => { if (answer instanceof Error) throw answer; return answer; };
+const table = () => {}, confirm = () => true, addEventListener = () => {}, tab = "Admin", shown = 1;
+const location = { protocol: PROTOCOL, origin: `${PROTOCOL}//sw` };
+""".replace("PROTOCOL", json.dumps(protocol)) + SIGNIN.read_text().replace('"use strict";', "") + """
+(async () => {
+  setUpTokens();
+  answer = { id: "new", token: "swr_new" };
+  const field = { value: "x" };
+  loadTokens = async () => {};
+  const target = { name: field, view: field, days: field, events: {}, password: field, querySelector: () => ({}) };
+  await $("#tokenform").onsubmit({ preventDefault() {}, target: { ...target, reset() {} } });
+  assert.equal($("#tokentext").textContent, "swr_new");
+  assert.equal($("#tokencurl").textContent.includes("--cacert ca.crt "), location.protocol === "https:");
+  answer = { revoked: true, recorded: false };
+  await revokeToken({ id: "old", name: "old" });
+  assert.equal($("#tokentext").textContent, "swr_new");
+  assert.equal($("#tokennew").hidden, false);
+  assert.match($("#tokenmsg").textContent, /^old is revoked\. The audit log could not be written/);
+  answer = Object.assign(new Error("later"), { status: 503 });
+  await revokeToken({ id: "old", name: "old" });
+  assert.match($("#tokenmsg").textContent, /^Not known whether old was revoked: later/);
+  answer = Object.assign(new Error("no such token"), { status: 404 });
+  await revokeToken({ id: "old", name: "old" });
+  assert.match($("#tokenmsg").textContent, /^Could not revoke old/);
+  answer = { revoked: true, recorded: true };
+  await revokeToken({ id: "new", name: "new" });
+  assert.equal($("#tokentext").textContent, "");
+  assert.equal($("#tokennew").hidden, true);
+  assert.equal($("#tokenmsg").textContent, "new is revoked.");
+})().catch((e) => { console.error(e); process.exit(1); });
+"""], capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
 
 
 # -- when it ends --------------------------------------------------------------------------------------------------
@@ -487,7 +601,7 @@ def test_a_revoked_one_is_refused_from_the_next_request_on(site, clock):
     tool = reader(site, token.token)
     assert tool.get("/api/range").status_code == 200
     for _ in range(2):  # twice is no error, and one record
-        assert admin.post(f"/api/tokens/{token.id}/revoke", headers=H).json() == {"revoked": True}
+        assert admin.post(f"/api/tokens/{token.id}/revoke", headers=H).json() == {"revoked": True, "recorded": True}
     r = tool.get("/api/range")
     assert (r.status_code, r.json()) == NOT_VALID
     assert audited(site, "token.revoked") == [("token.revoked", {"by": "admin", "id": token.id, "name": "tool"})]

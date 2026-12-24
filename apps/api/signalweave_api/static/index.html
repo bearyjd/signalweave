@@ -305,7 +305,8 @@
         <p>Use it in a header, never in an address. Put this one line into a file that only the tool can read:</p>
         <pre>Authorization: Bearer (the token)</pre>
         <p>With that file, here called token-header, a script asks like this:</p>
-        <pre id="tokencurl"></pre></div></div>
+        <pre id="tokencurl"></pre>
+        <p>If ca.crt is named there: it is the file secrets/ca.crt of the server. Copy it to where the script runs.</p></div></div>
     <div class="card admin"><h2>Audit log</h2><p id="chain"></p>
       <p><label><input type="checkbox" id="auditraw"> Show the records as they are stored</label></p>
       <div class="scroll tall"><table id="audit" class="stack"></table></div></div>

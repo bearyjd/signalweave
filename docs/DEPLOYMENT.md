@@ -495,7 +495,7 @@ reports of its own health, not by its last event (a sensor that never does is le
 kind. **The totals still tell something of when.** `/api/summary` says how many vehicles were there at once in each of the last 48 hours with traffic (`occupancy`), so also the
 hour of a past arrival. After a single visit `dwell_median_s` is how long that one stayed. A tool that asks every few seconds sees a total rise, and so
 about when. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
-down. A chart of the radio (Grafana, Home Assistant) needs **single events**: each of its points is one measurement.
+down, and its last 35 days (or any number) begin on the hour. A chart of the radio (Grafana, Home Assistant) needs **single events**: each of its points is one measurement.
 
 Keep the token in a file, not on the command line: other users of the machine can see that, and the shell keeps it. In bash:
 
@@ -516,7 +516,8 @@ Use your server's address, and its `secrets/ca.crt`. Without TLS anybody on the 
   (while the API runs, within about an hour). One that was made while the server's clock was more than 5 minutes ahead is refused, and works once that time comes. So if a good token is suddenly refused like this, check the server's clock first, and
   revoke the token only if the clock is right. A clock that is far ahead makes tokens end early, and can delete them: it has to be wrong at two looks in
   a row, 5 minutes apart after a start and an hour later on. Nothing is opened by that; make new tokens.
-- The audit log says who made and revoked a token. It records its first use from each address each day, at most 5 addresses, and refused ones likewise
+- The audit log says who made and revoked a token. If it cannot be written, revoking works all the same and is recorded later, within an hour after it can be, with
+  the time of the record. The log records its first use from each address each day, at most 5 addresses, and refused ones likewise
   (for each token, and for all unknown ones together, one at a time: of many at once some are left out). If the first use of a day cannot be recorded, because the disk is full or core is busy, the answer
   is 503. `/api/attention` is the exception: it answers all the same, because it names that problem. A refusal is always 401.
   Behind a container's port the address can be that of the gateway.

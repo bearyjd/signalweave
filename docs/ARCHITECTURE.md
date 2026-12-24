@@ -1496,7 +1496,8 @@ incomparable, so its number must be raised.
    each; all unknown tokens count as one. A report read with a token is recorded once a day. If the record cannot be written, that request fails, but not
    `/api/attention`, which names the full disk. A refusal does not wait: it is recorded beside the answer, one at a time for each token
    and for all unknown ones together, because anybody can send wrong tokens. What was recorded is marked after the record: a crash between the two gives a second
-   record, never none. The accounts are never locked while a use or a refusal waits for core. Creating records first and then stores; revoking revokes first and then records.
+   record, never none. The accounts are never locked while a use or a refusal waits for core. Creating records first and then stores; revoking revokes first
+   and then records, and a record that failed is made at a later look (`Tokens.tell`), however late.
 8. *New tables only.* With one more column in `users` the released version could not change a password, and its snapshot tool would refuse the file. Copies
    leave tokens out, as they do sessions: a restored copy must not bring back a revoked one.
 
@@ -1506,6 +1507,7 @@ nobody asked, and nobody would look at the list. A token that never ends.
 **Limits.** A token reads what it was made for from any address until it ends. The rate limit is in memory: a restart begins anew. A clock that is set back wakes
 an ended token, not a revoked one. A token made with a clock ahead is good again once that time comes, unless it is revoked. The totals tell the hour of
 past arrivals, and after a single visit how long it stayed; they are live, so a tool that asks often sees about when one more was counted. Only the site's
-time zone is given without single events, because hours that begin at other minutes would narrow that down. The address in the log can be a gateway's. Revoking on the command line is not audited.
+time zone is given without single events, and the last days begin on its hour: hours that begin at other minutes, or a period that moves by
+the second, would narrow that down. The address in the log can be a gateway's. Revoking on the command line is not audited.
 
 **Cost of reversing.** Low: drop the module, the card and the two tables. Tools that use tokens then stop.
