@@ -170,6 +170,7 @@ def _capture(source):
 
 class CameraAdapter(SensorAdapter):
     adapter_name = "camera"
+    adapter_version = "0.0.2"  # raise it with every change that moves the counts: the dashboard then says so
 
     def __init__(self, *a, detector=None, **kw):
         super().__init__(*a, **kw)
@@ -410,6 +411,9 @@ class CameraAdapter(SensorAdapter):
                 return
             before = {id(t): t.confirmed for t in self.tracker.tracks}
             old = list(self.tracker.tracks)
+            # not either if nobody has told this camera which zones are protected (an isolated one is not told)
+            self.tracker.guess = "protected_zones" in vars(self) and not any(
+                z.name in self.protected_zones for z in self.tracker.zones)
             transitions = self.tracker.update(detections, when)
             alive = {id(t) for t in self.tracker.tracks}
             self._coverage.observe(
