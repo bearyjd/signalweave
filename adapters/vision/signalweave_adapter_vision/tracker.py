@@ -88,14 +88,15 @@ class Tracker:
         self.tracks: list[Track] = []
 
     def _zone_of(self, t: Track) -> str | None:
-        hit = next((i for i, z in enumerate(self.zones) if z.contains(*t.foot)), None)
+        x, y = t.foot
+        cut = t.box[3] >= 1  # by the lower edge of the picture: where the feet really are is not known
+        hit = None if cut else next((i for i, z in enumerate(self.zones) if z.contains(x, y)), None)
         current = next((i for i, z in enumerate(self.zones) if z.name == t.zone), None)
         # the margin never holds a track back from a zone listed earlier (nested or overlapping zones)
         if (current is not None and (hit is None or hit >= current)
-                and near(self.zones[current], *t.foot, self.margin)):
+                and near(self.zones[current], x, y, self.margin)):
             return t.zone
-        if t.box[3] >= 1:  # cut off by the picture: a zone drawn by hand may end just above its edge. The first listed
-            x, y = t.foot  # goes before one that reaches the edge: it may be one that is not to be reported
+        if cut:  # the first listed zone at the edge, or just above it, where one drawn by hand may end
             hit = next((i for i, z in enumerate(self.zones)
                         if z.contains(x, y) or z.contains(x, y - self.margin)), None)
         return None if hit is None else self.zones[hit].name
