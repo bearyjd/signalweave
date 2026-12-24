@@ -167,7 +167,8 @@ TARGETS: dict[str, Target] = {
                               ("views", "for_viewer")),
     "view_coverage": Target("apps/core/signalweave_core/coverage.py",
                             ("tests/test_view_notes.py", "tests/test_coverage.py"),
-                            ("_notes", "_views", "_noted", "_views_taken", "notes_in", "_hour_end", "_whole_hours")),
+                            ("_notes", "_views", "_noted", "_begun", "_views_taken", "notes_in",
+                             "_hour_end", "_whole_hours")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
