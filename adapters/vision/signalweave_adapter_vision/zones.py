@@ -92,16 +92,20 @@ class Blackout:
     def __init__(self) -> None:
         self._drawn: tuple[object, object] = None, None
 
+    def keep(self, size: tuple[int, int], masks: list[Zone]):
+        """255 where a frame of this size (height, width) may be seen, 0 in every mask."""
+        wanted, drawn = (size, tuple(masks)), self._drawn
+        if drawn[0] != wanted:
+            drawn = self._drawn = wanted, _to_keep(list(wanted[1]), *size)
+        return drawn[1]
+
     def __call__(self, frame, masks: list[Zone]):
         """A copy of the frame with the masks black, or the frame itself if there are none."""
         if not masks:
             return frame
         import cv2
 
-        wanted, drawn = (frame.shape[:2], tuple(masks)), self._drawn
-        if drawn[0] != wanted:
-            drawn = self._drawn = wanted, _to_keep(list(wanted[1]), *wanted[0])
-        return cv2.bitwise_and(frame, frame, mask=drawn[1])
+        return cv2.bitwise_and(frame, frame, mask=self.keep(frame.shape[:2], masks))
 
 
 def apply_masks(frame, masks: list[Zone]):

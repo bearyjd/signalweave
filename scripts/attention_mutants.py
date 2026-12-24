@@ -151,6 +151,8 @@ MUTANTS: dict[str, list[tuple[str, str]]] = {
         ('            if cause == "node_offline" and nodes_seen == 1:', "            if False:")],
     "F1_unreachable_device_is_an_adapter_error": [
         ("    if error in UNREACHABLE_ERRORS:\n        return \"device_unreachable\"\n", "")],
+    "a_frozen_picture_is_an_adapter_error": [
+        ("    if error in FROZEN_ERRORS:\n        return \"picture_frozen\"\n", "")],
     # -- time facts: one mutant for each that is not rebased (the table in attention.py)
     "TIME_deferral_stamps_not_moved_by_a_step_back": [
         ("moved = {k: format_ts(parse_ts(v) + step) for k, v in self._stamps().items()}",

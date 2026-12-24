@@ -642,6 +642,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), or that the file the sensor reads exists, then restart the edge service. |
 | The sensor cannot reach its device or source | `device_unreachable` | Check the device's cable and power, or that its network address (a camera stream, gpsd) can be reached from the node. A restart does not help until that is so. |
 | Not allowed to open its device | `permission_denied` | Add the edge service's user to the device's group (video, plugdev, dialout), then restart it. |
+| This camera keeps sending the same picture | `picture_frozen` | Unplug the camera and plug it in again, or restart it if it is on the network. If it stays, restart the edge service. Only for cameras with `view_checks = ["frozen"]` (experimental). |
 | The sensor is failing some readings | `degraded` | Wait a few minutes; if it stays, check the device and cabling. |
 | The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |
 | The node's clock seems wrong | `clock_suspect` | Turn on time synchronisation on the node (`timedatectl set-ntp true`) and restart the edge service. |
@@ -707,6 +708,7 @@ detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
 # hit_period_s = 1                      # live: seconds one min_hits frame stands for; 0: count frames (files: 0)
 # max_fps = 8                           # live sources only: detections a second at most (docs/HARDWARE.md)
+# view_checks = ["frozen"]              # live sources only: report a picture that is stuck (experimental, off by default)
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
 masks = [{ name = "neighbour", polygon = [[0, 0], [0.2, 0], [0.2, 1], [0, 1]] }]
@@ -736,6 +738,21 @@ video), from the frames' timestamps. Video files are still processed one frame p
 defaults to 0 for them and the motion model is not timed). Stopping the
 node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
 to end. Experimental.
+
+`view_checks = ["frozen"]` reports a camera that sends the same picture, or the same up to 64 pictures, again and again.
+**Experimental, and off by default** for every camera: nobody has measured yet that a real camera in light never sends a
+picture twice. If yours does, the check would call good hours "not watched". Another word in the list is refused, and
+that camera does not start; `[]` is no check.
+- Once a second the node compares a checksum of the picture, with masks and masked zones blacked out, with the last 64.
+  After 60 repeats in a row (about a minute; 300 for `rtsp://`, about five) the camera reports a fault. The dashboard
+  lists "This camera keeps sending the same picture", and the time from the report on counts as not watched. The time
+  before the report still reads as watched.
+- Detection and counting go on, and nothing is lost. The camera is not opened again by itself.
+- The fault ends after 5 new pictures in a row, and the time counts as watched again about two minutes later, or with the
+  next event. Switching the camera off and on, or a restart, also starts the check anew.
+- Never judged: a picture that is black, very dark, overexposed or without detail, and a video file. So a camera that
+  freezes on a black picture is not found, and a fault that began in light can stay until there is light again.
+- If the camera already reported another fault when the picture froze, the list goes on showing that one.
 
 The presence adapter runs `ip -s neigh show` (package `iproute2`) against the host's neighbour table.
 The image has no `iproute2`, so run it on bare metal (`infrastructure/systemd/`), or add the package and
