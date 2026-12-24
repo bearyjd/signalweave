@@ -33,9 +33,10 @@ class Arrivals:
 
 
 def arrivals(core: CoreService, since: datetime, now: datetime, tz: tzinfo, synthetic: bool | None,
-             viewer_zones: tuple[tuple[str, str, str], ...] | None = None) -> Arrivals:
+             viewer_zones: tuple[tuple[str, str, str], ...] | None = None, hours: tzinfo | None = None) -> Arrivals:
+    """`hours`: as in `Scope`."""
     with core.snapshot():
-        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones)
+        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones, hours=hours)
         cov = coverage(core, since, now, now, scope)
         # some of the older events are gone: what is left is no count
         since = cov.counted_from
@@ -116,7 +117,8 @@ def _in_parts(core: CoreService, since: datetime, until: datetime, synthetic: bo
 
 
 def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, synthetic: bool,
-           viewer_zones: tuple[tuple[str, str, str], ...] | None = None) -> list[dict[str, Any]]:
+           viewer_zones: tuple[tuple[str, str, str], ...] | None = None,
+           hours: tzinfo | None = None) -> list[dict[str, Any]]:
     """The visits in each period, one row for the site and one for each zone, with what was watched of it. A count that
     is not known is None: nothing was counted, and nobody is known to have been watching. Any other is what was counted,
     so in a period that was only partly watched the real number may be higher."""
@@ -127,7 +129,7 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
         since = local_midnight(asked[0].days[0], tz, until=True)
         # but nothing of tomorrow, which a clock that is fast may name, as on the dashboard
         until = local_midnight(min(asked[-1].days[-1], now.astimezone(tz).date()) + DAY, tz)
-        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones, any_kind=True)
+        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones, any_kind=True, hours=hours)
         cov = coverage(core, since, until, now, scope)
         # a 0 is one for vehicles only while a camera that can tell them watched
         cars = coverage(core, since, until, now, replace(scope, any_kind=False)) if cov.no_vehicles else cov

@@ -423,6 +423,13 @@ NOT_REMOVED = [
     "Backups of the database file keep the data until they are deleted or expire.",
     "Operating records (sensor health, status, zones, node commands) and the audit log are kept.",
 ]
+VIEWS_KEPT = ("What a camera said of its own view (blocked, too dark, moved) names no zone and is kept: to delete it "
+              "too, forget the time or the camera.")
+
+
+def not_removed(zone: str | None) -> list[str]:
+    """What the answer to a deletion says is still there."""
+    return NOT_REMOVED + [VIEWS_KEPT] * bool(zone)
 
 
 # -- forget ------------------------------------------------------------------------------------------

@@ -212,6 +212,37 @@ def test_a_look_that_differs_takes_back_four():
         assert x._yes == 6
 
 
+def test_what_had_begun_begins_again_when_it_gets_dark_or_blocked_and_what_is_so_stays():
+    def begun(*checks):
+        v = checking(*checks, reference=tiles(*[20.0] * 10))
+        for x in (v._moved, v._other, v._blocked, v._blind):
+            x.step(True, 0.0)
+        v._sum, v._light, v._looks = v._sum + 1.0, 50.0, 7
+        return v
+    fine, night, cover = _Seen(tiles(*[20.0] * 10), 100.0), _Seen(tiles(), 3.0), _Seen(tiles(), 100.0)
+
+    def look(v, seen, count):
+        v._see = lambda *_: seen
+        return [v._look(np.zeros((360, 640, 3)), [], 1.0) for _ in range(count)][-1]
+    v = begun()
+    assert look(v, night, 599) != "dark" and (v._moved._yes, v._blocked._yes, v._looks) == (1, 1, 7)
+    assert look(v, night, 1) == "dark"
+    assert [x._yes for x in (v._moved, v._other, v._blocked, v._blind)] == [0] * 4
+    assert (v._light, v._looks, float(np.sum(v._sum))) == (0.0, 0, 0.0)
+    v._blocked.so, v._blocked._yes = True, 600
+    look(v, night, 5)
+    assert v._blocked._yes == 600
+    for check, other in (("blocked", "_blind"), ("moved", "_blocked")):
+        v = begun(check)
+        assert look(v, cover, 598) == "ok" and v._moved._yes == 1
+        assert look(v, cover, 1) == {"blocked": "blocked", "moved": "not_checked"}[check]
+        assert (v._moved._yes, v._other._yes, v._looks, getattr(v, other)._yes) == (0, 0, 0, 1)
+        v._moved.so = True
+        assert look(v, fine, 119) == {"blocked": "blocked", "moved": "moved"}[check]
+        v._moved.so = False
+        assert look(v, fine, 1) == "ok"
+
+
 def test_that_a_view_was_learned_is_said_only_while_it_is_news():
     scene, night = _Seen(tiles(weak=20.0), 100.0), _Seen(tiles(), 3.0)
 

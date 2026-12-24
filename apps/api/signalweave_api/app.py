@@ -462,6 +462,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         may = allowed(c, who)
         return may if who.get("events", True) else {**may, "exclude": tuple(sorted({*may["exclude"], *OBSERVED}))}
 
+    def by_hour(who: dict) -> ZoneInfo | None:
+        """For `Scope.hours`: who may not read single events is told of the view of a camera by the hour of the site,
+        because its end tells to the second when a light was switched on (ADR-0035)."""
+        return tz if who["role"] == "viewer" or not who.get("events", True) else None
+
     def limited(who: dict) -> dict:
         """What says that a role is given only part of the events. Not whether there are others: that would tell."""
         return {"limited": True} if who["role"] == "viewer" else {}
@@ -533,7 +538,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, "this list cannot be continued; load it again") from None
         with c.snapshot():
             page = history.page(c, sel, limit, newest_first=order == "desc", position=at)
-            seen = {} if at else {"coverage": history.watched(c, sel, reference(c)).as_json()}
+            seen = {} if at else {"coverage": history.watched(c, sel, reference(c), by_hour(who)).as_json()}
         return {"timezone": str(when[2]), "since": sel.since, "until": sel.until,
                 "events": hide_location(page.events, who["role"]), "next": cursors.seal(page.position, context),
                 "more": page.more, "total": page.total, "late": page.late, **seen,
@@ -551,11 +556,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     DIGEST_HISTORY_DAYS = 56
     PRESENT_SPAN_DAYS = 7  # CoreService.vehicles_present looks back this far whatever the window
 
-    def analysis(c: CoreService, since: str, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None) -> dict:
+    def analysis(c: CoreService, since: str, z: ZoneInfo, synthetic: bool | None, zones: tuple | None = None,
+                 hours: ZoneInfo | None = None) -> dict:
         """The arrivals, what was watched and the rain from `since` on, shared by the summary, the digest and the
         learning-progress card. Call it within `c.snapshot()` together with the other figures of the answer."""
         now_ = reference(c)
-        seen = arrivals(c, parse_ts(since), now_, z, synthetic, zones)
+        seen = arrivals(c, parse_ts(since), now_, z, synthetic, zones, hours)
         buckets = c.rain_by_bucket(since) if synthetic is None else None  # the rollup does not tell the two apart
         rain = None if buckets is None else rain_by_day(buckets, z)
         # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
@@ -589,7 +595,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():  # so that the counts and what was watched are of one state
             zones = allowed(c, who)["zones"]
-            a = analysis(c, window_for(who, c, days), z, syn, zones)
+            a = analysis(c, window_for(who, c, days), z, syn, zones, by_hour(who))
             seen, weather = a["seen"], a["weather"]
             evs, daily, skip = seen.events, seen.daily, seen.skip
             first, last = (date.fromisoformat(day(daily)) for day in (min, max)) if daily else (None, None)
@@ -642,7 +648,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
-            a = analysis(c, window_for(who, c, DIGEST_HISTORY_DAYS), z, syn, zones)
+            a = analysis(c, window_for(who, c, DIGEST_HISTORY_DAYS), z, syn, zones, by_hour(who))
             seen = a["seen"]
             nd = needs_detector(c, syn)
             out = (not_measured_digest(z, now=a["now"], hours=hours) if nd else
@@ -653,7 +659,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             period = [parse_ts(out["window"][edge]) for edge in ("start", "end")]
             counts = c.synthetic_counts(a["since"], zones=zones)
             watched = coverage(c, *period, a["now"], seen.scope)
-            out["lines"] += view_lines(watched.notes, z)
+            out["lines"] += view_lines(watched.notes, z, by_hour=watched.by_hour)
             return {"source": source, **limited(who),
                     "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
                     "experimental": True, "needs_detector": nd, **out, "coverage": watched.as_json()}
@@ -677,7 +683,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
-            a = analysis(c, window_for(who, c, days), z, syn, zones)
+            a = analysis(c, window_for(who, c, days), z, syn, zones, by_hour(who))
             out = progress_of(c, a, z, syn)
             out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
             counts = c.synthetic_counts(a["since"], zones=zones)
@@ -1250,7 +1256,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             powers, spectra = (c.events(t, since=since, synthetic=syn) for t in RADIO)
             ref = reference(c)
             seen = coverage(c, parse_ts(since), ref, ref, Scope(
-                RADIO, others=True, synthetic=syn, viewer_zones=allowed(c, who)["zones"]))
+                RADIO, others=True, synthetic=syn, viewer_zones=allowed(c, who)["zones"], hours=by_hour(who)))
         power: dict[str, list] = {}
         for e in powers:
             m = e["metadata"]
@@ -1394,7 +1400,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                     **({"source": "simulated" if sel.synthetic else "real"} if sel.synthetic is not None else {})}
             watched: dict = {}
             batches = history.batches(c, sel, beside=lambda: watched.update(
-                history.watched(c, sel, reference(c)).as_json(limit=None)))
+                history.watched(c, sel, reference(c), by_hour(who)).as_json(limit=None)))
             head = next(batches, None)  # a store that cannot be read is an error answer, not a cut-off file
             c.audit(now(), "data.export_started", what)
         except history.EventsDeleted as exc:
@@ -1432,7 +1438,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if asked is None:
             raise HTTPException(422, f"until must be 1 to {REPORT_DAYS} days after since")
         with c.snapshot():
-            rows = totals(c, asked, at, z, bool(SOURCES[source]), allowed(c, who)["zones"])
+            rows = totals(c, asked, at, z, bool(SOURCES[source]), allowed(c, who)["zones"], by_hour(who))
         def told() -> None:
             c.audit(now(), "data.report", {"by": who["name"], "since": since, "until": until, "timezone": str(z),
                                            "period": by, "source": source})
@@ -1517,12 +1523,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         try:
             counted = privacy_surface.forget_count(c, **crit)
             if body.get("confirm") is None:
-                return {"dry_run": True, **counted, "not_removed": privacy_surface.NOT_REMOVED}
+                return {"dry_run": True, **counted, "not_removed": privacy_surface.not_removed(crit["zone"])}
             expect = body.get("expect")
             if body["confirm"] != "forget" or isinstance(expect, bool) or not isinstance(expect, int):
                 raise HTTPException(422, "set confirm to 'forget' and expect to the counted number")
             removed = privacy_surface.forget(c, now(), who["name"], expect=expect, **crit)
-            return {"dry_run": False, "removed": removed, "not_removed": privacy_surface.NOT_REMOVED}
+            return {"dry_run": False, "removed": removed, "not_removed": privacy_surface.not_removed(crit["zone"])}
         except privacy_surface.ForgetChanged as exc:
             raise HTTPException(409, str(exc)) from None
         except ValueError as exc:

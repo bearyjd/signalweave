@@ -231,8 +231,9 @@ def capped_retention(event_type: str, wanted: str) -> str:
 
 
 # records about the install itself, not about what a sensor collects: they are kept (and read by monitoring) after a
-# consent ends, and a deletion by sensor or range leaves them (ADR-0022)
-OPERATING_TYPES = ("sensor.health", "node.status", "sensor.adapter", "sensor.zones", "sensor.view", "node.command")
+# consent ends, and a deletion by sensor or range leaves them (ADR-0022). Not `sensor.view`: it is made from the
+# picture, and tells when a light was switched on (ADR-0035)
+OPERATING_TYPES = ("sensor.health", "node.status", "sensor.adapter", "sensor.zones", "node.command")
 
 
 def _event_ref(event_id: Any) -> str | None:

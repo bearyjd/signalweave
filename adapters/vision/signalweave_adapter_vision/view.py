@@ -92,6 +92,7 @@ ALIKE, SURE, WORSE = 0.4, 0.45, 0.2  # how well two outlines match, from -1 to 1
 MOVED_ON, BACK_ON = 10, 3  # outlines in a row
 UNLIKE, UNLIKE_ANY_LIGHT = 60, 1440  # outlines that match nowhere: in the light of the reference, and in any
 SAME_LIGHT = 1.5
+FAULTS = ("dark", "blocked", "moved", "other_view")
 MIX_EVERY, MIX = 60, 0.1  # how the reference follows the seasons
 
 
@@ -117,6 +118,11 @@ class _Lasting:
             self._yes = max(0, self._yes - self._back)
         elif self._no >= self._off:
             self.so, self._yes = False, 0
+
+    def interrupted(self) -> None:
+        """Nobody can tell for a while. What had begun must begin again; what is so stays so."""
+        if not self.so:
+            self._yes = 0
 
 
 def match(a, a_there, b, b_there):
@@ -172,6 +178,7 @@ class View:
         self._accept, self._telling = False, threading.Lock()
         self._dark = _Lasting(LOOKS_ON, LOOKS_OFF, 4)
         self._blocked = _Lasting(LOOKS_ON, LOOKS_OFF, 4)
+        self._blind = _Lasting(LOOKS_ON, LOOKS_OFF, 4)  # nothing to compare, and no check that would call it blocked
         self._begin(learned)
         self.said: tuple[str, float, str | None] | None = None  # None before the first look
 
@@ -187,8 +194,8 @@ class View:
         self._shift, self._unlike, self._unlike_since, self._matched = (0, 0), 0, 0.0, 0
 
     def accept(self) -> None:
-        """A person says that the view is right as it is. Not while it is blocked: then there is nothing to learn, and
-        that it is blocked stays true."""
+        """A person says that the view is right as it is. Not while nothing of it is left to see: then there is
+        nothing to learn, and what is said of it stays true."""
         self._accept = True
 
     def sample(self, picture, hidden: list[Zone], now: float) -> None:
@@ -196,12 +203,14 @@ class View:
         a part in anything that is said here."""
         if self._accept:
             self._accept = False
-            if not self._blocked.so:
+            if not (self._blocked.so or self._blind.so):
                 self._begin("person")
         view = self._look(picture, hidden, now)
         if self.said is None or self.said[0] != view:
             faults = {"dark": self._dark, "blocked": self._blocked, "moved": self._moved, "other_view": self._other}
             since, before = now, self.said and self.said[0]
+            if self._blind.so or before == "not_checked" and self._blind.ended > self.said[1]:
+                faults["not_checked"] = self._blind  # and not for want of a visible part or of detail
             if view in faults:
                 since = faults[view].since
                 if before in faults and not faults[before].so:  # it was hidden behind the other one until that ended
@@ -223,7 +232,10 @@ class View:
         if self._there.mean() < MIN_VISIBLE:
             return "not_checked"
         seen = self._see(picture, hidden)
+        was = self._dark.so
         self._dark.step(seen.light < BLACK, now)
+        if self._dark.so and not was:
+            self._interrupted(self._blocked, self._blind)
         if seen.light >= BLACK:
             self._compare(seen.edges, seen.light, now)
         if self._dark.so:
@@ -234,7 +246,15 @@ class View:
             return "moved"
         if self._other.so:
             return "other_view"
+        if self._blind.so:
+            return "not_checked"
         return "ok" if self._reference else "not_checked" if self._flat.so else "learning"
+
+    def _interrupted(self, *more: _Lasting) -> None:
+        """It is dark or blocked from now on, so that nothing is compared."""
+        for x in (self._moved, self._other, *more):
+            x.interrupted()
+        self._sum, self._light, self._looks = 0.0, 0.0, 0
 
     def _see(self, picture, hidden: list[Zone]) -> _Seen:
         import cv2
@@ -272,8 +292,8 @@ class View:
 
     def _lost(self, edges, light: float) -> float:
         """The share of the tiles with detail that lost it. Less light makes every edge weaker, so that much is allowed.
-        The strongest tiles are compared with the strongest, wherever they are, so that a camera which looks elsewhere
-        is not called blocked."""
+        The strongest tiles are compared with the strongest, wherever they are, so that a camera which looks at
+        something else with as much detail is not called blocked. One that was turned to the sky or a wall is."""
         had = self._detail(self._reference.edges)
         had = had[had >= TILE_DETAIL]
         has = self._detail(edges)[:len(had)]
@@ -288,8 +308,11 @@ class View:
                 return
         else:
             lost = self._lost(edges, light)
-            if "blocked" in self.checks:
-                self._blocked.step(lost >= (CLEAR if self._blocked.so else BLOCKED), now)
+            gone = self._blocked if "blocked" in self.checks else self._blind
+            was = gone.so
+            gone.step(lost >= (CLEAR if was else BLOCKED), now)
+            if gone.so and not was:
+                self._interrupted()
             if lost >= BLOCKED:
                 return  # nothing to compare
         self._sum, self._light, self._looks = self._sum + edges, self._light + light, self._looks + 1

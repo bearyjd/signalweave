@@ -729,7 +729,8 @@ that could start collection (ADR-0010).
    latest time the consent clock has seen. The event's own stamp is not trusted, so a spooled backlog or a forged old
    stamp arriving after the deadline is refused too, and data collected before the deadline but delivered after it
    is lost: that is the safe side. Operating records (`OPERATING_TYPES`: health, node status, adapter and zone lists,
-   command results) are still stored, so the stop can be confirmed and monitoring sees the node. It works without the
+   command results) are still stored, so the stop can be confirmed and monitoring sees the node. What a camera says of its
+   own view (`sensor.view`, ADR-0035) is none of them, because it is made from the picture: it is refused, and Forget removes it. It works without the
    node's cooperation and without the sweep having run; it is the only thing core can do about a node that never obeys.
    It is not a hardware claim: the node keeps its sensor running until the stop is applied.
 4. *Consent clock.* Judged by the wall clock but never earlier than the latest time seen (`consent_seen`), which moves at
@@ -1479,7 +1480,8 @@ incomparable, so its number must be raised.
 2. *A token has a view, not its maker's role*: viewer (default) or operator, never admin. All filters of that role apply, because the route gets the same
    role as from a person. Single events are a separate choice, off by default: with them a token is in effect an export.
    Without them no answer holds an event of what happened there, nor its time. So the alert history and the radio measurements need that choice; the
-   sensors are judged by their own health reports; and the storage figures leave out the number of events of each kind. A test adds events of every
+   sensors are judged by their own health reports; and the storage figures leave out the number of events of each kind. What a camera
+   says of its view (ADR-0035) is told by whole hours, because the end of a dark view is when a light was switched on. A test adds events of every
    kind and looks for them in every answer.
 3. *A request with a token is judged by the token alone.* A cookie beside it is ignored, and signing in with one is refused. Storage faults are told
    to it in the short words for strangers.
@@ -1506,7 +1508,8 @@ nobody asked, and nobody would look at the list. A token that never ends.
 
 **Limits.** A token reads what it was made for from any address until it ends. The rate limit is in memory: a restart begins anew. A clock that is set back wakes
 an ended token, not a revoked one. A token made with a clock ahead is good again once that time comes, unless it is revoked. The totals tell the hour of
-past arrivals, and after a single visit how long it stayed; they are live, so a tool that asks often sees about when one more was counted. Only the site's
+past arrivals, and after a single visit how long it stayed; they are live, so a tool that asks often sees about when one more was counted, and about when the view of a camera
+began to be dark or blocked. Only the site's
 time zone is given without single events, and the last days begin on its hour: hours that begin at other minutes, or a period that moves by
 the second, would narrow that down. If less is kept than the days asked for (90 as delivered), the figures begin where the data does, and
 that moves by the second. The address in the log can be a gateway's. Revoking on the command line is not audited.
@@ -1522,21 +1525,22 @@ that moves by the second. The address in the log can be a gateway's. Revoking on
 **Decision.**
 1. *What is compared.* Once a second the node makes the masked picture 160x90 cells small and takes the strength of the edges in each (`View` in `view.py`). The first ten minutes in a row that match each other are the reference. While the view matches at no shift, a tenth of the present minute is mixed in every hour, so that the seasons and a car that stays are followed.
    - *Too dark:* a mean brightness under 12 of 255 for 10 minutes. A lens cap and an unlit night cannot be told apart.
-   - *Blocked:* at least 60% of the tiles (16x9) that had detail have under a quarter of it left, for the light there is, for 10 minutes. The strongest tiles are compared with the strongest, wherever they are, so a camera that looks elsewhere is not called blocked.
+   - *Blocked:* at least 60% of the tiles (16x9) that had detail have under a quarter of it left, for the light there is, for 10 minutes. The strongest tiles are compared with the strongest, wherever they are, so a camera that looks at another place with as much detail is not called blocked. One that was turned to a plainer view is (the sky, a wall; in made-up scenes also half a picture upwards), and nothing tells it from a cover. So the text of the advisory names the masks first.
    - *Moved:* once a minute, the outline of that minute is correlated with the reference over all shifts of up to a quarter of the picture. Moved is a good match at a shift of 3 cells or more that is clearly better than the one in place, at the same shift for 10 minutes in a row.
    - *Looks different:* a match nowhere, for an hour in light like that of the reference, or for a day's worth of minutes in any.
-   - A dark or blocked picture is not compared. Each ends after 2 or 3 minutes without it. All limits are first values from made-up pictures.
-2. *Masks.* Masks, and zones that the node masks, are blacked out, and two cells beside them are left out too. So nothing that happens there changes a number, and their edges, which stay in place, do not hold the match. With under 35% of the picture left the answer is `not_checked`.
+   - A dark or blocked picture is not compared. Each ends after 2 or 3 minutes without it. What had begun to be counted when it got dark or blocked begins again after it, and a fault that lasts beyond such a time is dated from its end. The looks are counted, not the time: with under one picture a second all of this takes longer. All limits are first values from made-up pictures.
+2. *Masks.* Masks, and zones that the node masks, are blacked out, and two cells beside them are left out too. So nothing that happens there changes a number, and their edges, which stay in place, do not hold the match. With under 35% of the picture left the answer is `not_checked`; so it is with "blocked" switched off after 10 minutes in which there was nothing to compare.
 3. *What the reference could reveal.* It holds no brightness or colour of any place, but how strong the edges are in 14,400 cells: a coarse line drawing of the lasting scene, from which one could tell a house, a fence, a door, perhaps a parked car, and so the property. People, cars and plates that pass fade in ten minutes, and none could be recognised at that size. It is therefore treated as a picture would be: it lives in the memory of the camera process only, is never written, sent, logged or put into an error, and goes with `stop()`.
 4. *A restart* loses it, and the view that is found then is taken as right. A move while the node was off is not noticed. A form that cannot be turned back (hashes, random projections) would not tell a shift, and would call other light another view.
-5. *A person accepts a new view* by saving the zones of the camera or switching it off and on, both of which exist and are audited. Zones that the node applies again at its start do not count. Saving zones while the view is blocked accepts nothing: there would be nothing to learn, and it is still blocked.
-6. *How it is reported.* A new event type `sensor.view`, with a word of a closed list, how long it has been so, and whether the view was learned anew. On a change, at most every 10 minutes, and hourly. No score, shift or brightness. It is held back while the supervisor waits to see whether a fault of the camera is over, because any event would mean that it is.
+5. *A person accepts a new view* by saving the zones of the camera or switching it off and on, both of which exist and are audited. Zones that the node applies again at its start do not count. Saving zones while the view is blocked accepts nothing: there would often be nothing to learn, and nobody could tell a cover from a plain view. Switching the camera off and on does end it.
+6. *How it is reported.* A new event type `sensor.view`, with a word of a closed list, how long it has been so, and whether the view was learned anew. On a change, at most every 10 minutes, and hourly. A fault that began and ended between two reports is sent with the next one, stamped with its end. No score, shift or brightness. It is held back while the supervisor waits to see whether a fault of the camera is over, because any event would mean that it is.
 7. *What core makes of it: notes.* `coverage()` gets `notes`: from when to when which cameras said so, in time that was watched. No state, time, count or typical hour changes, because the judgement is not proven. They are worked out from the stored reports each time, so late ones correct them. A report speaks until the next, but at most 75 minutes, and reaches back by the time it names, at most a day. They are shown beside the figures, in the export (`coverage.note`), the report (`view_notes`), the digest and the walk test.
 8. *Advisories* `view_blocked` and `view_moved`, not problems of the needs-attention list, so no alert or message is sent. The dark has none. They count in the number of advisories, and so in Home Assistant's `Needs attention`.
 9. *`view_taken`* among the changes of the setup says that a camera which had been moved took its present view as right. Operators only.
-10. *Viewers* read the notes and the advisories of cameras that show them at least one zone, and of no other. The events are for operators.
+10. *Viewers* read the notes and the advisories of cameras that show them at least one zone, and of no other. The events are for operators. For viewers, and for tokens without single events, a note is widened to whole hours of the site's time zone and clipped to the period asked for, also when the period is a minute. Who asks often still sees about when something changed.
+    *Consent and Forget.* The reports are made from the picture, so they are refused once the consent for the camera has ended, and Forget removes them for a time or a camera. They name no zone: Forget by zone leaves them and says so.
 11. *Versions.* An older core refuses the event and records that under the type `unregistered`, which no figure counts, so its counts and its "watched" stay as they are. An older node sends nothing, and nothing is said of its view. A core that is set back keeps the stored reports and makes no notes of them, but it takes one for a sign of life of its camera and lists them among the events for viewers too: delete `sensor.view` first if that matters.
-12. *Off by default,* for each check alone, in the node's own file. It is no setting the server can push, as in ADR-0032. An error in a check is logged once by its class and reads as `not_checked`; counting goes on.
+12. *Off by default,* for each check alone, in the node's own file. It is no setting the server can push, as in ADR-0032. An error in a check is logged once by its class; counting goes on. After 10 looks in a row that failed it reads as `not_checked`, and the view is learned anew, which is reported as `error`. Fewer change nothing, so that one error does not make a moved view the right one.
 
 **What it cannot say.**
 - That a camera is out of focus; that it was turned or zoomed by very little (a turn of 2 degrees and a zoom of 1.05 still matched); that a mask no longer fits.
@@ -1544,6 +1548,7 @@ that moves by the second. The address in the log can be a gateway's. Revoking on
 - What it is that covers it: a cover, fog and a van look the same. Black tape reads as "too dark".
 - That a scene really changed: building work, or a van that stays for over an hour, can read as "looks different".
 - That its reports were deleted: a deletion of `sensor.view` alone takes the notes with it and leaves the counts and "watched" as they are. The audit log has it.
+- With only one of "blocked" and "moved" on, what the other would find: "ok" speaks for the checks that are on.
 - Anything of a camera that turns by itself: leave "moved" off for it.
 
 **Rejected.** *A new key or state in `sensor.health`:* an older core refuses the whole report, and the camera would look silent. *A quality flag on each event:* an older core drops the count. *Reporting a fault, so that the time is not watched:* on an unproven judgement this would take good hours out of the figures. *Feature points or a neural embedding:* they keep more of the scene. *Sharpness by itself:* it depends on the scene, and noise at night raises it. *A picture or the outline on disk:* see 3.

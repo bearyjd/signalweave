@@ -271,7 +271,85 @@ def test_each_check_can_be_on_alone():
         w.look(shots(vs.look(of)), 300)
         w.look(shots(vs.look(of, 0.1)), 780)
         only[check] = [v for _, v in w.said]
-    assert only == {"blocked": ["ok", "blocked", "ok"], "moved": ["ok", "moved"]}
+    assert only == {"blocked": ["ok", "blocked", "ok"], "moved": ["ok", "not_checked", "ok", "moved"]}
+
+
+TURNED_UP = [(1, 0, -0.5), (2, 0, -0.5), (3, 0, -0.5), (1, 0.6, -0.4), (2, 0.6, -0.4), (3, 0.6, -0.4), (2, 0, -0.35),
+             (3, 0, -0.35)]
+
+
+@pytest.mark.parametrize("seed,right,down", TURNED_UP)
+def test_a_camera_that_was_turned_to_a_plainer_view_is_called_blocked_until_it_learns_anew(seed, right, down):
+    """Nothing tells it from a cover, so the advisory names the masks, and what ends it."""
+    plain = shots(vs.look(world(seed), right, down))
+    w = Watch().learned(vs.look(world(seed)))
+    assert w.look(plain, 700) == "blocked" and w.lasted() == 700
+    w.view.accept()
+    assert w.look(plain, 700) == "blocked", "saving the zones does not end it"
+    w = Watch()  # switched off and on
+    w.look(plain, 700)
+    assert "blocked" not in [v for _, v in w.said]
+    text = " ".join(advisories.VIEW_BLOCKED)
+    assert text.index("privacy masks") < text.index("clean the lens")
+    assert "switch the camera off and on" in text and "saving zones does not end this" in text
+
+
+def test_with_only_moved_on_nothing_is_called_fine_that_could_not_be_compared():
+    of = world(1)
+    w = Watch("moved").learned(vs.look(of))
+    assert w.look(shots(vs.covered()), 599) == "ok"
+    assert w.look(shots(vs.covered()), 1) == "not_checked" and w.lasted() == 600
+    w.view.accept()
+    assert w.look(shots(vs.covered()), 60) == "not_checked"
+    assert w.look(shots(vs.look(of)), 119) == "not_checked"
+    assert w.look(shots(vs.look(of)), 1) == "ok" and w.lasted() == 120
+
+
+# -- a fault, and a time in which nobody could tell -------------------------------------------------------------------
+NIGHT = np.zeros((360, 640, 3), np.uint8)
+
+
+def test_a_move_that_was_undone_in_the_dark_is_not_told_for_the_night():
+    here, there = shots(vs.look(world(1))), shots(vs.look(world(1), 0.1))
+    w = Watch().learned(vs.look(world(1)))
+    w.look(there, 20 * 60)
+    dark_from = w.now
+    assert w.look([NIGHT], 300 * 60) == "dark" and w.view.said[1] == dark_from
+    light = w.now
+    w.look(here, 125)
+    assert w.view.said[:2] in (("moved", light), ("ok", light)), "of the night only that it was dark"
+    assert w.look(here, 180) == "ok" and light <= w.view.said[1] <= light + 180
+
+
+def test_ten_minutes_are_in_a_row_and_not_the_two_sides_of_a_night():
+    here = shots(vs.look(world(1)))
+    w = Watch().learned(vs.look(world(1)))
+    w.look(shots(vs.covered()), 9 * 60)
+    w.look([NIGHT], 300 * 60)
+    light = w.now
+    assert w.look(shots(vs.covered()), 4 * 60) == "ok" and w.view.said[1] == light
+    assert w.look(shots(vs.covered()), 6 * 60) == "blocked" and w.view.said[1] == light
+    assert w.look(here, 240) == "ok"
+
+
+def test_a_move_that_was_half_seen_begins_again_after_a_cover():
+    here, there = shots(vs.look(world(1))), shots(vs.look(world(1), 0.1))
+    w = Watch().learned(vs.look(world(1)))
+    w.look(there, 9 * 60)
+    w.look(shots(vs.covered()), 60 * 60)
+    assert w.look(there, 5 * 60) == "ok"
+    assert w.look(there, 6 * 60) == "moved" and w.lasted() <= 11 * 60
+    assert w.look(here, 240) == "ok"
+
+
+def test_a_cover_over_a_moved_camera_keeps_its_own_time():
+    there = shots(vs.look(world(1), 0.1))
+    w = Watch().learned(vs.look(world(1)))
+    w.look(there, 15 * 60)
+    covered = w.now
+    assert w.look(shots(vs.covered()), 105 * 60) == "blocked" and w.view.said[1] == covered
+    open_again = w.now
+    assert w.look(there, 5 * 60) == "moved" and w.view.said[1] == open_again
 
 
 # -- learning --------------------------------------------------------------------------------------------------------
@@ -484,7 +562,7 @@ def test_the_reports_of_a_camera_that_is_moved_and_accepted(rig):
     r.minutes(there, 25)
     assert [(v[1], *v[3:]) for v in r.views()[4:]] == [("learning",), ("ok", "person")]
     for e in r.sent():
-        assert violation(e) is None and e["zone"] is None and e["privacy_class"] == "operational"
+        assert violation(e) is None and e["zone"] is None and e["privacy_class"] == "sensitive"
         assert set(e["metadata"]) <= set(EVENT_TYPES["sensor.view"]) and e["retention_category"] == "standard"
 
 
@@ -525,8 +603,68 @@ def test_a_view_that_flaps_is_told_at_most_every_ten_minutes(rig):
     for _ in range(4):
         r.minutes(vs.covered(), 11)
         r.minutes(here, 4)
-    times = [v[0] for v in r.views()]
-    assert len(times) == 6 and all(b - a >= 10 for a, b in zip(times[1:], times[2:], strict=False))
+    said = r.views()
+    times = [v[0] for v in said if v[1] == "ok" or v[2] >= 600]  # each cover is there, one stamped with its end
+    assert all(b - a >= 0 for a, b in zip(times, times[1:], strict=False))
+    assert [v[1] for v in said].count("blocked") == 4 and len(said) <= 10
+
+
+def test_a_short_fault_between_two_reports_is_told_when_the_next_is_due(rig):
+    r, core = rig(), CoreService(node_rate=0)
+    here = vs.look(world(1))
+    r.minutes(here, 70)
+    assert r.views()[-1] == (70, "ok", 3600)
+    r.minutes(here, 1)
+    r.minutes(vs.covered(), 17)
+    r.minutes(here, 14)
+    blocked, fine = r.views()[-2:]
+    assert blocked[1] == "blocked" and fine[1] == "ok", r.views()
+    for _, body in r.transport.log:
+        core.ingest(body, camera.datetime.fromisoformat(json.loads(body)["timestamp"].replace("Z", "+00:00")))
+    Site(core).look(r.at())
+    (note,) = coverage(core, T0, r.at(), r.at(), Scope(("vision.",))).notes
+    assert note.what == "blocked"
+    assert abs(note.start - (T0 + 71 * M)) <= M and abs(note.end - (T0 + 88 * M)) <= M
+    core.close()
+
+
+def test_a_fault_that_was_over_before_the_next_report_is_stamped_with_its_end(rig):
+    r = rig()
+    here = vs.look(world(1))
+    r.minutes(here, 70)
+    r.cam._view_told = "ok", r.clock.now  # as if the hourly report had come a moment ago
+    clock = r.clock.now
+    r.cam._view.said = "blocked", clock - 540, None
+    assert r.cam._view_report(r.at()) == []
+    r.clock.now += 300
+    r.cam._view_report(r.at())
+    r.cam._view.said = "ok", clock + 200, None
+    r.clock.now += 300
+    a, b = r.cam._view_report(r.at())
+    assert [(e.metadata["view"], e.metadata["for_s"]) for e in (a, b)] == [("blocked", 740), ("ok", 400)]
+    assert camera.datetime.fromisoformat(b.timestamp.replace("Z", "+00:00")) - camera.datetime.fromisoformat(
+        a.timestamp.replace("Z", "+00:00")) == timedelta(seconds=400)
+    r.clock.now += 700
+    assert r.cam._view_report(r.at()) == [], "once"
+
+
+@pytest.mark.parametrize("rate", [8, 5, 1.5, 1])
+def test_ten_minutes_are_ten_minutes_whatever_the_picture_rate(monkeypatch, rate):
+    looks, clock = [], Clock(monkeypatch)
+    c = CameraAdapter("cam", "n", {"source": "/dev/fake", "view_checks": ["frozen", "blocked"]}, detector=Cars())
+    monkeypatch.setattr(c, "_look", lambda masked: looks.append(clock.now))
+    rng = np.random.default_rng(3)
+    picture, start = vs.scene(), clock.now
+    for k in range(int(600 * rate)):
+        clock.now = start + k / rate + rng.uniform(0, 0.03)
+        c._process(picture, T0)
+    assert 590 <= len(looks) <= 602
+    clock.now += 3600
+    before = len(looks)
+    for _ in range(20):
+        clock.now += 0.01
+        c._process(picture, T0)
+    assert len(looks) - before <= 2, "a pause is not caught up"
 
 
 def test_a_report_is_no_sign_that_a_fault_is_over(rig):
@@ -552,13 +690,36 @@ def test_a_check_that_raises_stops_no_counting_and_says_nothing_else(rig, monkey
     here = vs.look(world(1))
     r.minutes(here, 11)
     calls = r.cam._detector.calls
+    look = View._look
     monkeypatch.setattr(View, "_look", lambda self, picture, hidden, now: 1 // 0)
     r.minutes(here, 11)
     assert r.cam._detector.calls == calls + 660
     assert r.views()[-1][1] == "not_checked" and [e["metadata"]["state"] for e in r.sent("sensor.health")][-1] == "ok"
     said = [x.getMessage() for x in caplog.records if "check" in x.getMessage()]
     assert said == ["porch: the check for a camera that is blocked or was moved failed: ZeroDivisionError"]
-    monkeypatch.undo()
+    monkeypatch.setattr(View, "_look", look)
+    r.minutes(here, 12)
+    assert r.views()[-1][1:] == ("ok", 0, "error"), "not as after a start"
+
+
+def test_one_error_does_not_make_a_moved_view_the_right_one(rig, monkeypatch):
+    r = rig()
+    there = vs.look(world(1), 0.1)
+    r.minutes(vs.look(world(1)), 11)
+    r.minutes(there, 15)
+    assert r.views()[-1][1] == "moved"
+    view_of, look = r.cam._view, View._look
+    for errors in (1, camera.VIEW_ERRORS - 1):
+        monkeypatch.setattr(View, "_look", lambda *a: 1 // 0)
+        for _ in range(errors):
+            r.clock.now += 1
+            r.cam._process(there, r.at())
+        monkeypatch.setattr(View, "_look", look)
+        r.clock.now += 1
+        r.cam._process(there, r.at())
+    assert r.cam._view is view_of and view_of.said[0] == "moved"
+    r.minutes(there, 62)
+    assert {v[1] for v in r.views()[-1:]} == {"moved"}
 
 
 def test_frozen_goes_on_when_the_other_check_breaks(monkeypatch):

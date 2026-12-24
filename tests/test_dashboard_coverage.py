@@ -407,13 +407,17 @@ const say = (notes, more = {}) => sayCoverage(day(0, 0, 86400, [], {notes, notes
 assert.deepEqual(say([]), []);
 assert.deepEqual(sayCoverage(day(0, 0, 86400, []), at).length, 1);  // a server from before ADR-0035
 assert.deepEqual(say([note("blocked", "02:10", "05:30", front)]),
-  ["The view of front looked blocked from 02:10 to 05:30. Counts from then may be wrong."]);
+  ["The view of front looked blocked, or was turned to something plain, from 02:10 to 05:30. " +
+   "Counts from then may be wrong."]);
 assert.deepEqual(say([note("moved", "09:00", "10:00", front), note("dark", "03:00", "05:00", front, cam("yard")),
   note("moved", "01:00", "02:00", front)]),
   ["front looked at another place than before 2 times, the last time from 09:00 to 10:00. " +
    "Counts from then may be wrong.",
    "It was too dark for front and yard to see from 03:00 to 05:00."]);
 assert.ok(say([note("other_view", "01:00", "02:00", front)])[0].includes("looked different"));
+assert.equal(say([note("dark", "01:00", "02:00", front)], {notes_by_hour: true}).at(-1),
+  "Times of the view are given to the hour.");
+assert.deepEqual(say([], {notes_by_hour: true}), []);
 assert.deepEqual(say([note("toString", "01:00", "02:00", front)]), []);  // a word of a newer server
 const many = say([note("dark", "03:00", "05:00", front), note("dark", "01:00", "02:00", front)], {notes_more: 3});
 assert.ok(many[0].includes("at least 2 times")); assert.equal(many[1], "3 earlier notes are not listed here.");
@@ -436,6 +440,7 @@ def test_a_view_check_reads_as_words_in_the_history():
 const said = (m) => SAY["sensor.view"](m);
 assert.ok(said({view: "blocked", for_s: 600}).startsWith("looks blocked"));
 assert.ok(said({view: "blocked", for_s: 600}).includes("for 10 min"));
-assert.equal(said({view: "ok"}), "as before");
+assert.equal(said({view: "ok"}), "nothing found");
+assert.ok(said({view: "ok", learned: "error"}).includes("after the check had failed"));
 assert.ok(said({view: "ok", for_s: 0, learned: "person"}).includes("somebody"));
 """)

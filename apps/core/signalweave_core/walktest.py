@@ -55,7 +55,8 @@ NOT_WATCHED_FIX = ("Nothing can be said about this zone, because no working came
                    "Look at the camera under Needs attention. Once it reports, wait 10 minutes and run the test again.")
 REDRAWN = "This zone was changed around the time of the test: run it again."
 # What the camera said of its own view (ADR-0035), by the word of the note.
-VIEW_NOTES = {"dark": "It was too dark for the camera to see.", "blocked": "The view of the camera looked blocked.",
+VIEW_NOTES = {"dark": "It was too dark for the camera to see.",
+              "blocked": "The view of the camera looked blocked, or was turned to something plain.",
               "moved": "The camera looked at another place than before.",
               "other_view": "The view of the camera looked different than before."}
 # An event stamped earlier than the start by more than this is a replay (a spool flush after a reconnect), not the walk.

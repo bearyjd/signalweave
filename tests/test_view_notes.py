@@ -5,12 +5,13 @@ import io
 import json
 import random
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from coverage_site import T0, VEHICLES, D, H, M, Site, at, stamp
 from signalweave_analytics import view_lines
 from signalweave_analytics.spans import Spans, ViewReport, noted
-from signalweave_core import advisories, cameras
+from signalweave_core import advisories, cameras, checklist, privacy_surface
 from signalweave_core.alertrules import AlertRules
 from signalweave_core.arrivals import periods, totals
 from signalweave_core.attention import Attention
@@ -254,12 +255,25 @@ def test_when_a_view_was_taken_as_right_belongs_to_one_period_and_never_to_a_wro
     def taken(a, b):
         return [c["at"] for c in site.ask(a, b, 24).as_json()["changes"] if c["what"] == "view_taken"]
     assert taken(16, 24) == taken(15, 24) == [stamp(16)] and taken(10, 16) == []
-    reader_sees = site.core.view_reports
-    asked = []
-    site.core.view_reports = lambda n, s, since, until, **kw: asked.append(until - since) or reader_sees(
-        n, s, since, until, **kw)
-    taken(15, 24)
-    assert timedelta(days=7) in asked, "a camera that was dark for days is still known to have been moved"
+
+
+def test_a_camera_that_was_dark_for_days_is_still_known_to_have_been_moved(site):
+    camera(site, 9 * 24)
+    say(site, 24, "moved")
+    say(site, 24 + 7 * 24, "ok", 0, "start")
+    say(site, 24 + 7 * 24 + 2, "ok", 0, "error")
+    said = [c for c in site.ask(24 + 7 * 24, 9 * 24).as_json()["changes"] if c["what"] == "view_taken"]
+    assert [c["at"] for c in said] == [stamp(24 + 7 * 24)], "a week later, and not two hours after that"
+
+
+def test_the_reports_of_a_camera_are_read_once_however_often_it_was_started(site):
+    camera(site, 48)
+    for h in range(48):
+        say(site, h, "ok", 0, "start")
+    reads, sees = [], site.core.view_reports
+    site.core.view_reports = lambda *a, **kw: reads.append(a) or sees(*a, **kw)
+    site.ask(0, 48)
+    assert len(reads) == 1
 
 
 @pytest.mark.parametrize("edge,taken", [("from", False), ("to", True)])
@@ -419,7 +433,7 @@ def test_the_export_has_rows_for_it(site):
         (a, "n1", "porch", {"until": b, "what": "blocked"})]
 
 
-def test_the_digest_has_one_line(site):
+def test_the_digest_has_one_line_and_one_for_the_dark(site):
     assert view_lines([], UTC) == []
     camera(site)
     for h in (3, 6, 9, 12):
@@ -427,8 +441,16 @@ def test_the_digest_has_one_line(site):
         say(site, h + 1, "ok", 0)
     (line,) = view_lines(site.ask(0, 24).notes, UTC)
     assert len(site.ask(0, 24).notes) == 4 and " more" not in view_lines(site.ask(0, 24).notes[:3], UTC)[0]
-    assert line.startswith("Views that may not have been right, so that counts may be wrong: n1/porch blocked from "
-                           "2026-12-01T12:00:00Z to 2026-12-01T13:00:00Z; ") and line.endswith("; and 1 more.")
+    assert line.startswith(
+        "Views that may not have been right, so that counts may be wrong: n1/porch blocked or turned to a plain view "
+        "from 2026-12-01T12:00:00Z to 2026-12-01T13:00:00Z; ") and line.endswith("; and 1 more.")
+    say(site, 20, "dark", 0)
+    say(site, 21, "ok", 0)
+    got = view_lines(site.ask(0, 24).notes, UTC)
+    assert got == [line, "Too dark for a camera to see: n1/porch from 2026-12-01T20:00:00Z to 2026-12-01T21:00:00Z."]
+    assert view_lines(site.ask(20, 21).notes, UTC) == got[1:], "for a yard that is dark every night no other words"
+    assert [x.split(":")[0].endswith("(to the hour)") for x in view_lines(
+        site.ask(0, 24).notes, UTC, by_hour=True)] == [True, True]
 
 
 def test_a_walk_test_says_it_beside_its_result(site):
@@ -438,7 +460,8 @@ def test_a_walk_test_says_it_beside_its_result(site):
     tests.start("n1", "porch", ["Drive"], at(23), "admin")
     site.beats(23 + 1 / 12, 23.25)
     (got,) = tests.results(at(23.2), {("n1", "porch"): ["Drive"]})
-    assert got["view"] == ["The view of the camera looked blocked."] and got["zones"][0]["text"] == "Not seen yet"
+    assert got["view"] == ["The view of the camera looked blocked, or was turned to something plain."]
+    assert got["zones"][0]["text"] == "Not seen yet"
     (got,) = tests.results(at(23.2), {("n1", "porch"): []})
     assert got["view"] == [], "of a camera whose zones are not shown, nothing"
 
@@ -459,17 +482,101 @@ def test_a_view_report_alone_is_no_camera_and_no_reading(site):
     assert cameras.kind(site.core, "n1", "thing", False) == "unknown"
 
 
-def test_forget_leaves_it_and_a_deletion_of_all_makes_the_time_unknown(site):
-    from signalweave_core import privacy_surface
-    from signalweave_events import format_ts
+def views_kept(site):
+    return site.core.db.execute("SELECT COUNT(*) FROM events WHERE event_type='sensor.view'").fetchone()[0]
+
+
+@pytest.mark.parametrize("which", [{}, {"sensor": "porch"}])
+def test_forget_takes_it_and_the_notes_of_that_time(site, which):
     blocked_day(site)
     site.car(3, "Drive")
-    privacy_surface.forget(site.core, at(24), "admin", expect=1, since=format_ts(at(0)), until=format_ts(at(23)))
-    count = "SELECT COUNT(*) FROM events WHERE event_type='sensor.view'"
-    assert site.core.db.execute(count).fetchone()[0] > 20
-    site.core.delete_events(at(24), "admin", since=format_ts(at(9)), until=format_ts(at(17)))
+    crit = {"since": stamp(0), "until": stamp(23), **which}
+    n = privacy_surface.forget_count(site.core, **crit)["count"]
+    assert n == 25, "the car and 24 reports"
+    privacy_surface.forget(site.core, at(24), "admin", expect=n, **crit)
+    assert views_kept(site) == 1
     got = site.ask(0, 24, 24.1).as_json()
     assert got["notes"] == [] and "deleted" in {g["reason"] for g in got["gaps"]}
+    assert site.core.sensor_status(at(24))["porch"]["stale"] is False
+
+
+def test_forget_by_zone_says_that_it_leaves_what_names_no_zone(site):
+    blocked_day(site)
+    site.car(3, "Drive")
+    before = views_kept(site)
+    privacy_surface.forget(site.core, at(24), "admin", expect=1, zone="Drive")
+    assert views_kept(site) == before
+    assert privacy_surface.VIEWS_KEPT in privacy_surface.not_removed("Drive")
+    assert privacy_surface.VIEWS_KEPT not in privacy_surface.not_removed(None)
+
+
+def test_after_a_consent_ended_it_is_refused_and_that_says_nothing_more_of_the_camera(site):
+    """As for its counts: the camera is still heard, and is not called faulty because of it."""
+    c = site.core
+    camera(site, 2)
+    for hours in (0, 0.1):  # the consent clock wants a second reading
+        privacy_surface.clock(c, at(hours), advance=True)
+    privacy_surface.set_consent(c, "n1", "porch", 30, at(0.2), "ann")
+    for day in (6, 12, 18, 24, 30):
+        privacy_surface.clock(c, at(day * 24), advance=True)
+    end = 30 * 24 + 1
+    privacy_surface.consent_sweep(c, at(end))
+    site.beats(end, end + 3)
+    site.look(end + 3)
+
+    def told():
+        return (site.ask(end, end + 3).as_json(), c.sensor_status(at(end + 3)),
+                repr(attention(c, at(end + 3))), views_kept(site))
+    before = told()
+    for h in range(3):
+        say(site, end + h, "dark", 60, wants="rejected")
+    assert told() == before and views_kept(site) == 0
+    assert advisories.views(c, set(), set(), at(end + 3)) == []
+
+
+def test_the_checklist_takes_it_for_no_reading():
+    assert "sensor.view" not in checklist.READINGS and "vision.vehicle.entered" in checklist.READINGS
+
+
+# -- by the hour, for who is not told of single events ----------------------------------------------------------------
+KOLKATA = ZoneInfo("Asia/Kolkata")  # its hours begin at half past
+
+
+def test_a_note_is_widened_to_whole_hours_of_the_site_and_clipped(site):
+    camera(site)
+    say(site, 10.4, "dark", 6)  # from 10:18
+    say(site, 11.2, "ok", 0)
+    say(site, 12.9, "dark", 0)
+    say(site, 13.1, "ok", 0)
+    asked = {"hours": UTC}
+    assert notes(site.ask(0, 24, **asked).as_json()) == [(span(10, 14), "dark", ["porch"])], "they touch"
+    assert notes(site.ask(0, 24, hours=KOLKATA).as_json()) == [
+        (span(12.5, 13.5), "dark", ["porch"]), (span(9.5, 11.5), "dark", ["porch"])]
+    assert notes(site.ask(10.5, 11.1, **asked).as_json()) == [(span(10.5, 11.1), "dark", ["porch"])]
+    exact = site.ask(0, 24).as_json()
+    assert notes(exact)[1][0] == span(10.3, 11.2) and "notes_by_hour" not in exact
+    assert site.ask(0, 24, **asked).as_json()["notes_by_hour"] is True
+
+
+def test_no_period_narrows_an_hour_down(site):
+    """Who asks for one minute after the other reads the same of each minute of the hour."""
+    camera(site)
+    say(site, 10.4, "dark", 0)
+    say(site, 10.6, "ok", 0)
+    zones = tuple(AlertRules(site.core).zones_shown(at(24)))
+    for asked in ({"hours": UTC}, {"viewer_zones": zones}, {"viewer_zones": zones, "hours": UTC}):
+        got = [bool(site.ask(10 + m / 60, 10 + (m + 1) / 60, 24, **asked).notes) for m in range(0, 60, 7)]
+        assert got == [True] * 9
+        assert not site.ask(9, 10, 24, **asked).notes and not site.ask(11, 12, 24, **asked).notes
+        assert site.ask(10.7, 10.8, 24, **asked).notes_in("Drive")
+
+
+def test_when_a_view_was_taken_as_right_is_told_by_the_hour_too(site):
+    camera(site)
+    say(site, 10.4, "moved")
+    say(site, 16.7, "ok", 0, "person")
+    (change,) = [c for c in site.ask(5, 24, hours=UTC).as_json()["changes"] if c["what"] == "view_taken"]
+    assert (change["at"], change["after"]) == (stamp(16), stamp(10))
 
 
 # -- old and new ------------------------------------------------------------------------------------------------------

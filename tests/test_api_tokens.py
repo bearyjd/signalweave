@@ -245,6 +245,7 @@ OBSERVED = {
     "rf.spectrum": {"band": "ism_868", "bins_dbm": [-71.5, -80.0]}, "weather.observation": {"temp_c": 3.5},
     "presence.enrolled_device": {"enrollment_ref": "phone", "present": False},
     "vision.motion.detected": {"area_fraction": 0.3},
+    "sensor.view": {"view": "dark"},  # its end tells when a light was switched on
     **{kind: {"track_id": "marked"} for kind in EVENT_TYPES
        if kind.startswith("vision.") and kind != "vision.motion.detected"}}
 
@@ -253,12 +254,13 @@ OBSERVED = {
 def busy(site):
     """As `site`, and of each kind of event that says what happened there is one more, at a time nothing else has. They
     come from sensors of their own that report their health as well. Rules ask for two of the kinds."""
-    assert set(OBSERVED) == {k for k in EVENT_TYPES if not k.startswith(("sensor.", "node.", "audit."))}
+    assert set(OBSERVED) == {k for k in EVENT_TYPES
+                             if not k.startswith(("sensor.", "node.", "audit.")) or k == "sensor.view"}
     site.marks = []
     for n, (kind, said) in enumerate(OBSERVED.items()):
-        sensor = "a-cam" if kind.startswith("vision.") else f"s-{kind.split('.')[0]}"
+        sensor = "a-cam" if kind.startswith(("vision.", "sensor.view")) else f"s-{kind.split('.')[0]}"
         at = 7.123 + 7.7317 * n
-        site.store(kind, at, sensor=sensor, zone="Drive" if sensor == "a-cam" else None, **said)
+        site.store(kind, at, sensor=sensor, zone="Drive" if kind.startswith("vision.") else None, **said)
         site.marks.append(format_ts(site.ago(minutes=at))[:19])
         site.ok(at + 3, sensor=sensor)
     for kind in ("presence.enrolled_device", "vision.vehicle.entered"):

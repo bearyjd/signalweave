@@ -15,10 +15,11 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Hashable, Iterable, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from functools import cache, cached_property
 from typing import Any, NamedTuple
 
+from signalweave_analytics.digest import hour_floor
 from signalweave_analytics.spans import (
     GAP,
     NOT_WATCHED,
@@ -53,6 +54,7 @@ Key = tuple[str, str]  # (node, sensor), as the audit log names them
 Span = tuple[datetime, datetime]
 FIRST, LAST = (at.replace(tzinfo=timezone.utc) for at in (datetime.min, datetime.max))
 DAY = timedelta(days=1)
+MOVED_AGO = timedelta(days=7)  # so long before a view was taken as right the camera may have been moved
 DUE = timedelta(hours=1)  # a sensor describes itself this often
 STRONG = ("expired", "deleted", "refused", "clock")  # these come before every other reason
 FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown")
@@ -81,6 +83,7 @@ class Scope:
     zone: str | None = None
     synthetic: bool | None = None  # only simulated, only real, or both
     viewer_zones: tuple[tuple[str, str, str], ...] | None = None  # as `allowed()` has them; None: operator or admin
+    hours: tzinfo | None = None  # what is said of a camera's view only by whole hours of this zone (a viewer: always)
     any_kind: bool = False  # a camera that can tell people, animals or packages watches, also if it can tell no vehicle
 
 
@@ -354,6 +357,7 @@ class Coverage:
     _of_zone: Callable[[str], tuple[list[SiteStretch], Spans, list[Note]]]
     pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
     notes: list[Note] = field(default_factory=list)  # newest first; they change no state and no time
+    by_hour: bool = False  # `notes` are by whole hours
     no_vehicles: bool = False  # with `any_kind`: a camera of these can tell no vehicle, for some of the time
 
     def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
@@ -428,7 +432,8 @@ class Coverage:
                 "gaps_more": len(self.gaps) - len(gaps),
                 "notes": [{"from": format_ts(n.start), "to": format_ts(n.end), "what": n.what,
                            "sensors": [sensor(key) for key in n.sensors]} for n in notes],
-                "notes_more": len(self.notes) - len(notes), "sensors": rows, "changes": self.changes,
+                "notes_more": len(self.notes) - len(notes), **({"notes_by_hour": True} if self.by_hour else {}),
+                "sensors": rows, "changes": self.changes,
                 "losses": self.losses, "rule": RULE}
 
 
@@ -440,8 +445,47 @@ def coverage(core: CoreService, since: datetime, until: datetime, now: datetime,
     since = min(max(since, FIRST + 30 * DAY), LAST - 30 * DAY)  # so that a little can be added to any time
     with core.snapshot():
         shared: dict = {}  # what is the same for each is read once: 20 rules may need 20 scopes
-        return _together([_Reader(core, since, max(since, min(until, now)), now, one, shared).read()
+        until = max(since, min(until, now))
+        return _together([_whole_hours(core, _Reader(core, since, until, now, one, shared).read(), one)
                           for one in (scope, *more)])
+
+
+def _hour_end(at: datetime, tz: tzinfo) -> datetime:
+    start = hour_floor(at, tz)
+    return at if start == at else start + timedelta(hours=1)
+
+
+def _whole_hours(core: CoreService, cov: Coverage, scope: Scope) -> Coverage:
+    """The same for somebody who is not told of single events: the end of a dark view is when a light was switched on.
+    Each note is widened to whole hours and then cut to the period. The rest of the hours at its two ends is read too:
+    else who asks for one minute after the other would find the one in which it began."""
+    if scope.hours is None and scope.viewer_zones is None:
+        return cov
+    tz = scope.hours or timezone.utc
+    since, until = hour_floor(cov.since, tz), _hour_end(cov.until, tz)
+    if not core.db.execute("SELECT 1 FROM events WHERE event_type='sensor.view' AND ts>=? AND ts<=? LIMIT 1", (
+            sort_key(format_ts(since - SPEAKS)), sort_key(format_ts(until + REACHES)))).fetchone():
+        return replace(cov, by_hour=True)
+    ends = [_Reader(core, a, b, cov.now, scope, {}).read()
+            for a, b in ((since, cov.since), (cov.until, min(until, cov.now))) if a < b]
+
+    def widened(all_of: Iterable[list[Note]]) -> list[Note]:
+        found = ((key, n.what, max(hour_floor(n.start, tz), cov.since), min(_hour_end(n.end, tz), cov.until))
+                 for notes in all_of for n in notes for key in n.sensors)
+        return _notes(f for f in found if f[2] < f[3])
+
+    def of_zone(name: str) -> tuple[list[SiteStretch], Spans, list[Note]]:
+        site, pending, notes = cov._of_zone(name)
+        return site, pending, widened([notes, *(end.notes_in(name) for end in ends)])
+
+    def hour(change: dict[str, Any]) -> dict[str, Any]:
+        if change["what"] != "view_taken":
+            return change
+        at, after = (hour_floor(parse_ts(change[k]), tz) for k in ("at", "after"))
+        return {**change, "at": format_ts(max(at, cov.since)), "after": format_ts(after)}
+
+    return replace(cov, by_hour=True, notes=widened([cov.notes, *(end.notes for end in ends)]), _of_zone=cache(of_zone),
+                   changes=sorted(map(hour, cov.changes), key=lambda c: parse_ts(c["at"]), reverse=True))
 
 
 def _notes(found: Iterable[tuple[Key, str, datetime, datetime]]) -> list[Note]:
@@ -479,6 +523,7 @@ def _together(answers: Sequence[Coverage]) -> Coverage:
         newest(*(c.known_from for c in answers)), max(c.counted_from for c in answers),
         newest(*(c.changes_from for c in answers)), any(c.may_change for c in answers), (), None,
         lambda name: ([], Spans(), []),
+        by_hour=any(c.by_hour for c in answers),
         notes=_notes((key, n.what, n.start, n.end) for c in answers for n in c.notes for key in n.sensors))
 
 
@@ -769,7 +814,8 @@ class _Reader:
     def _views(self, key: Key) -> list[ViewReport]:
         simulated = self.found[key].simulated
         return self._once(("views", key, simulated), lambda: self.core.view_reports(
-            *self.names[key], self.since - SPEAKS, self.until + REACHES, synthetic=simulated)
+            *self.names[key], self.since - (SPEAKS if self.viewer else MOVED_AGO), self.until + REACHES,
+            synthetic=simulated)
             if key in self.names else [])
 
     def _noted(self, parts: dict[Key, list[Stretch]]) -> list[Note]:
@@ -785,15 +831,17 @@ class _Reader:
     def _views_taken(self, s: _Sensor) -> Iterable[tuple[datetime, datetime]]:
         """(when, the last report before) of each time that a camera which had been moved took the view it had as the
         right one: a person said so, or the node was started again."""
-        for r in self._views(s.key):
+        views = self._views(s.key)
+        # an hour apart, so this goes back for days in which it was dark, blocked or learning
+        told = sorted((r for r in views if r.view in ("ok", "moved", "other_view")), key=lambda r: r.stamp)
+        stamps = [r.stamp for r in told]
+        for r in views:
             if not (r.learned and self.since <= r.stamp < self.until) or any(
                     t.reason == "clock" and t.start <= r.stamp < t.end for t in s.said):
                 continue
-            # an hour apart, so this goes back for days in which it was dark, blocked or learning
-            before = self.core.view_reports(*self.names[s.key], r.stamp - 7 * DAY, r.stamp, synthetic=s.simulated)
-            last = next((b for b in reversed(before)
-                         if b.stamp < r.stamp and b.view in ("ok", "moved", "other_view")), None)
-            if last and last.view != "ok":
+            i = bisect_left(stamps, r.stamp)
+            last = told[i - 1] if i else None
+            if last and last.view != "ok" and r.stamp - last.stamp <= MOVED_AGO:
                 yield r.stamp, last.stamp
 
     # -- one sensor, one zone or all ------------------------------------------------------------------------
@@ -899,7 +947,7 @@ class _Reader:
             self._changes_from(there),
             any(map(self._unsettled, there.values())),
             tuple(sorted(shown)) if names is None else names, names,
-            cache(self._of_zone), self._pending(there.values()), self._noted(parts), self.no_vehicles)
+            cache(self._of_zone), self._pending(there.values()), self._noted(parts), no_vehicles=self.no_vehicles)
 
     def _unsettled(self, s: _Sensor) -> list[Span]:
         """The time at the end of the period of which the node may still hold reports back."""

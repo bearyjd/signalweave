@@ -124,7 +124,7 @@ const edge = (c, g) => g.reason === "expired" && g.from === c.since && length(g)
 // What a camera said of its own view (ADR-0035): beside the figure, whatever was watched, because it changes no count.
 const VIEWS = {
   dark: (who, when) => `It was too dark for ${who} to see ${when}.`,
-  blocked: (who, when) => `The view of ${who} looked blocked ${when}. Counts from then may be wrong.`,
+  blocked: (who, when) => `The view of ${who} looked blocked, or was turned to something plain, ${when}. Counts from then may be wrong.`,
   moved: (who, when) => `${who} looked at another place than before ${when}. Counts from then may be wrong.`,
   other_view: (who, when) => `The view of ${who} looked different than before ${when}. Counts from then may be wrong.`,
 };
@@ -136,7 +136,9 @@ function sayViews(c, at) {
     return VIEWS[what](sensorsSaid(sensors, name), notes.length === 1 ? span(notes[0])
       : `${more ? "at least " : ""}${notes.length} times, the last time ${span(notes[0])}`);
   });
-  return more ? [...out, `${more} earlier note${more === 1 ? " is" : "s are"} not listed here.`] : out;
+  if (more) out.push(`${more} earlier note${more === 1 ? " is" : "s are"} not listed here.`);
+  if (out.length && c.notes_by_hour) out.push("Times of the view are given to the hour.");
+  return out;
 }
 
 // The sentences that stand beside a figure. `cameras`: false where the figure is not made from cameras alone.

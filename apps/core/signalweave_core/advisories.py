@@ -169,9 +169,11 @@ def alert_delivery(failed: tuple[int, str] | None) -> list[dict[str, Any]]:
     return [_item(None, "alert_delivery", DELIVERY_TEXT.format(count=failed[0], reason=failed[1]), DELIVERY_FIX)]
 
 
-VIEW_BLOCKED = ("Something seems to cover this camera, or its picture has lost its detail.",
-                "Look at the camera: clean the lens and remove what is in front of it. Thick fog looks the same and "
-                "passes.")
+VIEW_BLOCKED = ("Something seems to cover this camera, or it was turned to a view with little detail.",
+                "Look at the camera. If it was turned, check first that the privacy masks still cover what they must "
+                "(on the node), then the zones; if the new view is right, switch the camera off and on (saving zones "
+                "does not end this). Else clean the lens and remove what is in front of it. Thick fog looks the same "
+                "and passes.")
 VIEW_MOVED = ("This camera seems to look at another place than before.",
               "Check first that the privacy masks still cover what they must (on the node), then the zones. If the new "
               "view is right, save the zones or switch the camera off and on.")

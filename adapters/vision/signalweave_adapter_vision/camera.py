@@ -27,14 +27,14 @@ import os
 import threading
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from signalweave_sdk import Capabilities, SensorAdapter, not_after, seconds_since
 
 from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
 from .tracker import Tracker, Transition
-from .view import CHECKS, PERIOD_S, REPEATS, REPEATS_STREAM, Frozen, View
+from .view import CHECKS, FAULTS, PERIOD_S, REPEATS, REPEATS_STREAM, Frozen, View
 from .zones import Blackout, parse_zones
 
 FRAME_STALE_S = 10.0
@@ -50,6 +50,7 @@ _IMPORTS = threading.Lock()
 
 VIEW_TOLD_S = 3600.0  # what the view is like is repeated this often
 VIEW_AGAIN_S = 600.0  # and a change is told no sooner than this after the last report
+VIEW_ERRORS = 10  # looks in a row that failed, before the check begins anew
 
 
 class PictureFrozen(Exception):
@@ -205,7 +206,9 @@ class CameraAdapter(SensorAdapter):
         self._frozen = self._new_frozen()
         self._started = False  # once: from then on it is a person who starts it again or changes its zones
         self._view = self._new_view("start")
+        self._view_errors = 0  # in a row
         self._view_told: tuple[str, float] | None = None  # the last report, and when (monotonic)
+        self._view_untold: dict[str, tuple[float, float]] = {}  # a fault that could not be told yet: since, until
         self._look_at = 0.0  # monotonic
         self._look_failed: set[str] = set()  # logged once each
         self._lock = threading.Lock()  # tracker and event queue
@@ -296,6 +299,8 @@ class CameraAdapter(SensorAdapter):
         self._close(wait=STOP_WAIT_S)
         self._fault = None
         self._frozen, self._view, self._view_told = self._new_frozen(), self._new_view("person"), None
+        self._view_errors = 0
+        self._view_untold.clear()
         with self._lock:
             self._events.clear()  # switched off: nothing is left over for a later start
             self._coverage.clear()
@@ -352,24 +357,39 @@ class CameraAdapter(SensorAdapter):
     def _view_report(self, now: datetime) -> list:
         """What the view is like now, on a change and once an hour. With no zone, and nothing but the word and a time:
         a number about the picture would be one about the scene. A stamp in the past could come before a report that was
-        already sent, so the report says how long it has been so."""
+        already sent, so the report says how long it has been so. Only a fault that nobody was told of, because it was
+        over before the next report was due, is stamped with its end."""
         said, clock, told = self._view and self._view.said, time.monotonic(), self._view_told
         if not said:
             return []
         view, since, learned = said
-        if told and not learned and clock - told[1] < (VIEW_TOLD_S if view == told[0] else VIEW_AGAIN_S):
+        untold = self._view_untold
+        for fault, (began, ended) in untold.items():
+            untold[fault] = began, min(ended, max(began, since)) if fault != view else ended
+        if view in FAULTS and told and view != told[0]:
+            untold[view] = since, clock
+        if told and not learned and clock - told[1] < (
+                VIEW_TOLD_S if view == told[0] and not untold else VIEW_AGAIN_S):
             return []
+        untold.pop(view, None)
+        # a fault that began and ended since the last report goes first, stamped with its end, after which nothing
+        # was sent yet
+        tell = [(clock - ended, fault, ended - began, None)
+                for fault, (began, ended) in sorted(untold.items(), key=lambda f: f[1][1])]
+        tell.append((0.0, view, clock - since, learned))
+        untold.clear()
         self._view_told = view, clock
         if learned:
             self._view.told()
         from signalweave_events import make_event
 
         return [make_event(
-            sensor_id=self.sensor_id, node_id=self.node_id, event_type="sensor.view", when=now,
+            sensor_id=self.sensor_id, node_id=self.node_id, event_type="sensor.view",
+            when=now - timedelta(seconds=ago),
             adapter=self.adapter_name, adapter_version=self.adapter_version, stage="normalized",
-            retention_category="standard", privacy_class="operational",
-            metadata={"view": view, "for_s": round(min(max(clock - since, 0.0), 86400.0)),
-                      **({"learned": learned} if learned else {})})]
+            retention_category="standard", privacy_class="sensitive",
+            metadata={"view": what, "for_s": round(min(max(lasted, 0.0), 86400.0)),
+                      **({"learned": how} if how else {})}) for ago, what, lasted, how in tell]
 
     def _collect(self) -> list:
         with self._lock:
@@ -441,8 +461,9 @@ class CameraAdapter(SensorAdapter):
 
     def _process(self, frame, when: datetime, cancel: threading.Event | None = None) -> None:
         masked = self._blackout(frame, self.masks)
-        if (self._frozen or self._view) and time.monotonic() >= self._look_at:
-            self._look_at = time.monotonic() + PERIOD_S
+        if (self._frozen or self._view) and (late := (clock := time.monotonic()) - self._look_at) >= 0:
+            # an even rate, whatever that of the pictures is, without catching up after a pause
+            self._look_at = (self._look_at if late <= 2 * PERIOD_S else clock) + PERIOD_S
             self._look(masked)
         # a file is processed a frame a tick, however long the tick: its frames count, they are not timed
         timed = getattr(self._detector, "wants_time", False) and self._is_live()
@@ -481,9 +502,13 @@ class CameraAdapter(SensorAdapter):
             now = time.monotonic()
             try:
                 view.sample(masked, hidden, now)
+                self._view_errors = 0
             except Exception as exc:  # noqa: BLE001 - the class only
-                self._view = View(view.checks, "start")
-                self._view.said = "not_checked", now, None
+                # one error must not make a camera that was moved right again: what it is compared with is kept
+                self._view_errors += 1
+                if self._view_errors == VIEW_ERRORS:
+                    self._view = View(view.checks, "error")
+                    self._view.said = "not_checked", now, None
                 self._look_broke("a camera that is blocked or was moved", exc)
 
     def _look_broke(self, check: str, exc: Exception) -> None:

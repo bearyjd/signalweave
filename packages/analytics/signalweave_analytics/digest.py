@@ -172,17 +172,21 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, site: Sequence[
             "unusual": unusual, "gaps": gaps, "rule": f"{RULE} {LEFT_OUT_RULE}", "lines": lines}
 
 
-VIEW_SAYS = {"dark": "too dark", "blocked": "blocked", "moved": "moved", "other_view": "not as before"}
+VIEW_SAYS = {"blocked": "blocked or turned to a plain view", "moved": "moved", "other_view": "not as before"}
 
 
-def view_lines(notes: Sequence[Any], tz: tzinfo, most: int = 3) -> list[str]:
-    """`notes`: `Coverage.notes`, newest first. One line, or none."""
-    if not notes:
-        return []
-    said = [f"{', '.join('/'.join(key) for key in n.sensors)} {VIEW_SAYS[n.what]} from {moment(n.start, tz)} to "
-            f"{moment(n.end, tz)}" for n in notes[:most]]
-    more = f"; and {len(notes) - most} more" if len(notes) > most else ""
-    return [f"Views that may not have been right, so that counts may be wrong: {'; '.join(said)}{more}."]
+def view_lines(notes: Sequence[Any], tz: tzinfo, most: int = 3, *, by_hour: bool = False) -> list[str]:
+    """`notes`: `Coverage.notes`, newest first. A line for the dark, which
+    is every night in some yards, and one for the rest. `by_hour`: their times are."""
+    out, hour = [], " (to the hour)" if by_hour else ""
+    for dark, text in ((False, f"Views that may not have been right, so that counts may be wrong{hour}: "),
+                       (True, f"Too dark for a camera to see{hour}: ")):
+        mine = [n for n in notes if (n.what == "dark") == dark]
+        said = [f"{', '.join('/'.join(key) for key in n.sensors)}{'' if dark else f' {VIEW_SAYS[n.what]}'} from "
+                f"{moment(n.start, tz)} to {moment(n.end, tz)}" for n in mine[:most]]
+        more = f"; and {len(mine) - most} more" if len(mine) > most else ""
+        out += [f"{text}{'; '.join(said)}{more}."] if mine else []
+    return out
 
 
 NOT_MEASURED = ("not measured: the camera reports motion only, so no arrivals are counted. "

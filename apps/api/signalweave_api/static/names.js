@@ -30,7 +30,7 @@ const NAMES = {
     "audit.privacy_drop": "Dropped by the privacy filter"
   },
   "view": {
-    "ok": "as before",
+    "ok": "nothing found",
     "learning": "learning what it looks like",
     "not_checked": "cannot be checked",
     "dark": "too dark",
@@ -293,7 +293,7 @@ const SAY = {
   "sensor.health": (m) => joined(plainName("state", m.state), m.started && "just started", m.error && `error ${m.error}`),
   "sensor.adapter": (m) => joined(`${m.adapter}${m.version ? ` ${m.version}` : ""}`, m.synthetic ? "simulated" : "real"),
   "sensor.view": (m) => joined(plainName("view", m.view), stay(m.for_s).replace("stayed", "for"),
-    m.learned && (m.learned === "person" ? "learned anew because somebody changed the camera's settings" : "learned at the start")),
+    m.learned && ({ person: "learned anew because somebody changed the camera's settings", error: "learned anew after the check had failed" }[m.learned] ?? "learned at the start")),
   "sensor.zones": (m) => `${m.polygon.length / 2} corners`,
   "node.command": (m) => joined(`change ${m.seq}: ${m.result === "applied" ? "applied" : "refused"}`, m.reason && spaced(m.reason)),
   "audit.privacy_drop": (m) => joined(plainName("drop", m.reason), m.dropped_event_type && eventName(m.dropped_event_type)),

@@ -56,8 +56,9 @@ ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", 
                              "view_moved"})
 # what a node says about its own store of undelivered events (`node.status.spool_fault`)
 SPOOL_STATES = frozenset({"ok", "full", "unwritable", "damaged"})
-# What a camera says of its own view (`sensor.view`, ADR-0035). The last four are faults of the view; of the others only
-# "ok" says that it was compared and is as it was.
+# What a camera says of its own view (`sensor.view`, ADR-0035). The last four are faults of the view. "ok": it was
+# compared, and none of the checks that are on for this camera finds a fault. A camera that has only one of them on says
+# nothing of what the other would find.
 VIEWS = frozenset({"ok", "learning", "not_checked", "dark", "blocked", "moved", "other_view"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 
@@ -91,8 +92,9 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
                        "timestamp_precision_ms": NUM, "vision_events": BOOL, "vehicle_events": BOOL},
     "sensor.zones": {"polygon": NUMS},
     # how the view of a camera compares with how it was. `for_s`: how long it had been so. `learned`: the first "ok"
-    # after the view was learned anew, at the start of the node or because a person said that it is right
-    "sensor.view": {"view": VIEWS, "for_s": NUM, "learned": frozenset({"start", "person"})},
+    # after the view was learned anew, at the start of the node, because a person said that
+    # it is right, or because the check had failed for a while
+    "sensor.view": {"view": VIEWS, "for_s": NUM, "learned": frozenset({"start", "person", "error"})},
     # the node's answer to a settings command from the server (ADR-0010)
     "node.command": {"seq": NUM, "result": frozenset({"applied", "rejected"}),
                      "reason": frozenset({"invalid_setting", "unsupported", "expired", "failed"})},
