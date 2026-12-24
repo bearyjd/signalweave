@@ -288,16 +288,21 @@ def run_scenario(seed, tmp_path):
                 # -- push commands and their results
                 if rng.random() < 0.4:
                     try:
-                        nseq = core.queue_command(rng.choice(list(NODES)), SET, now, "ann",
+                        change = {"adapters": {"cam": {"enabled": rng.random() < 0.7}}}
+                        nseq = core.queue_command(rng.choice(list(NODES)), change, now, "ann",
                                                   ttl_s=rng.choice((60, 3600, 86400)))
                     except (ValueError, TooManyCommands):
                         pass
-                waiting = [(c["node_id"], c["seq"]) for c in core.commands(500)
-                           if c["state"] == "pending" and parse_ts(c["expires"]) > now]
+                live = {(c["node_id"], c["seq"]): c["settings"]["adapters"] for c in core.commands(500)
+                        if c["state"] == "pending" and parse_ts(c["expires"]) > now}
+                waiting = list(live)
                 due = core.due_commands(now)
                 want = {k for k in waiting if published.get(k) is None or published[k] > now + timedelta(seconds=1)
                         or (now - published[k]).total_seconds() >= 30}
-                want &= {min(k for k in waiting if k[0] == node) for node in {n for n, _ in waiting}}  # one at a time
+                offs = {k for k, s in live.items() if not any(c["enabled"] for c in s.values())}
+                # one at a time, but an "off" does not wait, and nothing older is left that touches its sensor
+                want &= offs | {min(k for k in waiting if k[0] == node) for node in {n for n, _ in waiting}}
+                assert not any(o[0] == k[0] and o < k and live[o].keys() & live[k].keys() for k in offs for o in live)
                 assert {(c["node_id"], c["seq"]) for c in due} == want, where + "commands due"
                 for cmd in due:
                     if rng.random() < 0.7:

@@ -34,6 +34,7 @@ FREE = 2  # earlier unclean starts that cost no delay
 BASE_S = 10.0  # the delay after FREE earlier ones; it doubles with each further one
 CAP_S = 300.0  # never longer than this (a node must not look offline: that is 900 s of silence)
 KEEP = 20  # records kept
+ALIVE_S = 300.0  # how often a run notes that it is still alive
 
 
 def backoff_s(prior: int) -> float:
@@ -47,7 +48,7 @@ class RestartGuard:
     def __init__(self, path: str | None, *, window_s: float = WINDOW_S):
         self.path, self.window_s = path, window_s
         self.prior = 0
-        self.crashed = 0  # as `prior`, but by when a run ended: a run of a day that has just crashed is one
+        self.crashed = 0  # as `prior`, but by the last sign of life: a run of a day that has just crashed is one
         self.backoff_s = 0.0
         self._records: list[dict] = []
         self._warned = False
@@ -57,10 +58,11 @@ class RestartGuard:
             return []
         try:
             raw = json.loads(Path(self.path).read_text())["starts"]
-            return [{"at": str(r["at"]), "clean": bool(r["clean"])} for r in raw][-KEEP:]
+            return [{"at": str(r["at"]), "clean": bool(r["clean"]),
+                     **({"seen": str(r["seen"])} if r.get("seen") else {})} for r in raw][-KEEP:]
         except FileNotFoundError:
             return []
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             self._warn("the restart history cannot be read")
             return []
 
@@ -97,8 +99,8 @@ class RestartGuard:
         """Read the history and return the seconds to wait before going on (0 when none)."""
         self._records = [r for r in self._read() if self._ok(r, now)]
         self.prior = self._unclean(self._records, now)
-        ended = [r["at"] for r in self._records[1:]] + [format_ts(now)]  # at the latest: when the next one began
-        self.crashed = self._unclean([{**r, "at": at} for r, at in zip(self._records, ended, strict=False)], now)
+        # by the last sign of life: a node may be started again long after the power went
+        self.crashed = self._unclean([{**r, "at": r["seen"]} for r in self._records if "seen" in r], now)
         self.backoff_s = backoff_s(self.prior)
         return self.backoff_s
 
@@ -112,8 +114,14 @@ class RestartGuard:
     def mark_started(self, now: datetime) -> None:
         """Record this start (unclean until `clean_stop`). Called once the wait is over, so that the time the node
         really started counts, not the time it began waiting."""
-        self._records.append({"at": format_ts(now), "clean": False})
+        self._records.append({"at": format_ts(now), "clean": False, "seen": format_ts(now)})
         self._write()
+
+    def alive(self, now: datetime) -> None:
+        """Called at every tick; writes only every few minutes."""
+        if self._records and seconds_since(now, parse_ts(self._records[-1]["seen"])) >= ALIVE_S:
+            self._records[-1]["seen"] = format_ts(now)
+            self._write()
 
     def recent(self, now: datetime) -> int:
         """Earlier unclean starts still in the window (not this run's own), for the status report."""

@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import math
+from datetime import datetime
 from typing import Any
 
 from .privacy import IDENTIFIER_RE, LABEL, NAME, ZONE
@@ -25,7 +26,9 @@ MAX_CHOICES = 16  # sensors in one command
 INSTALLED, ABSENT = "installed", "absent"
 # What a node's answer to a push is called to a person: a closed list, fixed text (docs/EVENT-SCHEMA.md).
 PUSH_RESULTS = {"applied": "Applied", "refused": "Refused by the node", "no_answer": "No answer yet",
-                "timed_out": "Timed out: no answer before it expired"}
+                "timed_out": "Timed out: no answer before it expired",
+                "replaced": "Replaced: a later switch-off was sent first. What was left of this change, if anything, "
+                            "follows it as a new one"}
 # Why a push cannot be reverted (the API answers 404 for not_found and 409 for the rest).
 REVERT_REFUSALS = {"not_found": "No such settings change.",
                    "not_applied": "Only a change the node applied can be reverted.",
@@ -99,6 +102,21 @@ def validate_settings(settings: Any) -> str | None:
         if len(set(names)) != len(names):
             return "zone names must be unique"
     return None
+
+
+def only_switches_off(settings: dict) -> bool:
+    """Such a command never waits for another one (ADR-0031)."""
+    return set(settings) == {"adapters"} and not any(c["enabled"] for c in settings["adapters"].values())
+
+
+def command(node: str, seq: int, expires: datetime, settings: dict) -> dict[str, Any]:
+    return {"v": COMMAND_VERSION, "id": hashlib.sha1(f"{node}:{seq}".encode()).hexdigest()[:32], "node": node,
+            "seq": seq, "expires": expires.strftime("%Y-%m-%dT%H:%M:%SZ"), "set": settings}
+
+
+def too_large(doc: dict[str, Any]) -> bool:
+    """Whether a node would drop this command unread, and so without an answer. The key does not change the length."""
+    return len(sign(b"0" * MIN_KEY_LENGTH, doc)) > MAX_COMMAND_BYTES
 
 
 def canonical(doc: dict[str, Any]) -> bytes:

@@ -338,9 +338,12 @@ in `~/signalweave.before-<stamp>`.
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
-nodes". A command that is not answered within an hour expires.
+nodes". A command that is not answered within an hour of being sent expires.
+- **Switching a sensor off does not wait** for earlier changes. An earlier change of the same sensor that has no answer yet is marked
+  "Replaced" and not carried out any more; what it said about other sensors follows as a new change. Send it again if you still want it.
+- **A change is "too large"** when it holds more zones than a node reads at once (16 KB): send them one camera at a time.
 - **Result per node, and revert (ADR-0020):** Admin shows each node's newest change as Applied, Refused by the
-  node (with its reason), No answer yet, or Timed out. An admin can press Revert on a change the node applied: that
+  node (with its reason), No answer yet, Timed out, or Replaced. An admin can press Revert on a change the node applied: that
   sends a new command with the value the node reported before (never a repeat of the old command), and shows its own
   result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
   sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
@@ -364,7 +367,8 @@ nodes". A command that is not answered within an hour expires.
   written for a sensor, Admin has a card "What a sensor is". A choice is only a name; a real sensor needs your password again.
   In a container, write the blocks to the mounted `edge.toml` with `python -m signalweave_edge.firstrun offer`. Whatever is
   changed for that sensor on the node ends the choice. "An earlier change of this sensor waits for the node's answer": try again when
-  that has a result; a node gets its changes one at a time and in order.
+  that has a result; a node gets its changes one at a time and in order. After a long outage the answer comes only when the node has sent
+  the events it stored, which can take minutes. Switching off does not wait for that.
 - **Sign out everywhere**, at the top of each page, ends every session of your account on all devices. An export that is running breaks off.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
@@ -455,7 +459,7 @@ which is still an owner decision. Reading `/metrics` evaluates the needs-attenti
 
 ## When the edge keeps crashing (the loop guard)
 The service manager restarts a crashed edge; the edge slows its own crash loop. It keeps a small file next to the spool
-(`SW_RESTART_GUARD_FILE`, default `<spool>.restarts`) with its recent starts. A stop by SIGTERM (`systemctl restart`,
+(`SW_RESTART_GUARD_FILE`, default `<spool>.restarts`) with its recent starts and, every five minutes, that it is still alive. A stop by SIGTERM (`systemctl restart`,
 `podman stop`) is clean and counts for nothing; a crash, a kill or a power cut does. From the third unclean start in 30
 minutes the edge waits 10 seconds before it opens the broker or any device, then 20, 40, up to 300 seconds, and says so
 once in its log. The next `node.status` carries `restarts_recent` and `restart_backoff_s`, and the dashboard shows an

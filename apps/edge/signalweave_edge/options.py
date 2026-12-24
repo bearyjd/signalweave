@@ -22,6 +22,7 @@ log or an error repeats a setting, because one can be a camera's address with it
 from __future__ import annotations
 
 import contextlib
+import difflib
 import hashlib
 import json
 import logging
@@ -201,5 +202,11 @@ def _usable(given: Any) -> list[dict]:
 def sensors_and_options(cfg: EdgeConfig, instance: int = 0, **kw: Any) -> tuple[SensorOptions | None,
                                                                               list[SensorAdapter]]:
     """What a node starts with. A sensor that cannot be made fails alone, and no option keeps the node from starting."""
+    for block in (*cfg.adapters, *(cfg.options if isinstance(cfg.options, list) else [])):
+        if isinstance(block, dict) and block.get("type") == "camera":
+            for meant in ("masks", "zones"):  # privacy: a mask that is not read hides nothing
+                if meant not in block and difflib.get_close_matches(meant, block, cutoff=0.75):
+                    log.warning("a camera in edge.toml has an entry that looks like %r but is spelled differently: it "
+                                "does nothing", meant)
     options = SensorOptions(cfg, instance, **kw) if cfg.options else None
     return options, build_adapters(options.installed(cfg) if options else cfg, instance, strict=False)

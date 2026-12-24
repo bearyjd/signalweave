@@ -850,7 +850,7 @@ def test_offer_and_withdraw_later_and_what_status_and_rollback_say(installer):
     args.words, args.set = ["withdraw", "gps", "roof"], None
     assert pi.install(args)["works"] and not blocks(root)
     args.words = ["withdraw", "gps", "roof"]
-    with pytest.raises(ValueError, match="no option 'roof'"):
+    with pytest.raises(ValueError, match="no option of this name"):
         pi.install(args)
     (root / "remote.json").write_text(json.dumps({"options": {
         "sample-gps": {"name": "gpsd", "digest": "0" * 64, "state": "fallback"}}}))
@@ -926,7 +926,9 @@ def server(args, tmp_path):
 @pytest.mark.parametrize("slip", [
     ("--broker", "localhost"), ("--python", "python3"), ("--wheels", "wheels"), ("--offer", "gps=gpsd"),
     ("--offer", "cam=camera", "--remote-settings"), ("--offer", "gps=gpsd", "--remote-settings", "--stage-only"),
-    ("--vision",), ("--release", "a/b"), ("--credentials", "/tmp")])
+    ("--vision",), ("--release", "a/b"), ("--credentials", "/tmp"), ("sensor",),
+    ("--remote-settings", "--offer", "nosuch=gpsd"), ("--remote-settings", "--vision", "--offer", "gps=camera"),
+    ("--remote-settings", "--offer", "wx=gpsd"), ("--remote-settings", "--offer", "gps=gpsd,wx=sdr")])
 def test_add_finds_a_slip_before_it_makes_an_account(slip, installer, monkeypatch, tmp_path):
     pi, args, root, calls = installer
     import pi_deploy
@@ -936,6 +938,14 @@ def test_add_finds_a_slip_before_it_makes_an_account(slip, installer, monkeypatc
     with pytest.raises(ValueError):
         deploy(monkeypatch, "add", "--env-file", str(server(args, tmp_path)), "--node", "garden", *slip)
     assert not ran
+
+
+def test_add_knows_what_a_new_node_has():
+    import pi_deploy
+    from signalweave_edge import firstrun, options
+    assert pi_deploy.NEW_NODE == {sid: firstrun.REAL_TYPE.get(sid) for _, sid, _ in firstrun.SIMULATED}
+    assert all(options.KINDS[kind] == options.KINDS[pi_deploy.NEW_NODE[sid]]
+               for kind, sid, _ in firstrun.SIMULATED if pi_deploy.NEW_NODE[sid])
 
 
 def test_add_again_finishes_an_account_that_the_broker_does_not_know_yet(installer, monkeypatch, tmp_path):

@@ -330,12 +330,12 @@ def test_a_waiting_stop_is_pending_or_applied_and_nothing_else(trusted):
     granted(c)
     ps.consent_sweep(c, d(31))
     rec = ps._records(c)["n1/gps1"]
-    assert ps._stop_pending(c, "n1", rec) is True
+    assert ps._stop_pending(c, "n1", "gps1", rec) is True
     for state, want in (("applied", True), ("rejected", False), ("expired", False)):
         c.db.execute("UPDATE node_commands SET state=?", (state,))
-        assert ps._stop_pending(c, "n1", rec) is want, state
-    assert ps._stop_pending(c, "n1", {"seq": None}) is False and ps._stop_pending(c, "n1", {}) is False
-    assert ps._stop_pending(c, "n1", {"seq": 999}) is False
+        assert ps._stop_pending(c, "n1", "gps1", rec) is want, state
+    assert ps._stop_pending(c, "n1", "gps1", {"seq": None}) is False and ps._stop_pending(c, "n1", "gps1", {}) is False
+    assert ps._stop_pending(c, "n1", "gps1", {"seq": 999}) is False
 
 
 def test_a_stop_that_failed_eight_times_is_shown_as_failed_and_a_pending_one_is_not(trusted):

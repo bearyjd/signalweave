@@ -630,7 +630,7 @@ def change_sensor(root, node, service, words, settings):
     if words[0] == "remove":
         return f"{words[1]} is removed. The node runs again without it.", True
     if words[0] == "withdraw":
-        return f"{words[2]} is no longer offered for {words[1]}. The node runs again.", True
+        return f"That choice is no longer offered for {words[1]}. The node runs again.", True
     if words[0] == "offer":
         return (f"{(words[3:] or words[2:])[0]} can be chosen for {words[1]} now, and the node runs again as before. "
                 + ("Choose it in the dashboard: Admin, What a sensor is." if (root / "command.key").is_file() else

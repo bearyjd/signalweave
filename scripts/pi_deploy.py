@@ -40,6 +40,7 @@ SSH = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "C
 LOCAL = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "")
 
 
+NEW_NODE = {"gps": "gpsd", "sdr": "sdr", "cam": "camera", "wx": None}  # its sensors, and the real type of each
 RESTART_DUE = ".broker-restart"  # as in signalweave_init.py: accounts were made that the broker may not know yet
 
 
@@ -176,11 +177,16 @@ def run(args) -> int:
         args.action = "install"
         if args.credentials:
             raise ValueError("add is for the server that runs from this folder: leave out --credentials")
+        if args.words:
+            raise ValueError("add takes no further words: the node is given with --node, a choice with --offer")
         if wanted := pi_install.offers(args):  # what the installer would refuse on a new Pi
             if not args.remote_settings or args.stage_only:
                 raise ValueError("--offer needs --remote-settings, and not --stage-only")
             if any(kind == "camera" for _, kind in wanted) and not args.vision:
                 raise ValueError("--offer of a camera needs --vision")
+            if any(s not in NEW_NODE or kind not in (NEW_NODE[s], "absent") for s, kind in wanted):
+                raise ValueError("a new node has the sensors gps, sdr, cam and wx, and --offer takes for them "
+                                 "gps=gpsd, sdr=sdr, cam=camera, or absent for any of them")
         if args.release and not pi_install.RELEASE.fullmatch(args.release):
             raise ValueError("--release takes letters, digits, '.', '_' and '-'")
     given = [args.action, *args.words]

@@ -59,7 +59,8 @@ TARGETS: dict[str, Target] = {
     "exporting": Target("apps/api/signalweave_api/exporting.py",
                         ("tests/test_event_history.py", "tests/test_event_export_large.py")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
-                           ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py")),
+                           ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py",
+                            "tests/test_sensor_options.py")),
     "coverage": Target("apps/core/signalweave_core/coverage.py",
                        ("tests/test_coverage.py", "tests/test_coverage_viewer.py", "tests/test_arrivals.py")),
     "cameras": Target("apps/core/signalweave_core/cameras.py",
@@ -84,10 +85,11 @@ TARGETS: dict[str, Target] = {
     "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
                               ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
                                "tests/test_gaps_privacy_surface.py", "tests/test_event_history.py",
+                               "tests/test_sensor_options.py",
                                "tests/test_viewer_zones.py")),
     "push_results": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_push_results.py", "tests/test_remote_settings.py",
-                            "tests/test_gaps_push_results.py"),
+                            "tests/test_gaps_push_results.py", "tests/test_sensor_options_api.py"),
                            ("push_results", "_result", "commanded_settings", "pending_touches", "revert_blocker",
                             "revert_command", "_touched")),
     "maintenance": Target("apps/core/signalweave_core/attention.py",
@@ -127,13 +129,26 @@ TARGETS: dict[str, Target] = {
     "options_core": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_sensor_options.py", "tests/test_sensor_options_api.py",
                             "tests/test_push_results.py"),
-                           ("sensor_options", "replaced_by", "real_choices", "_waiting", "due_commands")),
+                           ("sensor_options", "replaced_by", "real_choices", "_waiting", "due_commands", "became_real",
+                            "_what_is_left", "_queue_again", "_waiting_rows", "mark_published", "_command_result")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "options_core:CoreService._command_result:drop:self.storage.begin_write('commands')#1":
+        "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
+    "options_core:CoreService._command_result:swap:self.storage.begin_write('commands')#1":
+        "the order of two locks and a read that follows them, in one transaction",
+    "options_core:CoreService._command_result:drop:self.storage.begin_write('audit')#1":
+        "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
+    "options_core:CoreService._command_result:swap:self.storage.begin_write('audit')#1":
+        "the order of two locks and a read that follows them, in one transaction",
+    "options_core:CoreService._queue_again:cmp:expires <= sort_key(format_ts(now))#1":
+        "only at the very instant of the expiry; `due_commands` closes it then in any case",
+    "privacy_surface:_stop_command:guard:if seq is None:     return None#1":
+        "seq >= NULL finds no row, so the answer is None as well",
     "options:SensorOptions.__init__:const:0#1": "main.py always gives it; the default is for tests",
     "options:sensors_and_options:const:0#1": "main.py always gives it; the default is for tests",
     "options:SensorOptions.__init__:const:1#1": "the number of the block in a log line",
@@ -356,18 +371,18 @@ EQUIVALENT: dict[str, str] = {
         "sensor and node ids are labels with no slash: a second split changes nothing",
     "privacy_surface:consents_view:const:1#1":
         "sensor and node ids are labels with no slash: a second split changes nothing",
-    "privacy_surface:consent_sweep:const:0#5": "an absent count of 0 or 1 is below the limit of 8 either way",
-    "privacy_surface:consent_sweep:const:0#7": "the delay is 600 s for a count of 0 or 1 alike (max(0, n - 1))",
+    "privacy_surface:consent_sweep:const:0#4": "an absent count of 0 or 1 is below the limit of 8 either way",
+    "privacy_surface:consent_sweep:const:0#6": "the delay is 600 s for a count of 0 or 1 alike (max(0, n - 1))",
     "privacy_surface:consents_view:const:0#1": "an absent count of 0 or 1 is below the limit of 8 either way",
     "privacy_surface:_running_again:const:19#2":
         "the stored stop time is compared to the second; a longer prefix orders the same",
     "privacy_surface:set_consent:swap:_put(c, 'consents', records)#1":
         "two writes of one transaction: the order is not visible",
-    "privacy_surface:set_consent:swap:_cancel_stop(c, node, old, now)#1":
+    "privacy_surface:set_consent:swap:_cancel_stop(c, node, sensor, old, now)#1":
         "two writes of one transaction: the order is not visible",
     "privacy_surface:clear_consent:swap:_put(c, 'consents', records)#1":
         "two writes of one transaction: the order is not visible",
-    "privacy_surface:clear_consent:swap:_cancel_stop(c, node, old, now)#1":
+    "privacy_surface:clear_consent:swap:_cancel_stop(c, node, sensor, old, now)#1":
         "two writes of one transaction: the order is not visible",
     "privacy_surface:_where:swap:span.append(('ts>=?', 'substr(received_at,1,19)>=?'))#1":
         "two independent lists: the order of the two appends is not visible",

@@ -6,7 +6,6 @@ node identity comes from the topic (enforced by broker ACLs), not from the paylo
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -21,7 +20,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from signalweave_events import parse_ts
-from signalweave_events.commands import COMMAND_VERSION, MIN_KEY_LENGTH, sign, validate_settings
+from signalweave_events.commands import MIN_KEY_LENGTH, command, sign, too_large, validate_settings
 
 from . import cameras, delivery, homeassistant, privacy_surface
 from .advisories import disk_warn_bytes
@@ -79,12 +78,13 @@ def publish_commands(core: CoreService, keys_dir: Path | None, publish: Callable
             core.fail_command(node, seq, "no_key", now)
             continue
         # core signs nothing on the word of whoever wrote the row
-        if validate_settings(cmd["settings"]) or not set(core.real_choices(node, cmd["settings"])) <= set(
-                cmd["settings"].get("real", [])):  # what was not called real when the person was asked
+        if validate_settings(cmd["settings"]) or not cmd["sent"] and core.became_real(node, cmd["settings"]):
             core.fail_command(node, seq, "invalid_setting", now)
             continue
-        doc = {"v": COMMAND_VERSION, "id": hashlib.sha1(f"{node}:{seq}".encode()).hexdigest()[:32], "node": node,
-               "seq": seq, "expires": parse_ts(cmd["expires"]).strftime("%Y-%m-%dT%H:%M:%SZ"), "set": cmd["settings"]}
+        doc = command(node, seq, parse_ts(cmd["expires"]), cmd["settings"])
+        if too_large(doc):  # the node would not answer, and what waits behind it would wait for nothing
+            core.fail_command(node, seq, "too_large", now)
+            continue
         try:
             publish(f"signalweave/v1/{node}/commands", sign(key, doc))
         except Exception:  # noqa: BLE001 - published again in 30 s

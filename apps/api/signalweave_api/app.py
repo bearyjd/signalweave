@@ -66,7 +66,7 @@ from signalweave_core.attention import (
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.checklist import checklist
 from signalweave_core.coverage import coverage
-from signalweave_core.service import StillWaiting, TooManyCommands, Unrevertable
+from signalweave_core.service import StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
 from signalweave_core.suggest import NOTE as SUGGEST_NOTE
@@ -698,6 +698,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(404 if exc.code == "not_found" else 409, str(exc)) from None
         except StillWaiting as exc:
             raise HTTPException(409, str(exc)) from None
+        except TooLarge as exc:
+            raise HTTPException(422, str(exc)) from None
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
 
@@ -714,7 +716,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones (409 while it is
         not certain which it has: what is sent replaces them all), or choose by name what a sensor is, of what its
         node offers (ADR-0031). A choice that starts a real sensor needs the `password`, which goes no further. 409 too
-        while an earlier change of the same sensor waits that this one may not be mixed with."""
+        while an earlier change of the same sensor waits that this one may not be mixed with. Switching off never waits:
+        it takes the place of what still waits for the same sensors."""
         password = settings.pop("password", None)
         if "real" in settings:  # the server's own word to the node, not the browser's
             raise HTTPException(422, "unknown or empty settings")
@@ -741,6 +744,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                           guard=lambda: still_admin(request)), "state": "pending"}
         except StillWaiting as exc:
             raise HTTPException(409, str(exc)) from None
+        except TooLarge as exc:
+            raise HTTPException(422, str(exc)) from None
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
         # Only said, never enforced: acting on a report that may be out of date could lock an admin out.

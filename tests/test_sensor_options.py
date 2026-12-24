@@ -13,7 +13,7 @@ from signalweave_core.attention import Attention
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool, config, firstrun
 from signalweave_edge import options as opt
 from signalweave_edge.remote import RemoteControl, RemoteState
-from signalweave_events import format_ts
+from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import open_command, sign, validate_settings
 from signalweave_sdk import Capabilities, SensorAdapter
 
@@ -118,6 +118,9 @@ class Guard:
 
     def recent(self, now):
         return self.prior
+
+    def alive(self, now):
+        pass
 
 
 class Rig:
@@ -788,37 +791,241 @@ def publish(core, tmp_path, at):
     return sent
 
 
-@pytest.mark.parametrize("actor", ["ann", "consent-expiry"])
-def test_an_off_that_was_lost_while_the_node_was_away_is_carried_out_before_what_came_later(actor, tmp_path):
-    core, rig = CoreService(":memory:"), Rig(tmp_path)
+def deliver(core, rig, events):
+    for e in events:
+        core.ingest(json.dumps(e), rig.now)
 
-    def deliver(events):
-        for e in events:
-            core.ingest(json.dumps(e), rig.now)
-    deliver(rig.tick())
-    off = {"adapters": {"porch-cam": {"enabled": False}}}
-    core.queue_command("porch", off, rig.now, actor)
+
+OFF = {"adapters": {"porch-cam": {"enabled": False}}}
+GPS_OFF = {"adapters": {"porch-gps": {"enabled": False}}}
+
+
+@pytest.mark.parametrize("actor", ["ann", "consent-expiry"])
+def test_an_off_that_was_lost_while_the_node_was_away_is_carried_out_although_a_later_one_arrives(actor, tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    deliver(core, rig, rig.tick())
+    core.queue_command("porch", OFF, rig.now, actor)
     assert len(publish(core, tmp_path, rig.now)) == 1  # lost: the node is away
     rig.clock += 5
-    core.queue_command("porch", {"adapters": {"porch-gps": {"enabled": False}}}, rig.now, "ann")
-    assert publish(core, tmp_path, rig.now) == []  # the later one waits for the earlier
+    core.queue_command("porch", GPS_OFF, rig.now, "ann")
     with pytest.raises(ValueError, match="waits for the node"):
         core.queue_command("porch", {"options": {"porch-cam": "front"}, "real": ["porch-cam"]}, rig.now, "ann")
-    for _ in range(3):
-        rig.t.commands += publish(core, tmp_path, rig.now + timedelta(seconds=30))
-        deliver(rig.tick(31))
+    sent = publish(core, tmp_path, rig.now)
+    assert [open_command(KEY, raw, "porch")[0]["set"] for raw in sent] == [GPS_OFF, OFF]  # both at once
+    rig.t.commands += sent
+    deliver(core, rig, rig.tick())
     assert {"porch-cam", "porch-gps"} == rig.node.disabled and not rig.node.remote_refused
-    assert {c["state"] for c in core.commands()} == {"applied"}
+    assert [(c["state"], c["actor"]) for c in core.commands()] == [
+        ("applied", actor), ("applied", "ann"), ("superseded", actor)]
     core.queue_command("porch", {"options": {"porch-cam": "front"}, "real": ["porch-cam"]}, rig.now, "ann")
     rig.t.commands += publish(core, tmp_path, rig.now)
     rig.tick()
     assert rig.sensor("cam").starts == 0 and rig.sensor("cam").config["source"] == SECRET
 
 
+def test_an_off_that_was_overtaken_by_another_off_is_sent_again_with_a_new_number(tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    deliver(core, rig, rig.tick())
+    core.queue_command("porch", GPS_OFF, rig.now, "ann")
+    core.queue_command("porch", OFF, rig.now, "ann")
+    rig.t.commands += publish(core, tmp_path, rig.now)[1:]  # the first of the two is lost
+    deliver(core, rig, rig.tick())
+    assert len(rig.node.disabled) == 1
+    rig.t.commands += publish(core, tmp_path, rig.now)
+    deliver(core, rig, rig.tick())
+    assert rig.node.disabled == {"porch-cam", "porch-gps"} and not rig.node.remote_refused
+    assert {c["state"] for c in core.commands()} == {"applied", "superseded"} and core.verify_audit()
+
+
+# -- an "off" never waits --------------------------------------------------------------------------------
+BIG = {"zones": {f"porch-c{n}": [{"name": f"z{i}", "polygon": [[1e-05, 0.1234567]] * 32} for i in range(16)]
+                 for n in range(2)}}
+
+
+def test_a_command_that_the_node_would_drop_unread_is_refused_and_never_sent(tmp_path):
+    from signalweave_core.service import TooLarge
+    core = CoreService(":memory:")
+    assert validate_settings(BIG) is None
+    with pytest.raises(TooLarge, match="in parts"):
+        core.queue_command("porch", BIG, T0, "ann")
+    assert not core.commands() and not core.audit_log()
+    seq = core.queue_command("porch", {"adapters": {"porch-wx": {"enabled": True}}}, T0, "ann")
+    core.db.execute("UPDATE node_commands SET settings=? WHERE seq=?", (json.dumps(BIG), seq))  # of an older version
+    assert not publish(core, tmp_path, T0) and core.commands()[0]["reason"] == "too_large"
+
+
+@pytest.mark.parametrize("spare", [0, 1])
+def test_the_size_that_is_refused_is_the_size_that_a_node_drops(spare):
+    from signalweave_events.commands import MAX_COMMAND_BYTES, command, sign, too_large
+    doc = command("porch", 1_700_000_000, T0, {"adapters": {"": {"enabled": False}}})
+    pad = "x" * (MAX_COMMAND_BYTES - len(sign(KEY, doc)) + spare)
+    doc["set"] = {"adapters": {pad: {"enabled": False}}}
+    assert too_large(doc) is bool(spare) is (open_command(KEY, sign(KEY, doc), "porch")[1] == "bad_format")
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_an_off_is_sent_at_once_and_what_waits_can_neither_overtake_nor_undo_it(sent, tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    deliver(core, rig, rig.tick())
+    on = {"adapters": {"porch-cam": {"enabled": True}, "porch-wx": {"enabled": True}}}
+    zones = {"zones": {"porch-cam": [{"name": "lawn", "polygon": SQUARE}]}}
+    first = core.queue_command("porch", on, rig.now, "ann", previous={"adapters": {
+        "porch-cam": {"enabled": True}, "porch-wx": {"enabled": False}}})
+    old = publish(core, tmp_path, rig.now) if sent else []  # still on its way
+    for _ in range(4):
+        core.queue_command("porch", zones, rig.now, "bob")
+    off = core.queue_command("porch", OFF, rig.now, "eve")  # not one too many
+    (raw,) = publish(core, tmp_path, rig.now)
+    assert open_command(KEY, raw, "porch")[0]["seq"] == off
+    got = core.commands()
+    assert [(c["settings"], c["state"], c["actor"], c["result"]) for c in got[:2]] == [
+        ({"adapters": {"porch-wx": {"enabled": True}}}, "pending", "ann", "no_answer"),  # what is left of the first
+        (OFF, "pending", "eve", "no_answer")]
+    assert {(c["state"], c["result"]) for c in got[2:]} == {("superseded", "replaced")} and len(got) == 7
+    assert core.replaced_by("porch", got[0]["seq"])[1] == {"adapters": {"porch-wx": {"enabled": False}}}
+    rig.t.commands += [raw, *old]
+    deliver(core, rig, rig.tick())
+    assert rig.node.disabled == {"porch-cam"} and rig.node.remote_refused.get("replay", 0) == sent
+    rig.t.commands += publish(core, tmp_path, rig.now)
+    deliver(core, rig, rig.tick())
+    assert rig.node.disabled == {"porch-cam"} and core.commands()[0]["state"] == "applied"
+    log = core.audit_log()
+    assert [d["seq"] for _, k, d in log if k == "node.command.result" and d["result"] == "superseded"][0] == first
+    assert [d["again"] for _, k, d in log if "again" in d] == [first] and core.verify_audit()
+
+
+def test_a_choice_that_waits_is_ended_by_an_off_of_its_sensor_but_not_of_another():
+    core = CoreService(":memory:")
+    choice = {"options": {"porch-cam": "front", "porch-gps": "roof"}, "real": ["porch-cam", "porch-gps"]}
+    core.queue_command("porch", choice, T0, "ann")
+    core.queue_command("porch", OFF, T0, "ann")
+    assert core.commands()[0]["settings"] == {"options": {"porch-gps": "roof"}, "real": ["porch-gps"]}
+    core.queue_command("porch", GPS_OFF, T0, "ann")
+    assert sorted(c["settings"]["adapters"].popitem()[0] for c in core.commands() if c["state"] == "pending") == [
+        "porch-cam", "porch-gps"]
+
+
+@pytest.mark.parametrize("settings", [{"adapters": {"a": {"enabled": False}, "b": {"enabled": True}}},
+                                      {**GPS_OFF, "zones": {"porch-cam": [{"name": "a", "polygon": SQUARE}]}},
+                                      {"options": {"porch-wx": "absent"}}])
+def test_what_does_more_than_switch_off_waits_like_any_other_change(settings):
+    core = CoreService(":memory:")
+    first = core.queue_command("porch", {"adapters": {"c": {"enabled": True}}}, T0, "ann")
+    core.queue_command("porch", settings, T0, "ann")
+    assert [c["seq"] for c in core.due_commands(T0)] == [first]
+
+
+def test_an_off_is_not_refused_when_too_many_wait_on_all_nodes():
+    core = CoreService(":memory:")
+    for n in range(100):
+        core.queue_command(f"n{n // 5}", {"adapters": {"c": {"enabled": True}}}, T0, "ann")
+    with pytest.raises(ValueError, match="too many"):
+        core.queue_command("yard", {"adapters": {"c": {"enabled": True}}}, T0, "ann")
+    core.queue_command("yard", OFF, T0, "ann")
+
+
+def test_the_hour_of_a_command_that_waits_begins_when_it_is_sent(tmp_path):
+    core, hour = CoreService(":memory:"), timedelta(hours=1)
+    first = core.queue_command("porch", {"adapters": {"a": {"enabled": True}}}, T0, "ann")
+    second = core.queue_command("porch", {"adapters": {"b": {"enabled": True}}}, T0, "ann")
+    publish(core, tmp_path, T0)
+    assert publish(core, tmp_path, T0 + hour - timedelta(seconds=1))
+    late = T0 + hour  # core looks every 10 s, so a few seconds of it can be lost
+    (raw,) = publish(core, tmp_path, late)  # the first ran out
+    doc = open_command(KEY, raw, "porch")[0]
+    assert doc["seq"] == second and parse_ts(doc["expires"]) == late + hour
+    assert publish(core, tmp_path, late + hour - timedelta(seconds=1)) and core.commands()[0]["state"] == "pending"
+    assert not publish(core, tmp_path, late + hour) and {c["state"] for c in core.commands()} == {"expired"}
+    assert first < second
+
+
+def test_the_hour_is_not_longer_because_the_command_before_was_answered_soon(tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    first = core.queue_command("porch", {"adapters": {"a": {"enabled": True}}}, rig.now, "ann")
+    second = core.queue_command("porch", {"adapters": {"b": {"enabled": True}}}, rig.now, "ann")
+    publish(core, tmp_path, rig.now)
+    rig.clock += 300
+    deliver(core, rig, [rig.node._command_result(rig.now, first, "applied", None).to_dict()])
+    assert core.commands()[0]["seq"] == second and len(core.commands()) == 2  # an ordinary answer moves nothing
+    (raw,) = publish(core, tmp_path, rig.now)
+    assert parse_ts(open_command(KEY, raw, "porch")[0]["expires"]) == rig.now + timedelta(hours=1)
+
+
+def test_what_an_off_moves_behind_it_keeps_the_time_that_it_had(tmp_path):
+    core, hour = CoreService(":memory:"), timedelta(hours=1)
+    on = [{"adapters": {name: {"enabled": True}}} for name in "abc"]
+    core.queue_command("porch", on[0], T0, "ann")
+    publish(core, tmp_path, T0)
+    core.queue_command("porch", on[1], T0, "ann")  # waits, never sent
+    later = T0 + timedelta(minutes=10)
+    off = core.queue_command("porch", OFF, later, "ann")
+    left = {json.dumps(c["settings"]): c for c in core.commands() if c["state"] == "pending"}
+    a, b = left[json.dumps(on[0])], left[json.dumps(on[1])]
+    assert (a["seq"], b["seq"]) == (off + 1, off + 2)
+    assert parse_ts(a["expires"]) == T0 + hour and parse_ts(b["expires"]) == later + 2 * hour
+    late = later + 3 * hour  # nothing was closed yet: core was not running
+    core.queue_command("porch", OFF, late, "ann")
+    assert [c["state"] for c in core.commands()] == ["pending"] + ["expired"] * 3 + ["superseded"] * 2
+
+
+def test_an_off_that_could_not_be_published_is_sent_again_after_a_later_one_was_answered(tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    first = core.queue_command("porch", GPS_OFF, rig.now, "ann")
+    second = core.queue_command("porch", OFF, rig.now, "ann")
+    core.db.execute("UPDATE node_commands SET seq=? WHERE state='pending' AND seq>?", (first - 1, second))
+    deliver(core, rig, [rig.node._command_result(rig.now, second, "applied", None).to_dict()])
+    (cmd,) = core.due_commands(rig.now)
+    assert (cmd["settings"], cmd["seq"]) == (GPS_OFF, second + 1)
+
+
+def test_a_consent_stop_that_another_off_displaced_is_followed_and_not_sent_twice(tmp_path):
+    from signalweave_core import privacy_surface as ps
+    core = CoreService(":memory:")
+    stop = core.queue_command("porch", OFF, T0, "consent-expiry")
+    core.queue_command("porch", GPS_OFF, T0, "ann")
+    moved = ps._stop_command(core, "porch", "porch-cam", stop)
+    assert moved[0] > stop and moved[1:] == ("pending", "consent-expiry")
+    by_hand = core.queue_command("porch", OFF, T0, "ann")
+    assert ps._stop_command(core, "porch", "porch-cam", stop) == (by_hand, "pending", "ann")
+    with core.db:
+        ps._cancel_stop(core, "porch", "porch-cam", {"seq": stop}, T0)  # renewed: the person's own "off" stays
+    assert {c["state"] for c in core.commands() if c["settings"] == OFF} == {"pending", "superseded"}
+
+
+# -- core's own guess, and the node's word ----------------------------------------------------------------
+def test_core_leaves_it_to_the_node_when_its_list_does_not_say(tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    core.queue_command("porch", {"options": {"porch-cam": "front"}}, T0, "ann")  # no list
+    (raw,) = publish(core, tmp_path, T0)
+    rig.t.commands.append(raw)
+    deliver(core, rig, rig.tick())
+    assert core.commands()[0]["reason"] == "invalid_setting" and not isinstance(rig.sensor("cam"), Real)
+
+
+def test_a_command_that_was_sent_is_not_closed_by_a_newer_list(tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    core.queue_command("porch", {"options": {"porch-cam": "front"}}, rig.now, "ann")
+    assert publish(core, tmp_path, rig.now)
+    deliver(core, rig, rig.tick())  # the list that calls it real comes now
+    assert publish(core, tmp_path, rig.now + timedelta(minutes=2)) and core.commands()[0]["state"] == "pending"
+
+
+@pytest.mark.parametrize("answer, state", [("applied", "applied"), ("rejected", "rejected")])
+def test_what_the_node_applied_wins_over_cores_own_refusal(answer, state, tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    seq = core.queue_command("porch", GPS_OFF, rig.now, "ann")
+    core.fail_command("porch", seq, "no_key", rig.now)
+    deliver(core, rig, [rig.node._command_result(rig.now, seq, answer, None).to_dict()])
+    assert core.commands()[0]["state"] == state and core.commands()[0]["reason"] == (
+        None if answer == "applied" else "no_key")
+    deliver(core, rig, [rig.node._command_result(rig.now, seq, "rejected", "failed").to_dict()])
+    assert core.commands()[0]["state"] == state
+
+
 def test_a_command_that_expired_does_not_hold_up_the_next_nor_one_node_another(tmp_path):
     core = CoreService(":memory:")
-    first = core.queue_command("porch", {"adapters": {"a": {"enabled": False}}}, T0, "ann", ttl_s=60)
-    second = core.queue_command("porch", {"adapters": {"b": {"enabled": False}}}, T0, "ann")
+    first = core.queue_command("porch", {"adapters": {"a": {"enabled": True}}}, T0, "ann", ttl_s=60)
+    second = core.queue_command("porch", {"adapters": {"b": {"enabled": True}}}, T0, "ann")
     other = core.queue_command("yard", {"adapters": {"b": {"enabled": False}}}, T0, "ann")
     assert [(c["node_id"], c["seq"]) for c in core.due_commands(T0)] == [("porch", first), ("yard", other)]
     core.mark_published("yard", other, T0)
@@ -939,6 +1146,9 @@ def test_a_run_of_a_day_that_the_choice_ended_counts_as_a_crash(tmp_path):
         guard = RestartGuard(path)
         guard.begin(at)
         guard.mark_started(at)
+        if at == T0:
+            for minute in range(24 * 60):
+                guard.alive(T0 + timedelta(minutes=minute))
         crashed.append((guard.prior, guard.crashed))
     assert crashed == [(0, 0), (0, 1), (1, 2), (2, 3)]  # the back-off goes by `prior`, as before
     guard.clean_stop()
@@ -948,6 +1158,34 @@ def test_a_run_of_a_day_that_the_choice_ended_counts_as_a_crash(tmp_path):
     guard = RestartGuard(path)
     guard.begin(T0 + timedelta(days=2))
     assert guard.crashed == 0
+
+
+def test_a_power_cut_of_last_night_is_not_a_crash_of_this_morning(tmp_path):
+    from signalweave_edge.restart_guard import RestartGuard
+    path, morning = tmp_path / "starts", T0 + timedelta(hours=9)
+    path.write_text(json.dumps({"starts": [{"at": format_ts(T0 - timedelta(days=1)), "clean": False}]}))  # no `seen`
+    crashed = []
+    for at in (T0, morning, morning + timedelta(minutes=1), morning + timedelta(minutes=2)):
+        guard = RestartGuard(str(path))
+        guard.begin(at)
+        crashed.append(guard.crashed)
+        guard.mark_started(at)
+        guard.alive(at + timedelta(seconds=30))
+    assert crashed == [0, 0, 1, 2] and RestartGuard(None).crashed == 0
+
+
+def test_a_running_node_notes_that_it_is_alive_every_few_minutes_and_not_at_every_tick(tmp_path):
+    from signalweave_edge.restart_guard import RestartGuard
+    rig = Rig(tmp_path)
+    rig.node.guard = guard = RestartGuard(str(tmp_path / "starts"))
+    guard.mark_started(rig.now)
+    writes, write = [], guard._write
+    guard._write = lambda: (writes.append(1), write())
+    for _ in range(60):
+        rig.tick(10)
+    again = RestartGuard(str(tmp_path / "starts"))
+    again.begin(rig.now + timedelta(minutes=29))
+    assert len(writes) == 2 and again.crashed == 1
 
 
 # -- the terminal, again ------------------------------------------------------------------------------
@@ -1036,3 +1274,36 @@ def test_an_installed_camera_that_cannot_be_read_fails_alone_whatever_its_option
     assert not offered(out) and offered(out, "gps") and len(rig.node.adapters) == 3
     cfg = config.load(str(tmp_path / "edge.toml"), {})
     assert opt.SensorOptions(cfg).installed(cfg).adapters[0] == cfg.adapters[0]  # as it is written, and it says so
+
+
+@pytest.mark.parametrize("words", [("cam", SECRET), (SECRET, "camera")])
+def test_withdraw_does_not_repeat_what_it_was_given(words, edge, capsys):
+    path, run = edge
+    assert run("withdraw", *words) == 1 and "no option of this name" in (err := capsys.readouterr().err)
+    assert SECRET not in err
+
+
+def test_an_exception_that_cannot_be_put_in_words_stops_no_other_sensor(tmp_path, caplog):
+    class Odd(OSError):
+        errno = ["a", "list"]
+
+    from signalweave_edge.node import in_words
+    assert in_words(Odd("x")) == "Odd" and in_words(ImportError("x", name=7)) == "ImportError"
+    rig = Rig(tmp_path)
+    rig.tick()
+    rig.sensor("cam").poll = lambda now: (_ for _ in ()).throw(Odd(SECRET))
+    assert any(e["sensor_id"] == "porch-gps" for e in rig.tick(400)) and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("key, warned", [("mask", "masks"), ("Masks", "masks"), ("zone", "zones"), ("max_fps", None),
+                                         ("masks", None)])
+@pytest.mark.parametrize("head", ['[[option]]\nsensor = "cam"\nname = "side"', '[[adapter]]\nid = "side"'])
+def test_a_misspelled_mask_is_told_in_the_log(head, key, warned, tmp_path, caplog):
+    path = tmp_path / "edge.toml"
+    path.write_text(BASE + '\n[[adapter]]\nid = "x"\ntype = "sim-gps"\nmask = 1\n')
+    opt.sensors_and_options(config.load(str(path), {}))
+    assert "looks like" not in caplog.text  # only a camera has them
+    path.write_text(BASE + f'\n{head}\ntype = "camera"\nsource = "{SECRET}"\n{key} = []\n')
+    opt.sensors_and_options(config.load(str(path), {}))
+    assert ("looks like" in caplog.text) is bool(warned) and SECRET not in caplog.text
+    assert not warned or f"{warned!r}" in caplog.text

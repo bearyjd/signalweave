@@ -137,8 +137,22 @@ the dashboard and they apply at once, with no approval step on the node.
 checks the signature, applies the change, and answers with a `node.command` event. Core publishes again
 every 30 s until it sees the answer or the command expires (1 h), so a node that is offline or restarting
 still gets it, and the node ignores repeats by sequence number. Of each node only the oldest unanswered command is
-published; the next one waits until that is answered or has expired. Otherwise a node that was away could get a later
-command first and refuse the earlier one, for example an "off", as a repeat.
+published; the next one waits until that is answered or has expired, and its own hour begins when it is first sent.
+Otherwise a node that was away could get a later command first and refuse the earlier one as a repeat. At most five
+commands of a node wait.
+
+**An "off" never waits.** A command that only switches sensors off, also the stop of a consent that ended, is published at
+core's next look (every 10 s) and is never one too many. In the same transaction its sensors are taken out of every older
+command that still waits: those are closed as `superseded` ("Replaced" on the page), and what is left of them is queued
+again behind the "off" under a new number, with an audit record that names the old one (`again`). The node refuses the old
+numbers from then on, so a late copy cannot undo it. If the node answers a later "off" and not an earlier one, the earlier
+one was lost, and is queued again in the same way. Core refuses to queue or publish a command that is over 16 KB when
+signed (`too_large`): a node drops such a message unread, and what waits behind it would wait for nothing.
+
+**The answer can be late.** The node's answer leaves with its stored events, in order. After a long outage it comes when
+those have been sent (a review of this change found 302 s for 20,000 events; not tried on a Pi), and until then any other change
+waits. The node has carried out the command by then; only core does not know it yet. The node's word wins over core's own
+guess: "applied" also corrects a command that core had closed as expired, replaced or refused.
 
 **Controls that stay**, because a hijacked admin login or a stolen broker password should not be able to
 widen collection beyond what the node's owner set up on the node:
@@ -787,8 +801,8 @@ Accepted (2026-12-18, W9). Builds on ADR-0010 and changes none of its controls.
 
 **Per-node results.** The result of a push for a node is what that node answered, shown in fixed words from a
 closed list (`PUSH_RESULTS` in `signalweave_events/commands.py`): applied, refused by the node (with the node's
-own closed reason: invalid_setting, unsupported, expired, failed, or core's: no_key), no answer yet (pending), timed
-out (expired before any answer). No new event key: it is the existing `node.command` answer. A node that
+own closed reason: invalid_setting, unsupported, expired, failed, or core's: no_key, too_large), no answer yet (pending), timed
+out (expired before any answer), replaced (a later "off" went first, ADR-0010). No new event key: it is the existing `node.command` answer. A node that
 did not apply shows through the existing `push_refused` item of the needs-attention list and nothing new: a
 refused command raises it, an expired one raises it only while the node reports settings pushes off. A node that
 is merely offline shows "no answer yet", then "timed out", and raises nothing.
@@ -1407,7 +1421,8 @@ as before). What a person offers is therefore the limit: offer a camera only whe
   node. A name is a label of the shape that zone names have, never an address or path. A choice comes alone: not with another change
   of the same sensor.
 - *In order.* A choice is refused (409) while the sensor is being switched on or off, and new zones while a choice waits, or they
-  would be saved for another camera. Core sends a node one command at a time, so an "off" is carried out before what came later.
+  would be saved for another camera. Core sends a node one command at a time, except that an "off" goes past all that waits and ends
+  a waiting choice of the same sensor (ADR-0010).
   The node sends its answer after the new list, description and zones.
 - *The node decides.* It takes only what it offers. A type outside the closed list, a plugin, the sensor of enrolled
   devices or another kind of sensor cannot be an option. If one block of a sensor cannot be used, nothing is offered for that sensor;
@@ -1423,8 +1438,8 @@ as before). What a person offers is therefore the limit: offer a camera only whe
   next start. `sensor use` on a sensor with options also writes a number (`revision`), so that it ends a choice even if
   the settings are the same as before.
 - *A real sensor needs the password*, also when a revert starts it. Simulated is only what the node calls so and is of a type that begins with `sim-`, or `absent`. What the server took for real
-  is in the command (`real`): core compares it with the newest list before it signs, and the node refuses the command if it is not
-  so, for example because the option was edited since the last report. A
+  is in the command (`real`). Core does not sign it if its newest list says that the choice became real since; without a list, or once the
+  command was sent, it leaves that to the node, which refuses the command if it is not so, for example because the option was edited since the last report. A
   missing and a wrong password get the same answer, wrong ones count towards the login's limit, and a wrong one is audited.
 - *Sign out everywhere* ends every session of the account, the asking one included, on the server, also when the audit log cannot be written (the
   server's log then says that the record is missing). A choice whose password is being checked at that moment is not sent, and an export that
@@ -1437,7 +1452,8 @@ process down is never applied twice. If only the sync of the directory fails, th
 place; a power cut may then still bring the old state back.
 
 **Falling back.** A choice is on trial until the sensor has worked for five minutes in one run without a fault. If the node
-has crashed at least three times in 30 minutes (from the records of the restart guard, ADR-0021, by when each run ended) and a choice is on trial, the node goes back to what is
+has crashed at least three times in 30 minutes (from the records of the restart guard, ADR-0022, by the last sign of life of each run, noted every five minutes: a power cut of last
+night is no crash of this morning) and a choice is on trial, the node goes back to what is
 installed and says so. The guard cannot tell what crashed the node, so another fault in that time also ends the trial.
 A device that is only missing is no crash: the sensor reports a fault, the others go on, and the choice stays.
 

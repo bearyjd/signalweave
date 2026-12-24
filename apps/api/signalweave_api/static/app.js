@@ -1131,7 +1131,7 @@ function drawCommandTables(nodes, commands, pushes) {
   const change = (s) => [...Object.entries(s.adapters || {}).map(([k, v]) => `${k}: ${v.enabled ? "on" : "off"}`),
     ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`),
     ...Object.entries(s.options || {}).map(([k, v]) => `${k}: use ${v}`)].join("; ");
-  const resultClass = (r) => (r === "applied" ? "good" : r === "no_answer" ? "muted" : "bad");
+  const resultClass = (r) => (r === "applied" ? "good" : ["no_answer", "replaced"].includes(r) ? "muted" : "bad");
   const detail = (c) => pendingText(c) || (c.reason ? `${c.result_text} (${c.reason.replaceAll("_", " ")})` : c.result_text);
   table($("#pushresults"), ["Node", "Last settings change", "Result"], pushes.map((p) => [p.node_id, when(p.issued),
     el("td", detail(commands.find((c) => c.node_id === p.node_id && c.seq === p.seq) || { ...p, state: "" }), resultClass(p.result))]), "No settings have been sent to a node.");

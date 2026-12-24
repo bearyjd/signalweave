@@ -252,12 +252,12 @@ def test_core_queues_signs_and_republishes_until_answered_or_expired():
             return KeyFile(KEY.decode() if name == "n.key" else None)
 
     publish = lambda topic, payload: sent.append((topic, payload))  # noqa: E731
-    # the one queued nine days back has already expired, and is closed instead of published; the second one waits
+    # the two others wait, also the one queued while the clock was nine days back
     assert publish_commands(core, Keys(), publish, T0) == 1 and {t for t, _ in sent} == {"signalweave/v1/n/commands"}
     assert open_command(KEY, sent[0][1], "n")[1] == "ok"
     assert publish_commands(core, Keys(), publish, T0 + timedelta(seconds=10)) == 0   # not again so soon
     assert publish_commands(core, Keys(), publish, T0 + timedelta(seconds=31)) == 1   # until it is answered
-    core.due_commands(T0 + timedelta(hours=2))
+    core.due_commands(T0 + timedelta(hours=4))
     assert {c["state"] for c in core.commands()} == {"expired"}
     kinds = [k for _, k, _ in core.audit_log()]
     assert kinds.count("node.command.queued") == 3 and kinds.count("node.command.result") == 3 and core.verify_audit()
@@ -448,11 +448,11 @@ def test_too_many_waiting_commands_are_refused():
 
     core = CoreService()
     for _ in range(5):
-        core.queue_command("n", {"adapters": {"s1": {"enabled": False}}}, T0, "ann")
+        core.queue_command("n", {"adapters": {"s1": {"enabled": True}}}, T0, "ann")
     with pytest.raises(TooManyCommands):
         core.queue_command("n", {"adapters": {"s1": {"enabled": True}}}, T0, "ann")
     core.queue_command("other", {"adapters": {"s1": {"enabled": True}}}, T0, "ann")  # another node is unaffected
-    core.due_commands(T0 + timedelta(hours=2))  # expiry frees the queue
+    core.due_commands(T0 + timedelta(hours=2))  # expiry frees the queue: the first two had their hour
     core.queue_command("n", {"adapters": {"s1": {"enabled": True}}}, T0 + timedelta(hours=2), "ann")
 
 

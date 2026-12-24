@@ -238,6 +238,7 @@ PUSH_FIX: dict[str, str] = {
                    + DOC + ".",
     "expired": "Set the node's clock (enable time synchronisation), then send the change again.",
     "failed": "Read the edge service's log on the node once for the error, then send the change again.",
+    "too_large": "Send the change in parts, one camera at a time, or with fewer points.",
     "no_key": "Give core the node's command key, as described in " + DOC + ", then send the change again.",
 }
 
@@ -554,8 +555,9 @@ class Attention:
                 "SELECT id, at FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
             keep(f"audit:{rid}", at)
         for node, seq, issued in self.db.execute(
-                "SELECT node_id, seq, issued FROM node_commands c WHERE state!='pending' AND seq=("
-                "SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id AND state!='pending')"):
+                "SELECT node_id, seq, issued FROM node_commands c WHERE state NOT IN ('pending', 'superseded') "
+                "AND seq=(SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id "
+                "AND state NOT IN ('pending', 'superseded'))"):
             keep(f"cmd:{node}:{seq}", issued)
         if new != old:
             with self.db:
@@ -813,8 +815,8 @@ class Attention:
 
     def _push_conditions(self, node: str, meta: dict, now: datetime) -> list[Condition]:
         # the newest command is the highest `seq` (it rises with every command), not the latest `issued`
-        row = self.db.execute("SELECT state, seq FROM node_commands WHERE node_id=? AND state!='pending' "
-                              "ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
+        row = self.db.execute("SELECT state, seq FROM node_commands WHERE node_id=? AND state NOT IN "
+                              "('pending', 'superseded') ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
         if not row:
             return []
         state, stamp = row[0], self._stamps().get(f"cmd:{node}:{row[1]}")

@@ -261,7 +261,8 @@ def drop_option(text: str, sensor_id: str, name: str) -> str:
                     return out
             if end < len(parts) and re.match(r"[ \t]*\[\[[ \t]*option", parts[end]):
                 break  # the next block
-    raise FirstRunError(f"{sensor_id} has no option {name!r} that can be taken out; edit the file by hand")
+    raise FirstRunError("that sensor has no option of this name that can be taken out; edit the file by hand. What was "
+                        "given is not repeated here, because it can hold a password")
 
 
 def withdraw(path: Path, sensor_id: str, name: str) -> None:
@@ -278,7 +279,7 @@ def offer(path: Path, sensor_id: str, kind: str, name: str | None, settings: dic
     text, name = path.read_text(), name or kind
     installed = next((a for a in tomllib.loads(text).get("adapter", []) if a.get("id") == sensor_id), None)
     if installed is None:
-        raise FirstRunError(f"no sensor {sensor_id!r}; the file has: "
+        raise FirstRunError("no sensor of that name; the file has: "
                             + (", ".join(str(s["id"]) for s in sensors(text)) or "none"))
     if any(o["name"] == name for o in options(text, sensor_id)):
         text = drop_option(text, sensor_id, name)
@@ -428,8 +429,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"(old file: {path}.bak).")
         elif a.cmd == "withdraw":
             withdraw(path, a.sensor_id, a.name)
-            print(f"{a.name} is no longer offered for {a.sensor_id}. Restart the node to apply it. No backup is kept, "
-                  "because it would still hold these settings.")
+            print(f"That choice is no longer offered for {a.sensor_id}. Restart the node to apply it. No backup is "
+                  "kept, because it would still hold these settings.")
         elif a.cmd == "remove":
             remove(path, a.sensor_id)
             print(f"{a.sensor_id} is removed. Restart the node to apply it (old file: {path}.bak).")

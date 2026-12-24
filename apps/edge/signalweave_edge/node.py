@@ -31,7 +31,15 @@ MAX_CONSECUTIVE_FAILURES = 5
 
 def in_words(exc: Exception) -> str:
     """An exception for the log: its class and what can be said without repeating a setting. Its text is given only if
-    our own code wrote it (`Reason`): any other may quote a path, an address or a password."""
+    our own code wrote it (`Reason`): any other may quote a path, an address or a password. Never raises: a driver can
+    put anything into an exception, and one sensor must not stop the others."""
+    try:
+        return _in_words(exc)
+    except Exception:  # noqa: BLE001
+        return type(exc).__name__
+
+
+def _in_words(exc: Exception) -> str:
     why = None
     if exc.args and isinstance(exc.args[0], Reason):
         why = redact(exc.args[0])
@@ -121,6 +129,8 @@ class EdgeNode:
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []
+        if self.guard:
+            self.guard.alive(self.command_clock())  # the wall clock, as at the start: `now` may be simulated
         answers: list[Event] = []  # go last: when core has one, it has what the command changed as well
         for raw in self.transport.drain_commands():
             try:

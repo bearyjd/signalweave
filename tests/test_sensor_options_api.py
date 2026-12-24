@@ -341,3 +341,26 @@ def test_sign_out_everywhere_works_while_the_store_of_the_events_is_locked(core,
         assert a.post("/api/logout-everywhere").status_code == 200
     assert a.get("/api/me").status_code == b.get("/api/me").status_code == 401
     assert "2 sessions were ended" in caplog.text
+
+
+def test_a_change_that_no_node_would_read_is_refused_and_an_off_goes_past_what_waits(core, app):
+    report(core)
+    a = client(app, "admin")
+    points, zones = [[0.123456789, 0.12345] for _ in range(500)], {CAM: []}
+    for n in range(16):
+        zones[CAM].append({"name": f"z{n}", "polygon": points[n * 31:(n + 1) * 31]})
+    size = lambda: len(json.dumps({"zones": zones}, separators=(",", ":")))  # noqa: E731
+    for point in points:
+        if size() <= 16300:
+            point[1] = 0.123456789012345
+    assert 16300 < size() < 16384  # as much as the API reads, and more than a node does once it is signed
+    r = a.post("/api/nodes/porch/settings", content=json.dumps({"zones": zones}, separators=(",", ":")),
+               headers={"Content-Type": "application/json"})
+    assert r.status_code == 422 and "too large" in r.json()["detail"] and sent(core) == []
+    for _ in range(5):
+        assert push(a, adapters={CAM: {"enabled": True}}).status_code == 200
+    assert push(a, adapters={CAM: {"enabled": True}}).status_code == 429
+    assert push(a, adapters={CAM: {"enabled": False}}).status_code == 200
+    rows = a.get("/api/commands").json()
+    assert [c["result"] for c in rows] == ["no_answer"] + ["replaced"] * 5
+    assert "switch-off" in rows[1]["result_text"] and not rows[0]["revertable"]
