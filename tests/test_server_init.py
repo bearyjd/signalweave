@@ -52,6 +52,8 @@ class FakeHost(si.Host):
         self.volumes: list[str] = []
         self.admins = 0
         self.retention_calls = 0
+        self.second_step: list[tuple[str, bool]] | None = [("admin", False)]
+        self.disk_full = False
         self.image_zones = {"UTC", "Europe/Berlin", "America/New_York"}
         self.argv: list[list[str]] = []
         self.stdin: list[str] = []
@@ -91,6 +93,15 @@ class FakeHost(si.Host):
             return 0, ""
         if c.startswith("podman inspect"):
             return 0, "healthy\n"
+        if "signalweave_api.users second-step" in c:
+            if self.second_step is None:  # a server from before it
+                return 2, "invalid choice"
+            if cmd[-1] == "second-steps":
+                return 0, "".join(f"{'on ' if on else 'off'}  admin     {name}\n" for name, on in self.second_step)
+            if self.disk_full:
+                return 1, "database or disk is full"
+            self.second_step = [(name, on and name != cmd[-1]) for name, on in self.second_step]
+            return 0, ""
         if "signalweave_api.users add" in c:
             self.admins = 1
             return 0, ""
@@ -586,7 +597,7 @@ def init_cli(h, tmp_path, *extra, tty=True):
                      nodes=ch.nodes, api_port=ch.api_port or 8443, mqtt_port=ch.mqtt_port or 8883,
                      profile=ch.stack or "server", retention=ch.retention, timezone=ch.timezone)
     code = si.init(h, conf, out, start=not c.no_start, reset_admin=c.reset_admin, reissue=c.reissue_certs,
-                   rebuild=c.rebuild)
+                   rebuild=c.rebuild, reset_step=c.reset_second_step)
     return code, out.getvalue()
 
 
@@ -729,6 +740,56 @@ def test_reset_admin_makes_a_new_password_only_when_asked(tmp_path):
     _, reset = init_cli(h, tmp_path, "--reset-admin")
     assert password_in(reset) and password_in(reset) != password_in(first)
     assert "password reset" in reset and len(h.stdin) == 2
+
+
+@needs_openssl
+def test_a_new_admin_password_keeps_the_second_step_and_says_so(tmp_path):
+    h = FakeHost(tmp_path)
+    _, first = init_cli(h, tmp_path)
+    assert "second step" not in first + init_cli(h, tmp_path, "--reset-admin")[1]
+    h.second_step = [("admin", True)]
+    code, text = init_cli(h, tmp_path, "--reset-admin")
+    assert code == 0 and password_in(text) and "second step of admin:     kept" in text
+    assert "--reset-second-step" in text
+    assert h.second_step == [("admin", True)]
+    h.second_step = [("the admin", True), ("admin", False)]
+    assert "second step" not in init_cli(h, tmp_path, "--reset-admin")[1]
+
+
+@needs_openssl
+def test_the_second_step_is_reset_only_when_asked(tmp_path):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path)
+    h.second_step = [("admin", True), ("bob", True)]
+    init_cli(h, tmp_path)
+    assert h.second_step == [("admin", True), ("bob", True)]
+    code, text = init_cli(h, tmp_path, "--reset-second-step", tty=False)  # there is no secret to show
+    assert code == 0 and "second step of admin:     turned off" in text and password_in(text) is None
+    assert h.second_step == [("admin", False), ("bob", True)] and len(h.stdin) == 1, "nor a new password"
+    code, text = init_cli(h, tmp_path, "--reset-second-step")
+    assert code == 0 and "there is none; nothing was changed" in text
+    h.second_step = [("admin", True)]
+    _, text = init_cli(h, tmp_path, "--reset-second-step", "--reset-admin")
+    assert "turned off" in text and "kept: a new" not in text and password_in(text)
+
+
+@needs_openssl
+@pytest.mark.parametrize("how, said", [({"disk_full": True}, "could not be turned off"),
+                                       ({"second_step": None}, "could not be looked at; nothing was changed")])
+def test_a_second_step_that_could_not_be_reset_is_a_failure(tmp_path, how, said):
+    h = FakeHost(tmp_path)
+    init_cli(h, tmp_path)
+    h.__dict__.update({"second_step": [("admin", True)], **how})
+    code, text = init_cli(h, tmp_path, "--reset-second-step")
+    assert code == 1 and said in text
+
+
+@pytest.mark.parametrize("other", ["--check", "--no-start"])
+def test_the_second_step_is_reset_on_a_running_server_only(other, capsys):
+    with pytest.raises(SystemExit) as end:
+        si.parse(["--reset-second-step", other])
+    assert end.value.code == 2 and "goes with neither" in capsys.readouterr().err
+    assert si.parse(["--reset-second-step"]).reset_second_step and not si.parse([]).reset_second_step
 
 
 @needs_openssl
