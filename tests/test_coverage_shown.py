@@ -877,19 +877,23 @@ def test_a_removed_simulated_camera_costs_the_summary_nothing(site, monkeypatch)
     assert len(site.ask(49, 50).zones) == 12 and len(readers) == 1
 
 
-def test_many_rules_read_the_audit_log_as_often_as_one(site):
+def test_many_rules_read_the_audit_log_as_often_as_one(site, monkeypatch):
     site.running(48, "Drive")
     site.describe(48, *(f"z{n}" for n in range(12)))
     site.look(48)
     rules, counts = AlertRules(site.core), []
+    asked = []
+
+    def noted(name, real):
+        return lambda *a: asked.append(name) or real(*a)
+    for module, name in ((coverage_module, "_audit"), (coverage_module, "_kept_from"), (cameras, "setups")):
+        monkeypatch.setattr(module, name, noted(name, getattr(module, name)))
     for n in range(12):
         rules.save({**RULE, "zone": f"z{n}"}, at(48), at(48), "ann")
-        asked = []
-        site.core.db.set_trace_callback(lambda sql, asked=asked: asked.append(sql) if "FROM audit" in sql else None)
+        asked.clear()
         alerts(site, 48)
-        site.core.db.set_trace_callback(None)
-        counts.append(len(asked))
-    assert counts[0] == counts[-1] > 0
+        counts.append(sorted(asked))
+    assert counts[0] == counts[-1] == ["_audit", "_kept_from", "setups"]
 
 
 def test_the_answers_for_several_rules_are_the_worst_of_each(site):

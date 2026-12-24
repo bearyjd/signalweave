@@ -349,6 +349,10 @@ const whole = radio(gap(T("00:00"), day(0, 0, 0).until, "not_watched", "silent",
 assert.equal(whole.since, T("00:00"));
 assert.equal(step(["23:37", "23:57"], whole), 1200000);
 assert.equal(step(["00:03", "00:23"], whole), 1200000);
+// a radio with a fault may still send some of its bands: its few readings are no usual interval
+const faulty = radio(gap(whole.since, whole.until, "not_watched", "failed", front));
+assert.equal(step(["00:03", "18:03"], faulty), 60000);
+assert.ok(isGap(t("00:03"), t("18:03"), step(["00:03", "18:03"], faulty), faulty));
 const edges = ["00:32", "21:55"];  // the readings of the radio that was out, at the edges of the outage
 assert.equal(step(edges, radio(out(front))), 60000);
 const slow = ["10:00", "10:20", "10:40", "11:00"], one = radio(out(front));
