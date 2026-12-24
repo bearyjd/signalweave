@@ -145,16 +145,28 @@ def test_a_mask_with_many_corners_does_not_hold_up_the_camera():
 def test_masks_follow_the_size_of_the_frame_and_are_drawn_once_for_it(monkeypatch):
     drawn, real = [], zones_module._to_keep
     monkeypatch.setattr(zones_module, "_to_keep", lambda *a: drawn.append(a[1:]) or real(*a))
-    hide = Blackout(parse_zones([{"name": "left", "polygon": _box(0, 0, 0.5, 1)}]))
+    hide, masks = Blackout(), parse_zones([{"name": "left", "polygon": _box(0, 0, 0.5, 1)}])
     for h, w in ((120, 160), (120, 160), (48, 64), (120, 160)):
-        out = hide(np.full((h, w, 3), 200, np.uint8))
+        out = hide(np.full((h, w, 3), 200, np.uint8), masks)
         assert not out[:, :w // 2 - 1].any() and (out[:, w // 2 + 1:] == 200).all()
     assert drawn == [(120, 160), (48, 64), (120, 160)]
 
 
+def test_masks_that_change_while_the_camera_runs_are_drawn_again():
+    hide, frame = Blackout(), np.full((101, 157, 3), 200, np.uint8)
+    masks = parse_zones([{"name": "left", "polygon": _box(0, 0, 0.3, 1)}])
+    assert hide(frame, masks)[:, 100:].all()
+    masks.extend(parse_zones([{"name": "right", "polygon": _box(0.6, 0, 1, 1)}]))
+    assert not hide(frame, masks)[:, 100:].any()
+    masks[1] = parse_zones([{"name": "right", "polygon": _box(0.9, 0, 1, 1)}])[0]
+    out = hide(frame, masks)
+    assert out[:, 100:135].all() and not out[:, 145:].any()
+    assert hide(frame, []) is frame
+
+
 def test_a_camera_that_is_gone_keeps_no_drawn_masks():
-    hide = Blackout(parse_zones([MASK]))
-    hide(np.zeros((48, 64, 3), np.uint8))
+    hide = Blackout()
+    hide(np.zeros((48, 64, 3), np.uint8), parse_zones([MASK]))
     kept = weakref.ref(hide._drawn[1])
     del hide
     gc.collect()

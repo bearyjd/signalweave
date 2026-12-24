@@ -168,7 +168,7 @@ class CameraAdapter(SensorAdapter):
     def __init__(self, *a, detector=None, **kw):
         super().__init__(*a, **kw)
         self.masks = parse_zones(self.config.get("masks", []))
-        self._blackout = Blackout(self.masks)
+        self._blackout = Blackout()
         zones = parse_zones(self.config.get("zones", [{"name": "frame",
                                                        "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}]))
         self.tracker = Tracker(zones, min_hits=int(self.config.get("min_hits", 3)),
@@ -376,7 +376,7 @@ class CameraAdapter(SensorAdapter):
                 self._detector = self._make_detector()
 
     def _process(self, frame, when: datetime, cancel: threading.Event | None = None) -> None:
-        masked = self._blackout(frame)
+        masked = self._blackout(frame, self.masks)
         # a file is processed a frame a tick, however long the tick: its frames count, they are not timed
         timed = getattr(self._detector, "wants_time", False) and self._is_live()
         detections = self._detector.detect(masked, when=when) if timed else self._detector.detect(masked)

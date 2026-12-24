@@ -86,24 +86,24 @@ def _to_keep(masks: list[Zone], height: int, width: int):
 
 class Blackout:
     """Blacks out the masks of one camera. Runs before detection and preview, so nothing downstream ever sees those
-    pixels. What is to be hidden is drawn once for the size of its frames, and is gone with the camera."""
+    pixels. What is to be hidden is drawn again only when the masks or the size of the frames change, and is gone with
+    the camera."""
 
-    def __init__(self, masks: list[Zone]):
-        self.masks = masks
-        self._drawn: tuple[tuple[int, int], object] | None = None
+    def __init__(self) -> None:
+        self._drawn: tuple[object, object] = None, None
 
-    def __call__(self, frame):
+    def __call__(self, frame, masks: list[Zone]):
         """A copy of the frame with the masks black, or the frame itself if there are none."""
-        if not self.masks:
+        if not masks:
             return frame
         import cv2
 
-        size, drawn = frame.shape[:2], self._drawn
-        if drawn is None or drawn[0] != size:
-            drawn = self._drawn = size, _to_keep(self.masks, *size)
+        wanted, drawn = (frame.shape[:2], tuple(masks)), self._drawn
+        if drawn[0] != wanted:
+            drawn = self._drawn = wanted, _to_keep(list(wanted[1]), *wanted[0])
         return cv2.bitwise_and(frame, frame, mask=drawn[1])
 
 
 def apply_masks(frame, masks: list[Zone]):
     """`Blackout` for a single frame."""
-    return Blackout(masks)(frame)
+    return Blackout()(frame, masks)
