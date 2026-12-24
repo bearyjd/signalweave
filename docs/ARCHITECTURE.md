@@ -207,6 +207,9 @@ widen collection beyond what the node's owner set up on the node:
 **Widened by ADR-0031** (experimental, only for a node whose installer asked for it): a command may also choose, by name,
 between settings that were prepared on the node.
 
+**Widened by ADR-0037** (experimental, only for a node installed with `--remote-updates`): a command may also name the version of the
+software that the node changes to, out of those that are already on it.
+
 **Cost of reversing.** Low for the code (delete the key files); the protocol is versioned (`v`).
 **Residual risk.** Whoever holds an admin session can turn provisioned sensors on or off. The key per node
 is shared with core, so a compromise of core can sign commands. A stolen node password can publish a false
@@ -1672,3 +1675,42 @@ the second, would narrow that down. If less is kept than the days asked for (90 
 that moves by the second. The address in the log can be a gateway's. Revoking on the command line is not audited.
 
 **Cost of reversing.** Low: drop the module, the card and the two tables. Tools that use tokens then stop.
+
+### ADR-0037: A node changes to a version that is already on it, and comes back by itself
+Built (2026-12-24), experimental, off by default. **Widens ADR-0010**, so the owner should agree before it is merged. Tested with a stand-in for
+systemd; **never run on a Raspberry Pi**.
+
+**Context.** A new version of a node, and the way back, needed a terminal (ROADMAP.md, item 3). A node that does not come back after an update
+is out of reach for the dashboard, so the change has to undo itself.
+
+**Decision.**
+1. *Off unless the node was installed with `--remote-updates`*, which needs its command key. It stays on until `--no-remote-updates`. Without it the
+   node reports no version, takes no such command, and has no second unit.
+2. *Nothing is downloaded.* A person brings a version from a terminal (`--stage-only`) and it is only stored. The dashboard can name that one or the one
+   before. A command is `{"release": {"from", "to"}}`, alone, each `src-` and 12 hex digits of a checksum. It names both ends, so one that comes late, or
+   twice, does nothing.
+3. *A second user unit carries it out*, `signalweave-switch-<node>`: the node cannot replace itself. The node writes `switch.json` and starts
+   that unit, which runs a copy of the working version's own installer. The main unit is unchanged to the byte. The unit has the rights the node's
+   account has already, and it runs at each start of the machine to finish what was cut off.
+4. *Each step is written to the disk before it begins*: `asked`, `trying`, `delivered`, `done`, or `returning`, `went_back`. After a kill it goes on from there. A
+   version that is interrupted twice is given up. The link `current` is replaced in one step and always leads to a complete version.
+5. *A version is good once the server has confirmed an event that this version made*, within five minutes by the monotonic clock. The queue numbers its events, so
+   "made since the switch" is a higher number. The plan had the time of the confirmation: a Pi without a clock battery can start with a wrong time,
+   and an old confirmation would then have passed for a new one. If the program stops during that time, the old one comes back at once.
+6. *Only between versions that read the same files*: each has a number (`STATE_FORMAT`), raised when a file changes its meaning or an older version would ignore
+   a setting that limits what is collected. Others need the terminal, where a person sees what happens.
+7. *Before anything stops*, the files of both versions are checked against their checksum and the new one checks the `edge.toml`. If that fails, nothing changes.
+8. *Settings.* `edge.toml` is not touched. If the new version did not work, `remote.json` is as before, so that a crash does not make a prepared
+   choice fall back; if a person sent a command meanwhile, that one stays. The record of crashes is cleared at each change, or the node would wait up to
+   five minutes before it starts the other version.
+9. *In the API*: admins only, the password again, audited, and only what the node has reported. A switch that waits is dropped when an "off" goes ahead of
+   it, and is not sent again by itself. "Applied" means that it has begun; how it ended is in the node's next report.
+
+**Rejected.** Switching inside the node's own process: it would have to survive its own end. A change of the main unit (`OnFailure=`): existing installs would differ. Downloading a
+version: it needs a signing key and a source, which is a decision of the owner.
+
+**Limits.** "It delivers" is all that is checked: a version that counts wrongly passes. A node that cannot reach the server for those five minutes goes back
+although nothing is wrong with the version. So does one with so many waiting events that the first new one is not confirmed in time. During the switch nothing is
+collected for some seconds, and longer if the new version does not start. A damaged queue ends the switch.
+
+**Cost of reversing.** Low: `--no-remote-updates` on each node, then drop `software.py`, the switch part of the installer, the event and the card.

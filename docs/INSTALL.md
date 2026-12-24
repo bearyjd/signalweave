@@ -180,6 +180,9 @@ Starting a real sensor asks for your password again.
 - `sensor use` in the terminal always wins: it ends what was chosen in the dashboard.
 - If the node keeps crashing after a choice, it goes back to what was installed and says so.
 
+**Let the dashboard change the version of this node** (experimental: tested in software, not yet on a Raspberry Pi): add
+`--remote-settings --remote-updates` to the install command. See [Update from the dashboard](#update-from-the-dashboard).
+
 ## 5. Real sensors
 
 Change one sensor at a time and look at the dashboard after each. The names are `gps`, `sdr`, `cam` and `wx`:
@@ -338,6 +341,24 @@ The server's upgrade makes a backup first and goes back by itself if the new ver
 waiting events stay, the version before is kept for `rollback`, and older ones are deleted. Running the command twice
 changes nothing, and running it again after it was cut off finishes it.
 
+### Update from the dashboard
+
+Experimental: tested in software, not yet on a Raspberry Pi. **Try it first with a Pi that you can reach.** The new version still comes from a terminal;
+when it starts, and going back, is then a button.
+
+1. Once for each node, install it with `--remote-settings --remote-updates`. It stays on until you install with `--no-remote-updates`.
+2. Bring the new version to the Pi without starting it:
+   `python3 scripts/pi_deploy.py --stage-only --host user@192.168.1.60 --node porch --also garden=user@192.168.1.61`
+   (`--also` for each further node; `--vision` as at the install if they have a camera).
+3. In the dashboard, Admin, **Versions**, press **Switch to**. It asks for your password. The same card has **Go back to** afterwards.
+
+The node stops for some seconds and starts the new version. If the server gets no event from it within five minutes, the node goes back to the version
+before by itself, and the card says why. Settings, zones and waiting events stay. It does the same if the server cannot be reached
+during that time, so update the server first and switch the nodes when it runs.
+
+A version that keeps its files in another way is not offered there: use the command above. So is every version from before this was
+built. `status` and `logs` on the Pi show how the last switch ended; `journalctl --user -u signalweave-switch-porch` has the details.
+
 ### Back up
 
 `server_upkeep.py backup` writes a directory below `backups/` with the events, the accounts and all secrets. Copy it to
@@ -420,7 +441,8 @@ python3 -I current/scripts/pi_install.py status --node porch    # also: logs, se
 |---|---|
 | `edge.toml` | the node's sensors; change it, then restart the service |
 | `spool.db` and the files beside it | events and counters: do not delete them |
-| `releases/`, `current`, `previous` | the installed versions |
+| `releases/`, `current`, `previous`, `staged` | the installed versions: the one that runs, the one before, and one that waits for the dashboard |
+| `updates`, `switch.json`, `switcher.py` | only with `--remote-updates`: that it is on, how far the last switch got, and the installer that carries it out |
 | `mqtt.password`, `command.key` | this node's secrets |
 | `remote.json` | what was changed or chosen from the dashboard |
 | `remote.json.unreadable` | only if that file could not be read once: the node then switched its real sensors off. If only its owner or rights were wrong, stop the service, put them right, rename it back and start the service. What was changed from the dashboard since then is undone, so look at the sensors in Admin afterwards. To start afresh, delete both files |
@@ -435,7 +457,7 @@ python3 scripts/init_secrets.py secrets --revoke porch
 podman restart signalweave_mqtt_1
 ```
 
-The first command stops the service and deletes the node's directory. It refuses while events wait for the server; `--discard`
+The first command stops the service (and the one for switching versions) and deletes the node's directory. It refuses while events wait for the server; `--discard`
 deletes them. The others take the node's login away. Its events stay on the server until their age limit, or until you delete them
 on the dashboard under Admin, Export or delete. **Forget** in the Nodes table takes it off the list.
 

@@ -1085,7 +1085,7 @@
 - [ ] A command just below 16 KB can get too large through the list of its earlier numbers. It is then refused as too large.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
-- [ ] Not built: versions of a node chosen from the dashboard, and the server's own updates (ROADMAP.md, item 3).
+- [ ] Not built: the server's own updates from the dashboard (ROADMAP.md, item 3). Versions of a node: see ADR-0037 below.
 
 ### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
 - [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`
@@ -1094,3 +1094,13 @@
 - [ ] Look at which address the audit log gets behind rootless podman. If it is always the gateway's, the limit of 5 addresses says nothing.
 - [ ] The copy button and the box with the new token on a real phone.
 - [ ] Second step at sign-in, the other half of ROADMAP item 8.
+
+### Versions of a node in the dashboard (2026-12-24, branch `feat/node-versions`, experimental, ADR-0037)
+- [x] The dashboard shows the versions of each node installed with `--remote-updates`, switches to the one that was brought there or the one before, and the node
+  comes back by itself if the server gets no event from the new one. Tested with a stand-in for systemd, cut off before every line of the switch, and with
+  a real process that is killed. `pi_deploy.py --stage-only --also node=user@pi` brings a version to several nodes.
+- [ ] **A real run on a Raspberry Pi**: a switch and back; a version that does not start; one that delivers nothing; the plug pulled during each step; the time without data;
+  whether the node may start the second unit from inside its own unit, and whether that unit runs after a reboot. Until then the guide calls it experimental.
+- [ ] Five minutes are a guess: not measured over WiFi, or with a long queue. A node with many waiting events can go back although the version is good.
+- [ ] `STATE_FORMAT` is raised by hand. No test notices that a change of the files needed it.
+- [ ] Not built: a check of anything but "an event arrived"; bringing a version to a node from the dashboard; signed versions.
