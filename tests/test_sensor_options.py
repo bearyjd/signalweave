@@ -1481,7 +1481,44 @@ def test_a_state_that_cannot_be_read_is_kept_beside_the_new_one(tmp_path):
     kept.unlink()
     kept.mkdir()  # it cannot be kept, and the node starts all the same
     path.write_text("{")
-    assert RemoteState(str(path)).unreadable
+    state = RemoteState(str(path))
+    state.save()
+    assert state.unreadable and not RemoteState(str(path)).unreadable
+    assert {p.name for p in tmp_path.iterdir()} == {"s.json", "s.json.unreadable"}
+
+
+def test_a_state_of_somebody_else_is_kept_although_it_cannot_be_linked(tmp_path, monkeypatch):
+    path, kept = tmp_path / "s.json", tmp_path / "s.json.unreadable"
+    kept.write_text("older")
+    path.write_text('{"theirs')
+
+    def refused(*_):
+        raise PermissionError
+    monkeypatch.setattr(os, "link", refused)
+    state = RemoteState(str(path))
+    assert state.unreadable and kept.read_text() == "older" and path.read_text() == '{"theirs'
+    whole = os.replace
+
+    def cut_off(a, b):
+        if str(b) == str(path):
+            raise OSError
+        whole(a, b)
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", cut_off)
+        with pytest.raises(OSError):
+            state.save()
+    assert not path.exists() and kept.read_text() == '{"theirs'
+    again = RemoteState(str(path))  # nothing is there, but that is not "nothing was set"
+    assert again.unreadable
+    for _ in range(2):
+        again.save()
+    assert kept.read_text() == '{"theirs' and not RemoteState(str(path)).unreadable
+
+
+def test_a_link_that_leads_nowhere_is_not_a_node_on_which_nothing_was_set(tmp_path):
+    (tmp_path / "s.json").symlink_to(tmp_path / "gone" / "s.json")
+    assert RemoteState(str(tmp_path / "s.json")).unreadable
+    assert not RemoteState(str(tmp_path / "new.json")).unreadable
 
 
 def test_a_choice_that_is_kept_has_no_runs_to_count(tmp_path):

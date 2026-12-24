@@ -1571,7 +1571,7 @@ enough: an "off" can have been for any sensor. Until somebody has switched such 
 `sensor.health` says `disabled` with the error `StateUnreadable`, also after more restarts, and it stands on the attention list (`state_unreadable`), so an alert can be
 sent. An older core accepts that report, but shows only a sensor that is switched off. The node cannot tell the stop of an ended consent from a person's "off": it ends the item too. The file that could not be
 read is kept as `remote.json.unreadable`, the newest one only. A single entry that is wrong is left out, the rest
-counts. A file that is missing means that nothing was set, as on a new node: whoever deletes it starts what is installed.
+counts. A file that is missing means that nothing was set, as on a new node: whoever deletes it, and the kept one if there is one, starts what is installed.
 
 **A choice together with an "on" of another sensor** is saved as `failed` until that sensor has started. If the start takes the node down, the choice stays, the
 sensor is off, and the answer says that the change was not carried out as a whole.
@@ -1629,7 +1629,7 @@ the extra keys in `remote.json`.
 
 ### ADR-0033: A token for a tool only reads, and every route is shut to it unless it is opened
 
-**Accepted** (2026-12-24), built, experimental: `signalweave_api/tokens.py`, `static/signin.js`. The number 0031 belongs to another branch.
+**Accepted** (2026-12-24), built, experimental: `signalweave_api/tokens.py`, `static/signin.js`.
 
 **Context.** A tool of the site that wants the figures needed a person's password, and with it got all that this person may do.
 

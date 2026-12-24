@@ -7,6 +7,7 @@ accept when a command arrives. A version from before ADR-0031 ignores the choice
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -71,9 +72,17 @@ class RemoteState:
     # real sensors that are off because the state could not be read, and that nobody has switched since
     left_off: list[str] = field(default_factory=list)
     unreadable: bool = False  # there is a file, and what it said is not known
+    _move_aside: bool = field(default=False, repr=False)  # that file has no second name yet
 
     def __post_init__(self) -> None:
-        if not self.path or not Path(self.path).exists():
+        if not self.path:
+            return
+        if not os.path.lexists(self.path):  # a link that leads nowhere is not "nothing was set"
+            # `save` was cut off between its two renames, or a person deleted the new file and not this one
+            self.unreadable = os.path.lexists(self._kept)
+            if self.unreadable:
+                log.warning("the remote settings are gone, and those before could not be read: what was switched off "
+                            "is not known")
             return
         try:
             data = json.loads(Path(self.path).read_text())
@@ -104,12 +113,19 @@ class RemoteState:
     def _put_aside(self) -> None:
         """Keep what could not be read under a second name: perhaps only its owner is wrong, and the next `save` puts a
         new file in its place. It stays where it is until then: with no file at all nothing would seem to be lost."""
-        kept = f"{self.path}.unreadable"
+        new = f"{self._kept}.new"
         try:
-            Path(kept).unlink(missing_ok=True)
-            os.link(self.path, kept)
-        except OSError as exc:
-            log.warning("the file that cannot be read is not kept: %s", type(exc).__name__)
+            Path(new).unlink(missing_ok=True)
+            os.link(self.path, new)
+            os.replace(new, self._kept)
+        except OSError:  # as for a file of somebody else: `save` can still rename it
+            self._move_aside = True
+            with contextlib.suppress(OSError):
+                Path(new).unlink(missing_ok=True)
+
+    @property
+    def _kept(self) -> str:
+        return f"{self.path}.unreadable"
 
     def remember_from(self, clock: int) -> None:
         """Begin to keep the numbers. Of what came before, only the last answer is known."""
@@ -162,6 +178,12 @@ class RemoteState:
                 f.flush()
                 os.fsync(f.fileno())
             os.chmod(tmp, 0o600)
+            if self._move_aside:
+                try:
+                    os.replace(self.path, self._kept)
+                except OSError as exc:
+                    log.warning("the file that cannot be read is not kept: %s", type(exc).__name__)
+                self._move_aside = False
             os.replace(tmp, self.path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)

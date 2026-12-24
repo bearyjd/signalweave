@@ -417,7 +417,7 @@ python3 -I current/scripts/pi_install.py status --node porch    # also: logs, se
 | `releases/`, `current`, `previous` | the installed versions |
 | `mqtt.password`, `command.key` | this node's secrets |
 | `remote.json` | what was changed or chosen from the dashboard |
-| `remote.json.unreadable` | only if that file could not be read once: the node then switched its real sensors off. If only its owner or rights were wrong, stop the service, put them right, rename it back and start the service |
+| `remote.json.unreadable` | only if that file could not be read once: the node then switched its real sensors off. If only its owner or rights were wrong, stop the service, put them right, rename it back and start the service. What was changed from the dashboard since then is undone, so look at the sensors in Admin afterwards. To start afresh, delete both files |
 
 ## 8. Remove it
 

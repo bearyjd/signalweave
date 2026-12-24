@@ -381,7 +381,7 @@ nodes". A command that is not answered within an hour of being sent expires.
   changed for that sensor on the node ends the choice. "An earlier change of this sensor waits for the node's answer": try again when
   that has a result; a node gets its changes one at a time and in order. After a long outage the answer comes only when the node has sent
   the events it stored, which can take minutes. Switching off does not wait for that.
-- **Sign out everywhere**, at the top of each page, ends every session of your account on all devices. An export that is running breaks off.
+- **Sign out everywhere**, at the top of each page, ends every session of your account on all devices. An export that is running breaks off. API tokens go on working: revoke them in Admin.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
 

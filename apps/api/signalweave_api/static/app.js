@@ -1741,7 +1741,7 @@ async function signOut(path, more = "") {
 }
 $("#logout").onclick = () => signOut("/api/logout");
 $("#logouteverywhere").onclick = () => {
-  if (confirm("Sign out on every device, this one included?")) signOut("/api/logout-everywhere", "Signed out on every device.");
+  if (confirm("Sign out on every device, this one included? API tokens go on working: an admin can revoke them in Admin.")) signOut("/api/logout-everywhere", "Signed out on every device.");
 };
 // Both ways to keep data for less time, the days per category and the level, ask first what the next sweep would delete,
 // by its own rule, and send that count back with the confirmation; the server refuses anything else. `what` opens the
