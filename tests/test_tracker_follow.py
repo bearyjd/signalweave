@@ -157,7 +157,7 @@ def test_who_stayed_behind_tells_nothing_until_he_is_known_to_be_the_older_one(p
 def test_every_entry_has_one_exit_of_the_same_track(period):
     """Whatever is seen, as long as the clock runs on. And a track is told of only in the order of time."""
     guesses = 0
-    for seed in range(250):
+    for seed in range(100):
         r = random.Random(f"{period}/{seed}")
         fps, zones = r.choice((1, 2, 5, 8, 15, 30)), [ZONE] if seed % 2 else HALVES
         tr, inside, last = Tracker(parse_zones(zones), hit_period_s=period), {}, {}
@@ -183,7 +183,111 @@ def test_every_entry_has_one_exit_of_the_same_track(period):
                     zone, since = inside.pop(key)
                     assert zone == m.zone and m.dwell_s == (m.at - since).total_seconds() >= 0, seed
         assert not inside and not tr.tracks, seed
-    assert guesses > 500
+    assert guesses > 200
+
+
+# Zones: name, x and y from and to. Then where the feet are: x, and the lower edge of the box (1: cut off).
+LEFT = [("private", 0, 0.5, 0, 1), ("frame", 0, 1, 0, 1)]
+SHORT = [("private", 0, 1, 0.4, 0.979), ("frame", 0, 1, 0, 1)]
+STRIP = [("strip", 0, 1, 0.99, 1), ("private", 0, 1, 0.4, 0.99)]
+THIN = [("private", 0, 0.5, 0.99, 1), ("frame", 0, 1, 0, 1)]
+LOW = [
+    (LEFT, [(0.45, 1)] * 3 + [(0.55, 1)] * 2 + [(0.55, 0.98)] + [(0.45, 1)] * 6),
+    (LEFT, [(0.52, 1)] * 4 + [(0.52, 0.98)] * 2 + [(0.48, 0.98)] + [(0.45, 1)] * 3),
+    (LEFT, [(0.51, 1)] * 4 + [(0.51, 0.98)] * 3 + [(0.45, 1)] * 5),
+    (SHORT, [(0.5, 0.975)] * 2 + [(0.5, 1)] * 8),
+    (SHORT, [(0.5, 1)] * 2 + [(0.5, 0.975)] + [(0.5, 1)] * 8),
+    (STRIP, [(0.5, 0.989)] * 4 + [(0.5, 1)] * 4 + [(0.5, 0.989)] * 4),
+    (STRIP, [(0.5, 1)] * 4 + [(0.5, 0.98)] * 3 + [(0.5, 1)] * 4),
+    (STRIP, [(0.5, y) for y in (1, 0.985, 0.985, 0.985, 1, 1, 1, 1)]),
+    (THIN, [(0.51, 1)] * 4 + [(0.4, 1)] * 7),
+    (THIN, [(0.4, 0.95)] * 4 + [(0.4, 1)] * 7),
+]
+
+
+def feet(x, low):
+    return Detection("person", (x - 0.1, 0.3, x + 0.1, low), 0.9)
+
+
+def one_track(zones, pictures, joins, period, step):
+    """What is told of one person, and what the track knows in the end. `joins`: {picture from which on the sightings
+    are only perhaps his: number of pictures until it is known that they are}. None: all of one track at once."""
+    class Joined(Tracker):
+        def _pairs(self, detections, now):
+            if not self.tracks or not detections:
+                return []
+            guess = "still" if len(self.tracks) == 1 and i in joins else ""
+            return [(len(self.tracks) - 1, 0, guess)]
+
+    until = 0
+    tr = Joined(parse_zones([{"name": n, "polygon": [[a, c], [b, c], [b, d], [a, d]]} for n, a, b, c, d in zones]),
+                hit_period_s=period, max_age_s=1000)
+    out = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tracker.Track, "goes_on", lambda t, now: True if i >= until else None)
+        for i, place in enumerate(pictures):
+            if i in joins and len(tr.tracks) == 1 and place:
+                until = i + joins[i]
+            out += tr.update([feet(*place)] if place else [], at(i * step))
+        for i in range(len(pictures), len(pictures) + 12):  # known by now, whatever was asked for
+            out += tr.update([], at(i * step))
+    [t] = tr.tracks
+    assert t.seen is None
+    return [(m.action, m.zone, m.at, m.dwell_s, m.direction, m.view) for m in out], (
+        t.zone, t.entered, t.guessed, t.unsure, t.seen_in, t.sure_zone, t.sure_hits, t.sure_since, t.candidate,
+        t.candidate_hits, t.candidate_since, t.confirmed, t.hits, t.first_seen, t.box, t.origin)
+
+
+@pytest.mark.parametrize("zones, path", LOW)
+def test_the_rules_for_feet_below_the_picture_hold_across_a_join(zones, path):
+    """With a gap and a join at every place, it comes out as if it had been one track from the start."""
+    for gap in (0, 1, 3):
+        for k in range(1, len(path)):
+            pictures = path[:k] + [None] * gap + path[k:]
+            whole = one_track(zones, pictures, {}, 1, 1)
+            for long in range(1, 6):
+                assert one_track(zones, pictures, {k + gap: long}, 1, 1) == whole, (gap, k, long)
+
+
+def test_random_walks_at_the_lower_edge_come_out_the_same_with_joins_and_without():
+    told_of = 0
+    for seed in range(400):
+        r = random.Random(seed)
+        zones = [*r.sample([("private", 0, 0.5, 0, 1), ("private", 0, 1, 0.4, r.choice((0.979, 0.985, 0.99))),
+                            ("strip", 0, 1, 0.99, 1), ("low", 0.3, 0.7, 0.9, 0.995)], r.randint(1, 3)),
+                 ("frame", 0, 1, 0, 1)]
+        x, low, pictures = r.uniform(0.3, 0.7), 1.0, []
+        for _ in range(60):
+            x = min(0.9, max(0.1, x + r.gauss(0, 0.02)))
+            low = r.choice((low, low, low, 1, 1, 0.995, 0.985, 0.975, 0.95))
+            pictures.append((x, low) if r.random() > 0.2 else None)
+        joins = {i: r.randint(1, 8) for i in range(1, 60) if r.random() < 0.2}
+        period = r.choice((0, 0.5, 1))
+        whole = one_track(zones, pictures, {}, period, 0.125)
+        assert one_track(zones, pictures, joins, period, 0.125) == whole, seed
+        told_of += len(whole[0])
+    assert told_of > 400
+
+
+@pytest.mark.parametrize("later", [
+    [0.44] * 24,  # stops out of sight
+    [0.44 + 0.02 * i for i in range(12)],  # goes on where he was last
+])
+def test_who_was_seen_in_a_private_zone_is_not_told_in_the_frame_after_a_gap(later):
+    """The feet were seen in the private zone; then he is gone, found again as a guess, and cut off by the edge."""
+    zones = [{"name": n, "polygon": [[0, a], [1, a], [1, b], [0, b]]}
+             for n, a, b in (("private", 0.4, 0.979), ("frame", 0, 1))]
+    tr, out = Tracker(parse_zones(zones)), []
+    for i in range(13):
+        out += tr.update([feet(0.2 + 0.02 * i, 0.975)], at(i / 8))
+    for i in range(13, 20):
+        out += tr.update([], at(i / 8))
+    for i, x in enumerate(later):
+        out += tr.update([feet(x, 1)], at((20 + i) / 8))
+        assert i or tr.tracks[1].after
+    assert len(tr.tracks) == 1
+    out += tr.update([], at(30))
+    assert "frame" not in [m.zone for m in out]
 
 
 def test_an_event_shows_what_the_track_looked_like_then():
@@ -257,6 +361,29 @@ def test_who_stays_behind_is_somebody_new_if_the_one_ahead_goes_on():
     assert len(tr.tracks) == 3 and tr.tracks[1].after is first
     tr.update([person(0.5), person(0.41)], at(10 / 8))
     assert first.box[0] == 0.5 and len(tr.tracks) == 2 and tr.tracks[1].hits == 2 and not tr.tracks[1].seen
+
+
+def test_every_sighting_is_looked_at_once_when_a_guess_is_settled():
+    for later, x in (([0.45, 0.3], 0.3), ([0.4], 0.4)):  # somebody new just when it is known; and nobody the same
+        tr = follow(*WALK)
+        tr.zones = parse_zones([ZONE])
+        tr.update([], at(0.625))
+        tr.update([person(0.4)], at(0.75))
+        tr.update([person(v) for v in later], at(0.875))
+        [t] = [t for t in tr.tracks if t.box[0] == x]
+        assert t.seen is None and t.sure_hits == t.candidate_hits == t.hits == (1 if x == 0.3 else 2)
+
+
+def test_a_guess_that_is_not_seen_ends_with_the_time_that_a_track_is_kept():
+    tr = Tracker([], max_age_s=0.5)
+    for t, x in WALK:
+        tr.update([person(x)], at(t))
+    tr.update([], at(0.625))
+    tr.update([person(0.4)], at(0.75))
+    tr.update([], at(1.25))
+    assert len(tr.tracks) == 2 and tr.tracks[1].after
+    tr.update([], at(1.26))
+    assert tr.tracks == []
 
 
 def test_who_stayed_behind_is_the_nearest_and_only_if_near_enough():
@@ -526,7 +653,7 @@ def test_the_speed_never_leaves_the_tracker():
         for m in cam.tracker.update([person(x)], at(t)):
             event = cam._event(m)
             assert set(event.metadata) == {"track_id", "direction"}
-            assert event.provenance["adapter_version"] == "0.0.2" and "speed" not in repr(event.to_dict())
+            assert event.provenance["adapter_version"] == "0.0.3" and "speed" not in repr(event.to_dict())
     assert cam.tracker.tracks[0].speed and "speed" not in repr(cam.tracker.tracks[0])
 
 

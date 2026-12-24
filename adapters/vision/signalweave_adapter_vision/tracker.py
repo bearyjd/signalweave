@@ -9,8 +9,9 @@ from datetime import datetime
 from signalweave_sdk import seconds_since
 
 from .detector import Detection
-from .zones import Zone, near
+from .zones import Zone, near, reaches
 
+LOWEST = 1 - 1e-6  # just above the lower edge of the picture
 AHEAD_S = 1.0  # a box is moved on by its speed for at most this long
 GUESS_S = 1.5  # not seen for longer than this: only the last box counts
 MIN_STEP_S = 0.1  # speed is measured over at least this long: a shaking box in quick pictures looks fast
@@ -62,6 +63,12 @@ class Track:
     candidate_hits: int = 0
     candidate_since: datetime | None = None
     confirmed: bool = False  # has had `min_hits` sightings over at least the minimum span
+    guessed: bool = False  # the feet were not seen in every sighting that led to the zone, nor for long enough since
+    unsure: bool = False  # the feet were cut off in one of the sightings that count for the next zone
+    seen_in: set[str] = field(default_factory=set, repr=False)  # every zone in which the feet were seen
+    sure_zone: str | None = None  # where the feet were seen last, how often in a row, and since when
+    sure_hits: int = 0
+    sure_since: datetime | None = None
     speed: tuple[float, float] | None = field(default=None, repr=False)  # a second; only to pair boxes, never sent
     pace: tuple[float, float] = field(default=(0.0, 0.0), repr=False)  # the same, but slow to follow
     mark: tuple[tuple[float, float, float, float], datetime] | None = field(default=None, repr=False)  # speed since
@@ -114,8 +121,15 @@ class Track:
         return gone[0] * way[0] + gone[1] * way[1] >= square * seconds / 2
 
     @property
+    def cut(self) -> bool:
+        """Whether the lower edge of the picture cuts the box off, so that nobody knows where the feet are."""
+        return self.box[3] >= 1
+
+    @property
     def foot(self) -> tuple[float, float]:
-        return (self.box[0] + self.box[2]) / 2, self.box[3]
+        """The middle of the lower edge of the box, always inside the picture: a box that the picture cuts off ends at
+        exactly 1.0, on the edge itself, which no zone contains."""
+        return (self.box[0] + self.box[2]) / 2, min(self.box[3], LOWEST)
 
 
 @dataclass(frozen=True)
@@ -164,11 +178,19 @@ class Tracker:
         self._looked: datetime | None = None  # the time of the picture before this one
 
     def _zone_of(self, t: Track) -> str | None:
-        hit = next((i for i, z in enumerate(self.zones) if z.contains(*t.foot)), None)
-        current = next((i for i, z in enumerate(self.zones) if z.name == t.zone), None)
-        # the margin never holds a track back from a zone listed earlier (nested or overlapping zones)
-        if (current is not None and (hit is None or hit >= current)
-                and near(self.zones[current], *t.foot, self.margin)):
+        x, y = t.foot
+        if t.cut:  # the feet are somewhere below: any zone that reaches the last bit above the edge may have them
+            hit = next((i for i, z in enumerate(self.zones) if reaches(z, x, y - self.margin, y)), None)
+            if hit is not None and not t.guessed and t.seen_in - {self.zones[hit].name}:
+                hit = None  # the feet were seen in another zone: no guess takes the track out of it
+        else:
+            hit = next((i for i, z in enumerate(self.zones) if z.contains(x, y)), None)
+        # its zone, if the feet are in it or within the margin; several polygons may share the name
+        current = next((i for i, z in enumerate(self.zones)
+                        if z.name == t.zone and near(z, x, y, self.margin)), None)
+        # the margin never holds a track back from a zone listed earlier (nested or overlapping zones). But while the
+        # feet are cut off, a zone in which they were seen holds before all others; a guess gives way as usual.
+        if current is not None and (hit is None or hit >= current or (t.cut and not t.guessed)):
             return t.zone
         return None if hit is None else self.zones[hit].name
 
@@ -176,9 +198,28 @@ class Tracker:
         """Seen `min_hits` times, over at least the minimum span."""
         return t.hits >= self.min_hits and seconds_since(t.last_seen, t.first_seen) >= self.min_span_s
 
+    def _seen_in(self, t: Track, now: datetime) -> str | None:
+        """The zone in which the feet were seen, without a break for as long as a change takes, up to now."""
+        at = None if t.cut else next((z.name for z in self.zones if z.contains(*t.foot)), None)
+        if at is not None:
+            t.seen_in.add(at)
+        if at is None or at != t.sure_zone:
+            t.sure_zone, t.sure_hits, t.sure_since = at, 0, now
+        t.sure_hits += 1
+        steady = t.sure_hits >= self.min_hits and seconds_since(now, t.sure_since) >= self.min_span_s
+        return at if steady else None
+
     def _settled_zone(self, t: Track, now: datetime) -> str | None:
         """The zone to report, after debouncing."""
+        certain = self._seen_in(t, now)
+        t.guessed = t.guessed and certain != t.zone
+        if t.guessed and certain is not None and t.confirmed:  # the margin holds no guess against what was seen
+            t.candidate, t.candidate_hits, t.candidate_since, t.unsure = None, 0, None, False
+            return certain
         seen = self._zone_of(t)
+        # a track born in a zone is already guarded by min_hits: all its sightings count for the first zone
+        first_entry = t.zone is None and t.entered is None and not t.confirmed
+        t.unsure = t.cut or (t.unsure and (first_entry or seen == t.candidate))
         if seen == t.zone:
             t.candidate, t.candidate_hits, t.candidate_since = None, 0, None
             return t.zone
@@ -187,8 +228,7 @@ class Tracker:
         else:
             t.candidate_hits, t.candidate_since = 1, now
         t.candidate = seen
-        # a track born in a zone is already guarded by min_hits
-        first_entry = t.zone is None and t.entered is None and not t.confirmed
+        t.unsure = t.unsure and certain != seen
         steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
         return seen if first_entry or steady else t.zone
 
@@ -279,7 +319,7 @@ class Tracker:
             if zone:
                 t.entered = now
                 out.append(Transition("entered", t, zone, now, None, direction(t.origin, t.foot), view))
-            t.zone = zone
+            t.zone, t.guessed = zone, t.unsure and zone is not None
         t.confirmed = t.confirmed or self._confirmed(t)
         return out
 

@@ -10,6 +10,11 @@ from signalweave_events import Event
 SDK_API_VERSION = "1"
 
 
+class Reason(str):
+    """What is wrong, in the adapter's own words: `raise ConnectionError(Reason("the stream ended"))`. The node logs the
+    text of an error only if it is one of these, because any other can hold a path, an address or a password."""
+
+
 @dataclass(frozen=True)
 class Capabilities:
     event_types: tuple[str, ...]
@@ -80,7 +85,8 @@ class SensorAdapter(abc.ABC):
 
     @abc.abstractmethod
     def poll(self, now: datetime) -> list[Event]:
-        """Return events observed up to `now` (UTC, aware). May raise on hardware faults.
+        """Return events observed up to `now` (UTC, aware). May raise on hardware faults. The log gets the class of the
+        exception, and its text only if that is a `Reason`.
 
         An exception raised after part of the work succeeded may carry those events in a `partial_events`
         attribute: the supervisor records the failure and keeps them (in-process adapters only).

@@ -186,7 +186,8 @@ globalThis.fetch = async (path) => { sent.push(path);
   leaving = true;
   assert.equal(await waits("/api/history"), "SignedOut");
   assert.equal(await waits("/api/logout"), "answered");
-  assert.deepEqual(sent, ["/api/history", "/api/logout"]);
+  assert.equal(await waits("/api/logout-everywhere"), "answered");
+  assert.deepEqual(sent, ["/api/history", "/api/logout", "/api/logout-everywhere"]);
 })().catch((e) => { console.error(e); process.exit(1); });
 """)
 

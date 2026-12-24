@@ -136,7 +136,48 @@ the dashboard and they apply at once, with no approval step on the node.
 `signalweave/v1/<node>/commands` (core may write, only that node may read, per the broker ACL). The node
 checks the signature, applies the change, and answers with a `node.command` event. Core publishes again
 every 30 s until it sees the answer or the command expires (1 h), so a node that is offline or restarting
-still gets it, and the node ignores repeats by sequence number.
+still gets it, and the node ignores repeats by sequence number. Of each node only the oldest unanswered command is
+published; the next one waits until that is answered or has expired, and its own hour begins when it is first sent.
+Otherwise a node that was away could get a later command first and refuse the earlier one as a repeat. At most five
+commands of a node wait.
+
+**An "off" never waits.** A command that only switches sensors off, also the stop of a consent that ended, is published at
+core's next look (every 10 s) and is never one too many. In the same transaction the waiting commands of the node are put in
+order (`_put_in_order`):
+- What a later command switches off is taken out of every older one, before anything is numbered again. So what is left of a
+  mixed command as an "off" cannot go ahead of an older "on" that would then undo it. An older "off" stays, because the later
+  command may be refused as a whole (it names a sensor that the node no longer has) and the stop of a consent is withdrawn when the
+  consent is renewed. It goes only if a person's later "off" lasts at least as long and names nothing that the older one does not,
+  so that the node cannot refuse the one and accept the other.
+- What is left gets new numbers behind the "off", in the order in which it was given, and an audit record that names the old one
+  (`again`). When a command was given and until when it is good do not change, however often this happens.
+- The old rows are closed as `expired` with the reason `replaced` ("Replaced" on the page). It is no state of its own because the
+  released version cannot show one it does not know, and somebody may have to go back to it.
+
+The node refuses the old numbers from then on, so a late copy cannot undo the "off". The same is done when the node has answered a later
+command and not an earlier one (that one was lost), then also without what a later applied command changed. Core sees this from the
+table each time it looks for what to send, not when the answer arrives, so a crash in between leaves nothing out of order, and
+the waiting rows of the version before are settled at the first look. A rule without new numbers would need a node that takes
+commands out of order, which the released one does not. Core refuses to queue or publish a command that is over 16 KB when
+signed (`too_large`): a node drops such a message unread, and what waits behind it would wait for nothing.
+`tests/test_settings_model.py` runs random orders against a real core and node.
+
+**Nothing is carried out twice.** The node may have carried out the command under its old number while the answer is late, and the node or
+its terminal may have decided something else since (a choice was given up, `sensor use`). So a command with a new number lists those that it
+had before (`was`, at most 50; then it runs out), unless it only switches sensors off, which undoes nothing. The node keeps the numbers of the last 200 commands that it
+carried out in `remote.json`. If it did one of those listed, it answers "applied" and does nothing. If it cannot know (its state was lost, or the number is from before
+it kept them), it refuses with `failed`, and a person decides. After a lost state "before" is judged by the node's clock: if that is
+behind, it can take an old number for a new one. When "applied" arrives for an old number, core closes the copy that waits.
+- `was` goes only to a node that has reported choices (ADR-0031), which core keeps as a row of `settings` so that it outlives the events, because the released version refuses a key that it does not know. **For every
+  other node, also one of this version without `[[option]]` blocks, it remains as it was:** an "on" or zones can be carried out a second time when an "off" went ahead of
+  them and the first answer is late. Such a node has no choices to undo, but a sensor that was switched off in between by an ended consent
+  or a person stays off, because core takes it out of what is sent again.
+- If a node had choices and went back to the released version, it refuses such a command, and a person sends it again.
+
+**The answer can be late.** The node's answer leaves with its stored events, in order. After a long outage it comes when
+those have been sent (a review of this change found 302 s for 20,000 events; not tried on a Pi), and until then any other change
+waits. The node has carried out the command by then; only core does not know it yet. The node's word wins over core's own
+guess: "applied" also corrects a command that core had closed as expired, replaced or refused.
 
 **Controls that stay**, because a hijacked admin login or a stolen broker password should not be able to
 widen collection beyond what the node's owner set up on the node:
@@ -155,8 +196,16 @@ widen collection beyond what the node's owner set up on the node:
   area (the tracker gives a track to the first zone that holds it).
 - Bounded: at most 5 unanswered commands per node (100 in all); the API answers 429 beyond that. Expiry is
   judged on the node's wall clock, and an expiry more than 25 h away is refused.
+- An "off" is saved before the sensor is stopped, so a driver that takes the node down with it does not come back. If it cannot
+  be saved (full disk), the sensor goes off at once all the same, but the answer is `rejected` with the reason `failed`, because a
+  restart would undo it; of that command nothing else is done. The node tries to save it again every five minutes. The page then shows the change as refused and the
+  sensor as off. Core sends only the stop of an ended consent again by itself. An "on" is saved after the sensor has started: one that
+  crashes the node must not be started for ever.
 - The node keeps what it applied in `/data/remote.json` and restores it on restart. A disabled adapter is
   reported (`sensor.health` state `disabled`, repeated as a heartbeat), so it does not look like a failure.
+
+**Widened by ADR-0031** (experimental, only for a node whose installer asked for it): a command may also choose, by name,
+between settings that were prepared on the node.
 
 **Cost of reversing.** Low for the code (delete the key files); the protocol is versioned (`v`).
 **Residual risk.** Whoever holds an admin session can turn provisioned sensors on or off. The key per node
@@ -782,8 +831,8 @@ Accepted (2026-12-18, W9). Builds on ADR-0010 and changes none of its controls.
 
 **Per-node results.** The result of a push for a node is what that node answered, shown in fixed words from a
 closed list (`PUSH_RESULTS` in `signalweave_events/commands.py`): applied, refused by the node (with the node's
-own closed reason: invalid_setting, unsupported, expired, failed, or core's: no_key), no answer yet (pending), timed
-out (expired before any answer). No new event key: it is the existing `node.command` answer. A node that
+own closed reason: invalid_setting, unsupported, expired, failed, or core's: no_key, too_large), no answer yet (pending), timed
+out (expired before any answer), replaced (a later "off" went first, ADR-0010). No new event key: it is the existing `node.command` answer. A node that
 did not apply shows through the existing `push_refused` item of the needs-attention list and nothing new: a
 refused command raises it, an expired one raises it only while the node reports settings pushes off. A node that
 is merely offline shows "no answer yet", then "timed out", and raises nothing.
@@ -1303,7 +1352,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
  "losses": [], "rule": "..."}
 ```
 - `state` is `watched`, `partly`, `not_watched` or `unknown`: the one state of the whole period, else `partly`. The three times add up to `length_s`. `until` is never later than now. `now` is null for a period that is over, and `known_from` and `changes_from` are null if the whole period is covered. `gaps` holds the newest 100, newest first; sensors with the same start, end and reason share one, so with several cameras they can overlap. `losses` holds `{node_id, lost, damaged}`.
-- `what` is one of `first_report`, `returned` (it reports again after it was no longer expected), `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`.
+- `what` is one of `first_report`, `returned` (it reports again after it was no longer expected), `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`, `choice` (another prepared camera was chosen, ADR-0031; the answer does not say which, and a viewer is not told; the audit record has the name).
 - `/api/summary` adds `coverage.days` and `coverage.weeks` (by the keys of the counts: state, the times, and `over`: false for one still running), `coverage.zones` (by name) and `coverage.hour_of_week` (7 by 24: `watched_s` and `length_s`). The object covers every figure in that answer that is made from camera events, also stays, visits and occupancy.
 - `arrivals_by_day` keeps its integers. Both run up to today. `incomplete_days` holds the days left out by the rule in 2, and today, also after the last event.
 
@@ -1404,7 +1453,7 @@ A person who stands there and taps can tell, but a list of taps is a list of the
    (`zone_counts`): one track is counted once per zone, and motion is no visit. Each result keeps the number of the rule.
 2. *Not everything is judged.* A pass whose window touches time that is not known to have been watched (ADR-0029) is left
    out, hit or miss. A count without a tap is false only if its whole possible time lies in the check and was watched.
-   There is no result if the zone was redrawn during the check, or was not reported for a part of it, if the camera's software or detector changed during it, or if nothing could be judged and no count was false. Nor
+   There is no result if another camera was chosen for the sensor during the check (ADR-0031), also for a moment, or if its description names another kind of camera. Nor if the zone was redrawn during the check, or was not reported for a part of it, if the camera's software or detector changed during it, or if nothing could be judged and no count was false. Nor
    without a health report on each side of the check, within 10 minutes, that came within 3 seconds of its stamp: otherwise
    the node's clock is wrong, was set during the check, or could not be checked.
 3. *The phone's clock is not used.* Core stamps the start; the page sends the time since then, and core believes it only
@@ -1439,6 +1488,117 @@ not noticed: its reports look like slow ones. Who taps can be wrong; the range c
 **Cost of reversing.** Low: drop the routes, the page part and the settings row. Changing the rule makes older results
 incomparable, so its number must be raised.
 
+### ADR-0031: The dashboard chooses between settings that were prepared on the node
+Built (2026-12-24), experimental, off by default. **Widens ADR-0010**, so the owner should agree before it is merged.
+Tested with synthetic data and stand-ins for real sensors; nothing was tried on a Raspberry Pi or with a device.
+
+**Problem.** To go from a simulated sensor to the real one, a person needs a terminal. The dashboard may only switch a sensor
+on or off, and letting it send an address, a device path or a mask would hand all of ADR-0010's limits to whoever holds
+an admin session.
+
+**Decision.** The person at the node's terminal prepares alternatives: `[[option]]` blocks in `edge.toml`, made by
+`--offer` at the install or `firstrun offer`. The node reports their names and types (`sensor.option`). An admin chooses
+one by name; the command is `{"options": {"<sensor id>": "<name>"}, "real": ["<sensor id>"]}` in the signed command of
+ADR-0010, where `real` lists the sensors for which the choice starts a real one. Two more names
+always mean the same: `installed` is the sensor as its `[[adapter]]` block has it, and `absent`, only if it was offered
+and only in place of a simulated sensor, is no sensor.
+
+**What a stolen admin session, or a hole in the API, could newly do**, on a node with options and a command key:
+- Start a real sensor that was prepared but has never run, a camera above all. Before, it could only start a sensor that
+  the installed settings had. The page and the API ask for the account's password again, so a stolen session alone is not enough.
+  **A hole in the API that lets an attacker queue commands, or a compromised core, goes around that question**: the
+  node cannot know whether a person was asked.
+- Put a simulated sensor in the place of a real one, or go to another prepared camera, without a password. The dashboard then
+  shows SIMULATED or the other choice, and the audit log has who did it, but real counts are missing meanwhile.
+- Learn the names and types of what is prepared (operators and admins see them).
+
+It still cannot send or read an address, a password, a path, a mask, a frequency band or a position; add an option;
+remove a mask; choose for a node without options; or start a sensor that is switched off (that takes the ordinary switch,
+as before). What a person offers is therefore the limit: offer a camera only where an admin may start it at any time.
+
+**Controls.**
+- *Names only.* `validate_settings` is one function for the API, core (when queued and again before signing) and the
+  node. A name is a label of the shape that zone names have, never an address or path, and holds no 12 hex digits in a row, also not with - or _ between them (a MAC, a serial number). A choice comes alone: not with another change
+  of the same sensor.
+- *In order.* A choice is refused (409) while the sensor is being switched on or off, and new zones while a choice waits, or they
+  would be saved for another camera. Core sends a node one command at a time, except that an "off" goes past all that waits and ends
+  a waiting choice of the same sensor (ADR-0010). A choice that was not sent within its time is not started later, also when an "off" went ahead of it.
+  The node sends its answer after the new list, description and zones.
+- *The node decides.* It takes only what it offers. A type outside the closed list, a plugin, the sensor of enrolled
+  devices or another kind of sensor cannot be an option. If one block of a sensor cannot be used, nothing is offered for that sensor;
+  if it is not clear which sensor a block is for, nothing at all. The log says so and repeats no setting.
+- *Masks add up.* Whatever is chosen, also `installed`, a camera has every mask of its `[[adapter]]` block and of all its options, and
+  every zone whose name is in `masked_zones`, also on a node without a command key and if nothing can be offered. **A mask that
+  itself cannot be read is not applied**: an unreadable mask of the installed camera keeps that camera from starting, but one in an option
+  only ends the choices, with a warning in the log, and the installed camera goes on without it. A mask in a block for an unknown
+  sensor counts for no camera.
+- *Off stays off*, also for a sensor whose consent has ended; and a sensor that is absent can still be switched off.
+  Core's maintenance list is not touched by any of this.
+- *The terminal wins.* A choice holds a hash of the installed block and of the option. If either is edited, it lapses at the
+  next start. `sensor use` on a sensor with options also writes a number (`revision`), so that it ends a choice even if
+  the settings are the same as before.
+- *A real sensor needs the password*, also when a revert starts it. Simulated is only what the node calls so and is of a type that begins with `sim-`, or `absent`. What the server took for real
+  is in the command (`real`). Core does not sign it if its newest list says that the choice became real since; without a list, or once the
+  command was sent, it leaves that to the node, which refuses the command if it is not so, for example because the option was edited since the last report. A
+  missing and a wrong password get the same answer, wrong ones count towards the login's limit, and a wrong one is audited.
+- *Sign out everywhere* ends every session of the account, the asking one included, on the server, also when the audit log cannot be written (the
+  server's log then says that the record is missing). A choice whose password is being checked at that moment is not sent, and an export that
+  runs breaks off at its next batch; what has left by then is gone. Any other request that has begun is finished.
+
+**Order on the node.** Check everything, make the new sensor (this opens no device), write the choice and the command's
+number to `remote.json` in one atomic, synced write, stop the old one, start the new one. If the write fails, the command
+is refused and nothing has changed. So a power cut leaves either the old state or the new one, and a command that takes the
+process down is never applied twice. If only the sync of the directory fails, the choice counts as saved, because the new file is in
+place; a power cut may then still bring the old state back.
+
+**Falling back.** A choice is on trial until the sensor has worked for five minutes in one run without a fault. The state holds
+how many runs of the node have begun with it on trial and not ended cleanly; after three such runs the node goes back to what is installed
+and says so. Only runs since the choice count, and only those in which the sensor was not switched off, a clean stop does not, and a run of 30 minutes forgives those before it.
+No clock of the day is used, because that of a Pi can be wrong at boot. The node cannot tell what ended a run, so another fault or
+power cuts in that time also end the trial. A device that is only missing is no crash: the sensor reports a fault, the others go on, and the choice stays.
+
+**The node never puts a real sensor in the place of one that is not real by itself.** Where a real sensor is installed and a person chose a
+simulated one (or none), crashes do not end the choice. If it cannot be had at a start (it cannot be made, or a block in
+`edge.toml` cannot be used), the sensor is switched off and stays so until a person switches it on. Only a person starts the
+real one: by a choice, with the password; by the ordinary switch; or by editing that sensor's blocks at the node, which ends the
+choice ("the terminal wins"). A real choice may fall back to an installed real sensor: that is what the owner of the node set up.
+
+**If the state cannot be read** (`remote.json` is there, but damaged or not readable), every "off" and every choice is lost with it. The node
+then switches off **every sensor that is really one**, with or without options, says so in its log, and they stay off until a person switches them on. Zones,
+masks and simulated sensors are as in `edge.toml`. A sensor that is off by mistake is shown as switched off, and one click ends that; one that runs
+by mistake (a camera that somebody switched off, or the real one in place of the chosen simulated one) is not seen by anybody. Only those with options would not be
+enough: an "off" can have been for any sensor. Until somebody has switched such a sensor on, or off again ("Keep off" in Admin), its
+`sensor.health` says `disabled` with the error `StateUnreadable`, also after more restarts, and it stands on the attention list (`state_unreadable`), so an alert can be
+sent. An older core accepts that report, but shows only a sensor that is switched off. The node cannot tell the stop of an ended consent from a person's "off": it ends the item too. The file that could not be
+read is kept as `remote.json.unreadable`, the newest one only. A single entry that is wrong is left out, the rest
+counts. A file that is missing means that nothing was set, as on a new node: whoever deletes it, and the kept one if there is one, starts what is installed.
+
+**A choice together with an "on" of another sensor** is saved as `failed` until that sensor has started. If the start takes the node down, the choice stays, the
+sensor is off, and the answer says that the change was not carried out as a whole.
+
+**Zones** are kept per choice, because another camera has another view. The state's top-level `zones` stay those of the
+installed one, which is what an older version applies. A command with zones says which choice they were drawn for (`zones_for`; core
+adds it for a sensor that has choices), and the node refuses them if the sensor is something else by then, for example because it gave
+the choice up while they waited. Without `zones_for` they are for what is installed. A revert of zones is refused (409) if the sensor is now something
+else than what they were sent for.
+
+**Revert** goes back to the choice before only if that is known: not if the node's list disagrees with the last choice it applied, as
+between its answer and its list, or after it gave a choice up or it lapsed.
+
+**The log** of the node names the class of an error. Its text is added only if our own code wrote it (`Reason` in the SDK), or, for an
+error of the system, the fixed text for its number.
+
+**Old and new together.** An older node reports no options, so there is no button. An older core refuses the new event type and
+audits each refusal (some per hour and node). A node that goes back to an older version **ignores the choice and starts what is installed,
+perhaps the simulated sensor**; `rollback` says so. Core takes a list for current only if it is as new as the sensor's own description,
+so such a node loses its buttons.
+
+**Not chosen.** *Pushing settings with a check on the node:* a check cannot tell a good address from a bad one. *Approving
+each choice on the node:* that is the terminal again. *A second key for choices:* core would hold it as well.
+
+**Cost of reversing.** Low: take the `[[option]]` blocks out and restart. Older versions ignore the blocks, the event type and
+the extra keys in `remote.json`.
+
 ### ADR-0032: A camera that keeps sending the same picture reports a fault
 
 **Accepted** (2026-12-24), experimental, off by default. Builds on ADR-0018 and ADR-0029 and changes no protocol. Part of item 5 of the roadmap.
@@ -1469,7 +1629,7 @@ incomparable, so its number must be raised.
 
 ### ADR-0033: A token for a tool only reads, and every route is shut to it unless it is opened
 
-**Accepted** (2026-12-24), built, experimental: `signalweave_api/tokens.py`, `static/signin.js`. The number 0031 belongs to another branch.
+**Accepted** (2026-12-24), built, experimental: `signalweave_api/tokens.py`, `static/signin.js`.
 
 **Context.** A tool of the site that wants the figures needed a person's password, and with it got all that this person may do.
 
@@ -1516,7 +1676,7 @@ that moves by the second. The address in the log can be a gateway's. Revoking on
 ### ADR-0036: A track is also looked for where its own speed leads
 
 **Accepted** (2026-12-24, by the owner, who approved it expecting higher zone counts; the falls at busy places below were found after that), built, experimental.
-The numbers 0031, 0034 and 0035 belong to other branches.
+The numbers 0034 and 0035 belong to other branches.
 
 **Context.** The tracker gave a detection to a track only if it overlapped the last box. Somebody who passes sideways is narrow and moves far between two
 pictures: one missed detection ended the track, the pieces were too short to be confirmed, and the person was not counted.
@@ -1528,12 +1688,14 @@ pictures: one missed detection ended the track, the pieces were too short to be 
 3. The box is moved on by at most 1 s, and only for a track that was seen in the last 1.5 s. After that only the last box counts, for 5 s in all, as before.
 4. *A guess is checked.* If only the moved box fits, or somebody without a track is nearer to the last box, the detection ahead starts a track of its own that is not reported yet. It
    becomes the old one if it goes on at least half as fast, the same way (judged once a quarter of a box is due). Otherwise, or after 1.5 s, it is somebody else, and whoever stayed at the last
-   box is the old one. Meanwhile the old track takes no other box. Once a guess is settled, its sightings count for the old track with their own times, as if that had been known at once.
+   box is the old one. Meanwhile the old track takes no other box. Nothing is told of a track that may be another one's. Once that
+   is settled, its sightings are gone through one by one on the track they belong to, each with its own time and box, as if that had been known at once: also for the rules about feet
+   below the picture, so a private zone in which either piece was seen stays private.
 5. *At a door that is reached sideways.* A track that moved by more than 0.25 of its box a second (taken over about 2 s, so that swaying is not walking), and was missing from the pictures for
    0.7 s, does not simply go on at its last box: that is a guess too, and any track that is in view goes first. Who moves back by a quarter of a box within a second is somebody else;
    everybody else there is the same one.
 6. Speed is held in memory with the track and goes with it. It is in no event, log, file or preview. No new identity: one camera, one visit, nothing about looks.
-7. The camera's `adapter_version` is 0.0.2. So the dashboard says that the software of the camera changed and that "Counts before and after may differ." A count check during the change has no result, and
+7. The camera's `adapter_version` is 0.0.3. So the dashboard says that the software of the camera changed and that "Counts before and after may differ." A count check during the change has no result, and
    an older one says that it is about the old software (ADR-0030). Raise the version again with every change that moves counts.
 
 **Tried, with made-up tracks only** (`scripts/tracker_cases.py`, 100 runs each with fixed seeds; "easy": boxes shake by 2% and 5% are missing, "hard": 5% and 15%).
@@ -1546,7 +1708,7 @@ Mean of clean runs in 100, before / rules 1 to 3 only / now:
 | 10 written later; the limits in 5 were then changed because of one of them | 25 / 46 / 69 | 18 / 41 / 63 | 16 / 37 / 60 | 13 / 34 / 51 |
 | 4 written after that | 33 / 46 / 44 | 20 / 47 / 48 | 21 / 43 / 43 | 18 / 44 / 43 |
 | 4 after the second review; the 2 s in rule 5 were chosen with one of them | 63 / 65 / 68 | 54 / 59 / 62 | 55 / 56 / 58 | 45 / 49 / 51 |
-| 4 written last, nothing changed after them | 65 / 75 / 68 | 51 / 72 / 66 | 50 / 69 / 60 | 30 / 60 / 50 |
+| 4 written last, nothing changed after them | 65 / 75 / 68 | 52 / 72 / 66 | 50 / 69 / 60 | 30 / 60 / 50 |
 
 So where the cases had no part in the choice, rules 4 and 5 do not raise the share of clean runs over rules 1 to 3 alone, and in the last row they lower it (by the one case "in and out again" below).
 What they do is miss fewer people (last row, 8 a second, easy: 29 against 2 in 100 runs) and count more twice (2 against 28). At 2 a second it is 18 / 25 / 27 (easy), at 1 a second about 10
@@ -1562,8 +1724,8 @@ Single cases at 8 a second, before / now:
 | Two side by side, one almost covered | 0 / 9 | 0 / 28 | 155 / 60 | 0 / 0 |
 | One close behind another | 40 / 99 | 5 / 99 | 73 / 0 | 6 / 0 |
 | One stops, the other goes on | 7 / 100 | 1 / 89 | 74 / 1 | 1 / 0 |
-| One turns back into the one behind | 3 / 26 | 4 / 19 | 14 / 33 | 41 / 4 |
-| Six people, both ways | 0 / 58 | 0 / 19 | 0 / 18 | 316 / 25 |
+| One turns back into the one behind | 3 / 27 | 4 / 22 | 14 / 36 | 41 / 5 |
+| Six people, both ways | 0 / 58 | 0 / 19 | 0 / 18 | 316 / 27 |
 | Through two zones that touch, two people | 0 / 84 | 2 / 63 | 155 / 66 | 2 / 0 |
 | Hidden for 1 s | 4 / 100 | 15 / 95 | 0 / 0 | 85 / 5 |
 | Hidden for 3 s | 5 / 5 | 12 / 12 | 0 / 0 | 88 / 88 |
@@ -1571,7 +1733,7 @@ Single cases at 8 a second, before / now:
 | Walks on for 0.4 s, stops, hidden for 1.4 to 2.9 s | 11 / 8 | 29 / 11 | 0 / 0 | 71 / 89 |
 | The detector fails in bursts | 66 / 92 | 46 / 90 | 51 / 10 | 3 / 0 |
 | Stands and sways, the detector fails in bursts | 94 / 92 | 82 / 83 | 0 / 0 | 19 / 20 |
-| Paces to and fro, the detector fails in bursts | 5 / 7 | 2 / 5 | 0 / 0 | 304 / 286 |
+| Paces to and fro, the detector fails in bursts | 5 / 7 | 2 / 5 | 0 / 0 | 304 / 283 |
 | One in at a door, another out the same way, 2.5 s | 0 / 98 | 0 / 94 | 99 / 7 | 0 / 0 |
 | One in, another on in the same direction | 2 / 2 | 0 / 1 | 108 / 103 | 0 / 0 |
 | In and out by a slanting way | 1 / 1 | 6 / 6 | 93 / 94 | 0 / 0 |
@@ -1586,9 +1748,9 @@ Single cases at 8 a second, before / now:
 | | 8 a second, easy | 8, hard | 5, easy | 5, hard |
 |---|---|---|---|---|
 | One alone, across in 2.5 s | 40 / 99 | 10 / 85 | 0 / 1 | 0 / 4 |
-| 4 people a minute | 100 / 98 | 99 / 99 | 106 / 81 | 111 / 86 |
-| 12 people a minute | 101 / 93 | 133 / 93 | 156 / 92 | 176 / 99 |
-| 30 people a minute | 113 / 85 | 135 / 90 | 158 / 113 | 162 / 121 |
+| 4 people a minute | 100 / 98 | 99 / 100 | 106 / 81 | 111 / 86 |
+| 12 people a minute | 101 / 93 | 134 / 94 | 156 / 92 | 176 / 99 |
+| 30 people a minute | 113 / 86 | 135 / 90 | 158 / 113 | 162 / 121 |
 
 Up where people pass quickly and alone. Down where several are in view: broken tracks were counted twice there, and that often hid those who were missed. With rules 1 to 3 only
 it was 58 to 104 at 30 a minute.
@@ -1600,10 +1762,10 @@ it was 58 to 104 at 30 a minute.
   hidden for 2 s and walks on: an independent simulation found clean 36 / 10, the case here 47 / 40 at worst (3 s, 5 a second, hard). Who stops just as he is hidden loses less (93 / 81 at worst).
 - *Who stands, and walks off while he is hidden:* clean 73 / 60 and 68 / 60 at 5 a second; no change at 8.
 - *Another who appears further on, going the same way as fast,* is taken for the one who left (missed 51 / 106 at 8, 103 / 133 at 5 a second, hard).
-- *One who turns back into another* (missed 35 / 51 at 5 a second, hard) and *six people both ways* (missed 0 / 15 to 0 / 19, but double 316 / 25 and more).
-- *Two who disappear behind a pillar* are counted twice more often (9 / 27) at 8 a second, easy. *Two in and one out* at 5 a second, hard: missed 15 / 58, double 58 / 0.
+- *One who turns back into another* (missed 35 / 51 at 5 a second, hard) and *six people both ways* (missed 0 / 15 to 0 / 18, but double 316 / 27 and more).
+- *Two who disappear behind a pillar* are counted twice more often (9 / 27) at 8 a second, easy. *Two in and one out* at 5 a second, hard: missed 15 / 57, double 58 / 0.
 - *A false box that flickers beside the path* is counted more often as a person of its own (81 / 96), because the walker's track no longer takes it over.
-- *Pacing* with a detector that fails in bursts is about as before (237 / 244 easy, 304 / 286 hard, counts too many for 100 people).
+- *Pacing* with a detector that fails in bursts is about as before (237 / 243 easy, 304 / 283 hard, counts too many for 100 people).
 - After a guess an entry is told up to 1.5 s later than before, with the right time in it.
 - With 50 in view the tracker took about 7 ms a picture instead of 4 ms (median, very busy development machine, not a Raspberry Pi).
 

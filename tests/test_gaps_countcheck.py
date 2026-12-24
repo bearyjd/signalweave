@@ -179,7 +179,7 @@ def test_nor_does_a_result_that_cannot_be_read(site, key, value):
     assert json.loads(row(site)) == []
 
 
-@pytest.mark.parametrize("reason", ["clock", "not_watched", "redrawn", "software", "deleted", "no_report"])
+@pytest.mark.parametrize("reason", countcheck.REASONS)
 def test_every_reason_is_known(site, reason):
     tally(site, [100])
     report(site)

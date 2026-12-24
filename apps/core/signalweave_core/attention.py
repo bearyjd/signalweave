@@ -141,7 +141,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.privacy import ATTENTION_CAUSES, ATTENTION_SEVERITIES, conforming, redact
+from signalweave_events.privacy import ATTENTION_CAUSES, ATTENTION_SEVERITIES, STATE_UNREADABLE, conforming, redact
 from signalweave_sdk import seconds_since
 
 from . import cameras
@@ -169,6 +169,9 @@ TEXT: dict[str, tuple[str, str, str]] = {
     "picture_frozen": ("error", "This camera keeps sending the same picture.",
                        "Unplug the camera and plug it in again, or restart it if it is on the network; then restart "
                        "the edge service if it stays."),
+    "state_unreadable": ("error", "The node could not read its saved settings, so it switched this sensor off.",
+                         "In Admin, under Sensors and their adapters, press Enable to switch it on again, or Keep off "
+                         "if it is to stay off. Then check its zones and what is chosen for it: they are lost too."),
     "degraded": ("warning", "This sensor is failing some of its readings.",
                  "Wait a few minutes; if it stays, check its device and cabling."),
     "no_data": ("warning", "This sensor has gone quiet.",
@@ -233,6 +236,7 @@ WITNESS_KEY = "attention_witness"  # row of `settings`: issue id -> what had arr
 SILENCE = frozenset({"node_offline", "no_data", "ingest_silent"})  # derived from silence: only a report ends them
 NEEDS_REPORT = SILENCE | {"node_conflict"}  # (rule 2) the causes `_plan` never moves towards clearing by absence
 
+CLOSED = "state!='pending' AND COALESCE(reason, '')!='replaced'"  # a replaced command was not the node's to answer
 # The fix step of a push_refused item by the reason the command was refused (node.command reasons and core's own).
 # A reason that is not here, or none (a command that ran out of time with remote settings off), gets TEXT's step.
 PUSH_FIX: dict[str, str] = {
@@ -242,6 +246,7 @@ PUSH_FIX: dict[str, str] = {
                    + DOC + ".",
     "expired": "Set the node's clock (enable time synchronisation), then send the change again.",
     "failed": "Read the edge service's log on the node once for the error, then send the change again.",
+    "too_large": "Send the change in parts, one camera at a time, or with fewer points.",
     "no_key": "Give core the node's command key, as described in " + DOC + ", then send the change again.",
 }
 
@@ -318,6 +323,10 @@ def without_node_times(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     when a `node.status` or a settings change arrived, which is for operators. That of a sensor's item comes from its
     own health reports."""
     return [{**g, "issues": [i if i["sensor"] else {**i, "first_seen": None} for i in g["issues"]]} for g in groups]
+
+
+def _left_off(says: dict) -> bool:
+    return (says.get("state"), says.get("error")) == ("disabled", STATE_UNREADABLE)
 
 
 def _health_cause(state: str, error: str | None) -> str:
@@ -412,7 +421,8 @@ class Attention:
             (body,) = self.db.execute(
                 "SELECT body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
                 "ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
-            if conforming("sensor.health", json.loads(body).get("metadata", {})).get("state") in ("failed", "degraded"):
+            says = conforming("sensor.health", json.loads(body).get("metadata", {}))
+            if says.get("state") in ("failed", "degraded") or _left_off(says):
                 out.setdefault(node, set()).add(sensor)
         return out
 
@@ -561,8 +571,9 @@ class Attention:
                 "SELECT id, at FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
             keep(f"audit:{rid}", at)
         for node, seq, issued in self.db.execute(
-                "SELECT node_id, seq, issued FROM node_commands c WHERE state!='pending' AND seq=("
-                "SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id AND state!='pending')"):
+                f"SELECT node_id, seq, issued FROM node_commands c WHERE {CLOSED} "
+                "AND seq=(SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id "
+                f"AND {CLOSED})"):
             keep(f"cmd:{node}:{seq}", issued)
         if new != old:
             with self.db:
@@ -793,6 +804,12 @@ class Attention:
             since, bad_s = self._episode(run, now, gap)
             return [Condition(node, sensor, cause, since, bad_s)]
         seen = self._seen(latest, gap)
+        if _left_off(latest.meta):  # until a person switched it: the node says it with each report
+            for report in run:
+                if not _left_off(report.meta):
+                    break
+                seen = self._seen(report, gap)
+            return [Condition(node, sensor, "state_unreadable", seen)]
         if state != "disabled" and _age(now, seen) > self.th.stale_after_s:  # a heartbeat that stopped
             return [Condition(node, sensor, "no_data", seen + timedelta(seconds=self.th.stale_after_s),
                               witness=self._mark(latest))]
@@ -820,7 +837,7 @@ class Attention:
 
     def _push_conditions(self, node: str, meta: dict, now: datetime) -> list[Condition]:
         # the newest command is the highest `seq` (it rises with every command), not the latest `issued`
-        row = self.db.execute("SELECT state, seq FROM node_commands WHERE node_id=? AND state!='pending' "
+        row = self.db.execute(f"SELECT state, seq FROM node_commands WHERE node_id=? AND {CLOSED} "
                               "ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
         if not row:
             return []

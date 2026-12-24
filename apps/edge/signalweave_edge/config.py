@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from signalweave_sdk import Capabilities, SensorAdapter
+from signalweave_sdk import Capabilities, Reason, SensorAdapter
 
 
 def _registry() -> dict[str, type[SensorAdapter]]:
@@ -46,6 +46,7 @@ class EdgeConfig:
     adapters: list[dict[str, Any]] = field(default_factory=lambda: [
         {"type": t, "id": s} for t, s in
         (("sim-gps", "gps"), ("sim-sdr", "sdr"), ("sim-vision", "cam"), ("sim-weather", "wx"))])
+    options: list[Any] = field(default_factory=list)  # `[[option]]` blocks (ADR-0031), read by options.py
 
 
 def load(path: str | None, env: dict[str, str]) -> EdgeConfig:
@@ -61,6 +62,7 @@ def load(path: str | None, env: dict[str, str]) -> EdgeConfig:
         cfg.profile = privacy.get("profile", cfg.profile)
         cfg.masked_zones = tuple(privacy.get("masked_zones", cfg.masked_zones))
         cfg.adapters = data.get("adapter", cfg.adapters)
+        cfg.options = data.get("option", cfg.options)
     cfg.node_id = env.get("SW_NODE_ID", cfg.node_id)
     cfg.sim_speed = float(env.get("SW_SIM_SPEED", cfg.sim_speed))
     if cfg.clock not in ("sim", "real") or cfg.profile not in ("production", "lab"):
@@ -91,27 +93,33 @@ class UnusableAdapter(SensorAdapter):
     def capabilities(self) -> Capabilities:
         if self._no_camera:  # else core would take it for a camera that may have failed, and count nothing
             return Capabilities((), 0)
-        raise self._error(self._why)
+        raise self._error(Reason(self._why))
 
     def poll(self, now: datetime) -> list:
-        raise self._error(self._why)
+        raise self._error(Reason(self._why))
+
+
+def make_adapter(node_id: str, spec: dict[str, Any], instance: int = 0) -> SensorAdapter:
+    """One adapter from its block. Raises if it cannot be made. Opens no device."""
+    settings = {k: v for k, v in spec.items() if k not in ("type", "id", "revision")}  # `revision`: firstrun.use
+    registry, kind = _registry(), spec["type"]
+    if kind not in registry:
+        raise ValueError(f"unknown adapter type {kind!r}")
+    if instance and kind.startswith("sim-"):
+        settings["id_salt"] = str(instance)
+    return registry[kind](f"{node_id}-{spec['id']}", node_id, settings)
 
 
 def build_adapters(cfg: EdgeConfig, instance: int = 0, *, strict: bool = True) -> list[SensorAdapter]:
     """`instance`: this install's number (ADR-0016). Simulated adapters put it in their event ids. `strict`: raise if a
     sensor cannot be made, to check a configuration; a node that starts takes an UnusableAdapter for it instead."""
-    registry, out = _registry(), []
+    out = []
     for spec in cfg.adapters:
-        spec = dict(spec)
-        kind, sid = spec.pop("type"), spec.pop("id")
+        kind, sid = spec["type"], spec["id"]
         if sid == "supervisor":  # "<node>-supervisor" is how the server knows the node's own reports
             raise ValueError("adapter id 'supervisor' is reserved")
-        if instance and str(kind).startswith("sim-"):
-            spec["id_salt"] = str(instance)
         try:
-            if kind not in registry:
-                raise ValueError(f"unknown adapter type {kind!r}")
-            out.append(registry[kind](f"{cfg.node_id}-{sid}", cfg.node_id, spec))
+            out.append(make_adapter(cfg.node_id, spec, instance))
         except Exception as exc:  # noqa: BLE001 - one adapter must never keep the others from starting
             if strict:
                 raise

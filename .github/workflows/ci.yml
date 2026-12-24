@@ -11,7 +11,7 @@ concurrency:   # a newer push replaces the running one, except on main
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60  # 17 to 30 minutes, by the machine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
@@ -23,6 +23,7 @@ jobs:
       - run: node --check apps/api/signalweave_api/static/alerts.js
       - run: node --check apps/api/signalweave_api/static/places.js
       - run: node --check apps/api/signalweave_api/static/names.js
+      - run: node --check apps/api/signalweave_api/static/options.js
       - run: python3 scripts/check_hashes.py
   dependencies:
     runs-on: ubuntu-latest

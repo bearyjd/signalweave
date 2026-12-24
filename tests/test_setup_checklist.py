@@ -421,3 +421,54 @@ def test_the_last_simulated_sensor_of_a_node_is_not_removed_alone(core):
     step = got(core)[1]
     assert step["step"] == "simulated_data"
     assert step["command"] == "python3 scripts/pi_deploy.py sensor list --node porch --host user@pi"
+
+
+# -- choices that a node offers (ADR-0031) -------------------------------------------------------------
+def offer(core, sensor, *choices, at=NOW, synthetic=True, fallback=None):
+    for name, adapter in choices:
+        put(core, f"porch-{sensor}", "sensor.option", {"option": name, "adapter": adapter,
+            "synthetic": adapter is None or adapter.startswith("sim-"), "chosen": name == choices[0][0],
+            "fallback": name == fallback}, at=at, synthetic=synthetic)
+
+
+def simulated_node(core):
+    for sensor, adapter in (("gps", "sim-gps"), ("cam", "sim-vision"), ("wx", "sim-weather")):
+        describe(core, sensor, adapter, synthetic=True, vision_events=sensor == "cam")
+        put(core, f"porch-{sensor}", "sensor.health", {"state": "ok"}, synthetic=True)
+
+
+def test_the_button_is_there_only_where_the_node_offers_the_choice(core):
+    simulated_node(core)
+    _, step, _ = got(core)
+    assert step["choose"] is None and step["command"].startswith("python3 scripts/pi_deploy.py sensor use cam camera")
+    offer(core, "wx", ("installed", "sim-weather"), ("absent", None))
+    assert got(core)[1]["command"] == step["command"]  # that there is no weather sensor makes no sensor real
+    offer(core, "gps", ("installed", "sim-gps"), ("roof", "gpsd"), ("other", "sim-gps"))
+    _, step, _ = got(core)
+    assert step["step"] == "real_sensor" and step["command"] is None and "gps" in step["text"]
+    assert step["choose"] == {"node_id": "porch", "sensor_id": "porch-gps", "options": ["roof"]}
+    core.queue_command("porch", {"options": {"porch-gps": "roof"}}, NOW, "ann")
+    _, step, _ = got(core)
+    assert step["choose"] is None and step["command"] is None and "waits for porch" in step["text"]
+
+
+def test_a_choice_that_was_given_up_is_offered_with_a_word_of_warning(core):
+    simulated_node(core)
+    offer(core, "cam", ("installed", "sim-vision"), ("front", "camera"), fallback="front")
+    _, step, _ = got(core)
+    assert step["choose"]["options"] == ["front"] and "kept crashing" in step["text"]
+
+
+def test_the_last_step_ends_the_simulated_sensors_by_name_too(core):
+    simulated_node(core)
+    later = NOW + timedelta(minutes=1)
+    camera(core, at=later)
+    zones(core, at=later)
+    now = walk(core, at=later)
+    ps.set_retention_level(core, "standard", now, "ann")
+    offer(core, "wx", ("installed", "sim-weather"), ("absent", None))
+    _, step, _ = got(core, now)
+    assert step["step"] == "simulated_data" and step["choose"]["options"] == ["absent"]
+    offer(core, "wx", ("absent", None), ("installed", "sim-weather"), at=later)
+    _, step, _ = got(core, now)  # done with that one; the GPS offers nothing, so the terminal it is
+    assert step["choose"] is None and "sensor use gps gpsd" in step["command"]

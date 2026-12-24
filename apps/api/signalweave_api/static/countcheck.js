@@ -12,6 +12,7 @@ const COUNT_VOID = {
   not_watched: "the camera is not known to have been watching",
   redrawn: "the zone was changed during the check",
   software: "the camera's software or detector changed during the check",
+  other_camera: "another camera was chosen for this sensor during the check",
   deleted: "the camera's reports of that time were deleted",
   no_report: "no later report of the camera arrived within a day" };
 const COUNT_LIMITS = "One place, one time, one person's tally. It does not say how the camera does at night, in rain or elsewhere.";
@@ -125,7 +126,7 @@ async function loadCounts() {
 // ---- tapping -----------------------------------------------------------------------------------------------------
 const CONTACT_MS = 5000, COUNT_ANSWER_MS = 4000, MOST_MS = 3600000;
 let tally = null;  // from the press of Start until the end: {id, zero, taps, ...}
-const countHides = (path = "") => !!tally?.page && path !== "/api/logout" && !path.startsWith("/api/countchecks");
+const countHides = (path = "") => !!tally?.page && !path.startsWith("/api/logout") && !path.startsWith("/api/countchecks");
 let countWaits = [];
 const countOver = async (path) => { while (countHides(path)) await new Promise((go) => countWaits.push(go)); };
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));

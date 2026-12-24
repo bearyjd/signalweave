@@ -59,7 +59,7 @@ from typing import Any
 from signalweave_events import Event, validate_event
 
 from . import manifest as manifests
-from .adapter import SDK_API_VERSION, Capabilities, SensorAdapter
+from .adapter import SDK_API_VERSION, Capabilities, Reason, SensorAdapter
 from .sandbox import CONTAINER_LAYERS, KNOWN_LAYERS, LAYERS, SUPERVISOR_LAYERS
 
 log = logging.getLogger("signalweave.plugin")
@@ -71,6 +71,7 @@ INBOX_MAX = 4  # lines (raw, unparsed) waiting for the next poll; the protocol n
 _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}([-+][0-9A-Za-z.]{1,12})?")
 CPU_SAMPLE_S = 5.0
+_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
 NOT_ACCEPTING = "the plugin process is not accepting requests"
 CPU_FAULT = "the plugin used more CPU than it is allowed"
 BACKENDS = ("process", "container")
@@ -305,7 +306,7 @@ class IsolatedAdapter(SensorAdapter):
 
     def poll(self, now: datetime) -> list[Event]:
         if self._refusal:
-            raise RuntimeError(self._refusal)
+            raise RuntimeError(Reason(self._refusal))
         self._pump()
         exited = self._proc is not None and self._exited(self._proc)
         if self._proc is not None and (exited or time.monotonic() - self._cpu_sampled >= self._cpu_sample_s):
@@ -316,7 +317,7 @@ class IsolatedAdapter(SensorAdapter):
             self._cpu.reset(mono)
             self._cpu_over, self._fault, self._events = False, None, []
             self._last_spawn = mono  # wait the whole restart delay from the kill, not from the start
-            raise RuntimeError(CPU_FAULT)
+            raise RuntimeError(Reason(CPU_FAULT))
         if self._state != "idle" and (proc := self._proc) is not None and exited:
             self._kill()  # kills what is left of its group, then reaps it
             if self._fault in (None, NOT_ACCEPTING):  # a failed request says less than the exit
@@ -326,7 +327,7 @@ class IsolatedAdapter(SensorAdapter):
             self._kill()
             if self._latch:  # a plugin that failed a sandbox check is not started again until the edge is
                 self._refusal = fault
-            raise RuntimeError(fault)
+            raise RuntimeError(Reason(fault))
         mono = time.monotonic()
         if self._state == "idle":
             if self._last_spawn is None or mono - self._last_spawn >= self.restart_after_s:
@@ -336,7 +337,7 @@ class IsolatedAdapter(SensorAdapter):
         if self._state == "starting":
             if mono - self._since > self.start_timeout_s:
                 self._kill()
-                raise TimeoutError("the plugin did not finish starting in time")
+                raise TimeoutError(Reason("the plugin did not finish starting in time"))
             return []
         if self._pending is None:
             self._seq += 1
@@ -344,7 +345,7 @@ class IsolatedAdapter(SensorAdapter):
             self._write({"op": "poll", "req": self._seq, "now": now.isoformat()})
         elif mono - self._since > self.poll_timeout_s:
             self._kill()
-            raise TimeoutError("the plugin did not answer a poll in time")
+            raise TimeoutError(Reason("the plugin did not answer a poll in time"))
         out, self._events = self._events, []
         return out
 
@@ -385,7 +386,8 @@ class IsolatedAdapter(SensorAdapter):
         try:
             cwd = os.path.realpath(os.getcwd())  # `python -m` puts it first on sys.path; it is not what imports need
         except FileNotFoundError:
-            raise RuntimeError("the launch directory was deleted; restart the edge from one that exists") from None
+            raise RuntimeError(Reason("the launch directory was deleted; restart the edge from one that exists")
+                               ) from None
         self._last_spawn = self._since = self._cpu_sampled = time.monotonic()
         self._cpu.new_process()
         if self.backend == "container":
@@ -589,7 +591,8 @@ class IsolatedAdapter(SensorAdapter):
             return
         if not msg.get("ok"):
             self.sandbox_report = msg.get("sandbox") or self.sandbox_report
-            self._fault = self._fault or f"the plugin failed: {str(msg.get('error', 'unknown'))[:40]}"
+            said = str(msg.get("error"))  # the class of its exception; what is no class name is not repeated
+            self._fault = self._fault or f"the plugin failed: {said if _CLASS.fullmatch(said) else 'unknown'}"
             self._latch = self._latch or msg.get("error") == "sandbox"  # the child could not apply a required layer
             return
         if self._state == "starting" and "capabilities" in msg:
