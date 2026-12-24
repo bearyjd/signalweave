@@ -17,7 +17,9 @@ A change is one of (the way scripts/attention_mutants.py does it, but found in t
   minmax  min <-> max (widen or narrow a clamp)           swap    exchange two neighbouring calls or `with` blocks
 Each mutant is applied to a COPY of the tree (one copy per worker, under a temporary directory; the checkout is never
 written), the target's own test files are run with `-x`, and the copy is put back. A mutant that makes the test run
-time out counts as killed. Only tests run: no network, nothing outside the temporary directory is read or written.
+time out counts as killed, because one that never ends does. It is listed: on a busy machine it can also be a survivor
+whose tests were slow, so run its target again with a longer `--timeout`. Only tests run: no network, nothing outside
+the temporary directory is read or written.
 """
 from __future__ import annotations
 
@@ -61,7 +63,7 @@ TARGETS: dict[str, Target] = {
                         ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
     "reports": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_reports.py",), ("periods", "totals")),
     "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
-                            ("visits_by_day",)),
+                            ("visits_by_day", "week_of", "weekly", "counted_again")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
                            ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py")),
     "coverage": Target("apps/core/signalweave_core/coverage.py",
@@ -89,6 +91,10 @@ TARGETS: dict[str, Target] = {
     "walktest": Target("apps/core/signalweave_core/walktest.py",
                        ("tests/test_walktest.py", "tests/test_gaps_walktest.py", "tests/test_setup_checklist.py",
                         "tests/test_coverage_shown.py")),
+    "accuracy": Target("packages/analytics/signalweave_analytics/accuracy.py", ("tests/test_accuracy.py",
+                                                                                 "tests/test_gaps_countcheck.py")),
+    "countcheck": Target("apps/core/signalweave_core/countcheck.py", ("tests/test_countcheck.py",
+                                                                             "tests/test_gaps_countcheck.py")),
     "checklist": Target("apps/core/signalweave_core/checklist.py", ("tests/test_setup_checklist.py",)),
     "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
                               ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
@@ -388,6 +394,23 @@ EQUIVALENT: dict[str, str] = {
         "the delete and the audit row are one transaction and the count was taken before",
     "privacy_surface:_clock:const:0#3": "the branch above takes every step up to a week, so a positive step here is "
                                         "above a week anyway",
+    "accuracy:judge:arith:i - 1#2":
+        "only how many there are is used, and the later taps with the ones after them are as many as with those before",
+    "accuracy:wilson:const:1.0#1":
+        "the end of the range is never above 1 but for rounding, and is not for any tally a check can hold (tested)",
+    "countcheck:CountChecks.start.add:swap:checks.append(check)#1":
+        "the row and the audit record are one transaction: the order is not visible",
+    "countcheck:CountChecks.delete.remove:swap:checks.remove(check)#1":
+        "the row and the audit record are one transaction: the order is not visible",
+    "countcheck:CountChecks._settle:ret:return False#1": "None is as false as False to the caller",
+    "countcheck:CountChecks._judged:const:1#1":
+        "nothing before the start is judged but the first 5 seconds: any lead above that does",
+    "countcheck:_sound:ret:return False#1": "None is as false as False to every caller",
+    "countcheck:_sound:ret:return False#2": "None is as false as False to every caller",
+    "countcheck:_sound:cmp:TOTALS <= set(check)#1": "a record always has an id as well, so the two are never equal",
+    "countcheck:CountChecks._due:ret:return False#1": "None is as false as False to both callers",
+    "countcheck:CountChecks._judged:const:0#1": "any number that is not below -3 seconds says that there is no report",
+    "countcheck:_redrawn:const:64#1": "a zone name is at most 32 characters (ZONE), so the cut never applies",
     "restart_guard:RestartGuard._ok:ret:return False#1": "None (the mutant's value) is as falsy as False",
     "nodecare:<module>:const:4#1": "failed is already the highest rank: 5 keeps the order",
     "nodecare:timeline:const:19#2":
@@ -431,6 +454,8 @@ EQUIVALENT: dict[str, str] = {
         "a failed read leaves nothing open on SQLite; PostgreSQL refuses every query until the rollback",
     "storagewatch:LossClock._move:drop:self.core.storage.begin_write('audit')#1":
         "SQLite takes the write lock with the first of the writes, and only core writes these rows",
+    "report_counts:visits_by_day:cmp:day >= on - timedelta(3)#1":
+        "one day less is held in memory, and no event comes that late",
     "report_counts:visits_by_day:const:3#1":
         "one day more is held in memory, and no event comes that late",
     "coverage:_Reader._tells_others:ret:return []#1":
@@ -709,7 +734,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--original-tests", action="store_true",
                     help="run only the tests that existed before tests/test_gaps_*.py (the 'before' figure)")
     ap.add_argument("-j", type=int, default=min(os.cpu_count() or 4, 16))
-    ap.add_argument("--timeout", type=float, default=120.0, help="seconds for one test run")
+    ap.add_argument("--timeout", type=float, default=120.0,
+                    help="seconds for one test run; it is given at least four times what the clean tree took")
     a = ap.parse_args(argv)
     names = a.targets or list(TARGETS)
     for n in names:
@@ -747,10 +773,12 @@ def main(argv: list[str] | None = None) -> int:
             d.mkdir()
             copy_tree(d)
             pool.put(d)
+        limit: dict[str, float] = {}
         for n in names:  # the clean tree must pass, or every mutant would look killed
-            d = pool.get()
+            d, began = pool.get(), time.monotonic()
             ok, last = pytest(d, TARGETS[n].tests, a.timeout * 3)
             pool.put(d)
+            limit[n] = max(a.timeout, 4 * (time.monotonic() - began))
             print(f"{n:16s} clean tree {'passes' if ok else 'FAILS'}: {last}")
             if not ok:
                 return 2
@@ -764,7 +792,7 @@ def main(argv: list[str] | None = None) -> int:
                 orig = path.read_text()
                 path.write_text(mutate(t, orig, k))
                 try:
-                    ok, last = pytest(d, t.tests, a.timeout)
+                    ok, last = pytest(d, t.tests, limit[n])
                 finally:
                     path.write_text(orig)
                 return n, key, ok, last
@@ -776,19 +804,23 @@ def main(argv: list[str] | None = None) -> int:
     survived = 0
     print()
     print(f"{'target':16s} {'mutants':>7s} {'killed':>6s} {'equiv':>5s} {'alive':>8s} {'kill rate':>9s}"
-          "   (kill rate = killed / (mutants - equivalent); alive = open + new survivors)")
+          f" {'timeouts':>8s}   (kill rate = killed / (mutants - equivalent); alive = open + new survivors; "
+          "timeouts are among the killed)")
     for n in names:
         mine = [r for r in results if r[0] == n]
         live = [r for r in mine if r[2]]
         eq = [r for r in live if r[1] in EQUIVALENT]
         op = [r for r in live if r[1] in OPEN]
         sv = [r for r in live if r[1] not in EQUIVALENT and r[1] not in OPEN]
+        slow = [r for r in mine if r[3] == "timeout"]
         killed = len(mine) - len(live)
         rate = 100.0 * killed / max(1, len(mine) - len(eq))
-        print(f"{n:16s} {len(mine):7d} {killed:6d} {len(eq):5d} {len(op) + len(sv):8d} {rate:8.1f}%")
+        print(f"{n:16s} {len(mine):7d} {killed:6d} {len(eq):5d} {len(op) + len(sv):8d} {rate:8.1f}% {len(slow):8d}")
         survived += len(sv)
         for r in sv:
             print(f"    SURVIVED {r[1]}")
+        for r in slow:
+            print(f"    timeout  {r[1]}")
         for r in op:
             print(f"    open     {r[1]}: {OPEN[r[1]]}")
     print(f"\n{survived} surviving mutant(s) not explained, in {time.monotonic() - t0:.0f} s")

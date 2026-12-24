@@ -1139,6 +1139,7 @@ class Attention:
         """Leave a silent node out of the list and the node views until it sends something again. Its events stay
         and its broker login is untouched. KeyError: core knows no such node; StillReporting: it was heard within
         `stale_after_s`. `now` is the list's time base; the audit record is stamped `wall` (default `now`)."""
+        from . import countcheck  # it is built on this module
         with self.db:
             self.core.storage.begin_write("attention")
             last = self._last_event(node)
@@ -1169,6 +1170,9 @@ class Attention:
             self.core.storage.begin_write("audit")
             self.core._audit_row(wall or now, "node.forgotten", {"by": actor, "node": redact(node)[:64]})
             cameras.node_forgotten(self.core, node, now)
+            dropped = countcheck.node_forgotten(self.core, node)
+        if dropped:
+            self.core._truncate_wal_after_delete()
 
     def restore(self, node: str, now: datetime, actor: str) -> bool:
         """List a forgotten node again. False if it was not forgotten. `now` stamps the audit record."""
