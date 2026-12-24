@@ -199,6 +199,25 @@ def test_a_person_from_before_the_detector_was_changed_says_nothing_of_the_days_
     assert [second[c] for c in COUNTS] == [None] * 4 and second["reasons"] == ["motion_only"]
 
 
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_person_from_a_node_that_said_nothing_of_vehicles_proves_nothing_for_later(site, viewer):
+    """An older node leaves the flag out. After its update the same camera says that it tells only motion."""
+    site.beats(0, 3 * DAY)
+    for hour in (0, DAY - 1):
+        site.put("sensor.adapter", hour, {"adapter": "vision", "version": "1.0", "synthetic": False,
+                                          "vision_events": True})
+        site.put("sensor.zones", hour, {"polygon": [0.1, 0.1, 0.9, 0.1, 0.9, 0.9]}, zone="Porch")
+    site.put("vision.person.entered", 12, {"track_id": "p1"}, zone="Porch")
+    site.look(DAY - 0.5)
+    for hour in (DAY, 2 * DAY):
+        site.describe(hour, "Porch", vehicles=False)
+    site.look(3 * DAY)
+    rows = ask(site, 1, 3, 3 * DAY + 1, zones=(("n1", "porch", "Porch"),) if viewer else None)
+    assert len(rows) == 4
+    for row in rows:
+        assert [row[c] for c in COUNTS] == [None] * 4 and "motion_only" in row["reasons"]
+
+
 def test_a_zero_for_vehicles_needs_a_camera_that_can_tell_them(site):
     site.beats(0, DAY)
     site.beats(0, 12, sensor="yard")

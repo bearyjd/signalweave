@@ -678,13 +678,14 @@ class _Reader:
 
     def _tells_others(self, s: _Sensor) -> list[Span]:
         """When it could tell people, animals or packages, though no vehicles. A camera says only whether it can tell
-        vehicles, so this shows in what it sent under the same adapter and version, before the next change."""
+        vehicles, so this shows in what it sent under the same adapter and version, before the next change. An older
+        node that says nothing of vehicles proves nothing for later."""
         if s.key not in self.names:
             return []
         only, names = _in_zones(self.scope.viewer_zones) if self.viewer else ("", ())
         setups = [s.history.present, *(c[2]["was"] for c in s.history.changes)]
         return [(a, b) for made in {(x["adapter"], x["version"]) for x in setups if x}
-                for a, b in s.history.when(lambda x, made=made: not x["vehicle_events"] and made == (
+                for a, b in s.history.when(lambda x, made=made: x["vehicle_events"] is False and made == (
                     x["adapter"], x["version"]))[0].spans if self.core.db.execute(
             f"SELECT 1 FROM events WHERE node_id=? AND sensor_id=? AND synthetic={int(s.simulated)} "
             f"AND event_type IN {OTHER_KINDS} AND ts>=? AND ts<?{only} LIMIT 1",
