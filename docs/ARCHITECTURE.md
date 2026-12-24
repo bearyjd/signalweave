@@ -1458,9 +1458,9 @@ incomparable, so its number must be raised.
    has a new salt, in older versions too, so one comparison covers all of these.
 6. *One answer* for unknown, ended and revoked. No lock after wrong tokens: guessing is hopeless, and behind a container's port one tool with an old token
    could lock out all others.
-7. *The audit log says little, but not nothing*: the first use, the first refusal and the first report of a token from an address each UTC day, 5 addresses
-   at most for each; all unknown tokens count as one. If the record cannot be written, that request fails. Creating records first and then stores; revoking
-   revokes first and then records.
+7. *The audit log says little, but not nothing*: the first use and the first refusal of a token from an address each UTC day, 5 addresses at most for
+   each; all unknown tokens count as one. A report read with a token is recorded once a day. If the record cannot be written, that request fails. Creating
+   records first and then stores; revoking revokes first and then records.
 8. *New tables only.* With one more column in `users` the released version could not change a password, and its snapshot tool would refuse the file. Copies
    leave tokens out, as they do sessions: a restored copy must not bring back a revoked one.
 

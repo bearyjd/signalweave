@@ -391,6 +391,24 @@ def test_it_ends_with_its_makers_password_role_or_account(site, change):
         "unknown" if change == "deleted" else "maker_changed"]
 
 
+def test_nothing_of_a_deleted_account_is_left(site):
+    accounts = AuthStore(site.auth)
+    accounts.set_user("ann", PW, "admin")
+    ann = new(site)
+    ann.post("/api/login", json={"username": "ann", "password": PW}, headers=H)
+    make(ann)
+    make(site.client("admin"), "other")
+
+    def names():
+        with closing(sqlite3.connect(site.auth)) as db:
+            return [{n for (n,) in db.execute(f"SELECT {c} FROM {t}")}
+                    for t, c in (("users", "name"), ("sessions", "name"), ("tokens", "maker"))]
+    before = names()
+    assert all("ann" in found for found in before)
+    accounts.delete_user("ann")
+    assert names() == [found - {"ann"} for found in before]
+
+
 def test_a_role_that_was_changed_in_the_file_alone_ends_it_too(site):
     tool = reader(site, make(site.client("admin")).token)
     with closing(sqlite3.connect(site.auth)) as db:

@@ -504,6 +504,16 @@ EQUIVALENT: dict[str, str] = {
         "both happen before the commit, and a record that fails takes the token back",
     "tokens:Tokens.wait:ret:return 0#1":
         "None is no wait either: the route only asks whether there is one",
+    "tokens:Tokens.once_a_day:swap:db.execute('DELETE FROM token_days WHERE day<>?', (today,))#1":
+        "one transaction, and the two touch different days",
+    "tokens:Tokens.once_a_day:swap:db.execute('INSERT INTO token_days VALUES (?,?,?)', (what, today, addr#1":
+        "one transaction: a record that fails takes the row back, whichever comes first",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM users WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.confirm:const:16#1":
+        "the salt for a name that does not exist: any gives the same work and no match",
     "accounts:AuthStore.confirm:ret:return False#1":
         "None is no confirmation either",
     "accounts:AuthStore.confirm:swap:db.execute('DELETE FROM failures WHERE key=?', (_name_key(ip, name),))#1":
