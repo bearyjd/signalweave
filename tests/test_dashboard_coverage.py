@@ -344,6 +344,13 @@ assert.equal(step(["00:03", "00:23"], whole), 1200000);
 const faulty = radio(gap(whole.since, whole.until, "not_watched", "failed", front));
 assert.equal(step(["00:03", "18:03"], faulty), 60000);
 assert.ok(isGap(t("00:03"), t("18:03"), step(["00:03", "18:03"], faulty), faulty));
+// one radio every 90 minutes; from 14:00 on also one with a fault, every 20 minutes; nothing from 19:50 to 23:50
+const clock = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const both = [...Array(9).keys()].map((n) => clock(90 * n))
+  .concat([...Array(18).keys()].map((n) => clock(850 + 20 * n)), ["23:50"]);
+const late = radio(gap(T("14:00"), whole.until, "not_watched", "failed", front));
+assert.equal(step(both, late), 1200000);
+assert.ok(isGap(t("19:50"), t("23:50"), step(both, late), late));
 const edges = ["00:32", "21:55"];  // the readings of the radio that was out, at the edges of the outage
 assert.equal(step(edges, radio(out(front))), 60000);
 const slow = ["10:00", "10:20", "10:40", "11:00"], one = radio(out(front));
