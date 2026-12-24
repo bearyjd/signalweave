@@ -13,6 +13,7 @@ import pytest
 from coverage_site import T0, WIDER, D, H, M, Site, at, stamp
 from signalweave_adapter_vision.sim import SimVision
 from signalweave_analytics import arrivals_by_day, counted_again, visits_by_day, weekly, zone_counts
+from signalweave_analytics.metrics import week_of
 from signalweave_core import CoreService
 from signalweave_core import arrivals as arrivals_module
 from signalweave_core.arrivals import COUNTS, arrivals, coverage_json, periods, totals
@@ -409,6 +410,42 @@ def test_a_visit_over_midnight_is_one_of_each_day_and_one_of_the_week(site, firs
     seen = arrivals(site.core, at(0), at(now), UTC, False)
     told = weekly(seen.daily, counted_again(seen.events, seen.daily, UTC))
     assert [told[r["period"]] for r in weeks if r["zone"] is None] == want
+
+
+def test_a_visit_is_one_of_its_week_also_if_its_events_come_a_day_late():
+    """The events come in the order of time but for about a day: this one is a day and some seconds behind."""
+    def car(when, track):
+        return {"node_id": "n1", "event_id": track, "event_type": "vision.vehicle.entered", "timestamp": stamp(when),
+                "metadata": {"track_id": track}}
+    again = Counter()
+    second = 1 / 3600
+    late = [car(DAY - 0.1, "t1"), car(3 * DAY + second, "t2"), car(2 * DAY - second, "t1")]
+    assert visits_by_day(late, UTC, again) == {(str(day(n)), None, "vehicle"): 1 for n in (0, 1, 3)}
+    assert again == {(week_of(day(1)), None, "vehicle"): 1}
+
+
+def test_what_comes_late_around_midnight_and_the_turn_of_the_week_is_not_counted_twice():
+    monday = datetime(2026, 12, 7, tzinfo=UTC)
+
+    def count(*seen):
+        again = Counter()
+        found = visits_by_day([{"node_id": "n1", "event_id": f"{n}", "event_type": "vision.vehicle.entered",
+                                "timestamp": format_ts(monday + hours * H), "metadata": {"track_id": track}}
+                               for n, (hours, track) in enumerate(seen)], UTC, again)
+        return {d[8:]: n for (d, _, _), n in found.items()}, {week: n for (week, _, _), n in again.items()}
+    assert count((-1, "a"), (1, "b"), (-2, "a")) == ({"06": 1, "07": 1}, {})  # the same day, and one between
+    assert count((-30, "a"), (1, "b"), (-1, "a")) == ({"05": 1, "06": 1, "07": 1}, {"2026-W49": 1})
+    assert count((1, "a"), (-1, "b"), (30, "a")) == ({"06": 1, "07": 1, "08": 1}, {"2026-W50": 1})
+
+
+def test_a_visit_over_midnight_is_one_of_the_week_also_if_the_later_day_is_read_first():
+    """Each type is read by itself: a person can be detected before midnight, and what comes first is the entry after
+    it."""
+    events = [{"node_id": "n1", "event_id": kind, "event_type": f"vision.person.{kind}", "timestamp": stamp(when),
+               "metadata": {"track_id": "p1"}} for kind, when in (("entered", DAY + 0.1), ("detected", DAY - 0.1))]
+    again = Counter()
+    assert visits_by_day(events, UTC, again) == {(str(day(n)), None, "person"): 1 for n in (0, 1)}
+    assert again == {(week_of(day(1)), None, "person"): 1}
 
 
 def test_a_visit_of_many_days_is_one_of_the_week_also_with_days_between(site):
