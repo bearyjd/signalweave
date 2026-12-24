@@ -423,6 +423,17 @@ def test_a_simulated_camera_stands_in_for_a_viewer_only_in_a_zone_that_no_real_o
         assert told(got.of_zone("Garden")) == [(0, 12, "watched"), (12, 20, "not_heard")]
 
 
+def test_a_simulated_camera_that_was_there_for_a_moment_does_not_hide_that_a_count_may_still_come(site):
+    """No other camera names its zone, so any that is silent now may still send what it counted there."""
+    site.running(5, "Drive")
+    site.health(3, sensor="demo", synthetic=True)
+    site.describe(3, "Garden", sensor="demo", synthetic=True)
+    site.look(5)
+    cameras.remove(site.core, "n1", "demo", None, at(5), "ann")
+    assert listed(site, "demo")["expected"] == [[stamp(3), stamp(3)]]
+    assert site.ask(0, 20).pending_in("Garden").spans == [(at(5), at(20))]
+
+
 def test_a_list_of_presence_is_about_its_devices_for_an_operator_and_about_nothing_for_a_viewer(site):
     site.beats(0, 5, sensor="hub")
     site.beats(6, 20, sensor="hub")
