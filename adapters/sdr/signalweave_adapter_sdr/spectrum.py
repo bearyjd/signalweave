@@ -70,6 +70,7 @@ NUMBERED = re.compile(r"\b(?=\w*\d)\w{6,}\b")  # in a message about serials, any
 _known: set[str] = set()  # the serial numbers of the radios used, in memory only, to take them out of messages
 _quieted: object = None  # the SoapySDR module whose log goes through `quiet_soapy`
 _quieting = threading.Lock()
+_asking = threading.Event()  # set while a radio is asked for its serial number: nothing knows it yet
 
 
 def read_deadline(n: int, sample_rate: float) -> float:
@@ -110,8 +111,10 @@ def quiet_soapy():
     def driver_says(level, message):
         try:  # an exception must not travel back into the driver
             if level <= SoapySDR.SOAPY_SDR_WARNING:  # overflow marks come at any level
-                log.log(logging.ERROR if level <= SoapySDR.SOAPY_SDR_ERROR else logging.WARNING, "radio driver: %s",
-                        without_serials(" ".join(str(message).split()))[:300])
+                said = "(a message left out: it came while the serial number was read)" if _asking.is_set() else (
+                    without_serials(" ".join(str(message).split()))[:300])
+                log.log(logging.ERROR if level <= SoapySDR.SOAPY_SDR_ERROR else logging.WARNING,
+                        "radio driver: %s", said)
         except Exception:  # noqa: BLE001
             pass
 
@@ -191,10 +194,13 @@ class SoapyIq:
         if given := re.search(r"serial=([^,]+)", args):
             _remember_serial(given[1])
         self._dev = SoapySDR.Device(args)
+        _asking.set()
         try:
             _remember_serial(self._dev.getHardwareInfo()["serial"])
         except Exception:  # noqa: BLE001 - not every radio has one; the patterns still apply
             pass
+        finally:
+            _asking.clear()
         if gain_db is not None:
             self._dev.setGain(SoapySDR.SOAPY_SDR_RX, 0, float(gain_db))
 

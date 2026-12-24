@@ -264,6 +264,19 @@ def test_the_radios_serial_number_is_not_logged_and_errors_are(monkeypatch, capl
     assert "bladerf_open_with_devinfo() returned -7" in caplog.text and "no device" in caplog.text
 
 
+def test_a_warning_while_the_serial_number_is_read_is_logged_without_its_text(monkeypatch, caplog):
+    driver = TalkingDriver(monkeypatch)
+
+    def info(self):
+        driver.say(4, "eeprom of AB-CD-EF is old")
+        return {"serial": "AB-CD-EF"}
+    driver.module.Device.getHardwareInfo = info
+    SoapyIq()
+    driver.say(4, "AB-CD-EF again")
+    assert "AB-CD-EF" not in caplog.text
+    assert "a message left out" in caplog.text and "[removed] again" in caplog.text
+
+
 def test_no_other_code_of_ours_asks_soapysdr_for_radios_before_it_is_quiet():
     root = Path(__file__).resolve().parents[1]
     users = [p for d in ("apps", "adapters", "packages", "scripts") for p in (root / d).rglob("*.py")

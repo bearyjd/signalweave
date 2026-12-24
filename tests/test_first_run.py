@@ -244,6 +244,24 @@ def test_a_sensor_that_cannot_be_made_fails_alone(caplog):
     node.stop(datetime(2026, 1, 5, tzinfo=timezone.utc))
 
 
+def test_a_broken_gps_is_not_taken_for_a_camera_that_failed():
+    """Else core would say that not every camera was watching, and leave the day out."""
+    cfg = EdgeConfig(node_id="n", adapters=[{"type": "gpsd", "id": "gps", "position": "false"},
+                                            {"type": "camera", "id": "cam", "zones": 5}])
+    gps, cam = build_adapters(cfg, strict=False)
+    assert not any(t.startswith("vision.") for t in gps.capabilities().event_types)
+    with pytest.raises((ValueError, ImportError)):
+        cam.capabilities()  # nothing is known of it, so it still counts as a camera that may be missing
+
+
+@pytest.mark.parametrize("block", ['type = "sim-gps"', 'id = "gps"'])
+def test_an_adapter_without_a_type_or_an_id_is_a_configuration_error(tmp_path, block):
+    path = tmp_path / "edge.toml"
+    path.write_text(f"[[adapter]]\n{block}\n")
+    with pytest.raises(ValueError, match="type and an id"):  # the edge ends with status 78, and systemd stops trying
+        load(str(path), {})
+
+
 def test_a_gps_that_keeps_its_position_to_itself_stays_so(tmp_path):
     path = tmp_path / "edge.toml"
     firstrun.init(path, "n1")

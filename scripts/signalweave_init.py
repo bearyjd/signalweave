@@ -886,6 +886,9 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             names.append(bind)
     else:
         api_port = str(cfg.api_port)
+    if rebuild and in_use(host, eng[0], cfg.project):  # another init was quicker
+        out.write("  This server was started meanwhile, so the image was not built anew and nothing was restarted.\n")
+        return 1
     if image == IMAGE and (rebuild or not image_exists(host, eng[0], image)):  # never over the name of a release
         out.write("  building the image: this downloads the python base image and its packages from the network, "
                   "and takes a while on a first run...\n")

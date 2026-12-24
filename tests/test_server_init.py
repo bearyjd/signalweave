@@ -286,6 +286,15 @@ def test_a_rebuild_never_starts_new_code_on_data_that_is_there(tmp_path):
 
 
 @needs_openssl
+def test_a_rebuild_stops_if_the_server_was_started_meanwhile(tmp_path, monkeypatch):
+    h = with_image(FakeHost(tmp_path), "1-bbbbbbbbbbbb")
+    answers = iter([False, True])
+    monkeypatch.setattr(si, "in_use", lambda *a: next(answers))
+    code, text = init_cli(h, tmp_path, "--rebuild")
+    assert code == 1 and "started meanwhile" in text and not any("build" in a or "up" in a for a in h.argv)
+
+
+@needs_openssl
 def test_a_rebuild_does_not_ask_the_old_image_for_the_time_zone(tmp_path):
     h = with_image(FakeHost(tmp_path, image_zones=set()), "1-bbbbbbbbbbbb")
     run = h.run

@@ -65,7 +65,13 @@ def load(path: str | None, env: dict[str, str]) -> EdgeConfig:
     cfg.sim_speed = float(env.get("SW_SIM_SPEED", cfg.sim_speed))
     if cfg.clock not in ("sim", "real") or cfg.profile not in ("production", "lab"):
         raise ValueError("node.clock must be sim|real and privacy.profile production|lab")
+    if not isinstance(cfg.adapters, list) or not all(
+            isinstance(a, dict) and {"type", "id"} <= a.keys() for a in cfg.adapters):
+        raise ValueError("each adapter needs a type and an id")
     return cfg
+
+
+NO_CAMERA = ("sim-gps", "gpsd", "sim-sdr", "sdr", "sim-weather", "presence")
 
 
 class UnusableAdapter(SensorAdapter):
@@ -74,15 +80,17 @@ class UnusableAdapter(SensorAdapter):
     adapter_name = "unusable"
     ready = False
 
-    def __init__(self, sensor_id: str, node_id: str, synthetic: bool, exc: Exception):
+    def __init__(self, sensor_id: str, node_id: str, kind: str, exc: Exception):
         super().__init__(sensor_id, node_id)
-        self.synthetic = synthetic
+        self.synthetic, self._no_camera = kind.startswith("sim-"), kind in NO_CAMERA
         # the message of `exc` can repeat a setting, such as a camera's address with its password, and this is logged
         self._error, self._why = ((ImportError, "a Python package that this sensor needs is missing")
                                   if isinstance(exc, ImportError) else
                                   (ValueError, f"the settings of this sensor cannot be used ({type(exc).__name__})"))
 
     def capabilities(self) -> Capabilities:
+        if self._no_camera:  # else core would take it for a camera that may have failed, and count nothing
+            return Capabilities((), 0)
         raise self._error(self._why)
 
     def poll(self, now: datetime) -> list:
@@ -107,5 +115,5 @@ def build_adapters(cfg: EdgeConfig, instance: int = 0, *, strict: bool = True) -
         except Exception as exc:  # noqa: BLE001 - one adapter must never keep the others from starting
             if strict:
                 raise
-            out.append(UnusableAdapter(f"{cfg.node_id}-{sid}", cfg.node_id, str(kind).startswith("sim-"), exc))
+            out.append(UnusableAdapter(f"{cfg.node_id}-{sid}", cfg.node_id, str(kind), exc))
     return out
