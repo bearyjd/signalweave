@@ -127,6 +127,9 @@ TARGETS: dict[str, Target] = {
     "storagewatch": Target("apps/core/signalweave_core/storagewatch.py",
                            ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
+    "view": Target("adapters/vision/signalweave_adapter_vision/view.py", ("tests/test_view_frozen.py",)),
+    "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py", ("tests/test_view_frozen.py",),
+                          ("_new_frozen", "_look")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -134,6 +137,8 @@ TARGETS: dict[str, Target] = {
 EQUIVALENT: dict[str, str] = {
     "spans:_touching:const:1#1":
         "looks at one stretch more, which ended before",
+    "view:Frozen.__init__:const:0#2":
+        "new pictures only end a fault, and the repeat before one sets this to 0",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":
         "newer Pythons check it in urlsplit already",
     "delivery:_plain:ret:return ip#1":
