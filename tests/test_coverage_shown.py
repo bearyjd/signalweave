@@ -880,6 +880,29 @@ def test_a_real_camera_whose_zone_reports_stopped_takes_nothing_from_another_zon
     assert site.ask(47, 48, zone="Gate", **scope).times.seconds()["watched_s"] == 3600
 
 
+def test_a_report_for_operators_only_changes_no_answer_about_a_simulated_camera(site):
+    site.beats(0, 5)
+    for hour in (0, 0.5):
+        site.beats(hour, hour, sensor="sim", node="n2", synthetic=True)
+    site.describe(1, "Gate", sensor="sim", node="n2", synthetic=True)
+    AlertRules(site.core).save({**RULE, "zone": "Gate"}, at(5), at(5), "ann")
+
+    def seen():
+        site.look(5)
+        told = AlertRules(site.core).past(at(0), at(5), ZoneInfo("UTC"), viewer=True, hidden=("presence.",))["coverage"]
+        return alerts(site, 5, viewer=True)["cameras_now"], told
+    before = seen()
+    site.put("node.status", 2, {"remote_settings": True, "commands_refused": 0}, sensor="supervisor", node="n2",
+             synthetic=True)
+    site.describe(2, sensor="other", node="n2", synthetic=True)
+    assert seen() == before
+    [entry] = [e for e in cameras.load(site.core)["cameras"] if e["node"] == "n2"]
+    assert not entry["described"]
+    site.beats(3, 3, sensor="other", node="n2", synthetic=True)  # a viewer may read this one
+    site.look(5)
+    assert next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "sim")["described"]
+
+
 def test_a_simulated_camera_does_not_hide_the_fault_of_a_real_one_that_a_viewer_is_shown(site):
     site.running(48, "Drive")
     site.beats(0, 48, sensor="sim", synthetic=True)
