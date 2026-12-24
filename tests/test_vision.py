@@ -201,7 +201,7 @@ class _BeforeGuesses(Tracker):
         return None
 
 
-@pytest.mark.parametrize("shake, before, now", [(0.0, 0, 0), (0.01, 5, 0), (0.03, 40, 3)])
+@pytest.mark.parametrize("shake, before, now", [(0.0, 0, 0), (0.01, 5, 0), (0.03, 100, 40)])
 @pytest.mark.parametrize("low", [0.78, 1.0])
 @pytest.mark.parametrize("known", [None, frozenset({"private"})])
 def test_who_is_in_a_protected_zone_is_hardly_told_of_beside_it_if_the_edge_shakes(shake, before, now, low, known):

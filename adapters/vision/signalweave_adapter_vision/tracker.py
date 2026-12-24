@@ -181,14 +181,14 @@ class Tracker:
         self.hit_period_s = hit_period_s
         self.min_span_s = max(0, min_hits - 1) * hit_period_s * self.SPAN_SLACK
         self.margin = margin
-        # Whether somebody whose feet are cut off is given a zone. Off for a camera with a zone that is not to be
-        # reported (the camera sets it): a guess could tell of somebody in there under the name of the zone beside it.
+        # Off for a camera with a zone that is not to be reported (the camera sets it). Then nobody whose feet are cut
+        # off is given a zone, and tracks are paired by the last box only: a guess, or a track that lives longer thanks
+        # to its speed, could tell of somebody in there under the name of the zone beside it.
         self.guess = True
         # The names of those zones. None: nobody has said, so that every zone may be one.
         self.protected: frozenset[str] | None = None
-        self._guess = True  # as it was for the pictures so far
         self.tracks: list[Track] = []
-        self._faults = 0  # in a row
+        self.faults = 0  # in a row
         self._logged: float | None = None
         self._looked: datetime | None = None  # the time of the picture before this one
 
@@ -267,8 +267,8 @@ class Tracker:
                 continue
             quiet = seconds_since(now, t.last_seen)
             # by the pictures without it: a clock that was set ahead, or a stream that stopped, is no absence
-            gone = t.brisk() and seconds_since(self._looked or now, t.last_seen) >= GONE_S
-            ahead = t.ahead(min(quiet, AHEAD_S)) if t.speed and quiet <= GUESS_S else None
+            gone = self.guess and t.brisk() and seconds_since(self._looked or now, t.last_seen) >= GONE_S
+            ahead = t.ahead(min(quiet, AHEAD_S)) if self.guess and t.speed and quiet <= GUESS_S else None
             for j, d in enumerate(detections):
                 if t.kind == d.kind:
                     last = score = iou(t.box, d.box)
@@ -286,7 +286,7 @@ class Tracker:
                 used_d.add(j)
         for i, (j, guess) in pairs.items():  # somebody new is nearer to its last box: one of the two is this one
             t, last = self.tracks[i], iou(self.tracks[i].box, detections[j].box)
-            if not guess and not t.after and any(
+            if self.guess and not guess and not t.after and any(
                     k not in used_d and d.kind == t.kind and iou(t.box, d.box) > max(last, self.min_iou)
                     for k, d in enumerate(detections)):
                 pairs[i] = j, "ahead"
@@ -294,15 +294,7 @@ class Tracker:
 
     def settle(self) -> list[Transition]:
         """End every guess as it looks now, as before the zones change or the camera is switched off."""
-        return self._guarded(self._settle_all)
-
-    def _settle_all(self) -> list[Transition]:
-        """With the switch as it was for the pictures so far and as it is now: off if it was off for either."""
-        wanted, self.guess = self.guess, self.guess and self._guess
-        try:
-            return self._settle(None)
-        finally:
-            self.guess = self._guess = wanted
+        return self._guarded(lambda: self._settle(None))
 
     def _settle(self, now: datetime | None) -> list[Transition]:
         """A guess becomes the track it was thought to be, or one of its own, as if that had been known at once. Then
@@ -381,22 +373,21 @@ class Tracker:
                 for t in self.tracks if t.zone]
         try:
             out = work()
-            self._faults = 0 if proof else self._faults
+            self.faults = 0 if proof else self.faults
             return out
         except Exception as exc:  # noqa: BLE001 - the class only
-            self._faults += 1
+            self.faults += 1
             if self._logged is None or time.monotonic() - self._logged >= LOG_EVERY_S:
                 self._logged = time.monotonic()
                 log.warning("the tracker starts again after a fault: %s", type(exc).__name__)
             self.tracks, self._looked = [], None
-            if self._faults >= limit:
-                raise RuntimeError(Reason(f"the tracker fails on every picture ({type(exc).__name__})")) from None
+            if self.faults >= limit:
+                raise RuntimeError(Reason(f"the tracker fails again and again ({type(exc).__name__})")) from None
             return [Transition("exited", t, zone, at, max(0.0, (at - entered).total_seconds()),
                                direction(t.origin, foot), view) for t, zone, entered, at, foot, view in told]
 
     def _update(self, detections: list[Detection], now: datetime) -> list[Transition]:
-        # what was seen before the switch changed is not gone through with the other setting
-        before = self._settle_all() if self.guess != self._guess else []
+        before = [] if self.guess else self._settle(None)  # guesses of the time before it was switched off
         pairs = self._pairs(detections, now)
         after = {j: (self.tracks[i], guess == "still") for i, j, guess in pairs if guess}
         for i, j, guess in pairs:

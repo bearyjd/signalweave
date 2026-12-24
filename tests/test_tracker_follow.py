@@ -17,7 +17,7 @@ from coverage_site import Site
 from signalweave_adapter_vision import tracker
 from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.detector import Detection
-from signalweave_adapter_vision.tracker import Tracker
+from signalweave_adapter_vision.tracker import Tracker, iou
 from signalweave_adapter_vision.zones import parse_zones
 from signalweave_core.service import CoreService
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
@@ -419,6 +419,16 @@ def test_a_lasting_fault_reaches_the_health_of_the_sensor_and_is_logged_seldom(m
     assert [tr.settle() for _ in range(4)] == [[]] * 4  # the zones still change and the camera still stops
 
 
+def test_a_camera_that_is_switched_on_again_starts_without_the_old_faults(monkeypatch):
+    camera = CameraAdapter("cam", "n", {"source": "x", "zones": [ZONE]}, detector=Given())
+    monkeypatch.setattr(camera.tracker, "_pairs", None)
+    for i in range(6):  # the third in a row would raise
+        camera.stop() if i % 2 == 0 else None
+        camera._process(np.zeros((24, 32, 3), np.uint8), at(i))
+    with pytest.raises(RuntimeError):
+        camera._process(np.zeros((24, 32, 3), np.uint8), at(6))
+
+
 def test_a_camera_whose_tracker_always_fails_is_not_healthy(monkeypatch):
     camera = CameraAdapter("cam", "n", {"source": "x", "zones": [ZONE]}, detector=Given())
     node = EdgeNode("n", [camera], PrivacyFilter(PrivacyPolicy(), "n"), Spool(), MemoryTransport())
@@ -429,7 +439,7 @@ def test_a_camera_whose_tracker_always_fails_is_not_healthy(monkeypatch):
         node.tick(at(i))
         states.append(camera.health.state)
     assert states[1:] == ["running"] + ["degraded"] * 4 + ["failed"] * 3
-    assert camera.health.last_error == "RuntimeError: the tracker fails on every picture (TypeError)"
+    assert camera.health.last_error == "RuntimeError: the tracker fails again and again (TypeError)"
 
 
 @pytest.mark.parametrize("left", [None, 5, ["entered"], RuntimeError()])
@@ -953,25 +963,16 @@ def test_the_limits_are_those_of_the_adr():
     assert (tracker.AHEAD_S, tracker.GUESS_S, tracker.MIN_STEP_S, tracker.PROOF) == (1.0, 1.5, 0.1, 0.25)
 
 
-@pytest.mark.parametrize("then,now", [(True, True), (True, False), (False, True), (False, False)])
-def test_a_replay_guesses_only_if_the_camera_might_then_and_may_now(then, now):
+@pytest.mark.parametrize("now", [True, False])
+def test_a_guess_that_is_open_when_guessing_is_switched_off_ends_without_guessing(now):
     """Walks with the feet cut off, is hidden, is seen again, and the switch changes before it is known who it is."""
     tr, end = Tracker(parse_zones([ZONE])), at(len(UNSETTLED) / 8)
-    tr.guess = then
     for i, x in enumerate(UNSETTLED):
         assert not tr.update([] if x is None else [feet(x, 1.0)], at(i / 8))
     assert tr.tracks[1].after
     tr.guess = now
-    assert not [m for m in tr.update([feet(0.3, 1.0)], end) if m.at < end]
-    assert [m.action for m in tr.settle()] == (["entered"] if then and now else [])
-
-
-def test_the_switch_stays_as_it_was_set_when_the_guesses_end():
-    tr = Tracker(parse_zones([ZONE]))
-    for wanted in (False, True, True, False):
-        tr.guess = wanted
-        tr.settle()
-        assert tr.guess is wanted
+    assert tr.update([feet(0.3, 1.0)], end) == [] and bool(tr.tracks[-1].after) is now
+    assert [m.action for m in tr.settle()] == (["entered"] if now else [])
 
 
 INSIDE = [("private", 0, 1, 0.4, 0.97), ("frame", 0, 1, 0, 1)], [("private", 0, 0.6, 0.3, 1), ("frame", 0, 1, 0, 1)]
@@ -1018,6 +1019,63 @@ def test_who_is_always_in_a_protected_zone_is_told_of_in_no_other(known):
     assert told["private"] > 400 and not told["frame"]
 
 
+class OldPairs:
+    """Who goes on with which box in camera version 0.0.1 (ad5712a): the last box only, for `max_age_s`."""
+
+    def __init__(self):
+        self.tracks = []  # kind, box, first seen, last seen, sightings
+
+    def update(self, detections, now):
+        found = sorted(((iou(t[1], d.box), i, j) for i, t in enumerate(self.tracks)
+                        for j, d in enumerate(detections) if t[0] == d.kind), reverse=True)
+        old, new = set(), set()
+        for score, i, j in found:
+            if score >= 0.2 and i not in old and j not in new:
+                old.add(i)
+                new.add(j)
+                t = self.tracks[i]
+                self.tracks[i] = t[0], detections[j].box, t[2], now, t[4] + 1
+        self.tracks += [(d.kind, d.box, now, now, 1) for j, d in enumerate(detections) if j not in new]
+        self.tracks = [t for t in self.tracks if (now - t[3]).total_seconds() <= 5]
+
+
+class OldZones(Tracker):
+    """Version 0.0.1 in full: the last sighting alone decides about the first zone."""
+
+    def _seen_in(self, t, now):
+        return None
+
+
+def shaken(seed, shown):
+    """The same pictures, but the lower edge is found wrongly, or only the upper body."""
+    r = random.Random(seed)
+    for now, found in shown:
+        out = []
+        for d in found:
+            a, top, b, low = d.box
+            low = r.uniform(top + 0.1, low) if r.random() < 0.2 else min(1.0, low + r.gauss(0, 0.02))
+            out.append(Detection(d.kind, (a, top, b, low), 0.9))
+        yield now, out
+
+
+@pytest.mark.parametrize("known", [None, frozenset({"private"})])
+def test_beside_a_protected_zone_tracks_are_those_of_before_and_nothing_more_is_told(known):
+    scenes, before, after = 0, 0, 0
+    for seed in range(400):
+        zones, shown = pictures(seed)
+        tr, old, reference = Tracker(zones), OldZones(zones), OldPairs()
+        tr.guess, old.guess, tr.protected = False, False, known
+        told = [Counter(), Counter()]
+        for now, found in shaken(seed, shown):
+            for k, x in enumerate((old, tr)):
+                told[k].update(m.zone for m in x.update(found, now) if m.action == "entered")
+            reference.update(found, now)
+            assert [(t.kind, t.box, t.first_seen, t.last_seen, t.hits) for t in tr.tracks] == reference.tracks
+        scenes += bool(told[1]["frame"] and not told[0]["frame"])
+        before, after = before + told[0]["frame"], after + told[1]["frame"]
+    assert scenes == 0 and after < before / 2
+
+
 def test_when_the_switch_changes_nothing_is_guessed_of_the_time_it_was_off():
     told = 0
     for seed in range(400):
@@ -1026,7 +1084,9 @@ def test_when_the_switch_changes_nothing_is_guessed_of_the_time_it_was_off():
         for now, found in shown:
             tr.guess = tr.guess != (r.random() < 0.08)
             might[now] = tr.guess
-            for m in tr.update(found, now):
+            out = tr.update(found, now)
+            assert tr.guess or all(t.seen is None and t.after is None for t in tr.tracks)
+            for m in out:
                 if m.action == "entered" and not (tr.guess and might[m.at]):
                     box, told = m.view.box, told + 1
                     assert next(z.name for z in zones if z.contains((box[0] + box[2]) / 2, box[3])) == m.zone
@@ -1043,6 +1103,7 @@ def test_new_zones_make_no_entry_out_of_the_guesses_of_a_camera_with_a_protected
         for i, x in enumerate(UNSETTLED):
             camera._detector.boxes = [] if x is None else [feet(x, 1.0)]
             camera._process(np.zeros((24, 32, 3), np.uint8), at(i / 8))
-        assert camera.tracker.guess is not bool(protected) and camera.tracker.tracks[1].after
+        assert camera.tracker.guess is not bool(protected) and any(t.after for t in camera.tracker.tracks) is not bool(
+            protected)
         camera.apply_remote("zones", [low("new")])
         assert [m.zone for m in camera._collect()] == ([] if protected else ["old"])

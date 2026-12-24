@@ -113,7 +113,7 @@ site questions in docs/PRIVACY.md are settled for that place.
    somebody whose feet come and go at the edge may not be counted. Draw a zone that is not to be reported (`masked_zones`)
    down to the edge too, and list it before every zone that overlaps it: feet that are seen go to the first zone in the list.
    A camera with such a zone gives nobody a new zone while the feet are cut off, so that no guess tells of somebody in there
-   under the name of the zone beside it; the same goes for a camera that runs as an isolated plugin. Whoever walks out of such a zone
+   under the name of the zone beside it; the same goes for a camera that runs as an isolated plugin. Nor does it follow anybody by speed (ADR-0036), so who passes quickly is often missed. Whoever walks out of such a zone
    and is gone again within about 3 s is not reported in the zone beside it (with an isolated plugin: who crosses any two zones that quickly). With both kinds of camera, and up to camera version 0.0.1, somebody whose feet were cut off for the whole visit was not
    counted at all.
 5. **bladeRF (B1-B3)**: identify, then short receive-only runs at rising sample rates, counting overruns.

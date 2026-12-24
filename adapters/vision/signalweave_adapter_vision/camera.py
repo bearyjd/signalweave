@@ -247,8 +247,8 @@ class CameraAdapter(SensorAdapter):
             self.tracker.zones = zones
 
     def _tell_tracker(self, *zones: Zone) -> None:
-        """Which zones are protected, and whether the tracker may guess: not with one of them among `zones`, and not if
-        nobody has told this camera which they are (an isolated one is not told)."""
+        """Which zones are protected, and whether the tracker may guess and follow by speed: not with one of them among
+        `zones`, and not if nobody has told this camera which they are (an isolated one is not told)."""
         told = "protected_zones" in vars(self)
         self.tracker.protected = frozenset(self.protected_zones) if told else None
         self.tracker.guess = told and not any(z.name in self.protected_zones for z in zones)
@@ -295,6 +295,7 @@ class CameraAdapter(SensorAdapter):
             self._events.clear()  # switched off: nothing is left over for a later start
             # but what was held back only until it was known whose it is
             self._last = [e for t in self.tracker.settle() if (e := self._event(t))]
+            self.tracker.faults = 0  # a later start is a new try
             self._coverage.clear()
             self._boxes = []
         super().stop()
