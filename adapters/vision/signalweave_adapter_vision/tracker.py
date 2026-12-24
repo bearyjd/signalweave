@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from signalweave_sdk import seconds_since
+from signalweave_sdk import Reason, seconds_since
 
 from .detector import Detection
 from .zones import Zone, near, reaches
@@ -22,6 +23,8 @@ BRISK = 0.25  # this many box sizes a second is walking on
 STEADY_S = 2.0  # taken over about this long, or swaying on the spot would look like it
 GONE_S = 0.7  # one who walked, and was not seen for this long, may have gone through a door
 WAIT_S = 1.0  # who then stays at the same place for this long is the same one
+FAULTS = 3  # pictures in a row that cannot be handled: from then on it is a fault of the sensor
+LOG_EVERY_S = 600.0
 PROOF = 0.25  # a guess is judged by the way once the object went, or should have gone, this share of its box
 
 
@@ -183,6 +186,8 @@ class Tracker:
         self.guess = True
         self._guess = True  # as it was for the pictures so far
         self.tracks: list[Track] = []
+        self._faults = 0  # in a row
+        self._logged: float | None = None
         self._looked: datetime | None = None  # the time of the picture before this one
 
     def _zone_of(self, t: Track) -> str | None:
@@ -243,7 +248,10 @@ class Tracker:
         t.candidate = seen
         t.unsure = t.unsure and certain != seen
         steady = t.candidate_hits >= self.min_hits and seconds_since(now, t.candidate_since) >= self.min_span_s
-        return seen if first_entry or steady else t.zone
+        # beside a protected zone the last sighting alone is not enough if the feet were seen elsewhere too: one shaken
+        # box would tell of somebody in there
+        mixed = not self.guess and bool(t.seen_in - {seen})
+        return seen if steady or first_entry and not mixed else t.zone
 
     def _pairs(self, detections: list[Detection], now: datetime) -> list[tuple[int, int, str]]:
         """Which track goes on with which detection: the best overlap first, each used once. And why, if it is only
@@ -359,18 +367,27 @@ class Tracker:
         """What there is to report of this picture."""
         # a box without height or width, as of somebody just below the picture, is no sighting
         found = [d for d in detections if d.box[2] > d.box[0] and d.box[3] > d.box[1]]
-        return self._guarded(lambda: self._update(found, now))
+        return self._guarded(lambda: self._update(found, now), FAULTS, bool(found))
 
-    def _guarded(self, work: Callable[[], list[Transition]]) -> list[Transition]:
+    def _guarded(self, work: Callable[[], list[Transition]], limit: float = float("inf"),
+                 proof: bool = False) -> list[Transition]:
         """If `work` fails, whatever the cause, every track ends with it: one that cannot be handled must not stop the
-        counting for good."""
+        counting for good. The fault goes on to the sensor's health if it is the `limit`th in a row or a later one: by
+        then no visit is open any more. `proof`: success shows that the tracker works, unlike a picture of nobody."""
         told = [(t, t.zone, t.entered, t.last_seen, t.foot, Detection(t.kind, t.box, t.score, t.category, t.color))
                 for t in self.tracks if t.zone]
         try:
-            return work()
+            out = work()
+            self._faults = 0 if proof else self._faults
+            return out
         except Exception as exc:  # noqa: BLE001 - the class only
-            log.warning("the tracker starts again after a fault: %s", type(exc).__name__)
+            self._faults += 1
+            if self._logged is None or time.monotonic() - self._logged >= LOG_EVERY_S:
+                self._logged = time.monotonic()
+                log.warning("the tracker starts again after a fault: %s", type(exc).__name__)
             self.tracks, self._looked = [], None
+            if self._faults >= limit:
+                raise RuntimeError(Reason(f"the tracker fails on every picture ({type(exc).__name__})")) from None
             return [Transition("exited", t, zone, at, max(0.0, (at - entered).total_seconds()),
                                direction(t.origin, foot), view) for t, zone, entered, at, foot, view in told]
 

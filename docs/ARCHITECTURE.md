@@ -1697,7 +1697,8 @@ pictures: one missed detection ended the track, the pieces were too short to be 
    0.7 s, does not simply go on at its last box: that is a guess too, and any track that is in view goes first. Who moves back by a quarter of a box within a second is somebody else;
    everybody else there is the same one.
 6. A box without height or width is no sighting. If a picture cannot be handled for any other reason, all visits end at the time they were last seen, the class of the fault is logged, and the
-   tracker starts again with the next picture: one bad track cannot stop the counting.
+   tracker starts again with the next picture: one bad track cannot stop the counting. From the third such picture in a row on (pictures of nobody do not count) the fault goes to the health of the sensor. The log
+   gets one line in ten minutes at most.
 7. Speed is held in memory with the track and goes with it. It is in no event, log, file or preview. No new identity: one camera, one visit, nothing about looks.
 8. The camera's `adapter_version` is 0.0.3. So the dashboard says that the software of the camera changed and that "Counts before and after may differ." A count check during the change has no result, and
    an older one says that it is about the old software (ADR-0030). Raise the version again with every change that moves counts.
@@ -1770,12 +1771,13 @@ The net count hides who is missed, because people counted twice make up for them
 Up where people pass quickly and alone. Down where several are in view: broken tracks were counted twice there, and that often hid those who were missed. With rules 1 to 3 only
 it was 58 to 104 at 30 a minute.
 
-**What is worse than before.** This is the list to decide on.
+**What is worse than before.** The owner has one choice left, the one about doors (the first point about one person at a door); a camera with a protected zone is settled.
 - *Busy places:* more people are missed, see the table above (up to 15 instead of 3 in 100).
-- *A camera with a protected zone (`masked_zones`), or one that runs as an isolated plugin, does not guess a zone at all.* Whoever has the feet cut off by the lower edge gets no new zone there, as before 0.0.2, and
-  a guess that is settled later is gone through without guessing too. So somebody whose feet are never seen is not counted by it. Tracks are still followed by their speed there. With feet that were seen in
-  the protected zone or cut off in every picture, nobody was told of in another zone (6000 made-up scenes with pacing, a failing detector and boxes of one side of the body). *But* a box whose lower
-  edge is found outside the zone by mistake (shaken by 1% or 3%, or only a part of the body) can give an entry in the zone beside it, as before; fewer in all, but not always in the same scenes: see the table below.
+- *A camera with a protected zone (`masked_zones`), or one that runs as an isolated plugin, does not guess a zone at all.* Whoever has the feet cut off by the lower edge gets no new zone there, and
+  a guess that is settled later is gone through without guessing too. So somebody whose feet are never seen is not counted by it. Tracks are still followed by their speed there. And if the feet were seen
+  in more than one zone (or outside all) before the first entry, the last sighting alone no longer decides: they must be in one zone for as long as a change of zone takes (3 sightings, about 1.8 s). Without that rule
+  a lower edge that is found a little too low told of far more people in the protected zone than before, because more of them are confirmed now. The price: who is really beside the zone, or crosses two
+  public zones of such a camera quickly, can be reported nowhere. See the tables below.
 - *Without a protected zone* whoever appears beside or ahead of somebody may be the same person, so with the feet cut off he is not guessed into another zone than the feet of the first were seen in. If he is somebody
   else, that other zone misses him until his feet are seen there.
 - *Who walks in, stops and walks on* is counted twice more often at low rates. An independent review found clean 85 / 67 at 5 a second, hard, and 98 / 84 at 3 a second.
@@ -1790,19 +1792,43 @@ it was 58 to 104 at 30 a minute.
 - *A false box that flickers beside the path* is counted more often as a person of its own (81 / 96), because the walker's track no longer takes it over.
 - *Pacing to and fro* is mostly counted too often even more than before. With a detector that fails in bursts, counts too many for 100 people: 237 / 243 at 8 a second, easy, 304 / 283 hard,
   269 / 279 and 280 / 293 at 5, 300 / 312 and 308 / 333 at 3. An independent simulation found 13 to 24% more extra counts with outages, and 28% more at 5 a second with a poor detector.
+- After a single fault of the tracker everybody who is in view then is counted a second time, because all visits have ended.
 - After a guess an entry is told later than before, with the right time in it: usually by up to 1.5 s, at low rates by up to about 2.2 s.
 - With 50 in view the tracker took about 7 ms a picture instead of 4 ms (median, very busy development machine, not a Raspberry Pi).
 
-**Entries outside a protected zone by a wrong lower edge.** People whose real feet are always inside it or below the picture, 3000 made-up scenes each, no guessing: entries in the zone beside it before / now, and
-scenes in which there was none before and is one now.
+**Beside a protected zone** (camera without guesses). People whose real feet are always 0.02 inside it: scenes of 1500 in which somebody was told of in the zone beside it, before / with speed only / now:
+
+| Walks across in | Pictures a second | Lower edge shaken by 1% | 3% |
+|---|---|---|---|
+| 2.5 s | 8 | 1 / 21 / 0 | 1 / 74 / 0 |
+| 5 s | 8 | not run | 81 / 272 / 0 |
+| 5 s | 5 | not run | 39 / 296 / 1 |
+
+An independent review with a simulation of its own found 21 / 201 / 0 and 2 / 13 / 0 (2.5 s, 8 a second, 3% and 1%) and 169 / 266 / 0 (5 s, 5 a second, 3%); pacing 146 and 163 before, 0 and 2 now, of 400;
+standing 82 and 88 before, 5 and 6 now, 2 of them scenes in which there was none before.
+
+Several who pace, walk and stop, a failing detector, real feet inside the zone or below the picture, 3000 scenes each: entries in the zone beside it before / now, and scenes in which there was none before and is one now:
 
 | Lower edge shaken by | Whole boxes | One side of the body now and then | Any part of the body now and then |
 |---|---|---|---|
-| 0 | 0 / 0, 0 | 0 / 0, 0 | 311 / 284, 25 |
-| 1% | 81 / 71, 15 | 162 / 152, 11 | 374 / 345, 33 |
-| 3% | 250 / 214, 31 | 428 / 398, 19 | 459 / 403, 25 |
+| 0 | 0 / 0, 0 | 0 / 0, 0 | 311 / 165, 5 |
+| 1% | 81 / 66, 12 | 162 / 132, 11 | 374 / 187, 8 |
+| 3% | 250 / 125, 17 | 428 / 271, 12 | 459 / 193, 3 |
 
-Only the pairing of before (the last box, no speed) for such a camera would give exactly the entries of before; it would also lose what this decision is for.
+So it is fewer in every row, but not none: tracks are paired differently, and a lower edge that is wrong for as long as a change takes is believed, as before.
+
+What it costs people who are really in a public zone, told of 300, before / with speed only / now:
+
+| | 8 a second, 1% | 8, 3% | 5, 1% | 5, 3% |
+|---|---|---|---|---|
+| Walks out of the protected zone, 5 s in all | 188 / 254 / 247 | 45 / 148 / 92 | 117 / 231 / 219 | 15 / 162 / 109 |
+| The same in 3 s | 71 / 277 / 0 | 0 / 101 / 0 | 0 / 183 / 0 | 0 / 88 / 0 |
+| Walks across 0.02 beside the zone, 5 s | 251 / 292 / 285 | 59 / 153 / 32 | 187 / 290 / 291 | 22 / 157 / 42 |
+| Crosses two public zones, 5 s | 280 / 298 / 294 | 81 / 206 / 152 | 189 / 298 / 284 | 32 / 220 / 162 |
+| The same in 2.5 s | 3 / 231 / 0 | 0 / 59 / 0 | 0 / 15 / 0 | 0 / 30 / 0 |
+
+(The review: walks out of the zone, of 1000, 681 / 924 / 751 at 8 a second and 439 / 891 / 712 at 5.) Those who are missing here were mostly reported in no zone at all. Who stands or paces is still told of,
+except at one picture a second with 3% (pacing beside the zone: 233 before, 162 now).
 
 **Doors far away.** Rule 5 is for doors that are reached sideways. At the back of the picture somebody hardly moves and only grows or shrinks, and it helps little: clean 0 / 14 easy and 0 / 15 hard
 here, 0 / 6 and 1 / 12 in an independent simulation.

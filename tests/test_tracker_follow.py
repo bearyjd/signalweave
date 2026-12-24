@@ -21,6 +21,7 @@ from signalweave_adapter_vision.tracker import Tracker
 from signalweave_adapter_vision.zones import parse_zones
 from signalweave_core.service import CoreService
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
+from signalweave_sdk import Reason
 
 spec = importlib.util.spec_from_file_location(
     "tracker_cases", Path(__file__).resolve().parent.parent / "scripts/tracker_cases.py")
@@ -377,6 +378,72 @@ def test_a_fault_in_one_track_ends_the_visits_and_not_the_counting(monkeypatch, 
         raise ValueError
     monkeypatch.setattr(tr, "_settle", fails)
     assert [m.action for m in tr.settle()] == ["exited"] * 2 and not tr.tracks
+
+
+def test_a_lasting_fault_reaches_the_health_of_the_sensor_and_is_logged_seldom(monkeypatch, caplog):
+    clock = [1000.0]
+    monkeypatch.setattr(tracker, "time", type("T", (), {"monotonic": lambda: clock[0]}))
+    tr = Tracker(parse_zones([ZONE]))
+    whole, bad = tr._pairs, []
+
+    def pairs(*a):
+        if bad:
+            raise ZeroDivisionError("secret")
+        return whole(*a)
+    monkeypatch.setattr(tr, "_pairs", pairs)
+    for i in range(17):
+        tr.update([person(0.2)], at(i / 8))
+    bad.append(1)
+    assert [m.action for m in tr.update([person(0.2)], at(3))] == ["exited"] and tr.update([], at(4)) == []
+    bad.clear()
+    assert tr.update([person(0.2)], at(5)) == []  # a good one between: it counts from the start again
+    bad.append(1)
+    assert tr.update([], at(6)) == tr.update([], at(7)) == []
+    bad.clear()
+    assert tr.update([], at(7.5)) == tr.settle() == []  # nobody to see: that proves nothing
+    bad.append(1)
+    for i in range(3):
+        with pytest.raises(RuntimeError) as e:
+            tr.update([], at(8 + i))
+        assert isinstance(e.value.args[0], Reason) and "ZeroDivisionError" in str(e.value)
+        assert "secret" not in str(e.value) and e.value.__suppress_context__
+    assert tr.settle() == [] and caplog.text.count("starts again") == 1
+    for seconds, lines in ((1599.9, 1), (1600, 2)):
+        clock[0] = seconds
+        with pytest.raises(RuntimeError):
+            tr.update([], at(20))
+        assert caplog.text.count("starts again") == lines
+    bad.clear()
+    assert tr.update([person(0.2)], at(21)) == [] and tr.tracks
+    monkeypatch.setattr(tr, "_settle", None)
+    assert [tr.settle() for _ in range(4)] == [[]] * 4  # the zones still change and the camera still stops
+
+
+def test_a_camera_whose_tracker_always_fails_is_not_healthy(monkeypatch):
+    camera = CameraAdapter("cam", "n", {"source": "x", "zones": [ZONE]}, detector=Given())
+    node = EdgeNode("n", [camera], PrivacyFilter(PrivacyPolicy(), "n"), Spool(), MemoryTransport())
+    monkeypatch.setattr(camera.tracker, "_pairs", None)
+    monkeypatch.setattr(camera, "_advance", lambda now: camera._process(np.zeros((24, 32, 3), np.uint8), now))
+    states = []
+    for i in range(9):
+        node.tick(at(i))
+        states.append(camera.health.state)
+    assert states[1:] == ["running"] + ["degraded"] * 4 + ["failed"] * 3
+    assert camera.health.last_error == "RuntimeError: the tracker fails on every picture (TypeError)"
+
+
+@pytest.mark.parametrize("left", [None, 5, ["entered"], RuntimeError()])
+def test_a_sensor_is_switched_off_whatever_it_has_left_to_tell(left, caplog):
+    def last_events():
+        if isinstance(left, Exception):
+            raise left
+        return left
+
+    camera = CameraAdapter("cam", "n", {"source": "x"}, detector=Given())
+    camera.last_events = last_events
+    node = EdgeNode("n", [camera], PrivacyFilter(PrivacyPolicy(), "n"), Spool(), MemoryTransport())
+    assert [e.event_type for e in node._set_enabled(camera, False, at(0))] == ["sensor.health"]
+    assert camera.sensor_id in node.disabled and "did not stop cleanly" in caplog.text
 
 
 class Given:

@@ -182,7 +182,7 @@ def test_a_step_to_the_lower_edge_is_as_long_as_it_looks():
 
 
 def _rule_before_guesses(tr, t):
-    """The zone of a track up to camera version 0.0.1."""
+    """The zone of a track up to camera version 0.0.1, before it was debounced."""
     x, y = (t.box[0] + t.box[2]) / 2, t.box[3]
     hit = next((i for i, z in enumerate(tr.zones) if z.contains(x, y)), None)
     current = next((i for i, z in enumerate(tr.zones) if z.name == t.zone), None)
@@ -191,29 +191,46 @@ def _rule_before_guesses(tr, t):
     return None if hit is None else tr.zones[hit].name
 
 
-@pytest.mark.parametrize("period", [0, 1.0])
-def test_without_guesses_everything_is_as_before_them(period):
-    r = random.Random(7)
-    for _ in range(400):
-        edge = r.choice([0.9, 0.97, 0.98, 0.985, 0.995, 1.0])  # 0.98: just the margin above the edge
-        zones = parse_zones([{"name": "private", "polygon": _box(0, 0.2, r.choice([0.3, 0.5, 1]), edge)},
-                             {"name": "frame", "polygon": _box(0, r.choice([0, 0.985]), 1, 1)}])
-        r.shuffle(zones)
-        new, old = (Tracker(zones, hit_period_s=period) for _ in range(2))
-        new.guess = False
-        old._zone_of = lambda t, tr=old: _rule_before_guesses(tr, t)
-        old._seen_in = lambda t, now: None
-        people = [[r.uniform(0.2, 0.8), r.uniform(0.93, 1.05), 0.0] for _ in range(r.choice([1, 1, 2]))]
-        for i in range(60):
-            seen = []
-            for p in people:
-                p[0], p[1] = min(0.9, max(0.1, p[0] + r.gauss(0, 0.02))), min(1.1, max(0.8, p[1] + r.gauss(0, 0.015)))
-                p[2] = r.uniform(1, 8) if p[2] <= 0 and r.random() < 0.08 else p[2] - 1
-                if p[2] <= 0:
-                    seen.append(Detection("person", (p[0] - 0.1, 0.3, p[0] + 0.1, min(1.0, p[1])), 0.9))
-            told = [[(e.action, e.zone, e.at, e.dwell_s, e.direction) for e in tr.update(seen, at(i / 2))]
-                    for tr in (new, old)]
-            assert told[0] == told[1]
+class _BeforeGuesses(Tracker):
+    """One shaken box is enough for the first zone."""
+
+    def _zone_of(self, t):
+        return _rule_before_guesses(self, t)
+
+    def _seen_in(self, t, now):
+        return None
+
+
+@pytest.mark.parametrize("shake, before, now", [(0.0, 0, 0), (0.01, 5, 0), (0.03, 40, 3)])
+@pytest.mark.parametrize("low", [0.78, 1.0])
+def test_who_is_in_a_protected_zone_is_hardly_told_of_beside_it_if_the_edge_shakes(shake, before, now, low):
+    """Feet always 0.02 inside, or below the picture. Before: at least so many public entries; now at most."""
+    zones = parse_zones([{"name": "private", "polygon": _box(0, 0.3, 1, 0.8 if low < 1 else 1)},
+                         {"name": "frame", "polygon": _box(0, 0, 1, 1)}])
+    told = [0, 0]
+    for seed in range(150):
+        r, both = random.Random(seed), (_BeforeGuesses(zones), Tracker(zones))
+        for tr in both:
+            tr.guess = False
+        for i in range(100):
+            x, seen = 0.5 - 0.4 * math.cos(i / 8 * 1.2), []
+            if r.random() > 0.07:
+                seen = [Detection("person", (x - 0.05, 0.38, x + 0.05, min(1.0, low + r.gauss(0, shake))), 0.9)]
+            for k, tr in enumerate(both):
+                told[k] += sum((e.action, e.zone) == ("entered", "frame") for e in tr.update(seen, at(i / 8)))
+    if low == 1.0:
+        assert told == [0, 0]
+    else:
+        assert told[0] >= before and told[1] <= now
+
+
+def test_the_first_zone_beside_a_protected_one_needs_more_than_the_last_sighting():
+    assert _seen(False, (0.25, 0.9), (0.25, 0.9), (0.25, 0.99)) == []
+    assert _seen(True, (0.25, 0.9), (0.25, 0.9), (0.25, 0.99)) == ["frame"]
+    assert _seen(False, (0.25, 0.9), *[(0.25, 0.99)] * 2) == []
+    assert _seen(False, (0.25, 0.9), *[(0.25, 0.99)] * 3) == ["frame"]  # out there for as long as a change takes
+    assert _seen(False, (0.25, 0.99), *[(0.25, 0.9)] * 3) == ["private"]
+    assert _seen(False, *[(0.25, 0.99)] * 3) == ["frame"]
 
 
 @pytest.mark.parametrize("told, guess", [(None, False), ((), True), (("elsewhere",), True), (("private",), False)])

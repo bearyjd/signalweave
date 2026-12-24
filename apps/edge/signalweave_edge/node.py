@@ -308,6 +308,18 @@ class EdgeNode:
             new.protected_zones = self.privacy.policy.masked_zones
         self.adapters = self.options.in_order(others + ([new] if new else []))  # type: ignore[union-attr]
 
+    def _stop(self, a: SensorAdapter) -> list[Event]:
+        """Stop a sensor that is switched off or replaced, whatever it does. Returns what it had still to tell."""
+        try:
+            a.stop()
+            last = list(a.last_events())
+            if not all(isinstance(e, Event) for e in last):
+                raise TypeError
+            return last
+        except Exception as exc:  # noqa: BLE001 - it is switched off or replaced either way
+            log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
+            return []
+
     def _swap(self, sensor: str, new: SensorAdapter | None, now: datetime) -> list[Event]:
         """Stop what this sensor was and start what it is now, unless it is switched off: a choice never switches a
         sensor on."""
@@ -317,11 +329,7 @@ class EdgeNode:
             if a.sensor_id != sensor:
                 continue
             if not off:
-                try:
-                    a.stop()
-                    events += a.last_events()
-                except Exception as exc:  # noqa: BLE001 - it is replaced either way
-                    log.warning("adapter %s did not stop cleanly: %s", sensor, type(exc).__name__)
+                events += self._stop(a)
             if new is None and not off:  # so that its silence is not read as a fault
                 a.health.last_error, a.health.consecutive_failures = None, 0
                 events.append(self._health_event(a, now, "disabled"))
@@ -542,12 +550,7 @@ class EdgeNode:
                 self._beats.pop(a.sensor_id, None)
                 return []
             return [self._health_event(a, now, "ok", started=True)]
-        last: list[Event] = []
-        try:
-            a.stop()
-            last = a.last_events()
-        except Exception as exc:  # noqa: BLE001 - it is switched off either way
-            log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
+        last = self._stop(a)
         self.disabled.add(a.sensor_id)
         a.health.consecutive_failures, a.health.last_error = 0, None
         return [*last, self._health_event(a, now, "disabled")]
