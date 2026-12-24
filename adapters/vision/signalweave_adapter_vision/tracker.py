@@ -69,7 +69,8 @@ class Transition:
 
 
 def direction(origin, now) -> str:
-    dx, dy = now[0] - origin[0], now[1] - origin[1]
+    first, last = (1.0 if y >= LOWEST else y for y in (origin[1], now[1]))  # `foot` stops just above the edge
+    dx, dy = now[0] - origin[0], last - first
     if max(abs(dx), abs(dy)) < 0.05:
         return "stationary"
     if abs(dx) >= abs(dy):

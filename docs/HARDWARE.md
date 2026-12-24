@@ -111,8 +111,8 @@ site questions in docs/PRIVACY.md are settled for that place.
    cuts the feet off, that edge counts, so draw a zone for people close to the camera all the way down to it: with a gap,
    somebody whose feet come and go at the edge may not be counted. Draw a zone that is not to be reported (`masked_zones`)
    down to the edge too, and list it before every zone that overlaps it: feet that are seen go to the first zone in the list.
-   A camera with such a zone gives nobody a zone whose feet are cut off, so that nobody in there is told of under the name of
-   the zone beside it; the same goes for a camera that runs as an isolated plugin. There, and up to camera version 0.0.1 somebody whose feet were cut off for the whole visit was not
+   A camera with such a zone gives nobody a new zone while the feet are cut off, so that no guess tells of somebody in there
+   under the name of the zone beside it; the same goes for a camera that runs as an isolated plugin. There, and up to camera version 0.0.1 somebody whose feet were cut off for the whole visit was not
    counted at all.
 5. **bladeRF (B1-B3)**: identify, then short receive-only runs at rising sample rates, counting overruns.
 6. **All together (B4)**: camera, GPS and SDR at once for several hours; then pull a USB device and kill the

@@ -16,7 +16,7 @@ from signalweave_adapter_vision import zones as zones_module
 from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.coverage import box_masked, masked
 from signalweave_adapter_vision.detector import Detection, YoloxDetector, dominant_color
-from signalweave_adapter_vision.tracker import Track, Tracker
+from signalweave_adapter_vision.tracker import Track, Tracker, direction
 from signalweave_adapter_vision.zones import Blackout, _segment_distance, _to_keep, apply_masks, near, parse_zones
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
@@ -173,6 +173,12 @@ def test_without_guesses_nobody_leaves_a_private_zone_because_the_feet_are_cut_o
         assert _seen(False, *looks, polygon=polygon) == ["private"]
         assert "frame" in _seen(True, *looks, polygon=polygon)
     assert _seen(False, *[(0.7, 1.0)] * 9) == [] and _seen(False, *[(0.7, 0.99)] * 9) == ["frame"]
+
+
+def test_a_step_to_the_lower_edge_is_as_long_as_it_looks():
+    up, down = Track("person", (0.4, 0.3, 0.6, 0.95), at(0), at(0)), Track("person", (0.4, 0.3, 0.6, 1.0), at(0), at(0))
+    assert (direction(up.foot, down.foot), direction(down.foot, up.foot)) == ("down", "up")
+    assert direction(down.foot, down.foot) == "stationary"
 
 
 def _rule_before_guesses(tr, t):
