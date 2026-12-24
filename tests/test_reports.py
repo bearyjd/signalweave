@@ -423,6 +423,16 @@ def test_a_visit_is_one_of_its_week_also_if_its_events_come_a_day_late():
     assert again == {(str(day(1)), None, "vehicle"): 1}
 
 
+def test_a_visit_over_midnight_is_one_of_the_week_also_if_the_later_day_is_read_first():
+    """Each type is read by itself: a person can be detected before midnight, and what comes first is the entry after
+    it."""
+    events = [{"node_id": "n1", "event_id": kind, "event_type": f"vision.person.{kind}", "timestamp": stamp(when),
+               "metadata": {"track_id": "p1"}} for kind, when in (("entered", DAY + 0.1), ("detected", DAY - 0.1))]
+    again = Counter()
+    assert visits_by_day(events, UTC, again) == {(str(day(n)), None, "person"): 1 for n in (0, 1)}
+    assert again == {(str(day(1)), None, "person"): 1}
+
+
 def test_visits_of_a_simulator_that_was_restarted_do_not_run_together_in_the_week():
     events, monday = [], datetime(2026, 11, 30, tzinfo=UTC)
     for n in (1, 2):  # Tuesday and Wednesday, each with a simulator that has just started

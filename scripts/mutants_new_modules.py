@@ -435,6 +435,8 @@ EQUIVALENT: dict[str, str] = {
         "one day more is held in memory, and no event comes that late",
     "coverage:_Reader._tells_others:ret:return []#1":
         "the only caller asks whether it is true, and None is not",
+    "coverage:_Reader._of_zone.may_stand_in:ret:return False#1":
+        "`any` asks whether it is true, and None is not",
     "coverage:_rest:cmp:at < a#1":
         "it adds a moment in the year 1, and a moment has no length",
     "coverage:_rest:cmp:at < LAST#1":
