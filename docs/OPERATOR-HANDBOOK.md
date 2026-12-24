@@ -102,12 +102,15 @@ seconds; none has been tried yet. The phone needs no network.
 3. Type the 6 digits that the app shows. Your other devices are signed out.
 4. **Write the eight recovery codes on paper.** They are not shown again. Each signs you in once without the phone.
 
-From then on, signing in asks for the password and then for the code. So does making a token. A code works once: right after signing in, wait for the next one.
+From then on, signing in asks for the password and then for the code. So do making a token and starting a real sensor from the dashboard. A code works once: right after signing in, wait for the next one.
 
 - **No code fits?** A clock is wrong. The page says so if it can tell. Sign in with a recovery code and have the server's clock put right.
 - **New phone:** **Your sign-in**, **Change to another phone**. It takes a code from the old one, or a recovery code.
 - **Lost phone:** sign in with a recovery code, then do the same. Without codes, another admin resets it (Admin, **Sign-in**, **Reset**): be sure who asks. If there is no other
   admin: [on the server](DEPLOYMENT.md#lost-phone).
+- **Sign out everywhere or Reset?** *Sign out everywhere* ends your sessions, for example after you used somebody else's computer. The phone's codes stay good. For a
+  lost phone that is not enough: change to another phone, or have it reset. Both also sign out the other devices. API tokens go on working after each of
+  them: an admin revokes them in Admin.
 - **"Somebody who knows your password entered wrong codes"**: if that was not you, have a new password set on the server.
 - **Type a code only into the page you always use.** It does not protect you from a page that only looks like this one.
 

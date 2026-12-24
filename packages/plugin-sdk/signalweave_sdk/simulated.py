@@ -8,7 +8,7 @@ from typing import Any
 
 from signalweave_events import Event, make_event, parse_ts
 
-from .adapter import SensorAdapter
+from .adapter import Reason, SensorAdapter
 
 
 class DeterministicIds:
@@ -48,7 +48,7 @@ class SimulatedAdapter(SensorAdapter):
             if start <= now < end:
                 self._last = now  # no backfill of periodic measurements after recovery
                 self.on_outage(now)
-                raise RuntimeError(f"{self.sensor_id}: simulated hardware outage")
+                raise RuntimeError(Reason(f"{self.sensor_id}: simulated hardware outage"))
 
     def mk(self, event_type: str, when: datetime, **kw: Any) -> Event:
         return make_event(

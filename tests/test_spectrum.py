@@ -26,6 +26,7 @@ from signalweave_adapter_sdr.spectrum import (
 )
 from signalweave_events import validate_event
 from signalweave_events.privacy import violation
+from signalweave_sdk import Reason
 
 T0 = datetime(2026, 1, 5, tzinfo=timezone.utc)
 
@@ -290,11 +291,13 @@ def test_no_other_code_of_ours_asks_soapysdr_for_radios_before_it_is_quiet():
 def test_an_error_that_names_the_radio_is_raised_without_its_serial_number(monkeypatch):
     TalkingDriver(monkeypatch, fails=True)
     a = SpectrumAdapter("sdr", "n", {"source": "soapy"})
-    with pytest.raises(RuntimeError, match="no match for driver=bladerf") as caught:
+    with pytest.raises(RuntimeError, match="the radio cannot be opened") as caught:
         for _ in range(500):
             a.poll(T0)
             time.sleep(0.01)
-    assert SERIAL not in str(caught.value) and "[removed]" in str(caught.value)
+    assert SERIAL not in str(caught.value) and "driver=" not in str(caught.value)
+    later = spectrum._to_raise_later(OSError(Reason(f"serial={SERIAL} went away")))  # what a read raises
+    assert SERIAL not in str(later) and "[removed]" in str(later) and isinstance(later.args[0], Reason)
 
 
 @pytest.mark.parametrize("text", ["tuning to 915000000 Hz failed", "bladerf_sync_rx() returned Operation timed out",

@@ -33,7 +33,7 @@ from typing import Any
 from signalweave_analytics.accuracy import AFTER_S, BEFORE_S, RULE_VERSION, judge, of_hundred
 from signalweave_analytics.spans import WATCHED
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.privacy import EVENT_TYPES, redact
+from signalweave_events.privacy import EVENT_TYPES, conforming, redact
 
 from . import cameras
 from .coverage import Scope, coverage
@@ -42,7 +42,7 @@ from .service import sort_key
 KEY = "countchecks"  # row of `settings`: a list of checks, see `CountChecks.start`
 KINDS = {kind: tuple(sorted(EVENT_TYPES.keys() & {f"vision.{kind}.entered", f"vision.{kind}.detected"}))
          for kind in ("person", "vehicle", "animal", "package")}  # what counts as a visit, as in `zone_counts`
-REASONS = ("clock", "not_watched", "redrawn", "deleted", "no_report")
+REASONS = ("clock", "not_watched", "redrawn", "other_camera", "deleted", "no_report")
 MAX_SECONDS = 3600  # of one check
 GRACE_S = 30  # so that the last taps of a check of that length can still arrive
 MAX_TAPS = 500
@@ -63,7 +63,6 @@ MAX_RESULTS = 200
 NOTE = ("Experimental. A person's tally of one camera, one zone and one time. "
         f"A count belongs to a tap if it came from {BEFORE_S:.0f} seconds before to {AFTER_S:.0f} seconds after it. "
         "The single taps are deleted once the result is worked out, at the latest after a day.")
-REASONS = ("clock", "not_watched", "redrawn", "deleted", "no_report")
 TOTALS = {"hits", "misses", "false", "close", "not_judged", "range", "watched_s"}
 # A zone that went and came back can have any shape, and in between it was not counted in.
 REDRAWN = ("zone_shape", "zone_added", "zone_not_reported")
@@ -378,6 +377,8 @@ class CountChecks:
             (start - CLOCK_NEAR, start), (end, end + CLOCK_NEAR), (start, end)))
         if any(abs(min(side)) > CLOCK_S for side in (before, after) if side) or min(during, default=0) < -CLOCK_S:
             return "clock", None
+        if self._other_camera(check, start, end):
+            return "other_camera", None
         # a little more than the check, as for the walk test; up to now, for a change that was reported after it
         seen = coverage(self.core, start - timedelta(minutes=1), now, now, Scope(
             KINDS[check["kind"]], sensors=((check["node"], check["sensor"]),), zone=check["zone"]))
@@ -401,6 +402,22 @@ class CountChecks:
         return None, {"hits": tally.hits, "misses": tally.misses, "false": tally.false, "close": tally.close,
                       "not_judged": tally.not_judged, "range": of_hundred(tally.hits, tally.hits + tally.misses),
                       "watched_s": int(watched)}
+
+    def _other_camera(self, check: dict[str, Any], start: datetime, end: datetime) -> bool:
+        """Whether the sensor was not one and the same camera all the time (ADR-0031): the taps of two would be judged
+        as one's. The node lists the choices at each change, real or simulated; the descriptions still tell when these
+        events are gone, or when the node lists none."""
+        mine = "FROM events WHERE event_type='sensor.option' AND node_id=? AND sensor_id=?"
+        who = check["node"], check["sensor"]
+        (first,) = self.db.execute(f"SELECT MAX(ts) {mine} AND ts<=?", (*who, _ts(start))).fetchone()
+        said = (conforming("sensor.option", json.loads(body)["metadata"]) for (body,) in self.db.execute(
+            f"SELECT body {mine} AND ts>=? AND ts<=?", (*who, first or _ts(start), _ts(end))))
+        if len({o["option"] for o in said if o["chosen"]}) > 1:
+            return True
+        changes, _ = cameras.setups(self.core, start).get(cameras.named(*who), ((), None))
+        return any(parse_ts(new["at"]) > start and (
+            new["was"].get(cameras.CHOICE) != new.get(cameras.CHOICE) and parse_ts(new["at"]) <= end
+            or new["was"]["adapter"] != new["adapter"] and parse_ts(new["after"]) < end) for new in changes)
 
     def _counted(self, check: dict[str, Any], start: datetime, end: datetime) -> list[datetime]:
         """When the camera counted one, each once however often it came back, as the site's totals have it

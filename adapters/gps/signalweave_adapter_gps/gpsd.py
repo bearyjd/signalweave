@@ -14,7 +14,7 @@ import threading
 from datetime import datetime
 
 from signalweave_events import make_event, parse_ts
-from signalweave_sdk import Capabilities, SensorAdapter, not_after, seconds_since
+from signalweave_sdk import Capabilities, Reason, SensorAdapter, not_after, seconds_since
 
 WATCH = b'?WATCH={"enable":true,"json":true,"pps":true};\n'
 MAX_BUFFER = 256 * 1024
@@ -90,7 +90,7 @@ class GpsdGps(SensorAdapter):
         att = self._attempt
         if att is None:
             if seconds_since(now, self._failed_at) < float(self.config.get("retry_s", 5)):
-                raise self._connect_error or ConnectionError("gpsd is not reachable")
+                raise self._connect_error or ConnectionError(Reason("gpsd is not reachable"))
             att = self._attempt = {"sock": None, "error": None, "cancel": False}
             att["thread"] = threading.Thread(
                 target=self._dial, name=f"gpsd-{self.sensor_id}", daemon=True,
@@ -119,14 +119,14 @@ class GpsdGps(SensorAdapter):
                 break
             if not chunk:
                 self._close()
-                raise ConnectionError("gpsd closed the connection")
+                raise ConnectionError(Reason("gpsd closed the connection"))
             self._buf += chunk
             *lines, self._buf = self._buf.split(b"\n")
             for line in lines:
                 self._handle(line, now)
             if len(self._buf) > MAX_BUFFER:
                 self._close()
-                raise ValueError("gpsd sent an oversized line")
+                raise ValueError(Reason("gpsd sent an oversized line"))
 
     def _handle(self, line: bytes, now: datetime) -> None:
         try:
@@ -152,7 +152,7 @@ class GpsdGps(SensorAdapter):
         self._connected_at = not_after(self._connected_at, now)
         if seconds_since(now, self._last_tpv_at or self._connected_at) > stale_after:
             self._close()
-            raise TimeoutError(f"no position report from gpsd for over {stale_after:g}s")
+            raise TimeoutError(Reason(f"no position report from gpsd for over {stale_after:g}s"))
         period = float(self.config.get("period_s", 60))
         if self._tpv is None or seconds_since(now, self._last_emit) < period:
             return []

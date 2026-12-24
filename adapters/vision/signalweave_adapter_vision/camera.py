@@ -29,7 +29,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-from signalweave_sdk import Capabilities, SensorAdapter, not_after, seconds_since
+from signalweave_sdk import Capabilities, Reason, SensorAdapter, not_after, seconds_since
 
 from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
@@ -105,7 +105,7 @@ class _LiveReader:
                 frame, self._frame = self._frame, None
                 return frame, self._at
         if not self._thread.is_alive():
-            raise ConnectionError("cannot open camera source, or the stream ended")
+            raise ConnectionError(Reason("cannot open camera source, or the stream ended"))
         return None
 
     def close(self, wait: float = 0.2) -> None:
@@ -265,13 +265,13 @@ class CameraAdapter(SensorAdapter):
             return
         cap = _capture(source)
         if not cap.isOpened():
-            raise ConnectionError("cannot open camera source")  # URL may embed credentials: not echoed
+            raise ConnectionError(Reason("cannot open camera source"))  # URL may embed credentials: not echoed
         self._file = cap
 
     def _read_file(self):
         ok, frame = self._file.read()
         if not ok:
-            raise ConnectionError("end of video")
+            raise ConnectionError(Reason("end of video"))
         return frame
 
     def stop(self) -> None:
@@ -341,17 +341,17 @@ class CameraAdapter(SensorAdapter):
         """Opens the source when due and raises what is wrong with it. A file is also read and processed here."""
         if self._reader is None and self._file is None:
             if self._retired and self._retired.is_alive():  # never two detections side by side
-                raise TimeoutError("the last detection has not returned")
+                raise TimeoutError(Reason("the last detection has not returned"))
             if self._attempts:
                 self._retry_from = not_after(self._retry_from, now)
                 if seconds_since(now, self._retry_from) < min(5 * 2 ** (self._attempts - 1), 60):
-                    raise ConnectionError("waiting to reconnect")
+                    raise ConnectionError(Reason("waiting to reconnect"))
         worker = self._worker
         if worker and not worker.error:  # neither can be interrupted, so the camera is not closed
             if (since := worker.detecting_since) and time.monotonic() - since > STUCK_S:
-                raise TimeoutError("the detector is stuck")
+                raise TimeoutError(Reason("the detector is stuck"))
             if (since := worker.loading_since) and time.monotonic() - since > STUCK_S:
-                raise TimeoutError("the detector is still loading")
+                raise TimeoutError(Reason("the detector is still loading"))
         frame = None
         try:
             if self._reader is None and self._file is None:
@@ -374,7 +374,7 @@ class CameraAdapter(SensorAdapter):
         elif self._frozen and self._frozen.stuck:  # opened again or not: only new pictures end it
             raise PictureFrozen("the camera keeps sending the same picture")  # detection goes on
         elif self._preview_error:
-            raise OSError(f"preview not written ({self._preview_error})")  # detection goes on
+            raise OSError(Reason(f"preview not written ({self._preview_error})"))  # detection goes on
 
     def _check_live(self, now: datetime) -> None:
         worker = self._worker
@@ -389,7 +389,7 @@ class CameraAdapter(SensorAdapter):
         self._opened_at = not_after(self._opened_at, now)
         self._last_frame_at = not_after(self._last_frame_at, now)
         if seconds_since(now, self._last_frame_at or self._opened_at) > FRAME_STALE_S:
-            raise TimeoutError("camera stopped delivering frames")
+            raise TimeoutError(Reason("camera stopped delivering frames"))
 
     def _load_detector(self) -> None:
         _import_libraries()

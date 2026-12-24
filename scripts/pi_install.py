@@ -42,6 +42,10 @@ LOCK = "infrastructure/docker/requirements-vision.txt"
 NEEDS = ("attrs", "jsonschema", "jsonschema-specifications", "paho-mqtt", "referencing", "rpds-py", "typing-extensions")
 VISION = ("flatbuffers", "numpy", "onnxruntime", "opencv-python-headless", "packaging", "protobuf")
 MODEL = "yolox_nano.onnx"
+OPTION_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")  # as in signalweave_events
+OPTIONS = "apps/edge/signalweave_edge/options.py"  # a version without it ignores what was chosen
+# what --offer can prepare, with the settings besides the ones that `firstrun use` has for the type
+OFFERED = {"camera": ("detector=yolox", f"model=models/{MODEL}"), "gpsd": (), "sdr": (), "absent": ()}
 NOT_YET = 3  # exit status: done and running, but no event is confirmed yet, or the sensor's device does not answer
 STARTED = "started-with"  # the fingerprint of what the running process was started with
 RAN = "ran"  # an empty file in each version that has been active
@@ -202,7 +206,25 @@ if sys.argv[3] == 'sensors':
         raise BadConfig(f"the node would not start with this edge.toml: {why[:300]}")
 
 
+def offers(args):
+    """--offer cam=camera,wx=absent: [(sensor, type)]. Prepared for the dashboard to choose by name (ADR-0031)."""
+    wanted = [tuple(item.partition("=")[::2]) for given in args.offer or [] for item in given.split(",")]
+    for sensor, kind in wanted:
+        if not NODE.fullmatch(sensor) or kind not in OFFERED:
+            raise ValueError(f"--offer takes <sensor>=<type>, for example cam=camera; types: {', '.join(OFFERED)}")
+    return wanted
+
+
 def check_settings(args):
+    if offers(args):
+        if args.stage_only:
+            raise ValueError("--offer cannot be combined with --stage-only")
+        have = Path.home() / ".local/share/signalweave" / args.node / "command.key"
+        sent = args.credentials and args.credentials / f"{args.node}.key"
+        if not have.is_file() and not (sent and sent.is_file()):
+            raise ValueError("--offer needs --remote-settings: without it the dashboard can choose nothing")
+        if any(kind == "camera" for _, kind in offers(args)) and not args.vision:
+            raise ValueError("--offer of a camera needs --vision")
     if not args.release or not RELEASE.fullmatch(args.release):
         raise ValueError("supply a release name")
     if not args.broker or not re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", args.broker) or not 1 <= args.port <= 65535:
@@ -452,6 +474,46 @@ def configured(root):
     return []
 
 
+def prepared(root):
+    """The [[option]] blocks of edge.toml, as far as they can be read: only names and types, and none that is no
+    label, because it can be anything."""
+    with contextlib.suppress(OSError, ValueError):
+        import tomllib
+        found = tomllib.loads((root / "edge.toml").read_text()).get("option", [])
+        return [{key: o.get(key) for key in ("sensor", "name", "type")} for o in found if isinstance(o, dict)
+                and all(isinstance(v, str) and OPTION_NAME.fullmatch(v)
+                        for v in (o.get("sensor"), o.get("name"), o.get("type", "absent")))] \
+            if isinstance(found, list) else []
+    return []
+
+
+def chosen(root, release):
+    """What was chosen in the dashboard, by sensor, if this version knows about it."""
+    with contextlib.suppress(OSError, ValueError, AttributeError, KeyError, TypeError):
+        if (root / "releases" / release / OPTIONS).is_file():
+            said = json.loads((root / "remote.json").read_text()).get("options", {})
+            return {sensor: choice["name"] + (" (given up: the node kept crashing)" if choice["state"] == "fallback"
+                                              else "") for sensor, choice in said.items()
+                    if OPTION_NAME.fullmatch(choice["name"])}
+    return {}
+
+
+def offer(root, release, node, wanted):
+    """Prepare the choices that are not there yet. One that is there was perhaps edited, and stays as it is."""
+    python, env = runtime(root, release, node)
+    there = {(o["sensor"], o["name"]) for o in prepared(root)}
+    for sensor, kind in wanted:
+        if (sensor, kind) not in there:
+            command = ["offer", sensor, kind, "--config", str(root / "edge.toml")]
+            for setting in OFFERED[kind]:
+                command += ["--set", setting]
+            done = subprocess.run([python, "-P", "-m", "signalweave_edge.firstrun", *command], env=env, cwd=root,
+                                  capture_output=True, text=True, timeout=60)
+            if done.returncode:
+                why = (done.stderr.strip().splitlines() or ["it was refused"])[-1].removeprefix("error: ")
+                raise ValueError(f"--offer {sensor}={kind}: {why}")
+
+
 def takes_commands(root, release):
     """Whether the active version hands the key to the edge: a version from before --remote-settings does not."""
     with contextlib.suppress(OSError, TypeError):
@@ -477,6 +539,7 @@ def status(root, node, service):
             "running": running, "problem": problem,
             "since": quiet("systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", service)[1],
             "waiting": waiting, "confirmed_s_ago": last_confirmed(root), "sensors": configured(root),
+            "offers": prepared(root), "chosen": chosen(root, current),
             "remote_settings": takes_commands(root, current),
             "damaged_spools": len(list(root.glob("spool.db.damaged-*"))), "last_warning": lines[-1] if lines else None,
             "warning_since_start": bool(lines and began),
@@ -501,6 +564,9 @@ def describe(s):
             ("settings", "can be changed from the dashboard" if s["remote_settings"] else "only on this machine")]
     rows += [("sensor", f"{a['id']}: {a['type']}" + (" (simulated)" if str(a["type"]).startswith("sim-") else ""))
              for a in s["sensors"]]
+    rows += [("may be chosen", f"{o['sensor']}: {o['name']} ({o['type'] or 'no sensor'})") for o in s["offers"]]
+    rows += [("chosen", f"{sensor.removeprefix(s['node'] + '-')}: {name}, in the dashboard")
+             for sensor, name in sorted(s["chosen"].items())]
     if s["problem"]:
         rows.insert(3, ("because", s["problem"]))
     if s["damaged_spools"]:
@@ -517,11 +583,15 @@ def change_sensor(root, node, service, words, settings):
     current = selected(root, "current")
     if not current:
         raise ValueError("no active release")
-    if words != ["list"] and (words[:1], len(words)) not in ((["use"], 3), (["remove"], 2)):
-        raise ValueError("say: sensor list, sensor use <id> <type> [--set key=value], or sensor remove <id>")
+    if words != ["list"] and (words[:1], len(words)) not in ((["use"], 3), (["remove"], 2), (["offer"], 3),
+                                                              (["offer"], 4), (["withdraw"], 3)):
+        raise ValueError("say: sensor list, sensor use <id> <type> [--set key=value], sensor remove <id>, "
+                         "sensor offer <id> <type> [name] [--set key=value], or sensor withdraw <id> <name>")
+    if words[0] in ("offer", "withdraw") and not (root / "releases" / current / OPTIONS).is_file():
+        raise ValueError("the active version cannot do this yet. Update the node first")
     python, env = runtime(root, current, node)
     config = root / "edge.toml"
-    if words[0] == "use" and words[2] == "camera" and subprocess.run(
+    if words[0] in ("use", "offer") and words[2] == "camera" and subprocess.run(
             [python, "-P", "-c", "import cv2"], env=env, cwd=root, capture_output=True, timeout=60).returncode:
         raise ValueError(f"the camera packages are missing. {NO_VISION}")
     command = ["status" if words == ["list"] else words[0], *words[1:], "--config", str(config)]
@@ -559,6 +629,12 @@ def change_sensor(root, node, service, words, settings):
         raise
     if words[0] == "remove":
         return f"{words[1]} is removed. The node runs again without it.", True
+    if words[0] == "withdraw":
+        return f"That choice is no longer offered for {words[1]}. The node runs again.", True
+    if words[0] == "offer":
+        return (f"{(words[3:] or words[2:])[0]} can be chosen for {words[1]} now, and the node runs again as before. "
+                + ("Choose it in the dashboard: Admin, What a sensor is." if (root / "command.key").is_file() else
+                   "But this node takes no settings from the dashboard: install it with --remote-settings.")), True
     time.sleep(SENSOR_S)  # a device that is not there is noticed when it is first used
     said = troubles(service, 50, last_start(root, service) or since)
     ours = re.compile(rf" adapter {node}-{re.escape(words[1])} (?:failed|did not start): ")  # as edge/node.py says it
@@ -712,7 +788,8 @@ def install(args):
                     raise ValueError("first install requires enrollment")
             if material:
                 ssl.create_default_context(cafile=str(args.credentials / "ca.crt"))
-            if packages(args) and not args.vision and any(a["type"] == "camera" for a in configured(root)):
+            if packages(args) and not args.vision and any(
+                    a["type"] == "camera" for a in configured(root) + prepared(root)):
                 raise ValueError(f"this node has a camera, and this version would lack its packages. {NO_VISION}")
             found = check(args, args.credentials / "ca.crt" if args.credentials else root / "ca.crt")
             if any(state == "stop" for state, _, _ in found) and not args.no_check:
@@ -732,6 +809,7 @@ def install(args):
             validate(root, target, node)
             return {"staged": target, "active": old}
         kept, switched = (root / "broker.json").read_bytes(), False
+        sensors = (root / "edge.toml").read_bytes()
         try:
             if args.action == "install":
                 if json.loads(kept) != address:
@@ -741,6 +819,8 @@ def install(args):
                     if not (root / "models" / MODEL).is_file() or (
                             root / "models" / MODEL).read_bytes() != args.model.read_bytes():
                         replace(root / "models" / MODEL, args.model.read_bytes())
+                if wanted := offers(args):
+                    offer(root, target, node, wanted)
             validate(root, target, node)
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
@@ -757,6 +837,8 @@ def install(args):
         except BaseException:
             if (root / "broker.json").read_bytes() != kept:
                 replace(root / "broker.json", kept)
+            if (root / "edge.toml").read_bytes() != sensors:
+                replace(root / "edge.toml", sensors)
             if switched and old:
                 point(root, "current", old)
                 restart(service)
@@ -775,6 +857,8 @@ def install(args):
         got = {"node": node, "release": target, "unit": service, "active": True, "restarted": fresh,
                "waited": fresh and not args.no_wait, "not_connected": None,
                "confirmed_s_ago": last_confirmed(root), **probe()}
+        if args.action == "rollback" and old != target and chosen(root, old) and not chosen(root, target):
+            got["ignored"] = sorted(chosen(root, old))
         if got["waited"]:
             got["not_connected"] = delivered(root, service, started_at(service) or time.time() - 3)
         return got
@@ -793,7 +877,10 @@ def parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("action", choices=("probe", "check", "install", "status", "logs", "sensor", "rollback", "remove",
                                        "run"))
-    ap.add_argument("words", nargs="*", help="for sensor: list, use <id> <type>, or remove <id>")
+    ap.add_argument("words", nargs="*", help="for sensor: list, use <id> <type>, remove <id>, "
+                                               "offer <id> <type> [name], or withdraw <id> <name>")
+    ap.add_argument("--offer", action="append", metavar="SENSOR=TYPE",
+                    help="also let the dashboard choose this for the sensor, for example cam=camera,wx=absent")
     ap.add_argument("--node")
     ap.add_argument("--release")
     ap.add_argument("--python", type=Path, help="use this interpreter and its packages; none are installed")
@@ -808,7 +895,8 @@ def parser():
     ap.add_argument("--stage-only", action="store_true")
     ap.add_argument("--no-check", action="store_true", help="install although a check says stop")
     ap.add_argument("--no-wait", action="store_true", help="do not wait until the server confirms an event")
-    ap.add_argument("--set", action="append", metavar="KEY=VALUE", help="for sensor use: a setting of the new type")
+    ap.add_argument("--set", action="append", metavar="KEY=VALUE",
+                    help="for sensor use or offer: a setting of the new type")
     ap.add_argument("--settings", type=Path, help=argparse.SUPPRESS)  # a JSON list of what --set would have
     ap.add_argument("--discard", action="store_true", help="for remove: delete events the server never confirmed")
     ap.add_argument("--lines", type=int, default=50, help="for logs")
@@ -839,6 +927,9 @@ def said(action, got):
                 f"  Its log says: {got['not_connected']}")
     else:
         out += " and the server confirms its data."
+    if got.get("ignored"):
+        out += ("\n  This version does not know what was chosen in the dashboard, so it uses what is installed for: "
+                + ", ".join(got["ignored"]))
     if not got["linger"]:
         out += ("\n  It will not start by itself after a reboot. On the Pi run: sudo loginctl enable-linger "
                 + pwd.getpwuid(os.getuid()).pw_name)

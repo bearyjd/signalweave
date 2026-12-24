@@ -286,7 +286,7 @@ async function loadAccounts() {
     if (a.on && a.name !== me?.name) {
       const b = el("button", "Reset", "quiet"); b.type = "button"; b.setAttribute("aria-label", `Reset the second step of ${a.name}`);
       b.onclick = () => askPerson({ title: `Reset the second step of ${a.name}`, go: "Reset it",
-        text: "Do this only if you are sure who asks. All devices of this account are signed out, and the password alone signs in until the second step is set up again.",
+        text: "Do this only if you are sure who asks. All devices of this account are signed out, and the password alone signs in until the second step is set up again. API tokens that it made go on working: revoke them below if in doubt.",
         path: "/api/accounts/second-step-reset", body: { name: a.name }, then: () => accountsChanged(`The second step of ${a.name} is reset.`) });
       td.append(b);
     }

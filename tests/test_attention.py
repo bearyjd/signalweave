@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from signalweave_core import CoreService
 from signalweave_core.attention import IGNORE_HOURS, TEXT, Attention, Thresholds, issue_id
-from signalweave_events import format_ts, make_event
+from signalweave_events import format_ts, make_event, parse_ts
 from signalweave_events.privacy import ATTENTION_CAUSES, ATTENTION_SEVERITIES
 
 T0 = datetime(2026, 3, 2, 12, tzinfo=timezone.utc)
@@ -235,11 +235,26 @@ def test_push_refused(core):
     assert ("n1", None, "push_refused") not in issues(core, at(30 + CLEAR + 1))[0]
 
 
+def test_a_sensor_that_the_node_switched_off_by_itself_is_listed_until_somebody_switched_it(core):
+    healthy(core, at(0))
+    assert not issues(core, at(5))[0]
+    for t in (10, 310):
+        health(core, "n1", "cam", at(t), "disabled", "StateUnreadable")
+    found, _ = issues(core, at(320))
+    item = found[("n1", "cam", "state_unreadable")]
+    assert item["severity"] == "error" and "Keep off" in item["fix"] and "StateUnreadable" not in json.dumps(item)
+    assert parse_ts(item["first_seen"]) == at(10)
+    health(core, "n1", "cam", at(400), "disabled")  # it is to stay off
+    issues(core, at(410))
+    status(core, "n1", at(1000))
+    assert not issues(core, at(410 + CLEAR + 1))[0]
+
+
 def test_every_cause_is_reachable():
     """The parametrised and single tests above cover all of them; this fails if a cause is added unexercised."""
     covered = {"failed", "degraded", "adapter_error", "permission_denied", "device_missing", "device_unreachable",
                "no_data", "node_offline", "clock_suspect", "delivery_backlog", "node_conflict", "push_refused",
-               "ingest_silent", "server_clock", "picture_frozen"}
+               "ingest_silent", "server_clock", "picture_frozen", "state_unreadable"}
     assert covered == ATTENTION_CAUSES
 
 

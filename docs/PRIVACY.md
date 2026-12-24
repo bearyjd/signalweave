@@ -26,6 +26,7 @@ before the capability is enabled.
 | Where alerts are sent: address, token, format, chosen rules; per rule when it was last sent (one time, overwritten) and hashes of the problems told; the last result | Sending alerts (ADR-0028) | sensitive (the path and the token are secrets) | until the address is removed; a rule's part goes with the rule | Off by default. Not shown again, not audited; in backups. No copy of a message is kept. |
 | Which sensors have lost zone reports (node, sensor, an arrival number) | So that a late report cannot bring a masked zone back to viewers | operational | kept, also after the sensor's events are deleted | At most 1000 sensors. Not shown anywhere. No sensor data, no zone names. |
 | When the last walk test of each real camera started (node and sensor id, time) | Setup checklist | operational | the latest 64 cameras, no age limit | Nothing about what was seen: the result of a test is dropped after a day. |
+| The choices prepared for a sensor (name, type, which is in use) | Choosing one in the dashboard (ADR-0031) | operational | as sensor descriptions | Operators and admins only. No address, path, mask, band or position. The chosen name is also in the audit log and in `remote.json` on the node. |
 | Count checks (ADR-0030): node, sensor, zone, kind, start, end, who tapped, and the totals: passes, hits, misses, false counts | Say how many the camera counted | operational | as standard data (90d), at most 200; gone with "Delete" or "Forget" of that time | Admins and operators only. The single taps are times at which somebody passed: they are deleted once the result is worked out, at the latest a day after the start (while core is stopped: at its next start). Snapshots leave them out. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 | Second step at sign-in (ADR-0034): the key of the app, hashes of the recovery codes, since when, the last 20 used codes as numbers of half minutes, times of wrong codes, who must have one | Access control | sensitive (the key is a secret) | until it is turned off; times of wrong codes a day, a set-up that was not finished 10 minutes, both deleted by the API within about an hour more | Off until somebody turns it on. The key and the codes are shown once and are in no log. The audit log has who turned it on or off, and for a wrong code the account and the address, at most 20 a day for each account. Nothing about the phone is known or stored. In backups. |
@@ -110,8 +111,10 @@ before the capability is enabled.
   export or a deletion, and is reached with a range over both days, or with `since` and `until`.
 - The browser's address bar holds the day and filters of the history. Signing out clears it, and entries of an earlier
   sign-in are not followed; the browser's own history list may still name them, as for any site.
-- Settings pushed from the dashboard are limited to switching adapters the node already has and replacing
-  camera zones. The node checks each command (key, node, expiry, order) and refuses the rest; masks,
+- Settings pushed from the dashboard are limited to switching adapters the node already has, replacing
+  camera zones and, on a node where someone prepared choices (`--offer`, experimental, ADR-0031), naming one of them. The names and types of
+  the choices are reported, never their settings. Each choice of a camera has the masks of all of them. Starting a real
+  sensor this way needs the admin's password again. The node checks each command (key, node, expiry, order) and refuses the rest; masks,
   `masked_zones`, the profile and retention cannot be changed this way, and a zone cannot reuse a masked name.
 - Local only: no telemetry or cloud calls; the dashboard loads nothing external.
 

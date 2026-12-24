@@ -116,6 +116,8 @@ section.unloaded > :not(.ownstate) { display:none; }
 #audit .raw, #audit.raw .said { display:none; } #audit.raw .raw { display:inline; font-size:.8rem; overflow-wrap:anywhere; }
 #setupsteps { padding-left:1.4rem; margin:0 0 .6rem; } #setupsteps li { margin:.2rem 0; padding-left:5.5rem; } #setupsteps .next { font-weight:600; }
 #setupsteps .mark { display:inline-block; width:5.5rem; margin-left:-5.5rem; color:var(--muted); } #setupsteps .mark.good { color:var(--good); }
+#askbox { width:min(26rem, calc(100vw - 2rem)); border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--fg); padding:1rem; }
+#askbox::backdrop { background:rgb(0 0 0 / .5); } #askbox input { display:block; width:100%; margin-top:.2rem; } #options td button { margin:.1rem .3rem .1rem 0; }
 #setupnext { margin-bottom:.8rem; } #setupnext p { margin:.3rem 0; }
 #setupnext pre { margin:.3rem 0; padding:.5rem .6rem; border:1px solid var(--line); border-radius:6px; background:var(--bg); white-space:pre-wrap; overflow-wrap:anywhere; }
 #tokenform input, #tokenform select { max-width:100%; } #tokenform p { flex:1 1 100%; margin:0; } #tokennew { margin-top:.8rem; } #tokennew p { margin:.4rem 0; }

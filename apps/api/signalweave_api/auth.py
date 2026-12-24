@@ -170,3 +170,8 @@ class AuthStore:
     def logout(self, token: str) -> None:
         with self._db() as db:
             db.execute("DELETE FROM sessions WHERE token_hash=?", (session_key(token),))
+
+    def logout_everywhere(self, name: str) -> int:
+        """End every session of this account, the one that asks included. Returns how many there were."""
+        with self._db() as db:
+            return db.execute("DELETE FROM sessions WHERE name=?", (name,)).rowcount

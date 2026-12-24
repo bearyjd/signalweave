@@ -73,7 +73,7 @@ from signalweave_core.countcheck import KINDS as COUNT_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
 from signalweave_core.coverage import Scope, coverage
-from signalweave_core.service import TooManyCommands, Unrevertable
+from signalweave_core.service import StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
 from signalweave_core.suggest import NOTE as SUGGEST_NOTE
@@ -81,7 +81,7 @@ from signalweave_core.suggest import suggest, valid_grid
 from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.commands import validate_settings
+from signalweave_events.commands import ABSENT, starts_real, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, NAME
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
@@ -147,6 +147,10 @@ class CodeNeeded(HTTPException):
     def __init__(self, status: int, detail: str, need: str = "code", **more: str):
         super().__init__(status, detail)
         self.content = {"detail": detail, "need": need, **more}
+
+
+class SessionEnded(Exception):
+    """The session that asked for an export was ended while it ran."""
 
 
 class SecurityHeaders:
@@ -456,6 +460,24 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def logout(request: Request, response: Response, who=Depends(viewer)):
         auth.logout(request.cookies.get(COOKIE, ""))
         response.delete_cookie(COOKIE, path="/")
+        return {"ok": True}
+
+    @app.post("/api/logout-everywhere")
+    def logout_everywhere(response: Response, who=Depends(viewer)):
+        """End every session of the account that asks, on every device, this one included. The sessions end first, also
+        if the store of the events, which has the audit log, cannot be written now: that is said in the server's log."""
+        ended = auth.logout_everywhere(who["name"])
+        response.delete_cookie(COOKIE, path="/")
+        try:
+            c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
+            try:
+                c.audit(now(), "auth.signed_out_everywhere", {"user": who["name"], "sessions": ended})
+            finally:
+                c.close()
+        except (sqlite3.DatabaseError, *store.transient_errors) as exc:
+            logging.getLogger("signalweave.api").error(
+                "%d sessions were ended with 'sign out everywhere', but the audit log has no record of it (%s)",
+                ended, type(exc).__name__)
         return {"ok": True}
 
     @app.get("/api/me")
@@ -939,8 +961,29 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         def enabled(n, s):  # judged on what the node last said, so a silent node does not look switched on
             return (n, s) not in state or state[n, s]["reported_state"] != "disabled"
 
+        left_off = c.left_off()
+        absent = {key for key, listed in c.sensor_options().items()
+                  if any(o["option"] == ABSENT and o["chosen"] for o in listed)}
         return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s),
-                 "enabled": enabled(n, s)} for (n, s), e in sorted(latest.items()) if n not in c.forgotten_nodes()]
+                 "enabled": enabled(n, s), **({"absent": True} if (n, s) in absent else {}),
+                 **({"left_off": True} if (n, s) in left_off else {})}
+                for (n, s), e in sorted(latest.items()) if n not in c.forgotten_nodes()]
+
+    # -- prepared settings of a sensor, chosen by name (ADR-0031) ------------
+    @app.get("/api/sensor-options")
+    def sensor_options(who=Depends(operator), c: CoreService = Depends(core)):
+        """What the nodes offer to be chosen, by name and type. `real`: choosing it takes the password. `waiting`: a
+        change of this sensor has no answer yet."""
+        return [{"node_id": n, "sensor_id": s,
+                 "choices": [{**o, "real": starts_real(o["option"], o["adapter"], o["synthetic"])} for o in listed],
+                 "waiting": c.pending_touches(n, {"options": {s: ""}, "adapters": {s: {}}})}
+                for (n, s), listed in c.sensor_options().items()]
+
+    def still_admin(request: Request) -> None:
+        """The session may have been ended while the request ran: "sign out everywhere" has to stop that one too."""
+        who = auth.session(request.cookies.get(COOKIE, ""))
+        if not who or who[1] != "admin":
+            raise HTTPException(401, "not signed in")
 
     @app.get("/api/nodes")
     def nodes(who=Depends(operator_or_token), c: CoreService = Depends(core)):
@@ -972,19 +1015,39 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if sensor not in reported:
                 return None
             prev.setdefault("zones", {})[sensor] = reported[sensor]
+        chosen = c.chosen(node)
+        for sensor in settings.get("options", {}):
+            if sensor not in chosen:
+                return None
+            if sent["options"].get(sensor, chosen[sensor]) != chosen[sensor]:
+                return None  # the node applied another one: its list is still on the way, or it gave that up
+            prev.setdefault("options", {})[sensor] = chosen[sensor]
         return None if validate_settings(prev) else prev
 
     @app.post("/api/nodes/{node}/settings/revert")
-    def revert_settings(node: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+    def revert_settings(request: Request, node: str, body: dict = Body(...), who=Depends(admin),
+                        c: CoreService = Depends(core)):
         """Put back what an applied push replaced, as a NEW command (ADR-0017): own sequence number, expiry and
-        signature; the old command is never sent again. 404 unknown, 409 with a fixed reason if it cannot."""
+        signature; the old command is never sent again. 404 unknown, 409 with a fixed reason if it cannot. A revert
+        that starts a real sensor needs the `password`, and the `code` of an account with a second step (403)."""
         seq = body.get("seq")
         if not NODE_ID.fullmatch(node) or not isinstance(seq, int) or isinstance(seq, bool) or not 1 <= seq < 2**63:
             raise HTTPException(422, "node must be a node id and seq a command number")
+        def send(rehearse: bool = False) -> int:
+            return c.revert_command(node, seq, now(), who["name"], real=real, allowed=lambda: still_admin(request),
+                                    rehearse=rehearse)
         try:
-            return {"seq": c.revert_command(node, seq, now(), who["name"]), "state": "pending", "reverts": seq}
+            if real := c.real_choices(node, c.replaced_by(node, seq)[1]):
+                send(rehearse=True)  # a code is good once: not for something that is refused then
+                confirm_person(request, who, body.get("password"), c, "to start a real sensor", code_in(body))
+            back = send()
+            return {"seq": back, "state": "pending", "reverts": seq}
         except Unrevertable as exc:
             raise HTTPException(404 if exc.code == "not_found" else 409, str(exc)) from None
+        except StillWaiting as exc:
+            raise HTTPException(409, str(exc)) from None
+        except TooLarge as exc:
+            raise HTTPException(422, str(exc)) from None
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
 
@@ -995,10 +1058,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return c.push_results()
 
     @app.post("/api/nodes/{node}/settings")
-    def push_settings(node: str, settings: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+    def push_settings(request: Request, node: str, settings: dict = Body(...), who=Depends(admin),
+                      c: CoreService = Depends(core)):
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
         Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones (409 while it is
-        not certain which it has: what is sent replaces them all)."""
+        not certain which it has: what is sent replaces them all), or choose by name what a sensor is, of what its
+        node offers (ADR-0031). A choice that starts a real sensor needs the `password`, and the `code` of an account
+        with a second step; both go no further. 409 too while an earlier change of the same sensor waits that this one
+        may not be mixed with. Switching off never waits: it takes the place of what still waits for the same
+        sensors."""
+        password, code = settings.pop("password", None), code_in(settings)
+        settings.pop("code", None)
+        if {"real", "zones_for", "was"} & set(settings):  # the server's own word to the node, not the browser's
+            raise HTTPException(422, "unknown or empty settings")
         if not NODE_ID.fullmatch(node) or not c.node_known(node):  # only ids that can hold a command key
             raise HTTPException(404, "unknown node")
         problem = validate_settings(settings)
@@ -1008,10 +1080,25 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         unknown = sorted((set(settings.get("adapters", {})) | set(settings.get("zones", {}))) - known)
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
+        if options := settings.get("options"):
+            offered = {(s, o["option"]) for (n, s), listed in c.sensor_options().items() if n == node for o in listed}
+            if not offered.issuperset(options.items()):
+                raise HTTPException(422, "the node does not offer this choice")
         def replaced() -> dict | None:
             return previous_settings(c, node, settings, certain_zones(c, node, settings.get("zones", {})))
+        def send(rehearse: bool = False) -> int:
+            return c.queue_command(node, settings, now(), who["name"], previous=replaced,
+                                   guard=lambda: still_admin(request), rehearse=rehearse)
         try:
-            out = {"seq": c.queue_command(node, settings, now(), who["name"], previous=replaced), "state": "pending"}
+            if options and (real := c.real_choices(node, settings)):
+                settings = {**settings, "real": real}
+                send(rehearse=True)  # a code is good once: not for something that is refused then
+                confirm_person(request, who, password, c, "to start a real sensor", code)
+            out = {"seq": send(), "state": "pending"}
+        except StillWaiting as exc:
+            raise HTTPException(409, str(exc)) from None
+        except TooLarge as exc:
+            raise HTTPException(422, str(exc)) from None
         except TooManyCommands as exc:
             raise HTTPException(429, str(exc)) from None
         # Only said, never enforced: acting on a report that may be out of date could lock an admin out.
@@ -1543,20 +1630,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             lambda given: privacy_surface.change_retention(c, days, now(), who["name"], **given)["days"])
 
     @app.get("/api/export")
-    def export(who=Depends(admin), format: str = Query("jsonl", pattern="^(jsonl|csv)$"),
+    def export(request: Request, who=Depends(admin), format: str = Query("jsonl", pattern="^(jsonl|csv)$"),
                sel: history.Selection = Depends(selection), when=Depends(period),
                rows: str | None = Query(None, alias="coverage", pattern="^rows$")):
         """The events of a day or range that pass the filters, streamed: a year does not have to fit in memory. The
         audit log gets a record before the first event leaves, and one with the row count when the export is over,
         `complete` or not. If events are deleted before they were read, the answer breaks off (409 if none has left
-        yet), so what was received does not look whole. `coverage=rows`: the file begins with rows that say when nobody
-        was watching (ADR-0029); they are not counted as events. The header `X-SignalWeave-Coverage` has the state."""
+        yet), so what was received does not look whole. It breaks off too when the session that asked has ended.
+        `coverage=rows`: the file begins with rows that say when nobody was watching (ADR-0029); they are not counted as
+        events. The header `X-SignalWeave-Coverage` has the state."""
         # a connection of its own: it is used after this function has returned
         c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
-        sent = {"rows": 0, "complete": False}
+        sent, token = {"rows": 0, "complete": False}, request.cookies.get(COOKIE, "")
 
         def counted(batches):
             for events in batches:
+                if not auth.session(token):
+                    raise SessionEnded
                 sent["rows"] += len(events)
                 yield events
             sent["complete"] = True

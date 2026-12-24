@@ -233,7 +233,7 @@ assert.equal(sayChanges(c, at)[0],
 assert.equal(sayZone(c, "Side", at), "reported since 21 December");
 assert.equal(sayZone(c, "Porch", at), "redrawn on 21 December");
 for (const what of ["first_report", "returned", "removed", "zone_added", "zone_shape", "zone_not_reported", "detector",
-  "software"]) {
+  "choice", "software"]) {
   assert.ok(sayChanges({...c, changes: [change(what, "Z", T("10:02"))]}, at)[0].includes("23 December at 10:02"), what);
 }
 assert.equal(sayChanges({...c, changes: Array(7).fill(change("software"))}, at).at(-1),
