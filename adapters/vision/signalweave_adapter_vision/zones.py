@@ -56,6 +56,7 @@ def apply_masks(frame, masks: list[Zone]):
 
     h, w = frame.shape[:2]
     out = frame.copy()
-    cv2.fillPoly(out, [np.array([(round(x * (w - 1)), round(y * (h - 1))) for x, y in m.polygon], np.int32)
-                       for m in masks], (0, 0, 0))
+    for m in masks:  # one at a time: OpenCV leaves open what two polygons of one call have in common
+        cv2.fillPoly(out, [np.array([(round(x * (w - 1)), round(y * (h - 1))) for x, y in m.polygon], np.int32)],
+                     (0, 0, 0))
     return out

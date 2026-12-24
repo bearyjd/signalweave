@@ -2530,7 +2530,8 @@ def phone(page, tab, role: str) -> None:
 def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
     """What a sensor is, chosen by name (ADR-0031), on a phone. The server's answers are made up here."""
     def choice(option, adapter, synthetic, chosen=False, fallback=False) -> dict:
-        return {"option": option, "adapter": adapter, "synthetic": synthetic, "chosen": chosen, "fallback": fallback}
+        return {"option": option, "adapter": adapter, "synthetic": synthetic, "chosen": chosen, "fallback": fallback,
+                "real": not synthetic}
     listed = [{"node_id": "porch", "sensor_id": "porch-cam", "waiting": False, "choices": [
                   choice("front", "camera", False, fallback=True),
                   choice("installed", "sim-vision", True, chosen=True)]},
@@ -2603,6 +2604,23 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
         page.click("#askgo")
         expect(box).to_be_hidden()
         check("admin choices: and none is sent", posts[-1] == {"options": {"porch-wx": "absent"}}, posts[-1])
+        # two changes wait, of two nodes: when one is answered, the card shows it although the other still waits
+        def waits(node: str) -> dict:
+            return {"seq": 7, "node_id": node, "settings": {"options": {"porch-cam": "front"}}, "actor": "me",
+                    "issued": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}", "state": "pending", "reason": None,
+                    "result": "no_answer", "result_text": "No answer yet", "waiting_s": 1, "revertable": False}
+        commands = [waits("porch"), waits("yard")]
+        page.route("**/api/commands", lambda r: r.fulfill(content_type="application/json", body=json.dumps(commands)))
+        page.click("#tabs button:text-is('Admin')")
+        expect(page.locator("#commands td", has_text="No answer yet")).to_have_count(2)
+        page.wait_for_timeout(1000)
+        commands[0] = {**commands[0], "state": "applied", "result": "applied", "result_text": "Applied"}
+        listed[0]["choices"][0].update(chosen=True, fallback=False)
+        listed[0]["choices"][1]["chosen"] = False
+        expect(card.locator("tr", has_text="porch-cam").locator("td").nth(2)).to_have_text(
+            "front (real camera)", timeout=15000)
+        check("admin choices: an answered change shows although another node has not answered", True)
+        page.unroute("**/api/commands")
         tab("Overview")
         step = page.locator("#setupnext")
         expect(step.locator("button")).to_have_text("front (real)")

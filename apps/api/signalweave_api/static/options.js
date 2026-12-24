@@ -70,12 +70,12 @@ function drawOptions(list) {
 }
 function choiceButton(node, sensor, o, quiet = "quiet") {
   const b = el("button", choiceName(o), quiet); b.type = "button"; b.setAttribute("aria-label", `Use ${choiceName(o)} for ${sensor}`);
-  b.onclick = () => chooseOption(node, sensor, o, o.synthetic !== true);
+  b.onclick = () => chooseOption(node, sensor, o, o.real !== false);
   return b;
 }
 // The buttons of the setup checklist: only what the node itself offers.
 const setupChoices = (c) => c.options.map((o) => choiceButton(c.node_id, c.sensor_id,
-  { option: o, adapter: null, synthetic: o === "absent" }, ""));
+  { option: o, adapter: null, real: o !== "absent" }, ""));
 
 function forgetOptions() {
   closeAsk();

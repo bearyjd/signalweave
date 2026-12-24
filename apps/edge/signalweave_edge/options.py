@@ -14,11 +14,14 @@ The person who installs the node writes them into edge.toml, one block each:
 
 Beside these, `installed` is always there: the sensor as its [[adapter]] block has it. Whatever is chosen, a camera
 gets every mask that its [[adapter]] block or any option of the same sensor has, and every zone whose name is in
-`masked_zones`: a choice can only add masks. A block that cannot be used is left out, and nothing in a log or an error
-repeats a setting, because one can be a camera's address with its password.
+`masked_zones`: a choice can only add masks. If one block of a sensor cannot be used, nothing is offered for that
+sensor, because a mask in it may be lost; what can be read of its masks still counts for the installed camera, also on
+a node without a command key. If it is not clear which sensor a block is for, nothing is offered at all. Nothing in a
+log or an error repeats a setting, because one can be a camera's address with its password.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -31,7 +34,7 @@ from signalweave_events.commands import ABSENT, INSTALLED, option_name_ok
 from signalweave_events.privacy import OPTION_TYPES
 from signalweave_sdk import SensorAdapter
 
-from .config import EdgeConfig, make_adapter
+from .config import EdgeConfig, build_adapters, make_adapter
 
 log = logging.getLogger("signalweave.edge")
 MAX_OPTIONS = 8  # of one sensor
@@ -64,16 +67,28 @@ class SensorOptions:
         installed = {a["id"]: a for a in cfg.adapters if isinstance(a["id"], str) and isinstance(a["type"], str)}
         self._specs: dict[str, dict[str, dict[str, Any] | None]] = {}  # sensor -> name -> block
         self._choices: dict[str, dict[str, Choice]] = {}
-        blocks = cfg.options if isinstance(cfg.options, list) else [None]
+        self._extra: dict[str, tuple[list, list]] = {}  # sensor -> masks and masked zones of all its options
+        blocks = cfg.options if isinstance(cfg.options, list) else [cfg.options]
+        ids = {a["id"] for a in cfg.adapters if isinstance(a["id"], str)}
+        spoiled: set[str] = set()  # sensors with a block that cannot be used
         for number, given in enumerate(blocks, 1):
+            sid = given.get("sensor") if isinstance(given, dict) else None
+            known = isinstance(sid, str) and sid in ids
+            if known:
+                masks, zones = self._extra.setdefault(f"{self._node}-{sid}", ([], []))
+                masks += _usable(given.get("masks"))
+                zones += [z for z in _usable(given.get("zones")) if z["name"] in self._masked]
             try:
                 self._read(given, installed)
             except BadOption as exc:
                 if strict:
                     raise
-                log.warning("option %d of edge.toml is left out: %s", number, exc)
+                spoiled |= {sid} if known else ids
+                log.warning("option %d of edge.toml cannot be used, so nothing can be chosen for %s: %s", number,
+                            sid if known else "any sensor", exc)
         for sensor in list(self._specs):
-            self._offer(sensor, strict)
+            if sensor.removeprefix(f"{self._node}-") not in spoiled:
+                self._offer(sensor, strict)
         self._order = [f"{cfg.node_id}-{a['id']}" for a in cfg.adapters]
 
     def _read(self, given: Any, installed: dict[str, dict]) -> None:
@@ -106,9 +121,9 @@ class SensorOptions:
         self._specs[sensor] = specs
 
     def _offer(self, sensor: str, strict: bool) -> None:
-        """Only what can be made is offered. This opens no device."""
+        """All of them, if each can be made; else none. This opens no device."""
         specs, offered = self._specs[sensor], {}
-        for name, spec in list(specs.items()):
+        for name, spec in specs.items():
             digest = hashlib.sha256(json.dumps([specs[INSTALLED], name, spec], sort_keys=True,
                                                default=str).encode()).hexdigest()
             if spec is None:
@@ -123,13 +138,8 @@ class SensorOptions:
                 why = f"the settings of {name!r} of {sensor} cannot be used ({type(exc).__name__})"
                 if strict and not isinstance(exc, (ImportError, OSError)):  # this machine may lack what the node has
                     raise BadOption(why) from None
-                if name == INSTALLED:  # nor any choice, because its masks may not be known
-                    log.warning("%s: nothing can be chosen for it", why)
-                    del self._specs[sensor]
-                    return
-                log.warning("%s: it is not offered", why)
-                del specs[name]
-                continue
+                log.warning("%s, so nothing can be chosen for this sensor", why)
+                return
             offered[name] = Choice(name, spec["type"], synthetic, digest)
         self._choices[sensor] = offered
 
@@ -141,27 +151,27 @@ class SensorOptions:
 
     def build(self, sensor: str, name: str) -> SensorAdapter | None:
         """A new adapter for this choice; None for no sensor. Raises if it cannot be made."""
-        spec = self._masked_spec(sensor, name)
+        spec = self._masked_spec(sensor, self._specs[sensor][name])
         return None if spec is None else make_adapter(self._node, spec, self._instance)
 
-    def _masked_spec(self, sensor: str, name: str) -> dict[str, Any] | None:
-        spec = self._specs[sensor][name]
-        if spec is None or spec["type"] != "camera":
+    def _masked_spec(self, sensor: str, spec: dict[str, Any] | None) -> dict[str, Any] | None:
+        """A camera's block with the masks of the installed one and of all options."""
+        if spec is None or spec["type"] != "camera" or sensor not in self._extra:
             return spec
-        blocks = [spec, *(b for n, b in self._specs[sensor].items() if b is not None and n != name)]
-        masks = [m for b in blocks for m in b.get("masks", [])]
+        base = self._specs[sensor][INSTALLED] if sensor in self._specs else spec
+        masks, zones = spec.get("masks", []), spec.get("zones", [FRAME])
+        if not all(isinstance(part, list) and all(isinstance(z, dict) for z in part) for part in (masks, zones)):
+            return spec  # it cannot be made, and says so
+        more, hidden = self._extra[sensor]
+        masks = _once(masks + _usable(base.get("masks")) + more)
         # a zone with a masked name hides what happens in it, so it stays too, and first (camera.py, apply_remote)
-        hidden = [z for b in blocks for z in b.get("zones", []) if z.get("name") in self._masked]
-        own = [z for z in spec.get("zones", [FRAME]) if z.get("name") not in self._masked]
-        return {**spec, **({"masks": _once(masks)} if masks else {}),
-                **({"zones": _once(hidden) + own} if hidden else {})}
+        hidden = _once([z for z in [*zones, *_usable(base.get("zones"))] if z.get("name") in self._masked] + hidden)
+        own = [z for z in zones if z.get("name") not in self._masked]
+        return {**spec, **({"masks": masks} if masks else {}), **({"zones": hidden + own} if hidden else {})}
 
     def installed(self, cfg: EdgeConfig) -> EdgeConfig:
         """`cfg` with every mask of its options on the installed cameras as well."""
-        def masked(a: dict[str, Any]) -> dict[str, Any]:
-            sensor = f"{self._node}-{a['id']}"
-            return self._masked_spec(sensor, INSTALLED) if sensor in self._choices else a
-        return replace(cfg, adapters=[masked(a) for a in cfg.adapters])
+        return replace(cfg, adapters=[self._masked_spec(f"{self._node}-{a['id']}", a) for a in cfg.adapters])
 
     def in_order(self, adapters: list[SensorAdapter]) -> list[SensorAdapter]:
         """As edge.toml lists them."""
@@ -175,3 +185,21 @@ def _once(items: list[dict]) -> list[dict]:
         if item not in out:
             out.append(item)
     return out
+
+
+def _usable(given: Any) -> list[dict]:
+    """The masks or zones in here that a camera accepts, each judged alone."""
+    from signalweave_adapter_vision.zones import parse_zones
+    out = []
+    for item in given if isinstance(given, list) else [given]:
+        with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            parse_zones([item])
+            out.append(item)
+    return out
+
+
+def sensors_and_options(cfg: EdgeConfig, instance: int = 0, **kw: Any) -> tuple[SensorOptions | None,
+                                                                              list[SensorAdapter]]:
+    """What a node starts with. A sensor that cannot be made fails alone, and no option keeps the node from starting."""
+    options = SensorOptions(cfg, instance, **kw) if cfg.options else None
+    return options, build_adapters(options.installed(cfg) if options else cfg, instance, strict=False)

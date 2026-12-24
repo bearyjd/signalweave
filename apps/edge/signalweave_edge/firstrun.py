@@ -27,10 +27,14 @@ import contextlib
 import json
 import os
 import re
+import stat
 import sys
 import tomllib
 from pathlib import Path
 from typing import Any
+
+from signalweave_events.commands import option_name_ok
+from signalweave_events.privacy import OPTION_TYPES
 
 from . import setup_profile
 from .config import _registry, build_adapters, load
@@ -54,6 +58,12 @@ HEADER = """\
 #   python -m signalweave_edge.firstrun use <id> <real type> [--set key=value ...]
 # and restart the node. See docs/DEPLOYMENT.md, "First run".
 """
+
+
+# a table after an [[adapter]] block that is not part of it. An [[option]] may be indented; other lines that
+# start so are rather a part of a list
+AFTER = r"(?m)^\[(?!\[adapter\]\])(?!adapter[.\]])|^[ \t]*\[\[[ \t]*option[ \t]*\]\]"
+OWN_KEYS = ("sensor", "name", "type", "id", "revision")  # of a block: no setting
 
 
 class FirstRunError(ValueError):
@@ -124,7 +134,7 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
         raise FirstRunError(f"no sensor {sensor_id!r}; the file has: {have}")
     old = chunks[found[0]]
     # a table after the adapter ([privacy], ...) is not part of it: the last block runs to the end of the file
-    m = re.search(r"(?m)^\[(?!\[adapter\]\])(?!adapter[.\]])", old)
+    m = re.search(AFTER, old)
     tail = old[m.start():] if m else ""
     body = old[:m.start()] if m else old
     try:
@@ -152,7 +162,7 @@ def drop(text: str, sensor_id: str) -> str:
         have = ", ".join(str(_id(c)) for c in chunks) or "none"
         raise FirstRunError(f"no sensor {sensor_id!r}; the file has: {have}")
     old = chunks[found[0]]
-    m = re.search(r"(?m)^\[(?!\[adapter\]\])(?!adapter[.\]])", old)
+    m = re.search(AFTER, old)
     chunks[found[0]] = old[m.start():] if m else ""
     out = head + "".join(chunks)
     try:
@@ -164,10 +174,20 @@ def drop(text: str, sensor_id: str) -> str:
 
 def _write(path: Path, text: str, *, backup: bool) -> None:
     if backup and path.exists():
-        path.with_name(path.name + ".bak").write_text(path.read_text())
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
-    os.replace(tmp, path)
+        _private(path, ".bak", path.read_text())
+    os.replace(_private(path, ".tmp", text), path)
+
+
+def _private(path: Path, suffix: str, text: str) -> Path:
+    """A file beside `path` that nobody can read who cannot read `path`: it may hold a camera's password."""
+    beside = path.with_name(path.name + suffix)
+    beside.unlink(missing_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+    with os.fdopen(os.open(beside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600), "w") as f:
+        if mode is not None:
+            os.fchmod(f.fileno(), mode)
+        f.write(text)
+    return beside
 
 
 def init(path: Path, node_id: str, force: bool = False) -> None:
@@ -186,8 +206,7 @@ def use(path: Path, sensor_id: str, kind: str, settings: dict[str, Any]) -> None
         had = next((a for a in tomllib.loads(text).get("adapter", []) if a.get("id") == sensor_id), {}).get("revision")
         settings = {**settings, "revision": (had if type(had) is int else 0) + 1}
     out = switch(text, sensor_id, kind, settings)
-    tmp = path.with_name(path.name + ".check")
-    tmp.write_text(out)
+    tmp = _private(path, ".check", out)
     try:
         cfg = load(str(tmp), {})  # the node's own reading of the file, before it replaces the old one
         cfg.adapters = [a for a in cfg.adapters if a.get("id") == sensor_id]
@@ -209,8 +228,7 @@ def remove(path: Path, sensor_id: str) -> None:
         out = drop_option(out, sensor_id, option["name"])
     if not sensors(out):  # without any, the node would start the simulated ones it has built in
         raise FirstRunError(f"{sensor_id} is the only sensor of this node: switch it to another type, or stop the node")
-    tmp = path.with_name(path.name + ".check")
-    tmp.write_text(out)
+    tmp = _private(path, ".check", out)
     try:
         load(str(tmp), {})
     except (ValueError, KeyError) as exc:
@@ -229,21 +247,34 @@ def options(text: str, sensor_id: str | None = None) -> list[dict[str, Any]]:
 
 def drop_option(text: str, sensor_id: str, name: str) -> str:
     before = tomllib.loads(text)
-    parts = re.split(r"(?m)^(?=\[)", text)
+    left = [o for o in before.get("option", []) if not isinstance(o, dict)
+            or (o.get("sensor"), o.get("name")) != (sensor_id, name)] if isinstance(before.get("option"), list) else []
+    wanted = {**{k: v for k, v in before.items() if k != "option"}, **({"option": left} if left else {})}
+    parts = re.split(r"(?m)^(?=[ \t]*\[)", text)  # at each header, and also at some lines within a list
     for i, part in enumerate(parts):
-        if not part.startswith("[[option]]"):
+        if not re.match(r"[ \t]*\[\[[ \t]*option[ \t]*\]\]", part):
             continue
-        out = "".join(parts[:i] + parts[i + 1:])
-        with contextlib.suppress(tomllib.TOMLDecodeError):
-            left = [o for o in before["option"] if (o.get("sensor"), o.get("name")) != (sensor_id, name)]
-            after = tomllib.loads(out)
-            if after == {**{k: v for k, v in before.items() if k != "option"}, **({"option": left} if left else {})}:
-                return out
+        for end in range(i + 1, len(parts) + 1):
+            out = "".join(parts[:i] + parts[end:])
+            with contextlib.suppress(tomllib.TOMLDecodeError):
+                if tomllib.loads(out) == wanted:
+                    return out
+            if end < len(parts) and re.match(r"[ \t]*\[\[[ \t]*option", parts[end]):
+                break  # the next block
     raise FirstRunError(f"{sensor_id} has no option {name!r} that can be taken out; edit the file by hand")
+
+
+def withdraw(path: Path, sensor_id: str, name: str) -> None:
+    """Also without the backup: an earlier one can hold the settings that are taken out here."""
+    _write(path, drop_option(path.read_text(), sensor_id, name), backup=False)
+    path.with_name(path.name + ".bak").unlink(missing_ok=True)
 
 
 def offer(path: Path, sensor_id: str, kind: str, name: str | None, settings: dict[str, Any]) -> str:
     """Prepare another set of settings for a sensor, for the dashboard to choose by name. Returns the name."""
+    if wrong := sorted(set(settings) & set(OWN_KEYS)):
+        raise FirstRunError(f"{', '.join(wrong)} cannot be given with --set: the sensor, the type and the name come "
+                            "before it")
     text, name = path.read_text(), name or kind
     installed = next((a for a in tomllib.loads(text).get("adapter", []) if a.get("id") == sensor_id), None)
     if installed is None:
@@ -260,12 +291,10 @@ def offer(path: Path, sensor_id: str, kind: str, name: str | None, settings: dic
     elif settings or name != "absent":
         raise FirstRunError("absent takes no name and no settings")
     out = text.rstrip("\n") + "\n\n[[option]]\n" + "".join(f"{k} = {fmt(v)}\n" for k, v in given.items())
-    tmp = path.with_name(path.name + ".check")
-    tmp.write_text(out)
+    tmp = _private(path, ".check", out)
     try:
         cfg = load(str(tmp), {})
-        cfg.options = [o for o in cfg.options if isinstance(o, dict) and o.get("sensor") == sensor_id]
-        SensorOptions(cfg, strict=True)  # opens no device
+        SensorOptions(cfg, strict=True)  # all of them: one bad block can end the others. Opens no device
     except (ValueError, KeyError, TypeError) as exc:
         raise FirstRunError(f"the node would not accept the result ({exc}); nothing was changed") from None
     finally:
@@ -320,8 +349,7 @@ def init_from_profile(path: Path, prof: setup_profile.Profile, node_id: str | No
     if path.exists() and not force:
         raise FirstRunError(f"{path} exists; pass --force to replace it (the old file is kept as {path}.bak)")
     out = apply_profile(first_run_text(node_id or prof.node_id or "node-1"), prof)
-    tmp = path.with_name(path.name + ".check")
-    tmp.write_text(out)
+    tmp = _private(path, ".check", out)
     try:
         load(str(tmp), {})
     except (ValueError, KeyError) as exc:
@@ -334,7 +362,8 @@ def init_from_profile(path: Path, prof: setup_profile.Profile, node_id: str | No
 def parse_setting(item: str) -> tuple[str, Any]:
     key, sep, raw = item.partition("=")
     if not sep or not re.fullmatch(r"[a-z][a-z0-9_]*", key):
-        raise FirstRunError(f"--set wants key=value, got {item!r}")
+        raise FirstRunError("--set wants key=value, with a key of lower-case letters, digits and _. What was given is "
+                            "not repeated here, because it can hold a password")
     try:
         return key, json.loads(raw)
     except json.JSONDecodeError:
@@ -398,9 +427,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name} can be chosen for {a.sensor_id} in the dashboard once the node was restarted "
                   f"(old file: {path}.bak).")
         elif a.cmd == "withdraw":
-            _write(path, drop_option(path.read_text(), a.sensor_id, a.name), backup=True)
-            print(f"{a.name} is no longer offered for {a.sensor_id}. Restart the node to apply it "
-                  f"(old file: {path}.bak).")
+            withdraw(path, a.sensor_id, a.name)
+            print(f"{a.name} is no longer offered for {a.sensor_id}. Restart the node to apply it. No backup is kept, "
+                  "because it would still hold these settings.")
         elif a.cmd == "remove":
             remove(path, a.sensor_id)
             print(f"{a.sensor_id} is removed. Restart the node to apply it (old file: {path}.bak).")
@@ -409,7 +438,10 @@ def main(argv: list[str] | None = None) -> int:
             for s in sensors(text):
                 print(f"{s['id']:<12} {s['type']:<12} {'SIMULATED' if s['simulated'] else 'real'}")
                 for o in options(text, s["id"]):
-                    print(f"{'':<12} the dashboard may choose {o['name']} ({o.get('type', 'no sensor')})")
+                    if option_name_ok(o["name"]) and o.get("type", "no sensor") in (*OPTION_TYPES, "no sensor"):
+                        print(f"{'':<12} the dashboard may choose {o['name']} ({o.get('type', 'no sensor')})")
+                    else:  # not repeated: it can be anything, also an address
+                        print(f"{'':<12} an option whose name or type cannot be used, so none can be chosen")
     except (FirstRunError, setup_profile.ProfileError, OSError, tomllib.TOMLDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

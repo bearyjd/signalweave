@@ -42,6 +42,7 @@ LOCK = "infrastructure/docker/requirements-vision.txt"
 NEEDS = ("attrs", "jsonschema", "jsonschema-specifications", "paho-mqtt", "referencing", "rpds-py", "typing-extensions")
 VISION = ("flatbuffers", "numpy", "onnxruntime", "opencv-python-headless", "packaging", "protobuf")
 MODEL = "yolox_nano.onnx"
+OPTION_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")  # as in signalweave_events
 OPTIONS = "apps/edge/signalweave_edge/options.py"  # a version without it ignores what was chosen
 # what --offer can prepare, with the settings besides the ones that `firstrun use` has for the type
 OFFERED = {"camera": ("detector=yolox", f"model=models/{MODEL}"), "gpsd": (), "sdr": (), "absent": ()}
@@ -474,11 +475,14 @@ def configured(root):
 
 
 def prepared(root):
-    """The [[option]] blocks of edge.toml, as far as they can be read: only names and types."""
+    """The [[option]] blocks of edge.toml, as far as they can be read: only names and types, and none that is no
+    label, because it can be anything."""
     with contextlib.suppress(OSError, ValueError):
         import tomllib
         found = tomllib.loads((root / "edge.toml").read_text()).get("option", [])
-        return [{key: o.get(key) for key in ("sensor", "name", "type")} for o in found if isinstance(o, dict)] \
+        return [{key: o.get(key) for key in ("sensor", "name", "type")} for o in found if isinstance(o, dict)
+                and all(isinstance(v, str) and OPTION_NAME.fullmatch(v)
+                        for v in (o.get("sensor"), o.get("name"), o.get("type", "absent")))] \
             if isinstance(found, list) else []
     return []
 
@@ -489,7 +493,8 @@ def chosen(root, release):
         if (root / "releases" / release / OPTIONS).is_file():
             said = json.loads((root / "remote.json").read_text()).get("options", {})
             return {sensor: choice["name"] + (" (given up: the node kept crashing)" if choice["state"] == "fallback"
-                                              else "") for sensor, choice in said.items()}
+                                              else "") for sensor, choice in said.items()
+                    if OPTION_NAME.fullmatch(choice["name"])}
     return {}
 
 

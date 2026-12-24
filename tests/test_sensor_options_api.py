@@ -1,4 +1,5 @@
 """Choosing what a sensor is through the API (ADR-0031): who may, the password for a real one, and what is refused."""
+import contextlib
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -10,7 +11,7 @@ from signalweave_api import auth as auth_module
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
 from signalweave_core import CoreService
-from signalweave_events import make_event
+from signalweave_events import format_ts, make_event
 
 PW, H = "correct horse battery", {"x-signalweave": "1"}
 CAM, WX = "porch-cam", "porch-wx"
@@ -79,7 +80,7 @@ def test_a_real_sensor_needs_the_password_and_a_simulated_one_does_not(core, app
     r = push(a, options={CAM: "front"})
     assert r.status_code == 403 and not sent(core)
     r = push(a, options={CAM: "front"}, password=PW)
-    assert r.status_code == 200 and sent(core) == [{"options": {CAM: "front"}}]
+    assert r.status_code == 200 and sent(core) == [{"options": {CAM: "front"}, "real": [CAM]}]
     assert PW not in "".join(str(x) for x in core.db.iterdump())
     answer(core, r.json()["seq"])
     report(core, "front")
@@ -186,7 +187,7 @@ def test_a_revert_goes_back_by_name_and_asks_again_for_a_real_sensor(core, app):
     assert a.post(url, json={"seq": seq}).status_code == 403
     assert a.post(url, json={"seq": seq, "password": "wrong"}).status_code == 403 and len(sent(core)) == 1
     back = a.post(url, json={"seq": seq, "password": PW})
-    assert back.status_code == 200 and sent(core)[-1] == {"options": {CAM: "front"}}
+    assert back.status_code == 200 and sent(core)[-1] == {"options": {CAM: "front"}, "real": [CAM]}
     answer(core, back.json()["seq"])
     report(core, "front")
     assert a.post(url, json={"seq": back.json()["seq"]}).status_code == 200  # to the simulated one: no password
@@ -233,3 +234,110 @@ def test_the_end_of_a_consent_stops_a_real_sensor_that_was_chosen(core, app):
         ps.consent_sweep(core, then + timedelta(hours=hours))
     stops = sent(core)
     assert stops and all(s == {"adapters": {CAM: {"enabled": False}}} for s in stops)
+
+
+# -- the reviews of 2026-12-24 ------------------------------------------------------------------------
+def test_a_camera_that_its_node_calls_synthetic_needs_the_password(core, app):
+    report(core)
+    put(core, CAM, "sensor.option", {"option": "odd", "adapter": "camera", "synthetic": True, "chosen": False},
+        datetime.now(timezone.utc) + timedelta(seconds=1))
+    a = client(app, "admin")
+    assert push(a, options={CAM: "odd"}).status_code == 403 and not sent(core)
+    assert [o["real"] for o in a.get("/api/sensor-options").json()[0]["choices"]] == [True]
+
+
+def test_the_browser_cannot_say_itself_what_is_real(core, app):
+    report(core)
+    assert push(client(app, "admin"), options={CAM: "front"}, real=[CAM], password=PW).status_code == 422
+
+
+def test_a_choice_waits_for_the_switch_and_zones_wait_for_the_choice(core, app):
+    report(core)
+    a = client(app, "admin")
+    off = push(a, adapters={CAM: {"enabled": False}}).json()["seq"]
+    assert a.get("/api/sensor-options").json()[0]["waiting"] is True
+    r = push(a, options={CAM: "front"}, password=PW)
+    assert r.status_code == 409 and "waits for the node" in r.text and len(sent(core)) == 1
+    answer(core, off)
+    assert push(a, options={CAM: "front"}, password=PW).status_code == 200
+    zones = [{"name": "drive", "polygon": [[0, 0], [1, 0], [1, 1]]}]
+    assert push(a, zones={CAM: zones}).status_code == 409 and len(sent(core)) == 2
+
+
+def test_a_revert_of_a_choice_waits_for_the_switch_too(core, app):
+    report(core)
+    a = client(app, "admin")
+    seq = push(a, options={CAM: "front"}, password=PW).json()["seq"]
+    answer(core, seq)
+    report(core, "front")
+    push(a, adapters={CAM: {"enabled": False}})
+    assert a.post("/api/nodes/porch/settings/revert", json={"seq": seq}).status_code == 409
+
+
+def test_a_revert_does_not_go_back_to_what_an_old_report_says(core, app):
+    report(core)
+    a = client(app, "admin")
+    answer(core, push(a, options={CAM: "back"}, password=PW).json()["seq"])  # its list is not here yet
+    seq = push(a, options={CAM: "front"}, password=PW).json()["seq"]
+    answer(core, seq)
+    r = a.post("/api/nodes/porch/settings/revert", json={"seq": seq})
+    assert r.status_code == 409 and "not known" in r.text and len(sent(core)) == 2
+
+
+@pytest.mark.parametrize("revert", [False, True])
+def test_a_choice_whose_session_ended_while_the_password_was_checked_is_not_sent(revert, core, app, monkeypatch):
+    report(core, "front" if revert else "installed")
+    a, confirm = client(app, "admin"), AuthStore.confirm
+    seq = push(a, options={CAM: "installed"}).json()["seq"] if revert else None
+    if revert:
+        answer(core, seq)
+        report(core)
+
+    def slow(self, name, password, ip):
+        ok = confirm(self, name, password, ip)
+        self.logout_everywhere(name)  # by the person, on another device
+        return ok
+    monkeypatch.setattr(AuthStore, "confirm", slow)
+    before = len(sent(core))
+    r = (a.post("/api/nodes/porch/settings/revert", json={"seq": seq, "password": PW}) if revert
+         else push(a, options={CAM: "front"}, password=PW))
+    assert r.status_code == 401 and len(sent(core)) == before
+
+
+def test_sign_out_everywhere_ends_an_export_that_runs(core, app, monkeypatch):
+    from signalweave_api import app as app_module
+    now = datetime.now(timezone.utc)
+    for i in range(6):
+        put(core, WX, "sensor.health", {"state": "ok"}, now - timedelta(seconds=i))
+    a, real = client(app, "admin"), app_module.history.batches
+
+    def batches(c, sel):
+        for n, events in enumerate(real(c, sel, 2)):
+            if n == 2:
+                assert a.post("/api/logout-everywhere").status_code == 200
+            yield events
+    monkeypatch.setattr(app_module.history, "batches", batches)
+    got = b""
+    with contextlib.suppress(app_module.SessionEnded):
+        with a.stream("GET", "/api/export", params={"since": format_ts(now - timedelta(hours=1)),
+                                                    "until": format_ts(now + timedelta(hours=1))}) as r:
+            assert r.status_code == 200
+            for part in r.iter_bytes():
+                got += part
+    ended = [d for _, k, d in core.audit_log() if k == "data.exported"]
+    assert ended[-1]["complete"] is False and ended[-1]["rows"] == 4 and got.count(b"\n") <= 4
+
+
+def test_sign_out_everywhere_works_while_the_store_of_the_events_is_locked(core, app, monkeypatch, caplog):
+    import sqlite3
+
+    from signalweave_api import app as app_module
+    a, b = client(app, "admin"), client(app, "admin")
+
+    def locked(*args, **kw):
+        raise sqlite3.OperationalError("database is locked")
+    with monkeypatch.context() as m:
+        m.setattr(app_module, "CoreService", locked)
+        assert a.post("/api/logout-everywhere").status_code == 200
+    assert a.get("/api/me").status_code == b.get("/api/me").status_code == 401
+    assert "2 sessions were ended" in caplog.text

@@ -51,7 +51,7 @@ from typing import Protocol
 import numpy as np
 from signalweave_events import make_event
 from signalweave_events.privacy import LABEL
-from signalweave_sdk import Capabilities, SensorAdapter, seconds_since
+from signalweave_sdk import Capabilities, Reason, SensorAdapter, seconds_since
 
 log = logging.getLogger("signalweave.sdr")
 
@@ -97,7 +97,7 @@ def without_serials(text: str) -> str:
 def _to_raise_later(exc: Exception) -> Exception:
     """Without its traceback, which would keep the samples alive, and without serial numbers: it will be logged."""
     exc.__context__ = None
-    exc.args = tuple(without_serials(a) if isinstance(a, str) else a for a in exc.args)
+    exc.args = tuple(type(a)(without_serials(a)) if isinstance(a, str) else a for a in exc.args)
     return exc.with_traceback(None)
 
 
@@ -160,7 +160,7 @@ class FileIq:
 
     def read(self, center_hz, sample_rate, n):
         if len(self._data) < n:
-            raise ValueError("IQ file is shorter than one measurement")
+            raise ValueError(Reason("IQ file is shorter than one measurement"))
         if self._pos + n > len(self._data):
             self._pos = 0
         out = np.array(self._data[self._pos:self._pos + n])
@@ -185,7 +185,7 @@ class SoapyIq:
     def __init__(self, args: str = "driver=bladerf", gain_db: float | None = None, root: str | None = None):
         if root:
             if not os.path.isdir(root):
-                raise FileNotFoundError("the directory given as driver_root is not there")
+                raise FileNotFoundError(Reason("the directory given as driver_root is not there"))
             os.environ["SOAPY_SDR_ROOT"] = root  # read when the first driver is loaded
         SoapySDR = quiet_soapy()
 
@@ -193,7 +193,11 @@ class SoapyIq:
         self._s = SoapySDR
         if given := re.search(r"serial=([^,]+)", args):
             _remember_serial(given[1])
-        self._dev = SoapySDR.Device(args)
+        try:
+            self._dev = SoapySDR.Device(args)
+        except RuntimeError:  # its own text can repeat the arguments
+            raise RuntimeError(Reason("the radio cannot be opened: it is not connected, its driver is missing or "
+                                      "another program uses it")) from None
         _asking.set()
         try:
             _remember_serial(self._dev.getHardwareInfo()["serial"])
@@ -219,7 +223,7 @@ class SoapyIq:
             discard, got, overflow = 8192, 0, False  # settle after retuning
             while time.monotonic() < deadline:
                 if self.cancelled.is_set():
-                    raise OSError("SDR read cancelled")
+                    raise OSError(Reason("SDR read cancelled"))
                 r = self._dev.readStream(stream, [chunk], len(chunk), timeoutUs=200_000)
                 if r.ret == self._s.SOAPY_SDR_OVERFLOW:
                     overflow = True
@@ -227,7 +231,7 @@ class SoapyIq:
                 if r.ret == nothing_yet:
                     continue
                 if r.ret < 0:
-                    raise OSError(f"SDR read failed ({r.ret})")
+                    raise OSError(Reason(f"SDR read failed ({r.ret})"))
                 data = chunk[: r.ret]
                 skip = min(discard, len(data))
                 discard, data = discard - skip, data[skip:]
@@ -237,7 +241,7 @@ class SoapyIq:
                 if got == n:
                     failed = False
                     return out, overflow
-            raise TimeoutError(f"SDR delivered too few samples ({got} of {n}, overflow={overflow})")
+            raise TimeoutError(Reason(f"SDR delivered too few samples ({got} of {n}, overflow={overflow})"))
         finally:
             self._end_stream(stream, failed)
 
@@ -530,7 +534,7 @@ class SpectrumAdapter(SensorAdapter):
                 if hasattr(self._source, "cancelled"):
                     self._source.cancelled = job.cancel
                 if job.cancel.is_set():
-                    raise OSError("SDR read cancelled")
+                    raise OSError(Reason("SDR read cancelled"))
             return self._source.read(band["center_hz"], band["sample_rate"], n)
         except ValueError:
             raise  # the request cannot be met; the source itself is fine
@@ -575,14 +579,14 @@ class SpectrumAdapter(SensorAdapter):
         clean = clean[:n]
         # without the extra period, up to one block can be missing
         if len(clean) < max(fft, min(n, 8 * fft) - period // factor):
-            raise TimeoutError(f"SDR delivered too few distinct samples ({len(clean)} of {n})")
+            raise TimeoutError(Reason(f"SDR delivered too few distinct samples ({len(clean)} of {n})"))
         return clean, overflow, factor, suspect
 
     def poll(self, now: datetime):
         job = self._job
         if job and job.thread.is_alive():
             if time.monotonic() > job.due:
-                raise TimeoutError("SDR measurement is stuck: a driver call does not return")
+                raise TimeoutError(Reason("SDR measurement is stuck: a driver call does not return"))
             return []
         if job:
             self._job = None

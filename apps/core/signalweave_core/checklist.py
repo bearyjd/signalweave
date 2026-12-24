@@ -233,7 +233,7 @@ def checklist(c, now: datetime, tz: tzinfo) -> dict[str, Any]:
     elif todo == "simulated_data":
         step = _next_simulated(c, sensors, simulated, first, last, tz)
     if step and (choose := step.get("choose")) and c.pending_touches(
-            choose["node_id"], {"options": {choose["sensor_id"]: ""}}):
+            choose["node_id"], {"options": {choose["sensor_id"]: ""}, "adapters": {choose["sensor_id"]: {}}}):
         step = {"text": f"A change of {choose['sensor_id']} waits for {choose['node_id']} to answer. See its result in "
                         "Admin, under Sensors and their adapters.", "view": "Admin"}
     return {"complete": todo is None,

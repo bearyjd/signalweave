@@ -56,6 +56,7 @@ def test_a_choice_leaves_no_zones_of_what_the_sensor_was_before(core):
     assert core.commanded_settings("n1") == {"adapters": {}, "zones": {}, "options": {"cam": "front", "gps": "gpsd"}}
     assert core.pending_touches("n1", ZONES) and core.pending_touches("n1", {"options": {"cam": "back"}})
     assert not core.pending_touches("n1", {"adapters": {"cam": {"enabled": False}}})
+    core.db.execute("UPDATE node_commands SET state='applied'")  # new zones wait for that
     push(core, settings=ZONES, when=2)
     assert core.commanded_settings("n1")["zones"] == {"cam": ZONE}
 

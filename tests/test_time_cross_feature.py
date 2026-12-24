@@ -297,6 +297,7 @@ def run_scenario(seed, tmp_path):
                 due = core.due_commands(now)
                 want = {k for k in waiting if published.get(k) is None or published[k] > now + timedelta(seconds=1)
                         or (now - published[k]).total_seconds() >= 30}
+                want &= {min(k for k in waiting if k[0] == node) for node in {n for n, _ in waiting}}  # one at a time
                 assert {(c["node_id"], c["seq"]) for c in due} == want, where + "commands due"
                 for cmd in due:
                     if rng.random() < 0.7:

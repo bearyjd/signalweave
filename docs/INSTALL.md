@@ -150,12 +150,13 @@ own name. Never use one name on two machines. In one step, from the server's fol
 python3 scripts/pi_deploy.py add --host user@192.168.1.61 --node garden
 ```
 
-This makes the login if there is none, which restarts the server's containers for a moment, and then installs the Pi. (If you gave the server
+This looks for slips in the command and whether the Pi answers, then makes the login if there is none, which restarts the server's containers for a moment, and then installs the Pi. (If you gave the server
 a `--project` name of its own, use the two commands.)
 
 **Let the dashboard change this node** (switch its sensors on and off, draw camera zones): add `--remote-settings` to the install
 command, now or later. Without it, the node takes no settings from the server.
-To take it back, delete `command.key` in the node's directory on the Pi and restart the service.
+To take it back, delete `command.key` in the node's directory on the Pi and restart the service. The node then starts with the
+sensors of `edge.toml`; the masks of prepared choices (below) still count.
 
 **Prepare the real sensors, so that you can switch to them in the dashboard** (experimental: tested in software, not yet on a
 Raspberry Pi). Add `--offer` with what you will connect:
@@ -171,8 +172,10 @@ Starting a real sensor asks for your password again.
 - A camera needs `--vision` and `cam=camera` as well. **Offer one only if an admin may start it at any time**: whoever has an
   admin's password can. Set its mask first, on the Pi's side:
   `python3 scripts/pi_deploy.py sensor offer cam camera --set 'masks=[...]' --set detector=yolox --set model=models/yolox_nano.onnx --host ...`
-  ([how a mask is written](#camera)). Every mask of a sensor applies to each of its choices.
-- Give a choice a name with `sensor offer gps gpsd roof`, take it back with `sensor withdraw gps roof`. Do not put an address
+  ([how a mask is written](#camera)). Every mask of a sensor applies to each of its choices, if it is written correctly. If you edit
+  `edge.toml` by hand and one block has a slip, no choice of that sensor is offered; look at `logs`, because a mask with a slip hides nothing.
+- Give a choice a name with `sensor offer gps gpsd roof`, take it back with `sensor withdraw gps roof` (that also
+  deletes `edge.toml.bak`, which could still hold its settings; other changes keep that file, with the same access rights). Do not put an address
   or a person's name in it: operators see it.
 - `sensor use` in the terminal always wins: it ends what was chosen in the dashboard.
 - If the node keeps crashing after a choice, it goes back to what was installed and says so.

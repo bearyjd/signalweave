@@ -127,7 +127,7 @@ TARGETS: dict[str, Target] = {
     "options_core": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_sensor_options.py", "tests/test_sensor_options_api.py",
                             "tests/test_push_results.py"),
-                           ("sensor_options", "replaced_by")),
+                           ("sensor_options", "replaced_by", "real_choices", "_waiting", "due_commands")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
 }
 
@@ -135,6 +135,7 @@ TARGETS: dict[str, Target] = {
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
     "options:SensorOptions.__init__:const:0#1": "main.py always gives it; the default is for tests",
+    "options:sensors_and_options:const:0#1": "main.py always gives it; the default is for tests",
     "options:SensorOptions.__init__:const:1#1": "the number of the block in a log line",
     "options_node:EdgeNode._save_state:ret:return False#1": "None is as false",
     "options_node:EdgeNode._save_choices:ret:return False#1": "None is as false",

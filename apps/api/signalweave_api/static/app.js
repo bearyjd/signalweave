@@ -989,10 +989,11 @@ async function admin() {
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
-  const [storage, days, adapters, nodes, options] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
-    api("/api/nodes"), api("/api/sensor-options")]);
+  const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
+    api("/api/nodes")]);
   const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
     api("/api/nodes/forgotten")]);
+  const options = await api("/api/sensor-options");  // after the commands: an answered one is then in this list
   if (n !== adminGen) throw new Superseded();
   const nodeData = (id) => {  // simulated if any of the node's sensors is; "real" only when all are known and real
     const mine = adapters.filter((a) => a.node_id === id), sim = mine.filter((a) => a.synthetic).length;
@@ -1042,7 +1043,8 @@ async function admin() {
   drawOptions(options);
   drawCommandTables(nodes, commands, pushes);
   clearTimeout(poll);
-  if (commands.some((c) => c.state === "pending")) poll = setTimeout(pollPending, 3000);
+  pendingShown = pendingKey(commands);
+  if (pendingShown) poll = setTimeout(pollPending, 3000);
   const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
   const low = storage.free_disk_bytes !== null && storage.free_disk_bytes < storage.free_warn_bytes;
   table($("#storage"), ["Stored", "Amount"], [["Software version", storage.version ?? "unknown"], ["Database, in use", mb(storage.used_bytes)],
@@ -1151,6 +1153,8 @@ function drawCommandTables(nodes, commands, pushes) {
 
 // While a command waits for its node, ask only for the commands, pushes and nodes (not the storage, adapters, privacy
 // and audit that admin() reads). When none is pending any more, the whole view is loaded again.
+let pendingShown = "";
+const pendingKey = (commands) => commands.filter((c) => c.state === "pending").map((c) => `${c.node_id} ${c.seq}`).sort().join();
 async function pollPending() {
   if (tab !== "Admin" || !me) return;
   const mine = session, n = adminGen;
@@ -1158,7 +1162,8 @@ async function pollPending() {
     const [commands, pushes, nodes] = await Promise.all([api("/api/commands"), api("/api/pushes"), api("/api/nodes")]);
     // a tab click, a sign-out or a newer load of the view came while the requests ran
     if (tab !== "Admin" || !me || mine !== session || n !== adminGen) return;
-    if (!commands.some((c) => c.state === "pending")) { await load("Admin"); return; }
+    // one was answered: the rest of the view shows what it changed
+    if (pendingKey(commands) !== pendingShown) { await load("Admin"); return; }
     drawCommandTables(nodes, commands, pushes);
     clearTimeout(poll);
     poll = setTimeout(pollPending, 3000);

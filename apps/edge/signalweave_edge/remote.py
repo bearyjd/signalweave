@@ -8,6 +8,7 @@ accept when a command arrives. A version from before ADR-0031 ignores the choice
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
@@ -17,6 +18,7 @@ from typing import Any
 
 from signalweave_events.commands import INSTALLED, MIN_KEY_LENGTH, validate_settings
 
+log = logging.getLogger("signalweave.edge")
 CHOICE_STATES = ("trying", "kept", "fallback")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -110,14 +112,17 @@ class RemoteState:
                 os.fsync(f.fileno())
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        try:
             dfd = os.open(directory, os.O_RDONLY)
             try:
                 os.fsync(dfd)  # so a power cut cannot roll the replay guard back
             finally:
                 os.close(dfd)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        except OSError as exc:  # the new file is in place and the next start reads it: it is saved, not refused
+            log.warning("remote settings are saved, but a power cut may undo that: %s", type(exc).__name__)
 
 
 @dataclass

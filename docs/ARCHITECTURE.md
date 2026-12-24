@@ -136,7 +136,9 @@ the dashboard and they apply at once, with no approval step on the node.
 `signalweave/v1/<node>/commands` (core may write, only that node may read, per the broker ACL). The node
 checks the signature, applies the change, and answers with a `node.command` event. Core publishes again
 every 30 s until it sees the answer or the command expires (1 h), so a node that is offline or restarting
-still gets it, and the node ignores repeats by sequence number.
+still gets it, and the node ignores repeats by sequence number. Of each node only the oldest unanswered command is
+published; the next one waits until that is answered or has expired. Otherwise a node that was away could get a later
+command first and refuse the earlier one, for example an "off", as a repeat.
 
 **Controls that stay**, because a hijacked admin login or a stolen broker password should not be able to
 widen collection beyond what the node's owner set up on the node:
@@ -1382,7 +1384,8 @@ an admin session.
 
 **Decision.** The person at the node's terminal prepares alternatives: `[[option]]` blocks in `edge.toml`, made by
 `--offer` at the install or `firstrun offer`. The node reports their names and types (`sensor.option`). An admin chooses
-one by name; the command is `{"options": {"<sensor id>": "<name>"}}` in the signed command of ADR-0010. Two more names
+one by name; the command is `{"options": {"<sensor id>": "<name>"}, "real": ["<sensor id>"]}` in the signed command of
+ADR-0010, where `real` lists the sensors for which the choice starts a real one. Two more names
 always mean the same: `installed` is the sensor as its `[[adapter]]` block has it, and `absent`, only if it was offered
 and only in place of a simulated sensor, is no sensor.
 
@@ -1403,32 +1406,49 @@ as before). What a person offers is therefore the limit: offer a camera only whe
 - *Names only.* `validate_settings` is one function for the API, core (when queued and again before signing) and the
   node. A name is a label of the shape that zone names have, never an address or path. A choice comes alone: not with another change
   of the same sensor.
+- *In order.* A choice is refused (409) while the sensor is being switched on or off, and new zones while a choice waits, or they
+  would be saved for another camera. Core sends a node one command at a time, so an "off" is carried out before what came later.
+  The node sends its answer after the new list, description and zones.
 - *The node decides.* It takes only what it offers. A type outside the closed list, a plugin, the sensor of enrolled
-  devices or another kind of sensor cannot be an option. A block that cannot be used is left out with a line in the log
-  that repeats no setting.
+  devices or another kind of sensor cannot be an option. If one block of a sensor cannot be used, nothing is offered for that sensor;
+  if it is not clear which sensor a block is for, nothing at all. The log says so and repeats no setting.
 - *Masks add up.* Whatever is chosen, also `installed`, a camera has every mask of its `[[adapter]]` block and of all its options, and
-  every zone whose name is in `masked_zones`. If the installed ones cannot be read, nothing can be chosen.
+  every zone whose name is in `masked_zones`, also on a node without a command key and if nothing can be offered. **A mask that
+  itself cannot be read is not applied**: an unreadable mask of the installed camera keeps that camera from starting, but one in an option
+  only ends the choices, with a warning in the log, and the installed camera goes on without it. A mask in a block for an unknown
+  sensor counts for no camera.
 - *Off stays off*, also for a sensor whose consent has ended; and a sensor that is absent can still be switched off.
   Core's maintenance list is not touched by any of this.
 - *The terminal wins.* A choice holds a hash of the installed block and of the option. If either is edited, it lapses at the
   next start. `sensor use` on a sensor with options also writes a number (`revision`), so that it ends a choice even if
   the settings are the same as before.
-- *A real sensor needs the password*, also when a revert starts it. What the node has not called simulated counts as real. A
+- *A real sensor needs the password*, also when a revert starts it. Simulated is only what the node calls so and is of a type that begins with `sim-`, or `absent`. What the server took for real
+  is in the command (`real`): core compares it with the newest list before it signs, and the node refuses the command if it is not
+  so, for example because the option was edited since the last report. A
   missing and a wrong password get the same answer, wrong ones count towards the login's limit, and a wrong one is audited.
-- *Sign out everywhere* ends every session of the account, the asking one included, on the server.
+- *Sign out everywhere* ends every session of the account, the asking one included, on the server, also when the audit log cannot be written (the
+  server's log then says that the record is missing). A choice whose password is being checked at that moment is not sent, and an export that
+  runs breaks off at its next batch; what has left by then is gone. Any other request that has begun is finished.
 
 **Order on the node.** Check everything, make the new sensor (this opens no device), write the choice and the command's
 number to `remote.json` in one atomic, synced write, stop the old one, start the new one. If the write fails, the command
 is refused and nothing has changed. So a power cut leaves either the old state or the new one, and a command that takes the
-process down is never applied twice.
+process down is never applied twice. If only the sync of the directory fails, the choice counts as saved, because the new file is in
+place; a power cut may then still bring the old state back.
 
 **Falling back.** A choice is on trial until the sensor has worked for five minutes in one run without a fault. If the node
-has crashed at least three times in 30 minutes (the restart guard, ADR-0021) and a choice is on trial, the node goes back to what is
+has crashed at least three times in 30 minutes (from the records of the restart guard, ADR-0021, by when each run ended) and a choice is on trial, the node goes back to what is
 installed and says so. The guard cannot tell what crashed the node, so another fault in that time also ends the trial.
 A device that is only missing is no crash: the sensor reports a fault, the others go on, and the choice stays.
 
 **Zones** are kept per choice, because another camera has another view. The state's top-level `zones` stay those of the
 installed one, which is what an older version applies.
+
+**Revert** goes back to the choice before only if that is known: not if the node's list disagrees with the last choice it applied, as
+between its answer and its list, or after it gave a choice up or it lapsed.
+
+**The log** of the node names the class of an error. Its text is added only if our own code wrote it (`Reason` in the SDK), or, for an
+error of the system, the fixed text for its number.
 
 **Old and new together.** An older node reports no options, so there is no button. An older core refuses the new event type and
 audits each refusal (some per hour and node). A node that goes back to an older version **ignores the choice and starts what is installed,

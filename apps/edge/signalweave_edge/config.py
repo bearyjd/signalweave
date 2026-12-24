@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from signalweave_sdk import Capabilities, SensorAdapter
+from signalweave_sdk import Capabilities, Reason, SensorAdapter
 
 
 def _registry() -> dict[str, type[SensorAdapter]]:
@@ -93,10 +93,10 @@ class UnusableAdapter(SensorAdapter):
     def capabilities(self) -> Capabilities:
         if self._no_camera:  # else core would take it for a camera that may have failed, and count nothing
             return Capabilities((), 0)
-        raise self._error(self._why)
+        raise self._error(Reason(self._why))
 
     def poll(self, now: datetime) -> list:
-        raise self._error(self._why)
+        raise self._error(Reason(self._why))
 
 
 def make_adapter(node_id: str, spec: dict[str, Any], instance: int = 0) -> SensorAdapter:

@@ -78,7 +78,9 @@ def publish_commands(core: CoreService, keys_dir: Path | None, publish: Callable
         if key is None or len(key) < MIN_KEY_LENGTH:
             core.fail_command(node, seq, "no_key", now)
             continue
-        if validate_settings(cmd["settings"]):  # core signs nothing on the word of whoever wrote the row
+        # core signs nothing on the word of whoever wrote the row
+        if validate_settings(cmd["settings"]) or not set(core.real_choices(node, cmd["settings"])) <= set(
+                cmd["settings"].get("real", [])):  # what was not called real when the person was asked
             core.fail_command(node, seq, "invalid_setting", now)
             continue
         doc = {"v": COMMAND_VERSION, "id": hashlib.sha1(f"{node}:{seq}".encode()).hexdigest()[:32], "node": node,

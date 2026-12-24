@@ -40,6 +40,9 @@ SSH = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "C
 LOCAL = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "")
 
 
+RESTART_DUE = ".broker-restart"  # as in signalweave_init.py: accounts were made that the broker may not know yet
+
+
 def server_settings(path: Path) -> dict[str, str]:
     """The KEY=VALUE lines of the settings file; empty if there is none."""
     if not path.is_file():
@@ -57,8 +60,9 @@ def server_address(known: dict[str, str]) -> str | None:
     return next((n for n in names if n not in LOCAL), names[0] or None)
 
 
-def fill_in(args) -> None:
-    """The server's address and the credentials, from the settings file where they were not given."""
+def fill_in(args, *, new: bool = False) -> None:
+    """The server's address and the credentials, from the settings file where they were not given. `new`: the account
+    is only made after this."""
     known = server_settings(args.env_file)
     args.broker = args.broker or server_address(known)
     args.port = args.port or int(known.get("SW_MQTT_PORT") or 8883)
@@ -69,7 +73,7 @@ def fill_in(args) -> None:
         raise ValueError(f"{args.broker} is no address that the Pi can reach. Give the server's with --broker")
     if args.credentials is None and known.get("SW_SECRETS"):
         args.credentials = Path(known["SW_SECRETS"])
-    if args.credentials and not (args.credentials / f"{args.node}.password").is_file():
+    if args.credentials and not new and not (args.credentials / f"{args.node}.password").is_file():
         raise ValueError(f"the server has no account for {args.node}. Make one, on the server: "
                          f"python3 scripts/signalweave_init.py --node {args.node}")
 
@@ -146,34 +150,39 @@ tar xzf - --no-same-owner --no-same-permissions
     return code
 
 
-def add_account(args) -> None:
+def add_account(args, secrets: Path | None) -> None:
     """The account of a new node on this server, if it has none: what INSTALL.md says to do by hand. That restarts the
     server's stack for a moment, so ask first whether the Pi answers at all."""
-    node = pi_install.check_node(args.node or "")
-    if args.credentials:
-        raise ValueError("add is for the server that runs from this folder: leave out --credentials")
-    secrets = server_settings(args.env_file).get("SW_SECRETS")
+    node = args.node
     if not secrets:
         raise ValueError(f"{args.env_file} is not there or names no secrets: run scripts/signalweave_init.py first")
-    if (Path(secrets) / f"{node}.password").is_file():
-        return
+    if (Path(secrets) / f"{node}.password").is_file() and not (Path(secrets) / RESTART_DUE).exists():
+        return  # and the running broker knows it
     code = subprocess.run([*SSH, args.host, "true"]).returncode
     if code:
         raise ValueError(f"no SSH connection to {args.host}, so nothing was changed. The first time, run: ssh-copy-id "
                          f"{args.host} (it asks for the Pi's password once)")
     print(f"Making an account for {node} on this server.", file=sys.stderr)
     if subprocess.run([sys.executable, str(ROOT / "scripts/signalweave_init.py"), "--env-file", str(args.env_file),
-                       "--secrets", secrets, "--node", node]).returncode:
+                       "--secrets", str(secrets), "--node", node]).returncode:
         raise ValueError(f"the server has made no account for {node}: see above. The Pi was not changed")
 
 
 def run(args) -> int:
     if not HOST.fullmatch(args.host):
         raise ValueError("--host takes a name or address, or user@name")
-    if args.action == "add":
-        pi_install.offers(args)  # a slip there is said before anything is changed
-        add_account(args)
+    adding = args.action == "add"
+    if adding:
         args.action = "install"
+        if args.credentials:
+            raise ValueError("add is for the server that runs from this folder: leave out --credentials")
+        if wanted := pi_install.offers(args):  # what the installer would refuse on a new Pi
+            if not args.remote_settings or args.stage_only:
+                raise ValueError("--offer needs --remote-settings, and not --stage-only")
+            if any(kind == "camera" for _, kind in wanted) and not args.vision:
+                raise ValueError("--offer of a camera needs --vision")
+        if args.release and not pi_install.RELEASE.fullmatch(args.release):
+            raise ValueError("--release takes letters, digits, '.', '_' and '-'")
     given = [args.action, *args.words]
     if args.node:
         given += ["--node", pi_install.check_node(args.node)]
@@ -187,7 +196,7 @@ def run(args) -> int:
         return on_the_pi(args.host, only_installer(settings), [*given, "--lines", str(args.lines)])
     if not args.node:
         raise ValueError("name the node with --node, for example --node porch")
-    fill_in(args)
+    fill_in(args, new=adding)
     given += ["--broker", args.broker, "--port", str(args.port)]
     for option in ("python", "wheels"):
         path = getattr(args, option)
@@ -205,6 +214,8 @@ def run(args) -> int:
         given += ["--credentials", "credentials"]
     for wanted in args.offer or []:
         given += ["--offer", wanted]
+    if adding:  # last: it restarts the server's stack, so every slip that can be seen here is told before
+        add_account(args, args.credentials)
     if args.action == "install":
         chosen = (args.broker, args.port, args.vision, args.python, args.wheels)
         given += ["--release", args.release or release_name(*chosen)]

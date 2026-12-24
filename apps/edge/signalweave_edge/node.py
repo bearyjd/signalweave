@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import logging
+import os
+import re
 import secrets
+import socket
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from signalweave_events import Event, make_event, parse_ts
-from signalweave_events.commands import INSTALLED, open_command, validate_settings
+from signalweave_events.commands import INSTALLED, open_command, starts_real, validate_settings
 from signalweave_events.privacy import redact
-from signalweave_sdk import SensorAdapter, not_after, seconds_since
+from signalweave_sdk import Reason, SensorAdapter, not_after, seconds_since
 
 from .options import FALLBACK_STARTS, TRIED_S, SensorOptions
 from .privacy import PrivacyFilter
@@ -23,6 +27,27 @@ from .transport import Backpressure, Transport
 
 log = logging.getLogger("signalweave.edge")
 MAX_CONSECUTIVE_FAILURES = 5
+
+
+def in_words(exc: Exception) -> str:
+    """An exception for the log: its class and what can be said without repeating a setting. Its text is given only if
+    our own code wrote it (`Reason`): any other may quote a path, an address or a password."""
+    why = None
+    if exc.args and isinstance(exc.args[0], Reason):
+        why = redact(exc.args[0])
+    elif isinstance(exc, ImportError):
+        # the name of a Python package, never of a file
+        named = exc.name if re.fullmatch(r"[A-Za-z0-9_.]{1,80}", exc.name or "") else None
+        why = f"the Python package {named} is missing or does not work" if named else None
+    elif isinstance(exc, socket.gaierror):
+        why = "the address was not found"
+    elif isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        why = os.strerror(exc.errno)  # the system's fixed text for this number
+    if why is None and (at := exc.__traceback__):  # then at least where to look
+        while at.tb_next:
+            at = at.tb_next
+        why = f"in {os.path.basename(at.tb_frame.f_code.co_filename)}, line {at.tb_lineno}"
+    return type(exc).__name__ + (f": {why}" if why else "")
 
 
 class EdgeNode:
@@ -96,9 +121,11 @@ class EdgeNode:
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []
+        answers: list[Event] = []  # go last: when core has one, it has what the command changed as well
         for raw in self.transport.drain_commands():
             try:
-                collected.extend(self._on_command(raw, now))
+                for e in self._on_command(raw, now):
+                    (answers if e.event_type == "node.command" else collected).append(e)
             except Exception as exc:  # noqa: BLE001 - a bad command must never stop the node
                 log.warning("could not handle a settings command: %s", type(exc).__name__)
         self._keep_what_works()
@@ -141,6 +168,7 @@ class EdgeNode:
                 collected.append(self._health_event(a, now, "ok", started=first))
         for sensor in self._known_sensors() - {a.sensor_id for a in self.adapters}:  # chosen to be absent
             collected.extend(self._offers(sensor, now, True))
+        collected.extend(answers)
         report = self.status_s and seconds_since(now, self._status_at) >= self.status_s
         if report:  # the backlog before this tick's events are added: they have had no chance to leave yet
             self.spool.confirm(self.transport.drain_acks())
@@ -183,9 +211,9 @@ class EdgeNode:
                 del state.options[sensor]
                 changed = True
                 continue
-            if choice["state"] == "trying" and self.guard and self.guard.prior >= FALLBACK_STARTS:
+            if choice["state"] == "trying" and self.guard and self.guard.crashed >= FALLBACK_STARTS:
                 log.warning("%s goes back to what is installed: the node crashed %d times with %s on trial",
-                            sensor, self.guard.prior, choice["name"])
+                            sensor, self.guard.crashed, choice["name"])
                 choice["state"], changed = "fallback", True
             if choice["state"] == "fallback":
                 continue
@@ -342,6 +370,10 @@ class EdgeNode:
             return "rejected", "invalid_setting"
         chosen = settings.get("options", {})
         if any(not self.options or name not in self.options.choices(s) for s, name in chosen.items()):
+            return "rejected", "invalid_setting"
+        real = {s for s, name in chosen.items()
+                if starts_real(name, (c := self.options.choices(s)[name]).adapter, c.synthetic)}  # type: ignore
+        if real != set(settings.get("real", [])):  # the person was asked about something else than what is here now
             return "rejected", "invalid_setting"
         for sensor, listed in zones.items():
             a = by_id[sensor]
@@ -504,7 +536,7 @@ class EdgeNode:
         h = a.health
         self._failed_at[a.sensor_id] = now
         h.consecutive_failures += 1
-        h.last_error = redact(f"{type(exc).__name__}: {exc}")[:300]
+        h.last_error = in_words(exc)[:300]
         h.state = "failed" if h.consecutive_failures >= MAX_CONSECUTIVE_FAILURES else "degraded"
         # warn on state changes only: a dead sensor would otherwise fill the journal
         level = logging.WARNING if h.consecutive_failures in (1, MAX_CONSECUTIVE_FAILURES) else logging.DEBUG
@@ -553,7 +585,7 @@ class EdgeNode:
                     break
                 except Exception as exc:  # noqa: BLE001 - keep spooling while offline
                     if log.isEnabledFor(logging.INFO):
-                        log.info("publish failed (%s); %d buffered", exc, self.spool.backlog())
+                        log.info("publish failed (%s); %d buffered", in_words(exc), self.spool.backlog())
                     break
                 if not t.pipelined:  # accepted means acknowledged; a pipelined one says so later
                     self.spool.mark_published(seq) if self.require_ack else self.spool.mark_sent(seq)

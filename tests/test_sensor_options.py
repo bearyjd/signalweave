@@ -114,7 +114,7 @@ class Guard:
     backoff_s = 0
 
     def __init__(self, prior):
-        self.prior = prior
+        self.prior = self.crashed = prior
 
     def recent(self, now):
         return self.prior
@@ -128,8 +128,7 @@ class Rig:
         (path / "edge.toml").write_text(text)
         cfg = config.load(str(path / "edge.toml"), {})
         rc = RemoteControl(KEY, RemoteState(str(path / "remote.json"))) if remote else None
-        options = opt.SensorOptions(cfg, monotonic=lambda: self.mono) if rc and cfg.options else None
-        adapters = config.build_adapters(options.installed(cfg) if options else cfg, strict=False)
+        options, adapters = opt.sensors_and_options(cfg, monotonic=lambda: self.mono)
         self.t = MemoryTransport()
         self.node = EdgeNode("porch", adapters, PrivacyFilter(PrivacyPolicy(
             cfg.profile, frozenset(cfg.masked_zones)), "porch"), Spool(), self.t, heartbeat_s=300, remote=rc,
@@ -152,7 +151,10 @@ class Rig:
         return [json.loads(p) for _, p in self.t.log[before:]]
 
     def choose(self, sensor, name):
-        out = self.tick(options={f"porch-{sensor}": name})
+        kind = {**opt.KINDS, None: ""}
+        offered = self.node.options.choices(f"porch-{sensor}").get(name) if self.node.options else None
+        real = {"real": [f"porch-{sensor}"]} if offered and offered.adapter in kind and not offered.synthetic else {}
+        out = self.tick(options={f"porch-{sensor}": name}, **real)
         answer = next(e for e in out if e["event_type"] == "node.command")["metadata"]
         return answer["result"], answer.get("reason"), out
 
@@ -231,9 +233,10 @@ def test_core_never_signs_a_row_that_does_not_pass_the_check(tmp_path):
     sent = []
     mi.publish_commands(core, tmp_path, lambda t, p: sent.append(p), T0 + timedelta(seconds=1))
     assert not sent and core.commands()[0]["reason"] == "invalid_setting"
-    core.queue_command("porch", {"options": {"porch-cam": "front"}}, T0, "ann")
+    settings = {"options": {"porch-cam": "front"}, "real": ["porch-cam"]}
+    core.queue_command("porch", settings, T0, "ann")
     mi.publish_commands(core, tmp_path, lambda t, p: sent.append(p), T0 + timedelta(seconds=2))
-    assert open_command(KEY, sent[0], "porch")[0]["set"] == {"options": {"porch-cam": "front"}}
+    assert open_command(KEY, sent[0], "porch")[0]["set"] == settings
 
 
 def test_no_setting_leaves_the_node_in_an_event_a_log_line_or_its_state(tmp_path, caplog):
@@ -269,8 +272,9 @@ def test_no_setting_leaves_the_node_in_an_event_a_log_line_or_its_state(tmp_path
 def test_a_block_that_cannot_be_used_is_left_out_and_the_node_starts(block, tmp_path, caplog):
     rig = Rig(tmp_path, BASE + "\n[[option]]\n" + block
               + '\n[[option]]\nsensor = "cam"\nname = "ok"\ntype = "camera"\n')
-    assert set(offered(rig.tick())) == {"installed", "ok"}
-    assert len(rig.node.adapters) == 3 and "left out" in caplog.text or "not offered" in caplog.text
+    assert set(offered(rig.tick())) == ({"installed", "ok"} if 'sensor = "wx"' in block else set())
+    assert "nothing can be chosen for" in caplog.text
+    assert len(rig.node.adapters) == 3
     with pytest.raises(opt.BadOption):
         opt.SensorOptions(config.load(str(tmp_path / "edge.toml"), {}), strict=True)
 
@@ -663,11 +667,11 @@ def test_the_figures_of_the_trial_and_of_the_list():
 
 def test_a_sensor_has_eight_options_at_most_and_each_name_once(tmp_path):
     more = "".join(f'\n[[option]]\nsensor = "cam"\nname = "c{i}"\ntype = "camera"\nsource = {i}\n' for i in range(9))
-    assert set(offered(Rig(tmp_path, BASE + more).tick())) == {"installed", *(f"c{i}" for i in range(8))}
+    assert not offered(Rig(tmp_path, BASE + more).tick())
+    eight = more[:more.index("c8")].rpartition("[[option]]")[0]
+    assert set(offered(Rig(tmp_path, BASE + eight).tick())) == {"installed", *(f"c{i}" for i in range(8))}
     twice = '\n[[option]]\nsensor = "cam"\nname = "c0"\ntype = "camera"\nsource = 5\n'
-    rig = Rig(tmp_path, BASE + more[:more.index("c1")].rpartition("[[option]]")[0] + twice)
-    rig.choose("cam", "c0")
-    assert rig.sensor("cam").config["source"] == 0
+    assert not offered(Rig(tmp_path, BASE + more[:more.index("c1")].rpartition("[[option]]")[0] + twice).tick())
 
 
 @pytest.mark.parametrize("kind", ['"presence"', '"isolated"', '["sim-gps"]'])
@@ -714,7 +718,8 @@ def test_zones_that_come_with_a_choice_of_another_sensor_survive_a_power_cut(tmp
     rig = Rig(tmp_path)
     monkeypatch.setattr(rig.sensor("gps"), "stop", lambda: (_ for _ in ()).throw(PowerCut()))
     with pytest.raises(PowerCut):
-        rig.tick(options={"porch-gps": "gpsd"}, zones={"porch-cam": [{"name": "lawn", "polygon": SQUARE}]})
+        rig.tick(options={"porch-gps": "gpsd"}, real=["porch-gps"],
+                 zones={"porch-cam": [{"name": "lawn", "polygon": SQUARE}]})
     again = Rig(tmp_path)
     assert again.sensor("gps").synthetic is False and "lawn" in [z[0] for z in again.sensor("cam").describe_zones()]
 
@@ -726,3 +731,308 @@ def test_a_forgotten_node_offers_nothing(tmp_path):
     assert core.sensor_options()
     Attention(core).forget("porch", rig.now + timedelta(hours=2), "ann")
     assert core.sensor_options() == {}
+
+
+# -- the reviews of 2026-12-24 ------------------------------------------------------------------------
+WINDOW = '{ name = "window", polygon = [[0.7, 0.7], [0.9, 0.7], [0.9, 0.9]] }'
+SPOILERS = {
+    "a setting": f'name = "x"\ntype = "camera"\nzones = "all"\nmasks = [{WINDOW}]',
+    "another mask": f'name = "x"\ntype = "camera"\nmasks = [{WINDOW}, {{ name = "m", polygon = [[0, 0], [7, 0]] }}]',
+    "its name twice": f'name = "back"\ntype = "camera"\nmasks = [{WINDOW}]',
+    "its type": f'name = "x"\ntype = "camra"\nmasks = [{WINDOW}]',
+    "one table": f'name = "x"\ntype = "camera"\nzones = "all"\nmasks = {WINDOW}'}
+
+
+@pytest.mark.parametrize("remote", [True, False])
+@pytest.mark.parametrize("why", SPOILERS)
+def test_a_mask_in_a_block_that_cannot_be_used_still_counts_and_nothing_is_offered(why, remote, tmp_path, caplog):
+    text = BASE.replace('type = "sim-vision"', 'type = "camera"\nsource = 0') + (
+        '[[option]]\nsensor = "cam"\nname = "back"\ntype = "camera"\nsource = 1\n'
+        '[[option]]\nsensor = "gps"\nname = "gpsd"\ntype = "gpsd"\n'
+        f'[[option]]\nsensor = "cam"\n{SPOILERS[why]}\n')
+    rig = Rig(tmp_path, text, remote=remote)
+    assert {m["name"] for m in rig.sensor("cam").config["masks"]} == {"door", "window"}
+    out = rig.tick()
+    assert not offered(out) and bool(offered(out, "gps")) is remote
+    assert "nothing can be chosen for" in caplog.text and any(r.levelno == logging.WARNING for r in caplog.records)
+    if remote:
+        assert rig.choose("cam", "back")[0] == "rejected"
+
+
+def test_without_a_command_key_the_masks_of_the_options_count_too(tmp_path):
+    rig = Rig(tmp_path, (BASE + OPTIONS).replace('type = "sim-vision"', 'type = "camera"\nsource = 0'), remote=False)
+    assert {m["name"] for m in rig.sensor("cam").config["masks"]} == {"door", "window"}
+    assert rig.sensor("cam").config["zones"][0]["name"] == "neighbour"
+
+
+def test_a_block_for_no_known_sensor_leaves_nothing_to_choose(tmp_path, caplog):
+    text = BASE + OPTIONS + f'[[option]]\nsensor = "cma"\nname = "x"\ntype = "camera"\nmasks = [{WINDOW}]\n'
+    rig = Rig(tmp_path, text)
+    out = rig.tick()
+    assert not any(offered(out, s) for s in ("cam", "gps", "wx")) and "any sensor" in caplog.text
+    assert "cma" not in caplog.text  # it can be anything
+
+
+def test_main_starts_with_the_masks_of_the_options_also_without_a_key():
+    import inspect
+
+    from signalweave_edge import main
+    source = inspect.getsource(main.main)
+    assert "sensors_and_options(cfg" in source and "SensorOptions(" not in source
+
+
+def publish(core, tmp_path, at):
+    (tmp_path / "porch.key").write_bytes(KEY)
+    sent = []
+    mi.publish_commands(core, tmp_path, lambda t, p: sent.append(p), at)
+    return sent
+
+
+@pytest.mark.parametrize("actor", ["ann", "consent-expiry"])
+def test_an_off_that_was_lost_while_the_node_was_away_is_carried_out_before_what_came_later(actor, tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+
+    def deliver(events):
+        for e in events:
+            core.ingest(json.dumps(e), rig.now)
+    deliver(rig.tick())
+    off = {"adapters": {"porch-cam": {"enabled": False}}}
+    core.queue_command("porch", off, rig.now, actor)
+    assert len(publish(core, tmp_path, rig.now)) == 1  # lost: the node is away
+    rig.clock += 5
+    core.queue_command("porch", {"adapters": {"porch-gps": {"enabled": False}}}, rig.now, "ann")
+    assert publish(core, tmp_path, rig.now) == []  # the later one waits for the earlier
+    with pytest.raises(ValueError, match="waits for the node"):
+        core.queue_command("porch", {"options": {"porch-cam": "front"}, "real": ["porch-cam"]}, rig.now, "ann")
+    for _ in range(3):
+        rig.t.commands += publish(core, tmp_path, rig.now + timedelta(seconds=30))
+        deliver(rig.tick(31))
+    assert {"porch-cam", "porch-gps"} == rig.node.disabled and not rig.node.remote_refused
+    assert {c["state"] for c in core.commands()} == {"applied"}
+    core.queue_command("porch", {"options": {"porch-cam": "front"}, "real": ["porch-cam"]}, rig.now, "ann")
+    rig.t.commands += publish(core, tmp_path, rig.now)
+    rig.tick()
+    assert rig.sensor("cam").starts == 0 and rig.sensor("cam").config["source"] == SECRET
+
+
+def test_a_command_that_expired_does_not_hold_up_the_next_nor_one_node_another(tmp_path):
+    core = CoreService(":memory:")
+    first = core.queue_command("porch", {"adapters": {"a": {"enabled": False}}}, T0, "ann", ttl_s=60)
+    second = core.queue_command("porch", {"adapters": {"b": {"enabled": False}}}, T0, "ann")
+    other = core.queue_command("yard", {"adapters": {"b": {"enabled": False}}}, T0, "ann")
+    assert [(c["node_id"], c["seq"]) for c in core.due_commands(T0)] == [("porch", first), ("yard", other)]
+    core.mark_published("yard", other, T0)
+    assert [c["seq"] for c in core.due_commands(T0 + timedelta(seconds=10))] == [first]
+    assert ("porch", second) in [(c["node_id"], c["seq"]) for c in core.due_commands(T0 + timedelta(seconds=61))]
+    assert "yard" not in {c["node_id"] for c in core.due_commands(T0 + timedelta(seconds=29))}
+    assert "yard" in {c["node_id"] for c in core.due_commands(T0 + timedelta(seconds=30))}
+    core.queue_command("yard", {"options": {"a": "x"}}, T0, "ann")  # another sensor than the one that waits
+    core.queue_command("yard", {"options": {"b": "x"}}, T0 + timedelta(hours=2), "ann")  # that one has expired
+
+
+def test_zones_wait_for_a_choice_of_their_sensor(tmp_path):
+    core = CoreService(":memory:")
+    core.queue_command("porch", {"options": {"porch-cam": "back"}}, T0, "ann")
+    zones = [{"name": "lawn", "polygon": SQUARE}]
+    with pytest.raises(ValueError, match="waits for the node"):
+        core.queue_command("porch", {"zones": {"porch-cam": zones}}, T0, "ann")
+    core.queue_command("porch", {"zones": {"porch-side": zones}}, T0, "ann")
+
+
+@pytest.mark.parametrize("name, real", [("front", None), ("front", ["porch-gps"]), ("installed", ["porch-cam"])])
+def test_the_node_refuses_a_choice_that_is_not_what_the_person_was_asked_about(name, real, tmp_path):
+    rig = Rig(tmp_path)
+    rig.choose("cam", "back")
+    was = rig.sensor("cam")
+    options = {"porch-cam": name, **({"porch-gps": "gpsd"} if real == ["porch-gps"] else {})}
+    out = rig.tick(options=options, **({"real": real} if real else {}))
+    assert next(e for e in out if e["event_type"] == "node.command")["metadata"]["reason"] == "invalid_setting"
+    assert rig.sensor("cam") is was
+
+
+@pytest.mark.parametrize("real", [[], "porch-cam", ["porch-gps"], ["porch-cam"] * 2, [1], [["porch-cam"]], None])
+def test_real_only_names_sensors_that_are_chosen(real):
+    assert validate_settings({"options": {"porch-cam": "front"}, "real": real})
+    assert validate_settings({"real": ["porch-cam"]})
+
+
+def test_a_camera_that_calls_itself_synthetic_is_a_real_sensor():
+    from signalweave_events.commands import starts_real
+    assert starts_real("front", "camera", True) and starts_real("front", None, True)
+    assert starts_real("odd", "sim-gps", False)
+    assert not starts_real("absent", None, True) and not starts_real("installed", "sim-gps", True)
+
+
+def test_core_does_not_sign_a_choice_that_became_real_after_the_person_was_asked(tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path)
+    core.queue_command("porch", {"options": {"porch-cam": "front"}}, rig.now, "ann")
+    for e in rig.tick():
+        core.ingest(json.dumps(e), rig.now)
+    assert not publish(core, tmp_path, rig.now) and core.commands()[0]["reason"] == "invalid_setting"
+    core.queue_command("porch", {"options": {"porch-cam": "installed"}}, rig.now, "ann")
+    assert len(publish(core, tmp_path, rig.now)) == 1
+
+
+def test_the_answer_leaves_after_what_the_choice_changed(tmp_path):
+    rig = Rig(tmp_path)
+    rig.tick()
+    kinds = [e["event_type"] for e in rig.choose("cam", "front")[2]]
+    assert kinds.index("node.command") > max(i for i, k in enumerate(kinds) if k in (
+        "sensor.option", "sensor.adapter", "sensor.zones"))
+
+
+def test_a_choice_whose_file_is_in_place_is_applied_although_the_directory_cannot_be_synced(tmp_path, monkeypatch):
+    rig, sync, left = Rig(tmp_path), os.fsync, [1]
+
+    def fsync(fd):
+        import stat
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            left.clear()
+        if not left:  # from then on nothing can be written
+            raise OSError(5, "Input/output error")
+        sync(fd)
+    monkeypatch.setattr("signalweave_edge.remote.os.fsync", fsync)
+    result = rig.choose("cam", "front")[0]
+    now = rig.sensor("cam").config.get("source")
+    monkeypatch.undo()
+    real = config._registry()
+    monkeypatch.setattr(config, "_registry", lambda: {**real, "camera": Real, "gpsd": Real})
+    again = Rig(tmp_path)
+    assert result == "applied" and now == SECRET == again.sensor("cam").config.get("source")
+    assert again.node.remote.state.last_result == "applied"
+
+
+@pytest.mark.parametrize("exc, says", [
+    (FileNotFoundError(2, "No such file", "/home/ann/secret.onnx"), "FileNotFoundError: No such file or directory"),
+    (ConnectionError("rtsp://ann:hunter2@10.0.0.7 refused"), "ConnectionError"),
+    (RuntimeError("/home/ann/secret"), "RuntimeError"), (PermissionError(13, "/home/ann"), "Permission denied"),
+    (ModuleNotFoundError("No module named 'cv2' in /home/ann", name="cv2"), "Python package cv2 is missing"),
+    (ImportError("/home/ann/x.so", name="/home/ann/x.so"), "ImportError"),
+    (__import__("socket").gaierror(-2, "ann.example"), "the address was not found")])
+def test_the_log_says_what_is_wrong_and_repeats_no_foreign_text(exc, says, tmp_path, caplog, monkeypatch):
+    rig = Rig(tmp_path)
+
+    def broken(now):
+        raise exc
+    monkeypatch.setattr(rig.sensor("gps"), "poll", broken)
+    rig.tick()
+    assert "adapter porch-gps failed: " in caplog.text and says in caplog.text
+    if says == "RuntimeError":
+        assert "in test_sensor_options.py, line " in caplog.text  # at least where
+    assert "ann" not in caplog.text and "hunter2" not in caplog.text
+    assert "ann" not in json.dumps(rig.node.status())
+
+
+def test_what_an_adapter_says_itself_is_in_the_log(tmp_path, caplog, monkeypatch):
+    from signalweave_adapter_gps.gpsd import GpsdGps
+    from signalweave_sdk import Reason
+    rig = Rig(tmp_path)
+    monkeypatch.setattr(rig.sensor("gps"), "poll", lambda now: (_ for _ in ()).throw(TimeoutError(Reason("no fix"))))
+    rig.tick()
+    assert "failed: TimeoutError: no fix" in caplog.text and GpsdGps
+
+
+def test_a_run_of_a_day_that_the_choice_ended_counts_as_a_crash(tmp_path):
+    from signalweave_edge.restart_guard import RestartGuard
+    path, crashed = str(tmp_path / "starts"), []
+    for at in (T0, T0 + timedelta(days=1), T0 + timedelta(days=1, minutes=1), T0 + timedelta(days=1, minutes=2)):
+        guard = RestartGuard(path)
+        guard.begin(at)
+        guard.mark_started(at)
+        crashed.append((guard.prior, guard.crashed))
+    assert crashed == [(0, 0), (0, 1), (1, 2), (2, 3)]  # the back-off goes by `prior`, as before
+    guard.clean_stop()
+    guard = RestartGuard(path)
+    guard.begin(T0 + timedelta(days=1, minutes=3))
+    assert guard.crashed == 3
+    guard = RestartGuard(path)
+    guard.begin(T0 + timedelta(days=2))
+    assert guard.crashed == 0
+
+
+# -- the terminal, again ------------------------------------------------------------------------------
+@pytest.fixture
+def edge(tmp_path):
+    path = tmp_path / "edge.toml"
+    path.write_text(BASE)
+    path.chmod(0o600)
+    old = os.umask(0o022)
+    yield path, lambda *a: firstrun.main([*a, "--config", str(path)])
+    os.umask(old)
+
+
+def test_every_file_written_stays_as_private_as_it_was(edge, monkeypatch):
+    path, run = edge
+    path.with_name("edge.toml.bak").write_text("old and open to all")
+    seen, load = [], firstrun.load
+    monkeypatch.setattr(firstrun, "load", lambda p, env: (seen.append(os.stat(p).st_mode & 0o777), load(p, env))[1])
+    assert run("offer", "cam", "camera", "--set", f"source={SECRET}") == 0 == run("offer", "gps", "gpsd")
+    assert run("use", "gps", "sim-gps") == 0
+    files = {p.name: p.stat().st_mode & 0o777 for p in path.parent.iterdir()}
+    assert files == {"edge.toml": 0o600, "edge.toml.bak": 0o600} and set(seen) == {0o600}
+    path.chmod(0o644)  # one that a container has to read stays readable
+    assert run("use", "gps", "sim-gps") == 0 and path.stat().st_mode & 0o777 == 0o644
+
+
+def test_withdraw_leaves_no_secret_behind(edge, capsys):
+    path, run = edge
+    assert run("offer", "cam", "camera", "--set", f"source={SECRET}") == 0 == run("offer", "gps", "gpsd")
+    assert "hunter2" in path.with_name("edge.toml.bak").read_text()
+    assert run("withdraw", "cam", "camera") == 0
+    assert not any("hunter2" in p.read_text() for p in path.parent.iterdir()) and "No backup" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("given", ["Source=hunter2", "hunter2", "rtsp://ann:hunter2@h/x?a=1", "=hunter2"])
+def test_a_setting_with_a_slip_is_not_repeated(given, edge, capsys):
+    path, run = edge
+    assert run("offer", "cam", "camera", "--set", given) == 1
+    said = capsys.readouterr()
+    assert "--set wants key=value" in said.err and "hunter2" not in said.err + said.out
+
+
+def test_status_repeats_no_name_that_is_no_label(edge, capsys):
+    path, run = edge
+    path.write_text(BASE + f'[[option]]\nsensor = "cam"\nname = "{SECRET}"\ntype = "camera"\n'
+                    f'[[option]]\nsensor = "cam"\nname = "ok"\ntype = "{SECRET}"\n'
+                    '[[option]]\nsensor = "gps"\nname = "ok"\ntype = ["x"]\n')
+    assert run("status") == 0
+    said = capsys.readouterr().out
+    assert "hunter2" not in said and said.count("cannot be used") == 3
+
+
+@pytest.mark.parametrize("key", ["sensor", "name", "type", "id", "revision"])
+def test_offer_takes_no_setting_that_makes_it_another_block(key, edge, capsys):
+    path, run = edge
+    assert run("offer", "gps", "gpsd", "--set", f"{key}=wx") == 1
+    assert path.read_text() == BASE and f"{key} cannot be given" in capsys.readouterr().err
+
+
+def test_offer_says_so_when_another_block_would_end_the_choice(edge, capsys):
+    path, run = edge
+    path.write_text(text := BASE + '[[option]]\nsensor = ["gps"]\nname = "x"\n')
+    assert run("offer", "cam", "camera") == 1 and path.read_text() == text
+    assert "sensor has no" in capsys.readouterr().err
+
+
+def test_an_indented_option_is_withdrawn_and_survives_a_change_of_the_block_before_it(edge):
+    path, run = edge
+    block = (f'  [[ option ]]\n  sensor = "cam"\n  name = "x"\n  type = "camera"\n  masks = [\n    {WINDOW},\n  ]\n'
+             '  zones = [{ name = "path", polygon = [\n    [0, 0],\n    [1, 0],\n    [1, 1]\n  ] }]\n')
+    path.write_text(BASE + block + '\n[[option]]\nsensor = "gps"\nname = "gpsd"\ntype = "gpsd"\n')
+    assert run("use", "wx", "sim-weather") == 0
+    names = [o["name"] for o in tomllib.loads(path.read_text())["option"]]
+    assert names == ["x", "gpsd"]
+    assert run("withdraw", "cam", "x") == 0
+    after = tomllib.loads(path.read_text())
+    assert [o["name"] for o in after["option"]] == ["gpsd"] and len(after["adapter"]) == 3
+
+
+@pytest.mark.parametrize("broken", ['masks = "all"', "masks = [5]", 'zones = [["x"]]', 'zones = "all"'])
+def test_an_installed_camera_that_cannot_be_read_fails_alone_whatever_its_options_mask(broken, tmp_path):
+    text = (BASE + OPTIONS).replace('type = "sim-vision"', 'type = "camera"\nsource = 0')
+    text = text.replace(next(line for line in text.splitlines() if "door" in line), broken)
+    rig = Rig(tmp_path, text)
+    out = rig.tick()
+    assert not offered(out) and offered(out, "gps") and len(rig.node.adapters) == 3
+    cfg = config.load(str(tmp_path / "edge.toml"), {})
+    assert opt.SensorOptions(cfg).installed(cfg).adapters[0] == cfg.adapters[0]  # as it is written, and it says so

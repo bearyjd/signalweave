@@ -3,8 +3,8 @@
 A command is a JSON object signed with HMAC-SHA256 under a key shared by core and one node. The same
 `validate_settings` runs in the API, in core and on the node, so none of them trusts the others to have
 checked. The vocabulary is closed on purpose: it can switch adapters the node already has on or off and
-replace camera zones, and choose by name between settings that were prepared on the node (ADR-0031). It cannot add
-adapters, name sources, change masks, the profile or retention.
+replace camera zones, and choose by name between settings that were prepared on the node (ADR-0031), saying which of
+these start a real sensor. It cannot add adapters, name sources, change masks, the profile or retention.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ REVERT_REFUSALS = {"not_found": "No such settings change.",
                    "no_previous": "The value before this change was not known, so it cannot be put back.",
                    "already_reverted": "This change was already reverted.",
                    "superseded": "A newer change touches the same sensors; revert that one first."}
-SETTING_KEYS = ("adapters", "zones", "options")
+SETTING_KEYS = ("adapters", "zones", "options", "real")
 _DOC_KEYS = {"v", "id", "node", "seq", "expires", "set"}
 
 
@@ -55,6 +55,12 @@ def option_name_ok(name: Any) -> bool:
     return isinstance(name, str) and LABEL.fullmatch(name) is not None and not IDENTIFIER_RE.search(name)
 
 
+def starts_real(name: Any, adapter: Any, synthetic: Any) -> bool:
+    """Whether this choice (as in `sensor.option`) starts a real sensor. Simulated is only what says so and is of a
+    simulated type, or no sensor at all: a camera that calls itself synthetic is still a camera."""
+    return synthetic is not True or not (name == ABSENT if adapter is None else str(adapter).startswith("sim-"))
+
+
 def validate_settings(settings: Any) -> str | None:
     """None if `settings` is within the vocabulary, else a short reason. Never raises."""
     if not isinstance(settings, dict) or not settings or not set(settings) <= set(SETTING_KEYS):
@@ -70,6 +76,13 @@ def validate_settings(settings: Any) -> str | None:
             return "bad sensor id"
         if not option_name_ok(name):
             return "an option is the name of a prepared setting and nothing else"
+    # the sensors for which the choice starts a real one, as the server had it when it asked for the password: the node
+    # refuses if that is not so (a list made of the API's own knowledge, never of what a person sent)
+    real = settings.get("real", [])
+    if not isinstance(real, list) or "real" in settings and not real or not all(
+            isinstance(s, str) and s in options for s in real) or len(set(real)) != len(real):
+        return "real lists sensors that an option is chosen for"
+    for sensor in options:
         if sensor in adapters or sensor in zones:  # another choice has other zones, and nothing may switch it on
             return "choose an option alone, without another change of the same sensor"
     for sensor, change in adapters.items():

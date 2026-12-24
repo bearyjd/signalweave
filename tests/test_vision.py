@@ -56,6 +56,16 @@ def test_masked_pixels_are_black_and_input_is_untouched():
     assert out[:, :99].max() == 0 and out[:, 102:].min() == 255 and frame.min() == 255
 
 
+def test_what_two_masks_have_in_common_is_black_too():
+    """One fillPoly call for all of them left the overlap open (even-odd rule)."""
+    frame = np.full((100, 200, 3), 255, np.uint8)
+    half = [[0, 0], [0.5, 0], [0.5, 1], [0, 1]]
+    more = [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]]
+    out = apply_masks(frame, parse_zones([{"name": "a", "polygon": half}, {"name": "b", "polygon": more},
+                                          {"name": "c", "polygon": half}]))
+    assert out[:, :99].max() == 0 and out[30:70, :148].max() == 0 and out[:, 155:].min() == 255
+
+
 def test_bad_polygons_are_refused():
     with pytest.raises(ValueError):
         parse_zones([{"name": "z", "polygon": [[0, 0], [2, 0], [1, 1]]}])

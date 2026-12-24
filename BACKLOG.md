@@ -1023,6 +1023,11 @@
 - [ ] Try it on a Raspberry Pi with a GPS, a radio and a camera: each choice, back again, the device unplugged, power cut during a choice, a driver
   that takes the process down. Until then it stays experimental.
 - [ ] A crash loop caused by something else while a choice is on trial also ends the choice: the restart guard cannot tell what crashed.
+- [ ] After a swap, a driver read that hangs can still hold the device. The new camera then reports a fault and tries again until the device is
+  free (`tests/test_vision_live.py`); a driver call that never returns needs a restart of the edge, as for a camera that is switched off and on.
+- [ ] A mask in an option that cannot be read ends the choices and warns in the node's log only; the dashboard does not show it.
+- [ ] `sensor use` and `sensor remove` keep the settings of before in `edge.toml.bak`, as they always did; only `sensor withdraw` deletes it.
+- [ ] While an earlier command has no answer, a later one to the same node waits, for an hour at most.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
 - [ ] Not built: versions of a node chosen from the dashboard, and the server's own updates (ROADMAP.md, item 3).

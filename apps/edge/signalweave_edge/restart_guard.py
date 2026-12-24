@@ -47,6 +47,7 @@ class RestartGuard:
     def __init__(self, path: str | None, *, window_s: float = WINDOW_S):
         self.path, self.window_s = path, window_s
         self.prior = 0
+        self.crashed = 0  # as `prior`, but by when a run ended: a run of a day that has just crashed is one
         self.backoff_s = 0.0
         self._records: list[dict] = []
         self._warned = False
@@ -96,6 +97,8 @@ class RestartGuard:
         """Read the history and return the seconds to wait before going on (0 when none)."""
         self._records = [r for r in self._read() if self._ok(r, now)]
         self.prior = self._unclean(self._records, now)
+        ended = [r["at"] for r in self._records[1:]] + [format_ts(now)]  # at the latest: when the next one began
+        self.crashed = self._unclean([{**r, "at": at} for r, at in zip(self._records, ended, strict=False)], now)
         self.backoff_s = backoff_s(self.prior)
         return self.backoff_s
 

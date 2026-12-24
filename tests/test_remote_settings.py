@@ -252,11 +252,11 @@ def test_core_queues_signs_and_republishes_until_answered_or_expired():
             return KeyFile(KEY.decode() if name == "n.key" else None)
 
     publish = lambda topic, payload: sent.append((topic, payload))  # noqa: E731
-    # the one queued nine days back has already expired, and is closed instead of published
-    assert publish_commands(core, Keys(), publish, T0) == 2 and {t for t, _ in sent} == {"signalweave/v1/n/commands"}
+    # the one queued nine days back has already expired, and is closed instead of published; the second one waits
+    assert publish_commands(core, Keys(), publish, T0) == 1 and {t for t, _ in sent} == {"signalweave/v1/n/commands"}
     assert open_command(KEY, sent[0][1], "n")[1] == "ok"
     assert publish_commands(core, Keys(), publish, T0 + timedelta(seconds=10)) == 0   # not again so soon
-    assert publish_commands(core, Keys(), publish, T0 + timedelta(seconds=31)) == 2   # until it is answered
+    assert publish_commands(core, Keys(), publish, T0 + timedelta(seconds=31)) == 1   # until it is answered
     core.due_commands(T0 + timedelta(hours=2))
     assert {c["state"] for c in core.commands()} == {"expired"}
     kinds = [k for _, k, _ in core.audit_log()]

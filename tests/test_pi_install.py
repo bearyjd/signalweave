@@ -915,3 +915,66 @@ def test_add_makes_the_account_only_if_there_is_none_and_the_pi_answers(installe
     with pytest.raises(ValueError, match="signalweave_init.py first"):
         deploy(monkeypatch, *words, "--node", "new")
     assert len(ran) == count
+
+
+def server(args, tmp_path):
+    env = tmp_path / "sw.env"
+    env.write_text(f"SW_HOSTNAME=server.lan\nSW_SECRETS={args.credentials}\n")
+    return env
+
+
+@pytest.mark.parametrize("slip", [
+    ("--broker", "localhost"), ("--python", "python3"), ("--wheels", "wheels"), ("--offer", "gps=gpsd"),
+    ("--offer", "cam=camera", "--remote-settings"), ("--offer", "gps=gpsd", "--remote-settings", "--stage-only"),
+    ("--vision",), ("--release", "a/b"), ("--credentials", "/tmp")])
+def test_add_finds_a_slip_before_it_makes_an_account(slip, installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    import pi_deploy
+    ran = []
+    monkeypatch.setattr(pi_deploy, "MODEL", tmp_path / "missing.onnx")
+    monkeypatch.setattr(pi_deploy.subprocess, "run", lambda *a, **k: ran.append(a))
+    with pytest.raises(ValueError):
+        deploy(monkeypatch, "add", "--env-file", str(server(args, tmp_path)), "--node", "garden", *slip)
+    assert not ran
+
+
+def test_add_again_finishes_an_account_that_the_broker_does_not_know_yet(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    import pi_deploy
+    import signalweave_init
+    assert pi_deploy.RESTART_DUE == signalweave_init.RESTART_DUE
+    due, ran, code = args.credentials / pi_deploy.RESTART_DUE, [], [1]
+
+    def run(command, **kw):
+        if command[0] != "ssh":
+            ran.append(command[-1])
+            (args.credentials / "garden.password").write_text("new")
+            due.touch() if code[0] else due.unlink()
+        return subprocess.CompletedProcess(command, code[0] if command[0] != "ssh" else 0)
+    monkeypatch.setattr(pi_deploy.subprocess, "run", run)
+    words = ("add", "--env-file", str(server(args, tmp_path)), "--node", "garden")
+    for left in (1, 0):
+        code[0] = left
+        if left:
+            with pytest.raises(ValueError, match="see above"):
+                deploy(monkeypatch, *words)
+        else:
+            assert deploy(monkeypatch, *words)[0][0] == "install"
+    assert ran == ["garden"] * 2 and deploy(monkeypatch, *words)[0][0] == "install" and len(ran) == 2
+
+
+def test_an_option_written_by_hand_with_a_slip_stops_no_install_and_is_not_shown(installer):
+    pi, args, root, calls = installer
+    pi.install(with_key(args))
+    path = root / "edge.toml"
+    for block in ('sensor = ["gps"]\nname = "x"\n', 'sensor = "cam"\nname = "rtsp://me:hunter2@cam"\ntype = "camera"\n',
+                  'sensor = "cam"\nname = "x"\ntype = "rtsp://me:hunter2@cam"\n'):
+        path.write_text(path.read_text() + "[[option]]\n" + block)
+    (root / "remote.json").write_text(json.dumps({"options": {"sample-cam": {"name": "me:hunter2", "state": "kept"}}}))
+    args.release = "v2"
+    pi.install(args)  # no new offer: nothing to refuse
+    args.action = "status"
+    assert "hunter2" not in pi.describe(got := pi.install(args)) and got["offers"] == [] and got["chosen"] == {}
+    args.action, args.release, args.offer = "install", "v3", ["gps=gpsd"]
+    with pytest.raises(ValueError, match="--offer gps=gpsd: "):  # said, not a crash
+        pi.install(args)
