@@ -1450,17 +1450,23 @@ incomparable, so its number must be raised.
    token, so a route that is added later is shut without anybody thinking of it. `reads` refuses a token for any other method.
 2. *A token has a view, not its maker's role*: viewer (default) or operator, never admin. All filters of that role apply, because the route gets the same
    role as from a person. Single events are a separate choice, off by default: with them a token is in effect an export.
+   Without them no answer holds an event of what happened there, nor its time. So the alert history and the radio measurements need that choice; the
+   sensors are judged by their own health reports; and the storage figures leave out the number of events of each kind. A test adds events of every
+   kind and looks for them in every answer.
 3. *A request with a token is judged by the token alone.* A cookie beside it is ignored, and signing in with one is refused. Storage faults are told
    to it in the short words for strangers.
 4. *Random, shown once, stored as SHA-256.* A slow hash guards weak passwords; 256 random bits need none. Only the header is read, because addresses end up in
    histories and logs.
 5. *It ends*: after 7 to 365 days, when revoked, and with its maker's password, role or account. The row keeps the salt of the maker's password. A new password
-   has a new salt, in older versions too, so one comparison covers all of these.
+   has a new salt, in older versions too, so one comparison covers all of these. One whose making lies more than 5 minutes ahead is refused, or a token
+   made with a wrong clock would be good for longer than a year. What is over is deleted by the API at its regular looks, and only if it was over at the
+   look before as well: a clock that is wrong for a moment deletes nothing.
 6. *One answer* for unknown, ended and revoked. No lock after wrong tokens: guessing is hopeless, and behind a container's port one tool with an old token
    could lock out all others.
 7. *The audit log says little, but not nothing*: the first use and the first refusal of a token from an address each UTC day, 5 addresses at most for
-   each; all unknown tokens count as one. A report read with a token is recorded once a day. If the record cannot be written, that request fails. Creating
-   records first and then stores; revoking revokes first and then records.
+   each; all unknown tokens count as one. A report read with a token is recorded once a day. If the record cannot be written, that request fails, but not
+   `/api/attention`, which names the full disk. A refusal does not wait: it is recorded beside the answer, one at a time, because anybody can send wrong
+   tokens. The accounts are never locked while a use or a refusal waits for core. Creating records first and then stores; revoking revokes first and then records.
 8. *New tables only.* With one more column in `users` the released version could not change a password, and its snapshot tool would refuse the file. Copies
    leave tokens out, as they do sessions: a restored copy must not bring back a revoked one.
 
@@ -1468,6 +1474,7 @@ incomparable, so its number must be raised.
 nobody asked, and nobody would look at the list. A token that never ends.
 
 **Limits.** A token reads what it was made for from any address until it ends. The rate limit is in memory: a restart begins anew. A clock that is set back wakes
-an ended token, not a revoked one. The address in the log can be a gateway's. Revoking on the command line is not audited.
+an ended token, not a revoked one. A token made with a clock ahead is good again once that time comes, unless it is revoked. The totals are live, so a tool that
+asks often sees about when one more was counted. The address in the log can be a gateway's. Revoking on the command line is not audited.
 
 **Cost of reversing.** Low: drop the module, the card and the two tables. Tools that use tokens then stop.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import math
 import re
 import secrets
@@ -25,9 +26,12 @@ MAX_LIVE = 20
 KEPT_S = 30 * 86400  # one that is over stays in the list so long, to explain why a tool stopped
 PER_MINUTE = 60
 ADDRESSES = 5  # a day, for which the audit log gets a record
+DAYS_KEPT = 3  # what was recorded on a day is remembered so much longer: the clock may be put back across midnight
+AHEAD_S = 300  # a token that seems to be made later than this from now was made with a wrong clock
+TIDY_S = (300, 3600)  # from the start to the second look at what is past, and between any two after it
 # a token ends with its maker's password, role or account: set_user makes a new salt each time, in older versions too
-STATE = ("CASE WHEN t.revoked IS NOT NULL THEN 'revoked' WHEN t.expires<=? THEN 'ended' WHEN u.name IS NULL THEN "
-         "'maker_changed' ELSE 'active' END")
+STATE = (f"CASE WHEN t.revoked IS NOT NULL THEN 'revoked' WHEN t.expires<=:now THEN 'ended' WHEN t.made>:now+{AHEAD_S} "
+         "THEN 'ahead' WHEN u.name IS NULL THEN 'maker_changed' ELSE 'active' END")
 MADE_BY = "tokens t LEFT JOIN users u ON u.name=t.maker AND u.role='admin' AND u.salt=t.maker_salt"
 
 
@@ -42,6 +46,10 @@ def carried(headers) -> str | None:
     return given if MARK in given else None
 
 
+def _day(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).date().isoformat()
+
+
 def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
@@ -52,6 +60,10 @@ class Tokens:
         self._lock = threading.Lock()
         self._asked: dict[str, list[float]] = {}  # id -> when it was used in the last minute
         self._noted: dict[str, float] = {}  # id -> when its last use was written down
+        self._recording = threading.Lock()  # a use, which may have to wait for core
+        self._pending: tuple[str, str] | None = None  # what is marked and not recorded yet
+        self._beside = threading.Lock()  # the one thread of `try_once_a_day`
+        self._looked: float | None = None  # the clock at the last `tidy`
 
     def maker(self, name: str) -> tuple[str, bytes] | None:
         """The admin a token will hang on, as of now. Ask before the password is checked: if it is changed meanwhile,
@@ -65,11 +77,11 @@ class Tokens:
         now, token_id, secret = time.time(), secrets.token_hex(4), secrets.token_urlsafe(32)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("DELETE FROM tokens WHERE COALESCE(revoked, expires)<?", (now - KEPT_S,))
             if not maker or not db.execute("SELECT 1 FROM users WHERE name=? AND salt=? AND role='admin'",
                                            maker).fetchone():
                 raise Refused("your account was changed meanwhile; sign in again")
-            live = [n for n, state in db.execute(f"SELECT t.name, {STATE} FROM {MADE_BY}", (now,)) if state == "active"]
+            live = [n for n, state in db.execute(f"SELECT t.name, {STATE} FROM {MADE_BY}", {"now": now})
+                    if state == "active"]
             if name in live:
                 raise Refused("there is a token with this name already")
             if len(live) >= MAX_LIVE:
@@ -84,8 +96,8 @@ class Tokens:
         """(the token, {}) if it is good, else (None, what the audit log may be told of it)."""
         if m := FORM.fullmatch(header):
             with self._db() as db:
-                row = db.execute(f"SELECT t.hash, t.name, t.view, t.events, {STATE} FROM {MADE_BY} WHERE t.id=?",
-                                 (time.time(), m[1])).fetchone()
+                row = db.execute(f"SELECT t.hash, t.name, t.view, t.events, {STATE} FROM {MADE_BY} WHERE t.id=:id",
+                                 {"now": time.time(), "id": m[1]}).fetchone()
             if row and (row[4] == "revoked" or hmac.compare_digest(row[0], _hash(m[2]))):  # revoking erased the hash
                 if row[4] == "active":
                     return {"id": m[1], "name": row[1], "view": row[2], "events": bool(row[3])}, {}
@@ -112,21 +124,79 @@ class Tokens:
         with suppress(sqlite3.OperationalError), self._db() as db:
             db.execute("UPDATE tokens SET used_at=?, used_from=? WHERE id=?", (time.time(), address, token_id))
 
-    def once_a_day(self, what: str, address: str, record: Callable[[], None]) -> None:
+    def once_a_day(self, what: str, address: str, record: Callable[[], None]) -> bool:
         """Calls `record` for the first `what` of a day (UTC) from an address, and for few addresses, so that a tool
-        that asks every second does not fill the audit log. If it fails, the next request tries again."""
-        today = datetime.now(timezone.utc).date().isoformat()
+        that asks every second does not fill the audit log. If it fails, the next request tries again. False if
+        another request has been at it for a second: whoever waits for core holds up nobody for longer."""
+        if (what, address) != self._pending and not self._due(what, address):
+            return True
+        if not self._recording.acquire(timeout=1):
+            return False
+        try:
+            self._pending = what, address
+            self._once(what, address, record)
+        finally:
+            self._pending = None
+            self._recording.release()
+        return True
+
+    def try_once_a_day(self, what: str, address: str, record: Callable[[], None]) -> None:
+        """The same, for a request that is answered whether or not this works: beside it, and one at a time. Anybody
+        can send wrong tokens, and they must not all wait for a core that cannot be written."""
+        if not self._beside.acquire(blocking=False):
+            return
+
+        def run() -> None:
+            try:
+                self._once(what, address, record)
+            except Exception as exc:  # noqa: BLE001 - nobody waits for it
+                logging.getLogger("signalweave.api").warning("a use or refusal of a token was not recorded (%s)",
+                                                             type(exc).__name__)
+            finally:
+                self._beside.release()
+        started = False
+        try:
+            if self._due(what, address):
+                threading.Thread(target=run, name="token-record", daemon=True).start()
+                started = True
+        finally:
+            if not started:
+                self._beside.release()
+
+    def _due(self, what: str, address: str) -> bool:
         with self._db() as db:
-            def due() -> bool:
-                seen = db.execute("SELECT address FROM token_days WHERE what=? AND day=?", (what, today)).fetchall()
-                return (address,) not in seen and len(seen) < ADDRESSES
-            if not due():
+            seen = db.execute("SELECT address FROM token_days WHERE what=? AND day=?",
+                              (what, _day(time.time()))).fetchall()
+        return (address,) not in seen and len(seen) < ADDRESSES
+
+    def _once(self, what: str, address: str, record: Callable[[], None]) -> None:
+        """Marks it, then records it, and takes the mark back if that fails: `record` may wait for core, and the
+        accounts must not be locked meanwhile."""
+        mark = what, _day(time.time()), address
+        with self._db() as db:
+            if not db.execute("INSERT OR IGNORE INTO token_days SELECT ?,?,? WHERE "
+                              "(SELECT COUNT(*) FROM token_days WHERE what=? AND day=?)<?",
+                              (*mark, *mark[:2], ADDRESSES)).rowcount:
                 return
-            db.execute("BEGIN IMMEDIATE")
-            if due():  # still, now that nobody else can write
-                db.execute("DELETE FROM token_days WHERE day<>?", (today,))
-                db.execute("INSERT INTO token_days VALUES (?,?,?)", (what, today, address))
-                record()
+        try:
+            record()
+        except BaseException:
+            with self._db() as db:
+                db.execute("DELETE FROM token_days WHERE what=? AND day=? AND address=?", mark)
+            raise
+
+    def tidy(self) -> None:
+        """Deletes the tokens that have been over for long enough, and the days with the addresses of tools. Only what
+        was past at the last look too: a clock that is wrong for a moment must not delete anything."""
+        now = time.time()
+        before, self._looked = self._looked, now
+        if before is None:
+            return
+        first, last = min(before, now), max(before, now)
+        with self._db() as db:
+            db.execute("DELETE FROM tokens WHERE COALESCE(revoked, expires)<?", (first - KEPT_S,))
+            db.execute("DELETE FROM token_days WHERE day<? OR day>?",
+                       (_day(first - DAYS_KEPT * 86400), _day(last + DAYS_KEPT * 86400)))
 
     def listed(self) -> list[Mapping]:
         """Every token but its secret, the newest first."""
@@ -135,8 +205,8 @@ class Tokens:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(
                 "SELECT t.id, t.name, t.view, t.events, t.maker, t.made, t.expires, t.revoked, t.used_at, t.used_from,"
-                f" {STATE} AS state FROM {MADE_BY} WHERE COALESCE(t.revoked, t.expires)>=? ORDER BY t.made DESC, t.id",
-                (now, now - KEPT_S))]
+                f" {STATE} AS state FROM {MADE_BY} WHERE COALESCE(t.revoked, t.expires)>=:kept "
+                "ORDER BY t.made DESC, t.id", {"now": now, "kept": now - KEPT_S})]
 
     def revoke(self, token_id: str) -> str | None:
         """Its name if this ended it, "" if it was revoked before, None if there is none."""

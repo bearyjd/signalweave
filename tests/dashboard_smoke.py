@@ -2842,6 +2842,21 @@ def api_tokens(page, tab) -> str:
           and box.is_hidden(), said.inner_text())
     page.unroute("**/api/tokens")
 
+    def lost(route) -> None:
+        if route.request.method == "POST":
+            route.fetch()
+            route.abort()
+        else:
+            route.continue_()
+    page.route("**/api/tokens", lost)
+    fill("lost on the way")
+    page.click("#tokenform button")
+    expect(said).to_contain_text("lost on the way")
+    check("tokens: an answer that was lost is not taken for a refusal, and the list shows what was made",
+          "Not known whether" in said.inner_text() and "revoke it" in said.inner_text()
+          and page.locator("#tokens tr", has_text="lost on the way").locator("button").count() == 1, said.inner_text())
+    page.unroute("**/api/tokens")
+
     fill("left on the page")
     page.check("#tokenform input[name=events]")
     page.select_option("#tokenform select[name=view]", "operator")

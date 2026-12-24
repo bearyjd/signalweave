@@ -102,7 +102,8 @@ Experimental. An admin can make a token with which a tool of the site reads figu
 3. Put it into a file that only the tool can read ([example](DEPLOYMENT.md#api-tokens-for-your-own-tools-experimental)). Do not send it by mail or chat.
 
 Look at the list now and then. **Revoke** what is no longer used, and at once what may have been seen by others. A tool stops when its token ends,
-and when the admin who made it gets a new password, another role or is deleted. The list says which. Make a new token then.
+and when the admin who made it gets a new password, another role or is deleted. The list says which, except that the
+tokens of a deleted account are no longer in it. Make a new token then.
 
 ## Back up, upgrade and restart the server
 

@@ -2,6 +2,7 @@
 X-SignalWeave header (which a cross-site page cannot send) and an adequate role."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
@@ -9,9 +10,9 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
-from itertools import chain
+from itertools import chain, repeat
 from pathlib import Path
 from statistics import median
 from typing import Annotated
@@ -85,6 +86,7 @@ from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import tokens as tokens_module
 from .auth import ROLES, SESSION_S, AuthStore
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
@@ -127,6 +129,8 @@ OUTCOME_UNKNOWN = (" What you asked for may have been done all the same: look be
 NOT_NOW = "This is not available now. Try again later, or ask the person who looks after the server."  # not signed in
 NO_TOKEN = "an API token cannot be used for this"  # said of any token, good or not
 OPERATOR_ONLY = OPERATOR_TYPES
+# what says that something happened there, and not how a sensor or a node is
+OBSERVED = tuple(sorted({t.split(".")[0] + "." for t in EVENT_TYPES} - {"sensor.", "node."}))
 # a filter value: compared with stored text, never a pattern
 Text = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
 Zone = Annotated[str | None, Query(alias="zone", max_length=128, pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -172,8 +176,24 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     first = CoreService(db_path, profile=profile, backfill=False)  # create schema up front
     store = first.storage  # closed: only asked what its errors mean
     first.close()
+
+    @asynccontextmanager
+    async def tidying(_: FastAPI):
+        """While the API runs: what is past goes, also if nobody asks for anything."""
+        async def tidy() -> None:
+            waits = chain(tokens_module.TIDY_S, repeat(tokens_module.TIDY_S[-1]))
+            while True:
+                try:
+                    await asyncio.to_thread(api_tokens.tidy)
+                except sqlite3.Error as exc:
+                    logging.getLogger("signalweave.api").warning("old tokens were not deleted (%s)", type(exc).__name__)
+                await asyncio.sleep(next(waits))
+        task = asyncio.create_task(tidy())
+        yield
+        task.cancel()
+
     # Interactive docs are off: they load assets from a CDN.
-    app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="SignalWeave", docs_url=None, redoc_url=None, openapi_url=None, lifespan=tidying)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.exception_handler(UnicodeEncodeError)
@@ -241,9 +261,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     viewer, operator, admin = require("viewer"), require("operator"), require("admin")
 
-    def reads(role: str, events: bool = False):
+    def reads(role: str, events: bool = False, unrecorded: bool = False):
         """As `require`, for the few routes that an API token may read as well (ADR-0033); `events`: single events. A
-        request with a token is judged by that alone, whatever cookie it has, and `signed_in` stays unset."""
+        request with a token is judged by that alone, whatever cookie it has, and `signed_in` stays unset.
+        `unrecorded`: also while its first use of the day cannot be recorded."""
         person = require(role)
 
         def check(request: Request):
@@ -255,23 +276,29 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             token, why = api_tokens.check(header)
             ip = address(request)
             if not token:
-                api_tokens.once_a_day(f"refused:{why.get('id', '')}", ip,
-                                      lambda: record("token.refused", {**why, "from": ip}))
+                api_tokens.try_once_a_day(f"refused:{why.get('id', '')}", ip,
+                                          lambda: record("token.refused", {**why, "from": ip}))
                 raise HTTPException(401, "token not valid")
             if seconds := api_tokens.wait(token["id"]):
                 raise HTTPException(429, "too many requests with this token", headers={"Retry-After": str(seconds)})
-            api_tokens.once_a_day(f"used:{token['id']}", ip, lambda: record(
-                "token.used", {"id": token["id"], "name": token["name"], "from": ip}))
+            use = f"used:{token['id']}", ip, lambda: record(
+                "token.used", {"id": token["id"], "name": token["name"], "from": ip})
+            if unrecorded:
+                api_tokens.try_once_a_day(*use)
+            elif not api_tokens.once_a_day(*use):
+                raise HTTPException(503, NOT_NOW)
             api_tokens.note_use(token["id"], ip)
             if ROLES.index(token["view"]) < ROLES.index(role):
                 raise HTTPException(403, f"requires a token with the {role}'s view")
             if events and not token["events"]:
                 raise HTTPException(403, "requires a token that may read single events")
-            return {"name": f"token:{token['name']}", "role": token["view"], "token": token["id"]}
+            return {"name": f"token:{token['name']}", "role": token["view"], "token": token["id"],
+                    "events": token["events"]}
         return check
 
     viewer_or_token, operator_or_token = reads("viewer"), reads("operator")
     event_reader = reads("viewer", events=True)
+    attention_reader = reads("viewer", unrecorded=True)  # it says that the disk is full, which stops the records
 
     def now() -> datetime:
         return datetime.now(timezone.utc)
@@ -401,6 +428,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if who["role"] != "viewer":
             return {"exclude": (), "zones": None}
         return {"exclude": OPERATOR_ONLY, "zones": tuple(sorted(AlertRules(c).zones_shown(reference(c))))}
+
+    def heard_by(c: CoreService, who: dict) -> dict:
+        """`allowed`, for what is said of the sensors. A token without single events is told only what they report of
+        themselves: when one was last heard would else be when somebody came home."""
+        may = allowed(c, who)
+        return may if who.get("events", True) else {**may, "exclude": tuple(sorted({*may["exclude"], *OBSERVED}))}
 
     def limited(who: dict) -> dict:
         """What says that a role is given only part of the events. Not whether there are others: that would tell."""
@@ -650,7 +683,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/sensors")
     def sensors(who=Depends(viewer_or_token), c: CoreService = Depends(core)):
-        return c.sensor_status(reference(c), **allowed(c, who))
+        return c.sensor_status(reference(c), **heard_by(c, who))
 
     def forget_old(kept: dict, seconds: float) -> None:
         """Of answers kept for a while, as key -> (when, answer)."""
@@ -664,9 +697,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/sensors/timeline")
     def sensor_timeline(who=Depends(viewer_or_token), c: CoreService = Depends(core)):
         """The last 24 hours of each sensor in 15-minute cells, by when core received (ADR-0024)."""
-        ref, may = reference(c), allowed(c, who)
+        ref, may = reference(c), heard_by(c, who)
         # read once a minute however many viewers refresh; a new cell or a forgotten node reads again at once
-        key = (ref.hour, ref.minute // nodecare.CELL_MIN, frozenset(c.forgotten_nodes()), may["zones"])
+        key = (ref.hour, ref.minute // nodecare.CELL_MIN, frozenset(c.forgotten_nodes()), *may.values())
         forget_old(strips, STRIPS_S)
         if key not in strips:
             strips[key] = time.monotonic(), nodecare.timeline(c, ref, **may)
@@ -808,7 +841,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return out
 
     @app.get("/api/attention")
-    def attention(who=Depends(viewer_or_token), c: CoreService = Depends(core)):
+    def attention(who=Depends(attention_reader), c: CoreService = Depends(core)):
         """What needs a person, grouped by node, in fixed wording (docs/DEPLOYMENT.md, Needs attention). A viewer is
         not given the advisories made from what only operators may read, nor since when a node or the server has a
         problem (`first_seen` is null): that tells when a status report came."""
@@ -865,7 +898,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return rules.current(ref, tz, **alert_view(who), cameras_now=cameras_now)
 
     @app.get("/api/alerts/history")
-    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(viewer_or_token), c: CoreService = Depends(core)):
+    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(event_reader), c: CoreService = Depends(core)):
         """What the rules match in the stored data of the last `days` days of the site, today included."""
         ref = reference(c)
         since = local_midnight(ref.astimezone(tz).date() - timedelta(days - 1), tz)
@@ -1174,7 +1207,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/rf")
     def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),
-           who=Depends(viewer_or_token), c: CoreService = Depends(core)):
+           who=Depends(event_reader), c: CoreService = Depends(core)):
         """`source`: all (the default), real or simulated measurements only; `provenance` always counts both.
         `coverage`: when the radios were listening, also one that sent nothing in that time (ADR-0029)."""
         since, syn = window(c, hours), SOURCES[source]
@@ -1207,8 +1240,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def storage(who=Depends(operator_or_token), c: CoreService = Depends(core)):
         """`database_bytes`: the file. `used_bytes`: what is in use, which `warn_bytes` is about. `reusable_bytes`:
         freed by deletes and filled first by new events; the file does not shrink. The last and `free_disk_bytes` are
-        null where the store cannot say (PostgreSQL)."""
-        return {**c.storage_stats(), "warn_bytes": db_warn_bytes, "free_warn_bytes": disk_warn_bytes,
+        null where the store cannot say (PostgreSQL). A token without single events is not told how many there are of
+        each kind: whoever asks often would see one come."""
+        stats = c.storage_stats()
+        if not who.get("events", True):
+            del stats["events_by_type"], stats["events_by_source"]
+        return {**stats, "warn_bytes": db_warn_bytes, "free_warn_bytes": disk_warn_bytes,
                 "version": VERSION}
 
     def fresh_preview() -> Path:
@@ -1371,7 +1408,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             c.audit(now(), "data.report", {"by": who["name"], "since": since, "until": until, "timezone": str(z),
                                            "period": by, "source": source})
         if "token" in who:  # a script may ask every minute
-            api_tokens.once_a_day(f"report:{who['token']}", "", told)
+            if not api_tokens.once_a_day(f"report:{who['token']}", "", told):
+                raise HTTPException(503, NOT_NOW)
         else:
             told()
         name = "-".join(["signalweave", "weekly" if by == "week" else "daily",

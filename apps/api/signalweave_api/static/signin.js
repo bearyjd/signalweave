@@ -1,7 +1,8 @@
 "use strict";
 // API tokens (ADR-0033, experimental): the card on the Admin view. Loaded before app.js, whose helpers (api, el, $) it uses
 // only once that has run. A new token is in the page only until it is hidden, the view is left or somebody signs out.
-const TOKEN_STATE = { active: "active", ended: "ended", revoked: "revoked", maker_changed: "ended: its maker's account was changed" };
+const TOKEN_STATE = { active: "active", ended: "ended", revoked: "revoked", maker_changed: "ended: its maker's account was changed",
+  ahead: "refused: made while the server's clock was wrong. Revoke it and make another" };
 const tokenSees = (t) => `${t.view === "operator" ? "an operator's view" : "a viewer's view"}, ${t.events ? "with single events" : "figures only"}`;
 let tokensGen = 0;
 
@@ -24,7 +25,7 @@ async function loadTokens() {
   if (n !== tokensGen) return;  // asked for again since
   table($("#tokens"), ["Name", "Sees", "Made by", "Ends", "Last used", "State", ""], tokens.map((t) => {
     const td = el("td");
-    if (t.state === "active") {
+    if (["active", "ahead"].includes(t.state)) {
       const b = el("button", "Revoke", "quiet"); b.type = "button"; b.setAttribute("aria-label", `Revoke ${t.name}`);
       b.onclick = () => revokeToken(t);
       td.append(b);
@@ -41,7 +42,7 @@ async function revokeToken(t) {
   await tokensChanged(said);
 }
 async function tokensChanged(said) {
-  try { await loadTokens(); } catch (e) { if (e instanceof SignedOut) return; said += ` The list could not be loaded again: ${e.message}.`; }
+  try { await loadTokens(); } catch (e) { if (e instanceof SignedOut) return; said += ` The list could not be loaded again: ${e.message}. Reload the page to see it.`; }
   if (tab === "Admin") $("#tokenmsg").textContent = said;
 }
 
@@ -66,7 +67,11 @@ function setUpTokens() {
         $("#tokennew").focus();
         said = `The token ${body.name} is made.`;
       }
-    } catch (e) { if (e instanceof SignedOut) return; said = `No token was made: ${e.message}`; }
+    } catch (e) {
+      if (e instanceof SignedOut) return;
+      said = e.status < 500 ? `No token was made: ${e.message}`  // else its answer may be lost, and the token with it
+        : `Not known whether the token ${body.name} was made: ${e.message}. If it is in the list, revoke it and make another.`;
+    }
     button.disabled = false;
     await tokensChanged(said);
   };

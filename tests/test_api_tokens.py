@@ -6,10 +6,11 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,13 +27,14 @@ from signalweave_api.auth import AuthStore
 from signalweave_api.tokens import ADDRESSES, KEPT_S, MAX_LIVE, PER_MINUTE, Refused, Tokens
 from signalweave_core import CoreService
 from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import EVENT_TYPES
 from test_viewer_zones import PW, SYSTEM, AlertRules, H, Site, stop_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 FIGURES = {"/api/summary", "/api/digest", "/api/progress", "/api/report", "/api/range", "/api/sensors",
-           "/api/sensors/timeline", "/api/attention", "/api/alerts/history", "/api/rf"}
+           "/api/sensors/timeline", "/api/attention"}
 OPERATORS = {"/api/nodes", "/api/storage", "/api/rf/baseline"}
-EVENTS = {"/api/events", "/api/history", "/api/history/choices"}
+EVENTS = {"/api/events", "/api/history", "/api/history/choices", "/api/alerts/history", "/api/rf"}
 TOKEN_READS = FIGURES | OPERATORS | EVENTS
 PUBLIC = {("GET", "/"): 200, ("GET", "/api/health"): 200, ("GET", "/metrics"): 404}  # as for anybody
 CORE_TABLES = ("events", "settings", "node_commands", "node_command_meta", "presence_withdrawals", "attention_ignored",
@@ -70,6 +72,13 @@ def clock(monkeypatch):
     return c
 
 
+def recorded():
+    """Refusals are recorded beside the answer: wait for those that are under way."""
+    for thread in threading.enumerate():
+        if thread.name == "token-record":
+            thread.join(20)
+
+
 def make(admin, name="tool", *, expect=200, **body):
     r = admin.post("/api/tokens", json={"name": name, "password": PW, **body}, headers=H)
     assert r.status_code == expect, r.text
@@ -98,6 +107,7 @@ def url(site, path):
 
 
 def audited(site, *kinds):
+    recorded()
     return [(k, d) for _, k, d in site.core.audit_log(2000) if k in kinds]
 
 
@@ -226,6 +236,89 @@ def test_without_the_choice_a_token_reads_no_single_event(site):
         assert {tool.get(url(site, p)).status_code for p in FIGURES} == {200}
 
 
+OBSERVED = {
+    "gps.fix": {"fix": "3d", "lat": 71.1234, "lon": 25.4321}, "contact.state": {"name": "gate", "open": True},
+    "rf.band_power": {"band": "ism_868", "power_dbm": -71.5, "noise_floor_dbm": -90.0, "occupancy": 0.2},
+    "rf.spectrum": {"band": "ism_868", "bins_dbm": [-71.5, -80.0]}, "weather.observation": {"temp_c": 3.5},
+    "presence.enrolled_device": {"enrollment_ref": "phone", "present": False},
+    "vision.motion.detected": {"area_fraction": 0.3},
+    **{kind: {"track_id": "marked"} for kind in EVENT_TYPES
+       if kind.startswith("vision.") and kind != "vision.motion.detected"}}
+
+
+@pytest.fixture
+def busy(site):
+    """As `site`, and of each kind of event that says what happened there is one more, at a time nothing else has. They
+    come from sensors of their own that report their health as well. Rules ask for two of the kinds."""
+    assert set(OBSERVED) == {k for k in EVENT_TYPES if not k.startswith(("sensor.", "node.", "audit."))}
+    site.marks = []
+    for n, (kind, said) in enumerate(OBSERVED.items()):
+        sensor = "a-cam" if kind.startswith("vision.") else f"s-{kind.split('.')[0]}"
+        at = 7.123 + 7.7317 * n
+        site.store(kind, at, sensor=sensor, zone="Drive" if sensor == "a-cam" else None, **said)
+        site.marks.append(format_ts(site.ago(minutes=at))[:19])
+        site.ok(at + 3, sensor=sensor)
+    for kind in ("presence.enrolled_device", "vision.vehicle.entered"):
+        AlertRules(site.core).save({"kind": "activity", "type": kind, "zone": None, "days": list(range(7)), "start": 0,
+                                    "end": 0, "source": "all", "cooldown": 30, "enabled": True}, site.now, site.now,
+                                   "op")
+    return site
+
+
+@pytest.mark.parametrize("view", ["viewer", "operator"])
+def test_no_answer_to_a_token_without_events_has_one_or_its_time(busy, view):
+    """Whatever route it is: also one that is added to the list later."""
+    admin, found, answered = busy.client("admin"), {}, set()
+    for events in (False, True):
+        tool = reader(busy, make(admin, f"{events}", view=view, events=events).token)
+        for path in sorted(TOKEN_READS):
+            r = tool.get(url(busy, path))
+            if r.status_code == 200:
+                answered.add((path, events))
+                hits = [m for m in busy.marks if m in r.text or m[11:] in r.text]
+                hits += [w for w in ("phone", "marked", "gate", "71.1234", "-71.5", "presence.") if w in r.text]
+                if hits:
+                    found[path, events] = hits
+    assert {path for path, events in found if not events} == set(), found
+    assert {path for path, events in answered if not events} == FIGURES | (OPERATORS if view == "operator" else set())
+    # or the lines above show nothing
+    assert {path for path, _ in found} >= {"/api/events", "/api/history", "/api/alerts/history", "/api/rf",
+                                           "/api/sensors"}
+
+
+@pytest.mark.parametrize("view", ["viewer", "operator"])
+@pytest.mark.parametrize("kind", ["presence.enrolled_device", "contact.state", "gps.fix", "rf.band_power",
+                                  "rf.spectrum"])
+def test_a_token_without_events_cannot_tell_that_one_came(busy, monkeypatch, kind, view):
+    """However often it asks: nothing it reads changes, so nor does it learn when somebody comes home."""
+    token = make(busy.client("admin"), view=view).token
+    stop_clock(monkeypatch, busy.now + timedelta(seconds=1))
+
+    def answers():
+        busy.app = create_app(busy.db, busy.auth, secure_cookie=False)  # some answers are kept for a minute
+        tool, out = reader(busy, token), {}
+        for path in sorted(FIGURES | OPERATORS):
+            r = tool.get(url(busy, path))
+            out[path] = r.text
+            if path == "/api/storage" and r.status_code == 200:  # bytes, which grow with everything
+                out[path] = {k: v for k, v in r.json().items() if not k.endswith("_bytes")}
+        return out
+    before = answers()
+    busy.store(kind, 0.25, sensor=f"s-{kind.split('.')[0]}", **OBSERVED[kind])
+    assert answers() == before
+
+
+def test_a_token_with_events_and_a_person_see_a_sensor_as_before(busy):
+    admin = busy.client("admin")
+    full = reader(busy, make(admin, view="operator", events=True).token).get("/api/sensors").json()
+    assert full == admin.get("/api/sensors").json()
+    less = reader(busy, make(admin, "less", view="operator").token).get("/api/sensors").json()
+    assert set(less) == set(full) - {"ble", "gps", "sdr"}  # those never reported their own state
+    last = [{name: s["last_seen"][:19] in busy.marks for name, s in found.items() if name != "a-cam"}
+            for found in (full, less)]
+    assert last[1] == dict.fromkeys(last[1], False) and all(last[0][name] for name in last[1])
+
+
 def test_the_weakest_token_is_what_one_gets_without_choosing(site):
     admin = site.client("admin")
     made = make(admin)
@@ -340,9 +433,6 @@ def test_it_ends_to_the_second_and_stays_listed_for_a_while(site, clock):
     assert listed() == ["ended"]
     clock.now += 0.01
     assert listed() == []
-    make(admin, "next")  # and is deleted then
-    with closing(sqlite3.connect(site.auth)) as db:
-        assert db.execute("SELECT name FROM tokens").fetchall() == [("next",)]
 
 
 def test_a_revoked_one_is_refused_from_the_next_request_on(site, clock):
@@ -407,6 +497,26 @@ def test_nothing_of_a_deleted_account_is_left(site):
     assert all("ann" in found for found in before)
     accounts.delete_user("ann")
     assert names() == [found - {"ann"} for found in before]
+
+
+def test_one_that_was_made_with_a_clock_far_ahead_is_refused(site, clock):
+    """Or it would be good for longer than a year."""
+    admin, start = site.client("admin"), clock.now
+    clock.now = start + 3000 * 86400
+    ahead = make(admin, "ahead", days=365)
+    tool = reader(site, ahead.token)
+    assert tool.get("/api/range").status_code == 200
+    clock.now = start
+    r = tool.get("/api/range")
+    assert (r.status_code, r.json()) == NOT_VALID
+    (row,) = admin.get("/api/tokens").json()["tokens"]
+    assert row["state"] == "ahead"
+    assert [d["reason"] for _, d in audited(site, "token.refused")] == ["ahead"]
+    make(admin, "ahead")  # it does not count
+    clock.now = start + 3000 * 86400 - tokens_module.AHEAD_S
+    assert tool.get("/api/range").status_code == 200  # a small step back does not matter
+    clock.now -= 0.01
+    assert tool.get("/api/range").status_code == 401
 
 
 def test_a_role_that_was_changed_in_the_file_alone_ends_it_too(site):
@@ -553,6 +663,7 @@ def test_refusals_are_recorded_a_few_times_and_all_unknown_ones_count_as_one(sit
     for n in range(10):
         for token in (f"swr_{n:08x}_{'A' * 43}", "swr_x", gone.token):
             assert reader(site, token, f"192.0.2.{n}").get("/api/sensors").status_code == 401
+            recorded()
     assert audited(site, "token.refused") == [
         ("token.refused", d) for n in range(ADDRESSES) for d in (
             {"reason": "unknown", "from": f"192.0.2.{n}"},
@@ -561,21 +672,56 @@ def test_refusals_are_recorded_a_few_times_and_all_unknown_ones_count_as_one(sit
     assert reader(site, make(admin, "good").token, "192.0.2.1").get("/api/sensors").status_code == 200
 
 
-def test_the_next_day_is_recorded_again_and_the_day_before_is_not_kept(site, monkeypatch):
-    seen = []
-
-    def on(day):
-        class Day(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return datetime(2026, 12, day, 23, 59, tzinfo=timezone.utc)
-        monkeypatch.setattr(tokens_module, "datetime", Day)
-    for day in (1, 1, 2, 2):
-        on(day)
-        site.tokens.once_a_day("used:x", "a", lambda day=day: seen.append(day))
-    assert seen == [1, 2]
+def stored(site, table):
     with closing(sqlite3.connect(site.auth)) as db:
-        assert db.execute("SELECT * FROM token_days").fetchall() == [("used:x", "2026-12-02", "a")]
+        return db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall()
+
+
+def test_the_next_day_is_recorded_again(site, clock):
+    seen, start = [], clock.now
+    for day in (0, 0, 1, 1):
+        clock.now = start + day * 86400
+        site.tokens.once_a_day("used:x", "a", lambda day=day: seen.append(day))
+    assert seen == [0, 1] and len(stored(site, "token_days")) == 2
+
+
+def test_a_clock_that_is_put_right_across_midnight_records_nothing_twice(site, clock):
+    seen, midnight = [], (clock.now // 86400 + 1) * 86400
+    for at in (1, -1, 1, 400 * 86400, 1, -1):  # the last but two: a year ahead for a moment
+        clock.now = midnight + at
+        site.tokens.once_a_day("used:x", "a", lambda at=at: seen.append(at))
+        site.tokens.tidy()
+    assert seen == [1, -1, 400 * 86400]
+
+
+def test_what_is_past_is_deleted_while_nobody_makes_a_token(site, clock, monkeypatch):
+    """Also at a start and with no request at all, but not because of a clock that is wrong for a moment."""
+    monkeypatch.setattr(tokens_module, "TIDY_S", (0.05, 0.05))
+    admin = site.client("admin")
+    make(admin, "old", days=7)
+    gone = make(admin, "gone")
+    make(admin, "new", days=90)
+    assert reader(site, gone.token).get("/api/range").status_code == 200
+    admin.post(f"/api/tokens/{gone.id}/revoke", headers=H)
+    start = clock.now
+
+    def left(at):
+        clock.now = at
+        with TestClient(create_app(site.db, site.auth, secure_cookie=False), base_url="http://localhost"):
+            time.sleep(0.6)
+        return sorted(name for _, _, name, *_ in stored(site, "tokens")), len(stored(site, "token_days"))
+    assert left(start) == (["gone", "new", "old"], 1)
+    assert left(start + KEPT_S - 1) == (["gone", "new", "old"], 0)
+    assert left(start + KEPT_S + 1) == (["new", "old"], 0)
+    assert left(start + 7 * 86400 + KEPT_S + 1) == (["new"], 0)
+    tokens = Tokens(AuthStore(site.auth))
+    clock.now = start
+    tokens.tidy()
+    clock.now = start + 4000 * 86400
+    tokens.tidy()
+    clock.now = start
+    tokens.tidy()
+    assert [name for _, _, name, *_ in stored(site, "tokens")] == ["new"]
 
 
 def test_who_asks_while_the_record_is_written_waits_and_makes_none(site):
@@ -587,7 +733,19 @@ def test_who_asks_while_the_record_is_written_waits_and_makes_none(site):
             time.sleep(0.5)  # it has looked by now, and seen no record
             seen.append(1)
         site.tokens.once_a_day("used:x", "a", record)
-        assert second[0].result() is None and seen == [1]
+        assert second[0].result() is True and seen == [1]
+
+
+def test_who_would_wait_long_for_the_record_of_another_is_told_so(site):
+    with ThreadPoolExecutor(1) as pool:
+        go = threading.Event()
+        first = pool.submit(site.tokens.once_a_day, "used:x", "a", lambda: go.wait(20))
+        while not stored(site, "token_days"):
+            time.sleep(0.01)
+        for what in ("used:x", "used:y"):
+            assert site.tokens.once_a_day(what, "a", lambda: pytest.fail("it was recorded")) is False
+        go.set()
+        assert first.result() is True and site.tokens.once_a_day("used:x", "a", lambda: pytest.fail("twice"))
 
 
 def test_a_record_that_failed_is_tried_again_and_two_at_once_make_one(site):
@@ -631,9 +789,57 @@ def test_a_storage_fault_is_told_to_a_token_as_to_a_stranger(site, monkeypatch, 
     assert "cannot use its storage" in admin.get("/api/storage").json()["detail"]
     r = tool.get("/api/storage")
     assert (r.status_code, r.json()) == (503, {"detail": NOT_NOW})
-    monkeypatch.setattr(CoreService, "audit", fails)  # a refusal that cannot be recorded
-    r = reader(site, "swr_x").get("/api/storage")
-    assert (r.status_code, r.json()) == (503, {"detail": NOT_NOW})
+
+
+@pytest.mark.sqlite_only(reason="locks a SQLite file")
+def test_wrong_tokens_stall_nobody_while_core_cannot_be_written(site):
+    """Whoever sends them needs no account."""
+    AuthStore(site.auth)
+    with closing(sqlite3.connect(site.db)) as db, ThreadPoolExecutor(60) as pool:
+        db.execute("BEGIN IMMEDIATE")
+        begun = time.monotonic()
+        answers = [pool.submit(reader(site, f"swr_{n:08x}_{'A' * 43}", f"192.0.2.{n}").get, "/api/range")
+                   for n in range(60)]
+        time.sleep(0.2)
+        assert new(site).get("/api/health").status_code == 200
+        assert site.tokens.maker("admin")
+        assert AuthStore(site.auth).attempt("ip", "somebody")  # writes to the accounts
+        assert {(a.result().status_code, a.result().json()["detail"]) for a in answers} == {(401, "token not valid")}
+        assert time.monotonic() - begun < 5
+        assert sum(t.name == "token-record" for t in threading.enumerate()) == 1
+        db.rollback()
+    assert len(audited(site, "token.refused")) == 1
+
+
+def test_a_refusal_that_cannot_be_recorded_is_a_refusal_and_is_recorded_later(site, monkeypatch, store_error):
+    def fails(*a):
+        raise store_error("full")
+    with monkeypatch.context() as m:
+        m.setattr(CoreService, "audit", fails)
+        for _ in range(2):
+            r = reader(site, "swr_x").get("/api/storage")
+            assert (r.status_code, r.json()) == NOT_VALID
+            recorded()
+    assert audited(site, "token.refused") == [] and stored(site, "token_days") == []
+    assert reader(site, "swr_x").get("/api/storage").status_code == 401
+    assert len(audited(site, "token.refused")) == 1
+
+
+def test_a_monitoring_tool_still_reads_what_needs_attention_when_nothing_can_be_recorded(site, monkeypatch,
+                                                                                         store_error):
+    tool = reader(site, make(site.client("admin"), view="operator").token)
+
+    def fails(*a):
+        raise store_error("full")
+    with monkeypatch.context() as m:
+        m.setattr(CoreService, "audit", fails)
+        assert tool.get("/api/attention").status_code == 200
+        recorded()
+        others = sorted((FIGURES | OPERATORS) - {"/api/attention"})
+        assert {tool.get(url(site, p)).status_code for p in others} == {503}
+    assert audited(site, "token.used") == []
+    assert tool.get("/api/attention").status_code == 200  # it is still tried
+    assert len(audited(site, "token.used")) == 1
 
 
 def test_accounts_that_cannot_be_written_do_not_stop_a_tool_that_was_seen_today(site, clock, monkeypatch):

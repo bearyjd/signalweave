@@ -480,17 +480,19 @@ An admin makes one on the Admin view, under **API tokens**, and enters the passw
 | Choice | Default | Meaning |
 |---|---|---|
 | Sees | a viewer's view | or an operator's. Never an admin's. Masked zones and protected places are left out as for a person with that role |
-| Single events | no | without it a token reads only figures and states |
+| Single events | no | without it a token reads only figures and states: totals, and how the sensors, nodes and the server are. No event of what happened there, nor its time |
 | Ends after | 90 days | 7, 30, 90 or 365 days |
 
 | With | It may `GET` |
 |---|---|
-| any token | `/api/summary`, `/api/digest`, `/api/progress`, `/api/report`, `/api/range`, `/api/sensors`, `/api/sensors/timeline`, `/api/attention`, `/api/alerts/history`, `/api/rf` |
+| any token | `/api/summary`, `/api/digest`, `/api/progress`, `/api/report`, `/api/range`, `/api/sensors`, `/api/sensors/timeline`, `/api/attention` |
 | an operator's view | also `/api/nodes`, `/api/storage`, `/api/rf/baseline` |
-| single events | also `/api/events`, `/api/history`, `/api/history/choices` |
+| single events | also `/api/events`, `/api/history`, `/api/history/choices`, `/api/alerts/history` (what the rules matched, with times), `/api/rf` (single radio measurements) |
 
 Everything else answers 401, also in later versions unless a route is opened on purpose. **An operator's view with single events reads who is at home and
-where the site is.**
+where the site is.** Without single events, two answers are shorter than for a person: `/api/sensors` and `/api/sensors/timeline` go by what a sensor
+reports of its own health, not by its last event (a sensor that never does is left out), and `/api/storage` leaves out how many events there are of each
+kind. The totals are live: a tool that asks every few seconds sees the number of arrivals rise, and so about when.
 
 Keep the token in a file, not on the command line: other users of the machine can see that, and the shell keeps it. In bash:
 
@@ -507,8 +509,11 @@ Use your server's address, and its `secrets/ca.crt`. Without TLS anybody on the 
 - 401 `token not valid`: unknown, ended or revoked. The answer does not say which; the list on the Admin view does. 403: the token's view or choices
   are not enough. 429: more than 60 requests in a minute; `Retry-After` says how many seconds to wait.
 - A token ends on its date, when an admin revokes it, and when the admin who made it gets a new password, is no longer an admin or is deleted. There can be
-  20 at a time. One that is over stays in the list for 30 days.
-- The audit log says who made and revoked a token. It records its first use from each address each day, at most 5 addresses, and refused ones likewise.
+  20 at a time. One that is over stays in the list for 30 days and is then deleted
+  (while the API runs, within about an hour). One that was made while the server's clock was more than 5 minutes ahead is refused: revoke it.
+- The audit log says who made and revoked a token. It records its first use from each address each day, at most 5 addresses, and refused ones likewise
+  (one at a time: of many at once some are left out). If the first use of a day cannot be recorded, because the disk is full or core is busy, the answer
+  is 503. `/api/attention` is the exception: it answers all the same, because it names that problem. A refusal is always 401.
   Behind a container's port the address can be that of the gateway.
 - Backups and snapshots have no tokens: after a restore, make new ones. An upgrade or a rollback that keeps the accounts file keeps them. A version from
   before this one refuses them, and they work again after the next upgrade.
