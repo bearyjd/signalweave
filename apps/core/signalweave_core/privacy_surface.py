@@ -16,7 +16,7 @@ from signalweave_events.privacy import NAME, ZONE, redact
 from signalweave_sdk import seconds_since
 
 from . import countcheck
-from .service import DEFAULT_RETENTION, OPERATING_TYPES, TooManyCommands, sort_key
+from .service import DEFAULT_RETENTION, OPERATING_TYPES, REPLACED, STOP_ACTOR, TooManyCommands, sort_key
 
 # A closed list of levels, each a concrete set of retention days. None is longer than the standard one by more than
 # the sweep already allows per category, and none keeps very short-lived data past a day.
@@ -235,7 +235,7 @@ def set_consent(c, node: str, sensor: str, days: int, now: datetime, actor: str)
         records[_key(node, sensor)] = {"deadline": deadline, "state": "active", "stopped": False, "seq": None,
                                           "queued_at": None}
         _put(c, "consents", records)
-        _cancel_stop(c, node, old, now)
+        _cancel_stop(c, node, sensor, old, now)
         # the record goes in before the one commit: a failed insert undoes the grant, the renewal and the cancel
         c._audit_row(now, "consent.renewed" if renewed else "consent.granted",
                      {"by": redact(actor)[:64], "node": redact(node)[:64], "sensor": redact(sensor)[:64],
@@ -243,14 +243,28 @@ def set_consent(c, node: str, sensor: str, days: int, now: datetime, actor: str)
     return {"ends": deadline, "state": "active"}
 
 
-def _cancel_stop(c, node: str, record: dict, now: datetime) -> None:
+def _cancel_stop(c, node: str, sensor: str, record: dict, now: datetime) -> None:
     """Call inside the caller's write transaction. A renewal or a cleared deadline ends the reason for a waiting
     stop: it is closed (as expired), so it is not published again. A copy the node already holds may still be
     applied; that leaves the sensor off, which an admin switches on with the ordinary adapter switch (the same as
     after any stop)."""
-    seq = record.get("seq")
-    if seq is not None:
-        c._close_command(node, seq, "expired", None, now, in_txn=True)
+    row = _stop_command(c, node, sensor, record.get("seq"))
+    if row and row[2] == STOP_ACTOR:  # not a later "off" of a person that took its place
+        c._close_command(node, row[0], "expired", None, now, in_txn=True)
+
+
+def _stop_command(c, node: str, sensor: str, seq: int | None) -> tuple[int, str, str] | None:
+    """(number, state, by) of the command that carries this stop now: another "off" may have taken its place, and is
+    then the next one that switches the sensor off (`CoreService.queue_command`)."""
+    if seq is None:
+        return None
+    for found, state, actor, raw, reason in c.db.execute(
+            "SELECT seq, state, actor, settings, reason FROM node_commands WHERE node_id=? AND seq>=? ORDER BY seq",
+            (node, seq)).fetchall():
+        change = json.loads(raw).get("adapters", {}).get(sensor)
+        if (state, reason) != ("expired", REPLACED) and (found == seq or change == {"enabled": False}):
+            return found, state, actor
+    return None
 
 
 def clear_consent(c, node: str, sensor: str, now: datetime, actor: str) -> None:
@@ -262,7 +276,7 @@ def clear_consent(c, node: str, sensor: str, now: datetime, actor: str) -> None:
         if old is None:
             raise ValueError("no consent deadline for that sensor")
         _put(c, "consents", records)
-        _cancel_stop(c, node, old, now)
+        _cancel_stop(c, node, sensor, old, now)
         c._audit_row(now, "consent.cleared", {"by": redact(actor)[:64], "node": redact(node)[:64],
                                               "sensor": redact(sensor)[:64]})
 
@@ -300,8 +314,8 @@ def consent_sweep(c, now: datetime) -> int:
             notes.append(("consent.restarted", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]}))
         state = None
         if r["seq"] is not None:
-            row = c.db.execute("SELECT state FROM node_commands WHERE node_id=? AND seq=?", (node, r["seq"])).fetchone()
-            state = row[0] if row else None
+            row = _stop_command(c, node, sensor, r["seq"])
+            state = row[1] if row else None
         if state == "applied":
             r["stopped"], r["stopped_at"], changed = True, format_ts(now), True
             notes.append(("consent.stopped", {"node": redact(node)[:64], "sensor": redact(sensor)[:64]}))
@@ -314,7 +328,7 @@ def consent_sweep(c, now: datetime) -> int:
             continue
         else:  # never queued, or the last command failed, was refused or ran out: try again, not in a tight loop
             try:
-                r["seq"] = c.queue_command(node, {"adapters": {sensor: {"enabled": False}}}, now, "consent-expiry")
+                r["seq"] = c.queue_command(node, {"adapters": {sensor: {"enabled": False}}}, now, STOP_ACTOR)
                 r["queued_at"] = format_ts(now)
                 r["attempts"] = r.get("attempts", 0) + 1
                 changed, queued = True, queued + 1
@@ -333,11 +347,9 @@ def consent_sweep(c, now: datetime) -> int:
     return queued
 
 
-def _stop_pending(c, node: str, r: dict) -> bool:
-    if r.get("seq") is None:
-        return False
-    row = c.db.execute("SELECT state FROM node_commands WHERE node_id=? AND seq=?", (node, r["seq"])).fetchone()
-    return bool(row) and row[0] in ("pending", "applied")
+def _stop_pending(c, node: str, sensor: str, r: dict) -> bool:
+    row = _stop_command(c, node, sensor, r.get("seq"))
+    return bool(row) and row[1] in ("pending", "applied")
 
 
 def _running_again(c, node: str, sensor: str, stopped_at: str | None) -> bool:
@@ -363,7 +375,7 @@ def consents_view(c, now: datetime) -> dict[str, Any]:
                     "stopped": r["stopped"],
                     "stop_sent": r["state"] == "expired",
                     "stop_failed": r["state"] == "expired" and not r["stopped"]
-                    and r.get("attempts", 0) >= MAX_STOP_ATTEMPTS and not _stop_pending(c, node, r)})
+                    and r.get("attempts", 0) >= MAX_STOP_ATTEMPTS and not _stop_pending(c, node, sensor, r)})
     # sensors that would suggest a deadline but have none
     have = {(o["node_id"], o["sensor_id"]) for o in out}
     suggest = [{"node_id": n, "sensor_id": s} for (n, s), m in sorted(known.items())

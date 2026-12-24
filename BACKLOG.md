@@ -1052,6 +1052,46 @@
 - [ ] The checklist step "a real sensor has reported" opens again once every real reading and working report has expired or was deleted.
 - [ ] Owner decision: typed display names for nodes, sensors and zones.
 
+### Choose a prepared sensor in the dashboard (2026-12-24, branch `feat/sensor-options`, experimental, ADR-0031)
+- [x] `[[option]]` blocks, `sensor.option` events, commands that carry only names, `GET /api/sensor-options`, a card in Admin, buttons in the setup
+  checklist, the password again for a real sensor, "Sign out everywhere", `--offer`, `sensor offer` and `sensor withdraw`, `pi_deploy.py add`.
+- [ ] Try it on a Raspberry Pi with a GPS, a radio and a camera: each choice, back again, the device unplugged, power cut during a choice, a driver
+  that takes the process down. Until then it stays experimental.
+- [ ] A crash loop caused by something else, or three power cuts, while a choice is on trial also end the choice: the node cannot tell why. If its state cannot
+  be saved (full disk), the runs are not counted and a choice that crashes the node is not given up.
+- [ ] After a swap, a driver read that hangs can still hold the device. The new camera then reports a fault and tries again until the device is
+  free (`tests/test_vision_live.py`); a driver call that never returns needs a restart of the edge, as for a camera that is switched off and on.
+- [ ] A mask in an option that cannot be read ends the choices and warns in the node's log only; the dashboard does not show it.
+- [ ] `sensor use` and `sensor remove` keep the settings of before in `edge.toml.bak`, as they always did; only `sensor withdraw` deletes it.
+- [ ] While an earlier command has no answer, a later one to the same node waits, for an hour at most each, unless it only switches sensors off.
+  The answer leaves behind the node's stored events, so after a long outage it can take minutes. Answers could go first.
+- [ ] An "off" that names several sensors is refused as a whole if the node no longer has one of them (an earlier "off" of the others stays). The dashboard
+  sends one sensor at a time.
+- [ ] The attention list tells a person to send a change again that failed on the node; for an "off" that could not be saved that is not needed.
+- [ ] If core dies between queueing the stop of an ended consent and noting its number, a renewal cannot withdraw that stop, and the sensor ends off.
+- [ ] Not limited: how many "off" commands an admin session may queue in a row. Each replaces the one before, but leaves a row and audit records.
+- [ ] "Last settings change" of a node can show what is left of an older change, with its old time, when a later "off" went ahead of it.
+- [ ] After going back to the version before (3ed3fdc): a replaced change is shown as timed out; Revert of a choice answers with an error (500) and changes
+  nothing; Revert of zones of a sensor with a choice answers 200, and only a node of the new version refuses them; a choice that waits is still sent; a node
+  that went back too forgets which sensors are off if there are more than 16 in its file, and all zones if more than 8 cameras have some (docs/DEPLOYMENT.md, "Upgrade and roll back").
+- [ ] A node without choices is not told the earlier numbers of a command (`was`, ADR-0010), so an "on" or zones can be carried out twice there if the
+  answer is late and an "off" went ahead. It could say in its status that it reads them.
+- [ ] A choice with an "on" whose start takes the node down is answered as failed, though the choice stays. If that answer is late too and an "off" goes ahead of
+  the command, the choice is made once more.
+- [ ] In the report file a change of the choice stands in `setup_changes` of the site's row only, as for software, and not in the rows of the camera's zones.
+  A real camera that was a simulated one for a time is not named there: that time counts as not watched.
+- [ ] The attention item of a sensor that its node switched off by itself (`state_unreadable`) stays if the sensor is then taken out of `edge.toml`, as that of a failed one does:
+  only Ignore ends it.
+- [ ] After the server went back to the version before and forward again, a choice that was made meanwhile is recorded as a change up to an hour late, and a count check
+  that runs then has no result.
+- [ ] Core keeps the name of each node that ever had choices (`knows_choices:` in `settings`), also after Forget: without it a late command could be carried
+  out twice when the node comes back. Such a node that then runs the released version refuses a command that was overtaken by an "off": send it again.
+- [ ] A node whose clock was years ahead at its very first start refuses a command that was overtaken by an "off". Send it again.
+- [ ] A command just below 16 KB can get too large through the list of its earlier numbers. It is then refused as too large.
+- [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
+- [ ] `pi_deploy.py add` works for a server with the usual project name only.
+- [ ] Not built: versions of a node chosen from the dashboard, and the server's own updates (ROADMAP.md, item 3).
+
 ### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
 - [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`
   walks every route the API has; the browser part is in `tests/dashboard_smoke.py` (`SW_WRITE_TESTS=1`).

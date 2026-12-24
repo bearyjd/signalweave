@@ -216,11 +216,10 @@ def _dropped(core: CoreService, counted: Callable[[str], bool], since: datetime,
 def _kept_from(core: CoreService, now: datetime, viewer: bool) -> dict[str, datetime]:
     """By retention category: from when on nothing can have been swept. This goes by the records of the settings and
     the sweeps, and not by which events are left: those may be of any sensor. A sweep is recorded if it removed
-    something, which may have been hidden from a viewer: for them there was one just before each change."""
+    something, which may have been hidden from a viewer: for them there was one just before each change. That holds
+    also for a core that is given its retention at the start: an earlier one may have swept by the stored setting."""
     days = core.retention.days
     out = {category: now - timedelta(days=n) for category, n in days.items()}
-    if core._retention:  # given at the start: the stored setting was not in force
-        return out
     # without its record a setting is not known: then it was the least that there can be
     before, swept = dict.fromkeys(days, 1) if core.audit_from() else DEFAULT_RETENTION, None
     for at, kind, detail in core.db.execute("SELECT at, kind, detail FROM audit WHERE kind IN ('retention.changed', "
@@ -987,6 +986,8 @@ class _Reader:
                     add(s, when[0], "detector", when[1])
                 if any(was[k] != new[k] for k in ("adapter", "version")):
                     add(s, when[0], "software", when[1])
+                if was.get(cameras.CHOICE) != new.get(cameras.CHOICE):
+                    add(s, when[0], "choice", when[1])
                 for name in sorted({*was["zones"], *new["zones"]}):
                     if name not in was["zones"]:
                         add(s, when[0], "zone_added", when[1], name)

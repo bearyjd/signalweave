@@ -23,12 +23,16 @@ GENERATED_ID_RE = re.compile(r"(audit-)?[0-9a-f]{32}")
 
 NUM, BOOL, NUMS = "number", "bool", "number[]"
 LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+# the name of a prepared setting: a label that cannot hold a MAC, a serial number or a key (12 hex digits)
+OPTION = re.compile(r"(?!.*(?:[0-9a-f][_-]*){12})[a-z][a-z0-9_-]{0,31}")
 TRACK = re.compile(r"[a-z0-9]{1,16}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{8,64}")
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 ZONE = re.compile(r"[A-Za-z][A-Za-z0-9 _-]{0,31}")
 COMPONENT = re.compile(r"[A-Za-z0-9@_.-]{1,80}")
 ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,59}")  # exception class name, never its message
+# in the `error` of a sensor that is `disabled`: the node could not read what was set, and switched it off (ADR-0031)
+STATE_UNREADABLE = "StateUnreadable"
 TYPE_NAME = re.compile(r"[a-z][a-z0-9_.]{2,63}")
 VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}([-+][0-9A-Za-z.]{1,12})?")
 
@@ -48,7 +52,7 @@ QUALITY_FLAGS = frozenset({"no_fix", "uncalibrated", "overflow", "rate_corrected
 ATTENTION_CAUSES = frozenset({
     "no_data", "adapter_error", "device_missing", "device_unreachable", "permission_denied", "degraded", "failed",
     "picture_frozen", "clock_suspect", "delivery_backlog", "node_offline", "node_conflict", "push_refused",
-    "ingest_silent", "server_clock"})
+    "ingest_silent", "server_clock", "state_unreadable"})
 # Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
 # their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
 ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", "events_lost", "spool_damaged",
@@ -61,6 +65,9 @@ SPOOL_STATES = frozenset({"ok", "full", "unwritable", "damaged"})
 # nothing of what the other would find.
 VIEWS = frozenset({"ok", "learning", "not_checked", "dark", "blocked", "moved", "other_view"})
 ATTENTION_SEVERITIES = frozenset({"error", "warning"})
+
+# what a sensor can be prepared as (`sensor.option`, ADR-0031): never a plugin, nor the sensor of enrolled devices
+OPTION_TYPES = frozenset({"camera", "gpsd", "sdr", "sim-vision", "sim-gps", "sim-sdr", "sim-weather"})
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
 _VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
@@ -95,6 +102,9 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     # after the view was learned anew, at the start of the node, because a person said that
     # it is right, or because the check had failed for a while
     "sensor.view": {"view": VIEWS, "for_s": NUM, "learned": frozenset({"start", "person", "error"})},
+    # one per choice that the node offers for this sensor (ADR-0031): its name and type, never its settings.
+    # `adapter` is null for "absent" (no sensor)
+    "sensor.option": {"option": OPTION, "adapter": OPTION_TYPES, "synthetic": BOOL, "chosen": BOOL, "fallback": BOOL},
     # the node's answer to a settings command from the server (ADR-0010)
     "node.command": {"seq": NUM, "result": frozenset({"applied", "rejected"}),
                      "reason": frozenset({"invalid_setting", "unsupported", "expired", "failed"})},
@@ -121,6 +131,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "sensor.adapter": ("adapter", "synthetic"),
     "sensor.zones": ("polygon",),
     "sensor.view": ("view",),
+    "sensor.option": ("option", "synthetic", "chosen"),
     "node.command": ("seq", "result"),
     "node.status": ("remote_settings", "commands_refused"),
     **{t: ("track_id",) for t in EVENT_TYPES if t.startswith("vision.") and t != "vision.motion.detected"},

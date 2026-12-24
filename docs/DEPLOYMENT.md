@@ -348,9 +348,14 @@ in `~/signalweave.before-<stamp>`.
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
-nodes". A command that is not answered within an hour expires.
+nodes". A command that is not answered within an hour of being sent expires.
+- **Switching a sensor off does not wait** for earlier changes. An earlier change of the same sensor that has no answer yet is marked
+  "Replaced" and not carried out any more; what it said about other sensors follows as a new row with the time of the old one, and is good for no longer. Send it again if you still want it.
+- **"Refused by the node" (failed) for a sensor that you switched off:** it is off, but the node could not save that (its disk is probably full)
+  and may start it again after a restart. The node tries again every five minutes. Make space on it; you need not send the change again.
+- **A change is "too large"** when it holds more zones than a node reads at once (16 KB): send them one camera at a time.
 - **Result per node, and revert (ADR-0020):** Admin shows each node's newest change as Applied, Refused by the
-  node (with its reason), No answer yet, or Timed out. An admin can press Revert on a change the node applied: that
+  node (with its reason), No answer yet, Timed out, or Replaced. An admin can press Revert on a change the node applied: that
   sends a new command with the value the node reported before (never a repeat of the old command), and shows its own
   result. A change cannot be reverted if it was not applied, was already reverted, a newer change touches the same
   sensors, or the earlier value was not known (a sensor the node never reported, or a camera with no zones).
@@ -370,6 +375,13 @@ nodes". A command that is not answered within an hour expires.
   while the camera's reports disagree, for example when an older one arrived late or the newest was deleted. Wait for the
   next report (at most an hour) or restart the edge, then open the editor again. If the node's clock is or was wrong,
   correct it; then it takes two hours.
+- **Choose what a sensor is (experimental, ADR-0031):** if the node was installed with `--offer`, or an `[[option]]` block was
+  written for a sensor, Admin has a card "What a sensor is". A choice is only a name; a real sensor needs your password again.
+  In a container, write the blocks to the mounted `edge.toml` with `python -m signalweave_edge.firstrun offer`. Whatever is
+  changed for that sensor on the node ends the choice. "An earlier change of this sensor waits for the node's answer": try again when
+  that has a result; a node gets its changes one at a time and in order. After a long outage the answer comes only when the node has sent
+  the events it stored, which can take minutes. Switching off does not wait for that.
+- **Sign out everywhere**, at the top of each page, ends every session of your account on all devices. An export that is running breaks off. API tokens go on working: revoke them in Admin.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
 
@@ -706,6 +718,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), or that the file the sensor reads exists, then restart the edge service. |
 | The sensor cannot reach its device or source | `device_unreachable` | Check the device's cable and power, or that its network address (a camera stream, gpsd) can be reached from the node. A restart does not help until that is so. |
 | Not allowed to open its device | `permission_denied` | Add the edge service's user to the device's group (video, plugdev, dialout), then restart it. |
+| The node could not read its saved settings, so it switched this sensor off | `state_unreadable` | In Admin, under Sensors and their adapters: Enable, or Keep off if it is to stay off. Then check its zones and what is chosen for it. The node's log says why the file could not be read. |
 | This camera keeps sending the same picture | `picture_frozen` | Unplug the camera and plug it in again, or restart it if it is on the network. If it stays, restart the edge service. Only for cameras with `view_checks = ["frozen"]` (experimental). |
 | The sensor is failing some readings | `degraded` | Wait a few minutes; if it stays, check the device and cabling. |
 | The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |
@@ -986,6 +999,19 @@ are there; if the stack was taken down (`down`, without `-v`), it follows the ba
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
 run the image it went back to; otherwise it ends with status 3. Ctrl-C does not stop a rollback once it has begun to stop the server.
+
+**After going back to a version without prepared sensors** (3ed3fdc and earlier; "What a sensor is" in Admin):
+- Do not revert, or send, zones of a sensor for which something else than `installed` was chosen. The old server does not know the choice. A
+  node of the new version refuses such zones ("Refused by the node"); so change them after the upgrade, or choose `installed` before you go back.
+  Zones that the new server had sent for such a sensor cannot be reverted there: the old server answers 200 and sends them, and only the
+  new node refuses them. A node that went back too runs what is installed, and would take the zones of the other camera.
+- Revert of a choice answers with an error (500) and changes nothing.
+- If the attention list had the item "switched off by the node itself" (`state_unreadable`), that list answers with an error (500) for about 10
+  minutes, and alerts of the system wait for that time. Then the old core has removed the item. Such a sensor is still off: switch it on.
+- A node that goes back too forgets all its saved zones if more than 8 cameras have some, and which sensors are off if there are more than 16: the old version reads each
+  as one command, which may not name more. It then has the zones of `edge.toml`, and **starts those sensors**. Look at both afterwards.
+- A change that waits because an "off" went ahead of it can be refused after either side went back ("Refused"). Send it again.
+- A choice that still waits is sent by the old server too, and a node of the new version carries it out. Wait for its answer before you go back.
 
 **Schema version.** Core's database says which schema it has (ADR-0026). Older code refuses a newer one with one message and
 changes nothing: core and the dashboard then restart again and again with that message in `podman logs`. Use `rollback`, or start the

@@ -1,4 +1,5 @@
 """API tokens (ADR-0033): what one may read, that it can do nothing else, when it ends, and what is kept of it."""
+import contextlib
 import csv
 import io
 import json
@@ -537,6 +538,11 @@ def test_or_by_the_api_itself_however_late(site, clock, monkeypatch):
     assert stored(site, "tokens") == stored(site, "token_days") == []
 
 
+def test_who_ends_a_token_gets_its_name_once(site):
+    token = make(site.client("admin"), "grafana")
+    assert [site.tokens.revoke(i) for i in (token.id, token.id, "0" * 8)] == ["grafana", "", None]
+
+
 def test_it_is_recorded_too_if_the_account_that_made_the_token_is_deleted_first(site, monkeypatch):
     ((kind, told),) = revoked_untold(site, monkeypatch)
     AuthStore(site.auth).delete_user("admin")
@@ -796,7 +802,8 @@ def test_the_secret_is_shown_once_and_is_nowhere_else(site, caplog, tmp_path):
               for t in (*CORE_TABLES, "audit")]
     assert len(texts) > 30 and not [t[:200] for t in texts if secret in t]
     for path in tmp_path.iterdir():
-        assert secret.encode() not in path.read_bytes(), path.name
+        with contextlib.suppress(FileNotFoundError):  # a journal of SQLite: the use of a token is written beside
+            assert secret.encode() not in path.read_bytes(), path.name
 
 
 def test_no_two_tokens_share_a_secret_or_an_id(site):

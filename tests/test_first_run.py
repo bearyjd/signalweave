@@ -300,3 +300,11 @@ def test_the_last_sensor_is_not_removed(tmp_path):
     with pytest.raises(firstrun.FirstRunError, match="only sensor"):
         firstrun.remove(path, "wx")
     assert path.read_text() == before
+
+
+@pytest.mark.parametrize("words", [("use", "cam", "rtsp://ann:hunter2@10.9.8.7/x"), ("remove", "ann:hunter2"),
+                                   ("use", "ann:hunter2", "camera")])
+def test_a_slip_is_not_repeated_because_it_can_hold_a_password(words, tmp_path, capsys):
+    path = str(tmp_path / "edge.toml")
+    assert firstrun.main(["init", "--config", path]) == 0 and firstrun.main([*words, "--config", path]) == 1
+    assert "hunter2" not in "".join(capsys.readouterr())

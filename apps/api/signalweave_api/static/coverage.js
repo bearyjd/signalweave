@@ -229,6 +229,7 @@ const CHANGES = {
   zone_not_reported: (s, t, z) => `The zone ${z} of ${s} is no longer reported since ${t}.`,
   detector: (s, t) => `What ${s} can detect changed on ${t}. Counts before and after are not comparable.`,
   view_taken: (s, t) => `${s} took the view it had on ${t} as the right one, after it had looked different. Counts before and after are not comparable.`,
+  choice: (s, t) => `Another camera was chosen for ${s} on ${t}. Counts before and after are not comparable.`,
   software: (s, t) => `The software of ${s} changed on ${t}. Counts before and after may differ.`,
 };
 // The newest changes to the cameras. A viewer's answer holds only when a camera came or went.

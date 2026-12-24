@@ -231,7 +231,7 @@ def test_settings_survive_a_restart_and_a_damaged_file_is_ignored(tmp_path):
     assert again.node.disabled == {"s1"} and again.probe.starts == 0  # switched off before it could start
     assert [n for n, _ in again.cam.describe_zones()] == ["garden"] and again.state.last_seq == 5
     (tmp_path / "remote.json").write_text('{"adapters": {"s1": {"enabled": false}}, "zones": 7, "last_seq": "x"')
-    assert Rig(path).node.disabled == set()
+    assert Rig(path).node.disabled == {"s1"}  # nobody knows what was off: what is not simulated is (ADR-0031)
     (tmp_path / "remote.json").write_text(json.dumps({"last_seq": 3, "adapters": {"bad id!": False}}))
     fresh = Rig(path)
     assert fresh.node.disabled == set() and fresh.state.last_seq == 3  # bad entries dropped, replay guard kept
@@ -252,12 +252,12 @@ def test_core_queues_signs_and_republishes_until_answered_or_expired():
             return KeyFile(KEY.decode() if name == "n.key" else None)
 
     publish = lambda topic, payload: sent.append((topic, payload))  # noqa: E731
-    # the one queued nine days back has already expired, and is closed instead of published
-    assert publish_commands(core, Keys(), publish, T0) == 2 and {t for t, _ in sent} == {"signalweave/v1/n/commands"}
+    # the two others wait, also the one queued while the clock was nine days back
+    assert publish_commands(core, Keys(), publish, T0) == 1 and {t for t, _ in sent} == {"signalweave/v1/n/commands"}
     assert open_command(KEY, sent[0][1], "n")[1] == "ok"
     assert publish_commands(core, Keys(), publish, T0 + timedelta(seconds=10)) == 0   # not again so soon
-    assert publish_commands(core, Keys(), publish, T0 + timedelta(seconds=31)) == 2   # until it is answered
-    core.due_commands(T0 + timedelta(hours=2))
+    assert publish_commands(core, Keys(), publish, T0 + timedelta(seconds=31)) == 1   # until it is answered
+    core.due_commands(T0 + timedelta(hours=4))
     assert {c["state"] for c in core.commands()} == {"expired"}
     kinds = [k for _, k, _ in core.audit_log()]
     assert kinds.count("node.command.queued") == 3 and kinds.count("node.command.result") == 3 and core.verify_audit()
@@ -411,8 +411,8 @@ def test_a_command_that_makes_an_adapter_raise_is_answered_and_the_node_carries_
     rig.tick()  # polling goes on, and any fault is reported the usual way
     # a state file that cannot be written does not turn an answer into a crash loop either
     broken = Rig(str(tmp_path / "no" / "such" / "dir" / "remote.json"))
-    assert results(broken.push({"adapters": {"s1": {"enabled": False}}})) == [(1, "applied", None)]
-    assert broken.state.last_seq == 1
+    assert results(broken.push({"adapters": {"s1": {"enabled": False}}})) == [(1, "rejected", "failed")]
+    assert broken.state.last_seq == 1 and broken.node.disabled == {"s1"}  # off now, but not said to be so for good
 
 
 def test_an_adapter_that_fails_while_applying_makes_the_command_rejected_not_fatal():
@@ -448,11 +448,11 @@ def test_too_many_waiting_commands_are_refused():
 
     core = CoreService()
     for _ in range(5):
-        core.queue_command("n", {"adapters": {"s1": {"enabled": False}}}, T0, "ann")
+        core.queue_command("n", {"adapters": {"s1": {"enabled": True}}}, T0, "ann")
     with pytest.raises(TooManyCommands):
         core.queue_command("n", {"adapters": {"s1": {"enabled": True}}}, T0, "ann")
     core.queue_command("other", {"adapters": {"s1": {"enabled": True}}}, T0, "ann")  # another node is unaffected
-    core.due_commands(T0 + timedelta(hours=2))  # expiry frees the queue
+    core.due_commands(T0 + timedelta(hours=2))  # expiry frees the queue: the first two had their hour
     core.queue_command("n", {"adapters": {"s1": {"enabled": True}}}, T0 + timedelta(hours=2), "ann")
 
 

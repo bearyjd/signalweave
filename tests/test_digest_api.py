@@ -70,11 +70,6 @@ def test_digest_with_a_camera_outage(tmp_path):
 
     def populate(core):
         # 28 days: three earlier same-weekday days whatever the weekday
-        t = end - timedelta(days=28)  # beats on the quarter hours: the silence runs from end-10h to end-8h
-        while t < now - timedelta(minutes=1):
-            if not down_from < t < down_to:
-                put(core, "sensor.health", t, {"state": "ok", "poll_ms": 1.0})
-            t += timedelta(minutes=15)
         day = end - timedelta(days=28)
         n = 0
         while day < end:
@@ -83,6 +78,12 @@ def test_digest_with_a_camera_outage(tmp_path):
                 n += 1
                 put(core, "vision.vehicle.entered", day + timedelta(minutes=j * 7), {"track_id": f"t{n}"})
             day += HOUR
+        t = end - timedelta(days=28)  # beats on the quarter hours: the silence runs from end-10h to end-8h
+        # last, and up to the time that it is then: a slow machine takes minutes for all this
+        while t < datetime.now(timezone.utc) - timedelta(minutes=1):
+            if not down_from < t < down_to:
+                put(core, "sensor.health", t, {"state": "ok", "poll_ms": 1.0})
+            t += timedelta(minutes=15)
 
     app = build(tmp_path, populate)
     d = client(app).get("/api/digest?tz=UTC").json()

@@ -11,7 +11,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import conforming
 
 from .attention import Attention
-from .service import Zones, _in_zones
+from .service import SUPERVISOR_TYPES, Zones, _in_zones
 from .storagewatch import stored_fault
 
 CELL_MIN = 15
@@ -20,7 +20,7 @@ HEARD_LATELY = timedelta(minutes=10)  # two heartbeats
 STATES = ("ok", "degraded", "failed", "disabled", "silent", "unknown")
 _WORSE = {"unknown": 0, "ok": 1, "disabled": 2, "degraded": 3, "failed": 4}
 _QUIET_WHEN = ("degraded", "failed")  # an edge reports these once and then says nothing more about the sensor
-_NODE_ONLY = ("sensor.adapter", "sensor.zones", "sensor.view", "node.status", "node.command")  # as in `sensor_status`
+_NODE_ONLY = (*SUPERVISOR_TYPES, "sensor.view")  # as in `sensor_status`
 
 
 def _cell_of(at: str, start: datetime) -> int:
