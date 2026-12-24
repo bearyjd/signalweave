@@ -89,7 +89,8 @@ TARGETS: dict[str, Target] = {
                                "tests/test_viewer_zones.py")),
     "push_results": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_push_results.py", "tests/test_remote_settings.py",
-                            "tests/test_gaps_push_results.py", "tests/test_sensor_options_api.py"),
+                            "tests/test_gaps_push_results.py", "tests/test_sensor_options_api.py",
+                            "tests/test_settings_model.py"),
                            ("push_results", "_result", "commanded_settings", "pending_touches", "revert_blocker",
                             "revert_command", "_touched")),
     "maintenance": Target("apps/core/signalweave_core/attention.py",
@@ -120,32 +121,35 @@ TARGETS: dict[str, Target] = {
     "storagewatch": Target("apps/core/signalweave_core/storagewatch.py",
                            ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
     "options": Target("apps/edge/signalweave_edge/options.py", ("tests/test_sensor_options.py",)),
-    "options_node": Target("apps/edge/signalweave_edge/node.py", ("tests/test_sensor_options.py",),
+    "options_node": Target("apps/edge/signalweave_edge/node.py",
+                           ("tests/test_sensor_options.py", "tests/test_remote_settings.py",
+                            "tests/test_settings_model.py"),
                            ("_restore_choices", "_save_state", "_put", "_swap", "_keep_what_works", "_offers",
-                            "_save_choices", "_restore_zones", "_known_sensors")),
+                            "_save_first", "_restore_zones", "_known_sensors", "_leave_off",
+                            "_apply_settings")),
     "options_state": Target("apps/edge/signalweave_edge/remote.py",
                             ("tests/test_sensor_options.py", "tests/test_remote_settings.py"),
                             ("_choices", "_zones_of", "running", "zones_of", "set_zones")),
     "options_core": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_sensor_options.py", "tests/test_sensor_options_api.py",
-                            "tests/test_push_results.py", "tests/test_settings_model.py"),
+                            "tests/test_push_results.py", "tests/test_settings_model.py",
+                            "tests/test_remote_settings.py", "tests/test_gaps_push_results.py"),
                            ("sensor_options", "replaced_by", "real_choices", "_waiting", "due_commands", "became_real",
-                            "_what_is_left", "_settled", "_switched_off", "_put_in_order", "mark_published",
-                            "_command_result")),
+                            "_what_is_left", "_switched_off", "_put_in_order", "mark_published", "chosen",
+                            "_drawn_for", "revert_blocker", "commanded_settings")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
-    "options_core:CoreService._command_result:drop:self.storage.begin_write('commands')#1":
+    "options_core:CoreService.due_commands:drop:self.storage.begin_write('commands')#1":
         "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
-    "options_core:CoreService._command_result:swap:self.storage.begin_write('commands')#1":
-        "the order of two locks and a read that follows them, in one transaction",
-    "options_core:CoreService._command_result:drop:self.storage.begin_write('audit')#1":
+    "options_core:CoreService.due_commands:swap:self.storage.begin_write('commands')#1":
+        "the order of two locks in one transaction",
+    "options_core:CoreService.due_commands:drop:self.storage.begin_write('audit')#1":
         "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
-    "options_core:CoreService._command_result:swap:self.storage.begin_write('audit')#1":
-        "the order of two locks and a read that follows them, in one transaction",
+    "options_state:_choices:cmp:c['runs'] > 0#1": "0 is 0 either way",
     "options_core:CoreService._put_in_order:cmp:expires <= sort_key(format_ts(now))#1":
         "only at the very instant of the expiry; `due_commands` closes it then in any case",
     "privacy_surface:_stop_command:guard:if seq is None:     return None#1":
@@ -154,7 +158,14 @@ EQUIVALENT: dict[str, str] = {
     "options:sensors_and_options:const:0#1": "main.py always gives it; the default is for tests",
     "options:SensorOptions.__init__:const:1#1": "the number of the block in a log line",
     "options_node:EdgeNode._save_state:ret:return False#1": "None is as false",
-    "options_node:EdgeNode._save_choices:ret:return False#1": "None is as false",
+    "options_node:EdgeNode._apply_settings:const:0#1": "the default number is for tests; a command always has one",
+    "options_node:EdgeNode._apply_settings:ret:return ('rejected', 'failed')#1":
+        "without it the caller cannot unpack the answer, and answers the same",
+    "options_node:EdgeNode._apply_settings:swap:by_id[sensor].apply_remote('zones', listed)#1":
+        "the order of two steps in one tick; the check before says that neither fails",
+    "options_node:EdgeNode._apply_settings:swap:state.set_zones(sensor, listed)#1":
+        "the order of two steps in one tick; neither fails",
+    "options_node:EdgeNode._save_first:ret:return False#1": "None is as false",
     "options_node:EdgeNode._swap:drop:self._not_ready.discard(sensor)#1": "whether one log line is written again",
     "options_node:EdgeNode._swap:swap:self._not_ready.discard(sensor)#1": "whether one log line is written again",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":

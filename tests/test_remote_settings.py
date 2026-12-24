@@ -411,8 +411,8 @@ def test_a_command_that_makes_an_adapter_raise_is_answered_and_the_node_carries_
     rig.tick()  # polling goes on, and any fault is reported the usual way
     # a state file that cannot be written does not turn an answer into a crash loop either
     broken = Rig(str(tmp_path / "no" / "such" / "dir" / "remote.json"))
-    assert results(broken.push({"adapters": {"s1": {"enabled": False}}})) == [(1, "applied", None)]
-    assert broken.state.last_seq == 1
+    assert results(broken.push({"adapters": {"s1": {"enabled": False}}})) == [(1, "rejected", "failed")]
+    assert broken.state.last_seq == 1 and broken.node.disabled == {"s1"}  # off now, but not said to be so for good
 
 
 def test_an_adapter_that_fails_while_applying_makes_the_command_rejected_not_fatal():

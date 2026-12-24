@@ -31,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from signalweave_events.commands import ABSENT, INSTALLED, option_name_ok
+from signalweave_events.commands import ABSENT, INSTALLED, option_name_ok, starts_real
 from signalweave_events.privacy import OPTION_TYPES
 from signalweave_sdk import SensorAdapter
 
@@ -40,7 +40,8 @@ from .config import EdgeConfig, build_adapters, make_adapter
 log = logging.getLogger("signalweave.edge")
 MAX_OPTIONS = 8  # of one sensor
 TRIED_S = 300.0  # a choice that has worked this long without a break is kept
-FALLBACK_STARTS = 3  # so many starts of the last 30 minutes ended uncleanly, and the choice was never kept
+FALLBACK_STARTS = 3  # so many runs of the node with the choice on trial ended uncleanly
+FORGIVEN_S = 1800.0  # a run that lasts this long forgives those before it
 KINDS = {"camera": "camera", "sim-vision": "camera", "gpsd": "gps", "sim-gps": "gps", "sdr": "radio",
          "sim-sdr": "radio", "sim-weather": "weather"}
 FRAME = {"name": "frame", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}  # what a camera without zones watches
@@ -56,6 +57,10 @@ class Choice:
     adapter: str | None  # the type; None: no sensor
     synthetic: bool
     digest: str
+
+    @property
+    def real(self) -> bool:
+        return starts_real(self.name, self.adapter, self.synthetic)
 
 
 class SensorOptions:
@@ -91,6 +96,8 @@ class SensorOptions:
             if sensor.removeprefix(f"{self._node}-") not in spoiled:
                 self._offer(sensor, strict)
         self._order = [f"{cfg.node_id}-{a['id']}" for a in cfg.adapters]
+        # those that nothing is offered for because a block cannot be used, not because there is none
+        self.unusable = {f"{self._node}-{sid}" for sid in spoiled} | self._specs.keys() - self._choices.keys()
 
     def _read(self, given: Any, installed: dict[str, dict]) -> None:
         if not isinstance(given, dict):

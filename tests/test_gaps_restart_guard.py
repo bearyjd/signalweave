@@ -98,14 +98,3 @@ def test_the_file_never_holds_a_half_written_history(tmp_path):
     assert [r["clean"] for r in json.loads(f.read_text())["starts"]] == [False]
     g.clean_stop()
     assert [r["clean"] for r in json.loads(f.read_text())["starts"]] == [True]
-
-
-def test_a_full_disk_leaves_no_file_behind_although_a_run_writes_every_few_minutes(tmp_path, monkeypatch):
-    g = RestartGuard(str(tmp_path / "r"))
-    g.mark_started(T0)
-
-    def full(*_a, **_k):
-        raise OSError(28, "full")
-    monkeypatch.setattr("signalweave_edge.restart_guard.json.dump", full)
-    g.alive(T0 + timedelta(minutes=5))
-    assert [p.name for p in tmp_path.iterdir()] == ["r"]

@@ -1022,19 +1022,23 @@
   checklist, the password again for a real sensor, "Sign out everywhere", `--offer`, `sensor offer` and `sensor withdraw`, `pi_deploy.py add`.
 - [ ] Try it on a Raspberry Pi with a GPS, a radio and a camera: each choice, back again, the device unplugged, power cut during a choice, a driver
   that takes the process down. Until then it stays experimental.
-- [ ] A crash loop caused by something else while a choice is on trial also ends the choice: the restart guard cannot tell what crashed.
+- [ ] A crash loop caused by something else, or three power cuts, while a choice is on trial also end the choice: the node cannot tell why. If its state cannot
+  be saved (full disk), the runs are not counted and a choice that crashes the node is not given up.
 - [ ] After a swap, a driver read that hangs can still hold the device. The new camera then reports a fault and tries again until the device is
   free (`tests/test_vision_live.py`); a driver call that never returns needs a restart of the edge, as for a camera that is switched off and on.
 - [ ] A mask in an option that cannot be read ends the choices and warns in the node's log only; the dashboard does not show it.
 - [ ] `sensor use` and `sensor remove` keep the settings of before in `edge.toml.bak`, as they always did; only `sensor withdraw` deletes it.
 - [ ] While an earlier command has no answer, a later one to the same node waits, for an hour at most each, unless it only switches sensors off.
   The answer leaves behind the node's stored events, so after a long outage it can take minutes. Answers could go first.
-- [ ] An "off" that names several sensors is refused as a whole if the node no longer has one of them, and the older "off" it replaced is closed. The dashboard
-  sends one sensor at a time, so this needs a script that uses the API.
+- [ ] An "off" that names several sensors is refused as a whole if the node no longer has one of them (an earlier "off" of the others stays). The dashboard
+  sends one sensor at a time.
+- [ ] The attention list tells a person to send a change again that failed on the node; for an "off" that could not be saved that is not needed.
+- [ ] If core dies between queueing the stop of an ended consent and noting its number, a renewal cannot withdraw that stop, and the sensor ends off.
 - [ ] Not limited: how many "off" commands an admin session may queue in a row. Each replaces the one before, but leaves a row and audit records.
 - [ ] "Last settings change" of a node can show what is left of an older change, with its old time, when a later "off" went ahead of it.
-- [ ] After going back to the version before (3ed3fdc), its list shows a replaced change as timed out, and Revert of a choice answers with an
-  error (500) and changes nothing: that version does not know choices.
+- [ ] After going back to the version before (3ed3fdc): a replaced change is shown as timed out; Revert of a choice answers with an error (500) and changes
+  nothing; Revert of zones of a sensor with a choice answers 200, and only a node of the new version refuses them; a choice that waits is still sent; a node
+  that went back too forgets which sensors are off if there are more than 16 in its file (docs/DEPLOYMENT.md, "Upgrade and roll back").
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
 - [ ] Not built: versions of a node chosen from the dashboard, and the server's own updates (ROADMAP.md, item 3).

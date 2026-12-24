@@ -341,6 +341,8 @@ sent through the broker, applied by the node and confirmed back; it shows under 
 nodes". A command that is not answered within an hour of being sent expires.
 - **Switching a sensor off does not wait** for earlier changes. An earlier change of the same sensor that has no answer yet is marked
   "Replaced" and not carried out any more; what it said about other sensors follows as a new row with the time of the old one, and is good for no longer. Send it again if you still want it.
+- **"Refused by the node" (failed) for a sensor that you switched off:** it is off, but the node could not save that (its disk is probably full)
+  and may start it again after a restart. The node tries again every five minutes. Make space on it; you need not send the change again.
 - **A change is "too large"** when it holds more zones than a node reads at once (16 KB): send them one camera at a time.
 - **Result per node, and revert (ADR-0020):** Admin shows each node's newest change as Applied, Refused by the
   node (with its reason), No answer yet, Timed out, or Replaced. An admin can press Revert on a change the node applied: that
@@ -459,7 +461,7 @@ which is still an owner decision. Reading `/metrics` evaluates the needs-attenti
 
 ## When the edge keeps crashing (the loop guard)
 The service manager restarts a crashed edge; the edge slows its own crash loop. It keeps a small file next to the spool
-(`SW_RESTART_GUARD_FILE`, default `<spool>.restarts`) with its recent starts and, every five minutes, that it is still alive. A stop by SIGTERM (`systemctl restart`,
+(`SW_RESTART_GUARD_FILE`, default `<spool>.restarts`) with its recent starts. A stop by SIGTERM (`systemctl restart`,
 `podman stop`) is clean and counts for nothing; a crash, a kill or a power cut does. From the third unclean start in 30
 minutes the edge waits 10 seconds before it opens the broker or any device, then 20, 40, up to 300 seconds, and says so
 once in its log. The next `node.status` carries `restarts_recent` and `restart_backoff_s`, and the dashboard shows an
@@ -865,6 +867,14 @@ are there; if the stack was taken down (`down`, without `-v`), it follows the ba
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
 run the image it went back to; otherwise it ends with status 3. Ctrl-C does not stop a rollback once it has begun to stop the server.
+
+**After going back to a version without prepared sensors** (3ed3fdc and earlier; "What a sensor is" in Admin):
+- Do not revert, or send, zones of a sensor for which something else than `installed` was chosen. The old server does not know the choice. A
+  node of the new version refuses such zones ("Refused by the node"); so change them after the upgrade, or choose `installed` before you go back.
+  Zones that the new server had sent for such a sensor cannot be reverted there: the old server answers 200 and sends them, and only the
+  new node refuses them. A node that went back too runs what is installed, and would take the zones of the other camera.
+- Revert of a choice answers with an error (500) and changes nothing.
+- A choice that still waits is sent by the old server too, and a node of the new version carries it out. Wait for its answer before you go back.
 
 **Schema version.** Core's database says which schema it has (ADR-0026). Older code refuses a newer one with one message and
 changes nothing: core and the dashboard then restart again and again with that message in `podman logs`. Use `rollback`, or start the

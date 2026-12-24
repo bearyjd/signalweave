@@ -70,7 +70,7 @@ def test_a_node_offline_during_the_push_says_no_answer_yet_then_timed_out_and_ra
 
 def test_the_newest_command_is_the_highest_sequence_number(core):
     old = push(core, when=100)
-    new = push(core, when=0)  # issued "earlier" by a clock that stepped back; its number is still higher
+    new = push(core, settings=ON, when=0)  # issued "earlier" by a clock that stepped back; its number is still higher
     assert new > old
     answer(core, "n1", old, "applied")
     answer(core, "n1", new, "rejected", "failed")
@@ -100,7 +100,8 @@ def test_a_refused_revert_raises_push_refused_like_any_refused_push(core):
 
 def test_the_result_words_are_a_closed_list():
     assert set(PUSH_RESULTS) == {"applied", "refused", "no_answer", "timed_out", "replaced"}
-    assert set(REVERT_REFUSALS) == {"not_found", "not_applied", "no_previous", "already_reverted", "superseded"}
+    assert set(REVERT_REFUSALS) == {"not_found", "not_applied", "no_previous", "already_reverted", "superseded",
+                                    "other_choice"}
     for text in [*PUSH_RESULTS.values(), *REVERT_REFUSALS.values()]:
         assert "{" not in text and text[0].isupper()
 

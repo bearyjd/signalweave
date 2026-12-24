@@ -110,32 +110,24 @@ def stand_ins(monkeypatch):
     monkeypatch.setattr(config, "_registry", lambda: {**real, "camera": Real, "gpsd": Real})
 
 
-class Guard:
-    backoff_s = 0
-
-    def __init__(self, prior):
-        self.prior = self.crashed = prior
-
-    def recent(self, now):
-        return self.prior
-
-    def alive(self, now):
-        pass
-
-
 class Rig:
-    """A node as main.py makes it, from the text of edge.toml, with its state in `path`."""
+    """A node as main.py makes it, from the text of edge.toml, with its state in `path`. `prior`: so many runs with what
+    is on trial have ended uncleanly."""
 
-    def __init__(self, path, text=BASE + OPTIONS, prior=0, remote=True):
+    def __init__(self, path, text=BASE + OPTIONS, prior=0, remote=True, guard=None):
         self.path, self.mono, self.clock = path, 0.0, 0
         (path / "edge.toml").write_text(text)
+        if prior:
+            for choice in (state := self.saved).get("options", {}).values():
+                choice["runs"] = prior
+            (path / "remote.json").write_text(json.dumps(state))
         cfg = config.load(str(path / "edge.toml"), {})
         rc = RemoteControl(KEY, RemoteState(str(path / "remote.json"))) if remote else None
         options, adapters = opt.sensors_and_options(cfg, monotonic=lambda: self.mono)
         self.t = MemoryTransport()
         self.node = EdgeNode("porch", adapters, PrivacyFilter(PrivacyPolicy(
             cfg.profile, frozenset(cfg.masked_zones)), "porch"), Spool(), self.t, heartbeat_s=300, remote=rc,
-            command_clock=lambda: self.now, options=options, guard=Guard(prior))
+            command_clock=lambda: self.now, options=options, guard=guard)
         self.node.start()
 
     @property
@@ -145,6 +137,8 @@ class Rig:
     def tick(self, seconds=10, **settings):
         self.clock += seconds
         self.mono += seconds
+        if zones := settings.get("zones"):  # as core does
+            settings.setdefault("zones_for", {s: self.node.remote.state.running(s) for s in zones})
         if settings:
             seq = self.node.remote.state.last_seq + 1
             self.t.commands.append(sign(KEY, {"v": 1, "id": "c" * 32, "node": "porch", "seq": seq, "set": settings,
@@ -664,7 +658,7 @@ def test_a_swap_stops_only_the_sensor_that_was_chosen_and_reports_no_other_as_of
 
 
 def test_the_figures_of_the_trial_and_of_the_list():
-    assert (opt.MAX_OPTIONS, opt.TRIED_S, opt.FALLBACK_STARTS) == (8, 300.0, 3)
+    assert (opt.MAX_OPTIONS, opt.TRIED_S, opt.FALLBACK_STARTS, opt.FORGIVEN_S) == (8, 300.0, 3, 1800.0)
     assert opt.FRAME["polygon"] == [[0, 0], [1, 0], [1, 1], [0, 1]]
 
 
@@ -1139,53 +1133,272 @@ def test_what_an_adapter_says_itself_is_in_the_log(tmp_path, caplog, monkeypatch
     assert "failed: TimeoutError: no fix" in caplog.text and GpsdGps
 
 
-def test_a_run_of_a_day_that_the_choice_ended_counts_as_a_crash(tmp_path):
+# -- a restart decides nothing that a person did not ---------------------------------------------------
+SIMULATED = """
+[[option]]
+sensor = "cam"
+name = "simulated"
+type = "sim-vision"
+"""
+REAL_CAM = BASE.replace('type = "sim-vision"', 'type = "camera"')
+
+
+@pytest.mark.parametrize("text, chosen", [(REAL_CAM + SIMULATED, "simulated"), (BASE + OPTIONS, "front")])
+def test_crashes_from_before_a_choice_do_not_count_against_it(text, chosen, tmp_path, caplog):
     from signalweave_edge.restart_guard import RestartGuard
-    path, crashed = str(tmp_path / "starts"), []
-    for at in (T0, T0 + timedelta(days=1), T0 + timedelta(days=1, minutes=1), T0 + timedelta(days=1, minutes=2)):
-        guard = RestartGuard(path)
-        guard.begin(at)
-        guard.mark_started(at)
-        if at == T0:
-            for minute in range(24 * 60):
-                guard.alive(T0 + timedelta(minutes=minute))
-        crashed.append((guard.prior, guard.crashed))
-    assert crashed == [(0, 0), (0, 1), (1, 2), (2, 3)]  # the back-off goes by `prior`, as before
-    guard.clean_stop()
-    guard = RestartGuard(path)
-    guard.begin(T0 + timedelta(days=1, minutes=3))
-    assert guard.crashed == 3
-    guard = RestartGuard(path)
-    guard.begin(T0 + timedelta(days=2))
-    assert guard.crashed == 0
+
+    def boot(minute):
+        guard = RestartGuard(str(tmp_path / "starts"))
+        guard.begin(T0 + timedelta(minutes=minute))
+        guard.mark_started(T0 + timedelta(minutes=minute))
+        return Rig(tmp_path, text, guard=guard)
+    for minute in range(4):  # three crashes or power cuts, and the run in which it is chosen
+        rig = boot(minute)
+    assert rig.choose("cam", chosen)[0] == "applied"
+    rig.node.stop(rig.now)
+    rig.node.guard.clean_stop()
+    assert running(boot(5).tick()) == chosen and "goes back" not in caplog.text
 
 
-def test_a_power_cut_of_last_night_is_not_a_crash_of_this_morning(tmp_path):
-    from signalweave_edge.restart_guard import RestartGuard
-    path, morning = tmp_path / "starts", T0 + timedelta(hours=9)
-    path.write_text(json.dumps({"starts": [{"at": format_ts(T0 - timedelta(days=1)), "clean": False}]}))  # no `seen`
-    crashed = []
-    for at in (T0, morning, morning + timedelta(minutes=1), morning + timedelta(minutes=2)):
-        guard = RestartGuard(str(path))
-        guard.begin(at)
-        crashed.append(guard.crashed)
-        guard.mark_started(at)
-        guard.alive(at + timedelta(seconds=30))
-    assert crashed == [0, 0, 1, 2] and RestartGuard(None).crashed == 0
+def starts():
+    return [a.starts for a in Real.made]
 
 
-def test_a_running_node_notes_that_it_is_alive_every_few_minutes_and_not_at_every_tick(tmp_path):
-    from signalweave_edge.restart_guard import RestartGuard
+def test_crashes_never_start_a_real_sensor_in_the_place_of_a_simulated_one(tmp_path):
+    rig = Rig(tmp_path, REAL_CAM + SIMULATED)
+    assert rig.choose("cam", "simulated")[0] == "applied"
+    for prior in (0, 3, 9):
+        Real.made = []
+        rig = Rig(tmp_path, REAL_CAM + SIMULATED, prior=prior)
+        assert rig.sensor("cam").synthetic and not any(starts()) and running(rig.tick()) == "simulated"
+    rig.node.stop(rig.now)
+    assert Rig(tmp_path, REAL_CAM + SIMULATED).sensor("cam").synthetic
+
+
+@pytest.mark.parametrize("how", ["not made", "a broken block", "a block for no known sensor"])
+def test_a_simulated_choice_that_cannot_be_had_leaves_the_real_sensor_off(how, tmp_path, monkeypatch, caplog):
+    text = REAL_CAM + SIMULATED
+    Rig(tmp_path, text).choose("cam", "simulated")
+    Real.made = []
+    if how == "not made":
+        def broken(*a):
+            raise ImportError(SECRET)
+        monkeypatch.setattr(opt.SensorOptions, "build", broken)
+    else:
+        more = {"a broken block": 'sensor = "cam"\nname = "x"\ntype = "gpsd"',
+                "a block for no known sensor": 'sensor = "camm"\nname = "x"\ntype = "camera"'}[how]
+        text += "\n[[option]]\n" + more
+    rig = Rig(tmp_path, text)
+    out = rig.tick() + rig.tick()
+    assert not any(starts()) and rig.node.disabled == {"porch-cam"} and "is switched off" in caplog.text
+    assert [e["metadata"]["state"] for e in out if e["event_type"] == "sensor.health"
+            and e["sensor_id"] == "porch-cam"] == ["disabled"]
+    assert not Rig(tmp_path, text).sensor("cam").starts  # nor at the next start
+    rig = Rig(tmp_path, text)
+    rig.tick(adapters={"porch-cam": {"enabled": True}})  # a person may
+    assert rig.sensor("cam").starts == 1
+
+
+def test_a_simulated_choice_ends_with_what_is_installed_when_a_person_edits_the_node(tmp_path):
+    Rig(tmp_path, REAL_CAM + SIMULATED).choose("cam", "simulated")
+    rig = Rig(tmp_path, REAL_CAM)  # `sensor withdraw`
+    assert rig.sensor("cam").starts == 1 and not rig.node.disabled and not rig.node.remote.state.options
+
+
+def test_a_real_choice_that_cannot_be_made_goes_back_to_what_is_installed(tmp_path, monkeypatch):
+    Rig(tmp_path).choose("cam", "front")
+    monkeypatch.setattr(opt.SensorOptions, "build", lambda *a: 1 / 0)
     rig = Rig(tmp_path)
-    rig.node.guard = guard = RestartGuard(str(tmp_path / "starts"))
-    guard.mark_started(rig.now)
-    writes, write = [], guard._write
-    guard._write = lambda: (writes.append(1), write())
-    for _ in range(60):
+    assert rig.sensor("cam").synthetic and not rig.node.disabled
+
+
+def runs(rig):
+    return rig.saved["options"]["porch-cam"]["runs"]
+
+
+def test_only_runs_with_the_choice_that_did_not_end_cleanly_count_against_it(tmp_path, caplog):
+    for _ in range(4):
+        rig = Rig(tmp_path)  # crashes from before
+    rig.choose("cam", "front")
+    assert runs(rig) == 1
+    rig.node.stop(rig.now)
+    assert runs(rig) == 0
+    for _ in range(4):
+        rig = Rig(tmp_path)
+        rig.node.stop(rig.now)  # clean restarts, as many as you like
+    for n in (1, 2, 3):
+        rig = Rig(tmp_path)  # and now it crashes
+        assert rig.sensor("cam").starts == 1 and runs(rig) == n
+    assert "goes back" not in caplog.text
+    assert Rig(tmp_path).sensor("cam").synthetic and "ended uncleanly 3 times with front on trial" in caplog.text
+
+
+def test_the_state_says_whether_a_choice_stands_in_for_a_real_sensor_and_counts_no_runs_then(tmp_path):
+    rig = Rig(tmp_path, REAL_CAM + OPTIONS + SIMULATED)
+    for name, instead in (("front", False), ("simulated", True)):
+        rig.choose("cam", name)
+        assert (rig.saved["options"]["porch-cam"]["instead_of_real"], runs(rig)) == (instead, int(not instead))
+        rig.node.stop(rig.now)
+        assert runs(rig) == 0
+    rig = Rig(tmp_path, BASE + SIMULATED)
+    rig.choose("cam", "simulated")
+    assert rig.saved["options"]["porch-cam"]["instead_of_real"] is False and runs(rig) == 1
+
+
+def test_a_choice_that_is_kept_has_no_runs_to_count(tmp_path):
+    rig = Rig(tmp_path)
+    rig.choose("cam", "front")
+    rig.tick(10)
+    rig.tick(400)
+    before = rig.saved
+    rig.node.stop(rig.now)
+    assert before["options"]["porch-cam"]["state"] == "kept" and rig.saved == before
+
+
+def test_a_long_run_forgives_those_before_it(tmp_path, monkeypatch):
+    Rig(tmp_path).choose("cam", "front")
+    Rig(tmp_path)
+    rig = Rig(tmp_path)
+    rig.sensor("cam").fails = True  # the device is missing, so the trial goes on
+    rig.mono = rig.node._began = 5000.0  # what a clock says at the start does not matter
+    rig.tick(opt.FORGIVEN_S - 1)
+    assert runs(rig) == 3
+    writes, save = [], rig.node.remote.state.save
+    monkeypatch.setattr(rig.node.remote.state, "save", lambda: (writes.append(1), save()))
+    for _ in range(3):
+        rig.tick(1)
+        assert len(writes) == 1
+    assert runs(rig) == 1 and rig.saved["options"]["porch-cam"]["state"] == "trying"
+    for _ in range(2):
+        assert not Rig(tmp_path).sensor("cam").synthetic
+    assert Rig(tmp_path).sensor("cam").synthetic
+
+
+@pytest.mark.parametrize("wrong", [None, "3", -4, True, 2.5])
+def test_a_count_that_was_edited_counts_as_none(wrong, tmp_path):
+    Rig(tmp_path).choose("cam", "front")
+    saved = json.loads((tmp_path / "remote.json").read_text())
+    saved["options"]["porch-cam"]["runs"] = wrong
+    (tmp_path / "remote.json").write_text(json.dumps(saved))
+    rig = Rig(tmp_path)
+    assert runs(rig) == 1 and not rig.sensor("cam").synthetic
+
+
+def test_two_runs_are_forgiven_as_well(tmp_path):
+    Rig(tmp_path).choose("cam", "front")
+    rig = Rig(tmp_path)
+    rig.sensor("cam").fails = True
+    rig.tick(opt.FORGIVEN_S)
+    assert runs(rig) == 1
+
+
+def test_choosing_what_is_chosen_already_does_not_begin_a_new_trial(tmp_path):
+    rig = Rig(tmp_path)
+    rig.choose("cam", "front")
+    rig.tick(10)
+    rig.tick(400)
+    before = rig.saved["options"]
+    assert rig.choose("cam", "front")[0] == "applied" and rig.saved["options"] == before
+    rig.choose("cam", "back")
+    rig = Rig(tmp_path)  # after a crash
+    assert rig.choose("cam", "back")[0] == "applied" and runs(rig) == 2
+
+
+def test_the_list_says_at_once_that_a_fallback_is_settled(tmp_path):
+    Rig(tmp_path).choose("cam", "front")
+    rig = Rig(tmp_path, prior=3)
+    assert offered(rig.tick())["front"]["fallback"]
+    assert offered(rig.choose("cam", "installed")[2])["front"]["fallback"] is False
+
+
+def test_zones_that_the_camera_does_not_take_change_nothing(tmp_path, monkeypatch):
+    rig = Rig(tmp_path)
+    rig.choose("cam", "front")
+    before = list(rig.sensor("cam").zones)
+
+    def no(*a):
+        raise ValueError
+    monkeypatch.setattr(Real, "check_remote", no)
+    out = rig.tick(zones={"porch-cam": [{"name": "drive", "polygon": SQUARE}]})
+    assert next(e for e in out if e["event_type"] == "node.command")["metadata"]["reason"] == "invalid_setting"
+    assert rig.sensor("cam").zones == before and "option_zones" not in rig.saved
+
+
+# -- an "off" is for good, or it is not said to be --------------------------------------------------------
+def test_an_off_that_cannot_be_saved_is_carried_out_but_not_called_applied(tmp_path, monkeypatch):
+    rig = Rig(tmp_path)
+    rig.tick(adapters={"porch-wx": {"enabled": False}})
+
+    def full(*a, **k):
+        raise OSError(28, "No space left")
+    with monkeypatch.context() as m:
+        m.setattr("signalweave_edge.remote.tempfile.mkstemp", full)
+        out = rig.tick(adapters={"porch-cam": {"enabled": False}, "porch-gps": {"enabled": False},
+                                 "porch-wx": {"enabled": True}})
+        said = next(e for e in out if e["event_type"] == "node.command")["metadata"]
+        assert (said["result"], said["reason"]) == ("rejected", "failed")
+        assert rig.node.disabled == {"porch-cam", "porch-gps", "porch-wx"}  # and nothing is switched on
+        assert {e["sensor_id"] for e in out if e["metadata"].get("state") == "disabled"} == {"porch-cam", "porch-gps"}
+        assert Rig(tmp_path).node.disabled == {"porch-wx"}  # this is why
+        # the same again, while the disk is full: still no promise
+        again = rig.tick(adapters={"porch-cam": {"enabled": False}})
+        assert next(e for e in again if e["event_type"] == "node.command")["metadata"]["result"] == "rejected"
+        writes, save = [], rig.node.remote.state.save
+        monkeypatch.setattr(rig.node.remote.state, "save", lambda: (writes.append(1), save()))
+        for _ in range(29):
+            rig.tick(10)
+        assert not writes
         rig.tick(10)
-    again = RestartGuard(str(tmp_path / "starts"))
-    again.begin(rig.now + timedelta(minutes=29))
-    assert len(writes) == 2 and again.crashed == 1
+        assert len(writes) == 1
+    rig.tick(290)
+    assert Rig(tmp_path).node.disabled == {"porch-wx"}
+    rig.tick(10)  # there is space again: the node sees to it
+    assert Rig(tmp_path).node.disabled == {"porch-cam", "porch-gps", "porch-wx"} and len(writes) == 2
+    rig.tick(400)
+    assert len(writes) == 2
+
+
+def test_an_off_whose_stop_takes_the_node_down_is_remembered_and_an_on_is_not(tmp_path, monkeypatch):
+    rig = Rig(tmp_path)
+    rig.choose("cam", "front")
+
+    def dies(*a):
+        raise PowerCut
+    with monkeypatch.context() as m:
+        m.setattr(Real, "stop", dies)
+        with pytest.raises(PowerCut):
+            rig.tick(adapters={"porch-cam": {"enabled": False}})
+    rig = Rig(tmp_path)
+    assert rig.node.disabled == {"porch-cam"} and not rig.sensor("cam").starts
+    with monkeypatch.context() as m:
+        m.setattr(Real, "start", dies)
+        with pytest.raises(PowerCut):
+            rig.tick(adapters={"porch-cam": {"enabled": True}})
+    assert Rig(tmp_path).node.disabled == {"porch-cam"}  # or the node could never start again
+
+
+def test_a_restart_keeps_more_than_one_command_can_say(tmp_path):
+    many = {f"s{n}": False for n in range(40)}
+    zones = {f"c{n}": [{"name": "a", "polygon": SQUARE}] for n in range(20)}
+    (tmp_path / "remote.json").write_text(json.dumps({
+        "last_seq": 4, "adapters": {**many, "porch-gps": False, "bad id": False, "s1": 0},
+        "zones": {**zones, "bad id": [], "c1": [5]}}))
+    rig = Rig(tmp_path)
+    state = rig.node.remote.state
+    assert rig.node.disabled == {"porch-gps"} and len(state.adapters) == 40 and len(state.zones) == 19
+    assert "s1" not in state.adapters and "bad id" not in {**state.adapters, **state.zones}
+
+
+@pytest.mark.parametrize("name, ok", [
+    ("aabbccddeeff", False), ("a" + "0123456789abcdef" * 2, False), ("cam-aa-bb-cc-dd-ee-ff", False),
+    ("a_b-c-d_e_f0__12345", False), ("x-deadbeefcafe-y", False), ("d" + "0" * 31, False),
+    ("cam-aabbccddeef", True), ("cam-abbccddeeff", True), ("usb-camera-2", True), ("back-door-cafe", True),
+    ("ch-0123456789", True), ("facade", True)])
+def test_an_option_name_holds_no_address_and_no_serial_number(name, ok):
+    from signalweave_events.commands import option_name_ok
+    from signalweave_events.privacy import conforming
+    assert option_name_ok(name) is ok
+    assert conforming("sensor.option", {"option": name}) ["option"] == (name if ok else None)
 
 
 # -- the terminal, again ------------------------------------------------------------------------------

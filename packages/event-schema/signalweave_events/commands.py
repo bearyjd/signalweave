@@ -3,8 +3,9 @@
 A command is a JSON object signed with HMAC-SHA256 under a key shared by core and one node. The same
 `validate_settings` runs in the API, in core and on the node, so none of them trusts the others to have
 checked. The vocabulary is closed on purpose: it can switch adapters the node already has on or off and
-replace camera zones, and choose by name between settings that were prepared on the node (ADR-0031), saying which of
-these start a real sensor. It cannot add adapters, name sources, change masks, the profile or retention.
+replace camera zones, and choose by name between settings that were prepared on the node (ADR-0031). It says which of
+these start a real sensor, and for which of them the zones were drawn. It cannot add adapters, name sources, change
+masks, the profile or retention.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import math
 from datetime import datetime
 from typing import Any
 
-from .privacy import IDENTIFIER_RE, LABEL, NAME, ZONE
+from .privacy import IDENTIFIER_RE, NAME, OPTION, ZONE
 
 COMMAND_VERSION = 1
 MAX_COMMAND_BYTES = 16384
@@ -34,8 +35,9 @@ REVERT_REFUSALS = {"not_found": "No such settings change.",
                    "not_applied": "Only a change the node applied can be reverted.",
                    "no_previous": "The value before this change was not known, so it cannot be put back.",
                    "already_reverted": "This change was already reverted.",
-                   "superseded": "A newer change touches the same sensors; revert that one first."}
-SETTING_KEYS = ("adapters", "zones", "options", "real")
+                   "superseded": "A newer change touches the same sensors; revert that one first.",
+                   "other_choice": "The sensor is something else now than what these zones were drawn for."}
+SETTING_KEYS = ("adapters", "zones", "options", "real", "zones_for")
 _DOC_KEYS = {"v", "id", "node", "seq", "expires", "set"}
 
 
@@ -55,7 +57,7 @@ def _zone_ok(zone: Any) -> bool:
 
 def option_name_ok(name: Any) -> bool:
     """A choice is a short label and nothing else: it names what the node has, and can hold no setting."""
-    return isinstance(name, str) and LABEL.fullmatch(name) is not None and not IDENTIFIER_RE.search(name)
+    return isinstance(name, str) and OPTION.fullmatch(name) is not None and not IDENTIFIER_RE.search(name)
 
 
 def starts_real(name: Any, adapter: Any, synthetic: Any) -> bool:
@@ -85,6 +87,11 @@ def validate_settings(settings: Any) -> str | None:
     if not isinstance(real, list) or "real" in settings and not real or not all(
             isinstance(s, str) and s in options for s in real) or len(set(real)) != len(real):
         return "real lists sensors that an option is chosen for"
+    # which choice the zones were drawn for: only said for a sensor that has some, and `installed` if it is not said
+    drawn_for = settings.get("zones_for", {})
+    if not isinstance(drawn_for, dict) or "zones_for" in settings and not drawn_for or not all(
+            s in zones and option_name_ok(name) for s, name in drawn_for.items()):
+        return "zones_for names the choice of sensors that zones are sent for"
     for sensor in options:
         if sensor in adapters or sensor in zones:  # another choice has other zones, and nothing may switch it on
             return "choose an option alone, without another change of the same sensor"

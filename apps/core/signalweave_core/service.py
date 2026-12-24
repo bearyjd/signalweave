@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable, Iterator
 from signalweave_analytics.spans import Report, proofs
 from signalweave_events import format_ts, migrate, parse_ts, validate_event
 from signalweave_events.commands import (
+    INSTALLED,
     PUSH_RESULTS,
     REVERT_REFUSALS,
     command,
@@ -233,21 +234,22 @@ def _switched_off(settings: dict) -> set[str]:
     return {s for s, change in settings.get("adapters", {}).items() if not change["enabled"]}
 
 
-def _settled(settings: dict) -> set[tuple[str, str]]:
-    """What nothing older may change any more after this command. These sensors go off, and then nothing of them."""
-    return _touched(settings) | {(kind, sensor) for kind in ("adapters", "zones", "options")
-                                  for sensor in _switched_off(settings)}
-
-
-def _what_is_left(settings: dict, settled: set[tuple[str, str]], off: Collection[str]) -> dict:
-    """This command without what is settled, and without what is not itself an "off" of the sensors in `off`."""
+def _what_is_left(settings: dict, settled: set[tuple[str, str]], off: Collection[str],
+                  said: Iterable[set[str]] = ()) -> dict:
+    """This command without what is settled, and without what is not itself an "off" of the sensors in `off`. An "off"
+    that a person said again later is left out too (`said`: the sensors of each such command that is good for as
+    long), if the node, which refuses a command that names a sensor it has not, would refuse this one with that one."""
     out: dict = {}
+    again = {s for sensors in said if sensors <= settings.get("adapters", {}).keys() for s in sensors}
+    settled = settled | {("adapters", s) for s in again}
     for kind in ("adapters", "zones", "options"):
         if left := {s: v for s, v in settings.get(kind, {}).items()
                     if (kind, s) not in settled and (s not in off or v == {"enabled": False})}:
             out[kind] = left
     if real := [s for s in settings.get("real", []) if s in out.get("options", {})]:
         out["real"] = real
+    if drawn_for := {s: n for s, n in settings.get("zones_for", {}).items() if s in out.get("zones", {})}:
+        out["zones_for"] = drawn_for
     return out
 
 
@@ -701,7 +703,8 @@ class CoreService:
         `guard`, if given, runs under the write lock and may raise to stop the command (a revert's checks).
         So does `previous` if it is a function: what it returns is kept as what it checked. Raises `StillWaiting` for a
         choice (ADR-0031) while the sensor is being switched on or off, and for zones while a choice waits: they would
-        be saved for another camera than the one they were drawn for. `TooLarge`: the node would drop it unread.
+        be saved for another camera than the one they were drawn for. That one is named in the command (`zones_for`),
+        so that the node can refuse the zones if it has left it by itself. `TooLarge`: the node would drop it unread.
 
         A command that only switches sensors off never waits (`due_commands`) and is never one too many. Its sensors
         are taken out of every older command that still waits; what is left of those follows it (`_put_in_order`)."""
@@ -720,6 +723,9 @@ class CoreService:
                 raise StillWaiting("An earlier change of this sensor waits for the node's answer. Try again then.")
             if callable(previous):
                 previous = previous()
+            chosen = self.chosen(node) if settings.get("zones") else {}
+            if drawn_for := {s: chosen[s] for s in settings.get("zones", {}) if s in chosen}:
+                settings = {**settings, "zones_for": drawn_for}
             pending = self.db.execute("SELECT COUNT(*), SUM(CASE WHEN node_id=? THEN 1 ELSE 0 END), "
                                       "MAX(CASE WHEN node_id=? THEN expires END) FROM node_commands "
                                       "WHERE state='pending' AND expires>?",
@@ -755,14 +761,15 @@ class CoreService:
             **({"reverts": reverts} if reverts is not None else {}),
             "adapters": {s: c["enabled"] for s, c in settings.get("adapters", {}).items()},
             "zones": {s: [z["name"] for z in zs] for s, zs in settings.get("zones", {}).items()},
-            **({k: settings[k] for k in ("options", "real") if settings.get(k)})})
+            **({k: settings[k] for k in ("options", "real", "zones_for") if settings.get(k)})})
 
     def _put_in_order(self, node: str, now: datetime, new: int | None = None) -> None:
         """Give the waiting commands of a node (but `new`) numbers behind everything else, in the order in which they
         were given. Whatever a later command switches off is taken out of the older ones first, so an "off" can go
-        ahead of them, and nothing older undoes it. The old rows are closed as replaced: a node carries out nothing
-        with a lower number than the last one it had, so a copy that is still on its way does no harm. When it was
-        given and until when it is good stay as they were. In the caller's write transaction."""
+        ahead of them, and nothing older undoes it. An older "off" stays, unless the node has carried out a later
+        command or cannot refuse a later "off" without refusing this one too. The old rows are closed as replaced: a
+        node carries out nothing with a lower number than the last one it had, so a copy that is still on its way does
+        no harm. When it was given and until when it is good stay as they were. In the caller's write transaction."""
         rows = self.db.execute(
             "SELECT c.seq, c.settings, c.issued, c.expires, c.actor, c.state, m.previous, m.reverts "
             "FROM node_commands c LEFT JOIN node_command_meta m ON m.node_id=c.node_id AND m.seq=c.seq "
@@ -770,23 +777,25 @@ class CoreService:
             "WHERE node_id=? AND state='pending') ORDER BY c.seq DESC", (node, node)).fetchall()
         settled: set[tuple[str, str]] = set()
         off: set[str] = set()
+        said: list[tuple[str, set[str]]] = []  # until when, and what
         again = []
         for seq, raw, issued, expires, actor, state, previous, reverts in rows:  # the newest first
             settings = json.loads(raw)
             if state == "pending" and seq != new:
                 over = expires <= sort_key(format_ts(now))  # may not come back if the clock is set back
                 self._close_command(node, seq, "expired", None if over else REPLACED, now, in_txn=True)
-                left = _what_is_left(settings, settled, off)
+                left = _what_is_left(settings, settled, off, [sensors for until, sensors in said if until >= expires])
                 if left and not over:
                     was = json.loads(previous) if previous else {}
                     was = {kind: {s: v for s, v in was.get(kind, {}).items() if s in left[kind]}
-                           for kind in left if kind != "real"}
+                           for kind in left if kind not in ("real", "zones_for")}
                     again.append((seq, left, issued, expires, actor,
                                   {k: v for k, v in was.items() if v} or None, reverts))
-            if state == "applied" or only_switches_off(settings) and actor != STOP_ACTOR:
-                settled |= _settled(settings)
-            else:  # it may yet be refused or, if it is the stop of a consent, withdrawn: an earlier "off" stays
-                off |= _switched_off(settings)
+            off |= _switched_off(settings)
+            if state == "applied":
+                settled |= _touched(settings)
+            elif only_switches_off(settings) and actor != STOP_ACTOR:  # that one may be withdrawn
+                said.append((expires, _switched_off(settings)))
         (last,) = self.db.execute("SELECT MAX(seq) FROM node_commands WHERE node_id=?", (node,)).fetchone()
         for number, (seq, *row) in enumerate(reversed(again), last + 1):
             self._insert_command(node, number, *row, now, again=seq)
@@ -803,6 +812,11 @@ class CoreService:
         simulated = {(s, o["option"]) for (n, s), listed in self.sensor_options().items() if n == node
                      for o in listed if not starts_real(o["option"], o["adapter"], o["synthetic"])}
         return sorted(s for s, name in settings.get("options", {}).items() if (s, name) not in simulated)
+
+    def chosen(self, node: str) -> dict[str, str]:
+        """What each sensor of this node that has choices is now, as the node last said."""
+        return {s: o["option"] for (n, s), listed in self.sensor_options().items() if n == node
+                for o in listed if o["chosen"]}
 
     def became_real(self, node: str, settings: dict) -> bool:
         """Whether the node's present list says that a choice in here starts a real sensor, which the person was not
@@ -847,17 +861,24 @@ class CoreService:
 
     def commanded_settings(self, node: str, states: tuple[str, ...] = ("pending", "applied")) -> dict[str, dict]:
         """What the node's own commands in `states` say, oldest first, newer over older, per sensor. The
-        node's last report can be older than these (reports come hourly), so a push must start from this view."""
+        node's last report can be older than these (reports come hourly), so a push must start from this view.
+        Not the zones of a choice that the node has left: they are not those of what the sensor is now."""
         out: dict[str, dict] = {"adapters": {}, "zones": {}, "options": {}}
+        chosen = self.chosen(node)
         marks = ", ".join("?" * len(states))
         for (raw,) in self.db.execute(f"SELECT settings FROM node_commands WHERE node_id=? "
                                       f"AND state IN ({marks}) ORDER BY seq", (node, *states)).fetchall():
             said = json.loads(raw)
             for sensor in said.get("options", {}):
-                out["zones"].pop(sensor, None)  # those of what the sensor was before
+                out["zones"].pop(sensor, None)  # those of what the sensor was before: its list may not say so yet
             for kind in out:
-                out[kind].update(said.get(kind, {}))
+                out[kind].update({s: v for s, v in said.get(kind, {}).items()
+                                  if kind != "zones" or self._drawn_for(said, s) == chosen.get(s, INSTALLED)})
         return out
+
+    @staticmethod
+    def _drawn_for(settings: dict, sensor: str) -> str:
+        return settings.get("zones_for", {}).get(sensor, INSTALLED)
 
     def pending_touches(self, node: str, settings: dict) -> bool:
         """True if a command still waiting for an answer changes any sensor that `settings` changes. Whether
@@ -879,15 +900,20 @@ class CoreService:
             return "not_applied"
         if row[2] is None:
             return "no_previous"
-        mine = _touched(json.loads(row[0]))
-        for _later, settings, _state, reverts in self.db.execute(
+        settings = json.loads(row[0])
+        mine = _touched(settings)
+        for _later, later, _state, reverts in self.db.execute(
                 "SELECT c.seq, c.settings, c.state, m.reverts FROM node_commands c LEFT JOIN node_command_meta m "
                 "ON m.node_id=c.node_id AND m.seq=c.seq WHERE c.node_id=? AND c.seq>? "
                 "AND c.state IN ('pending', 'applied') ORDER BY c.seq", (node, seq)).fetchall():
             if reverts == seq:
                 return "already_reverted"
-            if mine & _touched(json.loads(settings)):
+            if mine & _touched(json.loads(later)):
                 return "superseded"
+        if zones := settings.get("zones"):
+            chosen = self.chosen(node)  # the node may have left a choice by itself
+            if any(self._drawn_for(settings, s) != chosen.get(s, INSTALLED) for s in zones):
+                return "other_choice"
         return None
 
     def revert_command(self, node: str, seq: int, now: datetime, actor: str, ttl_s: int = COMMAND_TTL_S, *,
@@ -904,7 +930,8 @@ class CoreService:
                 raise Unrevertable(code)
 
         settings, previous = self.replaced_by(node, seq)
-        settings.pop("real", None)  # of then; a revert of the revert asks again
+        for of_then in ("real", "zones_for"):  # a revert of the revert asks again
+            settings.pop(of_then, None)
         previous = {**previous, **({"real": real} if real else {})}
         return self.queue_command(node, previous, now, actor, ttl_s, previous=settings, reverts=seq, guard=guard)
 
@@ -922,10 +949,21 @@ class CoreService:
     def due_commands(self, now: datetime, every_s: float = 30.0) -> list[dict[str, Any]]:
         """Pending commands to (re)publish now: of each node the oldest, and every one that only switches off. Any other
         waits until those before it are answered or expired, because a node refuses what it gets after a newer one.
-        A command has an hour from when it is first sent. Commands past their expiry are closed here."""
+        A command has an hour from when it is first sent. Commands past their expiry are closed here, and what waits
+        although the node has answered a later command is put in order: the node did not get it, and would now refuse
+        it. It is seen from the table, so it is done also after a crash, and for the rows of the version before."""
         for node, seq in self.db.execute("SELECT node_id, seq FROM node_commands WHERE state='pending' "
                                          "AND expires<=?", (sort_key(format_ts(now)),)).fetchall():
             self._close_command(node, seq, "expired", None, now)
+        overtaken = ("SELECT DISTINCT w.node_id FROM node_commands w JOIN node_commands a ON a.node_id=w.node_id "
+                     "AND a.seq>w.seq WHERE w.state='pending' AND (a.state='applied' OR a.state='rejected' "
+                     "AND a.published_at IS NOT NULL)")  # one that was never sent was refused by core itself
+        if self.db.execute(overtaken).fetchone():
+            with self.db:
+                self.storage.begin_write("commands")
+                self.storage.begin_write("audit")
+                for (node,) in self.db.execute(overtaken).fetchall():
+                    self._put_in_order(node, now)
         out, first = [], set()
         for r in self.db.execute("SELECT seq, node_id, settings, expires, published_at FROM node_commands "
                                  "WHERE state='pending' ORDER BY seq").fetchall():
@@ -954,17 +992,8 @@ class CoreService:
 
     def _command_result(self, d: dict, now: datetime) -> None:
         meta = d["metadata"]
-        node, seq = d["node_id"], int(meta["seq"])
         # the node's word is final, even if core gave up waiting a moment before it arrived
-        self._close_command(node, seq, meta["result"], meta.get("reason"), now, late_ok=True)
-        if not self.db.execute("SELECT 1 FROM node_commands w JOIN node_commands a ON a.node_id=w.node_id "
-                               "AND a.seq>w.seq WHERE w.node_id=? AND w.state='pending' AND a.seq=?",
-                               (node, seq)).fetchone():
-            return
-        with self.db:  # the node did not get the earlier one, and would now refuse it
-            self.storage.begin_write("commands")
-            self.storage.begin_write("audit")
-            self._put_in_order(node, now)
+        self._close_command(d["node_id"], int(meta["seq"]), meta["result"], meta.get("reason"), now, late_ok=True)
 
     def _close_command(self, node: str, seq: int, state: str, reason: str | None, now: datetime, *,
                        late_ok: bool = False, in_txn: bool = False) -> None:

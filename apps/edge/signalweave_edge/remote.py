@@ -23,9 +23,11 @@ CHOICE_STATES = ("trying", "kept", "fallback")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
-def _choices(saved: Any) -> dict[str, dict[str, str]]:
+def _choices(saved: Any) -> dict[str, dict[str, Any]]:
     """The saved choices that are well-formed: a damaged or edited file must not choose anything else."""
-    return {s: {"name": c["name"], "digest": c["digest"], "state": c["state"]}
+    return {s: {"name": c["name"], "digest": c["digest"], "state": c["state"],
+                "runs": c["runs"] if type(c.get("runs")) is int and c["runs"] > 0 else 0,
+                "instead_of_real": c.get("instead_of_real") is True}
             for s, c in (saved.items() if isinstance(saved, dict) else ())
             if isinstance(c, dict) and validate_settings({"options": {s: c.get("name")}}) is None
             and isinstance(c.get("digest"), str) and DIGEST.fullmatch(c["digest"])
@@ -51,8 +53,10 @@ class RemoteState:
     last_reason: str | None = None
     adapters: dict[str, bool] = field(default_factory=dict)  # sensor id -> enabled
     zones: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # of what is installed, never of an option
-    # sensor id -> {"name", "digest" of the settings it was chosen with, "state"}; none: what is installed
-    options: dict[str, dict[str, str]] = field(default_factory=dict)
+    # sensor id -> {"name", "digest" of the settings it was chosen with, "state", "runs": how many runs of the node have
+    # begun with it on trial and not ended cleanly, this one included, "instead_of_real": it is not real and what is
+    # installed is}; none: what is installed
+    options: dict[str, dict[str, Any]] = field(default_factory=dict)
     # sensor id -> option -> {"digest", "zones"}: another camera has another view, so its zones are its own
     option_zones: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
 
@@ -61,13 +65,11 @@ class RemoteState:
             return
         try:
             data = json.loads(Path(self.path).read_text())
-            # the same rules as for a command: a damaged or edited file must not widen anything
-            adapters, zones = data.get("adapters", {}), data.get("zones", {})
-            listed = {"adapters": {n: {"enabled": e} for n, e in adapters.items()}}
-            if not adapters or validate_settings(listed) is None:
-                self.adapters = dict(adapters)
-            if not zones or validate_settings({"zones": zones}) is None:
-                self.zones = dict(zones)
+            # the rules of a command for each entry, but not its limit on their number: these are of many commands
+            self.adapters = {s: on for s, on in data.get("adapters", {}).items()
+                             if validate_settings({"adapters": {s: {"enabled": on}}}) is None}
+            self.zones = {s: z for s, z in data.get("zones", {}).items()
+                          if validate_settings({"zones": {s: z}}) is None}
             self.options, self.option_zones = _choices(data.get("options")), _zones_of(data.get("option_zones"))
             self.last_seq = int(data.get("last_seq", 0))
             self.last_result = "rejected" if data.get("last_result") == "rejected" else "applied"

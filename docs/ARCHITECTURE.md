@@ -145,16 +145,19 @@ commands of a node wait.
 core's next look (every 10 s) and is never one too many. In the same transaction the waiting commands of the node are put in
 order (`_put_in_order`):
 - What a later command switches off is taken out of every older one, before anything is numbered again. So what is left of a
-  mixed command as an "off" cannot go ahead of an older "on" that would then undo it. An older "off" stays, unless a person's
-  "off" follows: a mixed command may be refused, and the stop of a consent is withdrawn when the consent is renewed.
+  mixed command as an "off" cannot go ahead of an older "on" that would then undo it. An older "off" stays, because the later
+  command may be refused as a whole (it names a sensor that the node no longer has) and the stop of a consent is withdrawn when the
+  consent is renewed. It goes only if a person's later "off" lasts at least as long and names nothing that the older one does not,
+  so that the node cannot refuse the one and accept the other.
 - What is left gets new numbers behind the "off", in the order in which it was given, and an audit record that names the old one
   (`again`). When a command was given and until when it is good do not change, however often this happens.
 - The old rows are closed as `expired` with the reason `replaced` ("Replaced" on the page). It is no state of its own because the
   released version cannot show one it does not know, and somebody may have to go back to it.
 
-The node refuses the old numbers from then on, so a late copy cannot undo the "off". The same is done when the node answers a later
-command and not an earlier one (that one was lost), then also without what a later applied command changed. This also
-settles the waiting rows of the version before, which took nothing out of them. A rule without new numbers would need a node that takes
+The node refuses the old numbers from then on, so a late copy cannot undo the "off". The same is done when the node has answered a later
+command and not an earlier one (that one was lost), then also without what a later applied command changed. Core sees this from the
+table each time it looks for what to send, not when the answer arrives, so a crash in between leaves nothing out of order, and
+the waiting rows of the version before are settled at the first look. A rule without new numbers would need a node that takes
 commands out of order, which the released one does not. Core refuses to queue or publish a command that is over 16 KB when
 signed (`too_large`): a node drops such a message unread, and what waits behind it would wait for nothing.
 `tests/test_settings_model.py` runs random orders against a real core and node.
@@ -181,6 +184,11 @@ widen collection beyond what the node's owner set up on the node:
   area (the tracker gives a track to the first zone that holds it).
 - Bounded: at most 5 unanswered commands per node (100 in all); the API answers 429 beyond that. Expiry is
   judged on the node's wall clock, and an expiry more than 25 h away is refused.
+- An "off" is saved before the sensor is stopped, so a driver that takes the node down with it does not come back. If it cannot
+  be saved (full disk), the sensor goes off at once all the same, but the answer is `rejected` with the reason `failed`, because a
+  restart would undo it; of that command nothing else is done. The node tries to save it again every five minutes. The page then shows the change as refused and the
+  sensor as off. Core sends only the stop of an ended consent again by itself. An "on" is saved after the sensor has started: one that
+  crashes the node must not be started for ever.
 - The node keeps what it applied in `/data/remote.json` and restores it on restart. A disabled adapter is
   reported (`sensor.health` state `disabled`, repeated as a heartbeat), so it does not look like a failure.
 
@@ -1428,7 +1436,7 @@ as before). What a person offers is therefore the limit: offer a camera only whe
 
 **Controls.**
 - *Names only.* `validate_settings` is one function for the API, core (when queued and again before signing) and the
-  node. A name is a label of the shape that zone names have, never an address or path. A choice comes alone: not with another change
+  node. A name is a label of the shape that zone names have, never an address or path, and holds no 12 hex digits in a row, also not with - or _ between them (a MAC, a serial number). A choice comes alone: not with another change
   of the same sensor.
 - *In order.* A choice is refused (409) while the sensor is being switched on or off, and new zones while a choice waits, or they
   would be saved for another camera. Core sends a node one command at a time, except that an "off" goes past all that waits and ends
@@ -1461,14 +1469,23 @@ is refused and nothing has changed. So a power cut leaves either the old state o
 process down is never applied twice. If only the sync of the directory fails, the choice counts as saved, because the new file is in
 place; a power cut may then still bring the old state back.
 
-**Falling back.** A choice is on trial until the sensor has worked for five minutes in one run without a fault. If the node
-has crashed at least three times in 30 minutes (from the records of the restart guard, ADR-0022, by the last sign of life of each run, noted every five minutes: a power cut of last
-night is no crash of this morning) and a choice is on trial, the node goes back to what is
-installed and says so. The guard cannot tell what crashed the node, so another fault in that time also ends the trial.
-A device that is only missing is no crash: the sensor reports a fault, the others go on, and the choice stays.
+**Falling back.** A choice is on trial until the sensor has worked for five minutes in one run without a fault. The state holds
+how many runs of the node have begun with it on trial and not ended cleanly; after three such runs the node goes back to what is installed
+and says so. Only runs since the choice count, a clean stop does not, and a run of 30 minutes forgives those before it.
+No clock of the day is used, because that of a Pi can be wrong at boot. The node cannot tell what ended a run, so another fault or
+power cuts in that time also end the trial. A device that is only missing is no crash: the sensor reports a fault, the others go on, and the choice stays.
+
+**The node never puts a real sensor in the place of one that is not real by itself.** Where a real sensor is installed and a person chose a
+simulated one (or none), crashes do not end the choice. If it cannot be had at a start (it cannot be made, or a block in
+`edge.toml` cannot be used), the sensor is switched off and stays so until a person switches it on. Only a person starts the
+real one: by a choice, with the password; by the ordinary switch; or by editing that sensor's blocks at the node, which ends the
+choice ("the terminal wins"). A real choice may fall back to an installed real sensor: that is what the owner of the node set up.
 
 **Zones** are kept per choice, because another camera has another view. The state's top-level `zones` stay those of the
-installed one, which is what an older version applies.
+installed one, which is what an older version applies. A command with zones says which choice they were drawn for (`zones_for`; core
+adds it for a sensor that has choices), and the node refuses them if the sensor is something else by then, for example because it gave
+the choice up while they waited. Without `zones_for` they are for what is installed. A revert of zones is refused (409) if the sensor is now something
+else than what they were sent for.
 
 **Revert** goes back to the choice before only if that is known: not if the node's list disagrees with the last choice it applied, as
 between its answer and its list, or after it gave a choice up or it lapsed.

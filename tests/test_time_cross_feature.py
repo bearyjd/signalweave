@@ -300,9 +300,10 @@ def run_scenario(seed, tmp_path):
                 want = {k for k in waiting if published.get(k) is None or published[k] > now + timedelta(seconds=1)
                         or (now - published[k]).total_seconds() >= 30}
                 offs = {k for k, s in live.items() if not any(c["enabled"] for c in s.values())}
-                # one at a time, but an "off" does not wait, and nothing older is left that touches its sensor
+                # one at a time, but an "off" does not wait, and no older "on" is left of its sensor
                 want &= offs | {min(k for k in waiting if k[0] == node) for node in {n for n, _ in waiting}}
-                assert not any(o[0] == k[0] and o < k and live[o].keys() & live[k].keys() for k in offs for o in live)
+                assert not any(o[0] == k[0] and o < k and live[o].keys() & live[k].keys()
+                               for k in offs for o in live.keys() - offs), where
                 assert {(c["node_id"], c["seq"]) for c in due} == want, where + "commands due"
                 for cmd in due:
                     if rng.random() < 0.7:

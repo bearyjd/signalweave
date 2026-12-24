@@ -23,6 +23,8 @@ GENERATED_ID_RE = re.compile(r"(audit-)?[0-9a-f]{32}")
 
 NUM, BOOL, NUMS = "number", "bool", "number[]"
 LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+# the name of a prepared setting: a label that cannot hold a MAC, a serial number or a key (12 hex digits)
+OPTION = re.compile(r"(?!.*(?:[0-9a-f][_-]*){12})[a-z][a-z0-9_-]{0,31}")
 TRACK = re.compile(r"[a-z0-9]{1,16}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{8,64}")
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -91,7 +93,7 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "sensor.zones": {"polygon": NUMS},
     # one per choice that the node offers for this sensor (ADR-0031): its name and type, never its settings.
     # `adapter` is null for "absent" (no sensor)
-    "sensor.option": {"option": LABEL, "adapter": OPTION_TYPES, "synthetic": BOOL, "chosen": BOOL, "fallback": BOOL},
+    "sensor.option": {"option": OPTION, "adapter": OPTION_TYPES, "synthetic": BOOL, "chosen": BOOL, "fallback": BOOL},
     # the node's answer to a settings command from the server (ADR-0010)
     "node.command": {"seq": NUM, "result": frozenset({"applied", "rejected"}),
                      "reason": frozenset({"invalid_setting", "unsupported", "expired", "failed"})},

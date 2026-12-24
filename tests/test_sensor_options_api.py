@@ -205,6 +205,22 @@ def test_zones_that_were_sent_before_a_choice_are_not_reverted_after_it(core, ap
     assert core.revert_blocker("porch", first) == "superseded" and core.revert_blocker("porch", seq) is None
 
 
+def test_zones_of_a_choice_that_the_node_left_by_itself_are_not_reverted(core, app):
+    report(core, "front")
+    a, zones = client(app, "admin"), {CAM: [{"name": "drive", "polygon": [[0, 0], [1, 0], [1, 1]]}]}
+    seq = core.queue_command("porch", {"zones": zones}, datetime.now(timezone.utc), "admin", previous={"zones": zones})
+    answer(core, seq)
+    assert sent(core) == [{"zones": zones, "zones_for": {CAM: "front"}}]
+    report(core, "installed", fallback="front")
+    assert not a.get("/api/commands").json()[0]["revertable"]
+    r = a.post("/api/nodes/porch/settings/revert", json={"seq": seq})
+    assert r.status_code == 409 and "something else now" in r.text and len(sent(core)) == 1
+    report(core, "front")
+    assert a.post("/api/nodes/porch/settings/revert", json={"seq": seq}).status_code == 200
+    assert sent(core)[-1] == {"zones": zones, "zones_for": {CAM: "front"}}
+    assert push(a, zones=zones, zones_for={CAM: "front"}).status_code == 422  # the server's own word
+
+
 def test_sign_out_everywhere_ends_every_session_of_the_account_and_no_other(core, app):
     here, there, other = client(app, "admin"), client(app, "admin"), client(app, "operator")
     assert here.post("/api/logout-everywhere").status_code == 200
