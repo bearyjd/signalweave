@@ -45,6 +45,12 @@ TABLES = {"events", "audit", "settings", "node_commands", "node_command_meta", "
 ADDED_LATER = {"attention_forgotten"}  # a core from before it may lack it; the next version to open the file adds it
 ACCOUNT_TABLES = {"users": ["name", "role", "salt", "hash"], "sessions": ["token_hash", "name", "expires"],
                   "failures": ["key", "at"]}
+# What a second step is (ADR-0034). An older version has none of these tables, and not the module either. This file is
+# also run in its image (server_upkeep.py), so nothing newer is imported: the numbers are those of secondstep.py.
+KEY_BYTES, RULES = 20, ("nobody", "admins", "everyone")
+STEP_TABLES = {"second_step": ["name", "secret", "since"], "used_codes": ["name", "step"],
+               "recovery_codes": ["name", "hash"], "sign_in_rules": ["key", "value"]}
+NOT_COPIED = ("sessions", "failures", "tokens", "token_days", "code_tries", "stepped", "second_step_started")
 SIDECARS = ("-wal", "-shm", "-journal")
 SCHEMA_VERSION = getattr(storage, "SCHEMA_VERSION", 1)  # code from before the marker is version 1 (ADR-0026)
 STAGING = ".sw-copy-"  # a killed run leaves one of these, with a copy of the data in it, for the next run to delete
@@ -95,7 +101,8 @@ def verify_db(db):
 
 
 def verify_accounts(db):
-    """(accounts, admins, digest of the accounts). Sessions and failed attempts are not part of it."""
+    """(accounts, admins, digest of the accounts and their second steps). Sessions and failed attempts are not part of
+    it."""
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise Refused("integrity check failed")
     for table, columns in ACCOUNT_TABLES.items():
@@ -108,19 +115,39 @@ def verify_accounts(db):
         if not (isinstance(name, str) and name and role in ROLES and isinstance(salt, bytes) and len(salt) == 16
                 and isinstance(digest, bytes) and len(digest) == 32):
             raise Refused("an account record is not usable")
-    return len(users), sum(u[1] == "admin" for u in users), hashlib.sha256(repr(users).encode()).hexdigest()
+    steps = second_steps(db)
+    said = repr(users) + (repr(steps) if any(steps) else "")
+    return len(users), sum(u[1] == "admin" for u in users), hashlib.sha256(said.encode()).hexdigest()
+
+
+def second_steps(db):
+    """The rows of STEP_TABLES, in an order of their own. Somebody whose key is not usable could not sign in."""
+    there = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    rows = []
+    for table, columns in STEP_TABLES.items():
+        if table not in there:
+            rows.append([])
+            continue
+        if [row[1] for row in db.execute(f"PRAGMA table_info({table})")] != columns:
+            raise Refused("not a complete accounts database")
+        rows.append(sorted(db.execute(f"SELECT * FROM {table}").fetchall(), key=repr))
+    keys, _, codes, rules = rows
+    if any(not isinstance(key, bytes) or len(key) != KEY_BYTES for _, key, _ in keys) or any(
+            not isinstance(code, str) or len(code) != 64 for _, code in codes) or any(
+            rule not in RULES for name, rule in rules if name == "second_step"):
+        raise Refused("a second step is not usable")
+    return rows
 
 
 def drop_sign_ins(db):
     """A copy must not bring back a session or an API token that was ended since, nor keep the addresses of failed
-    sign-ins."""
+    sign-ins. Second steps, recovery codes and the rule stay: a copy must not be a way in without them."""
     db.execute("PRAGMA temp_store=MEMORY")  # VACUUM's working copy
     db.execute("PRAGMA secure_delete=ON")
-    db.execute("DELETE FROM sessions")
-    db.execute("DELETE FROM failures")
-    for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tokens', 'token_days')"
-                               ).fetchall():  # an older version has neither
-        db.execute(f"DELETE FROM {table}")
+    there = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in NOT_COPIED:
+        if table in there:  # an older version has only the first two
+            db.execute(f"DELETE FROM {table}")
     db.commit()
     db.execute("VACUUM")  # and nothing deleted before the copy lingers in its free pages
 

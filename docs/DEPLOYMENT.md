@@ -34,12 +34,12 @@ name to the certificates (repeatable; the LAN address is always included); `--no
 - **Idempotent.** A second run changes no file (not even a time stamp) and shows no secret. It never replaces or rotates an existing
   secret, certificate, settings file or account. A half-finished run is completed: missing files are made, existing ones kept.
   Replacing is explicit: `--reissue-certs` (new broker and API certificates, same CA; the stack is restarted),
-  `--reset-admin` (a new admin password), and the old way for a node password (delete `<id>.password`, run again).
+  `--reset-admin` (a new admin password), `--reset-second-step` ([Lost phone](#lost-phone)), and the old way for a node password (delete `<id>.password`, run again).
 - **The first admin password** is 24 characters from the operating system's random source. It is handed to the API's account tool on its
   standard input (never a command line, so not in `ps`), stored only as the salted scrypt hash the API always uses, and printed once. If
   standard output is not a terminal (a pipe, a file, a log), no account is made and nothing is printed; run it again in a terminal. It
   is not in any container log or file. **Lost it?** `python3 scripts/signalweave_init.py --reset-admin` makes a new one and ends the
-  admin's sessions. Login limits and password rules are untouched. If the stack cannot be asked whether an admin exists, none is made.
+  admin's sessions. It keeps the admin's second step, and says so. Login limits and password rules are untouched. If the stack cannot be asked whether an admin exists, none is made.
 - **File permissions.** `secrets/` is mode 0700, `ca.key` and `clients.json` 0600. The other files in it (certificates, keys the
   broker and API read, node passwords) are world-readable *inside* that directory because rootless containers run as other user ids
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
@@ -376,7 +376,7 @@ nodes". A command that is not answered within an hour of being sent expires.
   next report (at most an hour) or restart the edge, then open the editor again. If the node's clock is or was wrong,
   correct it; then it takes two hours.
 - **Choose what a sensor is (experimental, ADR-0031):** if the node was installed with `--offer`, or an `[[option]]` block was
-  written for a sensor, Admin has a card "What a sensor is". A choice is only a name; a real sensor needs your password again.
+  written for a sensor, Admin has a card "What a sensor is". A choice is only a name; a real sensor needs your password again, and a code if you have a second step.
   In a container, write the blocks to the mounted `edge.toml` with `python -m signalweave_edge.firstrun offer`. Whatever is
   changed for that sensor on the node ends the choice. "An earlier change of this sensor waits for the node's answer": try again when
   that has a result; a node gets its changes one at a time and in order. After a long outage the answer comes only when the node has sent
@@ -483,11 +483,60 @@ never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands)
 and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric: a digest needs notification delivery,
 which is still an owner decision. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
 
+## A second step at sign-in (experimental)
+After the password the page asks for a code from an authenticator app on the phone (ADR-0034). How to use it is in the
+[handbook](OPERATOR-HANDBOOK.md#sign-in-with-a-second-step). Tested with codes made by the tests, **not with a real app or phone**.
+
+- **It is off** until somebody turns it on, and nobody has to have it. An install that does not use it works as before.
+- An admin can ask it of `admins` or `everyone` (Admin, **Sign-in**). Before you do: turn on your own, sign in with it once, have the recovery codes on paper, and
+  see that the server's clock is set by NTP (`timedatectl`). Password-only sessions of those concerned end at once.
+- The server's clock and the phone's may differ by about half a minute. Recovery codes do not depend on a clock.
+- 5 wrong codes in 5 minutes, or 20 in a day, stop the app's codes of that account for that time. A recovery code still works, and a new password set on the server ends it.
+- API tokens go on when a second step is turned on. Look through the list then, and revoke what you do not know.
+- The audit log has "Right password, and a code was asked for" with the account and the address: once a day for each address, at most 5 addresses. Your own sign-ins make it too. From an
+  address that you do not know, with no "Signed in" after it, it means that somebody has the password.
+  **No such record does not mean that nobody has it.** "Signed in" has no address, so compare the times. Behind a container port the address can be that of the gateway for everybody: then your
+  own sign-in can make the only record of the day.
+- While core cannot write its audit log, nobody can sign in, as before. No code is used up by trying.
+- It does not protect against a false page that passes the code on at once. Look at the address, and trust the CA certificate instead of clicking a warning away.
+
+### Lost phone
+From the easiest to the last resort. Nobody is locked out for good as long as somebody can use a shell on the server.
+
+1. **Two** recovery codes: one to sign in, one more for **Your sign-in**, **New recovery codes**. That gives eight, without the phone. Write them down, and use one of them for
+   **Change to another phone**. In this order, because a change that is not finished within 10 minutes, or whose window is closed, uses its code up.
+   With only one left, signing in alone leads nowhere: you are in, but new codes and another phone need a code. If you are signed in somewhere, use the last one there for **New recovery
+   codes**. Else go on with 2 or 3.
+2. Another admin: Admin, **Sign-in**, **Reset**. It ends the sessions of that account, so the lost phone is signed out too. API tokens that the account made go on
+   working: revoke them if whoever has the phone may have seen one. **Sign out everywhere** alone is not enough: the app on the lost phone still shows good codes.
+3. On the server, for the first admin: `python3 scripts/signalweave_init.py --reset-second-step`. For any account (the container's name may differ: `podman ps`):
+
+```sh
+podman exec signalweave_api_1 python -m signalweave_api.users second-steps            # who has one, and who must
+podman exec signalweave_api_1 python -m signalweave_api.users second-step-off NAME    # the password alone signs in again
+podman exec signalweave_api_1 python -m signalweave_api.users second-step-rule nobody # ask it of nobody
+```
+
+The last one is for a server whose clock is wrong and cannot be put right now, while the rule keeps out everybody who has none. The audit log gets a record of both, or the command says that it
+could not. If the disk is full, make room first: turning it off has to write too. If the command says that the accounts cannot be written, nothing was changed.
+
+A new password for an account that exists. It keeps the role, and it does **not** remove the second step:
+
+```sh
+podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME
+```
+
+**Somebody else turned on a second step for your account.** Whoever knows a password can do that while the account has none, also if nobody has to have one. You then cannot sign in, or are
+signed out. Do both, in this order: the new password above, then `second-step-off NAME` (or **Reset** by another admin), and turn on your own at once.
+
+**After a stolen backup or accounts file** a new password is not enough: the file has the keys of the apps. For everybody a new password, and **Change to another phone** or
+`second-step-off`.
+
 ## API tokens for your own tools (experimental)
 With a token a tool of yours reads from the API without an account (ADR-0033). It can only read. Tested with made-up data and `curl`-like requests, not
 with Home Assistant, Grafana or another real tool.
 
-An admin makes one on the Admin view, under **API tokens**, and enters the password again. The token is shown once.
+An admin makes one on the Admin view, under **API tokens**, and enters the password again, and a code if the account has a second step. The token is shown once.
 
 | Choice | Default | Meaning |
 |---|---|---|
@@ -917,11 +966,11 @@ directory that is left has no `backup.json`; `restore` refuses it and the next b
 | In the backup | Not in it |
 |---|---|
 | events, audit log, settings, zones pushed from the dashboard (`core.db`) | sign-in sessions (everyone signs in again), API tokens (make new ones) |
-| accounts (`auth.db`) | what waits in the broker (the nodes send it again) |
+| accounts, with the second steps at sign-in, hashes of the recovery codes and the rule (`auth.db`) | what waits in the broker (the nodes send it again) |
 | all of `secrets/`: CA key, certificates, node passwords, command keys | the spool, `edge.toml` and masks of the nodes |
 | `signalweave.env` | the image and the source tree |
 
-**It holds personal data and every key of the server.** Directories are 0700 and files 0600; nothing is encrypted. An existing
+**It holds personal data and every key of the server**, those of the authenticator apps too. Directories are 0700 and files 0600; nothing is encrypted. An existing
 backup is never written over.
 
 ### Restore
@@ -953,6 +1002,9 @@ A restore goes into a project, secrets directory and settings file that do not e
    port closed in the firewall until it is done (`SW_MQTT_PORT` in the settings file, 8883 if it is not there;
    `unset SW_MQTT_PORT` before you type a compose command, because a variable of the shell wins over the file). An edge in the same stack does not go through that port: start with `--profile server` instead of
    `full` until then.
+
+**Second steps** are those of the backup. Recovery codes that were used since are good again: everybody makes new ones (**Your sign-in**). Who changed the phone since needs a code of
+the old one, or [Lost phone](#lost-phone). A backup from before a second step was turned on has none: the password alone signs in, until it is turned on again.
 
 If a restore is interrupted, or the server does not get healthy, after the data was put in place, it ends with status 3. The restored
 volume, secrets and settings file stay; the output names them and gives the commands to start or to remove them. Before that point
@@ -1004,6 +1056,9 @@ A failed upgrade also puts back every settings and secret file that it changed, 
 upgrade made (it printed the command). It works the same way. Before a schema change this keeps everything; after one, the settings
 and pushed zones are those of the backup, and accounts stay as they are. Whether an edge is started with it follows the containers that
 are there; if the stack was taken down (`down`, without `-v`), it follows the backup.
+
+**A version from before the second step at sign-in does not know it: while it runs, the password alone signs in.** The command says so and names how many accounts have one.
+Nothing of it is lost. After the next upgrade it is on again, and sessions made in between without it end. If the accounts too are replaced by the backup's, it is as after a restore.
 
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
