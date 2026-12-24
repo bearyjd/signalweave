@@ -57,10 +57,14 @@ class SimVision(SimulatedAdapter):
         if day.isoformat() in self.config.get("anomaly_days", []):
             visits *= 4
         base = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-        for n in range(1, visits + 1):
+        taken = set()
+        for _ in range(visits):
             hour = self.rng.choices(range(24), weights=HOUR_WEIGHT)[0]
             t = base + timedelta(hours=hour, seconds=self.rng.randrange(3600))
-            tid = f"trk{day:%y%m%d}{n:05d}"  # with the day: after a restart it must not go on as a visit of yesterday
+            while t in taken:
+                t += timedelta(seconds=1)
+            taken.add(t)
+            tid = f"trk{t:%y%m%d%H%M%S}"  # its begin: a restart must not use the number for a visit at another time
             dwell = timedelta(minutes=self.rng.choice([3, 5, 10, 45, 120, 480]))
             meta = {"track_id": tid, "category": self.rng.choice(CATEGORIES),
                     "color": self.rng.choice(COLORS)}

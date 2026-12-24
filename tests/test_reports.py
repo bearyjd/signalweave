@@ -411,6 +411,18 @@ def test_a_visit_over_midnight_is_one_of_each_day_and_one_of_the_week(site, firs
     assert [told[r["period"]] for r in weeks if r["zone"] is None] == want
 
 
+def test_a_simulator_that_is_restarted_uses_no_number_for_a_visit_at_another_time():
+    """Else two visits of one day of UTC are taken for one that goes on past a local midnight."""
+    begins, day = {}, datetime(2026, 12, 1, tzinfo=UTC)
+    for start in (day - H, day + 23 * H):
+        cam = SimVision("cam", "n", {"visits_per_day": 1000})
+        for when in (start, day + 24 * H - timedelta(seconds=1)):
+            for e in cam.poll(when):
+                if e.event_type == "vision.vehicle.entered":
+                    begins.setdefault(e.metadata["track_id"], set()).add(e.timestamp)
+    assert len(begins) > 2000 and all(len(times) == 1 for times in begins.values())
+
+
 def test_visits_of_a_simulator_that_was_restarted_do_not_run_together_in_the_week():
     events, monday = [], datetime(2026, 11, 30, tzinfo=UTC)
     for n in (1, 2):  # Tuesday and Wednesday, each with a simulator that has just started
