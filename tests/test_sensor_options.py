@@ -815,8 +815,8 @@ def test_an_off_that_was_lost_while_the_node_was_away_is_carried_out_although_a_
     rig.t.commands += sent
     deliver(core, rig, rig.tick())
     assert {"porch-cam", "porch-gps"} == rig.node.disabled and not rig.node.remote_refused
-    assert [(c["state"], c["actor"]) for c in core.commands()] == [
-        ("applied", actor), ("applied", "ann"), ("superseded", actor)]
+    assert [(c["result"], c["actor"], c["settings"]) for c in core.commands()] == [
+        ("applied", "ann", GPS_OFF), ("applied", actor, OFF), ("replaced", actor, OFF)]  # by when they were given
     core.queue_command("porch", {"options": {"porch-cam": "front"}, "real": ["porch-cam"]}, rig.now, "ann")
     rig.t.commands += publish(core, tmp_path, rig.now)
     rig.tick()
@@ -834,7 +834,7 @@ def test_an_off_that_was_overtaken_by_another_off_is_sent_again_with_a_new_numbe
     rig.t.commands += publish(core, tmp_path, rig.now)
     deliver(core, rig, rig.tick())
     assert rig.node.disabled == {"porch-cam", "porch-gps"} and not rig.node.remote_refused
-    assert {c["state"] for c in core.commands()} == {"applied", "superseded"} and core.verify_audit()
+    assert {c["result"] for c in core.commands()} == {"applied", "replaced"} and core.verify_audit()
 
 
 # -- an "off" never waits --------------------------------------------------------------------------------
@@ -881,7 +881,7 @@ def test_an_off_is_sent_at_once_and_what_waits_can_neither_overtake_nor_undo_it(
     assert [(c["settings"], c["state"], c["actor"], c["result"]) for c in got[:2]] == [
         ({"adapters": {"porch-wx": {"enabled": True}}}, "pending", "ann", "no_answer"),  # what is left of the first
         (OFF, "pending", "eve", "no_answer")]
-    assert {(c["state"], c["result"]) for c in got[2:]} == {("superseded", "replaced")} and len(got) == 7
+    assert {(c["state"], c["result"]) for c in got[2:]} == {("expired", "replaced")} and len(got) == 7
     assert core.replaced_by("porch", got[0]["seq"])[1] == {"adapters": {"porch-wx": {"enabled": False}}}
     rig.t.commands += [raw, *old]
     deliver(core, rig, rig.tick())
@@ -890,7 +890,7 @@ def test_an_off_is_sent_at_once_and_what_waits_can_neither_overtake_nor_undo_it(
     deliver(core, rig, rig.tick())
     assert rig.node.disabled == {"porch-cam"} and core.commands()[0]["state"] == "applied"
     log = core.audit_log()
-    assert [d["seq"] for _, k, d in log if k == "node.command.result" and d["result"] == "superseded"][0] == first
+    assert [d["seq"] for _, k, d in log if k == "node.command.result" and d["reason"] == "replaced"][-1] == first
     assert [d["again"] for _, k, d in log if "again" in d] == [first] and core.verify_audit()
 
 
@@ -962,10 +962,10 @@ def test_what_an_off_moves_behind_it_keeps_the_time_that_it_had(tmp_path):
     left = {json.dumps(c["settings"]): c for c in core.commands() if c["state"] == "pending"}
     a, b = left[json.dumps(on[0])], left[json.dumps(on[1])]
     assert (a["seq"], b["seq"]) == (off + 1, off + 2)
-    assert parse_ts(a["expires"]) == T0 + hour and parse_ts(b["expires"]) == later + 2 * hour
+    assert parse_ts(a["expires"]) == T0 + hour and parse_ts(b["expires"]) == T0 + 2 * hour
     late = later + 3 * hour  # nothing was closed yet: core was not running
     core.queue_command("porch", OFF, late, "ann")
-    assert [c["state"] for c in core.commands()] == ["pending"] + ["expired"] * 3 + ["superseded"] * 2
+    assert sorted(c["result"] for c in core.commands()) == ["no_answer"] + ["replaced"] * 2 + ["timed_out"] * 3
 
 
 def test_an_off_that_could_not_be_published_is_sent_again_after_a_later_one_was_answered(tmp_path):
@@ -989,7 +989,7 @@ def test_a_consent_stop_that_another_off_displaced_is_followed_and_not_sent_twic
     assert ps._stop_command(core, "porch", "porch-cam", stop) == (by_hand, "pending", "ann")
     with core.db:
         ps._cancel_stop(core, "porch", "porch-cam", {"seq": stop}, T0)  # renewed: the person's own "off" stays
-    assert {c["state"] for c in core.commands() if c["settings"] == OFF} == {"pending", "superseded"}
+    assert {c["result"] for c in core.commands() if c["settings"] == OFF} == {"no_answer", "replaced"}
 
 
 # -- core's own guess, and the node's word ----------------------------------------------------------------

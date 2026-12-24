@@ -359,7 +359,7 @@ def test_switching_a_sensor(installer, monkeypatch):
     assert got["text"] == "wx is removed. The node runs again without it." and got["works"]
     assert "sim-weather" not in (root / "edge.toml").read_text() and calls
     kept = (root / "edge.toml").read_bytes()
-    for words, why in ((["use", "nose", "gpsd"], "no sensor 'nose'"), (["use", "gps"], "say: sensor"), ([], "say:")):
+    for words, why in ((["use", "nose", "gpsd"], "no sensor of that"), (["use", "gps"], "say: sensor"), ([], "say:")):
         args.words = words
         with pytest.raises(ValueError, match=why):
             pi.install(args)
@@ -561,14 +561,14 @@ def test_a_sensor_change_that_was_cut_off(installer, monkeypatch):
     pi.install(args)
     (root / pi.STARTED).write_bytes(b"\xff\xfe")  # as if killed before the restart, and not even text
     calls.clear()
-    with pytest.raises(ValueError, match="no sensor 'wx'.*run the install command again"):
+    with pytest.raises(ValueError, match="no sensor of that name.*run the install command again"):
         pi.install(args)
     assert not calls  # said, never guessed at
     calls.clear()
-    with pytest.raises(ValueError, match="no sensor 'wx'"):
+    with pytest.raises(ValueError, match="no sensor of that name"):
         pi.install(args)
     args.words = ["remove", "typo"]
-    with pytest.raises(ValueError, match="no sensor 'typo'"):
+    with pytest.raises(ValueError, match="no sensor of that name"):
         pi.install(args)
     assert not calls
     args.words = ["use", "sdr", "sdr"]

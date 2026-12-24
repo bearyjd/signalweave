@@ -15,7 +15,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import NAME, ZONE, redact
 from signalweave_sdk import seconds_since
 
-from .service import DEFAULT_RETENTION, OPERATING_TYPES, TooManyCommands, sort_key
+from .service import DEFAULT_RETENTION, OPERATING_TYPES, REPLACED, STOP_ACTOR, TooManyCommands, sort_key
 
 # A closed list of levels, each a concrete set of retention days. None is longer than the standard one by more than
 # the sweep already allows per category, and none keeps very short-lived data past a day.
@@ -248,7 +248,7 @@ def _cancel_stop(c, node: str, sensor: str, record: dict, now: datetime) -> None
     applied; that leaves the sensor off, which an admin switches on with the ordinary adapter switch (the same as
     after any stop)."""
     row = _stop_command(c, node, sensor, record.get("seq"))
-    if row and row[2] == "consent-expiry":  # not a later "off" of a person that took its place
+    if row and row[2] == STOP_ACTOR:  # not a later "off" of a person that took its place
         c._close_command(node, row[0], "expired", None, now, in_txn=True)
 
 
@@ -257,10 +257,11 @@ def _stop_command(c, node: str, sensor: str, seq: int | None) -> tuple[int, str,
     then the next one that switches the sensor off (`CoreService.queue_command`)."""
     if seq is None:
         return None
-    for found, state, actor, raw in c.db.execute("SELECT seq, state, actor, settings FROM node_commands WHERE "
-                                                 "node_id=? AND seq>=? ORDER BY seq", (node, seq)).fetchall():
+    for found, state, actor, raw, reason in c.db.execute(
+            "SELECT seq, state, actor, settings, reason FROM node_commands WHERE node_id=? AND seq>=? ORDER BY seq",
+            (node, seq)).fetchall():
         change = json.loads(raw).get("adapters", {}).get(sensor)
-        if state != "superseded" and (found == seq or change == {"enabled": False}):
+        if (state, reason) != ("expired", REPLACED) and (found == seq or change == {"enabled": False}):
             return found, state, actor
     return None
 
@@ -326,7 +327,7 @@ def consent_sweep(c, now: datetime) -> int:
             continue
         else:  # never queued, or the last command failed, was refused or ran out: try again, not in a tight loop
             try:
-                r["seq"] = c.queue_command(node, {"adapters": {sensor: {"enabled": False}}}, now, "consent-expiry")
+                r["seq"] = c.queue_command(node, {"adapters": {sensor: {"enabled": False}}}, now, STOP_ACTOR)
                 r["queued_at"] = format_ts(now)
                 r["attempts"] = r.get("attempts", 0) + 1
                 changed, queued = True, queued + 1

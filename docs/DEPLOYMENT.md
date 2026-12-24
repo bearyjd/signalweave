@@ -340,7 +340,7 @@ a command signed with a per-node key (`secrets/commands/<node>.key`, made by `sc
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
 nodes". A command that is not answered within an hour of being sent expires.
 - **Switching a sensor off does not wait** for earlier changes. An earlier change of the same sensor that has no answer yet is marked
-  "Replaced" and not carried out any more; what it said about other sensors follows as a new change. Send it again if you still want it.
+  "Replaced" and not carried out any more; what it said about other sensors follows as a new row with the time of the old one, and is good for no longer. Send it again if you still want it.
 - **A change is "too large"** when it holds more zones than a node reads at once (16 KB): send them one camera at a time.
 - **Result per node, and revert (ADR-0020):** Admin shows each node's newest change as Applied, Refused by the
   node (with its reason), No answer yet, Timed out, or Replaced. An admin can press Revert on a change the node applied: that

@@ -1032,6 +1032,9 @@
 - [ ] An "off" that names several sensors is refused as a whole if the node no longer has one of them, and the older "off" it replaced is closed. The dashboard
   sends one sensor at a time, so this needs a script that uses the API.
 - [ ] Not limited: how many "off" commands an admin session may queue in a row. Each replaces the one before, but leaves a row and audit records.
+- [ ] "Last settings change" of a node can show what is left of an older change, with its old time, when a later "off" went ahead of it.
+- [ ] After going back to the version before (3ed3fdc), its list shows a replaced change as timed out, and Revert of a choice answers with an
+  error (500) and changes nothing: that version does not know choices.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
 - [ ] Not built: versions of a node chosen from the dashboard, and the server's own updates (ROADMAP.md, item 3).

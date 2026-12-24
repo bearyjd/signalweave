@@ -128,9 +128,10 @@ TARGETS: dict[str, Target] = {
                             ("_choices", "_zones_of", "running", "zones_of", "set_zones")),
     "options_core": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_sensor_options.py", "tests/test_sensor_options_api.py",
-                            "tests/test_push_results.py"),
+                            "tests/test_push_results.py", "tests/test_settings_model.py"),
                            ("sensor_options", "replaced_by", "real_choices", "_waiting", "due_commands", "became_real",
-                            "_what_is_left", "_queue_again", "_waiting_rows", "mark_published", "_command_result")),
+                            "_what_is_left", "_settled", "_switched_off", "_put_in_order", "mark_published",
+                            "_command_result")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
 }
 
@@ -145,7 +146,7 @@ EQUIVALENT: dict[str, str] = {
         "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
     "options_core:CoreService._command_result:swap:self.storage.begin_write('audit')#1":
         "the order of two locks and a read that follows them, in one transaction",
-    "options_core:CoreService._queue_again:cmp:expires <= sort_key(format_ts(now))#1":
+    "options_core:CoreService._put_in_order:cmp:expires <= sort_key(format_ts(now))#1":
         "only at the very instant of the expiry; `due_commands` closes it then in any case",
     "privacy_surface:_stop_command:guard:if seq is None:     return None#1":
         "seq >= NULL finds no row, so the answer is None as well",

@@ -124,14 +124,14 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
     Settings of the old block are dropped, because they belonged to another adapter type. A camera's zones and privacy
     masks are kept, and so is a GPS's `position`: nobody would miss them until it was too late."""
     if kind not in _registry():
-        raise FirstRunError(f"unknown adapter type {kind!r}; known: {', '.join(sorted(_registry()))}")
+        raise FirstRunError(f"unknown adapter type; known: {', '.join(sorted(_registry()))}")
     if kind == "isolated":
         raise FirstRunError("plugins need a manifest and grants: write that block by hand (docs/PLUGIN-SDK.md)")
     head, chunks = _split(text)
     found = [i for i, c in enumerate(chunks) if _id(c) == sensor_id]
     if not found:
         have = ", ".join(str(_id(c)) for c in chunks) or "none"
-        raise FirstRunError(f"no sensor {sensor_id!r}; the file has: {have}")
+        raise FirstRunError(f"no sensor of that name; the file has: {have}")
     old = chunks[found[0]]
     # a table after the adapter ([privacy], ...) is not part of it: the last block runs to the end of the file
     m = re.search(AFTER, old)
@@ -160,7 +160,7 @@ def drop(text: str, sensor_id: str) -> str:
     found = [i for i, c in enumerate(chunks) if _id(c) == sensor_id]
     if not found:
         have = ", ".join(str(_id(c)) for c in chunks) or "none"
-        raise FirstRunError(f"no sensor {sensor_id!r}; the file has: {have}")
+        raise FirstRunError(f"no sensor of that name; the file has: {have}")
     old = chunks[found[0]]
     m = re.search(AFTER, old)
     chunks[found[0]] = old[m.start():] if m else ""

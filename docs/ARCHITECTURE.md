@@ -142,12 +142,22 @@ Otherwise a node that was away could get a later command first and refuse the ea
 commands of a node wait.
 
 **An "off" never waits.** A command that only switches sensors off, also the stop of a consent that ended, is published at
-core's next look (every 10 s) and is never one too many. In the same transaction its sensors are taken out of every older
-command that still waits: those are closed as `superseded` ("Replaced" on the page), and what is left of them is queued
-again behind the "off" under a new number, with an audit record that names the old one (`again`). The node refuses the old
-numbers from then on, so a late copy cannot undo it. If the node answers a later "off" and not an earlier one, the earlier
-one was lost, and is queued again in the same way. Core refuses to queue or publish a command that is over 16 KB when
+core's next look (every 10 s) and is never one too many. In the same transaction the waiting commands of the node are put in
+order (`_put_in_order`):
+- What a later command switches off is taken out of every older one, before anything is numbered again. So what is left of a
+  mixed command as an "off" cannot go ahead of an older "on" that would then undo it. An older "off" stays, unless a person's
+  "off" follows: a mixed command may be refused, and the stop of a consent is withdrawn when the consent is renewed.
+- What is left gets new numbers behind the "off", in the order in which it was given, and an audit record that names the old one
+  (`again`). When a command was given and until when it is good do not change, however often this happens.
+- The old rows are closed as `expired` with the reason `replaced` ("Replaced" on the page). It is no state of its own because the
+  released version cannot show one it does not know, and somebody may have to go back to it.
+
+The node refuses the old numbers from then on, so a late copy cannot undo the "off". The same is done when the node answers a later
+command and not an earlier one (that one was lost), then also without what a later applied command changed. This also
+settles the waiting rows of the version before, which took nothing out of them. A rule without new numbers would need a node that takes
+commands out of order, which the released one does not. Core refuses to queue or publish a command that is over 16 KB when
 signed (`too_large`): a node drops such a message unread, and what waits behind it would wait for nothing.
+`tests/test_settings_model.py` runs random orders against a real core and node.
 
 **The answer can be late.** The node's answer leaves with its stored events, in order. After a long outage it comes when
 those have been sent (a review of this change found 302 s for 20,000 events; not tried on a Pi), and until then any other change
@@ -1422,7 +1432,7 @@ as before). What a person offers is therefore the limit: offer a camera only whe
   of the same sensor.
 - *In order.* A choice is refused (409) while the sensor is being switched on or off, and new zones while a choice waits, or they
   would be saved for another camera. Core sends a node one command at a time, except that an "off" goes past all that waits and ends
-  a waiting choice of the same sensor (ADR-0010).
+  a waiting choice of the same sensor (ADR-0010). A choice that was not sent within its time is not started later, also when an "off" went ahead of it.
   The node sends its answer after the new list, description and zones.
 - *The node decides.* It takes only what it offers. A type outside the closed list, a plugin, the sensor of enrolled
   devices or another kind of sensor cannot be an option. If one block of a sensor cannot be used, nothing is offered for that sensor;

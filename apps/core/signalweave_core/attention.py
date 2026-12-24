@@ -229,6 +229,7 @@ WITNESS_KEY = "attention_witness"  # row of `settings`: issue id -> what had arr
 SILENCE = frozenset({"node_offline", "no_data", "ingest_silent"})  # derived from silence: only a report ends them
 NEEDS_REPORT = SILENCE | {"node_conflict"}  # (rule 2) the causes `_plan` never moves towards clearing by absence
 
+CLOSED = "state!='pending' AND COALESCE(reason, '')!='replaced'"  # a replaced command was not the node's to answer
 # The fix step of a push_refused item by the reason the command was refused (node.command reasons and core's own).
 # A reason that is not here, or none (a command that ran out of time with remote settings off), gets TEXT's step.
 PUSH_FIX: dict[str, str] = {
@@ -555,9 +556,9 @@ class Attention:
                 "SELECT id, at FROM audit WHERE kind='defer.future_timestamp' ORDER BY id DESC LIMIT 200"):
             keep(f"audit:{rid}", at)
         for node, seq, issued in self.db.execute(
-                "SELECT node_id, seq, issued FROM node_commands c WHERE state NOT IN ('pending', 'superseded') "
+                f"SELECT node_id, seq, issued FROM node_commands c WHERE {CLOSED} "
                 "AND seq=(SELECT MAX(seq) FROM node_commands WHERE node_id=c.node_id "
-                "AND state NOT IN ('pending', 'superseded'))"):
+                f"AND {CLOSED})"):
             keep(f"cmd:{node}:{seq}", issued)
         if new != old:
             with self.db:
@@ -815,8 +816,8 @@ class Attention:
 
     def _push_conditions(self, node: str, meta: dict, now: datetime) -> list[Condition]:
         # the newest command is the highest `seq` (it rises with every command), not the latest `issued`
-        row = self.db.execute("SELECT state, seq FROM node_commands WHERE node_id=? AND state NOT IN "
-                              "('pending', 'superseded') ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
+        row = self.db.execute(f"SELECT state, seq FROM node_commands WHERE node_id=? AND {CLOSED} "
+                              "ORDER BY seq DESC LIMIT 1", (node,)).fetchone()
         if not row:
             return []
         state, stamp = row[0], self._stamps().get(f"cmd:{node}:{row[1]}")
