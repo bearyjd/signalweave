@@ -1,0 +1,214 @@
+"""Switching the version of a node (ADR-0037) with the whole installer: real files, a real process that is killed, and a
+stand-in for systemctl on the PATH. The steps themselves: tests/test_node_switch.py."""
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import pi_install as pi
+from signalweave_edge.software import Software
+
+OLD, NEW, THIRD = "src-0000000000aa", "src-0000000000bb", "src-0000000000cc"
+UNIT = ".config/systemd/user/signalweave-switch-porch.service"
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """`pi_install.py install` for a node, with a stand-in for systemctl on the PATH that can kill who calls it."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home, keys, tools = tmp_path / ".local/share/signalweave/porch", tmp_path / "keys", tmp_path / "bin"
+    keys.mkdir(), tools.mkdir()
+    subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                    "-subj", "/CN=fixture", "-keyout", keys / "ca.key", "-out", keys / "ca.crt"],
+                   check=True, capture_output=True)
+    (keys / "porch.password").write_text("test-only")
+    (keys / "porch.key").write_text("k" * 64)
+    (tools / "systemctl").write_text(f"""#!{sys.executable} -I
+import os, signal, sqlite3, sys
+from pathlib import Path
+root, here, args = Path({str(home)!r}), Path({str(tmp_path)!r}), sys.argv[2:]
+log = here / "log"
+log.write_text((log.read_text() if log.exists() else "") + " ".join(args) + "\\n")
+running = here / "running"
+if args[0] in ("stop", "restart") or args[:2] == ["disable", "--now"] and "edge" in args[2]:
+    running.unlink(missing_ok=True)
+if args[0] in ("start", "restart"):
+    now = os.readlink(root / "current")[9:]
+    running.write_text(now)
+    if now not in os.environ.get("BAD", "none"):
+        db = sqlite3.connect(root / "spool.db")
+        db.execute("CREATE TABLE IF NOT EXISTS spool(seq INTEGER PRIMARY KEY AUTOINCREMENT, sent INTEGER, "
+                   "published_at REAL, outcome TEXT)")
+        db.execute("INSERT INTO spool(sent, outcome) VALUES (1, 'accepted')")
+        db.commit()
+    else:
+        running.unlink()
+if args[0] == "is-active":
+    print("active" if running.exists() else "activating")
+kill = here / "kill"
+if kill.exists():
+    left = int(kill.read_text()) - 1
+    kill.write_text(str(left))
+    if left == 0:
+        os.kill(os.getppid(), signal.SIGKILL)
+sys.exit(0 if args[0] != "is-active" or running.exists() else 3)
+""")
+    (tools / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    monkeypatch.setattr(pi, "probe", lambda: {"linger": True})
+    monkeypatch.setattr(pi, "log_lines", lambda *a, **k: "")
+    monkeypatch.setattr(pi.time, "sleep", lambda s: None)
+
+    def install(*words, release=OLD):
+        args = pi.parser().parse_intermixed_args([
+            *(words if words and not words[0].startswith("-") else ("install", *words)), "--node", "porch",
+            "--credentials", str(keys), "--release", release, "--python", sys.executable, "--broker", "localhost",
+            "--no-check", "--no-wait"])
+        return pi.install(args)
+    return tmp_path, home, install
+
+
+def switcher(tmp_path, home, **env):
+    """What the second unit runs."""
+    return subprocess.run([sys.executable, "-I", str(home / "switcher.py"), "switch", "--node", "porch"],
+                          env={**os.environ, **env}, capture_output=True, text=True, timeout=300)
+
+
+def test_an_install_without_the_flag_is_as_before(installed):
+    tmp, home, install = installed
+    install()
+    install("--stage-only", release=NEW)
+    assert not (tmp / UNIT).exists() and not any((home / n).exists() for n in ("updates", "staged", "switcher.py"))
+    assert "SW_UPDATES_DIR" not in pi.runtime(home, OLD, "porch")[1]
+    unit = (tmp / ".config/systemd/user/signalweave-edge-porch.service").read_text()
+    assert unit == pi.unit("porch") and "switch" not in unit
+    status = pi.status(home, "porch", "x")
+    assert status["remote_updates"] is False and "versions" not in pi.describe(status)
+    assert install("--stage-only", release=NEW) == {"staged": NEW, "active": OLD}
+
+
+def test_the_main_unit_is_byte_for_byte_the_one_that_is_installed_today():
+    import hashlib
+    assert hashlib.sha256(pi.unit("porch").encode()).hexdigest() == UNIT_TODAY
+
+
+UNIT_TODAY = "db5e39da90d3c7b7e82ebe9211130bf09ddedfd9c0725a83408208f0b1496daf"
+
+
+def test_prepare_switch_go_back_and_turn_it_off(installed):
+    tmp, home, install = installed
+    install("--remote-updates")
+    assert (tmp / UNIT).read_text() == pi.switch_unit("porch") and "enable signalweave-switch-porch" in (
+        tmp / "log").read_text()
+    assert pi.runtime(home, OLD, "porch")[1]["SW_UPDATES_DIR"] == str(home)
+    got = install("--stage-only", release=NEW)
+    assert got["choose"] is True and "Admin, Versions" in pi.said("install", got)
+    assert install("--stage-only", release="mine")["choose"] is False
+    install("--stage-only", release=NEW)
+    said = Software(home, "porch", active=OLD, start=lambda n: True)
+    assert said.report()["staged"] == NEW
+    assert said.ask({"from": OLD, "to": NEW}, 5) is None
+    assert "not finished yet" in pi.describe(pi.status(home, "porch", "x"))
+    done = switcher(tmp, home)
+    assert done.returncode == 0 and "done" in done.stdout, done.stderr
+    assert [pi.selected(home, slot) for slot in ("current", "previous", "staged")] == [NEW, OLD, None]
+    status = pi.describe(pi.status(home, "porch", "x"))
+    assert f"to {NEW}, done" in status and "can be switched from the dashboard" in status
+    # a version with a fault: the installer of the one that works brings that one back
+    install("--stage-only", release=THIRD)
+    assert Software(home, "porch", active=NEW).ask({"from": NEW, "to": THIRD}, 6) is None
+    assert switcher(tmp, home, BAD=THIRD).returncode == 0
+    assert pi.selected(home, "current") == NEW and "it did not start" in pi.describe(pi.status(home, "porch", "x"))
+    assert switcher(tmp, home).stdout == "There is no switch to finish.\n"
+    # a person's own command ends the story of the last switch, and no version that is prepared is deleted
+    install(release="src-0000000000dd")
+    install(release="src-0000000000ee")
+    assert (home / "releases" / THIRD).is_dir() and not (home / "releases" / OLD).exists()
+    assert pi.journal(home) is None
+    install("--no-remote-updates", release="src-0000000000ee")
+    assert not (tmp / UNIT).exists() and not any((home / n).is_symlink() or (home / n).exists() for n in (
+        "updates", "staged", "switch.json", "switcher.py"))
+    assert "SW_UPDATES_DIR" not in pi.runtime(home, "src-0000000000ee", "porch")[1]
+
+
+@pytest.mark.parametrize("at", [1, 2, 3])
+def test_a_real_kill_during_a_real_switch(installed, at):
+    tmp, home, install = installed
+    install("--remote-updates")
+    install("--stage-only", release=NEW)
+    assert Software(home, "porch", active=OLD).ask({"from": OLD, "to": NEW}, 5) is None
+    (tmp / "kill").write_text(str(at))
+    assert switcher(tmp, home, BAD=NEW if at == 3 else "none").returncode == -signal.SIGKILL
+    assert pi.selected(home, "current") in (OLD, NEW)
+    assert switcher(tmp, home, BAD=NEW if at == 3 else "none").returncode == 0
+    assert pi.journal(home)["state"] == ("went_back" if at == 3 else "done")
+    assert (tmp / "running").read_text() == pi.selected(home, "current") == (OLD if at == 3 else NEW)
+
+
+def test_an_install_that_fails_takes_the_second_unit_back(installed, monkeypatch):
+    tmp, home, install = installed
+    install()
+
+    def fails(service):
+        raise subprocess.CalledProcessError(1, "systemctl")
+    monkeypatch.setattr(pi, "restart", fails)
+    with pytest.raises(subprocess.CalledProcessError):
+        install("--remote-updates")
+    assert not (tmp / UNIT).exists() and not (home / "updates").exists()
+
+
+def test_what_the_flag_needs_and_a_unit_of_somebody_else(installed):
+    tmp, home, install = installed
+    (tmp / "keys/porch.key").unlink()
+    with pytest.raises(ValueError, match="--remote-updates needs --remote-settings"):
+        install("--remote-updates")
+    install()
+    (tmp / "keys/porch.key").write_text("k" * 64)
+    for flag in ("--remote-updates", "--no-remote-updates"):
+        with pytest.raises(ValueError, match="cannot be combined with --stage-only"):
+            install(flag, "--stage-only", release=NEW)
+    (tmp / UNIT).write_text("mine")
+    with pytest.raises(ValueError, match="existing switch unit"):
+        install("--remote-updates")
+    install(release=NEW)
+
+
+def test_remove_takes_the_second_unit_away_too(installed):
+    tmp, home, install = installed
+    install("--remote-updates")
+    install("remove", "--discard")
+    assert not home.exists() and not (tmp / UNIT).exists()
+    assert "disable --now signalweave-switch-porch.service" in (tmp / "log").read_text()
+
+
+def test_preparing_on_several_nodes(monkeypatch, tmp_path, capsys):
+    import pi_deploy
+    ran = []
+    monkeypatch.setattr(pi_deploy, "on_the_pi", lambda host, sent, given: ran.append((host, given)) or (
+        1 if "yard" in host else 0))
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    for name in ("ca.crt", "porch.password", "garden.password", "yard.password"):
+        (keys / name).write_text("x")
+    common = ["--host", "u@pi", "--node", "porch", "--broker", "10.0.0.5", "--credentials", str(keys)]
+
+    def run(*words):
+        ran.clear()
+        return pi_deploy.run(pi_deploy.parser().parse_intermixed_args([*common, *words]))
+    assert run("--stage-only", "--also", "yard=u@yard", "--also", "nobody=u@x", "--also", "garden=u@garden") == 1
+    assert [(host, given[2]) for host, given in ran] == [("u@pi", "porch"), ("u@yard", "yard"), ("u@garden", "garden")]
+    assert len({given[given.index("--release") + 1] for _, given in ran}) == 1  # the same version everywhere
+    assert "Not done for nobody" in capsys.readouterr().err
+    assert run("--stage-only", "--also", "garden=u@garden") == 0
+    for words in (("--also", "garden=u@garden"), ("--stage-only", "--also", "u@garden"),
+                  ("--stage-only", "--also", "../x=u@garden")):
+        with pytest.raises(ValueError):
+            run(*words)
+        assert not ran
+    assert run("--remote-updates") == 0 and "--remote-updates" in ran[0][1]
+    assert run("--no-remote-updates") == 0 and "--no-remote-updates" in ran[0][1]
+    assert run() == 0 and not any("remote-updates" in word for word in ran[0][1])
