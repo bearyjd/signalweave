@@ -163,10 +163,11 @@ TARGETS: dict[str, Target] = {
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
                           ("tests/test_view_frozen.py", "tests/test_view_checks.py"),
                           ("_new_frozen", "_look", "_new_view", "_view_report", "_look_broke")),
-    "view_advisories": Target("apps/core/signalweave_core/advisories.py", ("tests/test_view_notes.py",),
+    "view_advisories": Target("apps/core/signalweave_core/advisories.py",
+                              ("tests/test_view_notes.py", "tests/test_view_swap.py"),
                               ("views", "for_viewer")),
     "view_coverage": Target("apps/core/signalweave_core/coverage.py",
-                            ("tests/test_view_notes.py", "tests/test_coverage.py"),
+                            ("tests/test_view_notes.py", "tests/test_view_swap.py", "tests/test_coverage.py"),
                             ("_notes", "_views", "_noted", "_begun", "_views_taken", "notes_in",
                              "_hour_end", "_whole_hours")),
 }
@@ -186,6 +187,12 @@ EQUIVALENT: dict[str, str] = {
         "reads a period without length, in which there is no note",
     "view_coverage:_whole_hours.widened:cmp:f[2] < f[3]#1":
         "a note without length is left out by `Spans` as well",
+    "view_coverage:_Reader._views:cmp:s.history is None#1":
+        "part of a name under which the answer is kept: either way it differs with and without a history",
+    "view_coverage:_Reader._begun:guard:if all((r.view not in NOTED for r in views)):     return []#1":
+        "saves reading the starts where nothing is noted that they could end",
+    "view_coverage:_Reader._views_taken:cmp:r.view != SWAPPED#1":
+        "a camera that was just chosen says nothing but `learning` at that moment",
     "view:View.sample:cmp:self._blind.ended > self.said[1]#1":
         "it cannot end at the look at which it is first told, because that takes 120 looks",
     "view_camera:CameraAdapter._view_report:swap:tell.append((0.0, view, clock - since, learned))#1":

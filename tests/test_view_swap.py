@@ -151,7 +151,7 @@ def test_a_block_ends_with_the_camera_of_which_it_was_said(rig, to):
     rig.minutes(HERE, 20)
     assert set(rig.said()[n:]) == ({"learning", "ok"} if to == "front" else set())
     (note,) = rig.notes()
-    assert note.what == "blocked" and note.end <= rig.at + timedelta(seconds=1), (note.end, rig.at)
+    assert note.what == "blocked" and rig.at - timedelta(minutes=6) <= note.end <= rig.at, (note.end, rig.at)
     assert rig.advised() == []
     rig.choose("installed")
     assert rig.advised() == [], "back again, it has said nothing yet"
@@ -203,6 +203,17 @@ def test_the_advisory_goes_by_the_choice_at_the_time_of_the_report(site):
     assert not advisories.views(site.core, set(), set(), at(24))
     say(site, 23.7, "blocked", 0)
     assert [a["cause"] for a in advisories.views(site.core, set(), set(), at(24))] == ["view_blocked"]
+
+
+def test_the_choice_alone_ends_the_note_if_the_report_of_the_start_was_lost(site):
+    site.beats(0, 8)
+    for h, name in ((0, "front"), (5, "installed")):  # in the order in which they come
+        site.describe(h, "Drive")
+        offered(site, h, name)
+        site.look(h + 0.1)
+    say(site, 4.8, "blocked", 30)
+    (note,) = site.ask(0, 8).notes
+    assert (note.what, note.start, note.end) == ("blocked", at(4.3), at(5))
 
 
 def test_an_hourly_list_that_says_the_same_changes_no_advisory(site):

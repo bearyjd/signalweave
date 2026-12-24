@@ -550,7 +550,7 @@ def test_a_note_ends_where_the_camera_was_started_again(site):
     site.beats(3.1, 5, started=True)
     site.look(5)
     whole = notes(site.ask(0, 5).as_json())
-    assert [n[0][0] for n in whole] == [stamp(2.4)] and whole[0][0][1] <= stamp(3.1)
+    assert [n[0] for n in whole] == [span(2.4, 3)], "until it was last heard"
     assert not site.ask(3.5, 5).notes, "also if it was started before the time asked for"
 
 
