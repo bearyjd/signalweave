@@ -21,7 +21,8 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **Roles.** A viewer has no Admin view. An operator sees storage, nodes, sensors and retention there without the controls. Shell commands are shown to admins only.
 - **Radio.** "Busy" is the part of the band's frequencies that were above the noise in one reading. It is not a share of time.
 - **Was anybody watching?** (experimental) *Watched* means that no gap of over 15 minutes is known. It does not say that the picture was usable: a
-  covered or frozen camera still reports. *Not watched* means that a camera had a fault, was off, restarted or was silent; the real number may be
+  covered or frozen camera still reports. With the camera's view checks on, a note says when its view looked blocked, too dark or moved; the
+  counts stay as they are. *Not watched* means that a camera had a fault, was off, restarted or was silent; the real number may be
   higher. *Not known* means that nothing more was heard, or that the data expired, was deleted or refused, or the node's clock was wrong. Late reports
   can still turn "not known" into "watched".
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.

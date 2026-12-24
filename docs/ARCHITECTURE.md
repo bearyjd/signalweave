@@ -1303,7 +1303,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
  "losses": [], "rule": "..."}
 ```
 - `state` is `watched`, `partly`, `not_watched` or `unknown`: the one state of the whole period, else `partly`. The three times add up to `length_s`. `until` is never later than now. `now` is null for a period that is over, and `known_from` and `changes_from` are null if the whole period is covered. `gaps` holds the newest 100, newest first; sensors with the same start, end and reason share one, so with several cameras they can overlap. `losses` holds `{node_id, lost, damaged}`.
-- `what` is one of `first_report`, `returned` (it reports again after it was no longer expected), `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`.
+- `what` is one of `first_report`, `returned` (it reports again after it was no longer expected), `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`, `view_taken` (ADR-0035).
 - `/api/summary` adds `coverage.days` and `coverage.weeks` (by the keys of the counts: state, the times, and `over`: false for one still running), `coverage.zones` (by name) and `coverage.hour_of_week` (7 by 24: `watched_s` and `length_s`). The object covers every figure in that answer that is made from camera events, also stays, visits and occupancy.
 - `arrivals_by_day` keeps its integers. Both run up to today. `incomplete_days` holds the days left out by the rule in 2, and today, also after the last event.
 
@@ -1322,7 +1322,7 @@ The history of alerts and the word for the cameras now ask once for each source,
 JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, `sensor_id`, `zone` and `metadata`. They have no `event_id` and no `provenance`, and are not events. No event type begins with `coverage.`. All gaps are written, not only 100.
 
 **The report** (`GET /api/report`, experimental) is a CSV file of totals with one row for each day or ISO week and area, the site first and then each zone. Its columns are `REPORT_COLUMNS` in `apps/api/signalweave_api/exporting.py`:
-`period, starts, ends, timezone, ended, area, zone, data, vehicles, people, animals, packages, state, length_s, watched_s, not_watched_s, unknown_s, some_s, reasons, setup_changes, may_change, figures, made_utc`.
+`period, starts, ends, timezone, ended, area, zone, data, vehicles, people, animals, packages, state, length_s, watched_s, not_watched_s, unknown_s, some_s, reasons, setup_changes, may_change, figures, made_utc, view_notes`.
 The counts and the state are those of the dashboard (`arrivals.totals`). A count of 0 with `some_s` 0 is an empty cell. A camera that says it can tell no vehicles, but sent people, animals or packages under the same adapter and version, before the next change, counts as watching here for that time; the cell for vehicles is empty instead of 0 unless a camera that can tell them watched. `reasons` are the words of decision 2, `setup_changes` those of `changes`, joined with `;`. `may_change` is `yes` until 15 minutes after the end of the period, and if `not_heard` is among the reasons or hidden behind one that comes before it.
 A viewer's zones are those that the cameras of the figure show them now (`Coverage.to_list`), so a masked zone is absent, and every viewer's file says `limited`. Nothing is stored.
 
@@ -1357,7 +1357,7 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 | Empty history | "No events match, and porch-front was not watching from 02:10 to 05:30." |
 
 **What it cannot say.**
-- That the picture was usable: a covered or moved camera reports itself healthy (roadmap item 5), and so does a frozen one unless its check is on (ADR-0032).
+- That the picture was usable: a covered or moved camera reads as watched, with a note beside it if its checks are on (ADR-0035), and so does a frozen one unless its check is on (ADR-0032).
 - That a detector's model, threshold or frame rate changed: the node does not report them, and a new metadata key would make an older core refuse the whole description (`packages/event-schema/signalweave_events/privacy.py:197-199`).
 - That a clock was wrong by less than 5 minutes; that it was set wrong in the middle of a run that began live; or that a node booted offline with a clock that was less than 15 minutes behind.
 - Which hours lost events belong to.
@@ -1409,10 +1409,57 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 - That a camera is stuck on a black, overexposed or flat picture, or in a loop of more than 64 pictures; or if the masks leave only strips that are narrower than about a thirtieth of the picture's height.
 - That a camera recovered in the dark, if its black pictures are all the same: the fault then stays until there is light.
 - The cause, if the camera was already reporting another fault: the node reports only the first and the fifth failure in a row, so the older cause stays on the list. The time is not watched either way.
-- That a camera is covered or was moved.
+- That a camera is covered or was moved: see ADR-0035.
 
 **Rejected.** *A difference below a limit:* a quiet night is below any limit. *Comparing with the last picture only:* a driver that repeats a few buffers is missed. *Reading the time in the picture:* it may be masked, and needs text recognition. *Opening the source again by itself:* it loses the tracks if the alarm is false. *A new key or state in `sensor.health`:* an older core refuses the whole report, and the camera would look silent.
 
 **Tried.** Made-up pictures with random noise on the development machine, no camera and no Raspberry Pi. Median of 20 looks at a 1920x1080 picture on one thread (i9-12900H, load about 8): 1.4 ms for a new picture, 2.5 ms with a mask; 3.8 and 5.2 ms for a repeated one. That is once a second, so at most about half a percent of a core there. Not measured on a Raspberry Pi. The reports of a made-up frozen hour were also given to the core of 78a4267 (before ADR-0029): it accepted all 33 and showed `adapter_error`.
 
 **Cost of reversing.** Low: remove `view_checks` from the node's file. Nothing is stored.
+
+### ADR-0035: A camera says when its view looks blocked, too dark or moved, and that is a note, not a gap
+
+**Accepted** (2026-12-24), experimental, off by default. Builds on ADR-0010, ADR-0018, ADR-0029 and ADR-0032. Part of item 5 of the roadmap.
+
+**Context.** A camera with something in front of its lens, or that was turned away, goes on reporting itself healthy, and its zeros read as a quiet day. After a move the privacy masks may also cover the wrong place, since they stay where they were in the picture. Unlike a frozen picture, both are judgements about a scene, and nothing was measured on a real camera.
+
+**Decision.**
+1. *What is compared.* Once a second the node makes the masked picture 160x90 cells small and takes the strength of the edges in each (`View` in `view.py`). The first ten minutes in a row that match each other are the reference. While the view matches at no shift, a tenth of the present minute is mixed in every hour, so that the seasons and a car that stays are followed.
+   - *Too dark:* a mean brightness under 12 of 255 for 10 minutes. A lens cap and an unlit night cannot be told apart.
+   - *Blocked:* at least 60% of the tiles (16x9) that had detail have under a quarter of it left, for the light there is, for 10 minutes. The strongest tiles are compared with the strongest, wherever they are, so a camera that looks elsewhere is not called blocked.
+   - *Moved:* once a minute, the outline of that minute is correlated with the reference over all shifts of up to a quarter of the picture. Moved is a good match at a shift of 3 cells or more that is clearly better than the one in place, at the same shift for 10 minutes in a row.
+   - *Looks different:* a match nowhere, for an hour in light like that of the reference, or for a day's worth of minutes in any.
+   - A dark or blocked picture is not compared. Each ends after 2 or 3 minutes without it. All limits are first values from made-up pictures.
+2. *Masks.* Masks, and zones that the node masks, are blacked out, and two cells beside them are left out too. So nothing that happens there changes a number, and their edges, which stay in place, do not hold the match. With under 35% of the picture left the answer is `not_checked`.
+3. *What the reference could reveal.* It holds no brightness or colour of any place, but how strong the edges are in 14,400 cells: a coarse line drawing of the lasting scene, from which one could tell a house, a fence, a door, perhaps a parked car, and so the property. People, cars and plates that pass fade in ten minutes, and none could be recognised at that size. It is therefore treated as a picture would be: it lives in the memory of the camera process only, is never written, sent, logged or put into an error, and goes with `stop()`.
+4. *A restart* loses it, and the view that is found then is taken as right. A move while the node was off is not noticed. A form that cannot be turned back (hashes, random projections) would not tell a shift, and would call other light another view.
+5. *A person accepts a new view* by saving the zones of the camera or switching it off and on, both of which exist and are audited. Zones that the node applies again at its start do not count. Saving zones while the view is blocked accepts nothing: there would be nothing to learn, and it is still blocked.
+6. *How it is reported.* A new event type `sensor.view`, with a word of a closed list, how long it has been so, and whether the view was learned anew. On a change, at most every 10 minutes, and hourly. No score, shift or brightness. It is held back while the supervisor waits to see whether a fault of the camera is over, because any event would mean that it is.
+7. *What core makes of it: notes.* `coverage()` gets `notes`: from when to when which cameras said so, in time that was watched. No state, time, count or typical hour changes, because the judgement is not proven. They are worked out from the stored reports each time, so late ones correct them. A report speaks until the next, but at most 75 minutes, and reaches back by the time it names, at most a day. They are shown beside the figures, in the export (`coverage.note`), the report (`view_notes`), the digest and the walk test.
+8. *Advisories* `view_blocked` and `view_moved`, not problems of the needs-attention list, so no alert or message is sent. The dark has none. They count in the number of advisories, and so in Home Assistant's `Needs attention`.
+9. *`view_taken`* among the changes of the setup says that a camera which had been moved took its present view as right. Operators only.
+10. *Viewers* read the notes and the advisories of cameras that show them at least one zone, and of no other. The events are for operators.
+11. *Versions.* An older core refuses the event and records that under the type `unregistered`, which no figure counts, so its counts and its "watched" stay as they are. An older node sends nothing, and nothing is said of its view. A core that is set back keeps the stored reports and makes no notes of them, but it takes one for a sign of life of its camera and lists them among the events for viewers too: delete `sensor.view` first if that matters.
+12. *Off by default,* for each check alone, in the node's own file. It is no setting the server can push, as in ADR-0032. An error in a check is logged once by its class and reads as `not_checked`; counting goes on.
+
+**What it cannot say.**
+- That a camera is out of focus; that it was turned or zoomed by very little (a turn of 2 degrees and a zoom of 1.05 still matched); that a mask no longer fits.
+- That a camera was already covered or wrongly placed when it learned its view, or that it sags by less than a cell at a time: the reference follows that.
+- What it is that covers it: a cover, fog and a van look the same. Black tape reads as "too dark".
+- That a scene really changed: building work, or a van that stays for over an hour, can read as "looks different".
+- That its reports were deleted: a deletion of `sensor.view` alone takes the notes with it and leaves the counts and "watched" as they are. The audit log has it.
+- Anything of a camera that turns by itself: leave "moved" off for it.
+
+**Rejected.** *A new key or state in `sensor.health`:* an older core refuses the whole report, and the camera would look silent. *A quality flag on each event:* an older core drops the count. *Reporting a fault, so that the time is not watched:* on an unproven judgement this would take good hours out of the figures. *Feature points or a neural embedding:* they keep more of the scene. *Sharpness by itself:* it depends on the scene, and noise at night raises it. *A picture or the outline on disk:* see 3.
+
+**Tried** with six made-up scenes, with and without two masks (2026-12-24, one workstation, no camera; `tests/view_scenes.py`), one minute of pictures at a time:
+- *No false alarm* in any minute with passing cars, a shadow that moves, a quarter and a tenth of the light, infrared, infrared with headlights, falling snow, rain, half fog, blur and settled snow.
+- *A person who covers 45% of the picture* matched in 6 of 6 without masks and in 1 of 6 with them; the others count as "looks different" only after an hour.
+- *Covered* (grey, nearly black, white, thick fog): 69 to 100% of the tiles had lost their detail, so all were over the limit of 60%. A person who covers 80% reached 49 to 55%.
+- *Shifted* by 2 to 20%, also at dusk with cars and in infrared: 84 of 84 found as moved.
+- *Turned by 60% of the width, turned by 5 degrees, zoomed by 1.1:* mostly "looks different", which needs an hour.
+- *Cost* on the workstation, one thread, 1920x1080: 2 ms a second for the look without masks and 7 ms with one, and 3 to 6 ms once a minute for the comparison. Not measured on a Raspberry Pi.
+
+A made-up scene is a drawing with noise. These numbers say that the code does what was meant, not how a camera in a street behaves.
+
+**Cost of reversing.** Low: remove the words from `view_checks`. Stored reports expire after 90 days, and a core that does not know them ignores them.

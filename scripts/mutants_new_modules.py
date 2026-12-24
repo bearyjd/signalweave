@@ -73,9 +73,10 @@ TARGETS: dict[str, Target] = {
                        "tests/test_coverage.py")),
     "spans": Target("packages/analytics/signalweave_analytics/spans.py",
                     ("tests/test_gaps_coverage.py", "tests/test_spans_replay.py", "tests/test_coverage.py",
-                     "tests/test_digest.py", "tests/test_reports.py")),
+                     "tests/test_digest.py", "tests/test_reports.py", "tests/test_view_notes.py")),
     "digest": Target("packages/analytics/signalweave_analytics/digest.py",
-                     ("tests/test_digest.py", "tests/test_digest_api.py", "tests/test_gaps_digest.py")),
+                     ("tests/test_digest.py", "tests/test_digest_api.py", "tests/test_gaps_digest.py",
+                      "tests/test_view_notes.py")),
     "baseline": Target("packages/analytics/signalweave_analytics/baseline.py",
                        ("tests/test_analytics_and_limits.py", "tests/test_review_correctness.py",
                         "tests/test_gaps_baseline.py")),
@@ -127,9 +128,16 @@ TARGETS: dict[str, Target] = {
     "storagewatch": Target("apps/core/signalweave_core/storagewatch.py",
                            ("tests/test_storage_faults.py", "tests/test_alert_rules.py")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
-    "view": Target("adapters/vision/signalweave_adapter_vision/view.py", ("tests/test_view_frozen.py",)),
-    "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py", ("tests/test_view_frozen.py",),
-                          ("_new_frozen", "_look")),
+    "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
+                   ("tests/test_view_frozen.py", "tests/test_view_checks.py")),
+    "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
+                          ("tests/test_view_frozen.py", "tests/test_view_checks.py"),
+                          ("_new_frozen", "_look", "_new_view", "_view_report", "_look_broke")),
+    "view_advisories": Target("apps/core/signalweave_core/advisories.py", ("tests/test_view_notes.py",),
+                              ("views", "for_viewer")),
+    "view_coverage": Target("apps/core/signalweave_core/coverage.py",
+                            ("tests/test_view_notes.py", "tests/test_coverage.py"),
+                            ("_notes", "_views", "_noted", "_views_taken", "notes_in")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -703,7 +711,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--original-tests", action="store_true",
                     help="run only the tests that existed before tests/test_gaps_*.py (the 'before' figure)")
     ap.add_argument("-j", type=int, default=min(os.cpu_count() or 4, 16))
-    ap.add_argument("--timeout", type=float, default=120.0, help="seconds for one test run")
+    ap.add_argument("--timeout", type=float, default=400.0,
+                    help="seconds for one test run; a run that takes longer counts as killed, so not too few")
     a = ap.parse_args(argv)
     names = a.targets or list(TARGETS)
     for n in names:

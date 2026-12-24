@@ -661,6 +661,8 @@ admins only.
 | Alerts are not being delivered | `alert_delivery` | The last 3 or more attempts to send alerts failed; the text says why. See [Alerts](ALERTS.md#if-it-does-not-work). Ends with the next message or test that is accepted |
 | This node lost N events | `events_lost` | They were dropped before the server confirmed them: from a full spool, or from the node's memory while its disk took no writes. Goes 7 days after the last loss the server heard of. An empty backlog or a restart of the node does not end it |
 | This node's store was damaged and replaced | `spool_damaged` | See [Pi operations](PI-OPERATIONS.md#a-nodes-own-disk). Goes 7 days after the last one |
+| Something seems to cover this camera, or its picture has lost its detail | `view_blocked` | Only with `view_checks = ["blocked"]` (experimental). Clean the lens and remove what is in front of it. Thick fog looks the same and passes |
+| This camera seems to look at another place than before | `view_moved` | Only with `view_checks = ["moved"]` (experimental). Check the privacy masks on the node first, then the zones. If the view is right, save the zones or switch the camera off and on |
 | This node cannot write to its own disk | `node_storage` | From the node's latest report, so up to 5 minutes old. The node goes on, with new events in memory |
 
 - `events_lost` can count too much: an event that arrived but whose confirmation was lost. It leaves out what was only in
@@ -708,7 +710,7 @@ detector = "yolox"         # or "motion"
 model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
 # hit_period_s = 1                      # live: seconds one min_hits frame stands for; 0: count frames (files: 0)
 # max_fps = 8                           # live sources only: detections a second at most (docs/HARDWARE.md)
-# view_checks = ["frozen"]              # live sources only: report a picture that is stuck (experimental, off by default)
+# view_checks = ["frozen", "blocked", "moved"]  # live sources only (experimental, off by default; see below)
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
 masks = [{ name = "neighbour", polygon = [[0, 0], [0.2, 0], [0.2, 1], [0, 1]] }]
@@ -739,7 +741,9 @@ defaults to 0 for them and the motion model is not timed). Stopping the
 node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
 to end. Experimental.
 
-`view_checks = ["frozen"]` reports a camera that sends the same picture, or the same up to 64 pictures, again and again.
+`view_checks` takes any of `"frozen"`, `"blocked"` and `"moved"`.
+
+`"frozen"` reports a camera that sends the same picture, or the same up to 64 pictures, again and again.
 **Experimental, and off by default** for every camera: nobody has measured yet that a real camera in light never sends a
 picture twice. If yours does, the check would call good hours "not watched". Another word in the list is refused, and
 that camera does not start; `[]` is no check.
@@ -753,6 +757,28 @@ that camera does not start; `[]` is no check.
 - Never judged: a picture that is black, very dark, overexposed or without detail, and a video file. So a camera that
   freezes on a black picture is not found, and a fault that began in light can stay until there is light again.
 - If the camera already reported another fault when the picture froze, the list goes on showing that one.
+
+`"blocked"` and `"moved"` compare the picture with how it looked in the first ten minutes after the start (ADR-0035).
+**Experimental, off by default, and tried with made-up pictures only.** They change no count and no "watched": they put a
+note beside the figures, in the export (`coverage.note`), in the last column of the report and in the daily summary, and
+an advisory under "Worth a look". No alert or message is sent. The advisory does count in Home Assistant's
+`Needs attention`, as every advisory does.
+- *Blocked:* most of the detail is gone for 10 minutes. A cover, dirt, thick fog and a van right in front of the lens look
+  the same. A picture that is only out of focus is not noticed.
+- *Too dark:* the picture is nearly black for 10 minutes. A lens cap and a night without a lamp look the same, so this is a
+  note and no advisory. An unlit yard has it every night.
+- *Moved:* the scene is shifted by 2 to 25% of the width for 10 minutes. *Looks different:* it matches nowhere for an hour,
+  as when the camera was turned far away, or something large stands before it.
+- **After a move the privacy masks may cover the wrong place, because they stay where they were in the picture.** Check them
+  first. Masks and zones are never changed by themselves, and the preview goes on.
+- If the new view is right, save the zones of the camera on the dashboard or switch it off and on there; without
+  `--remote-settings`, restart the edge service. It then learns for ten minutes. Saving zones does this every time, also if
+  the camera was moved without anybody knowing. While the camera is blocked, saving zones does not end that.
+- Not noticed: a move while the node or the camera was off, or just before a restart, because what the camera saw is kept
+  in memory only. A restart takes the view it finds as the right one; operators read so under the figures.
+- Not judged: masks and masked zones (with a border), a picture of which they leave less than about a third, a scene without
+  detail, and a video file. A camera that turns by itself must have `"moved"` off.
+- Upgrade the server first. An older one refuses these reports and notes it in its audit log; its counts stay right.
 
 The presence adapter runs `ip -s neigh show` (package `iproute2`) against the host's neighbour table.
 The image has no `iproute2`, so run it on bare metal (`infrastructure/systemd/`), or add the package and

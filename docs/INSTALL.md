@@ -264,6 +264,8 @@ never runs without it. The corners are parts of the width and height, from the t
 To be told when the camera gets stuck on one picture, add `--set 'view_checks=["frozen"]'`. This is experimental and off by
 default, because it was not measured yet that a good camera never repeats a picture
 ([details](DEPLOYMENT.md#real-sensors)). A later switch of the camera drops it unless you give it again.
+The list can also hold `"blocked"` and `"moved"`: a note beside the figures when the camera seems covered or turned away. They are
+experimental and off by default too.
 
 Later switches of this camera keep its masks and zones. The dashboard cannot show the picture of a camera on another machine, so
 check a mask by walking through the masked part: nothing may be counted.
