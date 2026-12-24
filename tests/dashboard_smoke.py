@@ -95,7 +95,7 @@ LEFTOVERS = """() => [
       "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
       "setupcount", "setupsteps", "setupnext",
       "watchgone", "watchmsg", "histwatched", "histtitle", "histstatus", "histnote", "histrows", "histmsg",
-      "histtype", "histzone", "histnode", "histsensor", "loaderror"]
+      "histtype", "histzone", "histnode", "histsensor", "loaderror", "reportmsg"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
                                    + "#maintenancetools, #setupcard, .admin")]
@@ -108,7 +108,7 @@ LEFTOVERS = """() => [
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
-  ...[...document.querySelectorAll("#data input, #zonename, #histcover")]
+  ...[...document.querySelectorAll("#data input, #zonename, #histcover, #reportform input")]
       .filter((i) => (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value))
       .map((i) => "typed " + (i.name || i.id))]"""
 
@@ -1348,7 +1348,7 @@ def failed_loads(page, tab, bad_responses: list[tuple[int, str]], page_errors: l
     page.click("#tabs button:text-is('Activity')")
     expect(state).to_contain_text("has not been loaded yet")
     check("summary 500: an Activity that never loaded shows the message and no blank cards",
-          page.locator("section[data-tab=Activity] .card:visible").count() == 0 and retry.is_visible())
+          page.locator("section[data-tab=Activity] .card:not(.ownstate):visible").count() == 0 and retry.is_visible())
     snapshot(page, "never-loaded-Activity")
     page.click("#tabs button:text-is('Overview')")
     expect(state).to_contain_text("has not been loaded yet")
@@ -1600,7 +1600,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     wait_until_not_loading(page, "/api/first-run")
     signed_out[0] = False
     tab("Admin")
-    page.fill("input[name=since]", "2026-01-01")
+    page.fill("#data input[name=since]", "2026-01-01")
     page.check("input[name=simulated]")
     tab("Overview")
     expect(page.locator("#preview")).to_be_visible()
@@ -2288,6 +2288,46 @@ def analytics_cards(page, tab, role: str) -> None:
           page.evaluate("() => document.activeElement.dataset.col") == "23")
 
 
+def reports(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
+    """The report card saves a file of the last 7 days or 4 weeks, whose counts are those of the charts above it."""
+    tab("Activity")
+    form = page.locator("#reportform")
+    since, until = (date.fromisoformat(form.locator(f"[name={n}]").input_value()) for n in ("since", "until"))
+    check(f"{role} report: it begins with the last 7 days", until - since == timedelta(days=7), (since, until))
+    check(f"{role} report: only a viewer reads what the figures leave out",
+          page.locator("#reportcard .viewersread").is_visible() == (role == "viewer"))
+    for source in ("real", "simulated"):
+        for by, word, keys in (("day", "daily", "arrivals_by_day"), ("week", "weekly", "arrivals_by_week")):
+            form.locator("[name=by]").select_option(by)
+            form.locator("[name=source]").select_option(source)
+            since, until = (form.locator(f"[name={n}]").input_value() for n in ("since", "until"))
+            with page.expect_download() as info:
+                form.locator("button").click()
+            name = f"signalweave-{word}-{since}-to-{date.fromisoformat(until) - timedelta(days=1)}.csv"
+            expect(page.locator("#reportmsg")).to_have_text(
+                f"Saved {name}. The columns state and reasons say when nobody was watching.")
+            rows = list(csv.DictReader(Path(info.value.path()).read_text().splitlines()))
+            site = {r["period"]: r for r in rows if r["area"] == "site"}
+            charts = page.request.get(f"{URL}/api/summary?days=90&source={source}").json()[keys]
+            same = {k: (int(r["vehicles"] or 0), charts.get(k, 0)) for k, r in site.items()}
+            check(f"{role} report: the {word} file of {source} data has the counts of the chart",
+                  info.value.suggested_filename == name and len(site) == (7 if by == "day" else 4)
+                  and all(a == b for a, b in same.values()) and {r["data"] for r in rows} == {source}, same)
+    snapshot(page, f"report-{role}")
+    mark = len(bad_responses)
+    form.locator("[name=until]").fill(form.locator("[name=since]").input_value())
+    form.locator("button").click()
+    expect(page.locator("#reportmsg")).to_contain_text("The report failed, no file was saved: until must be")
+    form.locator("[name=since]").fill("2099-01-01")
+    form.locator("[name=until]").fill("2099-01-02")
+    form.locator("button").click()
+    expect(page.locator("#reportmsg")).to_have_text("No file was saved: none of these days has begun yet.")
+    del bad_responses[mark:]
+    page.evaluate("() => activity()")  # a periodic refresh
+    check(f"{role} report: a refresh keeps the dates that were picked",
+          form.locator("[name=since]").input_value() == "2099-01-01")
+
+
 def first_run(page, tab, role: str) -> None:
     """Simulated data is labelled wherever it is shown, the banner cannot be dismissed, and the Activity charts never
     add real and simulated data together unless asked. Compares the page with what the API says, on any data the server
@@ -2714,6 +2754,7 @@ def main() -> None:
         shown_to(page, tab, "admin")
         phone(page, tab, "admin")
         analytics_cards(page, tab, "admin")
+        reports(page, tab, "admin", bad_responses)
         event_history(page, tab, "admin", bad_responses)
         arrivals_open_a_day(page, tab, arrivals)
         addresses(page, tab)
@@ -2749,8 +2790,8 @@ def main() -> None:
             summary = page.request.get(URL + "/api/summary?days=90").json()
             day = min(d for d, n in summary["arrivals_by_day"].items() if n)
             until = page.evaluate("d => new Date(Date.parse(d) + 86400000).toISOString().slice(0, 10)", day)
-            page.fill("input[name=since]", day)
-            page.fill("input[name=until]", until)
+            page.fill("#data input[name=since]", day)
+            page.fill("#data input[name=until]", until)
             with page.expect_download() as info:
                 page.click("#export")
             lines = [x for x in Path(info.value.path()).read_text().splitlines()
@@ -2774,8 +2815,8 @@ def main() -> None:
             tab("Admin")
             shorten_retention(page)
             if day:  # never press delete without a chosen day
-                page.fill("input[name=since]", day)  # saved_alerts reloaded the page, which emptied the form
-                page.fill("input[name=until]", until)
+                page.fill("#data input[name=since]", day)  # saved_alerts reloaded the page, which emptied the form
+                page.fill("#data input[name=until]", until)
                 page.once("dialog", lambda d: d.dismiss())
                 page.click("#delete")
                 page.wait_for_timeout(1000)
@@ -2845,6 +2886,7 @@ def main() -> None:
             phone(page, tab, "viewer")
             first_run(page, tab, "viewer")
             analytics_cards(page, tab, "viewer")
+            reports(page, tab, "viewer", bad_responses)
             zone_presets_and_walk_test(page, tab, "viewer")
             node_care(page, tab, "viewer")
             event_history(page, tab, "viewer", bad_responses)

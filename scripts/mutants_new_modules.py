@@ -58,16 +58,20 @@ TARGETS: dict[str, Target] = {
                       ("tests/test_event_history.py", "tests/test_viewer_zones.py")),
     "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
     "exporting": Target("apps/api/signalweave_api/exporting.py",
-                        ("tests/test_event_history.py", "tests/test_event_export_large.py")),
+                        ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
+    "reports": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_reports.py",), ("periods", "totals")),
+    "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
+                            ("visits_by_day",)),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
                            ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py")),
     "coverage": Target("apps/core/signalweave_core/coverage.py",
                        ("tests/test_coverage.py", "tests/test_coverage_viewer.py", "tests/test_arrivals.py",
-                        "tests/test_coverage_shown.py", "tests/test_coverage_agree.py")),
+                        "tests/test_coverage_shown.py", "tests/test_coverage_agree.py", "tests/test_reports.py")),
     "cameras": Target("apps/core/signalweave_core/cameras.py",
                       ("tests/test_cameras.py", "tests/test_node_care_api.py", "tests/test_coverage.py")),
     "spans": Target("packages/analytics/signalweave_analytics/spans.py",
-                    ("tests/test_spans_replay.py", "tests/test_coverage.py", "tests/test_digest.py")),
+                    ("tests/test_spans_replay.py", "tests/test_coverage.py", "tests/test_digest.py",
+                     "tests/test_reports.py")),
     "digest": Target("packages/analytics/signalweave_analytics/digest.py",
                      ("tests/test_digest.py", "tests/test_digest_api.py", "tests/test_gaps_digest.py")),
     "baseline": Target("packages/analytics/signalweave_analytics/baseline.py",
@@ -126,6 +130,8 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "spans:_touching:const:1#1":
+        "looks at one stretch more, which ended before",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":
         "newer Pythons check it in urlsplit already",
     "delivery:_plain:ret:return ip#1":

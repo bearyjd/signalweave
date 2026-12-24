@@ -47,6 +47,15 @@ for (const [s, text] of Object.entries(says)) assert.equal(duration(Number(s)), 
 """)
 
 
+def test_a_report_begins_with_the_days_or_weeks_that_are_over():
+    node("""
+assert.deepEqual(reportRange("2026-12-24", "day"), ["2026-12-17", "2026-12-24"]);
+assert.deepEqual(reportRange("2026-12-24", "week"), ["2026-11-23", "2026-12-21"]);
+assert.deepEqual(reportRange("2026-12-21", "week"), ["2026-11-23", "2026-12-21"]);  // a Monday
+assert.deepEqual(reportRange("2026-12-27", "week"), ["2026-11-23", "2026-12-21"]);  // a Sunday
+""")
+
+
 def test_the_sentence_of_a_period():
     node("""
 const say = (c, ...x) => sayCoverage(c, at, ...x);

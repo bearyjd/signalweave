@@ -11,6 +11,7 @@ from .metrics import (
     rain_by_day,
     rain_totals,
     sensor_health,
+    visits_by_day,
     weather_effect,
     weather_effect_by_day,
     weekly,
@@ -27,5 +28,6 @@ __all__ = [
     "hour_of_week_heatmap", "hour_report",
     "learning_progress", "local_midnight", "local_time",
     "occupancy_series", "RULE", "rain_by_day", "rain_totals", "sensor_health", "Spans",
+    "visits_by_day",
     "weather_effect", "weather_effect_by_day", "weekly", "wet_days", "zone_counts",
 ]

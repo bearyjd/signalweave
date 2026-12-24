@@ -87,6 +87,7 @@ const NAMES = {
     "data.deleted": "Deleted events",
     "data.export_started": "Started an export",
     "data.exported": "Finished an export",
+    "data.report": "Downloaded a report",
     "defer.future_timestamp": "Held back an event stamped in the future",
     "defer.rate_limit": "Held back events from a node that sends too fast",
     "node.command.queued": "Sent a settings change",

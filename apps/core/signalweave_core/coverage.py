@@ -306,6 +306,7 @@ class Coverage:
     counted_from: datetime  # the same, never rounded: for the counts, and not to be shown
     changes_from: datetime | None  # None: the setup is known for the whole period, or this is for a viewer
     may_change: bool
+    to_list: tuple[str, ...]  # the zones that a list by zone names, also if nothing was counted in them
     _zone_names: tuple[str, ...] | None
     _of_zone: Callable[[str], list[SiteStretch]]
 
@@ -324,6 +325,10 @@ class Coverage:
     def zones(self) -> dict[str, list[SiteStretch]] | None:
         """The same as `site` for each zone that a camera names or named; None for a viewer."""
         return None if self._zone_names is None else {zone: self._of_zone(zone) for zone in self._zone_names}
+
+    def of_zone(self, zone: str) -> list[SiteStretch]:
+        """The same as `site` for one zone. For a viewer it is that of the cameras which show them the zone now."""
+        return self._of_zone(zone)
 
     @cached_property
     def times(self) -> Times:
@@ -630,13 +635,15 @@ class _Reader:
         zone = redact(self.scope.zone)[:64] if self.scope.zone is not None else None
         site, parts = self._site(zone)
         there = {key: self.found[key] for key in parts}
+        names = None if self.viewer else tuple(sorted({z for s in self.found.values() if s.history for setup in (
+            s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup for z in setup["zones"]}))
+        shown = {z for n, s, z in self.scope.viewer_zones or () if named(n, s) in there}
         return Coverage(
             self.since, self.until, self.now, site, parts, self._changes(there, zone), self._losses(there),
             self.known_from if self.known_from > self.since else None, max(self.since, exact),
             self._changes_from(there),
             any(self._unsettled(s) for s in there.values()),
-            None if self.viewer else tuple(sorted({z for s in self.found.values() if s.history for setup in (
-                s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup for z in setup["zones"]})),
+            tuple(sorted(shown)) if names is None else names, names,
             lambda name: self._site(name)[0])
 
     def _unsettled(self, s: _Sensor) -> bool:

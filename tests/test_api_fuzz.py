@@ -107,6 +107,7 @@ ROUTES = [
     ("GET", "/api/export", ("since", "until"), (), (), "admin"),
     ("GET", "/api/export", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "format"),
      (), (), "admin"),
+    ("GET", "/api/report", ("since", "until", "by", "source", "tz"), (), (), "viewer"),
     ("POST", "/api/login", (), ("username", "password"), (), None),
     ("POST", "/api/nodes/{node}/settings/revert", (), ("seq",), ("node",), "admin"),
     ("POST", "/api/nodes/{node}/settings", (), ("adapters", "zones"), ("node",), "admin"),

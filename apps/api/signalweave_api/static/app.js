@@ -527,7 +527,7 @@ const simBadge = () => el("span", "SIMULATED", "simbadge");
 const dataCell = (synthetic) => { const td = el("td"); if (synthetic) td.append(simBadge()); else td.textContent = "real"; return td; };
 function markHeadings(root, on) {  // a badge in every card title under root while it shows simulated data
   root.querySelectorAll("h2 .simbadge").forEach((n) => n.remove());
-  if (on) root.querySelectorAll("h2").forEach((h) => h.append(simBadge()));
+  if (on) root.querySelectorAll("h2").forEach((h) => { if (!h.closest(".ownstate")) h.append(simBadge()); });
 }
 
 function drawFirstRun(fr) {
@@ -898,6 +898,7 @@ function bars(node, entries, open, cover) {
 }
 
 async function activity() {
+  reportDates();
   const n = ++activityGen, s = await activityData(), query = `source=${s.source}${zoneArg()}`;
   const [progress, digest] = await Promise.all([api(`/api/progress?days=90&${query}`), api(`/api/digest?${query}`)]);
   if (n !== activityGen) throw new Superseded();  // a newer load owns the page; nothing is drawn before everything is here
@@ -1630,6 +1631,7 @@ function forget(keepAddress) {
   forgetFirstRun();
   forgetPlaces(keepAddress);
   resetAlerts();
+  $("#reportform").reset(); reportPicked = false; $("#reportmsg").textContent = "";
   ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
@@ -1783,6 +1785,34 @@ async function range() {
   const { since, until } = await instants(f.since.value, f.until.value);
   return { since, until };
 }
+function keep(file, name) {
+  const a = el("a"), url = URL.createObjectURL(file);
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return name;
+}
+// The report. Until a person picks a date it is for the last 7 days, or the last 4 weeks, that are over.
+let reportPicked = false;
+function reportDates() {
+  const f = $("#reportform");
+  if (!reportPicked) [f.since.value, f.until.value] = reportRange(dayIn(serverNow(), shownZone()), f.by.value);
+}
+$("#reportform").onchange = (ev) => { if (ev.target.type === "date") reportPicked = true; else reportDates(); };
+$("#reportform").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const mine = session, f = ev.target, msg = $("#reportmsg"), button = f.querySelector("button"), q = new URLSearchParams(new FormData(f));
+  const name = `signalweave-${f.by.value === "week" ? "weekly" : "daily"}-${f.since.value}-to-${addDays(f.until.value, -1)}.csv`;
+  button.disabled = true;
+  msg.textContent = "Making the report…";
+  try {
+    const file = await api(`/api/report?${q}${zoneArg()}`, { as: "blob" });
+    const empty = (await file.text()).trim().split("\n").length < 2;
+    if (mine !== session) return;
+    msg.textContent = empty ? "No file was saved: none of these days has begun yet."
+      : `Saved ${keep(file, name)}. The columns state and reasons say when nobody was watching.`;
+  } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `The report failed, no file was saved: ${e.message}.`; }
+  finally { button.disabled = false; }
+};
 // An export is fetched and then saved, so a refusal or a break half-way is shown here and the page stays.
 // `cover`: the file begins with rows that say when nobody was watching.
 async function save(query, format, name, msg, buttons, cover) {
@@ -1790,11 +1820,9 @@ async function save(query, format, name, msg, buttons, cover) {
   msg.textContent = "Exporting…";
   try {
     const file = await api(`/api/export?${query}&format=${format}${zoneArg()}${cover ? "&coverage=rows" : ""}`, { as: "blob" });
-    const url = URL.createObjectURL(file);
-    const a = el("a"); a.href = url; a.download = `${name}.${format}`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    const saved = keep(file, `${name}.${format}`);
     const { events, rows } = await countRows(file, format), many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-    msg.textContent = `Exported to ${a.download}: ${many(events, "event")}${rows ? `, after ${many(rows, "row")} that say${rows === 1 ? "s" : ""} when nobody was watching` : ""}.`;
+    msg.textContent = `Exported to ${saved}: ${many(events, "event")}${rows ? `, after ${many(rows, "row")} that say${rows === 1 ? "s" : ""} when nobody was watching` : ""}.`;
   } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `The export failed, no file was saved: ${e.message}.`; }
   finally { buttons.forEach((b) => { b.disabled = false; }); }
 }
