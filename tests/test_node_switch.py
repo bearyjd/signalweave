@@ -476,6 +476,11 @@ def test_what_a_person_changed_during_the_trial_stays(root, monkeypatch):
     ({"last_seq": 7, "options": {"a": CHOICE}}, {"last_seq": 8, "options": {"a": {**CHOICE, "name": "yard"}}},
      {"last_seq": 8, "options": {"a": {**CHOICE, "name": "yard"}}}),
     ({"last_seq": 7, "options": {"a": CHOICE}}, {"last_seq": 8}, {"last_seq": 8}),
+    ({"last_seq": 7, "options": {"a": CHOICE}}, {"last_seq": 8, "options": {"a": 5}},
+     {"last_seq": 8, "options": {"a": 5}}),
+    ({"last_seq": 7, "options": []}, {"last_seq": 8, "options": ["a"]}, {"last_seq": 8, "options": ["a"]}),
+    ({"last_seq": 7, "options": {"a": {"name": "x"}}}, {"last_seq": 8, "options": {"a": CHOICE}},
+     {"last_seq": 8, "options": {"a": CHOICE}}),
 ])
 def test_which_settings_come_back(root, before, now, after):
     (root / "remote.json").write_text("damaged" if now is None else json.dumps(now))

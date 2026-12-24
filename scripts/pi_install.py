@@ -605,11 +605,12 @@ def settings_before(root, before):
     if (now.get("last_seq") or 0) <= (was.get("last_seq") or 0):
         return None if now == was else before.encode()
     changed = False
-    for sensor, choice in (now.get("options") or {}).items():
-        old = (was.get("options") or {}).get(sensor)
-        if old and old["state"] != "fallback" and all(choice[key] == old[key] for key in ("name", "digest")):
-            changed = changed or choice != old
-            choice.update(state=old["state"], runs=old["runs"])
+    with contextlib.suppress(AttributeError, KeyError, TypeError):  # what cannot be read must not stop the way back
+        for sensor, choice in (now.get("options") or {}).items():
+            old = (was.get("options") or {}).get(sensor)
+            if old and old["state"] != "fallback" and all(choice[key] == old[key] for key in ("name", "digest")):
+                changed = changed or choice != old
+                choice.update(state=old["state"], runs=old["runs"])
     return json.dumps(now, sort_keys=True).encode() if changed else None
 
 
