@@ -989,6 +989,13 @@
   disabled for the next person who signs in on that tab; a test is lost if the settings change while its connection fails.
 - [ ] Coverage (ADR-0029): a camera that cannot write its preview picture should not count as a faulty camera; the node should report whether its clock
   is synchronised, and its detector's model, threshold and frame rate.
+- [x] A camera that keeps sending the same picture reports a fault, and its time counts as not watched (2026-12-24, ADR-0032, roadmap item 5 in part).
+  EXPERIMENTAL and off by default (`view_checks = ["frozen"]`). Tested with made-up pictures only.
+- [ ] Frozen picture: measure on a Raspberry Pi with a webcam, by day and by night for a week, whether a good camera ever repeats a picture. Then decide
+  the default. The same for a network camera with H.264 or H.265 and a still scene (longest run of the same picture).
+- [ ] Frozen picture: a camera that already reports another fault keeps that cause on the list, because the node reports only the first and the fifth
+  failure in a row.
+- [ ] Camera view checks: a camera that is covered or was moved is still not noticed (roadmap item 5).
 - [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
 
 ### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)
