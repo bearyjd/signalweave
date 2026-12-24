@@ -53,6 +53,8 @@ DUE = timedelta(hours=1)  # a sensor describes itself this often
 STRONG = ("expired", "deleted", "refused", "clock")  # these come before every other reason
 FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown")
 VEHICLE = ("vision.vehicle.entered", "vision.vehicle.exited")
+OTHER_KINDS = tuple(t for t in sorted(EVENT_TYPES) if t.startswith(("vision.person.", "vision.animal.",
+                                                                    "vision.package.")))
 # what a list of all events holds, without what a node says of its settings, which nobody counts
 LISTED = ("audit.", "contact.", "gps.", "sensor.health", "vision.", "weather.")
 SOON_GONE = ("presence.", "rf.", "wireless.")  # the same, of which some is kept for days only
@@ -75,6 +77,7 @@ class Scope:
     zone: str | None = None
     synthetic: bool | None = None  # only simulated, only real, or both
     viewer_zones: tuple[tuple[str, str, str], ...] | None = None  # as `allowed()` has them; None: operator or admin
+    any_kind: bool = False  # a camera that can tell people, animals or packages watches, also if it can tell no vehicle
 
 
 class Gap(NamedTuple):
@@ -338,6 +341,7 @@ class Coverage:
     _zone_names: tuple[str, ...] | None
     _of_zone: Callable[[str], tuple[list[SiteStretch], Spans]]
     pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
+    no_vehicles: bool = False  # with `any_kind`: a camera of these can tell no vehicle, for some of the time
 
     def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
         return over(self.site, periods)
@@ -463,6 +467,7 @@ class _Reader:
         self.found: dict[Key, _Sensor] = {}
         self.sent: dict[Key, set[str] | None] = {}
         self.unsure: set[Key] = set()  # nothing tells whether these send what is counted
+        self.no_vehicles = False  # see `Coverage`
 
     def _once(self, key: tuple, make: Callable[[], Any]) -> Any:
         if key not in self.shared:
@@ -671,6 +676,15 @@ class _Reader:
             could = Spans([*could.spans, *([(first, end)] if first < end else [])])
         return could, could_not
 
+    def _tells_others(self, s: _Sensor) -> bool:
+        """A camera says only whether it can tell vehicles. What else it can tell shows in what it sent."""
+        if s.key not in self.names:
+            return False
+        only, names = _in_zones(self.scope.viewer_zones) if self.viewer else ("", ())
+        return bool(self.core.db.execute(
+            f"SELECT 1 FROM events WHERE node_id=? AND sensor_id=? AND synthetic={int(s.simulated)} "
+            f"AND event_type IN {OTHER_KINDS}{only} LIMIT 1", (*self.names[s.key], *names)).fetchone())
+
     def _history(self, key: Key, entry: dict) -> _History:
         records = self._once(("setups",), lambda: cameras.setups(self.core, FIRST))
         return self._once(("history", key), lambda: _History(entry, records[key][0], self._pruned_to()))
@@ -795,6 +809,8 @@ class _Reader:
                 s.history = self._history(key, entry)
                 if any(t.startswith("vision.vehicle") for t in self.scope.types):
                     s.can = self._vehicles(s)
+                    if self.scope.any_kind and s.can[1].hits(self.since, self.until) and self._tells_others(s):
+                        s.can, self.no_vehicles = None, True
         zone = redact(self.scope.zone)[:64] if self.scope.zone is not None else None
         site, parts = self._site(zone)
         there = {key: self.found[key] for key in parts}
@@ -811,7 +827,7 @@ class _Reader:
             self._changes_from(there),
             any(map(self._unsettled, there.values())),
             tuple(sorted(shown)) if names is None else names, names,
-            cache(self._of_zone), self._pending(there.values()))
+            cache(self._of_zone), self._pending(there.values()), self.no_vehicles)
 
     def _unsettled(self, s: _Sensor) -> list[Span]:
         """The time at the end of the period of which the node may still hold reports back."""

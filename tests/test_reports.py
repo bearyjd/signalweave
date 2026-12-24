@@ -162,6 +162,47 @@ def test_a_camera_that_sees_only_motion_counts_nothing(site):
         assert [row[c] for c in COUNTS] == [None] * 4 and "motion_only" in row["reasons"]
 
 
+@pytest.mark.parametrize("viewer", [False, True])
+def test_a_camera_that_tells_people_but_no_vehicles_watches_for_people(site, viewer):
+    """Its first day has a person and its second is quiet: no person then, and nothing is known of vehicles."""
+    site.beats(0, 2 * DAY)
+    for hour in (0, 2 * DAY):
+        site.describe(hour, "Porch", vehicles=False)
+    site.put("vision.person.entered", 12, {"track_id": "p1"}, zone="Porch")
+    site.look(2 * DAY)
+    zones = (("n1", "porch", "Porch"),) if viewer else None
+    rows = ask(site, 0, 2, 2 * DAY + 1, zones=zones)
+    assert [(r["area"], r["people"], r["vehicles"], r["state"], r["reasons"]) for r in rows] == [
+        (area, people, None, "watched", []) for people in (1, 0) for area in ("site", "zone")]
+    if viewer:  # nor does the answer tell of a person in a zone that is not shown
+        site.put("vision.person.entered", 13, {"track_id": "p2"}, zone="Bath")
+        only = ask(site, 0, 2, 2 * DAY + 1, zones=(("n1", "porch", "Bath2"),))
+        assert {r["state"] for r in only} == {"not_watched"}
+
+
+def test_a_zero_for_vehicles_needs_a_camera_that_can_tell_them(site):
+    site.beats(0, DAY)
+    site.beats(0, 12, sensor="yard")
+    site.describe(0, vehicles=False)
+    site.describe(0, sensor="yard")
+    site.put("vision.person.entered", 3, {"track_id": "p1"})
+    site.look(DAY)
+    first, second = ask(site, 0, 2, 2 * DAY)
+    assert (first["people"], first["vehicles"], first["some_s"]) == (1, 0, 86400)
+    assert (second["people"], second["vehicles"]) == (None, None)
+
+
+def test_a_long_report_does_not_hold_all_events_at_once(site, monkeypatch):
+    site.running(40 * DAY)
+    for d in range(40):
+        for n in range(5):
+            site.car(d * DAY + 8 + n)
+    held, real = [], site.core.events
+    monkeypatch.setattr(site.core, "events", lambda *a, **kw: held.append(len(rows := real(*a, **kw))) or rows)
+    rows = of(ask(site, 0, 40, 40 * DAY))
+    assert [r["vehicles"] for r in rows.values()] == [5] * 40 and max(held) == 5
+
+
 def test_days_that_expired_or_were_before_the_first_camera_stay_in_the_file(site):
     site.running(100 * DAY)
     for d in range(0, 100, 5):  # the first are still there, but others of that time may not be

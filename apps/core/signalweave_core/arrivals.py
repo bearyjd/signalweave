@@ -3,11 +3,13 @@ progress and the drift check, on the dashboard and for Home Assistant, all begin
 days. `totals` counts the same way for the reports."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, NamedTuple
 
 from signalweave_analytics import arrivals_by_day, local_midnight, visits_by_day
+from signalweave_analytics.metrics import KINDS
 from signalweave_analytics.spans import GAP, Spans, Times, day_periods, hours_of_week, over, reasons_in
 from signalweave_events import format_ts, parse_ts
 
@@ -107,6 +109,16 @@ def periods(since: date, until: date, by: str, now: datetime, tz: tzinfo) -> lis
     return out
 
 
+def _in_parts(core: CoreService, since: datetime, until: datetime, synthetic: bool, viewer_zones) -> Iterator[dict]:
+    """What the cameras saw, a day at a time: a year of it need not fit into memory."""
+    while since < until:
+        end = min(since + DAY, until)
+        for kind in (*(f"vision.{kind}.entered" for kind in KINDS), "vision.person.detected"):
+            yield from core.events(kind, since=format_ts(since), until=format_ts(end), synthetic=synthetic,
+                                   zones=viewer_zones)
+        since = end
+
+
 def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, synthetic: bool,
            viewer_zones: tuple[tuple[str, str, str], ...] | None = None) -> list[dict[str, Any]]:
     """The visits in each period, one row for the site and one for each zone, with what was watched of it. A count that
@@ -119,18 +131,21 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
         since = local_midnight(asked[0].days[0], tz, until=True)
         # but nothing of tomorrow, which a clock that is fast may name, as on the dashboard
         until = local_midnight(min(asked[-1].days[-1], now.astimezone(tz).date()) + DAY, tz)
-        cov = coverage(core, since, until, now, Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones))
-        visits = visits_by_day(core.events(prefix="vision.", since=format_ts(cov.counted_from), until=format_ts(until),
-                                           synthetic=synthetic, zones=viewer_zones), tz)
+        scope = Scope(COUNTED, synthetic=synthetic, viewer_zones=viewer_zones, any_kind=True)
+        cov = coverage(core, since, until, now, scope)
+        # a 0 is one for vehicles only while a camera that can tell them watched
+        cars = coverage(core, since, until, now, replace(scope, any_kind=False)) if cov.no_vehicles else cov
+        visits = visits_by_day(_in_parts(core, cov.counted_from, until, synthetic, viewer_zones), tz)
     spans = [(p.name, p.start, p.end) for p in asked]
     areas = []
     for zone in (None, *sorted({*cov.to_list, *(zone for _, zone, _ in visits if zone)})):
         site = cov.site if zone is None else cov.of_zone(zone)
-        areas.append((zone, over(site, spans), reasons_in(site, spans), cov.pending_in(zone)))
+        areas.append((zone, over(site, spans), reasons_in(site, spans), cov.pending_in(zone),
+                      over(cars.site if zone is None else cars.of_zone(zone), spans)))
     out = []
     for p in asked:
         changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]
-        for zone, times, reasons, pending in areas:
+        for zone, times, reasons, pending, of_cars in areas:
             lasted, why = times[p.name].seconds(), reasons[p.name]
             counts = {column: sum(visits[day.isoformat(), zone, kind] for day in p.days)
                       for column, kind in COUNTS.items()}
@@ -138,7 +153,8 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
                 "period": p.name, "starts": p.start.astimezone(tz).isoformat(" ", "seconds"),
                 "ends": p.end.astimezone(tz).isoformat(" ", "seconds"), "timezone": str(tz), "ended": p.end <= now,
                 "area": "site" if zone is None else "zone", "zone": zone, "data": "simulated" if synthetic else "real",
-                **{column: n if n or lasted["some_s"] else None for column, n in counts.items()},
+                **{column: n if n or (of_cars if column == "vehicles" else times)[p.name].seconds()["some_s"] else None
+                   for column, n in counts.items()},
                 "state": times[p.name].state, **lasted, "reasons": sorted(why),
                 "setup_changes": sorted({c["what"] for c in changes if zone in (None, c["zone"])}),
                 # what a node saw in the last minutes, or while it was not heard, may still come
