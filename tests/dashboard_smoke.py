@@ -2439,9 +2439,35 @@ def report_left_waiting(page, tab, signed_out: list[bool]) -> None:
     held[1].continue_()
     expect(page.locator("#reportmsg")).to_contain_text("Saved ")
     page.unroute("**/api/report**")
+    # signed out while the report is on its way, and the server is slow to say so
+    leaving, files = [], []
+    page.on("download", files.append)
+    page.route("**/api/logout", leaving.append)
+    page.route("**/api/report**", held.append)
+    button.click()
+    settle_list(page, held, 3)
     signed_out[0] = True
     page.click("#logout")
+    settle_list(page, leaving, 1)
+    held[2].fulfill(status=200, content_type="text/csv", body="period,zone\r\n2026-01-05,Secret\r\n")
+    page.click("#logout")  # an impatient second click
+    button.click(force=True)
+    page.wait_for_timeout(500)
+    check("report: nothing is saved once somebody signs out", not files, len(files))
+    check("report: nothing more is asked for once somebody signs out", len(held) == 3 and len(leaving) == 1,
+          (len(held), len(leaving)))
+    leaving[0].continue_()
+    page.unroute("**/api/logout")
+    page.unroute("**/api/report**")
+    page.remove_listener("download", files.append)
     expect(page.locator("#login")).to_be_visible()
+
+
+def settle_list(page, seen: list, count: int) -> None:
+    for _ in range(50):
+        if len(seen) >= count:
+            return
+        page.wait_for_timeout(100)
 
 
 def first_run(page, tab, role: str) -> None:

@@ -159,6 +159,33 @@ def test_who_asks_meanwhile_waits_and_goes_on_afterwards():
     assert "setInterval(() => { if (!countHides())" in alerts and (app + alerts).count("setInterval(") == 2
 
 
+def test_what_waited_is_not_asked_for_after_a_sign_out():
+    app = (STATIC / "app.js").read_text()
+    node("""
+let session = 0, leaving = false, clockAsked = 0, clockSkew = 0;
+const ANSWER_MS = 1000, skewAfter = () => 0, sent = [];
+class SignedOut extends Error {} class LoadError extends Error {}
+globalThis.fetch = async (path) => { sent.push(path);
+  return { ok: true, status: 200, headers: { get: () => null }, text: async () => "" }; };
+""" + app[app.index("async function api("):app.index("// Tables with the class")] + """
+(async () => {
+  const waits = (path, options) => api(path, options).then(() => "answered", (e) => e.constructor.name);
+  tally = { page: { close() {}, remove() {} } };
+  const asked = [waits("/api/history"), waits("/api/rules", { method: "POST" })];
+  globalThis.$ = () => ({}); globalThis.me = null;
+  session += 1;
+  endTally("");
+  assert.deepEqual(await Promise.all(asked), ["SignedOut", "SignedOut"]);
+  assert.deepEqual(sent, []);
+  assert.equal(await waits("/api/history"), "answered");
+  leaving = true;
+  assert.equal(await waits("/api/history"), "SignedOut");
+  assert.equal(await waits("/api/logout"), "answered");
+  assert.deepEqual(sent, ["/api/history", "/api/logout"]);
+})().catch((e) => { console.error(e); process.exit(1); });
+""")
+
+
 def test_data_reaches_the_page_as_text_only():
     assert not any(word in SOURCE for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "http:",
                                                "https:", "localStorage", "sessionStorage"))

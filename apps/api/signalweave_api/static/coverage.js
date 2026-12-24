@@ -172,13 +172,17 @@ function outBetween(c, from, to, one = false) {
 }
 // The time between two readings, as it mostly is. An outage is no sign of it: with few readings it would seem usual.
 // A reading does not name its sensor, so the outage of any one counts here, except when a sensor that sent nothing did
-// so well before and after both readings (its own come up to 15 minutes late): then they are of another one.
-const aside = (c, a, b) => c && { ...c, gaps: c.gaps.filter((g) =>
-  g.state !== "not_watched" || (g.from !== c.since && Date.parse(g.from) > a - 900000)
+// so well before and after both readings (its own come up to 15 minutes late): then they are of another one. One with a
+// fault may have sent them or not. Both are tried, and the shorter time is taken: better a gap too many than one hidden.
+const aside = (c, a, b, faults) => c && { ...c, gaps: c.gaps.filter((g) =>
+  g.state !== "not_watched" || (g.reason === "failed" && !faults) || (g.from !== c.since && Date.parse(g.from) > a - 900000)
     || (g.to !== c.until && Date.parse(g.to) < b + 900000)) };  // what reaches the end of the period may go on
 function usualStep(times, c) {
-  const steps = times.slice(1).map((t, i) => [times[i], t]).filter(([a, b]) => !outBetween(c, a, b) && !outBetween(aside(c, a, b), a, b, true)).map(([a, b]) => b - a);
-  return steps.sort((a, b) => a - b)[(steps.length - 1) >> 1] || 60000;
+  const pairs = times.slice(1).map((t, i) => [times[i], t]).filter(([a, b]) => !outBetween(c, a, b));
+  return Math.min(...[true, false].map((faults) => {
+    const steps = pairs.filter(([a, b]) => !outBetween(aside(c, a, b, faults), a, b, true)).map(([a, b]) => b - a).sort((a, b) => a - b);
+    return steps[(steps.length - 1) >> 1] || 60000;
+  }));
 }
 const isGap = (from, to, step, c) => to - from > Math.max(900000, 3 * step) || outBetween(c, from, to);
 
