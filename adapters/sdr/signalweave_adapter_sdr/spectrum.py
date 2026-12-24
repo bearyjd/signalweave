@@ -34,12 +34,15 @@ same way and under the same flags.
 
 config: source ("soapy" | "file" | "synthetic"), bands ([{name, center_hz, sample_rate}]),
 period_s, fft_size, averages, spectrum_bins (0 disables), occupancy_threshold_db,
-calibration_db, driver (soapy args, e.g. "driver=bladerf"), gain_db, path (cf32 file).
+calibration_db, driver (soapy args, e.g. "driver=bladerf"), driver_root (full path of a SoapySDR installation
+of your own, whose driver modules are used instead of the system's), gain_db, path (cf32 file).
 """
 from __future__ import annotations
 
 import logging
 import math
+import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -56,11 +59,53 @@ DEFAULT_BANDS = [{"name": "wifi_2g4", "center_hz": 2.437e9, "sample_rate": 20e6}
                  {"name": "ism_433", "center_hz": 433.92e6, "sample_rate": 2e6}]
 STUCK_S = 30.0  # beyond a read's own deadline: then the driver is taken to be stuck
 STOP_WAIT_S = 2.0  # how long `stop` waits for a measurement to be abandoned
+# what a driver may say about which radio it is: the word after "serial", and long or shortened hexadecimal numbers
+SERIAL = re.compile(r"(?i)(serial(?:[ _]*(?:number|no\b\.?))?[^a-z0-9]{0,6})[a-z0-9][\w.-]*"
+                    r"|\b(?:0x)?[0-9a-f]{12,}\b"
+                    r"|\b[0-9a-f]{4,}\.\.+[0-9a-f]{4,}\b"
+                    r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4,}){3,}\b")
+_quieted: object = None  # the SoapySDR module whose log goes through `quiet_soapy`
+_quieting = threading.Lock()
 
 
 def read_deadline(n: int, sample_rate: float) -> float:
     """Seconds a source may take for n samples."""
     return max(2.0, 4 * n / sample_rate + 1.0)
+
+
+def without_serials(text: str) -> str:
+    return SERIAL.sub(lambda m: (m[1] or "") + "[removed]", text)
+
+
+def _to_raise_later(exc: Exception) -> Exception:
+    """Without its traceback, which would keep the samples alive, and without serial numbers: it will be logged."""
+    exc.__context__ = None
+    exc.args = tuple(without_serials(a) if isinstance(a, str) else a for a in exc.args)
+    return exc.with_traceback(None)
+
+
+def quiet_soapy():
+    """SoapySDR, with its log set up before any driver is loaded or asked for radios. At its normal level a driver
+    writes the radio's serial number to the log each time it is opened. Warnings and errors go to our log,
+    without one."""
+    global _quieted
+    import SoapySDR
+
+    def driver_says(level, message):
+        try:  # an exception must not travel back into the driver
+            if level <= SoapySDR.SOAPY_SDR_WARNING:  # overflow marks come at any level
+                log.log(logging.ERROR if level <= SoapySDR.SOAPY_SDR_ERROR else logging.WARNING, "radio driver: %s",
+                        without_serials(" ".join(str(message).split()))[:300])
+        except Exception:  # noqa: BLE001
+            pass
+
+    with _quieting:
+        SoapySDR.setLogLevel(SoapySDR.SOAPY_SDR_WARNING)  # wins over SOAPY_SDR_LOG_LEVEL
+        # once only: replacing a handler makes SoapySDR 0.8.1 fall back to its own, which prints messages as they are
+        if _quieted is not SoapySDR:
+            SoapySDR.registerLogHandler(driver_says)
+            _quieted = SoapySDR
+    return SoapySDR
 
 
 class IqSource(Protocol):
@@ -118,8 +163,12 @@ class SoapyIq:
 
     blocking = True
 
-    def __init__(self, args: str = "driver=bladerf", gain_db: float | None = None):
-        import SoapySDR
+    def __init__(self, args: str = "driver=bladerf", gain_db: float | None = None, root: str | None = None):
+        if root:
+            if not os.path.isdir(root):
+                raise FileNotFoundError("the directory given as driver_root is not there")
+            os.environ["SOAPY_SDR_ROOT"] = root  # read when the first driver is loaded
+        SoapySDR = quiet_soapy()
 
         self.cancelled = threading.Event()  # set: give up the read in progress
         self._s = SoapySDR
@@ -400,6 +449,9 @@ class SpectrumAdapter(SensorAdapter):
         for band in self.bands:
             if not LABEL.fullmatch(str(band["name"])):
                 raise ValueError(f"band name {band['name']!r}: lower-case letters, digits, _ and - only")
+        root = self.config.get("driver_root")
+        if root is not None and not (isinstance(root, str) and os.path.isabs(root)):
+            raise ValueError("driver_root takes the full path of a directory")
 
     def capabilities(self) -> Capabilities:
         return Capabilities(("rf.band_power", "rf.spectrum"), timestamp_precision_ms=1000.0,
@@ -412,7 +464,8 @@ class SpectrumAdapter(SensorAdapter):
         if kind == "file":
             return FileIq(self.config["path"])
         if kind == "soapy":
-            return SoapyIq(self.config.get("driver", "driver=bladerf"), self.config.get("gain_db"))
+            return SoapyIq(self.config.get("driver", "driver=bladerf"), self.config.get("gain_db"),
+                           self.config.get("driver_root"))
         raise ValueError(f"unknown IQ source {kind!r}")
 
     @property
@@ -531,8 +584,7 @@ class SpectrumAdapter(SensorAdapter):
             job.result = self._measure_all(job.started)
             job.error = None
         except Exception as exc:  # noqa: BLE001 - raised again by the next poll
-            exc.__context__ = None
-            job.error = exc.with_traceback(None)  # a traceback would keep the samples alive
+            job.error = _to_raise_later(exc)
         finally:
             with self._lock:
                 job.done = True
@@ -586,8 +638,7 @@ class SpectrumAdapter(SensorAdapter):
             except Exception as exc:  # noqa: BLE001 - raised by `_publish`, after what was measured
                 if not events:
                     raise
-                exc.__context__ = None
-                return events, worst, exc.with_traceback(None)  # a traceback would keep the samples alive
+                return events, worst, _to_raise_later(exc)
             worst = max(worst, factor)
             psd = power_spectrum(iq, fft)
             power, floor, occupancy = measure(psd, float(self.config.get("occupancy_threshold_db", 6)))

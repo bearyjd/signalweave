@@ -212,6 +212,17 @@ def test_commands_find_the_file_through_sw_edge_config_and_the_error_says_how(tm
     assert "gps" in out and "wx" not in out
 
 
+def test_a_gps_that_keeps_its_position_to_itself_stays_so(tmp_path):
+    path = tmp_path / "edge.toml"
+    firstrun.init(path, "n1")
+    for kind, given in (("gpsd", {"position": False}), ("gpsd", {}), ("sim-gps", {}), ("gpsd", {"port": 1})):
+        firstrun.use(path, "gps", kind, given)
+        gps = next(a for a in tomllib.loads(path.read_text())["adapter"] if a["id"] == "gps")
+        assert gps["type"] == kind and gps["position"] is False
+    firstrun.use(path, "gps", "gpsd", {"position": True})  # only on demand
+    assert "position = true" in path.read_text()
+
+
 def test_a_camera_keeps_its_masks_when_it_is_switched(tmp_path):
     path = tmp_path / "edge.toml"
     firstrun.init(path, "porch")

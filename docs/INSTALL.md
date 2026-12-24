@@ -20,8 +20,10 @@ examples use with your own:
 
 **Status: experimental.** Tried on 2026-12-23 with one Raspberry Pi 5 (Raspberry Pi OS on Debian 13), a server on one amd64
 Linux computer (rootless podman, other port numbers) and simulated sensors: install, update, rollback, sensor changes, a
-stopped and a moved server, a new password, a Pi without the package index, and removal. A Pi fresh from the SD card and a reboot
-of the Pi were not tried.
+stopped and a moved server, a new password, a Pi without the package index, and removal. On 2026-12-24 the owner restarted
+that Pi, with a real `gpsd` and the other sensors simulated: the node came back by itself. It sent its last event before 03:05:42
+UTC and its first report after the restart at 03:06:06 UTC; no event was lost and the queue was empty. One restart, of one Pi. A power cut and
+a Pi fresh from the SD card were not tried.
 
 Contents: [What you need](#1-what-you-need) · [Server](#2-the-server) · [Dashboard](#3-open-the-dashboard) ·
 [Pi](#4-the-pi) · [Real sensors](#5-real-sensors) · [Look after it](#6-look-after-it) ·
@@ -65,6 +67,10 @@ python3 scripts/signalweave_init.py --node porch --timezone Europe/Berlin
 The first run downloads and builds the server image, which takes some minutes. At the end it prints the address of the
 dashboard, where the CA certificate is, and the **password of the first admin, once**. Write it down. If you lose it:
 `python3 scripts/signalweave_init.py --reset-admin`.
+
+If the computer already has a server image from an earlier try, it is **kept**, even if this folder is newer. The check and
+the install then say `server_image` WARN. For a first install, add `--rebuild` to the command: the image is built anew. A
+server that is in use gets the new version with the [update](#update), which makes a backup first.
 
 The folder now has `signalweave.env` (settings) and `secrets/` (keys and passwords). Keep `secrets/` private, and keep the
 folder: updates and the Pi commands use it.
@@ -153,13 +159,14 @@ python3 scripts/pi_deploy.py sensor list --host user@192.168.1.60
 ```
 
 Every change can be undone: `sensor use gps sim-gps` goes back to the simulated one. If the new settings cannot be used, the old
-ones stay. If the device does not answer, the command shows what the node says about it, and the other sensors go on.
+ones stay. If the device does not answer, the command shows what the node says about it and ends with exit status 3, and the
+other sensors go on. (0 is done, 1 is not done.) No fault in the first 10 seconds is no proof: look at the dashboard.
 
 **Weather** has no real type. Remove the simulated one: `sensor remove wx`.
 
 The real sensors below are `hardware-dependent` or `experimental`: read [Hardware](HARDWARE.md) for what was measured. The
 switch commands were tried on the Pi with simulated types and with a radio whose driver was missing. The GPS was
-also switched to a real receiver indoors: the node read it and reported "no fix". A fix, a radio and a camera were not tried there.
+also switched to a real receiver indoors: the node read it and reported "no fix".
 
 ### GPS
 
@@ -169,6 +176,18 @@ several minutes and needs a view of the sky. Then, on the server:
 ```sh
 python3 scripts/pi_deploy.py sensor use gps gpsd --host user@192.168.1.60
 ```
+
+**This stores where the Pi is.** With a fix, the node sends its exact latitude and longitude once a minute. The server keeps them for
+90 days, unless you set another time for "Standard data" under Admin, and they are in its backups for as long as you keep those.
+Admins and operators can see them, viewers cannot. If you need only the time and the state of the receiver, leave them out:
+
+```sh
+python3 scripts/pi_deploy.py sensor use gps gpsd --set position=false --host user@192.168.1.60
+```
+
+Then only the fix, its time, the time quality and the number of satellites are sent. The setting stays when you update the node or
+switch this sensor again; `--set position=true` ends it. It does not delete what is stored already (Admin, Export or delete),
+and a version from before 2026-12-24 does not know it: after a `rollback` to one, coordinates are sent again.
 
 ### Radio (bladeRF, receive only)
 
@@ -180,10 +199,34 @@ sudo apt install bladerf soapysdr-tools soapysdr-module-bladerf python3-soapysdr
 SoapySDRUtil --find="driver=bladerf"
 ```
 
+The second command shows the radio's serial number: leave it out when you pass the output on. The node's log does not have it.
+
+**The FPGA image, the radio's firmware and the driver library (`libbladeRF`) have to fit each other.** If they do not, the radio may
+still start and deliver wrong data. `bladeRF-cli -e version` shows all three. What was measured, on one bladeRF 2.0 micro xA9 with
+firmware 2.6.0:
+
+| FPGA image | libbladeRF | Result |
+|---|---|---|
+| 0.14.0 | 2.5.0, from Debian 13 | Wrong: three of four samples are repeats. Measurements carry `rate_corrected` and `overflow` |
+| 0.14.0 | 2.6.0 | The library refuses the radio and asks for a newer FPGA image |
+| 0.16.0 | 2.5.0, from Debian 13 | No repeats, but every measurement was marked `overflow` |
+| 0.16.0 | 2.6.0, with the SoapySDR module built for it | Clean in short checks at 1, 2 and 5 million samples a second |
+
+So the packages above alone did not give a clean radio. Never mix a library with a module built for another version of it.
+[How the last row was set up](../research/overnight/20261221-radio-install/INSTALL.md).
+
 Then, on the server:
 
 ```sh
 python3 scripts/pi_deploy.py sensor use sdr sdr --host user@192.168.1.60
+```
+
+If you built the driver yourself, in a directory of its own, name that directory by its full path on the Pi. It is the right one if
+`SOAPY_SDR_ROOT=/home/user/radio SoapySDRUtil --info` lists your `bladerf` module there. The setting is kept when the node is
+updated, but give it again each time you switch this sensor (tested in software, not yet with a radio):
+
+```sh
+python3 scripts/pi_deploy.py sensor use sdr sdr --set driver_root=/home/user/radio --host user@192.168.1.60
 ```
 
 It measures one band at 915 MHz until you set others ([Real sensors in the reference](DEPLOYMENT.md#real-sensors)).
@@ -235,6 +278,8 @@ With more than one node on a Pi, add `--node porch` to these commands. `$PI` sta
 **Status** shows how many events wait for the server, and how long ago it last confirmed one: at most about five minutes. A
 few waiting are normal. If the number grows, the node cannot deliver: it keeps
 up to 100,000 events and sends them when the server is back.
+
+**The last warning** in `status` is from the time since the node was last started. If the node does not run, it is the last one there is.
 
 **The log** of the Pi is kept in memory by Raspberry Pi OS, so it starts anew at each reboot.
 
@@ -291,6 +336,7 @@ Start with `check` and `status`. They name most of these themselves.
 | `the clock is not synchronised` | Wait a few minutes after the start. If it stays, `timedatectl` on the Pi says more |
 | the log says the login was refused | The password was changed on the server: install again with `--replace-credentials` |
 | `running  NO`, with a reason | Mostly a slip in `edge.toml`. Correct it, then on the Pi: `systemctl --user restart signalweave-edge-porch` |
+| `server_image` WARN, or `ATTENTION, the server may run other code` | The server image is from another version of this folder. First install: add `--rebuild`. Server in use: `python3 scripts/server_upkeep.py upgrade` |
 | a sensor is `degraded` | `logs` names the reason, for example a missing driver or an unplugged device |
 | `Another command is working on this node` | Wait until the other one is done |
 | Nothing helps | [When a node does not report](DEPLOYMENT.md#when-a-node-does-not-report) goes through every link of the chain |

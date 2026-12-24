@@ -229,6 +229,66 @@ def test_existing_install_none_partial_complete(tmp_path):
     assert r.status == "warn" and r.data["state"] == "partial" and "complete it" in r.fix
 
 
+def with_image(host, version, commit="a" * 12, changes=""):
+    """The host has signalweave:local, built from `version`, and git with this commit; the calls of compose are kept."""
+    run = host.run
+
+    def answer(cmd, *a, **kw):
+        if cmd[0] == "git":
+            return 0, (commit if "rev-parse" in cmd else changes) + "\n"
+        if cmd[1:3] == ["image", "inspect"]:
+            return 0, json.dumps(["PATH=/bin"] + [f"SW_VERSION={version}"] * (version is not None))
+        return run(cmd, *a, **kw)
+    host.run = answer
+    return host
+
+
+@pytest.mark.parametrize("version,changes,status", [
+    ("{base}-aaaaaaaaaaaa", "", "pass"), ("{base}-bbbbbbbbbbbb", "", "warn"), ("unknown", "", "warn"),
+    (None, "", "warn"),
+    ("{base}-bbbbbbbbbbbb-20260101T000000", " M apps/x.py", "warn"),
+    ("{base}-aaaaaaaaaaaa-20260101T000000", " M apps/x.py", "not_checked")])
+def test_an_image_from_another_source_is_noticed(tmp_path, version, changes, status):
+    base = re.search(r'^version = "(.+)"$', (ROOT / "pyproject.toml").read_text(), re.M)[1]
+    h = with_image(FakeHost(tmp_path), version and version.format(base=base), changes=changes)
+    r = one(h, cfg(tmp_path), "server_image")
+    assert r.status == status and (status != "warn" or "--rebuild" in r.fix and "server_upkeep.py upgrade" in r.fix)
+
+
+def test_an_image_is_not_judged_without_git_or_engine_and_a_missing_one_is_built(tmp_path):
+    h = with_image(FakeHost(tmp_path), "1-abc", commit="")
+    assert one(h, cfg(tmp_path), "server_image").status == "not_checked"
+    assert one(FakeHost(tmp_path, tools=set()), cfg(tmp_path), "server_image").status == "not_checked"
+    h = FakeHost(tmp_path)
+    run = h.run
+    h.run = lambda cmd, *a, **kw: (1, "") if cmd[1:3] == ["image", "inspect"] else run(cmd, *a, **kw)
+    assert one(h, cfg(tmp_path), "server_image").status == "pass"
+
+
+@needs_openssl
+def test_init_says_that_the_image_is_old_and_builds_it_only_when_told(tmp_path):
+    h = with_image(FakeHost(tmp_path), "1-bbbbbbbbbbbb")
+    code, text = init_cli(h, tmp_path, "--rebuild")
+    built = [a for a in h.argv if "build" in a]
+    assert code == 0 and len(built) == 1 and "server" in built[0] and "building the image" in text
+    assert h.envs[0]["SW_BUILD_VERSION"].endswith("a" * 12)
+    h.argv = []
+    code, text = init_cli(h, tmp_path)
+    assert code == 0 and not any("build" in a for a in h.argv)
+    assert "ATTENTION, the server may run other code than this folder: signalweave:local says 1-bbbbbbbbbbbb" in text
+    code, text = init_cli(h, tmp_path, "--rebuild")  # it has data now
+    assert code == 1 and "server_upkeep.py upgrade" in text and not any("build" in a for a in h.argv)
+
+
+@needs_openssl
+def test_the_build_command_that_init_suggests_builds_something(tmp_path):
+    h = with_image(FakeHost(tmp_path), None)
+    run = h.run
+    h.run = lambda cmd, *a, **kw: (1, "") if "build" in cmd else run(cmd, *a, **kw)
+    code, text = init_cli(h, tmp_path, "--rebuild")
+    assert code == 1 and "podman-compose -f compose.secure.yml --profile server build" in text
+
+
 def test_camera_preflight(tmp_path):
     h = FakeHost(tmp_path)
     # no camera selected: not checked, never a pass
@@ -324,7 +384,7 @@ def test_json_has_a_closed_schema(tmp_path):
     assert set(doc) == {"schema", "ok", "counts", "checks"} and doc["schema"] == 1 and doc["ok"] is False
     assert [c["id"] for c in doc["checks"]] == [
         "runtime", "rootless", "openssl", "ports", "disk", "storage_path", "clock", "ntp", "lan_address",
-        "existing_install", "camera_device", "camera_fps", "node_conflict"]
+        "existing_install", "server_image", "camera_device", "camera_fps", "node_conflict"]
     assert set(c["id"] for c in doc["checks"]) <= set(si.CHECK_IDS)
     for c in doc["checks"]:
         assert set(c) == {"id", "status", "text", "fix", "data"}
@@ -482,7 +542,8 @@ def init_cli(h, tmp_path, *extra, tty=True):
     conf = si.Config(secrets_dir=c.secrets, root=ROOT, env_file=tmp_path / "signalweave.env", hosts=ch.hosts,
                      nodes=ch.nodes, api_port=ch.api_port or 8443, mqtt_port=ch.mqtt_port or 8883,
                      profile=ch.stack or "server", retention=ch.retention, timezone=ch.timezone)
-    code = si.init(h, conf, out, start=not c.no_start, reset_admin=c.reset_admin, reissue=c.reissue_certs)
+    code = si.init(h, conf, out, start=not c.no_start, reset_admin=c.reset_admin, reissue=c.reissue_certs,
+                   rebuild=c.rebuild)
     return code, out.getvalue()
 
 

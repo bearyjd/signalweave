@@ -53,10 +53,11 @@ bladerf-fpga-hostedxa9` (use xa4 for the 49 KLE board), read `UPSTREAM` and `SHA
 (`dpkg-deb -e`), fetch that URL, check the checksum, and copy the file to `~/.config/Nuand/bladeRF/`. libbladeRF finds it there
 and loads it into the FPGA on each open (volatile). Do the download on a host you trust; it is an external fetch.
 Compare the checksum before using the file. With root instead: `sudo apt-get install bladerf-fpga-hostedxa9`.
-The SDR adapter's `soapy` source also needs the Python binding: `sudo apt-get install -y python3-soapysdr` (not yet
-installed on this Pi; a venv without `--system-site-packages` will not see it).
+The SDR adapter's `soapy` source also needs the Python binding: `sudo apt-get install -y python3-soapysdr` (a venv without
+`--system-site-packages` will not see it).
 Measured 2026-12-14: version 0.14.0, board xA9 (301 KLE). Known problem with this combination: the stream carries 4x the
-requested sample rate (see research/HARDWARE-BENCHMARKS.md, B2).
+requested sample rate (see research/HARDWARE-BENCHMARKS.md, B2). Version 0.16.0 with a matching libbladeRF 2.6.0 did not show it
+([INSTALL.md](INSTALL.md#radio-bladerf-receive-only)).
 
 ## Local monitor (optional, 1024x600 HDMI display)
 Seen on this Pi: the display was detected at the right mode. The user reported that the black screen was caused by the

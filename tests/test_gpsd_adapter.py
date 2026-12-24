@@ -78,6 +78,18 @@ def test_no_fix_does_not_trust_receiver_time_or_position(gpsd):
     a.stop()
 
 
+def test_position_false_sends_the_fix_without_the_place(gpsd):
+    a = gpsd.adapter(position=False)
+    connect(gpsd, a)
+    gpsd.send({"class": "SKY", "uSat": 9}, TPV)
+    [e] = poll_until_event(a, NOW)
+    assert e.metadata == {"fix": "3d", "pps": False, "satellites": 9} and e.timestamp == "2026-01-05T11:59:59Z"
+    assert validate_event(e.to_dict()) == []
+    a.stop()
+    with pytest.raises(ValueError, match="true or false"):  # "False" or "no" would be text, and count as yes
+        gpsd.adapter(position="False")
+
+
 def test_emits_at_most_once_per_period(gpsd):
     a = gpsd.adapter(period_s=60)
     connect(gpsd, a)

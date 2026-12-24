@@ -1,4 +1,4 @@
-"""Simulated GPS/time source. See gpsd.py for the (hardware-untested) real adapter."""
+"""Simulated GPS/time source. See gpsd.py for the real adapter."""
 from __future__ import annotations
 
 from datetime import datetime

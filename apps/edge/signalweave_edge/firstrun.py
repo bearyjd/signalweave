@@ -104,7 +104,7 @@ def sensors(text: str) -> list[dict[str, Any]]:
 def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None = None) -> str:
     """The config with the adapter `sensor_id` replaced by one of type `kind` (same id), everything else untouched.
     Settings of the old block are dropped, because they belonged to another adapter type. A camera's zones and privacy
-    masks are kept: nobody would miss a mask until it was too late."""
+    masks are kept, and so is a GPS's `position`: nobody would miss them until it was too late."""
     if kind not in _registry():
         raise FirstRunError(f"unknown adapter type {kind!r}; known: {', '.join(sorted(_registry()))}")
     if kind == "isolated":
@@ -123,7 +123,8 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
         had = tomllib.loads(body)["adapter"][0]
     except tomllib.TOMLDecodeError as exc:
         raise FirstRunError(f"the block of {sensor_id} is not valid TOML ({exc}); nothing was written") from None
-    keep = ("zones", "masks") if kind in ("camera", "sim-vision") else ()
+    keep = {"camera": ("zones", "masks"), "sim-vision": ("zones", "masks"),
+            "gpsd": ("position",), "sim-gps": ("position",)}.get(kind, ())
     merged = {**PRESETS.get(kind, {}), **{k: had[k] for k in keep if k in had}, **(settings or {})}
     trailing = body[len(body.rstrip("\n")):]  # keep the blank line before the next block
     chunks[found[0]] = block(kind, sensor_id, merged) + trailing + tail

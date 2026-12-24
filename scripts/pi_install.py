@@ -5,6 +5,9 @@ node has its own copy, for use on the Pi itself:
 
     cd ~/.local/share/signalweave/<node>
     python3 -I current/scripts/pi_install.py status --node <node>        # also: check, logs, sensor, rollback, remove
+
+Exit status: 0 done, 1 not done, 3 done and running, but it does not work yet: the server has not confirmed any data, or
+the device that a sensor was switched to does not answer. (78, of `run` only: settings that cannot be used.)
 """
 from __future__ import annotations
 
@@ -39,7 +42,7 @@ LOCK = "infrastructure/docker/requirements-vision.txt"
 NEEDS = ("attrs", "jsonschema", "jsonschema-specifications", "paho-mqtt", "referencing", "rpds-py", "typing-extensions")
 VISION = ("flatbuffers", "numpy", "onnxruntime", "opencv-python-headless", "packaging", "protobuf")
 MODEL = "yolox_nano.onnx"
-NOT_CONNECTED = 3  # exit status: installed and running, but the server has not confirmed an event yet
+NOT_YET = 3  # exit status: done and running, but no event is confirmed yet, or the sensor's device does not answer
 STARTED = "started-with"  # the fingerprint of what the running process was started with
 RAN = "ran"  # an empty file in each version that has been active
 DELIVERY_S = 60
@@ -448,8 +451,10 @@ def status(root, node, service):
     current, waiting = selected(root, "current"), None
     with contextlib.suppress(sqlite3.Error):
         waiting = waiting_events(root)
-    lines, problem = troubles(service, 200), None
+    problem = None
     running = quiet("systemctl", "--user", "is-active", service)[1] == "active"
+    began = started_at(service) if running else None
+    lines = troubles(service, 200, began)  # of a running node only what this process said
     if current and not running:
         try:
             validate(root, current, node)
@@ -461,6 +466,7 @@ def status(root, node, service):
             "waiting": waiting, "confirmed_s_ago": last_confirmed(root), "sensors": configured(root),
             "remote_settings": takes_commands(root, current),
             "damaged_spools": len(list(root.glob("spool.db.damaged-*"))), "last_warning": lines[-1] if lines else None,
+            "warning_since_start": bool(lines and began),
             **probe()}
 
 
@@ -487,12 +493,14 @@ def describe(s):
     if s["damaged_spools"]:
         rows.append(("set aside", f"{s['damaged_spools']} damaged queue files, see docs/PRIVACY.md"))
     if s["last_warning"]:
-        rows.append(("last warning", s["last_warning"]))
+        older = s["running"] and not s["warning_since_start"]  # systemd did not say when the node was started
+        rows.append(("last warning", s["last_warning"] + (" (perhaps from before the present start)" if older else "")))
     return "\n".join(f"  {name:<16}{value}" for name, value in rows)
 
 
 def change_sensor(root, node, service, words, settings):
-    """List the sensors, or switch or remove one with the node's own `firstrun`, and start the node with the result."""
+    """List the sensors, or switch or remove one with the node's own `firstrun`, and start the node with the result.
+    Returns what happened, and False if the node says that the new device does not work."""
     current = selected(root, "current")
     if not current:
         raise ValueError("no active release")
@@ -516,7 +524,7 @@ def change_sensor(root, node, service, words, settings):
             raise ValueError(why.removeprefix("error: "))
         return done.stdout.rstrip()
     if words == ["list"]:
-        return firstrun()
+        return firstrun(), True
     before, since, tried = config.read_bytes(), time.time(), False
     try:
         try:
@@ -536,10 +544,18 @@ def change_sensor(root, node, service, words, settings):
         if tried:
             restart(service)
         raise
+    if words[0] == "remove":
+        return f"{words[1]} is removed. The node runs again without it.", True
     time.sleep(SENSOR_S)  # a device that is not there is noticed when it is first used
-    said = troubles(service, 50, since)
-    return (f"{words[1]} is changed and the node runs again. Whether the device works shows on the dashboard, under "
-            "Admin, Sensors and their adapters." + (f"\n  The log says: {said[-1]}" if said else ""))
+    said = troubles(service, 50, started_at(service) or since)
+    against = [line for line in said if re.search(rf" adapter {re.escape(words[1])} (?:failed|did not start): ", line)]
+    if against:
+        return (f"{words[1]} is switched to {words[2]} and the node runs again, but this sensor does not work yet. The "
+                f"node keeps trying, and the other sensors go on.\n  The log says: {against[-1]}"), False
+    return (f"{words[1]} is switched to {words[2]} and the node runs again. In the first {SENSOR_S} seconds it "
+            "reported no fault of this sensor. Whether data arrives shows on the dashboard, under Admin, Sensors and "
+            "their adapters."
+            + (f"\n  The log also says: {said[-1]}" if said else "")), True
 
 
 def remove(root, service, path, discard):
@@ -642,7 +658,8 @@ def install(args):
             return {"node": node, "removed": True}
         if args.action == "sensor":
             settings = json.loads(args.settings.read_text()) if args.settings else []
-            return {"node": node, "text": change_sensor(root, node, service, args.words, (args.set or []) + settings)}
+            text, works = change_sensor(root, node, service, args.words, (args.set or []) + settings)
+            return {"node": node, "text": text, "works": works}
         if args.action == "rollback":
             target = selected(root, "previous")
             if not target:
@@ -833,8 +850,8 @@ def main():
         print(json.dumps(got) if args.json else said(args.action, got))
         age = got.get("confirmed_s_ago")
         silent = got.get("restarted") is False and (age is None or age > 2 * QUIET_S)
-        if got.get("not_connected") or silent:
-            return NOT_CONNECTED
+        if got.get("not_connected") or silent or got.get("works") is False:
+            return NOT_YET
         return 0 if got.get("ok", True) else 1
     except KeyboardInterrupt:
         return 130

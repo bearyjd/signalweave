@@ -352,7 +352,8 @@ def test_switching_a_sensor(installer, monkeypatch):
     assert "sim-weather" in pi.install(args)["text"]
     calls.clear()
     args.words = ["remove", "wx"]
-    pi.install(args)
+    got = pi.install(args)
+    assert got["text"] == "wx is removed. The node runs again without it." and got["works"]
     assert "sim-weather" not in (root / "edge.toml").read_text() and calls
     kept = (root / "edge.toml").read_bytes()
     for words, why in ((["use", "nose", "gpsd"], "no sensor 'nose'"), (["use", "gps"], "say: sensor"), ([], "say:")):
@@ -364,6 +365,38 @@ def test_switching_a_sensor(installer, monkeypatch):
     with pytest.raises(pi.BadConfig):
         pi.install(args)
     assert (root / "edge.toml").read_bytes() == kept
+
+
+def test_a_sensor_whose_device_does_not_answer_is_not_a_success(installer, monkeypatch, capsys):
+    pi, args, root, calls = installer
+    active(pi, args)
+    log = ["2026-01-01 00:00:00,1 edge WARNING adapter sdr failed: ImportError: no driver"]
+    monkeypatch.setattr(pi, "log_lines", lambda *a, **k: "\n".join(log))
+    command = [pi.__file__, "sensor", "use", "gps", "gpsd", "--node", "sample"]
+    monkeypatch.setattr(sys, "argv", command)
+    assert pi.main() == 0  # another sensor's trouble is told, and is not this one's
+    said = capsys.readouterr().out
+    assert "gps is switched to gpsd" in said and "no fault of this sensor" in said and "no driver" in said
+    log.append("2026-01-01 00:00:01,1 edge WARNING adapter gps failed: ConnectionRefusedError: refused")
+    assert pi.main() == pi.NOT_YET == 3
+    said = capsys.readouterr().out
+    assert "does not work yet" in said and "ConnectionRefusedError" in said
+    monkeypatch.setattr(sys, "argv", [pi.__file__, "sensor", "list", "--node", "sample"])
+    assert pi.main() == 0
+
+
+def test_status_does_not_show_a_warning_from_before_the_start(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    args.action = "status"
+    line = "2026-01-01 00:00:00,1 edge WARNING adapter sdr failed: OSError: gone"
+    monkeypatch.setattr(pi, "log_lines", lambda service, lines, since=None: "" if since else line)
+    monkeypatch.setattr(pi, "started_at", lambda service: 1000.0)
+    assert "last warning" not in pi.describe(pi.install(args))
+    monkeypatch.setattr(pi, "started_at", lambda service: None)  # systemd does not say
+    assert "gone (perhaps from before the present start)" in pi.describe(pi.install(args))
+    calls.clear()  # it stopped: the last words are what is wanted
+    assert pi.describe(pi.install(args)).endswith("OSError: gone")
 
 
 def test_a_camera_keeps_its_packages(installer, monkeypatch):
