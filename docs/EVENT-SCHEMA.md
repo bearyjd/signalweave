@@ -87,6 +87,7 @@ a test, a row here and a row in docs/DEPLOYMENT.md, "Needs attention".
 | `device_missing` | error | the error class is `FileNotFoundError` or `NotADirectoryError` (and two like names) |
 | `device_unreachable` | error | the error class is `ConnectionError`, `TimeoutError` or a connection subclass; a bare `OSError` is `adapter_error`, as it is also a full disk or an I/O error (a camera that cannot be opened, a stream or daemon that does not answer) |
 | `permission_denied` | error | the error class is `PermissionError` |
+| `state_unreadable` | error | the state is `disabled` and the error is `StateUnreadable`: the node could not read what was set (`remote.json`) and switched its real sensors off (ADR-0031). It ends when somebody switched the sensor on, or off again. Older cores show the sensor as switched off, and no item |
 | `picture_frozen` | error | the error class is `PictureFrozen`: a camera with `view_checks = ["frozen"]` keeps sending the same picture (experimental, ADR-0032). Core before ADR-0032 shows `adapter_error` |
 | `degraded` | warning | the latest state is `degraded`, with no error class |
 | `no_data` | warning | the latest health report is `ok` or `recovered` and over 15 minutes old |

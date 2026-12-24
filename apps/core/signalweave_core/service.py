@@ -30,7 +30,7 @@ from signalweave_events.commands import (
     too_large,
     validate_settings,
 )
-from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, conforming, permitted, redact
+from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, STATE_UNREADABLE, conforming, permitted, redact
 from signalweave_sdk import seconds_since
 
 from . import cameras, storagewatch
@@ -217,6 +217,8 @@ STOP_ACTOR = "consent-expiry"  # who queued the stop of a consent that ended
 # The reason with which a command is closed that a later "off" took the place of. Its state is "expired", which every
 # released version knows: one that is put back must still be able to show the list.
 REPLACED = "replaced"
+# + a node: a row of `settings` once that node has reported choices, whatever becomes of the events
+CHOICES_KEY = "knows_choices:"
 COMMAND_TTL_S = 3600  # how long a node may take to answer, from when the command is first sent
 # two installs sharing a node id (ADR-0016)
 CONFLICT_REPORTS, CONFLICT_WINDOW, CONFLICT_RETURNS = 12, timedelta(minutes=30), 2
@@ -421,7 +423,7 @@ class CoreService:
         Which zones a camera has goes by the order in which its reports came, so a missing one matters."""
         rows = [row for where, args in filters for row in self.db.execute(
             f"SELECT node_id, sensor_id, MAX(rowid) FROM events WHERE ({where}) AND event_type IN "
-            "('sensor.zones', 'sensor.adapter') GROUP BY node_id, sensor_id", args).fetchall()]
+            "('sensor.zones', 'sensor.adapter', 'sensor.option') GROUP BY node_id, sensor_id", args).fetchall()]
         yield
         gone = self._gone() or self._unknown_gone()
         last = {(node, sensor): row for node, sensor, row in gone["sensors"]}
@@ -570,6 +572,8 @@ class CoreService:
                 removed = self._erase_presence(d)
             if report and cur.rowcount:
                 storagewatch.note_losses(self, d, now)
+            if d["event_type"] == "sensor.option" and not self._knows_choices(d["node_id"]):
+                self.db.execute(self.storage.upsert_setting_sql, (CHOICES_KEY + d["node_id"], "true"))
         self._heard_again(d["node_id"], now, settle=True)  # again: a forget may have landed since the first look
         if removed:
             self.audit(now, "presence.withdrawn", {"node": d["node_id"], "removed": removed})
@@ -980,8 +984,7 @@ class CoreService:
             settings, oldest = json.loads(r[2]), r[1] not in first
             first.add(r[1])
             # only a node that has reported choices can read `was`; an older one refuses what it does not know
-            if "was" in settings and not self.db.execute(
-                    "SELECT 1 FROM events WHERE node_id=? AND event_type='sensor.option' LIMIT 1", (r[1],)).fetchone():
+            if "was" in settings and not self._knows_choices(r[1]):
                 del settings["was"]
             if not oldest and not only_switches_off(settings):
                 continue
@@ -990,6 +993,9 @@ class CoreService:
                 out.append({"seq": r[0], "node_id": r[1], "settings": settings, "sent": r[4] is not None,
                             "expires": min(r[3], self._ends(now))})
         return out
+
+    def _knows_choices(self, node: str) -> bool:
+        return self.db.execute("SELECT 1 FROM settings WHERE key=?", (CHOICES_KEY + node,)).fetchone() is not None
 
     @staticmethod
     def _ends(now: datetime) -> str:
@@ -1389,6 +1395,18 @@ class CoreService:
                         "poll_ms": health.get("poll_ms"),
                         "synthetic": bool(newest[0]) if newest else False,
                         "stale": now - parse_ts(heard) > stale_after}
+        return out
+
+    def left_off(self) -> set[tuple[str, str]]:
+        """The (node, sensor) that a node switched off because it could not read its state (ADR-0031), and that nobody
+        has switched since."""
+        out = set()
+        for node, sensor in self._sensors():
+            row = self.db.execute("SELECT body FROM events WHERE event_type='sensor.health' AND node_id=? AND "
+                                  "sensor_id=? ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
+            says = json.loads(row[0])["metadata"] if row else {}
+            if (says.get("state"), says.get("error")) == ("disabled", STATE_UNREADABLE):
+                out.add((node, sensor))
         return out
 
     def _current_report(self, node: str) -> dict[str, Any] | None:

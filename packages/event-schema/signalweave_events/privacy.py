@@ -31,6 +31,8 @@ NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 ZONE = re.compile(r"[A-Za-z][A-Za-z0-9 _-]{0,31}")
 COMPONENT = re.compile(r"[A-Za-z0-9@_.-]{1,80}")
 ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,59}")  # exception class name, never its message
+# in the `error` of a sensor that is `disabled`: the node could not read what was set, and switched it off (ADR-0031)
+STATE_UNREADABLE = "StateUnreadable"
 TYPE_NAME = re.compile(r"[a-z][a-z0-9_.]{2,63}")
 VERSION = re.compile(r"\d{1,4}(\.\d{1,4}){0,3}([-+][0-9A-Za-z.]{1,12})?")
 
@@ -50,7 +52,7 @@ QUALITY_FLAGS = frozenset({"no_fix", "uncalibrated", "overflow", "rate_corrected
 ATTENTION_CAUSES = frozenset({
     "no_data", "adapter_error", "device_missing", "device_unreachable", "permission_denied", "degraded", "failed",
     "picture_frozen", "clock_suspect", "delivery_backlog", "node_offline", "node_conflict", "push_refused",
-    "ingest_silent", "server_clock"})
+    "ingest_silent", "server_clock", "state_unreadable"})
 # Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
 # their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
 ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", "events_lost", "spool_damaged",

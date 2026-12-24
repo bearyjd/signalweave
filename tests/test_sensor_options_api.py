@@ -140,6 +140,14 @@ def test_a_node_that_offers_nothing_is_not_asked(core, app):
     assert all("absent" not in row for row in a.get("/api/adapters").json())
 
 
+def test_the_page_is_told_which_sensor_the_node_switched_off_by_itself(core, app):
+    now = datetime.now(timezone.utc)
+    put(core, CAM, "sensor.adapter", {"adapter": "camera", "synthetic": False}, now)
+    for error, expected in (("StateUnreadable", [True]), (None, [None])):
+        put(core, CAM, "sensor.health", {"state": "disabled", "error": error}, now)
+        assert [row.get("left_off") for row in client(app, "admin").get("/api/adapters").json()] == expected
+
+
 def test_what_a_node_does_not_call_simulated_counts_as_real(core, app):
     report(core)
     put(core, "porch-gps", "sensor.option", {"option": "odd", "adapter": "sim-gps", "synthetic": False, "chosen": True},

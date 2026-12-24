@@ -7,7 +7,7 @@ import tomllib
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from signalweave_core import CoreService
+from signalweave_core import CoreService, cameras
 from signalweave_core import mqtt_ingest as mi
 from signalweave_core.attention import Attention
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool, config, firstrun
@@ -1287,6 +1287,56 @@ def test_a_state_that_cannot_be_read_starts_no_real_sensor(damage, tmp_path, mon
     assert rig.node.disabled == {"porch-cam"}
     rig.tick(adapters={"porch-cam": {"enabled": True}})  # a person may
     assert rig.sensor("cam").starts == 1
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_core_lists_what_the_node_switched_off_by_itself_until_a_person_switched_it(on, tmp_path):
+    (tmp_path / "remote.json").write_text("{")
+    core, rig = CoreService(":memory:"), Rig(tmp_path, REAL_CAM + SIMULATED)
+
+    def causes(**settings):
+        for event in rig.tick(31, **settings):
+            assert core.ingest(json.dumps(event), rig.now) in ("accepted", "duplicate")
+        return [(i["sensor"], i["cause"]) for g in Attention(core).report(rig.now)["nodes"] for i in g["issues"]]
+
+    assert causes() == [("porch-cam", "state_unreadable")] and core.left_off() == {("porch", "porch-cam")}
+    rig = Rig(tmp_path, REAL_CAM + SIMULATED, clock=rig.clock)  # the file is good again, and nobody has decided
+    causes(adapters={"porch-gps": {"enabled": True}})
+    assert core.left_off() == {("porch", "porch-cam")} and rig.saved["left_off"] == ["porch-cam"]
+    causes(adapters={"porch-cam": {"enabled": on}})
+    assert not core.left_off() and "left_off" not in rig.saved
+    assert ("porch-cam" in rig.node.disabled) is not on
+    for _ in range(25):
+        listed = causes()
+    assert listed == []
+    rig = Rig(tmp_path, REAL_CAM + SIMULATED, clock=rig.clock)
+    assert causes() == [] and not core.left_off()
+
+
+@pytest.mark.parametrize("saved", [5, None, "porch-cam", [5, None, ["x"]], ["porch-gps"], {"porch-cam": 1}])
+def test_a_damaged_list_of_what_was_left_off_counts_as_none(saved, tmp_path):
+    (tmp_path / "remote.json").write_text(json.dumps({"adapters": {"porch-cam": False}, "left_off": saved}))
+    rig = Rig(tmp_path)
+    assert rig.node.disabled == {"porch-cam"} and rig.node.remote.state.left_off == []
+
+
+def test_the_description_of_a_camera_names_the_choice_at_the_very_change(tmp_path):
+    core, rig = CoreService(":memory:"), Rig(tmp_path, REAL_CAM + OPTIONS)
+
+    def pass_on(events):
+        for event in events:
+            assert core.ingest(json.dumps(event), rig.now) == "accepted"
+    pass_on(rig.tick())
+    when = []
+    for name in ("front", "back", "installed"):
+        pass_on(rig.choose("cam", name)[2])
+        when.append(format_ts(rig.now))
+        pass_on(rig.tick(400))
+    rig.clock += 120
+    cameras.update(core, rig.now)
+    records, _ = cameras.setups(core, T0)["porch", "porch-cam"]
+    assert [(parse_ts(r["at"]), r["was"].get("choice"), r.get("choice")) for r in records] == [
+        (parse_ts(when[0]), None, "front"), (parse_ts(when[1]), "front", "back"), (parse_ts(when[2]), "back", None)]
 
 
 def test_without_a_state_file_nothing_was_set(tmp_path, caplog):

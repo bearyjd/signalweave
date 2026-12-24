@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from signalweave_events import format_ts, parse_ts
+from signalweave_events.commands import INSTALLED
 from signalweave_events.privacy import conforming, redact
 from signalweave_sdk import seconds_since
 
@@ -32,6 +33,7 @@ OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.option",
 OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
                   "node.status")  # never for a viewer
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
+CHOICE = "choice"  # the prepared one that is chosen (ADR-0031); without it, what is installed
 
 
 class StillThere(Exception):
@@ -199,7 +201,7 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
     groups: dict[str, list[tuple]] = {}
     for row in core.db.execute("SELECT ts, rowid, received_at, event_type, zone, body FROM events WHERE node_id=? AND "
                                "sensor_id=? AND synthetic=? AND ts>=? AND event_type IN ('sensor.adapter', "
-                               "'sensor.zones') ORDER BY rowid",
+                               "'sensor.zones', 'sensor.option') ORDER BY rowid",
                                (node, sensor, int(simulated), since[:19])).fetchall():
         groups.setdefault(row[0], []).append(row)
     out = []
@@ -215,21 +217,24 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
                 "AND substr(received_at, 1, 19)>=? LIMIT 1",
                 (ts, node, sensor, int(simulated), rows[0][2][:19])).fetchone():
             break  # a later look takes it, and those after it
-        said, polygons = None, {}
+        said, polygons, choice = None, {}, {}
         for *_, kind, zone, body in rows:
             meta = conforming(kind, json.loads(body)["metadata"])
             if kind == "sensor.adapter":
                 said = {key: meta[key] for key in SAYS[:-1]}
+            elif kind == "sensor.option":
+                if meta["chosen"] and meta["option"] not in (None, INSTALLED):
+                    choice = {CHOICE: meta["option"]}
             elif zone and meta["polygon"]:
                 polygons.setdefault(redact(zone)[:64], []).append(meta["polygon"])
         if said:  # the node sends it first: without it, a part is missing
             since = format_ts(stamp)
-            out.append((since, {**said, "zones": {z: shape_hash(z, p) for z, p in sorted(polygons.items())}}))
+            out.append((since, {**said, **choice, "zones": {z: shape_hash(z, p) for z, p in sorted(polygons.items())}}))
     return out
 
 
 def _take(core: Any, entry: dict, stamp: str, said: dict, now: datetime) -> None:
-    was = entry["setup"] and {key: entry["setup"][key] for key in SAYS}
+    was = entry["setup"] and {key: entry["setup"][key] for key in (*SAYS, CHOICE) if key in entry["setup"]}
     if was is None:
         entry["described"] = stamp  # a starting point, not a change
     elif was != said:

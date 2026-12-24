@@ -661,6 +661,7 @@ one step to take. It needs no log reading; the same list is `GET /api/attention`
 | The device cannot be found | `device_missing` | Check that it is plugged in and shows up on the node (`ls /dev/video*`, `lsusb`), or that the file the sensor reads exists, then restart the edge service. |
 | The sensor cannot reach its device or source | `device_unreachable` | Check the device's cable and power, or that its network address (a camera stream, gpsd) can be reached from the node. A restart does not help until that is so. |
 | Not allowed to open its device | `permission_denied` | Add the edge service's user to the device's group (video, plugdev, dialout), then restart it. |
+| The node could not read its saved settings, so it switched this sensor off | `state_unreadable` | In Admin, under Sensors and their adapters: Enable, or Keep off if it is to stay off. Then check its zones and what is chosen for it. The node's log says why the file could not be read. |
 | This camera keeps sending the same picture | `picture_frozen` | Unplug the camera and plug it in again, or restart it if it is on the network. If it stays, restart the edge service. Only for cameras with `view_checks = ["frozen"]` (experimental). |
 | The sensor is failing some readings | `degraded` | Wait a few minutes; if it stays, check the device and cabling. |
 | The sensor has gone quiet | `no_data` | Check that the device is connected and the edge service runs. |

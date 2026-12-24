@@ -1073,7 +1073,8 @@
   answer is late and an "off" went ahead. It could say in its status that it reads them.
 - [ ] A choice with an "on" whose start takes the node down is answered as failed, though the choice stays. If that answer is late too and an "off" goes ahead of
   the command, the choice is made once more.
-- [ ] The dashboard does not say that a node could not read its state and switched its real sensors off; only the node's log does.
+- [ ] In the report file a change of the choice stands in `setup_changes` of the site's row only, as for software, and not in the rows of the camera's zones.
+  A real camera that was a simulated one for a time is not named there: that time counts as not watched.
 - [ ] A command just below 16 KB can get too large through the list of its earlier numbers. It is then refused as too large.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.

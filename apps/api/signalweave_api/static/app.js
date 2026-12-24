@@ -1161,6 +1161,11 @@ async function admin() {
       const b = el("button", off ? "Enable" : "Disable", off ? "" : "quiet"); b.type = "button";
       b.onclick = () => setAdapter(a, off);
       const td = el("td"); td.append(b); row.push(td);
+      if (a.left_off) {  // the node did that by itself (ADR-0031): a person can say that it is to stay so
+        const keep = el("button", "Keep off", "quiet"); keep.type = "button";
+        keep.onclick = () => setAdapter(a, false);
+        td.append(" ", keep);
+      }
     }
     return row;
   }), nodes.length ? "No sensor's description is stored: none was sent yet, or it was deleted or has expired. A running node describes its sensors again within an hour, and when it starts."

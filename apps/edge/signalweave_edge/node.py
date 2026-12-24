@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from signalweave_events import Event, make_event, parse_ts
 from signalweave_events.commands import INSTALLED, open_command, starts_real, validate_settings
-from signalweave_events.privacy import redact
+from signalweave_events.privacy import STATE_UNREADABLE, redact
 from signalweave_sdk import Reason, SensorAdapter, not_after, seconds_since
 
 from .options import FALLBACK_STARTS, FORGIVEN_S, TRIED_S, SensorOptions
@@ -288,6 +288,7 @@ class EdgeNode:
             if self._is_real(a):
                 log.warning("%s stays switched off until a person switches it on", a.sensor_id)
                 self.remote.state.adapters[a.sensor_id] = False  # type: ignore[union-attr]
+                self.remote.state.left_off.append(a.sensor_id)  # type: ignore[union-attr]
         self._save_state()
 
     def _save_state(self) -> bool:
@@ -468,6 +469,9 @@ class EdgeNode:
         for sensor, change in adapters.items():
             if change["enabled"] and not saved:
                 continue
+            if sensor in state.left_off:  # now somebody has decided: say so at once
+                state.left_off.remove(sensor)
+                self._beats.pop(sensor, None)
             if sensor in by_id:
                 events.extend(self._set_enabled(by_id[sensor], change["enabled"], now))
             else:
@@ -638,6 +642,7 @@ class EdgeNode:
         return []
 
     def _health_event(self, a: SensorAdapter, now: datetime, state: str, *, started: bool = False) -> Event:
+        lost = state == "disabled" and self.remote and a.sensor_id in self.remote.state.left_off
         return make_event(
             sensor_id=a.sensor_id, node_id=self.node_id, event_type="sensor.health", when=now,
             adapter="edge-supervisor", stage="normalized",
@@ -645,7 +650,8 @@ class EdgeNode:
             privacy_class="operational", confidence=1.0, synthetic=a.synthetic,
             event_id=self._event_id(f"{a.sensor_id}:{state}:{int(now.timestamp())}"),
             # the class name only: messages can carry addresses, names or credentials. Detail is logged here.
-            metadata={"state": state, "error": (a.health.last_error or "").split(":")[0] or None,
+            metadata={"state": state,
+                      "error": STATE_UNREADABLE if lost else (a.health.last_error or "").split(":")[0] or None,
                       "consecutive_failures": a.health.consecutive_failures,
                       **({"started": True} if started else {}),
                       **({"poll_ms": a.health.resource["poll_ms"]}

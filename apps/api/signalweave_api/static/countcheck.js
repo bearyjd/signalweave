@@ -11,6 +11,7 @@ const COUNT_VOID = {
   clock: "the clocks of the server and the node differed by more than 3 seconds, or that could not be checked",
   not_watched: "the camera is not known to have been watching",
   redrawn: "the zone was changed during the check",
+  other_camera: "another camera was chosen for this sensor during the check",
   deleted: "the camera's reports of that time were deleted",
   no_report: "no later report of the camera arrived within a day" };
 const COUNT_LIMITS = "One place, one time, one person's tally. It does not say how the camera does at night, in rain or elsewhere.";

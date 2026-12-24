@@ -168,7 +168,7 @@ had before (`was`, at most 50; then it runs out), unless it only switches sensor
 carried out in `remote.json`. If it did one of those listed, it answers "applied" and does nothing. If it cannot know (its state was lost, or the number is from before
 it kept them), it refuses with `failed`, and a person decides. After a lost state "before" is judged by the node's clock: if that is
 behind, it can take an old number for a new one. When "applied" arrives for an old number, core closes the copy that waits.
-- `was` goes only to a node that has reported choices (ADR-0031), because the released version refuses a key that it does not know. **For every
+- `was` goes only to a node that has reported choices (ADR-0031), which core keeps as a row of `settings` so that it outlives the events, because the released version refuses a key that it does not know. **For every
   other node, also one of this version without `[[option]]` blocks, it remains as it was:** an "on" or zones can be carried out a second time when an "off" went ahead of
   them and the first answer is late. Such a node has no choices to undo, but a sensor that was switched off in between by an ended consent
   or a person stays off, because core takes it out of what is sent again.
@@ -1352,7 +1352,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
  "losses": [], "rule": "..."}
 ```
 - `state` is `watched`, `partly`, `not_watched` or `unknown`: the one state of the whole period, else `partly`. The three times add up to `length_s`. `until` is never later than now. `now` is null for a period that is over, and `known_from` and `changes_from` are null if the whole period is covered. `gaps` holds the newest 100, newest first; sensors with the same start, end and reason share one, so with several cameras they can overlap. `losses` holds `{node_id, lost, damaged}`.
-- `what` is one of `first_report`, `returned` (it reports again after it was no longer expected), `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`.
+- `what` is one of `first_report`, `returned` (it reports again after it was no longer expected), `removed`, `zone_added`, `zone_shape`, `zone_not_reported`, `detector`, `software`, `choice` (another prepared camera was chosen, ADR-0031; the answer does not say which, and a viewer is not told; the audit record has the name).
 - `/api/summary` adds `coverage.days` and `coverage.weeks` (by the keys of the counts: state, the times, and `over`: false for one still running), `coverage.zones` (by name) and `coverage.hour_of_week` (7 by 24: `watched_s` and `length_s`). The object covers every figure in that answer that is made from camera events, also stays, visits and occupancy.
 - `arrivals_by_day` keeps its integers. Both run up to today. `incomplete_days` holds the days left out by the rule in 2, and today, also after the last event.
 
@@ -1453,7 +1453,7 @@ A person who stands there and taps can tell, but a list of taps is a list of the
    (`zone_counts`): one track is counted once per zone, and motion is no visit. Each result keeps the number of the rule.
 2. *Not everything is judged.* A pass whose window touches time that is not known to have been watched (ADR-0029) is left
    out, hit or miss. A count without a tap is false only if its whole possible time lies in the check and was watched.
-   There is no result if the zone was redrawn during the check, or was not reported for a part of it, or if nothing could be judged and no count was false. Nor
+   There is no result if another camera was chosen for the sensor during the check (ADR-0031), also for a moment, or if its description names another kind of camera. Nor if the zone was redrawn during the check, or was not reported for a part of it, or if nothing could be judged and no count was false. Nor
    without a health report on each side of the check, within 10 minutes, that came within 3 seconds of its stamp: otherwise
    the node's clock is wrong, was set during the check, or could not be checked.
 3. *The phone's clock is not used.* Core stamps the start; the page sends the time since then, and core believes it only
@@ -1567,7 +1567,9 @@ choice ("the terminal wins"). A real choice may fall back to an installed real s
 then switches off **every sensor that is really one**, with or without options, says so in its log, and they stay off until a person switches them on. Zones,
 masks and simulated sensors are as in `edge.toml`. A sensor that is off by mistake is shown as switched off, and one click ends that; one that runs
 by mistake (a camera that somebody switched off, or the real one in place of the chosen simulated one) is not seen by anybody. Only those with options would not be
-enough: an "off" can have been for any sensor. `node.status` has no word for it, so the page shows only the switched off sensors. A single entry that is wrong is left out, the rest
+enough: an "off" can have been for any sensor. Until somebody has switched such a sensor on, or off again ("Keep off" in Admin), its
+`sensor.health` says `disabled` with the error `StateUnreadable`, also after more restarts, and it stands on the attention list (`state_unreadable`), so an alert can be
+sent. An older core accepts that report, but shows only a sensor that is switched off. The node cannot tell the stop of an ended consent from a person's "off": it ends the item too. A single entry that is wrong is left out, the rest
 counts. A file that is missing means that nothing was set, as on a new node: whoever deletes it starts what is installed.
 
 **A choice together with an "on" of another sensor** is saved as `failed` until that sensor has started. If the start takes the node down, the choice stays, the

@@ -68,6 +68,8 @@ class RemoteState:
     # again under a new number (`was`)
     done: list[int] = field(default_factory=list)
     known_from: int | None = None
+    # real sensors that are off because the state could not be read, and that nobody has switched since
+    left_off: list[str] = field(default_factory=list)
     unreadable: bool = False  # there is a file, and what it said is not known
 
     def __post_init__(self) -> None:
@@ -82,6 +84,9 @@ class RemoteState:
             self.zones = {s: z for s, z in data.get("zones", {}).items()
                           if validate_settings({"zones": {s: z}}) is None}
             self.options, self.option_zones = _choices(data.get("options")), _zones_of(data.get("option_zones"))
+            left = data.get("left_off")
+            self.left_off = [s for s in left if isinstance(s, str) and self.adapters.get(s) is False] if isinstance(
+                left, list) else []
             self.last_seq = _number(data.get("last_seq")) or 0
             self.last_result = "rejected" if data.get("last_result") == "rejected" else "applied"
             reason = data.get("last_reason")
@@ -92,6 +97,7 @@ class RemoteState:
             log.warning("the remote settings cannot be read (%s): what was switched off is not known",
                         type(exc).__name__)
             self.last_seq, self.adapters, self.zones, self.options, self.option_zones = 0, {}, {}, {}, {}
+            self.left_off = []
             self.unreadable = True
 
     def remember_from(self, clock: int) -> None:
@@ -134,6 +140,7 @@ class RemoteState:
                            # only with a choice: a node without options writes the file it always wrote
                            **({"options": self.options} if self.options else {}),
                            **({"option_zones": self.option_zones} if self.option_zones else {}),
+                           **({"left_off": self.left_off} if self.left_off else {}),
                            **({} if self.known_from is None else {"done": self.done,
                                                                   "known_from": self.known_from})}, sort_keys=True)
         directory = os.path.dirname(self.path) or "."

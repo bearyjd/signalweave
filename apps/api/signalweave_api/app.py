@@ -615,10 +615,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         def enabled(n, s):  # judged on what the node last said, so a silent node does not look switched on
             return (n, s) not in state or state[n, s]["reported_state"] != "disabled"
 
+        left_off = c.left_off()
         absent = {key for key, listed in c.sensor_options().items()
                   if any(o["option"] == ABSENT and o["chosen"] for o in listed)}
         return [{"node_id": n, "sensor_id": s, **e["metadata"], "described": e["timestamp"], "state": health(n, s),
-                 "enabled": enabled(n, s), **({"absent": True} if (n, s) in absent else {})}
+                 "enabled": enabled(n, s), **({"absent": True} if (n, s) in absent else {}),
+                 **({"left_off": True} if (n, s) in left_off else {})}
                 for (n, s), e in sorted(latest.items()) if n not in c.forgotten_nodes()]
 
     # -- prepared settings of a sensor, chosen by name (ADR-0031) ------------

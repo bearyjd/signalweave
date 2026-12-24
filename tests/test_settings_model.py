@@ -583,12 +583,26 @@ def test_a_node_that_lost_its_state_refuses_what_it_may_have_done_before(pair):
     assert (last["result"], last["reason"]) == ("refused", "failed")
 
 
+def test_nothing_is_done_twice_after_all_events_were_deleted(pair):
+    core, rig, path = pair
+    carried_out(core, rig, path, FRONT)
+    rig = Rig(path, prior=3, clock=rig.clock)
+    assert rig.node.remote.state.running("porch-cam") == "installed"
+    for event in rig.tick():  # the list comes again in an hour
+        core.ingest(json.dumps(event), rig.now)
+    core.delete_events(rig.now, "ann", since="2000-01-01T00:00:00Z", until="2100-01-01T00:00:00Z")
+    assert not core.sensor_options()
+    core.queue_command("porch", OFF, rig.now, "ann")
+    assert finish(core, rig, path) == {"gps"} and not ran(rig)
+    assert rig.node.remote.state.running("porch-cam") == "installed"
+
+
 @pytest.mark.parametrize("knows", [True, False])
 def test_the_earlier_numbers_go_only_to_a_node_that_can_read_them(knows, pair):
     core, rig, _ = pair
     if not knows:  # the released version never says what can be chosen
         with core.db:
-            core.db.execute("DELETE FROM events WHERE event_type='sensor.option'")
+            core.db.execute("DELETE FROM settings WHERE key='knows_choices:porch'")
     first = core.queue_command("porch", adapters(wx=True), rig.now, "ann")
     seq = core.queue_command("porch", OFF, rig.now, "ann")
     answered(core, rig, seq)

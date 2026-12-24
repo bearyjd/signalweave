@@ -141,7 +141,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.privacy import ATTENTION_CAUSES, ATTENTION_SEVERITIES, conforming, redact
+from signalweave_events.privacy import ATTENTION_CAUSES, ATTENTION_SEVERITIES, STATE_UNREADABLE, conforming, redact
 from signalweave_sdk import seconds_since
 
 from . import cameras
@@ -169,6 +169,9 @@ TEXT: dict[str, tuple[str, str, str]] = {
     "picture_frozen": ("error", "This camera keeps sending the same picture.",
                        "Unplug the camera and plug it in again, or restart it if it is on the network; then restart "
                        "the edge service if it stays."),
+    "state_unreadable": ("error", "The node could not read its saved settings, so it switched this sensor off.",
+                         "In Admin, under Sensors and their adapters, press Enable to switch it on again, or Keep off "
+                         "if it is to stay off. Then check its zones and what is chosen for it: they are lost too."),
     "degraded": ("warning", "This sensor is failing some of its readings.",
                  "Wait a few minutes; if it stays, check its device and cabling."),
     "no_data": ("warning", "This sensor has gone quiet.",
@@ -322,6 +325,10 @@ def without_node_times(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{**g, "issues": [i if i["sensor"] else {**i, "first_seen": None} for i in g["issues"]]} for g in groups]
 
 
+def _left_off(says: dict) -> bool:
+    return (says.get("state"), says.get("error")) == ("disabled", STATE_UNREADABLE)
+
+
 def _health_cause(state: str, error: str | None) -> str:
     if error in PERMISSION_ERRORS:
         return "permission_denied"
@@ -414,7 +421,8 @@ class Attention:
             (body,) = self.db.execute(
                 "SELECT body FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
                 "ORDER BY rowid DESC LIMIT 1", (node, sensor)).fetchone()
-            if conforming("sensor.health", json.loads(body).get("metadata", {})).get("state") in ("failed", "degraded"):
+            says = conforming("sensor.health", json.loads(body).get("metadata", {}))
+            if says.get("state") in ("failed", "degraded") or _left_off(says):
                 out.setdefault(node, set()).add(sensor)
         return out
 
@@ -796,6 +804,12 @@ class Attention:
             since, bad_s = self._episode(run, now, gap)
             return [Condition(node, sensor, cause, since, bad_s)]
         seen = self._seen(latest, gap)
+        if _left_off(latest.meta):  # until a person switched it: the node says it with each report
+            for report in run:
+                if not _left_off(report.meta):
+                    break
+                seen = self._seen(report, gap)
+            return [Condition(node, sensor, "state_unreadable", seen)]
         if state != "disabled" and _age(now, seen) > self.th.stale_after_s:  # a heartbeat that stopped
             return [Condition(node, sensor, "no_data", seen + timedelta(seconds=self.th.stale_after_s),
                               witness=self._mark(latest))]

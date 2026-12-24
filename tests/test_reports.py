@@ -557,6 +557,18 @@ def test_changes_of_the_setup_stand_in_their_period_and_beside_their_zone(site):
     assert [r["setup_changes"] for r in of(rows, "Drive").values()] == [[], [], []]
 
 
+def test_another_camera_under_the_same_name_is_named_and_not_which(site):
+    site.beats(0, 3 * DAY)
+    site.describe(0, "Drive")
+    site.describe(DAY + 6, "Drive")
+    site.put("sensor.option", DAY + 6, {"option": "front", "adapter": "camera", "synthetic": False, "chosen": True,
+                                        "fallback": False})
+    site.look(3 * DAY)
+    rows = ask(site, 0, 3, 3 * DAY)
+    assert [r["setup_changes"] for r in of(rows).values()] == [["first_report"], ["choice"], []]
+    assert "front" not in json.dumps(rows, default=str)
+
+
 def test_a_change_at_midnight_is_of_the_day_that_begins(site):
     site.beats(0, 2 * DAY)
     site.describe(0, "Drive")
