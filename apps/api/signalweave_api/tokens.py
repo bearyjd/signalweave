@@ -60,9 +60,8 @@ class Tokens:
         self._lock = threading.Lock()
         self._asked: dict[str, list[float]] = {}  # id -> when it was used in the last minute
         self._noted: dict[str, float] = {}  # id -> when its last use was written down
-        self._recording = threading.Lock()  # a use, which may have to wait for core
-        self._pending: tuple[str, str] | None = None  # what is marked and not recorded yet
-        self._beside = threading.Lock()  # the one thread of `try_once_a_day`
+        self._slots: dict[str, threading.Lock] = {}  # what -> held while it is recorded, which may wait for core
+        self._unmarked: set[tuple[str, str, str]] = set()  # recorded, but the accounts could not take the mark
         self._looked: float | None = None  # the clock at the last `tidy`
 
     def maker(self, name: str) -> tuple[str, bytes] | None:
@@ -127,23 +126,25 @@ class Tokens:
     def once_a_day(self, what: str, address: str, record: Callable[[], None]) -> bool:
         """Calls `record` for the first `what` of a day (UTC) from an address, and for few addresses, so that a tool
         that asks every second does not fill the audit log. If it fails, the next request tries again. False if
-        another request has been at it for a second: whoever waits for core holds up nobody for longer."""
-        if (what, address) != self._pending and not self._due(what, address):
+        another request has been at the same for a second: whoever waits for core holds up nobody for longer."""
+        if not self._due(what, address):
             return True
-        if not self._recording.acquire(timeout=1):
+        slot = self._slots.setdefault(what, threading.Lock())
+        if not slot.acquire(timeout=1):
             return False
         try:
-            self._pending = what, address
             self._once(what, address, record)
         finally:
-            self._pending = None
-            self._recording.release()
+            slot.release()
         return True
 
     def try_once_a_day(self, what: str, address: str, record: Callable[[], None]) -> None:
-        """The same, for a request that is answered whether or not this works: beside it, and one at a time. Anybody
-        can send wrong tokens, and they must not all wait for a core that cannot be written."""
-        if not self._beside.acquire(blocking=False):
+        """The same, for a request that is answered whether or not this works: beside it, and one at a time for each
+        `what`. Anybody can send wrong tokens, and they must not all wait for a core that cannot be written."""
+        if not self._due(what, address):
+            return
+        slot = self._slots.setdefault(what, threading.Lock())
+        if not slot.acquire(blocking=False):
             return
 
         def run() -> None:
@@ -153,37 +154,31 @@ class Tokens:
                 logging.getLogger("signalweave.api").warning("a use or refusal of a token was not recorded (%s)",
                                                              type(exc).__name__)
             finally:
-                self._beside.release()
-        started = False
+                slot.release()
         try:
-            if self._due(what, address):
-                threading.Thread(target=run, name="token-record", daemon=True).start()
-                started = True
-        finally:
-            if not started:
-                self._beside.release()
+            threading.Thread(target=run, name="token-record", daemon=True).start()
+        except RuntimeError:  # too many threads
+            slot.release()
 
     def _due(self, what: str, address: str) -> bool:
+        today = _day(time.time())
         with self._db() as db:
-            seen = db.execute("SELECT address FROM token_days WHERE what=? AND day=?",
-                              (what, _day(time.time()))).fetchall()
-        return (address,) not in seen and len(seen) < ADDRESSES
+            seen = {a for (a,) in db.execute("SELECT address FROM token_days WHERE what=? AND day=?", (what, today))}
+        seen |= {a for w, day, a in self._unmarked if (w, day) == (what, today)}
+        return address not in seen and len(seen) < ADDRESSES
 
     def _once(self, what: str, address: str, record: Callable[[], None]) -> None:
-        """Marks it, then records it, and takes the mark back if that fails: `record` may wait for core, and the
-        accounts must not be locked meanwhile."""
+        """For who has the slot of `what`. The mark comes after the record, so that one always stands for a record: at
+        worst there is a second. Nor are the accounts locked while `record` waits for core."""
+        if not self._due(what, address):
+            return
         mark = what, _day(time.time()), address
-        with self._db() as db:
-            if not db.execute("INSERT OR IGNORE INTO token_days SELECT ?,?,? WHERE "
-                              "(SELECT COUNT(*) FROM token_days WHERE what=? AND day=?)<?",
-                              (*mark, *mark[:2], ADDRESSES)).rowcount:
-                return
+        record()
         try:
-            record()
-        except BaseException:
             with self._db() as db:
-                db.execute("DELETE FROM token_days WHERE what=? AND day=? AND address=?", mark)
-            raise
+                db.execute("INSERT OR IGNORE INTO token_days VALUES (?,?,?)", mark)
+        except sqlite3.Error:  # or each request would be recorded while the accounts cannot be written
+            self._unmarked = {m for m in self._unmarked if m[1] == mark[1]} | {mark}
 
     def tidy(self) -> None:
         """Deletes the tokens that have been over for long enough, and the days with the addresses of tools. Only what

@@ -492,7 +492,10 @@ An admin makes one on the Admin view, under **API tokens**, and enters the passw
 Everything else answers 401, also in later versions unless a route is opened on purpose. **An operator's view with single events reads who is at home and
 where the site is.** Without single events, two answers are shorter than for a person: `/api/sensors` and `/api/sensors/timeline` go by what a sensor
 reports of its own health, not by its last event (a sensor that never does is left out), and `/api/storage` leaves out how many events there are of each
-kind. The totals are live: a tool that asks every few seconds sees the number of arrivals rise, and so about when.
+kind. **The totals still tell something of when.** `/api/summary` says how many vehicles were there at once in each of the last 48 hours with traffic (`occupancy`), so also the
+hour of a past arrival. After a single visit `dwell_median_s` is how long that one stayed. A tool that asks every few seconds sees a total rise, and so
+about when. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
+down. A chart of the radio (Grafana, Home Assistant) needs **single events**: each of its points is one measurement.
 
 Keep the token in a file, not on the command line: other users of the machine can see that, and the shell keeps it. In bash:
 
@@ -510,9 +513,11 @@ Use your server's address, and its `secrets/ca.crt`. Without TLS anybody on the 
   are not enough. 429: more than 60 requests in a minute; `Retry-After` says how many seconds to wait.
 - A token ends on its date, when an admin revokes it, and when the admin who made it gets a new password, is no longer an admin or is deleted. There can be
   20 at a time. One that is over stays in the list for 30 days and is then deleted
-  (while the API runs, within about an hour). One that was made while the server's clock was more than 5 minutes ahead is refused: revoke it.
+  (while the API runs, within about an hour). One that was made while the server's clock was more than 5 minutes ahead is refused, and works once that time comes. So if a good token is suddenly refused like this, check the server's clock first, and
+  revoke the token only if the clock is right. A clock that is far ahead makes tokens end early, and can delete them: it has to be wrong at two looks in
+  a row, 5 minutes apart after a start and an hour later on. Nothing is opened by that; make new tokens.
 - The audit log says who made and revoked a token. It records its first use from each address each day, at most 5 addresses, and refused ones likewise
-  (one at a time: of many at once some are left out). If the first use of a day cannot be recorded, because the disk is full or core is busy, the answer
+  (for each token, and for all unknown ones together, one at a time: of many at once some are left out). If the first use of a day cannot be recorded, because the disk is full or core is busy, the answer
   is 503. `/api/attention` is the exception: it answers all the same, because it names that problem. A refusal is always 401.
   Behind a container's port the address can be that of the gateway.
 - Backups and snapshots have no tokens: after a restore, make new ones. An upgrade or a rollback that keeps the accounts file keeps them. A version from

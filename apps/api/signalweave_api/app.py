@@ -317,6 +317,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except (ZoneInfoNotFoundError, ValueError):
             raise HTTPException(422, "unknown time zone") from None
 
+    def zone_for(who: dict, name: str | None) -> ZoneInfo:
+        """For figures by hour or day. A token without single events gets them in the site's zone only: hours that begin
+        at other minutes would narrow down when something came."""
+        z = zone(name)
+        if not who.get("events", True) and z.key != tz.key:
+            raise HTTPException(403, "a token without single events gets the figures in the site's time zone")
+        return z
+
     def ts(value: str) -> str:
         try:
             return format_ts(parse_ts(value))
@@ -560,7 +568,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 who=Depends(viewer_or_token), c: CoreService = Depends(core)):
         """`source`: all (the default), real or simulated events only. The answer says how many of each kind
         the window holds (`provenance`), so a page that shows both can say so."""
-        z, syn = zone(tz_override), SOURCES[source]
+        z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():  # so that the counts and what was watched are of one state
             zones = allowed(c, who)["zones"]
             a = analysis(c, days, z, syn, zones)
@@ -612,7 +620,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """The last `hours` complete local hours (default a day): arrivals, typical stay, unusual hours with the
         expected range, hours that were not watched throughout, sensors with gaps. Computed on each request,
         from fixed templates; nothing is sent anywhere. Experimental: not checked on real data."""
-        z, syn = zone(tz_override), SOURCES[source]
+        z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
             a = analysis(c, DIGEST_HISTORY_DAYS, z, syn, zones)
@@ -646,7 +654,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                  who=Depends(viewer_or_token), c: CoreService = Depends(core)):
         """How much history the anomaly baseline, the hour-of-week baseline and the rain comparison have, against
         what each needs, and when each is expected to start. Fixed-template texts only."""
-        z, syn = zone(tz_override), SOURCES[source]
+        z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
             a = analysis(c, days, z, syn, zones)
@@ -1394,7 +1402,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """A CSV file of the visits in each day or ISO week from the day `since` up to the day `until`, which is not
         in it: a row for the site and one for each zone, with what was watched (ADR-0029). Weeks are always whole. A
         count that is not known is an empty cell. Real and simulated events are never in one file."""
-        z, at = zone(tz_override), reference(c)
+        z, at = zone_for(who, tz_override), reference(c)
         try:
             first, end = date.fromisoformat(since or ""), date.fromisoformat(until or "")
             asked = periods(first, end, by, at, z) if 0 < (end - first).days <= REPORT_DAYS else None

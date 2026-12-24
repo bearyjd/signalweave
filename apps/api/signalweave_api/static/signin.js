@@ -2,7 +2,7 @@
 // API tokens (ADR-0033, experimental): the card on the Admin view. Loaded before app.js, whose helpers (api, el, $) it uses
 // only once that has run. A new token is in the page only until it is hidden, the view is left or somebody signs out.
 const TOKEN_STATE = { active: "active", ended: "ended", revoked: "revoked", maker_changed: "ended: its maker's account was changed",
-  ahead: "refused: made while the server's clock was wrong. Revoke it and make another" };
+  ahead: "refused: made later than the server's clock says it is. Check that clock first. If it is right now, revoke the token and make another" };
 const tokenSees = (t) => `${t.view === "operator" ? "an operator's view" : "a viewer's view"}, ${t.events ? "with single events" : "figures only"}`;
 let tokensGen = 0;
 

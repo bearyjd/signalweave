@@ -319,6 +319,17 @@ def test_a_token_with_events_and_a_person_see_a_sensor_as_before(busy):
     assert last[1] == dict.fromkeys(last[1], False) and all(last[0][name] for name in last[1])
 
 
+def test_a_token_without_events_gets_the_figures_in_the_time_zone_of_the_site(site):
+    """Hours and days that begin elsewhere would narrow down when something came."""
+    admin = site.client("admin")
+    less, full = (reader(site, make(admin, f"{e}", view="operator", events=e).token) for e in (False, True))
+    for path in ("/api/summary", "/api/digest", "/api/progress", url(site, "/api/report")):
+        def ask(tool, name, path=path):
+            return tool.get(f"{path}{'&' if '?' in path else '?'}tz={name}").status_code
+        assert [ask(less, z) for z in ("UTC", "Asia/Kathmandu", "Etc/UTC", "x")] == [200, 403, 403, 422], path
+        assert ask(full, "Asia/Kathmandu") == ask(admin, "Asia/Kathmandu") == 200
+
+
 def test_the_weakest_token_is_what_one_gets_without_choosing(site):
     admin = site.client("admin")
     made = make(admin)
@@ -771,17 +782,124 @@ def test_who_asks_while_the_record_is_written_waits_and_makes_none(site):
 
 
 def test_who_would_wait_long_for_the_record_of_another_is_told_so(site):
-    with ThreadPoolExecutor(1) as pool:
-        go = threading.Event()
-        first = pool.submit(site.tokens.once_a_day, "used:x", "a", lambda: go.wait(20))
-        for _ in range(500):
-            if stored(site, "token_days"):
-                break
-            time.sleep(0.01)
-        for what in ("used:x", "used:y"):
+    begun, go, seen = threading.Event(), threading.Event(), []
+
+    def record():
+        begun.set()
+        assert go.wait(20)
+    for start in (site.tokens.try_once_a_day, site.tokens.once_a_day):  # beside an answer, or before it
+        begun.clear(), go.clear(), seen.clear()
+        with ThreadPoolExecutor(1) as pool:
+            what = start.__name__
+            first = pool.submit(start, what, "a", record)
+            assert begun.wait(20)
             assert site.tokens.once_a_day(what, "a", lambda: pytest.fail("it was recorded")) is False
+            assert site.tokens.once_a_day(f"{what} of another", "a", lambda: seen.append(1)) is True and seen == [1]
+            go.set()
+            first.result()
+            recorded()
+            assert site.tokens.once_a_day(what, "a", lambda: pytest.fail("twice")) is True
+
+
+def test_a_process_that_ends_before_the_record_is_written_does_not_count_as_one(site):
+    left = """
+import os, sys
+from signalweave_api.auth import AuthStore
+from signalweave_api.tokens import Tokens
+Tokens(AuthStore(sys.argv[1])).once_a_day("used:x", "a", lambda: os._exit(7))
+"""
+    path = os.pathsep.join(p for p in sys.path if p)
+    assert subprocess.run([sys.executable, "-c", left, site.auth], env={**os.environ, "PYTHONPATH": path},
+                          timeout=60).returncode == 7
+    seen = []
+    assert site.tokens.once_a_day("used:x", "a", lambda: seen.append(1)) and seen == [1]
+
+
+def test_accounts_that_cannot_be_written_neither_lose_a_record_nor_repeat_it(site, clock, monkeypatch):
+    """The disk may be full for one of the two databases, or for both."""
+    whole, seen = site.tokens._db, []
+
+    def unwritable():
+        db = whole()
+        db.execute("PRAGMA query_only=ON")
+        return db
+
+    def fails():
+        raise RuntimeError
+    monkeypatch.setattr(site.tokens, "_db", unwritable)
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            site.tokens.once_a_day("used:x", "a", fails)
+    for _ in range(2):
+        for n in range(ADDRESSES + 2):
+            assert site.tokens.once_a_day("used:x", f"{n}", lambda n=n: seen.append(n))
+    assert seen == [*range(ADDRESSES)]
+    clock.now += 86400
+    assert site.tokens.once_a_day("used:x", "0", lambda: seen.append("next day")) and seen[-1] == "next day"
+    monkeypatch.setattr(site.tokens, "_db", whole)
+    clock.now += 86400
+    assert site.tokens.once_a_day("used:x", "0", lambda: seen.append("the day after"))
+    assert len(stored(site, "token_days")) == 1 and seen[-1] == "the day after"
+
+
+def test_a_flood_of_unknown_tokens_hides_no_record_of_a_known_one(site, monkeypatch):
+    """Also while the records of the unknown ones hang, or nothing is left to record of them."""
+    admin = site.client("admin")
+    good, gone = (make(admin, name) for name in ("good", "gone"))
+    admin.post(f"/api/tokens/{gone.id}/revoke", headers=H)
+    go, audit = threading.Event(), CoreService.audit
+
+    def slow(self, at, kind, detail):
+        if detail.get("reason") == "unknown":
+            assert go.wait(20)
+        audit(self, at, kind, detail)
+    monkeypatch.setattr(CoreService, "audit", slow)
+    assert reader(site, "swr_x").get("/api/range").status_code == 401  # its record hangs from now on
+    assert reader(site, gone.token).get("/api/range").status_code == 401
+    assert reader(site, good.token).get("/api/attention").status_code == 200
+    for _ in range(200):
+        if sum(kind in ("token.used", "token.refused") for _, kind, _ in site.core.audit_log(100)) == 2:
+            break
+        time.sleep(0.05)
+    go.set()
+    kinds = [(kind, d.get("reason")) for kind, d in audited(site, "token.used", "token.refused")]
+    assert sorted(kinds[:2]) == [("token.refused", "revoked"), ("token.used", None)]
+    assert kinds[2:] == [("token.refused", "unknown")]
+
+
+def test_a_request_with_nothing_to_record_takes_no_place(site):
+    site.tokens.once_a_day("refused:", "a", lambda: None)
+    due, inside, go = site.tokens._due, threading.Event(), threading.Event()
+
+    def slow(what, address):
+        out = due(what, address)
+        if address == "a":
+            inside.set()
+            assert go.wait(20)
+        return out
+    site.tokens._due = slow
+    seen = []
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(site.tokens.try_once_a_day, "refused:", "a", lambda: pytest.fail("twice"))
+        assert inside.wait(20)
+        site.tokens.try_once_a_day("refused:", "b", lambda: seen.append(1))
+        for _ in range(200):
+            if seen:
+                break
+            time.sleep(0.02)
         go.set()
-        assert first.result() is True and site.tokens.once_a_day("used:x", "a", lambda: pytest.fail("twice"))
+        first.result()
+    assert seen == [1]
+
+
+def test_a_thread_that_cannot_be_started_blocks_nothing(site, monkeypatch):
+    def start(self):
+        raise RuntimeError("can't start new thread")
+    seen = []
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", start)
+        site.tokens.try_once_a_day("refused:", "a", lambda: seen.append(1))
+    assert site.tokens.once_a_day("refused:", "a", lambda: seen.append(2)) is True and seen == [2]
 
 
 def test_a_record_that_failed_is_tried_again_and_two_at_once_make_one(site):
@@ -859,6 +977,21 @@ def test_a_refusal_that_cannot_be_recorded_is_a_refusal_and_is_recorded_later(si
     assert audited(site, "token.refused") == [] and stored(site, "token_days") == []
     assert reader(site, "swr_x").get("/api/storage").status_code == 401
     assert len(audited(site, "token.refused")) == 1
+
+
+def test_while_a_first_use_is_being_recorded_other_routes_do_not_answer_without_a_record(site, monkeypatch):
+    tool, go, audit = reader(site, make(site.client("admin")).token), threading.Event(), CoreService.audit
+
+    def slow(self, *a):
+        assert go.wait(20)
+        audit(self, *a)
+    monkeypatch.setattr(CoreService, "audit", slow)
+    assert tool.get("/api/attention").status_code == 200
+    r = tool.get("/api/range")
+    go.set()
+    assert (r.status_code, r.json()) == (503, {"detail": NOT_NOW})
+    recorded()
+    assert tool.get("/api/range").status_code == 200 and len(audited(site, "token.used")) == 1
 
 
 def test_a_monitoring_tool_still_reads_what_needs_attention_when_nothing_can_be_recorded(site, monkeypatch,
