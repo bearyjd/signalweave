@@ -160,6 +160,14 @@ TARGETS: dict[str, Target] = {
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py", ("tests/test_view_frozen.py",)),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py", ("tests/test_view_frozen.py",),
                           ("_new_frozen", "_look")),
+    "software": Target("apps/edge/signalweave_edge/software.py", ("tests/test_node_switch.py",)),
+    "software_switch": Target("scripts/pi_install.py", ("tests/test_node_switch.py",),
+                              ("journal", "last_switch", "unfinished", "can_switch", "newest_event", "confirmed_after",
+                               "crashed", "settings_before", "forget_crashes", "try_version", "keep_version", "go_back",
+                               "refuse_switch", "switch_version", "settle")),
+    "software_core": Target("apps/core/signalweave_core/service.py", ("tests/test_node_switch.py",),
+                            ("node_software",)),
+    "software_node": Target("apps/edge/signalweave_edge/node.py", ("tests/test_node_switch.py",), ("_versions",)),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is

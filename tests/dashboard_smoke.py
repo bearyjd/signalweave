@@ -91,7 +91,8 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
       "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
-      "cmdmsg", "commands", "pushresults", "options", "optionsmsg", "asktitle", "asktext", "askgo", "askerror",
+      "cmdmsg", "commands", "pushresults", "options", "optionsmsg", "versions",
+      "versionsmsg", "asktitle", "asktext", "askgo", "askerror",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "tokens", "tokenmsg", "tokentext", "tokencurl", "tokencopied",
       "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
@@ -2617,7 +2618,8 @@ EMPTY_CARDS = """() => [...document.querySelectorAll(".card")].filter((c) => c.c
 COMMAND = re.compile(r"firstrun|pi_deploy|podman|journalctl|python -m|scripts/|--\w")
 # every control that changes something on the server or a node: an admin's
 ADMIN_CONTROLS = ("#maintenancetools, #zonetools, #setupcard, #attention button, #adapters button, #commands button, "
-                  "#options button, #retention input, #retention button, #nodes button[aria-label^=Forget], "
+                  "#options button, #versions button, #retention input, #retention button, "
+                  "#nodes button[aria-label^=Forget], "
                   "#forgotten button, #privacycontrols, #data, #audit, #histexport")
 
 
@@ -2844,6 +2846,91 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
         page.wait_for_timeout(300)
         bad_responses[:] = [r for r in bad_responses if r != (403, "/api/nodes/porch/settings")]
     for path in ("**/api/sensor-options", "**/api/nodes/porch/settings", "**/api/setup**", "**/api/adapters"):
+        page.unroute(path)
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.click("#tabs button:text-is('Admin')")
+    page.wait_for_timeout(500)
+    tab("Overview")
+
+
+def node_versions(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
+    """The versions of the nodes and the switch to another one (ADR-0037), on a phone. The answers are made up here."""
+    old, new, third = "src-0000000000aa", "src-0000000000bb", "src-0000000000cc"
+
+    def node(name: str, **said) -> dict:
+        return {"node_id": name, "reported": "2026-12-01T12:00:00Z", "active": old, "previous": None, "staged": None,
+                "switchable": True, "last_switch": "none", "last_to": None, "reason": None, "waiting": False, **said}
+    silent = dict.fromkeys(("reported", "active", "switchable", "last_switch"))
+    listed = [node("porch", previous=third, staged=new), node("yard", staged=new, last_switch="trying", last_to=new),
+              node("shed", previous=third, last_switch="went_back", last_to=third, reason="not_delivered"),
+              node("gate", staged=new, waiting=True), node("attic", staged=new, switchable=False),
+              node("<b>barn</b>", **silent)]
+    asked, posts = [], []
+
+    def versions(route) -> None:
+        asked.append(1)
+        route.fulfill(content_type="application/json", body=json.dumps({"server": "1.2.3", "nodes": listed}))
+
+    def push(route) -> None:
+        posts.append(route.request.post_data_json)
+        if posts[-1].get("password") != "right":
+            route.fulfill(status=403, content_type="application/json", body=json.dumps({"detail": "Not confirmed."}))
+        else:
+            route.fulfill(content_type="application/json", body=json.dumps({"seq": 9, "state": "pending"}))
+    page.route("**/api/nodes/software", versions)
+    page.route("**/api/nodes/porch/settings", push)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("#tabs button:text-is('Admin')")
+    table, box = page.locator("#versions"), page.locator("#askbox")
+    expect(table).to_contain_text("1.2.3")
+    text = {name: table.locator("tr", has_text=name).inner_text() for name in ("porch", "yard", "shed", "gate", "barn")}
+    check(f"{role} versions: what runs, how the last switch ended and who says nothing are told, and a name stays text",
+          old in text["porch"] and f"Switching to {new}" in text["yard"] and "waiting for the node" in text["gate"]
+          and f"Not on {third}: the server got no event from it in time" in text["shed"]
+          and "does not say" in text["barn"] and table.locator("b").count() == 0, text)
+    buttons = table.locator("button")
+    if role != "admin":
+        check(f"{role} versions: no button", buttons.count() == 0, buttons.count())
+    else:
+        check("admin versions: a button for each version that is there, and none while a switch runs or waits",
+              buttons.all_inner_texts() == [f"Switch to {new}", f"Go back to {third}", f"Go back to {third}"],
+              buttons.all_inner_texts())
+        check("admin versions phone: the card fits", page.evaluate(
+            "document.documentElement.scrollWidth - innerWidth") <= 0 and not page.evaluate(UNREACHABLE)
+            and not page.evaluate(HIDDEN_SIDEWAYS))
+        table.scroll_into_view_if_needed()
+        snapshot(page, "phone-versions")
+        buttons.first.click()
+        expect(box).to_be_visible()
+        edges = box.bounding_box()
+        check("admin versions phone: the question is on the screen, names both versions and asks for the password",
+              edges["x"] >= 0 and edges["x"] + edges["width"] <= 390 and page.locator("#askpw").is_visible()
+              and old in box.inner_text() and new in box.inner_text(), edges)
+        snapshot(page, "phone-versions-question")
+        page.click("#askgo")
+        check("admin versions: nothing is sent without a password", not posts, posts)
+        page.fill("#askpw", "wrong")
+        page.click("#askgo")
+        expect(page.locator("#askerror")).to_have_text("Not confirmed.")
+        check("admin versions: a refusal keeps the question open", box.is_visible())
+        listed[0]["waiting"] = True
+        page.fill("#askpw", "right")
+        page.click("#askgo")
+        expect(page.locator("#versionsmsg")).to_contain_text("Sent (command 9)")
+        check("admin versions: only the two versions and the password are sent", box.is_hidden()
+              and posts[-1] == {"release": {"from": old, "to": new}, "password": "right"}, posts[-1].get("release"))
+        # it began, and then it is done: the card shows that by itself
+        listed[0].update(waiting=False, active=new, previous=old, staged=None, last_switch="done", last_to=new)
+        listed[3].update(waiting=False)
+        listed[1].update(active=new, previous=old, staged=None, last_switch="done", last_to=new)
+        expect(table.locator("tr", has_text="yard")).to_contain_text(f"Switched to {new}", timeout=15000)
+        check("admin versions: the end of a switch shows without a reload", True)
+        page.wait_for_timeout(300)
+        before = len(asked)
+        page.wait_for_timeout(4000)
+        check("admin versions: and then nobody asks any more", len(asked) == before, (before, len(asked)))
+        bad_responses[:] = [r for r in bad_responses if r != (403, "/api/nodes/porch/settings")]
+    for path in ("**/api/nodes/software", "**/api/nodes/porch/settings"):
         page.unroute(path)
     page.set_viewport_size({"width": 1100, "height": 900})
     page.click("#tabs button:text-is('Admin')")
@@ -3143,6 +3230,7 @@ def main() -> None:
         shown_to(page, tab, "admin")
         phone(page, tab, "admin")
         sensor_choices(page, tab, "admin", bad_responses)
+        node_versions(page, tab, "admin", bad_responses)
         analytics_cards(page, tab, "admin")
         reports(page, tab, "admin", bad_responses)
         event_history(page, tab, "admin", bad_responses)
@@ -3279,6 +3367,7 @@ def main() -> None:
             shown_to(page, tab, "operator")
             phone(page, tab, "operator")
             sensor_choices(page, tab, "operator", bad_responses)
+            node_versions(page, tab, "operator", bad_responses)
             privacy_panel(page, tab, "operator")
             signed_out[0] = True
             page.click("#logout")
