@@ -1045,6 +1045,51 @@ def test_the_right_password_without_a_code_is_recorded_once_a_day_and_cannot_fil
     assert site.login("vic").json()["need"] == "setup" and asked(site, 6)[-1]["user"] == "vic"
 
 
+def test_a_password_that_is_tried_with_any_code_before_the_set_up_is_recorded_too(site):
+    """Else somebody could learn that a password is right and leave no trace."""
+    site.second.set_rule("everyone")
+    for _ in range(3):
+        r = site.login("vic", "000000")
+        assert r.status_code == 401 and r.json()["need"] == "setup"
+    assert asked(site, 1) == [{"user": "vic", "from": "testclient"}]
+    begun = site.login("olga", client=site.new("192.0.2.1")).json()["key"]
+    asked(site, 2)
+    assert site.login("olga", site.code(begun, 9), client=site.new("192.0.2.2")).json()["need"] == "setup"
+    assert asked(site, 3)[1:] == [{"user": "olga", "from": f"192.0.2.{n}"} for n in (1, 2)]
+
+
+def test_an_accounts_file_of_an_earlier_build_gets_the_new_table_once(site):
+    page, key, codes = site.turn_on()
+    site.run("DROP TABLE second_step_started")
+    site.run("CREATE TABLE second_step_started (name TEXT PRIMARY KEY, secret BLOB NOT NULL, at REAL NOT NULL, "
+             "tries INTEGER NOT NULL)")
+    site.run("INSERT INTO second_step_started VALUES ('vic', x'00', 1, 0)")
+    kept = {table: site.rows(table) for table in ("users", "sessions", "second_step", "recovery_codes", "used_codes")}
+
+    def start(n):  # as several processes, each of which begins a set-up at once
+        SecondStep(AuthStore(site.file)).begin(f"p{n}")
+        return n
+    assert sorted(at_once(8, start)) == list(range(8))
+    assert sorted(row[0] for row in site.rows("second_step_started")) == [f"p{n}" for n in range(8)], "none was lost"
+    assert {table: site.rows(table) for table in kept} == kept and works(page)
+    site.open()
+    r = page.post("/api/account/second-step", json={"password": PW, "code": site.code(key)}, headers=H)
+    assert r.status_code == 200, r.text
+
+
+def test_the_last_recovery_code_gives_eight_and_one_of_them_changes_the_phone(site):
+    """The way that the page and the documents name, without the phone."""
+    _, key, codes = site.turn_on()
+    site.run("DELETE FROM recovery_codes WHERE hash NOT IN (?,?)", *(secondstep._hash(plain(c)) for c in codes[:2]))
+    page = site.login("ada", codes[0]).client
+    new = page.post("/api/account/recovery-codes", json={"password": PW, "code": codes[1]}, headers=H).json()["codes"]
+    assert len(new) == 8
+    begun = page.post("/api/account/second-step", json={"password": PW, "code": new[0]}, headers=H).json()["key"]
+    assert page.get("/api/account").json()["codes_left"] == 7, "and a change that is not finished leaves enough"
+    r = page.post("/api/account/second-step/confirm", json={"code": site.code(begun)}, headers=H)
+    assert r.status_code == 200 and site.login("ada", site.code(key)).status_code == 401
+
+
 def test_only_the_session_that_began_a_set_up_can_use_up_its_tries(site):
     here, stolen = site.login("ada").client, site.login("ada").client
     key = here.post("/api/account/second-step", json={"password": PW}, headers=H).json()["key"]

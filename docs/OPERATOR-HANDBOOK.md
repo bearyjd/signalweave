@@ -107,9 +107,10 @@ From then on, signing in asks for the password and then for the code. So do maki
 - **No code fits?** A clock is wrong. The page says so if it can tell. Sign in with a recovery code and have the server's clock put right.
 - **New phone:** **Your sign-in**, **Change to another phone**. It takes a code from the old one, or a recovery code.
   If you do not finish within 10 minutes, or close the window, the next try takes another code.
-- **Lost phone:** this takes **two recovery codes**, one to sign in and one to change to another phone. Do it at once. With fewer, another admin resets it (Admin, **Sign-in**, **Reset**):
+- **Lost phone:** this takes **two recovery codes**. Sign in with one, and at once make **New recovery codes** with the other: you get eight, without the phone. Then **Change to another phone**
+  with one of the new ones. With fewer than two, another admin resets it (Admin, **Sign-in**, **Reset**):
   be sure who asks. If there is no other admin: [on the server](DEPLOYMENT.md#lost-phone).
-- **Few codes left, or none on paper?** Make new ones while you have the phone (**Your sign-in**, **New recovery codes**).
+- **Few codes left, or none on paper?** Make new ones (**Your sign-in**, **New recovery codes**). It takes one code: from the app, or a recovery code, also the last one.
 - **Sign out everywhere or Reset?** *Sign out everywhere* ends your sessions, for example after you used somebody else's computer. The phone's codes stay good. For a
   lost phone that is not enough: change to another phone, or have it reset. Both also sign out the other devices. API tokens go on working after each of
   them: an admin revokes them in Admin.

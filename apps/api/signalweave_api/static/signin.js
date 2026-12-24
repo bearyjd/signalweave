@@ -190,9 +190,14 @@ function showCodes(codes, after) {
 }
 
 // ---- your own ----
-const NO_CODES = "No recovery code is left. New ones, and a change to another phone, take a code from the app. Without the phone, ask another admin to reset your second step, or have it turned off on the server (docs/DEPLOYMENT.md, Lost phone).";
-const LAST_CODE = "Only one recovery code is left. Without the phone, use it now to change to another phone: signing in again would use it up, and then only an admin or the server can help. With the phone, make new ones.";
-const fewCodes = (left) => (left === 0 ? NO_CODES : left === 1 ? LAST_CODE : left < FEW_CODES ? "Make new recovery codes now, so that you can still get in without the phone." : "");
+const isAdmin = () => me?.role === "admin";
+function codesLeft(left) {  // how many recovery codes there are, and what to do while that still helps
+  if (left === 0) return `No recovery code is left. New ones, and a change to another phone, now take a code from the app. Without the phone, ask ${isAdmin()
+    ? "another admin to reset your second step, or turn it off on the server (docs/DEPLOYMENT.md, Lost phone)" : "an admin to reset your second step"}.`;
+  if (left === 1) return `Only one recovery code is left. Use it now for New recovery codes: that gives you eight, also without the phone. If you sign in with it instead, only ${isAdmin()
+    ? "another admin or the server" : "an admin"} can help you without the phone.`;
+  return `${left} recovery codes are left.${left < FEW_CODES ? " Make new recovery codes now. It takes one code, from the app or one of these." : ""}`;
+}
 async function openOwn(said = "") {
   const n = stepGen, a = await api("/api/account");
   if (n !== stepGen) return;
@@ -200,9 +205,9 @@ async function openOwn(said = "") {
   if (me) me.second_step = a.on;  // it may have been changed in another tab
   showStep("home", "Your sign-in");
   codeFields(a.on);
-  const lines = [a.on ? `The second step is on since ${when(a.since)}. ${a.codes_left} recovery code${a.codes_left === 1 ? " is" : "s are"} left.`
+  const lines = [a.on ? `The second step is on since ${when(a.since)}. ${codesLeft(a.codes_left)}`
     : "The second step is off: your password alone signs you in."];
-  if (a.on) lines.push(fewCodes(a.codes_left) || "If you do not have them on paper, make new ones.");
+  if (a.on && a.codes_left >= FEW_CODES) lines.push("If you do not have them on paper, make new ones.");
   if (a.required) lines.push("This server asks for it, so it cannot be turned off.");
   if (a.wrong_codes) lines.push(wrongCodes(a.wrong_codes));
   $("#stepsaid").textContent = lines.join(" ");
@@ -276,7 +281,7 @@ function loginNeeds(e, f) {
 function noteSignIn(got, code) {  // what a person should know right after signing in
   const said = [], left = got.codes_left;
   if (left !== undefined && (left < FEW_CODES || !/^\d{6}$/.test((code ?? "").replace(/[\s-]/g, "")))) {
-    said.push(left < 2 ? fewCodes(left) : `${left} recovery codes are left. ${fewCodes(left)}`.trim());
+    said.push(codesLeft(left));
   }
   if (got.wrong_codes) said.push(wrongCodes(got.wrong_codes));
   if (!said.length) return;
@@ -324,8 +329,8 @@ function ruleText(rule, accounts) {
 function setUpSecondStep() {
   $("#mysignin").onclick = () => openOwn().catch(ownFailed);
   $("#stepon").onclick = () => beginOwn("Turn on the second step", "Enter your password to begin. Have your phone at hand.");
-  $("#stepphone").onclick = () => beginOwn("Change to another phone", "This uses up one code. If you do not finish within 10 minutes, or close this window, the next try takes another one: have the new phone at hand. The old phone works until the new one is confirmed. Then its codes and the old recovery codes are void.");
-  $("#stepcodesnew").onclick = () => askPerson({ title: "New recovery codes", text: "You get eight new codes. The old ones stop working.", go: "Make them",
+  $("#stepphone").onclick = () => beginOwn("Change to another phone", "This uses up one code. If you have only one or two recovery codes and no phone, make new recovery codes first. If you do not finish within 10 minutes, or close this window, the next try takes another one: have the new phone at hand. The old phone works until the new one is confirmed. Then its codes and the old recovery codes are void.");
+  $("#stepcodesnew").onclick = () => askPerson({ title: "New recovery codes", text: "You get eight new codes, and the old ones stop working. It takes one code: from the app, or a recovery code.", go: "Make them",
     path: "/api/account/recovery-codes", then: ({ codes }) => showCodes(codes, () => ownAgain("The new recovery codes are ready to use.")) });
   $("#stepoff").onclick = () => askPerson({ title: "Turn off the second step", text: "Then your password alone signs you in. The recovery codes stop working.", go: "Turn it off",
     path: "/api/account/second-step/off", then: async () => { if (me) me.second_step = false; codeFields(false); await ownAgain("The second step is off. Delete SignalWeave from the app."); } });

@@ -424,7 +424,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """(a session made with a second step, the role, what the page is told with it), or CodeNeeded. If an audit
         record cannot be written there is no session, and the code is still good. The records are in another database
         and are saved first: a crash just then can leave one of a sign-in that did not happen, never the reverse."""
-        if not code:  # somebody has the password. The page asks this way too, so once a day for an account and address
+        # somebody has the password, and there may be no other record. The page asks without a code too, so it is once a
+        # day for an account and address. A wrong code for a second step that is on has a record of its own
+        if not code or state == "due":
             api_tokens.try_once_a_day(f"code asked:{name}", ip,
                                       lambda: record("auth.code_asked", {"user": name, "from": ip}))
         if state == "due":

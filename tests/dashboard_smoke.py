@@ -3194,14 +3194,28 @@ def second_step(page, tab, signed_out: list[bool]) -> None:
         body = {"name": USER, "on": True, "since": "2026-01-01T00:00:00Z", "required": False, "codes_left": 8,
                 "wrong_codes": 0, **more}
         page.route("**/api/account", lambda r: r.fulfill(content_type="application/json", body=json.dumps(body)))
-    for left, text in ((0, "ask another admin"), (1, "use it now to change to another phone"), (2, "Make new recovery"),
-                       (8, "If you do not have them on paper")):
+    for left, text in ((0, "ask another admin"), (1, "Use it now for New recovery codes"),
+                       (2, "Make new recovery codes now"), (8, "If you do not have them on paper")):
         account(codes_left=left)
         page.click("#mysignin")
         expect(page.locator("#stepsaid")).to_contain_text(text)
         page.click("#stepclose")
         page.unroute("**/api/account")
-    check("second step: with few codes left the page says what still works", True)
+    said_of = page.evaluate("""() => {
+        const own = me.role, out = {};
+        for (const role of ["admin", "operator", "viewer"]) { me.role = role; out[role] = [0, 1, 2, 3].map(codesLeft); }
+        me.role = own;
+        return out;
+    }""")
+    check("second step: with few codes left the page says once how many, and what still works",
+          all(len(re.findall(r"recovery codes? (?:is|are) left", text)) == 1
+              for texts in said_of.values() for text in texts)
+          and all("without the phone" in texts[1] for texts in said_of.values()), said_of["admin"])
+    check("second step: only an admin is sent to another admin and to the server",
+          "another admin" in said_of["admin"][0] and "DEPLOYMENT.md" in said_of["admin"][0]
+          and all("ask an admin" in said_of[r][0] and "only an admin" in said_of[r][1]
+                  and not re.search("another admin|server|docs/", " ".join(said_of[r]))
+                  for r in ("operator", "viewer")))
     page.evaluate("() => { me.second_step = false; codeFields(false); }")  # as if turned on in another tab
     page.click("#mysignin")
     expect(page.locator("#stepoff")).to_be_visible()

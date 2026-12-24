@@ -20,6 +20,8 @@ MIN_PASSWORD = 12
 HAS_STEP = "EXISTS(SELECT 1 FROM second_step x WHERE x.name=u.name)"
 RULE = "COALESCE((SELECT value FROM sign_in_rules WHERE key='second_step'), 'nobody')"
 MUST_STEP = f"(CASE {RULE} WHEN 'nobody' THEN 0 WHEN 'admins' THEN u.role='admin' ELSE 1 END)"
+STARTED = ("CREATE TABLE IF NOT EXISTS second_step_started (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
+           " at REAL NOT NULL, tries INTEGER NOT NULL, session TEXT NOT NULL)")
 
 
 def _name_key(ip: str, name: str) -> str:
@@ -63,8 +65,7 @@ class AuthStore:
                 # secondstep.py (ADR-0034), for the same reason in tables of its own
                 "CREATE TABLE IF NOT EXISTS second_step (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
                 " since REAL NOT NULL);"
-                "CREATE TABLE IF NOT EXISTS second_step_started (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
-                " at REAL NOT NULL, tries INTEGER NOT NULL, session TEXT NOT NULL);"
+                f"{STARTED};"
                 "CREATE TABLE IF NOT EXISTS used_codes (name TEXT NOT NULL, step INTEGER NOT NULL,"
                 " PRIMARY KEY (name, step));"
                 "CREATE TABLE IF NOT EXISTS recovery_codes (name TEXT NOT NULL, hash TEXT NOT NULL,"
@@ -72,6 +73,15 @@ class AuthStore:
                 "CREATE TABLE IF NOT EXISTS code_tries (name TEXT NOT NULL, at REAL NOT NULL);"
                 "CREATE TABLE IF NOT EXISTS stepped (token_hash TEXT PRIMARY KEY);"  # sessions made with a second step
                 "CREATE TABLE IF NOT EXISTS sign_in_rules (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            if not self._has_session(db):  # of a build that was never released. It has only set-ups not finished
+                db.execute("BEGIN IMMEDIATE")
+                if not self._has_session(db):  # or another process was at it first, and somebody has begun one since
+                    db.execute("DROP TABLE second_step_started")
+                    db.execute(STARTED)
+
+    @staticmethod
+    def _has_session(db: sqlite3.Connection) -> bool:
+        return any(column[1] == "session" for column in db.execute("PRAGMA table_info(second_step_started)"))
 
     def _db(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=10)

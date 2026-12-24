@@ -495,14 +495,18 @@ After the password the page asks for a code from an authenticator app on the pho
 - API tokens go on when a second step is turned on. Look through the list then, and revoke what you do not know.
 - The audit log has "Right password, and a code was asked for" with the account and the address: once a day for each address, at most 5 addresses. Your own sign-ins make it too. From an
   address that you do not know, with no "Signed in" after it, it means that somebody has the password.
+  **No such record does not mean that nobody has it.** "Signed in" has no address, so compare the times. Behind a container port the address can be that of the gateway for everybody: then your
+  own sign-in can make the only record of the day.
 - While core cannot write its audit log, nobody can sign in, as before. No code is used up by trying.
 - It does not protect against a false page that passes the code on at once. Look at the address, and trust the CA certificate instead of clicking a warning away.
 
 ### Lost phone
 From the easiest to the last resort. Nobody is locked out for good as long as somebody can use a shell on the server.
 
-1. **Two** recovery codes: one to sign in, one more for **Your sign-in**, **Change to another phone**. A change that is not finished within 10 minutes, or whose window is closed, takes one more.
-   With only one left, signing in alone leads nowhere: you are in, but new codes and another phone need a code. If you are signed in somewhere, use the last one there for the change. Else go on with 2 or 3.
+1. **Two** recovery codes: one to sign in, one more for **Your sign-in**, **New recovery codes**. That gives eight, without the phone. Write them down, and use one of them for
+   **Change to another phone**. In this order, because a change that is not finished within 10 minutes, or whose window is closed, uses its code up.
+   With only one left, signing in alone leads nowhere: you are in, but new codes and another phone need a code. If you are signed in somewhere, use the last one there for **New recovery
+   codes**. Else go on with 2 or 3.
 2. Another admin: Admin, **Sign-in**, **Reset**. It ends the sessions of that account, so the lost phone is signed out too. API tokens that the account made go on
    working: revoke them if whoever has the phone may have seen one. **Sign out everywhere** alone is not enough: the app on the lost phone still shows good codes.
 3. On the server, for the first admin: `python3 scripts/signalweave_init.py --reset-second-step`. For any account (the container's name may differ: `podman ps`):
