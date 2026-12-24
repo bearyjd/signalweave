@@ -27,6 +27,7 @@ before the capability is enabled.
 | Which sensors have lost zone reports (node, sensor, an arrival number) | So that a late report cannot bring a masked zone back to viewers | operational | kept, also after the sensor's events are deleted | At most 1000 sensors. Not shown anywhere. No sensor data, no zone names. |
 | When the last walk test of each real camera started (node and sensor id, time) | Setup checklist | operational | the latest 64 cameras, no age limit | Nothing about what was seen: the result of a test is dropped after a day. |
 | The choices prepared for a sensor (name, type, which is in use) | Choosing one in the dashboard (ADR-0031) | operational | as sensor descriptions | Operators and admins only. No address, path, mask, band or position. The chosen name is also in the audit log and in `remote.json` on the node. |
+| Count checks (ADR-0030): node, sensor, zone, kind, start, end, who tapped, and the totals: passes, hits, misses, false counts | Say how many the camera counted | operational | as standard data (90d), at most 200; gone with "Delete" or "Forget" of that time | Admins and operators only. The single taps are times at which somebody passed: they are deleted once the result is worked out, at the latest a day after the start (while core is stopped: at its next start). Snapshots leave them out. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 
 ## Enforced in code (tested)
@@ -94,6 +95,10 @@ before the capability is enabled.
   change of a zone, nothing about a forgotten node and no cause that is for operators; that something is withheld there reads "not certain". Every viewer reads
   the same sentence about zones, whether or not one is masked.
 - The rows an export can begin with hold names of nodes, sensors and zones, and times of gaps: no events. The audit record counts the events only.
+- A report (`GET /api/report`, every signed-in account) holds totals by day or week, for the site and each zone: no node, sensor, track or
+  time of an event. A viewer's holds no zone that is masked and says `limited` whether or not one is. Nothing of it is kept on the server but the audit record
+  `data.report` (who, which days of which time zone, by day or week, real or simulated). **A saved file cannot be taken back:** it outlives the retention, a deletion and a
+  zone that is masked later. Delete old files yourself.
 - An alert that is sent says in one word whether the time since a given moment was watched, as a viewer is told. Home Assistant gets one word
   for the day, made from all real cameras, like the count beside it.
 - A filter typed for an export or for Forget is recorded only if it is a name of this install (an event type of the schema, a

@@ -15,6 +15,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import NAME, ZONE, redact
 from signalweave_sdk import seconds_since
 
+from . import countcheck
 from .service import DEFAULT_RETENTION, OPERATING_TYPES, REPLACED, STOP_ACTOR, TooManyCommands, sort_key
 
 # A closed list of levels, each a concrete set of retention days. None is longer than the standard one by more than
@@ -515,11 +516,12 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
         named = ({k: redact(v)[:64] for k, v in (("sensor", sensor), ("zone", zone)) if v} if n else
                  recorded_filters(c, since=since, until=until, sensor=sensor, zone=zone))
         c.db.execute(f"DELETE FROM events WHERE {where}", args)
+        countcheck.drop(c, since=since, until=until, sensor=sensor, zone=zone)
         # presence_withdrawals rows are kept: they hold only a node and an enrolment label, and they are what refuses
         # a late copy of a withdrawn person's events; retention sweeps them with the events they guard against
         # the record goes in before the one commit: a failed insert undoes the deletion, so nothing is deleted
         # without its record, and the caller is not left with an error for a deletion that happened
         c._audit_row(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
                                                 "sensor": None, "zone": None, **named, "removed": n})
-    c._truncate_wal()
+    c._truncate_wal_after_delete()
     return n

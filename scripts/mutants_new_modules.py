@@ -58,19 +58,23 @@ TARGETS: dict[str, Target] = {
                       ("tests/test_event_history.py", "tests/test_viewer_zones.py")),
     "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
     "exporting": Target("apps/api/signalweave_api/exporting.py",
-                        ("tests/test_event_history.py", "tests/test_event_export_large.py")),
+                        ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
+    "reports": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_reports.py",), ("periods", "totals")),
+    "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
+                            ("visits_by_day",)),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
                            ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py",
                             "tests/test_sensor_options.py")),
     "coverage": Target("apps/core/signalweave_core/coverage.py",
                        ("tests/test_gaps_coverage.py", "tests/test_coverage.py", "tests/test_coverage_viewer.py",
-                        "tests/test_arrivals.py", "tests/test_coverage_shown.py", "tests/test_coverage_agree.py")),
+                        "tests/test_arrivals.py", "tests/test_coverage_shown.py", "tests/test_coverage_agree.py",
+                        "tests/test_reports.py")),
     "cameras": Target("apps/core/signalweave_core/cameras.py",
                       ("tests/test_gaps_coverage.py", "tests/test_cameras.py", "tests/test_node_care_api.py",
                        "tests/test_coverage.py")),
     "spans": Target("packages/analytics/signalweave_analytics/spans.py",
                     ("tests/test_gaps_coverage.py", "tests/test_spans_replay.py", "tests/test_coverage.py",
-                     "tests/test_digest.py")),
+                     "tests/test_digest.py", "tests/test_reports.py")),
     "digest": Target("packages/analytics/signalweave_analytics/digest.py",
                      ("tests/test_digest.py", "tests/test_digest_api.py", "tests/test_gaps_digest.py")),
     "baseline": Target("packages/analytics/signalweave_analytics/baseline.py",
@@ -86,6 +90,10 @@ TARGETS: dict[str, Target] = {
     "walktest": Target("apps/core/signalweave_core/walktest.py",
                        ("tests/test_walktest.py", "tests/test_gaps_walktest.py", "tests/test_setup_checklist.py",
                         "tests/test_coverage_shown.py")),
+    "accuracy": Target("packages/analytics/signalweave_analytics/accuracy.py", ("tests/test_accuracy.py",
+                                                                                 "tests/test_gaps_countcheck.py")),
+    "countcheck": Target("apps/core/signalweave_core/countcheck.py", ("tests/test_countcheck.py",
+                                                                             "tests/test_gaps_countcheck.py")),
     "checklist": Target("apps/core/signalweave_core/checklist.py", ("tests/test_setup_checklist.py",)),
     "privacy_surface": Target("apps/core/signalweave_core/privacy_surface.py",
                               ("tests/test_privacy_surface.py", "tests/test_privacy_surface_api.py",
@@ -180,6 +188,8 @@ EQUIVALENT: dict[str, str] = {
     "options_node:EdgeNode._save_first:ret:return False#1": "None is as false",
     "options_node:EdgeNode._swap:drop:self._not_ready.discard(sensor)#1": "whether one log line is written again",
     "options_node:EdgeNode._swap:swap:self._not_ready.discard(sensor)#1": "whether one log line is written again",
+    "spans:_touching:const:1#1":
+        "looks at one stretch more, which ended before",
     "view:Frozen.__init__:const:0#2":
         "new pictures only end a fault, and the repeat before one sets this to 0",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":
@@ -431,6 +441,23 @@ EQUIVALENT: dict[str, str] = {
         "the delete and the audit row are one transaction and the count was taken before",
     "privacy_surface:_clock:const:0#3": "the branch above takes every step up to a week, so a positive step here is "
                                         "above a week anyway",
+    "accuracy:judge:arith:i - 1#2":
+        "only how many there are is used, and the later taps with the ones after them are as many as with those before",
+    "accuracy:wilson:const:1.0#1":
+        "the end of the range is never above 1 but for rounding, and is not for any tally a check can hold (tested)",
+    "countcheck:CountChecks.start.add:swap:checks.append(check)#1":
+        "the row and the audit record are one transaction: the order is not visible",
+    "countcheck:CountChecks.delete.remove:swap:checks.remove(check)#1":
+        "the row and the audit record are one transaction: the order is not visible",
+    "countcheck:CountChecks._settle:ret:return False#1": "None is as false as False to the caller",
+    "countcheck:CountChecks._judged:const:1#1":
+        "nothing before the start is judged but the first 5 seconds: any lead above that does",
+    "countcheck:_sound:ret:return False#1": "None is as false as False to every caller",
+    "countcheck:_sound:ret:return False#2": "None is as false as False to every caller",
+    "countcheck:_sound:cmp:TOTALS <= set(check)#1": "a record always has an id as well, so the two are never equal",
+    "countcheck:CountChecks._due:ret:return False#1": "None is as false as False to both callers",
+    "countcheck:CountChecks._judged:const:0#1": "any number that is not below -3 seconds says that there is no report",
+    "countcheck:_redrawn:const:64#1": "a zone name is at most 32 characters (ZONE), so the cut never applies",
     "restart_guard:RestartGuard._ok:ret:return False#1": "None (the mutant's value) is as falsy as False",
     "nodecare:<module>:const:4#1": "failed is already the highest rank: 5 keeps the order",
     "nodecare:timeline:const:19#2":
@@ -510,9 +537,7 @@ EQUIVALENT: dict[str, str] = {
         "the start of the period is a cut anyway",
     "spans:_pieces:cmp:since < t < until#2":
         "the end of the period is a cut anyway",
-    "spans:over:const:1#1":
-        "the stretch before ends where the period starts, or sooner, and is left out by its end",
-    "spans:over:cmp:s.end > start#1":
+    "spans:_touching:cmp:s.end > start#1":
         "it adds a length of zero",
     "spans:hours_of_week:const:1#1":
         "the clocks change at whole seconds",

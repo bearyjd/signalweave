@@ -16,15 +16,18 @@ Exit status 1: refused, failed, or something may be missing (INCOMPLETE; `recove
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import struct
 import sys
 import tempfile
-from contextlib import closing, contextmanager
+import time
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,7 +47,7 @@ ACCOUNT_TABLES = {"users": ["name", "role", "salt", "hash"], "sessions": ["token
                   "failures": ["key", "at"]}
 SIDECARS = ("-wal", "-shm", "-journal")
 SCHEMA_VERSION = getattr(storage, "SCHEMA_VERSION", 1)  # code from before the marker is version 1 (ADR-0026)
-STAGING = ".sw-copy-"  # a killed run leaves one of these, with a copy of the data in it
+STAGING = ".sw-copy-"  # a killed run leaves one of these, with a copy of the data in it, for the next run to delete
 
 
 class Refused(ValueError):
@@ -118,9 +121,56 @@ def drop_sign_ins(db):
     db.execute("VACUUM")  # and nothing deleted before the copy lingers in its free pages
 
 
+def drop_tallies(db):
+    """The single taps of a count check may not be kept for a day (ADR-0030), and a copy may be. Its result stays."""
+    db.execute("PRAGMA secure_delete=ON")
+    row = db.execute("SELECT value FROM settings WHERE key='countchecks'").fetchone()
+    try:
+        checks = json.loads(row[0]) if row else []
+        kept = [c for c in checks if isinstance(c, dict) and "taps" not in c]
+    except (ValueError, TypeError):  # core cannot read it either
+        checks, kept = None, []
+    if kept != checks:
+        db.execute("UPDATE settings SET value=? WHERE key='countchecks'", (json.dumps(kept, sort_keys=True),))
+        db.commit()
+
+
+@contextmanager
+def staging(directory: Path):
+    """A private working directory. The lock is let go of when this run ends, however it ends."""
+    with tempfile.TemporaryDirectory(dir=directory, prefix=STAGING) as tmp:  # mode 0700
+        fd = os.open(tmp, os.O_RDONLY)
+        try:
+            with suppress(OSError):  # a file system without locks: a leftover is then named and not removed
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield Path(tmp)
+        finally:
+            os.close(fd)
+
+
+def abandoned(left: Path) -> bool:
+    """Whether the run that made this working copy is over."""
+    if left.is_symlink() or time.time() - left.stat().st_mtime < 5:  # it may be about to take its lock
+        return False
+    fd = os.open(left, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    finally:
+        os.close(fd)
+
+
 def leftovers(*directories: Path) -> list[Path]:
-    """Working copies that a killed run left behind. Reported, never deleted: another run may be using one."""
-    return sorted({p for d in directories for p in d.glob(STAGING + "*")})
+    """Deletes the working copies that a killed run left behind: they hold all of the data, also what may not be kept
+    for a day (ADR-0030). Returns those that stay, because another run may be using them or they cannot be deleted."""
+    stay = []
+    for left in sorted({p for d in directories for p in d.glob(STAGING + "*")}):
+        with suppress(OSError):
+            if abandoned(left):
+                shutil.rmtree(left)
+        if os.path.lexists(left):
+            stay.append(left)
+    return stay
 
 
 def snapshot(source: Path, target: Path | None = None, *, accounts: bool = False, change=None):
@@ -138,14 +188,16 @@ def snapshot(source: Path, target: Path | None = None, *, accounts: bool = False
         offline(target)
         if target.exists():
             raise FileExistsError(target)
-        with tempfile.TemporaryDirectory(dir=target.parent, prefix=STAGING) as tmp:
-            staged = Path(tmp) / "core.db"
+        with staging(target.parent) as tmp:
+            staged = tmp / "core.db"
             staged.touch(mode=0o600)
             with closing(sqlite3.connect(staged)) as dest:
                 db.backup(dest)
                 dest.execute("PRAGMA journal_mode=DELETE")
                 if accounts:
                     drop_sign_ins(dest)
+                else:
+                    drop_tallies(dest)
                 if change:
                     change(dest)
                 if check(dest) != result:
@@ -301,13 +353,15 @@ def recover(source: Path, target: Path, *, accounts: bool = False):
     offline(target)
     if target.exists():
         raise FileExistsError(target)
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=STAGING) as tmp:
-        staged, doubts, notes = work_copy(source, Path(tmp))
+    with staging(target.parent) as tmp:
+        staged, doubts, notes = work_copy(source, tmp)
         with closing(sqlite3.connect(staged)) as db:
             db.execute("PRAGMA journal_mode=DELETE")  # brings the journal in
             if accounts:
                 drop_sign_ins(db)
             result = check(db)
+            if not accounts:
+                drop_tallies(db)
         offline(staged)
         publish(staged, target)
     if not any(os.path.lexists(str(source) + s) for s in SIDECARS):
@@ -327,8 +381,8 @@ def readable(path: Path, workdir: Path):
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
             yield db, [], []
         return
-    with tempfile.TemporaryDirectory(dir=workdir, prefix=STAGING) as tmp:  # mode 0700
-        copy, doubts, notes = work_copy(path, Path(tmp))
+    with staging(workdir) as tmp:
+        copy, doubts, notes = work_copy(path, tmp)
         with closing(sqlite3.connect(copy)) as db:
             yield db, doubts, notes
 
@@ -632,8 +686,8 @@ def main():
         parser.error("--pause-alerts is for a restore of the core database")
     doubts, notes = [], []
     for path in leftovers(*(p.parent for p in (args.source, args.target) if p)):
-        print(f"Left by an interrupted run, not deleted: {path} (holds a copy of the data; remove it once no other "
-              "copy is running)", file=sys.stderr)
+        print(f"Left by another run and still there: {path} (holds a copy of the data; remove it once no other copy "
+              "is running)", file=sys.stderr)
     try:
         if args.action == "changes":
             lines, doubts, notes = changes(args.source, args.target, full=args.full)
@@ -669,4 +723,5 @@ def main():
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # stopped, as by podman: the working copy goes
     main()

@@ -1,0 +1,254 @@
+"use strict";
+// Count check (ADR-0030, experimental): a person taps once for each one that enters a zone, and the server compares that
+// with what the camera counted. Loaded before app.js, whose helpers (api, el, $, load) it uses only once that has run.
+// While the tapping page is open, this page asks the server for nothing else and shows no other answer (`countHides`):
+// any other view could show what the camera counted, and that would steer the person. Nothing is lost by it: whoever
+// asked just waits until the tapping page is closed (api() in app.js).
+
+// ---- in words: pure functions ------------------------------------------------------------------------------------
+const COUNT_KINDS = { person: "people", vehicle: "vehicles", animal: "animals", package: "packages" };
+const COUNT_VOID = {
+  clock: "the clocks of the server and the node differed by more than 3 seconds, or that could not be checked",
+  not_watched: "the camera is not known to have been watching",
+  redrawn: "the zone was changed during the check",
+  deleted: "the camera's reports of that time were deleted",
+  no_report: "no later report of the camera arrived within a day" };
+const COUNT_LIMITS = "One place, one time, one person's tally. It does not say how the camera does at night, in rain or elsewhere.";
+const passesOf = (n) => `${n} ${n === 1 ? "pass" : "passes"}`;
+
+function countTimes(check, zone) {  // "24 December 2026, 14:00 to 14:20"
+  const day = (t) => { const [y, m, d] = dayIn(t, zone).split("-").map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; };
+  const from = day(check.started), minute = (t) => timeIn(t, zone).slice(11, 16);
+  const to = check.ended && `${day(check.ended) === from ? "" : `${day(check.ended)}, `}${minute(check.ended)}`;
+  return `${from}, ${minute(check.started)}${to ? ` to ${to}` : ""} (${zone})`;
+}
+// The lines of one check, the result first. A result is always "18 of 20", never a percentage or a verdict.
+function sayCheck(check, zone) {
+  const { passes, hits, misses, close } = check, judged = hits + misses, wrong = check.false;
+  if (check.state === "running") return [`Running: ${passesOf(passes)} tapped so far.`];
+  if (check.state === "settling") {
+    return [`${passesOf(passes)} tapped. Waiting for what the camera counted until then: a few minutes, or longer if its node is cut off.`];
+  }
+  const lines = [];
+  if (check.state === "void") lines.push(`No result: ${COUNT_VOID[check.reason] ?? check.reason}. ${passesOf(passes)} tapped.`);
+  else {
+    const said = judged ? `${hits} of ${passesOf(judged)} counted, ${misses} missed` : passes ? "No pass could be compared" : "Nobody passed";
+    lines.push(`${said}, ${wrong} false ${wrong === 1 ? "count" : "counts"} in ${duration(check.watched_s)}.`);
+    if (check.not_judged) lines.push(`${check.not_judged}${judged ? " more" : ""} ${check.not_judged === 1 ? "pass was" : "passes were"} not compared: the camera is not known to have been watching then.`);
+    if (check.range) lines.push(`If passes like these were repeated, between about ${check.range[0]} and ${check.range[1]} of 100 would fit this result.`);
+    else if (judged) lines.push("Too few passes for a range (10 needed).");
+    if (close) lines.push(`${passesOf(close)} came less than 15 seconds after or before another. Which of them were missed cannot be told, only how many.`);
+  }
+  if (check.redrawn) lines.push(`The zone has been changed since (${timeIn(check.redrawn, zone).slice(0, 16)}): this is about its old shape.`);
+  if (check.state === "done") lines.push(check.simulated ? "Simulated events, not a measurement." : COUNT_LIMITS);
+  return lines;
+}
+
+// The taps of one check as the page keeps them: numbered, with the time since the start, until the server has them.
+function tapList() {
+  const live = [], unsent = new Map(), undone = new Set();
+  let last = 0;
+  return {
+    get count() { return live.length; },
+    get full() { return live.length >= 500 || last >= 1000; },
+    add(at) { live.push(++last); unsent.set(last, at); },
+    undo() {
+      if (!live.length) return;
+      const n = live.pop();
+      unsent.delete(n); undone.add(n);  // the server may have it already, or only later
+    },
+    // what to send now, and what to call once the server has taken it
+    batch() {
+      const taps = [...unsent].map(([n, at_ms]) => ({ n, at_ms })), undo = [...undone];
+      return { taps, undo, taken() { taps.forEach((t) => unsent.delete(t.n)); undo.forEach((n) => undone.delete(n)); } };
+    },
+  };
+}
+
+// ---- the card ----------------------------------------------------------------------------------------------------
+let countDrawn = null;
+
+function resetCount() {  // at sign-out
+  if (tally) endTally("");
+  countDrawn = null;
+  ["#countplace", "#countlist", "#countmsg", "#countnote"].forEach((s) => $(s).replaceChildren());
+  $("#countbox").hidden = $("#counttools").hidden = true;
+}
+function drawCounts(out, zones) {
+  const admin = me.role === "admin", places = zones.map((z) => [z.node_id, z.sensor_id, z.zone]);
+  $("#countbox").hidden = !out.checks.length && !(admin && places.length);
+  $("#counttools").hidden = !admin || !places.length;
+  $("#countstart").onclick = () => startTally();
+  const key = JSON.stringify([out, places, shownZone(), me.role]);
+  if (key === countDrawn) return;  // not redrawn under a person who is on one of its buttons
+  countDrawn = key;
+  const pick = $("#countplace"), chosen = pick.value;
+  pick.replaceChildren(...places.map((p) => Object.assign(el("option", `${p[2]} (${p[0]}/${p[1]})`), { value: JSON.stringify(p) })));
+  if ([...pick.options].some((o) => o.value === chosen)) pick.value = chosen;
+  $("#countnote").textContent = out.note;
+  const items = out.checks.map((c) => countItem(c, admin)), older = el("details");
+  older.append(el("summary", `${items.length - 5} older`), ...items.slice(5));
+  $("#countlist").replaceChildren(...items.slice(0, 5), ...(items.length > 5 ? [older] : []));
+}
+function countItem(check, admin) {
+  const box = el("div", null, "countcheck"), head = el("p", null, "counthead"), zone = shownZone();
+  head.append(`${countTimes(check, zone)}, ${check.node_id}/${check.sensor_id}, ${COUNT_KINDS[check.kind] ?? check.kind} in ${check.zone}, tapped by ${check.by}`);
+  if (check.simulated) head.append(" ", simBadge());
+  box.append(head, ...sayCheck(check, zone).map((line, i) => el("p", line, i ? "muted" : "")));
+  if (admin) {
+    const button = (text, act) => {
+      const b = el("button", text, "quiet"); b.type = "button"; b.onclick = act;
+      b.setAttribute("aria-label", `${text} the check of ${countTimes(check, zone)}`); box.append(b, " ");
+    };
+    const url = `/api/countchecks/${check.id}`;
+    if (check.state === "running") button("Stop", () => countCall(`${url}/stop`, { method: "POST", body: "{}" }));
+    button("Delete", () => { if (confirm("Delete this count check? This cannot be undone.")) countCall(url, { method: "DELETE" }); });
+  }
+  return box;
+}
+async function countCall(path, options) {
+  let problem = "";
+  try { await api(path, options); } catch (e) { rethrowSignedOut(e); problem = e.message; }
+  $("#countmsg").textContent = problem;
+  await loadCounts();
+}
+async function loadCounts() {
+  const n = ++overviewGen;
+  try {
+    const [out, zones] = await Promise.all([api("/api/countchecks"), api("/api/zones")]);
+    if (newest("counts", n)) drawCounts(out, zones);
+  } catch (e) { rethrowSignedOut(e); }  // the view says it when the server does not answer
+}
+
+// ---- tapping -----------------------------------------------------------------------------------------------------
+const CONTACT_MS = 5000, COUNT_ANSWER_MS = 4000, MOST_MS = 3600000;
+let tally = null;  // from the press of Start until the end: {id, zero, taps, ...}
+const countHides = (path = "") => !!tally?.page && !path.startsWith("/api/logout") && !path.startsWith("/api/countchecks");
+let countWaits = [];
+const countOver = async (path) => { while (countHides(path)) await new Promise((go) => countWaits.push(go)); };
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+async function startTally() {
+  if (tally || !$("#countplace").value) return;
+  const [node, sensor, zone] = JSON.parse($("#countplace").value), mine = tally = { taps: tapList() };
+  $("#countmsg").textContent = "Starting…"; $("#countstart").disabled = true;
+  const asked = performance.now();
+  try {
+    const { id } = await api("/api/countchecks", { method: "POST", signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({ node, sensor, zone, kind: $("#countkind").value }) });
+    const waited = performance.now() - asked;
+    if (waited > 2000 || document.hidden) {  // when the server started is not known well enough, or nobody is looking
+      await api(`/api/countchecks/${id}`, { method: "DELETE", signal: AbortSignal.timeout(COUNT_ANSWER_MS) }).catch(rethrowSignedOut);
+      throw new LoadError("The connection is too slow just now, so nothing was started. Try again.");
+    }
+    if (tally !== mine) return;
+    Object.assign(mine, { id, zero: asked + waited / 2, zone });
+    $("#countmsg").textContent = "";
+    openTally(mine);
+    keepContact(mine);
+  } catch (e) {
+    if (tally === mine) { tally = null; $("#countstart").disabled = false; }
+    if (!(e instanceof SignedOut)) { $("#countmsg").textContent = e.message; loadCounts().catch(unlessSignedOut); }
+  }
+}
+const sinceStart = (t) => Math.max(0, Math.round(performance.now() - t.zero));
+
+function openTally(t) {
+  const page = t.page = el("dialog", null, "tally"), row = el("div", null, "tallyrow");
+  const button = (text, act, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = act; return b; };
+  t.count = el("p", "0 tapped", "tallycount"); t.count.setAttribute("role", "status");
+  t.time = el("p", null, "muted"); t.said = el("p", null, "tallysaid"); t.said.setAttribute("role", "status");
+  const changed = () => { t.count.textContent = `${t.taps.count} tapped`; t.undo.disabled = !t.taps.count; };
+  t.big = button(`One entered ${t.zone}`, () => {
+    if (t.stopping) return;
+    if (t.taps.full) { t.said.textContent = "This check is full. Stop it to see the result."; return; }
+    t.taps.add(Math.min(sinceStart(t), MOST_MS)); changed();
+  }, "tallytap");
+  t.undo = button("Undo last", () => { if (!t.stopping) t.taps.undo(); changed(); t.big.focus(); }, "quiet");
+  t.undo.disabled = true;
+  t.stop = button("Stop", () => stopTally(t), "quiet");
+  row.append(t.undo, t.stop);
+  const title = el("h2", `Counting in ${t.zone}`); title.id = "tallytitle"; page.setAttribute("aria-labelledby", title.id);
+  page.append(title, el("p", "Tap each time one enters the zone. Two together are two taps. Out and straight back in is one. Keep this page open."),
+    t.count, t.time, t.said, row, t.big);
+  page.addEventListener("keydown", (ev) => { if (ev.repeat) ev.preventDefault(); });  // a key held down is one tap
+  page.addEventListener("cancel", (ev) => ev.preventDefault());  // Escape does not end it
+  page.addEventListener("close", () => { if (tally === t) leaveTally(); });  // the browser closed it all the same
+  document.body.append(page);
+  page.showModal(); t.big.focus();
+  t.wake = navigator.wakeLock?.request("screen").catch(() => null);  // where the browser has it: the screen stays on
+}
+
+// Everything the server does not have yet. True once it took it; the answer in `t.answer`.
+async function sendTaps(t, what, extra, keepalive = false) {
+  const { taps, undo, taken } = t.taps.batch();
+  const answer = await api(`/api/countchecks/${t.id}/${what}`, { method: "POST", keepalive, signal: AbortSignal.timeout(COUNT_ANSWER_MS),
+    body: JSON.stringify({ elapsed_ms: sinceStart(t), taps, undo, ...extra }) });
+  if (answer.taken) taken();
+  t.answer = answer;
+  return answer.taken;
+}
+const refused = (e) => e.status >= 400 && e.status < 500 && e.status !== 429;
+const whyRefused = (e) => (e.status === 404 ? "This count check was deleted." : `The count check cannot go on: ${e.message}`);
+
+async function keepContact(t) {
+  while (tally === t && !t.stopping) {
+    t.sending = sendTaps(t, "taps").then((taken) => {
+      if (tally !== t || t.stopping) return;
+      if (t.answer.state !== "running") endTally("The count check is over: contact with the server was lost for two minutes, or it was stopped elsewhere.");
+      else t.said.textContent = taken ? "" : "The server's clock and this page's do not agree just now. Go on tapping: your taps are kept and sent again.";
+    }, (e) => {
+      if (tally !== t || t.stopping || e instanceof SignedOut) return;
+      if (refused(e)) endTally(whyRefused(e));
+      else t.said.textContent = "No connection just now. Go on tapping: your taps are kept and sent again.";
+    });
+    await t.sending;
+    if (tally !== t) return;
+    t.time.textContent = `Counting for ${duration(sinceStart(t) / 1000)}.`;
+    if (sinceStart(t) >= MOST_MS) return void stopTally(t);
+    await pause(CONTACT_MS);
+  }
+}
+async function stopTally(t) {
+  if (t.stopping) return;
+  t.stopping = true;
+  const end_ms = t.end_ms = sinceStart(t);
+  t.big.disabled = t.undo.disabled = t.stop.disabled = true;
+  t.said.textContent = "Sending your last taps…";
+  await t.sending;
+  let said = "The server could not be reached. The check ends at its last contact, with the taps that arrived until then.";
+  for (let i = 0; i < 5 && tally === t; i++) {
+    try {
+      if (await sendTaps(t, "stop", { end_ms }) || t.answer.state !== "running") { said = ""; break; }
+    } catch (e) {
+      if (e instanceof SignedOut) return;
+      if (refused(e)) { said = whyRefused(e); break; }
+    }
+    await pause(2000);
+  }
+  if (tally !== t) return;
+  if (said && !said.startsWith("This")) api(`/api/countchecks/${t.id}/stop`, { method: "POST", body: "{}" }).catch(() => {});
+  endTally(said || `Stopped with ${passesOf(t.answer.passes)}. The result comes in a few minutes, below.`);
+}
+// The page is hidden or goes away: nobody is tapping any more, so it ends now. The request outlives the page.
+function leaveTally() {
+  const t = tally;
+  if (!t?.id) return;
+  t.stopping = true;
+  sendTaps(t, "stop", { end_ms: t.end_ms ?? sinceStart(t) }, true).catch(() => {});
+  endTally("The count check ended when you left its page.");
+}
+function endTally(said) {
+  const t = tally;
+  tally = null;
+  t.wake?.then((lock) => lock?.release()).catch(() => {});
+  if (t.page) { t.page.close(); t.page.remove(); }
+  countWaits.splice(0).forEach((go) => go());
+  $("#countstart").disabled = false;
+  $("#countmsg").textContent = said;
+  if (!me) return;
+  $("#countstart").focus();
+  load(tab); pollAlerts().catch(unlessSignedOut);  // these were skipped meanwhile
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) leaveTally(); });
+addEventListener("pagehide", leaveTally);

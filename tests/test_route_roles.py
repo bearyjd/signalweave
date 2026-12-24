@@ -79,6 +79,11 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/walktests"): "operator",
     ("POST", "/api/walktests"): "admin",
     ("POST", "/api/walktests/stop"): "admin",
+    ("GET", "/api/countchecks"): "operator",
+    ("POST", "/api/countchecks"): "admin",
+    ("POST", "/api/countchecks/{check_id}/taps"): "admin",
+    ("POST", "/api/countchecks/{check_id}/stop"): "admin",
+    ("DELETE", "/api/countchecks/{check_id}"): "admin",
     ("GET", "/api/rf"): "viewer",
     ("GET", "/api/storage"): "operator",
     ("GET", "/api/preview"): "operator",
@@ -89,6 +94,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/setup"): "admin",
     ("PUT", "/api/retention"): "admin",
     ("GET", "/api/export"): "admin",
+    ("GET", "/api/report"): "viewer",  # what only operators may see is left out (tests/test_reports.py)
     ("POST", "/api/delete"): "admin",
     ("GET", "/api/privacy"): "viewer",
     ("PUT", "/api/privacy/level"): "admin",
@@ -102,13 +108,18 @@ STATE_CHANGING = {k for k in ROUTES if k[0] not in ("GET", "HEAD")}
 # concrete URL for each pattern; query strings only where a parameter is required
 URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert",
         "/api/nodes/{node}/settings": "/api/nodes/node-a/settings", "/api/export": f"/api/export?{RANGE}",
+        "/api/report": f"/api/report?since={START:%Y-%m-%d}&until={START + timedelta(days=1):%Y-%m-%d}",
         "/api/history": f"/api/history?{RANGE}", "/api/history/choices": f"/api/history/choices?{RANGE}",
         "/api/alerts/rules/{rule_id}": "/api/alerts/rules/0123456789abcdef",
+        "/api/countchecks/{check_id}/taps": "/api/countchecks/0123456789ab/taps",
+        "/api/countchecks/{check_id}/stop": "/api/countchecks/0123456789ab/stop",
+        "/api/countchecks/{check_id}": "/api/countchecks/0123456789ab",
         "/api/alerts/delivery/rules/{rule_id}": "/api/alerts/delivery/rules/0123456789abcdef"}
 # a body the route cannot accept, so a call that gets past the role check never changes anything
 BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/privacy/consent": {},
           "/api/privacy/consent/clear": {}, "/api/privacy/level": {}, "/api/retention": {"standard": 0},
           "/api/walktests": {}, "/api/walktests/stop": {}, "/api/attention/ignore": {},
+          "/api/countchecks": {}, "/api/countchecks/{check_id}/taps": {}, "/api/countchecks/{check_id}/stop": {},
           "/api/attention/unignore": {}, "/api/attention/maintenance": {}, "/api/attention/maintenance/end": {},
           "/api/alerts/rules": {}, "/api/alerts/rules/{rule_id}": {}, "/api/alerts/quiet": {},
           "/api/alerts/delivery": {}, "/api/alerts/delivery/rules/{rule_id}": {},

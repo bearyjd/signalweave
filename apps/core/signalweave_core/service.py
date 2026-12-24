@@ -1631,6 +1631,7 @@ class CoreService:
     def delete_events(self, now: datetime, actor: str, *, since: str, until: str,
                       prefix: str = "", simulated_only: bool = False) -> int:
         """`simulated_only`: real events of the range are kept, and so are the notices of withdrawn devices."""
+        from . import countcheck  # it is built on this module
         where = "ts>=? AND ts<?" + (" AND synthetic=1" if simulated_only else "")
         args = [sort_key(since), sort_key(until)]
         # the record does not repeat a prefix, so it says if no health or status report can be among what was deleted:
@@ -1661,6 +1662,7 @@ class CoreService:
                 if "presence.enrolled_device".startswith(prefix) and not simulated_only:
                     self.db.execute("DELETE FROM presence_withdrawals WHERE ts>=? AND ts<?",
                                     (sort_key(since), sort_key(until)))
+                countcheck.drop(self, since=since, until=until, prefix=prefix, simulated_only=simulated_only)
                 self._audit_row(now, "data.deleted", {"by": actor, "since": since, "until": until,
                                                       "prefix": prefix if prefix in EVENT_TYPES else bool(prefix),
                                                       "removed": removed, **out_of_reach,

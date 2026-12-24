@@ -432,6 +432,13 @@ during one walk.
 - Not claimed: no accuracy, range or false-alarm figure. Real cameras are untested here (synthetic events only);
   treat it as experimental until a real walk has been recorded in research/HARDWARE-BENCHMARKS.md.
 
+- **Count check** (ADR-0030; how to do one: docs/OPERATOR-HANDBOOK.md). An admin taps for each one that enters a zone; core compares that with the
+  camera's counts once the camera has reported from after the end. Operators read the results, viewers get nothing. API: `GET /api/countchecks`
+  (operator); `POST /api/countchecks` with `{node, sensor, zone, kind}`, `POST /api/countchecks/{id}/taps` and `/stop` with
+  `{elapsed_ms, taps: [{n, at_ms}], undo: [n]}`, `DELETE /api/countchecks/{id}` (admin; only who started it can tap). Audit records
+  `countcheck.started`, `.stopped` and `.deleted`, without zone or counts. A camera that only detects motion is refused (409). The
+  state is one row of `settings`. Core works the results out and deletes the single taps, so it must be running.
+
 ## Home Assistant
 Start core with `SW_HOMEASSISTANT=1`, as a line in `signalweave.env`. In Home Assistant add the MQTT integration: broker = the server,
 port 8883, user `homeassistant`, password from `secrets/homeassistant.password`, and under advanced

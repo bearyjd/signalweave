@@ -1323,7 +1323,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    - *Before the first description* the ability to tell vehicles is taken from the stored events that this viewer may see, not from the days on the list, which would tell of others. Until descriptions cover the period, such an event can change a viewer's state there.
    - *A forgotten node:* its cameras are left out completely. Once it is back, they are shown as if they had only been silent, without the time of the forget or of the return: the return is the receipt of whatever the node sent first, which may be an event in a zone that is not shown. So for a viewer the time in between is `silent`, while an operator sees that the camera was not expected.
 
-8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a health report that the node made later has arrived, or the next description of the same camera (a failing camera sends no health, so a change of its zones is then taken up to an hour later), because the connection can drop in the middle of one. No other report completes it: a viewer may not read those, and must not learn from an answer that one came. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
+8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a health report that the node made later has arrived, or the next description of the same camera (a failing camera sends no health, so a change of its zones is then taken up to an hour later), because the connection can drop in the middle of one. No other report completes it: a viewer may not read those, and must not learn from an answer that one came. The next description is the accepted exception: a viewer may not read it either, but what it says is a fact of the setup, and it tells nothing of a hidden zone. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
    - *The first description of a camera* is a starting point, not a change. From then on `changes_from` counts.
    - *Before that,* zones are `not_recorded`. Whether the camera could tell vehicles is taken from the stored vehicle events when the list is first made: `watched` from the day of the first to the day of the last, or up to the first description if that names vehicles. Other time is `not_recorded`. A description does not speak for the time before its own stamp, except that the first one does so for up to an hour, if the camera was first heard then: it describes itself hourly. Between two descriptions that disagree nobody knows when it changed, so that time is `not_recorded` for vehicles and `zone_not_reported` for a zone.
    - *Why the audit log:* these are records about the install, like the pushes that already name zones there (`service.py:668-672`). It needs no migration and works on both backends. The list is one more row of `settings`, like `zone_reports_gone`. Older code ignores both, so `schema_version` stays 1 (ADR-0026).
@@ -1369,6 +1369,11 @@ The history and the export go by all sensors that report their health, or by tho
 The history of alerts and the word for the cameras now ask once for each source, zone and kind of the rules, and give the worst of the answers. One question for all of them would let a real camera stand for the simulated one of another rule.
 
 JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, `sensor_id`, `zone` and `metadata`. They have no `event_id` and no `provenance`, and are not events. No event type begins with `coverage.`. All gaps are written, not only 100.
+
+**The report** (`GET /api/report`, experimental) is a CSV file of totals with one row for each day or ISO week and area, the site first and then each zone. Its columns are `REPORT_COLUMNS` in `apps/api/signalweave_api/exporting.py`:
+`period, starts, ends, timezone, ended, area, zone, data, vehicles, people, animals, packages, state, length_s, watched_s, not_watched_s, unknown_s, some_s, reasons, setup_changes, may_change, figures, made_utc`.
+The counts and the state are those of the dashboard (`arrivals.totals`). A count of 0 with `some_s` 0 is an empty cell. A camera that says it can tell no vehicles, but sent people, animals or packages under the same adapter and version, before the next change, counts as watching here for that time; the cell for vehicles is empty instead of 0 unless a camera that can tell them watched. `reasons` are the words of decision 2, `setup_changes` those of `changes`, joined with `;`. `may_change` is `yes` until 15 minutes after the end of the period, and if `not_heard` is among the reasons or hidden behind one that comes before it.
+A viewer's zones are those that the cameras of the figure show them now (`Coverage.to_list`), so a masked zone is absent, and every viewer's file says `limited`. Nothing is stored.
 
 **Words on the dashboard** (fixed texts, chosen by reason; colour is never the only sign):
 
@@ -1432,6 +1437,56 @@ JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, 
 **Tests it needs.** See the plan: each row of the table of states, each old false zero, a camera dead for 91 days, a viewer who must not be able to tell a mask from a removed zone or from none, both clock changes, a deletion during a request, and that all consumers give the same state for the same period.
 
 **Cost of reversing.** Low for the function and the fields. The setup records stay in the audit log until they expire, and the list is one row that older code ignores. Learning starts to leave out more hours than before, so some typical values may show "learning" again.
+
+### ADR-0030: A count check compares a person's taps with the camera's counts, and the taps do not outlive the result
+
+**Accepted** (2026-12-24), built, experimental: `signalweave_analytics/accuracy.py`, `signalweave_core/countcheck.py`,
+`static/countcheck.js`. Waiting for the owner: the choices marked in ROADMAP.md.
+
+**Context.** Nothing says how many of those who pass a camera are counted. A walk test shows only that a zone sees somebody.
+A person who stands there and taps can tell, but a list of taps is a list of the times at which somebody passed.
+
+**Decision.**
+1. *Rule 1 of matching.* A count belongs to a tap if it is stamped from 5 seconds before to 10 seconds after it: the
+   tracker needs about 2 seconds to report an entry, and people tap a little late. Taps and counts are paired one to one,
+   in order of time. All windows are equally long, so no other pairing finds more hits. A camera's count is a visit as in the site's totals
+   (`zone_counts`): one track is counted once per zone, and motion is no visit. Each result keeps the number of the rule.
+2. *Not everything is judged.* A pass whose window touches time that is not known to have been watched (ADR-0029) is left
+   out, hit or miss. A count without a tap is false only if its whole possible time lies in the check and was watched.
+   There is no result if the zone was redrawn during the check, or was not reported for a part of it, or if nothing could be judged and no count was false. Nor
+   without a health report on each side of the check, within 10 minutes, that came within 3 seconds of its stamp: otherwise
+   the node's clock is wrong, was set during the check, or could not be checked.
+3. *The phone's clock is not used.* Core stamps the start; the page sends the time since then, and core believes it only
+   while its own clock agrees within 2 seconds. Each tap has a number, so a repeated or late request changes nothing. After
+   2 minutes without contact, or an hour, the check is over.
+4. *The camera's count would steer the person.* Until the result is there, no answer of these routes holds it, and
+   the page that taps asks the server for nothing else and shows no other answer; what was begun before goes on afterwards. Another screen, or another tab, can still show it.
+5. *The taps are deleted* when the result is fixed: 90 seconds after core received a
+   report that the camera made after the end, usually within minutes. The 90 seconds are for a count that the node sends
+   again after 30 and for a description of the zones, which core reads after a minute. Without such a report the taps go 23
+   hours after the start, and the check has no result; nor has it one if core's clock is set back by more than 15 seconds
+   until then, because the age of the taps is then not known. They go at once with the check, with the
+   events of that time (delete, forget) or with the node. A snapshot or backup made by `core_snapshot.py` leaves unfinished checks out;
+   its working copy has them for a moment, and one that a killed run left is deleted by the next run. A record that core
+   cannot read is deleted, and does not stop the others. The
+   totals stay as long as standard data, at most 200 results.
+6. *What is said.* "18 of 20 passes counted", never a percentage, a score or "proven". From 10 judged passes on, a 95 % range
+   (Wilson) in words. One place, one time, one person.
+7. *Everything is one row of `settings`*, written under the `audit` lock that deletions hold as well, so none can miss a check.
+
+**Rejected.** Taps stored as events: they would be kept, exported and sent like sensor data. Nearest-first pairing: it can
+find fewer hits. Correcting the node's clock by its reports: an offset cannot be told from a slow delivery. A result while
+the check runs.
+
+**Limits.** Core deletes the taps, so while core is stopped they stay, until its next start. A copy of the database made
+by other means can hold them: so can the raw copy that an upgrade which goes back keeps (docs/DEPLOYMENT.md), and the
+working copy of a killed snapshot until the next run in the same place. Core notes the time every 5 minutes, so a clock that is set back by less than that while a
+check waits can go unnoticed, and the taps then stay that much longer. A count that core fails to store three times
+in a row can come after the 90 seconds, and is a miss. A node's clock that is set back and then right again during one check is
+not noticed: its reports look like slow ones. Who taps can be wrong; the range covers only chance, and it assumes that passes are independent.
+
+**Cost of reversing.** Low: drop the routes, the page part and the settings row. Changing the rule makes older results
+incomparable, so its number must be raised.
 
 ### ADR-0031: The dashboard chooses between settings that were prepared on the node
 Built (2026-12-24), experimental, off by default. **Widens ADR-0010**, so the owner should agree before it is merged.

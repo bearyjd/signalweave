@@ -144,7 +144,14 @@
         <p id="zonemsg" class="muted"></p>
       </div>
       <div id="walkbox" hidden><h3>Walk test <span class="muted">(experimental)</span></h3>
-        <p class="muted" id="walknote"></p><div id="walklist"></div><p id="walkmsg" class="muted"></p></div></div>
+        <p class="muted" id="walknote"></p><div id="walklist"></div><p id="walkmsg" class="muted"></p></div>
+      <div id="countbox" hidden><h3>Count check <span class="muted">(experimental)</span></h3>
+        <p class="muted">Does the camera count everybody? Watch one zone yourself and tap for each one that enters it. At least 20 passes make a useful result. Do one by day and another in poor light.</p>
+        <div id="counttools" class="row" hidden><label>Zone <select id="countplace"></select></label>
+          <label>Count <select id="countkind"><option value="person">people</option><option value="vehicle">vehicles</option>
+            <option value="animal">animals</option><option value="package">packages</option></select></label>
+          <button id="countstart" type="button">Start count check</button></div>
+        <p id="countmsg" role="status"></p><div id="countlist"></div><p id="countnote" class="muted"></p></div></div>
     <div class="card" id="privacycard" hidden><h2 id="privacytitle">What this install stores</h2>
       <ul id="privacy" aria-labelledby="privacytitle"></ul>
       <p class="muted">Computed from this server's own settings. Retention is applied by a sweep, so data can outlive its limit by a short while.</p></div>
@@ -180,6 +187,17 @@
       <div class="scroll"><table id="baseline" class="heat baseline" role="grid" aria-label="Typical arrivals in each hour of the week"></table></div>
       <p class="muted">Each cell is the median over earlier days with the same weekday. ? means the cell is still learning: fewer days than it needs. * means days were left out of it because a camera was down or silent in that hour. Experimental.</p></div>
     <div class="card"><h2>Unusual days</h2><table id="anomalies" class="stack"></table><p id="coverage" class="muted"></p></div>
+    <div class="card ownstate" id="reportcard"><h2>Report</h2>
+      <form id="reportform" class="row" autocomplete="off">
+        <label>One row for each <select name="by"><option value="day">day</option><option value="week">week</option></select></label>
+        <label>From <span class="zonename"></span> <input type="date" name="since" min="2000-01-01" max="2100-12-31" required></label>
+        <label>Until, exclusive <span class="zonename"></span> <input type="date" name="until" min="2000-01-01" max="2100-12-31" required></label>
+        <label>Data <select name="source"><option value="real">Real</option><option value="simulated">Simulated</option></select></label>
+        <button>Download CSV</button>
+      </form>
+      <p id="reportmsg" role="status"></p>
+      <p class="viewersread muted" hidden></p>
+      <p class="muted">Visits for the whole site and for each zone. An empty number means not known, not 0. Weeks run from Monday to Sunday and are always whole. Experimental.</p></div>
   </section>
 
   <section data-tab="History" hidden>
@@ -289,6 +307,7 @@
 <script src="/static/names.js"></script>
 <script src="/static/coverage.js"></script>
 <script src="/static/options.js"></script>
+<script src="/static/countcheck.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

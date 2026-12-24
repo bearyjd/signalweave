@@ -27,7 +27,35 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.
 - **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
+- **Count check** (experimental, admins start one, operators read it). It tells how many of those who entered a zone the camera counted.
+  1. Stand where you see the whole zone, with a phone. Under **Property zones** choose the zone and what to count, then **Start count check**.
+  2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. Leave the screen on: another page, a locked phone or two
+     minutes without a connection end the check.
+  3. Count at least 20 passes, in at most an hour, then **Stop**. The result comes after the camera's next report, usually within minutes.
+  4. Do one by day and one in poor light. They are two results: do not add them up.
+
+  "18 of 20 passes counted" is about that place and that time. Do not look at another screen of the dashboard while you tap, and do not test while
+  the node's clock is wrong: there is then no result.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
+
+### Daily and weekly reports
+Experimental, tested with made-up data only. **Report** on the Activity view saves a CSV file with the visits of each day, or of each week from Monday to Sunday.
+Anyone who can sign in can make one, and each download is in the audit log.
+
+- **An empty number means not known.** Nothing was counted, and nobody is known to have been watching. It is not 0. Under `vehicles` it can also mean that no camera there can tell vehicles.
+- **A number is a lower bound** if `state` is `partly`, `not_watched` or `unknown`. `watched_s`, `not_watched_s` and `unknown_s` are seconds and add up to
+  `length_s`; `some_s` is the time in which at least one camera was watched. `reasons` says why time is missing: the words are those of ADR-0029 in
+  [Architecture](ARCHITECTURE.md).
+- **Choose `site` or `zone` in the column `area` before you add anything up.** The first row of each period is the whole site. A visit through two zones counts in
+  both, and one outside every zone only for the site, so the zones do not add up to it.
+- **A week is whole**, whatever days were asked for, and counts each visit once. One that was seen on several days is one of each of them, so the days can add up to a little more than the week, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
+- **A later file can differ.** If `may_change` is `yes`, the period is not over or a node may still hold something back. A deletion changes it too.
+  `made_utc` says when the file was made.
+- **Download in time.** Events are kept for 90 days unless that was changed. Days from before that stay in the file, with empty numbers and the reason `expired`.
+- `figures` is `limited` in every viewer's file: it covers what that account may see. Changes to zones are in `setup_changes` for operators only.
+- Real and simulated events are never in one file. `packages` are bags and suitcases that the camera's detector knows, not parcels.
+
+A script can ask for `GET /api/report?by=day&since=2026-12-14&until=2026-12-21&source=real` (`until` is not in the file, at most 400 days).
 
 ## Respond to an alert
 

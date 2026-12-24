@@ -458,8 +458,9 @@ def test_forgetting_audits_cut_names_after_taking_the_lock_and_scrubs_after_the_
     wx(core, "s" * 70, d(hours=1))
     calls = spy_locks(core)
     seen_at_scrub = []
-    real = core._truncate_wal
-    core._truncate_wal = lambda: (seen_at_scrub.append((n_events(core, "s" * 70), core.db.in_transaction)), real())[1]
+    real = core._truncate_wal_after_delete
+    core._truncate_wal_after_delete = lambda: (
+        seen_at_scrub.append((n_events(core, "s" * 70), core.db.in_transaction)), real())[1]
     assert ps.forget(core, d(5), "z" * 70, expect=1, sensor="s" * 70) == 1
     assert calls == ["audit"] and seen_at_scrub == [(0, False)]  # the rows are gone and committed before the scrub
     (detail,) = [dd for _, k, dd in core.audit_log() if k == "privacy.forgotten"]

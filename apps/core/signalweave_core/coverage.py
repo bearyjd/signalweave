@@ -16,7 +16,7 @@ from collections.abc import Callable, Hashable, Iterable, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from functools import cached_property
+from functools import cache, cached_property
 from typing import Any, NamedTuple
 
 from signalweave_analytics.spans import (
@@ -53,6 +53,8 @@ DUE = timedelta(hours=1)  # a sensor describes itself this often
 STRONG = ("expired", "deleted", "refused", "clock")  # these come before every other reason
 FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown")
 VEHICLE = ("vision.vehicle.entered", "vision.vehicle.exited")
+OTHER_KINDS = tuple(t for t in sorted(EVENT_TYPES) if t.startswith(("vision.person.", "vision.animal.",
+                                                                    "vision.package.")))
 # what a list of all events holds, without what a node says of its settings, which nobody counts
 LISTED = ("audit.", "contact.", "gps.", "sensor.health", "vision.", "weather.")
 SOON_GONE = ("presence.", "rf.", "wireless.")  # the same, of which some is kept for days only
@@ -75,6 +77,7 @@ class Scope:
     zone: str | None = None
     synthetic: bool | None = None  # only simulated, only real, or both
     viewer_zones: tuple[tuple[str, str, str], ...] | None = None  # as `allowed()` has them; None: operator or admin
+    any_kind: bool = False  # a camera that can tell people, animals or packages watches, also if it can tell no vehicle
 
 
 class Gap(NamedTuple):
@@ -334,8 +337,11 @@ class Coverage:
     counted_from: datetime  # the same, never rounded: for the counts, and not to be shown
     changes_from: datetime | None  # None: the setup is known for the whole period, or this is for a viewer
     may_change: bool
+    to_list: tuple[str, ...]  # the zones that a list by zone names, also if nothing was counted in them
     _zone_names: tuple[str, ...] | None
-    _of_zone: Callable[[str], list[SiteStretch]]
+    _of_zone: Callable[[str], tuple[list[SiteStretch], Spans]]
+    pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
+    no_vehicles: bool = False  # with `any_kind`: a camera of these can tell no vehicle, for some of the time
 
     def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
         return over(self.site, periods)
@@ -351,7 +357,15 @@ class Coverage:
     @cached_property
     def zones(self) -> dict[str, list[SiteStretch]] | None:
         """The same as `site` for each zone that a camera names or named; None for a viewer."""
-        return None if self._zone_names is None else {zone: self._of_zone(zone) for zone in self._zone_names}
+        return None if self._zone_names is None else {zone: self.of_zone(zone) for zone in self._zone_names}
+
+    def of_zone(self, zone: str) -> list[SiteStretch]:
+        """The same as `site` for one zone. For a viewer it is that of the cameras which show them the zone now."""
+        return self._of_zone(zone)[0]
+
+    def pending_in(self, zone: str | None) -> Spans:
+        """`pending` for the cameras of one zone; None: for all."""
+        return self.pending if zone is None else self._of_zone(zone)[1]
 
     @cached_property
     def times(self) -> Times:
@@ -431,7 +445,8 @@ def _together(answers: Sequence[Coverage]) -> Coverage:
         first.since, first.until, first.now, combine_totals([c.site for c in answers], first.since, first.until),
         sensors, sorted(rows("changes"), key=lambda c: parse_ts(c["at"]), reverse=True), rows("losses"),
         newest(*(c.known_from for c in answers)), max(c.counted_from for c in answers),
-        newest(*(c.changes_from for c in answers)), any(c.may_change for c in answers), None, lambda name: [])
+        newest(*(c.changes_from for c in answers)), any(c.may_change for c in answers), (), None,
+        lambda name: ([], Spans()))
 
 
 class _Reader:
@@ -452,6 +467,7 @@ class _Reader:
         self.found: dict[Key, _Sensor] = {}
         self.sent: dict[Key, set[str] | None] = {}
         self.unsure: set[Key] = set()  # nothing tells whether these send what is counted
+        self.no_vehicles = False  # see `Coverage`
 
     def _once(self, key: tuple, make: Callable[[], Any]) -> Any:
         if key not in self.shared:
@@ -660,6 +676,21 @@ class _Reader:
             could = Spans([*could.spans, *([(first, end)] if first < end else [])])
         return could, could_not
 
+    def _tells_others(self, s: _Sensor) -> list[Span]:
+        """When it could tell people, animals or packages, though no vehicles. A camera says only whether it can tell
+        vehicles, so this shows in what it sent under the same adapter and version, before the next change. An older
+        node that says nothing of vehicles proves nothing for later."""
+        if s.key not in self.names:
+            return []
+        only, names = _in_zones(self.scope.viewer_zones) if self.viewer else ("", ())
+        setups = [s.history.present, *(c[2]["was"] for c in s.history.changes)]
+        return [(a, b) for made in {(x["adapter"], x["version"]) for x in setups if x}
+                for a, b in s.history.when(lambda x, made=made: x["vehicle_events"] is False and made == (
+                    x["adapter"], x["version"]))[0].spans if self.core.db.execute(
+            f"SELECT 1 FROM events WHERE node_id=? AND sensor_id=? AND synthetic={int(s.simulated)} "
+            f"AND event_type IN {OTHER_KINDS} AND ts>=? AND ts<?{only} LIMIT 1",
+            (*self.names[s.key], sort_key(format_ts(a)), sort_key(format_ts(b)), *names)).fetchone()]
+
     def _history(self, key: Key, entry: dict) -> _History:
         records = self._once(("setups",), lambda: cameras.setups(self.core, FIRST))
         return self._once(("history", key), lambda: _History(entry, records[key][0], self._pruned_to()))
@@ -681,8 +712,9 @@ class _Reader:
             return True
         return bool(self._history(key, entry).when(lambda setup: zone in setup["zones"])[0].spans)
 
-    def _of_zone(self, name: str) -> list[SiteStretch]:
-        """The total of one zone. Which simulated cameras stand in differs from zone to zone."""
+    def _of_zone(self, name: str) -> tuple[list[SiteStretch], Spans]:
+        """The total of one zone, and what its cameras may hold back. Which simulated cameras stand in differs from zone
+        to zone."""
         def may_stand_in(e: dict) -> bool:
             key = e["node"], e["sensor"]
             if not e["simulated"] or not self._named_by_filter(key) or not self._may_cover(key, e, name):
@@ -690,9 +722,15 @@ class _Reader:
             return any(a < b for a, b in self._expected_in(e).clipped(self.since, self.until))
 
         if self.scope.synthetic is None and any(map(may_stand_in, (self.listed or {"cameras": []})["cameras"])):
-            return _Reader(self.core, self.since, self.until, self.now, replace(self.scope, zone=name),
-                           self.shared).read().site
-        return self._site(name)[0]
+            one = _Reader(self.core, self.since, self.until, self.now, replace(self.scope, zone=name),
+                          self.shared).read()
+            return one.site, one.pending
+        site, parts = self._site(name)
+        # if no camera names it, any may have sent what was counted there
+        return site, self._pending(self.found[key] for key in parts or self.found)
+
+    def _pending(self, sensors: Iterable[_Sensor]) -> Spans:
+        return Spans(x for s in sensors for x in self._unsettled(s))
 
     # -- one sensor, one zone or all ------------------------------------------------------------------------
     def _stretches(self, s: _Sensor, zone: str | None) -> list[Stretch]:
@@ -777,9 +815,16 @@ class _Reader:
                 s.history = self._history(key, entry)
                 if any(t.startswith("vision.vehicle") for t in self.scope.types):
                     s.can = self._vehicles(s)
+                    if self.scope.any_kind and s.can[1].spans and (told := self._tells_others(s)):
+                        could, could_not = s.can
+                        s.can = Spans([*could.spans, *told]), _rest(_rest(could_not), Spans(told))
+                        self.no_vehicles = True
         zone = redact(self.scope.zone)[:64] if self.scope.zone is not None else None
         site, parts = self._site(zone)
         there = {key: self.found[key] for key in parts}
+        names = None if self.viewer else tuple(sorted({z for s in self.found.values() if s.history for setup in (
+            s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup for z in setup["zones"]}))
+        shown = {z for n, s, z in self.scope.viewer_zones or () if named(n, s) in there}
         cut = [s for s in there.values() if any(
             a < b for a, b in s.expected.clipped(self.since, min(s.known_from, self.until)))]
         known = max([self.known_from, *(s.known_from for s in cut)])
@@ -788,16 +833,15 @@ class _Reader:
             self.since, self.until, self.now, site, parts, self._changes(there, zone), self._losses(there),
             known if known > self.since else None, exact,
             self._changes_from(there),
-            any(self._unsettled(s) for s in there.values()),
-            None if self.viewer else tuple(sorted({z for s in self.found.values() if s.history for setup in (
-                s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup for z in setup["zones"]})),
-            self._of_zone)
+            any(map(self._unsettled, there.values())),
+            tuple(sorted(shown)) if names is None else names, names,
+            cache(self._of_zone), self._pending(there.values()), self.no_vehicles)
 
-    def _unsettled(self, s: _Sensor) -> bool:
-        """Whether the node may still hold reports of the end of the period back."""
+    def _unsettled(self, s: _Sensor) -> list[Span]:
+        """The time at the end of the period of which the node may still hold reports back."""
         last = s.stamps[bisect_right(s.stamps, self.now) - 1] if s.stamps and s.stamps[0] <= self.now else FIRST
-        return not s.hidden and self.now - last > GAP and any(
-            a < b for a, b in s.expected.clipped(max(last, self.since), self.until))
+        return [] if s.hidden or self.now - last <= GAP else [
+            (a, b) for a, b in s.expected.clipped(max(last, self.since), self.until) if a < b]
 
     def _changes_from(self, there: dict[Key, _Sensor]) -> datetime | None:
         late = [s.history.began for s in there.values() if s.history

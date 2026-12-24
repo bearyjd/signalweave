@@ -89,16 +89,17 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates, a tick
 LEFTOVERS = """() => [
-  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "storage", "nodes", "adapters",
+  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
+      "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults", "options", "optionsmsg", "asktitle", "asktext", "askgo", "askerror",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
       "setupcount", "setupsteps", "setupnext",
       "watchgone", "watchmsg", "histwatched", "histtitle", "histstatus", "histnote", "histrows", "histmsg",
-      "histtype", "histzone", "histnode", "histsensor", "loaderror"]
+      "histtype", "histzone", "histnode", "histsensor", "loaderror", "reportmsg"]
       .filter((id) => document.getElementById(id).textContent),
-  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, "
-                                   + "#maintenancetools, #setupcard, #optionscard, .admin")]
+  ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #countbox, "
+                                   + "#previewcard, #maintenancetools, #setupcard, #optionscard, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.textContent.slice(0, 40))),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
@@ -108,7 +109,7 @@ LEFTOVERS = """() => [
   ...(document.querySelector("#whoname").textContent.includes("(viewer)") && document.querySelector("#attention button")
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
-  ...[...document.querySelectorAll("#data input, #zonename, #askpw, #histcover")]
+  ...[...document.querySelectorAll("#data input, #zonename, #askpw, #histcover, #reportform input")]
       .filter((i) => (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value))
       .map((i) => "typed " + (i.name || i.id))]"""
 
@@ -1046,7 +1047,8 @@ def delivery_settings(page) -> None:
     fields = page.input_value("#deliveryaddress") + page.input_value("#deliverytoken")
     check("sending alerts: the path and the token are not shown again",
           fields == "" and "smokesecret" not in page.content() and "smoketoken" not in page.content(), fields)
-    page.locator("#deliveryrules input").first.check()
+    with page.expect_response(lambda r: "/api/alerts/delivery" in r.url and r.request.method != "GET"):
+        page.locator("#deliveryrules input").first.check()
     expect(page.locator("#deliveryrules input").first).to_be_checked()
     check("sending alerts: a chosen rule is stored", len(answers(page, "/api/alerts/delivery")["rules"]) == 1)
     for width in (1100, 390):
@@ -1348,7 +1350,7 @@ def failed_loads(page, tab, bad_responses: list[tuple[int, str]], page_errors: l
     page.click("#tabs button:text-is('Activity')")
     expect(state).to_contain_text("has not been loaded yet")
     check("summary 500: an Activity that never loaded shows the message and no blank cards",
-          page.locator("section[data-tab=Activity] .card:visible").count() == 0 and retry.is_visible())
+          page.locator("section[data-tab=Activity] .card:not(.ownstate):visible").count() == 0 and retry.is_visible())
     snapshot(page, "never-loaded-Activity")
     page.click("#tabs button:text-is('Overview')")
     expect(state).to_contain_text("has not been loaded yet")
@@ -1600,7 +1602,7 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
     wait_until_not_loading(page, "/api/first-run")
     signed_out[0] = False
     tab("Admin")
-    page.fill("input[name=since]", "2026-01-01")
+    page.fill("#data input[name=since]", "2026-01-01")
     page.check("input[name=simulated]")
     tab("Overview")
     expect(page.locator("#preview")).to_be_visible()
@@ -2216,6 +2218,86 @@ def zone_presets_and_walk_test(page, tab, role: str) -> None:
         not_run("walk test: a real start and stop", "SW_WRITE_TESTS is not set (it writes an audit record)")
 
 
+COUNT_DONE = {"id": "aa", "node_id": "edge-1", "sensor_id": "cam", "zone": "Porch", "kind": "person", "by": "me",
+              "started": "2026-12-24T14:00:00Z", "ended": "2026-12-24T14:20:00Z", "state": "done", "reason": None,
+              "passes": 20, "hits": 18, "misses": 2, "false": 1, "not_judged": 0, "close": 0, "range": [69, 98],
+              "watched_s": 1200, "redrawn": None, "simulated": False, "rule": 1, "experimental": True}
+
+
+def count_check(page, tab, role: str) -> None:
+    """The count check (ADR-0030). The results are made up here. With SW_WRITE_TESTS a whole check is made on the
+    server at phone width, from the start to the deletion; only core can work its result out, so that part is in
+    tests/dashboard_states.py."""
+    if role != "admin":
+        refused = [page.request.get(URL + "/api/countchecks").status,
+                   page.request.post(URL + "/api/countchecks", data={}, headers={"x-signalweave": "1"}).status]
+        check(f"count check ({role}): refused and not shown", refused == [403, 403]
+              and page.locator("#countbox").is_hidden(), refused)
+        return
+    bad = "<img src=x onerror=window.pwned=1>"
+    void = {**{k: v for k, v in COUNT_DONE.items() if k not in ("hits", "misses", "false", "range")},
+            "id": "bb", "state": "void", "reason": "clock", "zone": bad, "by": bad}
+    more = [{**COUNT_DONE, "id": f"c{i}"} for i in range(5)]
+    page.route("**/api/countchecks", lambda r: r.fulfill(content_type="application/json", body=json.dumps(
+        {"checks": [COUNT_DONE, void, *more], "note": "Experimental. A note."})))
+    tab("Activity")
+    with page.expect_response("**/api/countchecks"):
+        tab("Overview")
+    box = page.locator("#countlist")
+    expect(box).to_contain_text("18 of 20 passes counted, 2 missed, 1 false count in 20 min.")
+    said = box.inner_text()
+    check("count check: a result is passes, a range in words and its limits, never a percentage",
+          "between about 69 and 98 of 100" in said and "One place, one time" in said and "%" not in said, said[:400])
+    check("count check: without a result the reason is told, and text from the server is shown as text",
+          "No result: the clocks of the server and the node" in said and page.locator("#countlist img").count() == 0
+          and not page.evaluate("window.pwned"))
+    check("count check: the older ones are folded away", page.locator("#countlist details .countcheck").count() == 2
+          and page.locator("#countlist summary").inner_text() == "2 older")
+    check("count check: labelled experimental", "experimental" in page.inner_text("#countbox h3").lower())
+    page.unroute("**/api/countchecks")
+    if not WRITE:
+        not_run("count check: a whole one on a phone", "SW_WRITE_TESTS is not set (it writes an audit record)")
+        return
+    size = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 844})
+    tab("Activity")
+    with page.expect_response("**/api/countchecks"):
+        tab("Overview")
+    page.click("#countstart")
+    page.wait_for_selector(".tallytap")
+    asked: list[str] = []
+    page.on("request", lambda r: asked.append(r.url[len(URL):]))
+    for _ in range(3):
+        page.click(".tallytap")
+    page.click(".tallyrow button:text-is('Undo last')")
+    page.keyboard.press("Space")
+    expect(page.locator(".tallycount")).to_have_text("3 tapped")
+    snapshot(page, "count-tapping")
+    with page.expect_response(lambda r: r.url.endswith("/taps")) as sent:
+        pass
+    while not sent.value.json()["passes"]:  # the first one goes out at once, before a tap
+        with page.expect_response(lambda r: r.url.endswith("/taps")) as sent:
+            pass
+    check("count check: the server has every tap once", sent.value.json() == {
+        "state": "running", "taken": True, "passes": 3}, sent.value.text())
+    others = [a for a in asked if not a.startswith("/api/countchecks/")]
+    check("count check: the page asks for nothing else meanwhile", not others, others)
+    page.click(".tallyrow button:text-is('Stop')")
+    expect(page.locator("#countmsg")).to_contain_text("Stopped with 3 passes.")
+    expect(box).to_contain_text("3 passes tapped. Waiting for what the camera counted")
+    over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+    check("count check: the card fits a phone", over <= 0, over)
+    page.locator("#countbox").scroll_into_view_if_needed()
+    snapshot(page, "count-card")
+    page.once("dialog", lambda d: d.accept())
+    page.locator("#countlist button:text-is('Delete')").first.click()
+    expect(box).not_to_contain_text("3 passes tapped")
+    check("count check: it can be deleted", True)
+    page.set_viewport_size(size)
+    tab("Activity")
+    tab("Overview")
+
+
 def analytics_cards(page, tab, role: str) -> None:
     """The 24-hour digest card and the 7x24 baseline grid say what the API says, for each data source the page offers;
     the grid is readable without colour (a number or ? in every cell) and walks with the arrow keys."""
@@ -2286,6 +2368,106 @@ def analytics_cards(page, tab, role: str) -> None:
     page.keyboard.press("ArrowRight")  # at the edge: stays
     check(f"{role} analytics: the grid stops at its edge",
           page.evaluate("() => document.activeElement.dataset.col") == "23")
+
+
+def reports(page, tab, role: str, bad_responses: list[tuple[int, str]]) -> None:
+    """The report card saves a file of the last 7 days or 4 weeks, whose counts are those of the charts above it."""
+    tab("Activity")
+    form = page.locator("#reportform")
+    since, until = (date.fromisoformat(form.locator(f"[name={n}]").input_value()) for n in ("since", "until"))
+    check(f"{role} report: it begins with the last 7 days", until - since == timedelta(days=7), (since, until))
+    check(f"{role} report: only a viewer reads what the figures leave out",
+          page.locator("#reportcard .viewersread").is_visible() == (role == "viewer"))
+    for source in ("real", "simulated"):
+        for by, word, keys in (("day", "daily", "arrivals_by_day"), ("week", "weekly", "arrivals_by_week")):
+            form.locator("[name=by]").select_option(by)
+            form.locator("[name=source]").select_option(source)
+            since, until = (form.locator(f"[name={n}]").input_value() for n in ("since", "until"))
+            with page.expect_download() as info:
+                form.locator("button").click()
+            last = date.fromisoformat(until) - timedelta(days=1)
+            named = [since, str(last)] if by == "day" else ["{}-W{:02}".format(*d.isocalendar()[:2])
+                                                            for d in (date.fromisoformat(since), last)]
+            name = f"signalweave-{word}-{'-to-'.join(named)}.csv"
+            expect(page.locator("#reportmsg")).to_have_text(
+                f"Saved {name}. The columns state and reasons say when nobody was watching.")
+            rows = list(csv.DictReader(Path(info.value.path()).read_text().splitlines()))
+            site = {r["period"]: r for r in rows if r["area"] == "site"}
+            charts = page.request.get(f"{URL}/api/summary?days=90&source={source}").json()[keys]
+            same = {k: (int(r["vehicles"] or 0), charts.get(k, 0)) for k, r in site.items()}
+            check(f"{role} report: the {word} file of {source} data has the counts of the chart",
+                  info.value.suggested_filename == name and len(site) == (7 if by == "day" else 4)
+                  and all(a == b for a, b in same.values()) and {r["data"] for r in rows} == {source}, same)
+    snapshot(page, f"report-{role}")
+    mark = len(bad_responses)
+    form.locator("[name=until]").fill(form.locator("[name=since]").input_value())
+    form.locator("button").click()
+    expect(page.locator("#reportmsg")).to_contain_text("The report failed, no file was saved: until must be")
+    form.locator("[name=since]").fill("2099-01-01")
+    form.locator("[name=until]").fill("2099-01-02")
+    form.locator("button").click()
+    expect(page.locator("#reportmsg")).to_have_text("No file was saved: none of these days has begun yet.")
+    del bad_responses[mark:]
+    page.evaluate("() => activity()")  # a periodic refresh
+    check(f"{role} report: a refresh keeps the dates that were picked",
+          form.locator("[name=since]").input_value() == "2099-01-01")
+
+
+def report_left_waiting(page, tab, signed_out: list[bool]) -> None:
+    """A report that the server never answers does not take the button from whoever signs in next."""
+    held: list = []
+    page.route("**/api/report**", held.append)
+    sign_in(page, USER, PASSWORD)
+    signed_out[0] = False
+    tab("Activity")
+    button = page.locator("#reportform button")
+    button.click()
+    expect(page.locator("#reportmsg")).to_have_text("Making the report…")
+    check("report: the button waits for the answer", button.is_disabled())
+    signed_out[0] = True
+    page.click("#logout")
+    expect(page.locator("#login")).to_be_visible()
+    sign_in(page, VIEWER, VIEWER_PASSWORD)
+    signed_out[0] = False
+    tab("Activity")
+    check("report: the next user can ask for one while the last user's still waits", button.is_enabled())
+    button.click()
+    held[0].abort()
+    page.wait_for_timeout(300)
+    check("report: the end of the last user's leaves the next user's alone",
+          button.is_disabled() and page.inner_text("#reportmsg") == "Making the report…", page.inner_text("#reportmsg"))
+    held[1].continue_()
+    expect(page.locator("#reportmsg")).to_contain_text("Saved ")
+    page.unroute("**/api/report**")
+    # signed out while the report is on its way, and the server is slow to say so
+    leaving, files = [], []
+    page.on("download", files.append)
+    page.route("**/api/logout", leaving.append)
+    page.route("**/api/report**", held.append)
+    button.click()
+    settle_list(page, held, 3)
+    signed_out[0] = True
+    page.click("#logout")
+    settle_list(page, leaving, 1)
+    held[2].fulfill(status=200, content_type="text/csv", body="period,zone\r\n2026-01-05,Secret\r\n")
+    page.click("#logout")  # an impatient second click
+    button.click(force=True)
+    page.wait_for_timeout(500)
+    check("report: nothing is saved once somebody signs out", not files, len(files))
+    check("report: nothing more is asked for once somebody signs out", len(held) == 3 and len(leaving) == 1,
+          (len(held), len(leaving)))
+    leaving[0].continue_()
+    page.unroute("**/api/logout")
+    page.unroute("**/api/report**")
+    page.remove_listener("download", files.append)
+    expect(page.locator("#login")).to_be_visible()
+
+
+def settle_list(page, seen: list, count: int) -> None:
+    for _ in range(50):
+        if len(seen) >= count:
+            return
+        page.wait_for_timeout(100)
 
 
 def first_run(page, tab, role: str) -> None:
@@ -2803,6 +2985,7 @@ def main() -> None:
         preview_editor(page, tab, signed_out)
         overlay_and_suggestions(page, tab, signed_out, bad_responses)
         zone_presets_and_walk_test(page, tab, "admin")
+        count_check(page, tab, "admin")
 
         tab("Activity")
         if arrivals:
@@ -2829,6 +3012,7 @@ def main() -> None:
         phone(page, tab, "admin")
         sensor_choices(page, tab, "admin", bad_responses)
         analytics_cards(page, tab, "admin")
+        reports(page, tab, "admin", bad_responses)
         event_history(page, tab, "admin", bad_responses)
         arrivals_open_a_day(page, tab, arrivals)
         addresses(page, tab)
@@ -2864,8 +3048,8 @@ def main() -> None:
             summary = page.request.get(URL + "/api/summary?days=90").json()
             day = min(d for d, n in summary["arrivals_by_day"].items() if n)
             until = page.evaluate("d => new Date(Date.parse(d) + 86400000).toISOString().slice(0, 10)", day)
-            page.fill("input[name=since]", day)
-            page.fill("input[name=until]", until)
+            page.fill("#data input[name=since]", day)
+            page.fill("#data input[name=until]", until)
             with page.expect_download() as info:
                 page.click("#export")
             lines = [x for x in Path(info.value.path()).read_text().splitlines()
@@ -2889,8 +3073,8 @@ def main() -> None:
             tab("Admin")
             shorten_retention(page)
             if day:  # never press delete without a chosen day
-                page.fill("input[name=since]", day)  # saved_alerts reloaded the page, which emptied the form
-                page.fill("input[name=until]", until)
+                page.fill("#data input[name=since]", day)  # saved_alerts reloaded the page, which emptied the form
+                page.fill("#data input[name=until]", until)
                 page.once("dialog", lambda d: d.dismiss())
                 page.click("#delete")
                 page.wait_for_timeout(1000)
@@ -2971,6 +3155,7 @@ def main() -> None:
             phone(page, tab, "viewer")
             first_run(page, tab, "viewer")
             analytics_cards(page, tab, "viewer")
+            reports(page, tab, "viewer", bad_responses)
             zone_presets_and_walk_test(page, tab, "viewer")
             node_care(page, tab, "viewer")
             event_history(page, tab, "viewer", bad_responses)
@@ -2979,6 +3164,7 @@ def main() -> None:
             expect(page.locator("#login")).to_be_visible()
             role_handover(page, tab, signed_out)
             another_user_goes_back(page, tab, signed_out)
+            report_left_waiting(page, tab, signed_out)
         else:
             print("skip handover to a viewer: SW_VIEWER_USER and SW_VIEWER_PASSWORD are not set")
 

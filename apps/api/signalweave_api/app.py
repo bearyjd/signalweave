@@ -26,6 +26,7 @@ from signalweave_analytics import (
     arrivals_by_day,
     baseline_drift,
     build_digest,
+    counted_again,
     detect_anomalies,
     dwell_durations,
     hour_of_week_baseline,
@@ -55,7 +56,7 @@ from signalweave_core import (
     storagewatch,
 )
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
-from signalweave_core.arrivals import COUNTED, arrivals, coverage_json
+from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, periods, totals
 from signalweave_core.attention import (
     IGNORE_HOURS,
     MAINTENANCE_MINUTES,
@@ -66,6 +67,9 @@ from signalweave_core.attention import (
 from signalweave_core.attention import reference as attention_reference
 from signalweave_core.cameras import OPERATOR_TYPES
 from signalweave_core.checklist import checklist
+from signalweave_core.countcheck import KINDS as COUNT_KINDS
+from signalweave_core.countcheck import NOTE as COUNT_NOTE
+from signalweave_core.countcheck import Busy, CountChecks, NotYours
 from signalweave_core.coverage import Scope, coverage
 from signalweave_core.service import StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
@@ -83,7 +87,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .auth import ROLES, SESSION_S, AuthStore
 from .cursors import BadCursor, Cursors
-from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl
+from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
 
 COOKIE = "sw_session"
 NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secrets.py allows
@@ -469,8 +473,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])},
                 "arrivals_by_day": daily,
                 "departures_by_day": departures,
-                "arrivals_by_week": weekly(daily),
-                "departures_by_week": weekly(departures),
+                "arrivals_by_week": weekly(daily, counted_again(evs, daily, z)),
+                "departures_by_week": weekly(departures, counted_again(evs, departures, z, "vision.vehicle.exited")),
                 "weather": weather,
                 "zones": zone_counts(evs),
                 "heatmap": hour_of_week_heatmap(evs, tz=z),
@@ -1110,6 +1114,50 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         node, sensor = camera_of(body)
         return {"stopped": WalkTests(c).stop(node, sensor, reference(c), who["name"])}
 
+    # -- count checks (ADR-0030): none of these answers says what the camera counted while a check runs -------------
+    def count_change(change):
+        try:
+            return change()
+        except KeyError:
+            raise HTTPException(404, "no such count check") from None
+        except NotYours:
+            raise HTTPException(403, "only the person who started a count check can tap for it") from None
+        except Busy as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/countchecks")
+    def countchecks(who=Depends(operator), c: CoreService = Depends(core)):
+        return {"checks": CountChecks(c).results(now(), walk_reported(c)), "note": COUNT_NOTE}
+
+    @app.post("/api/countchecks")
+    def countcheck_start(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        node, sensor = camera_of(body)
+        zone_name, kind = body.get("zone"), body.get("kind")
+        if not isinstance(zone_name, str) or kind not in tuple(COUNT_KINDS):
+            raise HTTPException(422, "zone must be a zone, and kind one of " + ", ".join(COUNT_KINDS))
+        if zone_name not in walk_reported(c, certain_zones(c, node, [sensor])).get((node, sensor), ()):
+            raise HTTPException(404, "that camera does not report this zone")
+        if c.latest_sensor_adapters().get((node, sensor), {}).get("metadata", {}).get("vehicle_events") is False:
+            raise HTTPException(409, "This camera only sees motion, so it counts nothing yet. Switch its detector on.")
+        return count_change(lambda: CountChecks(c).start(node, sensor, zone_name, kind, now(), who["name"]))
+
+    @app.post("/api/countchecks/{check_id}/taps")
+    def countcheck_taps(check_id: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Every 5 s, also without taps: `{elapsed_ms, taps: [{n, at_ms}], undo: [n]}`. Sending it again is harmless."""
+        return count_change(lambda: CountChecks(c).contact(check_id, body, now(), who["name"]))
+
+    @app.post("/api/countchecks/{check_id}/stop")
+    def countcheck_stop(check_id: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """The same body with the last taps, and `end_ms`, when it stopped; or `{}`: it ended at the last contact."""
+        return count_change(lambda: CountChecks(c).stop(check_id, body, now(), who["name"]))
+
+    @app.delete("/api/countchecks/{check_id}")
+    def countcheck_delete(check_id: str, who=Depends(admin), c: CoreService = Depends(core)):
+        count_change(lambda: CountChecks(c).delete(check_id, now(), who["name"]))
+        return {"deleted": True}
+
     @app.get("/api/rf")
     def rf(hours: float = Query(24, gt=0, le=24 * 7), source: str = Query("all", pattern="^(all|real|simulated)$"),
            who=Depends(viewer), c: CoreService = Depends(core)):
@@ -1288,6 +1336,33 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                              headers={"Content-Disposition": f"attachment; filename=signalweave.{format}",
                                       "X-SignalWeave-Coverage": "; ".join([watched["state"], *(
                                           f"{k}={watched[k]}" for k in ("watched_s", "length_s"))])})
+
+    REPORT_DAYS = 400
+
+    @app.get("/api/report")
+    def report(since: Day, until: Day, by: str = Query("day", pattern="^(day|week)$"),
+               source: str = Query("real", pattern="^(real|simulated)$"),
+               tz_override: str | None = Query(None, alias="tz"), who=Depends(viewer),
+               c: CoreService = Depends(core)):
+        """A CSV file of the visits in each day or ISO week from the day `since` up to the day `until`, which is not
+        in it: a row for the site and one for each zone, with what was watched (ADR-0029). Weeks are always whole. A
+        count that is not known is an empty cell. Real and simulated events are never in one file."""
+        z, at = zone(tz_override), reference(c)
+        try:
+            first, end = date.fromisoformat(since or ""), date.fromisoformat(until or "")
+            asked = periods(first, end, by, at, z) if 0 < (end - first).days <= REPORT_DAYS else None
+        except (ValueError, OverflowError):
+            raise HTTPException(422, "no such day") from None
+        if asked is None:
+            raise HTTPException(422, f"until must be 1 to {REPORT_DAYS} days after since")
+        with c.snapshot():
+            rows = totals(c, asked, at, z, bool(SOURCES[source]), allowed(c, who)["zones"])
+        c.audit(now(), "data.report", {"by": who["name"], "since": since, "until": until, "timezone": str(z),
+                                       "period": by, "source": source})
+        name = "-".join(["signalweave", "weekly" if by == "week" else "daily",
+                         *([asked[0].name, "to", asked[-1].name] if asked else [])]) + ".csv"
+        return Response(report_csv(rows, format_ts(now())), media_type=FORMATS["csv"],
+                        headers={"Content-Disposition": f"attachment; filename={name}"})
 
     @app.post("/api/delete")
     def delete(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):

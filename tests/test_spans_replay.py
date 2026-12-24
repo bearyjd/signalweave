@@ -18,6 +18,7 @@ from signalweave_analytics.spans import (
     left_out,
     local_midnight,
     over,
+    reasons_in,
     replay,
     unconfirmed,
 )
@@ -600,6 +601,16 @@ def test_the_answer_does_not_depend_on_where_the_period_is_cut(clock):
             cut = replay(needed(reports, a, b), a, b, end)
             assert cut == [s._replace(start=max(s.start, a), end=min(s.end, b))
                            for s in whole if s.end > a and s.start < b], (seed, a, b)
+
+
+def test_the_reasons_of_a_period_are_those_of_its_own_time():
+    def part(a, b, *why):
+        return SiteStretch(T0 + a * HOUR, T0 + b * HOUR, "not_watched" if why else "watched", not why,
+                           tuple(("cam", "not_watched", w) for w in why))
+    said = [part(0, 1, "off"), part(2, 3, "silent", "failed"), part(3, 4)]  # nothing is known from 1 to 2
+    periods = [(n, T0 + a * HOUR, T0 + b * HOUR) for n, (a, b) in enumerate([(0, 1), (1, 2), (0, 4), (2.5, 9), (3, 4)])]
+    assert reasons_in(said, periods) == {0: {"off"}, 1: set(), 2: {"off", "silent", "failed"},
+                                         3: {"silent", "failed"}, 4: set()}
 
 
 def test_the_order_the_reports_are_given_in_does_not_matter_when_receipts_differ():
