@@ -116,12 +116,18 @@ console.log("ok", told, all);
 def test_what_has_no_arrow_is_said_in_words():
     node("""
 const at = (line, points, sensor_id) => ({ line, points, node_id: "n", sensor_id });
-assert.equal(sayNoRoom([], 640, 360), "");
-assert.equal(sayNoRoom([at("Gate", level, "a")], 640, 360),
+assert.equal(sayNoRoom([], [], 640, 360), "");
+const gate = at("Gate", level, "a"), other = at("Gate", turnedRound(level), "b");
+assert.equal(sayNoRoom([gate], [gate, at("Side", level, "b")], 640, 360),
   "This line has no arrow on the map, because other lines or the edge of the picture are too close. "
   + "Gate: in is towards the bottom of the picture.");
-assert.match(sayNoRoom([at("Gate", level, "a"), at("Gate", turnedRound(level), "b")], 640, 360),
+assert.match(sayNoRoom([gate, other], [gate, other], 640, 360),
   /^These lines have .* Gate \\(n\\/a\\): in is towards the bottom .* Gate \\(n\\/b\\): in is towards the top/);
+// the other one has its arrow on the map, and points the other way
+assert.match(sayNoRoom([other], [gate, other], 640, 360), /^This line has .* Gate \\(n\\/b\\): in is towards the top/);
+const unsure = { ...gate, uncertain: true };
+assert.match(sayNoRoom([unsure], [unsure], 640, 360), / Gate \\(not certain\\): in is towards the bottom/);
+assert.match(sayNoRoom([unsure], [unsure, other], 640, 360), / Gate \\(n\\/a\\) \\(not certain\\): in is towards/);
 """)
 
 

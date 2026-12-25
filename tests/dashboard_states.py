@@ -560,9 +560,9 @@ def zone_editor(page) -> None:
     check("zone editor: closing it frees the choice of the camera", pick.is_enabled())
     page.unroute("**/api/zones")
     page.route("**/api/zones", lambda r: answer(r, [{**zones[0], "uncertain": True}, zones[1]]))
+    pick.select_option("one/cam")  # two/cam was chosen while the editor opened
     page.click("#reload")
     page.wait_for_function("() => document.querySelector('#zones-map').textContent.includes('A (not certain)')")
-    pick.select_option("one/cam")
     page.click("#zoneedit")
     page.wait_for_function("() => document.querySelector('#zonemsg').textContent.includes('not certain')")
     check("zone editor: it does not open on zones that are not certain, and says what to do",
@@ -584,6 +584,185 @@ def zone_editor(page) -> None:
     page.click("#zonecancel")
     for pattern in ("**/api/zones", "**/api/zones/drawn*", "**/api/nodes/*/settings"):
         page.unroute(pattern)
+
+
+def map_camera(page) -> None:
+    """Three cameras (made up): the map shows one at a time, and which one stays as chosen."""
+    shape = [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]]
+    zones = [{"node_id": n, "sensor_id": "cam", "zone": z, "polygon": shape} for n, z in (("one", "A"), ("two", "B"))]
+    lines = [{"node_id": n, "sensor_id": "cam", "line": "Gate", "points": [[0.3, y], [0.7, y]]}
+             for n, y in (("two", 0.45), ("three", 0.8))]
+    now = [zones, lines]
+    page.route("**/api/zones", lambda r: answer(r, now[0]))
+    page.route("**/api/lines", lambda r: answer(r, now[1]))
+    pick, said, on_map = page.locator("#zonecam"), page.locator("#zonecamsaid"), page.locator("#zones-map svg")
+
+    def again(until: str) -> None:
+        page.click("#reload")
+        page.wait_for_function(until)
+
+    def shown() -> list:
+        return [pick.input_value(), page.locator("#zones-map polygon").count(),
+                page.locator("#zones-map .countline").count()]
+    page.evaluate("() => { mapCamera = null; }")  # the check of the editor before this one chose
+    now[0], now[1] = zones[1:], lines[:1]
+    again("() => mapZones.length === 1 && mapLines.length === 1")
+    now[0], now[1] = zones[:1], lines[1:]
+    again("() => mapZones[0].node_id === 'one'")
+    check("map: a camera that nobody chose goes without a word", pick.input_value() == "one/cam"
+          and said.text_content() == "" and page.evaluate("mapCamera === null"), said.text_content())
+    now[0], now[1] = zones, [{**lines[0], "uncertain": True}, lines[1]]
+    again("() => mapZones.length === 2 && mapLines.length === 2")
+    named = pick.locator("option").all_text_contents()
+    check("map: the choice says of which camera it is not certain, also while another one is shown",
+          named[:3] == ["one/cam", "two/cam (not certain)", "three/cam"], named)
+    now[1] = lines
+    again("() => !mapLines[0].uncertain")
+    check("map: and no longer when it is", pick.locator("option").all_text_contents()[1] == "two/cam")
+    pick.select_option("one/cam")
+    check("map: the zones and lines of one camera", shown() == ["one/cam", 1, 0], shown())
+    check("map: it says whose picture it is", "of one/cam" in on_map.get_attribute("aria-label"))
+    pick.focus()
+    page.keyboard.press("ArrowDown")
+    check("map: another camera by keyboard", shown() == ["two/cam", 1, 1] and page.evaluate(
+        "document.activeElement.id === 'zonecam'"), shown())
+    check("map: the choice has a name for a screen reader",
+          page.get_by_role("combobox", name="Camera", exact=True).count() == 1)
+    now[1] = [lines[0], {**lines[1], "line": "Side"}]
+    again("() => mapLines.some((l) => l.line === 'Side')")
+    check("map: a refresh keeps the choice", shown() == ["two/cam", 1, 1] and said.text_content() == "", shown())
+    now[0], now[1] = zones[:1], lines[1:]
+    again("() => mapZones.length === 1")
+    check("map: a camera that went away is said, and whose picture is there instead",
+          shown() == ["one/cam", 1, 0] and said.text_content()
+          == "No zones or lines of two/cam are known now. This is one/cam.", (shown(), said.text_content()))
+    now[0], now[1] = zones, lines
+    again("() => mapZones.length === 2")
+    check("map: it is shown again when it is back", shown() == ["two/cam", 1, 1] and said.text_content() == "", shown())
+    now[0], now[1] = zones[:1], lines[1:]
+    again("() => mapZones.length === 1")
+    waits = said.text_content()
+    ended = page.evaluate("""() => { mapGone -= CHOICE_KEPT_MS; drawMap();
+      return [mapCamera, document.querySelector("#zonecamsaid").textContent,
+        document.querySelector("#zonecam").value]; }""")
+    check("map: after an hour a camera that is gone is no longer spoken of", waits != ""
+          and ended == [None, "", "one/cam"], (waits, ended))
+    now[0], now[1] = zones, lines
+    again("() => mapZones.length === 2")
+
+    pick.select_option("two/cam")
+    held = hold(page, "**/api/zones/drawn*")
+    page.click("#zoneedit")
+    came(page, held)
+    now[0], now[1] = zones[:1], lines[1:]
+    again("() => mapZones.length === 1")
+    for r in held:
+        answer(r, {"zones": [{"name": "B", "polygon": shape}], "lines": [], "sent": [], "unknown": {},
+                   "stamps": {"zones": "made-up", "lines": "made-up"}})
+    page.wait_for_selector("#zonedraft:not([hidden])")
+    check("map: the editor names its camera also if that left the list while it opened",
+          pick.input_value() == "two/cam" and said.text_content() == "", (pick.input_value(), said.text_content()))
+    page.click("#zonelist button")
+    check("map: in the editor no zones are drawn yet, whatever the camera reports",
+          text(page, "#zonesnone") == "No zones are drawn yet.", text(page, "#zonesnone"))
+    page.unroute("**/api/zones/drawn*")
+    now[0], now[1] = zones, lines
+    page.click("#zonecancel")
+    page.wait_for_function("() => !zoneDraft && mapZones.length === 2")
+    check("map: of a camera without zones it says only that none are known",
+          page.evaluate("""() => { const was = mapZones; mapZones = []; drawZones(); mapZones = was;
+            const said = document.querySelector("#zonesnone").textContent; drawMap(); return said; }""")
+          == "No zones of this camera are known now.")
+
+    held = hold(page, "**/api/zones/drawn*")
+    page.evaluate("() => { mapCamera = null; }")
+    asked = pick.input_value()
+    page.click("#zoneedit")
+    came(page, held)
+    refused = {"zones": [], "lines": [], "sent": [], "unknown": {"zones": "silent", "lines": "silent"}, "stamps": {}}
+    answer(held[0], refused)
+    page.wait_for_function("() => document.querySelector('#zonemsg').textContent.includes('has not reported')")
+    check("map: a refused Edit is no choice of a camera",
+          page.evaluate("mapCamera") is None and asked == "two/cam", asked)
+    page.evaluate("() => { document.querySelector('#zonemsg').textContent = ''; }")
+    page.click("#zoneedit")
+    came(page, held, 2)
+    pick.select_option("one/cam")
+    answer(held[1], refused)
+    page.wait_for_function("() => document.querySelector('#zonemsg').textContent.includes('has not reported')")
+    page.click("#reload")
+    page.wait_for_timeout(500)
+    check("map: a refused Edit does not take back what was chosen meanwhile", shown() == ["one/cam", 1, 0]
+          and text(page, "#zonemsg").startswith("two/cam"), (shown(), text(page, "#zonemsg")))
+    pick.select_option("two/cam")
+    page.click("#zoneedit")
+    came(page, held, 3)
+    pick.select_option("one/cam")
+    answer(held[2], {**refused, "unknown": {}, "stamps": {"zones": "made-up", "lines": "made-up"}})
+    page.wait_for_selector("#zonedraft:not([hidden])")
+    edited = pick.input_value()
+    page.click("#zonecancel")
+    page.wait_for_function("() => document.querySelector('#zonecam').value === 'one/cam'")
+    check("map: after the editor it shows what was chosen while that opened", edited == "two/cam"
+          and shown() == ["one/cam", 1, 0], (edited, shown()))
+    page.unroute("**/api/zones/drawn*")
+
+    pick.select_option("two/cam")
+    now[0], now[1] = zones[:1], lines[1:]
+    again("() => mapZones.length === 1")
+    walks = hold(page, "**/api/walktests", "POST")
+    page.click("#walkstart")
+    came(page, walks)
+    answer(walks[0], {})
+    page.unroute("**/api/walktests")
+    now[0], now[1] = zones, lines
+    again("() => mapZones.length === 2")
+    check("map: a walk test is a choice of its camera", walks[0].request.post_data_json["node"] == "one"
+          and shown() == ["one/cam", 1, 0] and said.text_content() == "", shown())
+
+    now[0], now[1] = zones[:1], []
+    pick.select_option("two/cam")
+    again("() => mapZones.length === 1")
+    page.evaluate("() => { mapGone -= CHOICE_KEPT_MS - 1000; }")
+    now[0], now[1] = zones, lines
+    page.evaluate("""() => { const all = [mapZones, mapLines];
+      mapLines = [{ node_id: "three", sensor_id: "cam", line: "Gate", points: [[0.3, 0.8], [0.7, 0.8]] }]; drawMap();
+      const pick = document.querySelector("#zonecam");
+      pick.value = "three/cam"; pick.onchange(); [mapZones, mapLines] = all; drawMap(); }""")
+    left = page.evaluate("mapGone !== null && performance.now() - mapGone < 60000")
+    check("map: the hour begins anew for another camera that was chosen", left
+          and said.text_content().startswith("No zones or lines of three/cam"), said.text_content())
+    again("() => mapZones.length === 2")
+    pick.select_option("two/cam")
+    offered = page.evaluate("""() => {
+      const was = [me, mapZones, mapLines, lineCameras], row = document.querySelector("#zonecamrow");
+      const pick = document.querySelector("#zonecam");
+      const look = () => { drawMap(); return [row.hidden, ...[...pick.options].map((o) => o.value)]; };
+      lineCameras = [{ node_id: "four", sensor_id: "cam", can: "yes" }];
+      const admin = look();
+      me = { ...me, role: "operator" };
+      const operator = look();
+      [mapZones, mapLines] = [mapZones.slice(1), mapLines.slice(0, 1)];
+      const single = look();
+      [mapZones, mapLines] = [[], []];
+      look();
+      const none = document.querySelector("#zonecard").hidden;
+      [me, mapZones, mapLines, lineCameras] = was;
+      drawMap();
+      return { admin, operator, single, none };
+    }""")
+    check("map: an operator is offered the cameras with zones or lines, and no choice where there is one",
+          offered["operator"] == [False, "one/cam", "two/cam", "three/cam"] and offered["single"] == [True, "two/cam"]
+          and offered["none"] and "four/cam" in offered["admin"], offered)
+    gone = page.evaluate("""() => { const was = mapCamera;
+      forget(true);
+      return [was, mapZones.length, mapLines.length, mapCamera,
+        document.querySelector("#zonecam").options.length]; }""")
+    check("map: a sign-out forgets the choice", gone == ["two/cam", 0, 0, None, 0], gone)
+    for pattern in ("**/api/zones", "**/api/lines"):
+        page.unroute(pattern)
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#stats').children.length > 0")
 
 
 def admin_forms(page) -> None:
@@ -871,6 +1050,7 @@ def simulated(page, shot) -> None:
     alert_form(page)
     old_report(page)
     zone_editor(page)
+    map_camera(page)
     admin_forms(page)
     late_answers(page)
     server_time(page)

@@ -1995,14 +1995,16 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
     else's change has no answer. A change that was sent is settled by the node's answer, or by a report that the node made after the change ran out. A report from before that, also
     one that comes late out of the node's store, settles nothing: the node may have carried the change out after it. The time is that of the node's clock, by which it judges
     whether a change ran out, and not later than the report came. The same goes for a change that a switch-off took the place of ("Replaced"): it may have been carried out before.
+    So may one that core itself closed after it was sent, because the node's key file was gone.
     A change that ran out and was never sent does not count. A camera that reported that it has none gets its first one. A report that names less than the one before counts only
     once the node sent something after it: the rest could be on its way.
     *One's own change without an answer* is what the editor starts from: it shows it and says so. Two windows of one person are therefore told apart too: the second is refused.
     The report of a change comes before the node's answer to it, so a change is waiting or reported, never neither. All this holds for zones as well, which had the same holes.
     A client that sends no stamps is served as before.
-    *On the map* "in" and "out" are texts of their own, each with its whole box on its side of its line, off every arrow, line and other text. They are placed for all
-    lines of the map together: an arrow touches no other line, the word nearest to its head is its own "in", and each word is nearer to its own arrow than to any other. An arrow
-    and its "in" come together or not at all, and "out" only with them. Lines without an arrow are named below the map, with the direction in words.
+    *On the map* "in" and "out" are texts of their own, each with its whole box on its side of its line, off every arrow, line and other text. The map shows one camera at a
+    time, because two pictures have no place in common; its choice is that of the editor and the walk test too. They are placed for all lines of the map together: an arrow
+    touches no other line, the word nearest to its head is its own "in", and each word is nearer to its own arrow than to any other. An arrow and its "in" come together or not
+    at all, and "out" only with them. Lines without an arrow are named below the map, with the direction in words.
     The name of a line gives way to them: it is moved, shortened or left out, and the list has it whole. The boxes are measured in the browser, anew for each width and
     size of the letters.
 11. *Figures.* Lines have their own tables on the Overview (today) and in Activity (90 days), with the watched time beside them; a viewer gets the numbers without it, as with zones.
