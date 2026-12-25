@@ -623,7 +623,6 @@ def withdraw(root, release):
     """The dashboard may offer a prepared version only while it is there and whole."""
     if selected(root, "staged") == release:
         (root / "staged").unlink()
-        synced(root)
 
 
 def make_way(release):

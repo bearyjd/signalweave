@@ -27,6 +27,7 @@ a private directory on the Pi, which is deleted at the end. There `scripts/pi_in
 - **With a switch from the dashboard** (`--remote-updates`, experimental): a version counts as one that ran once it has proved itself, not while it is tried.
   While a switch is not finished, both its versions are left alone and `--stage-only` is refused. One that was tried and did not work can be made again.
   A prepared version that has to be made again is not offered until it is whole.
+  If an older installer replaced the active version during an unfinished switch, `--stage-only` is refused until the switch unit has run once.
 - **Trying a new version.** Its packages are loaded once before it counts as ready. If that fails, or the node would not start with it, it is
   deleted. With `--stage-only` a server that cannot be reached is a note and no reason to stop.
 - **Switching.** A version has to load the node's `edge.toml` before it becomes active. If the service does not stay up, the

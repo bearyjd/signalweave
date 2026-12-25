@@ -3,6 +3,7 @@ stand-in for systemctl on the PATH. The steps themselves: tests/test_node_switch
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -321,6 +322,9 @@ def test_a_version_that_is_being_tried_is_never_cleared_or_made_anew(installed, 
                               wheels=None)
     with pytest.raises(ValueError, match="changed or damaged"):  # also if the switch could not be ended before
         pi.stage(home, args)
+    pi.point(home, "current", NEW)  # cut off before `previous` was moved too: nothing else names the one it came from
+    assert pi.in_use(home) == {OLD, NEW}
+    pi.point(home, "current", OLD)
     (home / pi.SWITCH).unlink()
     assert pi.half_made(home) == [version]
 
@@ -337,9 +341,9 @@ def test_a_version_that_was_tried_and_failed_can_be_made_anew_and_tried_again(in
     for spoil in (lambda: (version / pi.SOFTWARE).write_text(""),
                   lambda: (version / "packages/analytics/more.so").touch()):  # the switch would refuse both
         spoil()
-        before = version.stat().st_ino, (version / "runtime.json").stat().st_ino
+        (version / "requirements.txt").write_text("the old one")  # `stage` makes no such file with --python
         assert install("--stage-only", release=NEW)["choose"] is True
-        assert (version.stat().st_ino, (version / "runtime.json").stat().st_ino) != before
+        assert not (version / "requirements.txt").exists()
         assert pi.intact(version, pi.record(version)) and not pi.unknown_files(version)
         assert said.report()["staged"] == NEW
 
@@ -353,6 +357,23 @@ def test_a_version_that_was_tried_and_failed_can_be_made_anew_and_tried_again(in
     install("--stage-only", release=NEW)
     assert tried(tmp, home, 6) == [NEW, OLD, None]
     assert all((home / "releases" / name / pi.RAN).is_file() for name in (OLD, NEW))
+
+
+def test_the_offer_goes_before_the_version_does(installed, monkeypatch):
+    """A cut at any moment leaves no offer of something that is not whole."""
+    tmp, home, install = installed
+    install("--remote-updates")
+    install("--stage-only", release=NEW)
+    version, offered = home / "releases" / NEW, []
+    real, copy = pi.discard, shutil.copyfile
+    for damage in (lambda: (version / pi.SOFTWARE).write_text(""), lambda: shutil.rmtree(version)):
+        damage()
+        with monkeypatch.context() as m:
+            m.setattr(pi, "discard", lambda path: offered.append((home / "staged").is_symlink()) or real(path))
+            m.setattr(pi.shutil, "copyfile", lambda *a: offered.append((home / "staged").is_symlink()) or copy(*a))
+            install("--stage-only", release=NEW)
+        assert pi.selected(home, "staged") == NEW
+    assert len(offered) > 10 and not any(offered)
 
 
 def test_after_a_switch_neither_version_is_made_anew_and_a_person_can_go_back(installed):
@@ -369,6 +390,18 @@ def test_after_a_switch_neither_version_is_made_anew_and_a_person_can_go_back(in
             install("--stage-only", release=name)
         assert file.read_text() == "# mine\n"
         file.write_text(good)
+
+
+def test_files_that_did_not_come_with_it_matter_only_where_a_switch_could_refuse_them(installed):
+    """Not in a version that ran, which is never made anew, nor in one with a person's own name."""
+    tmp, home, install = installed
+    install("--remote-updates")
+    install("--stage-only", release="mine")
+    for name in (OLD, "mine"):
+        stray = home / "releases" / name / "packages/analytics/more.so"
+        stray.touch()
+        install("--stage-only", release=name)
+        assert stray.exists()
 
 
 def test_a_switch_has_the_lock_and_gives_it_to_nobody(installed, monkeypatch):

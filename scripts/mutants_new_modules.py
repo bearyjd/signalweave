@@ -863,6 +863,9 @@ EQUIVALENT: dict[str, str] = {
         "the message is on its way before the first download either way",
     "offline_pi:ours:ret:return False#1": "None counts as no for every caller",
     "offline_pi:room:const:0#1": "a byte does not show in MiB",
+    "offline_pi:intact:ret:return False#1": "None is as false for the caller",
+    "offline_pi:stage:swap:withdraw(root, args.release)#1":
+        "an empty directory in between is no version that could be started",
     "offline_pi:stage:swap:replace(dest / 'runtime.json', json.dumps(cfg).encode())#1":
         "a cut between the two leaves the installer's copy, by which the version is known too",
     "offline_pi:processor:const:2#1": "sys.maxsize is 2**31 - 1 or 2**63 - 1: any limit between tells them apart",
