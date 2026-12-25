@@ -240,24 +240,72 @@ def locked(text, names):
     return "".join(f"{n}=={blocks[n]}\n" for n in names)
 
 
+def names(vision):
+    """The packages of a node, with those for a camera or without."""
+    return NEEDS + (VISION if vision else ())
+
+
 def packages(args):
-    """What this release installs from the package index, as text for its record; None with an own interpreter."""
-    if args.python or args.wheels:
-        return None
-    return locked((SOURCE / LOCK).read_text(), NEEDS + (VISION if args.vision else ()))
+    """What this release installs, from the package index or from --wheels, as text for its record; None with an own
+    interpreter."""
+    return None if args.python else locked((SOURCE / LOCK).read_text(), names(args.vision))
 
 
-def fill(python, dest, wanted):
-    """Install the pinned packages into the release's own environment."""
+def processor():
+    """As in the names of packages. A 32-bit system can run on a 64-bit kernel, whose name says nothing then."""
+    return platform.machine() if sys.maxsize > 2**32 else f"32-bit-{platform.machine()}"
+
+
+def file_hash(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def fits(wheel, machine, python):
+    """Whether pip takes a file of this name on Linux with this processor and Python, such as "3.13"."""
+    parts = wheel.removesuffix(".whl").split("-")
+    if len(parts) != 5:
+        return False
+    tags, abis, places = (set(part.split(".")) for part in parts[2:])
+    minor = int(python.partition(".")[2])
+    own = f"cp3{minor}"
+    return bool("py3" in tags and "none" in abis or own in tags and own in abis
+                or "abi3" in abis and tags & {f"cp3{n}" for n in range(2, minor + 1)}) and any(
+        place == "any" or re.fullmatch(rf"manylinux[0-9_]+_{re.escape(machine)}", place) for place in places)
+
+
+def select(files, text, wanted, machine, python):
+    """Of `files`, {name: SHA-256}, one for each wanted package: with the version and a hash that the list in `text`
+    has, for this processor and Python. Returns the names of the files, and the packages without one."""
+    found, missing = [], []
+    for name in wanted:
+        block = locked(text, (name,))
+        version = re.match(r"[^=]+==([^\s;\\]+)", block)[1]
+        hashes = set(re.findall(r"--hash=sha256:([0-9a-f]{64})", block))
+        good = sorted(f for f, digest in files.items() if digest in hashes and fits(f, machine, python)
+                      and [re.sub(r"[-_.]+", "-", f.split("-")[0]).lower(), f.split("-")[1]] == [name, version])
+        if good:
+            found.append(good[0])
+        else:
+            missing.append(f"{name} {version}")
+    return found, missing
+
+
+def fill(python, dest, wanted, wheels=None):
+    """Install the pinned packages into the release's own environment: from the package index, or only from the
+    directory `wheels`. The hashes are asked for either way."""
     listing = dest / "requirements.txt"
     listing.write_text(wanted)
+    source = ["--no-index", "--find-links", str(wheels.absolute())] if wheels else []
     done = subprocess.run([python, "-m", "pip", "install", "--quiet", "--no-input", "--disable-pip-version-check",
-                           "--only-binary=:all:", "--require-hashes", "-r", str(listing)],
+                           "--only-binary=:all:", "--require-hashes", *source, "-r", str(listing)],
                           capture_output=True, text=True, timeout=1800)
     if done.returncode:
         said = [line for line in done.stderr.splitlines() if line.startswith("ERROR:")]
-        raise ValueError("the Python packages could not be installed. The Pi needs internet access for this step, or "
-                         "use --wheels (docs/INSTALL.md). pip said: " + (said or ["nothing"])[-1][:300])
+        why = ("The directory given has to hold exactly the listed versions" if wheels else
+               "The Pi needs internet access for this step, or use --bundle")
+        raise ValueError(f"the Python packages could not be installed. {why} (docs/INSTALL.md, A Pi without internet). "
+                         "pip said: " + (said or ["nothing"])[-1][:300])
 
 
 def stage(root, args):
@@ -288,12 +336,7 @@ def stage(root, args):
             shutil.copyfile(path, target)
         if not args.python:
             venv.create(dest / "venv", with_pip=True, system_site_packages=True)
-            if args.wheels:
-                subprocess.run([python, "-m", "pip", "install", "--quiet", "--no-index", "--only-binary=:all:",
-                                "--find-links", str(args.wheels.absolute()), "paho-mqtt>=2", "jsonschema>=4.20"],
-                               check=True)
-            else:
-                fill(python, dest, wanted)
+            fill(python, dest, wanted, args.wheels)
         replace(dest / "runtime.json", json.dumps(cfg).encode())
     except BaseException:
         shutil.rmtree(dest)
@@ -355,6 +398,13 @@ def check(args, cafile=None):
         except ImportError:
             has = False
         item(has, "Python virtual environments", "run: sudo apt install python3-venv")
+    if args.wheels and not args.python:
+        files = {path.name: file_hash(path) for path in args.wheels.glob("*.whl") if path.is_file()}
+        here = "{}.{}".format(*sys.version_info[:2])
+        _, missing = select(files, (SOURCE / LOCK).read_text(), names(args.vision), processor(), here)
+        item(not missing, f"packages without internet, for Python {here} on {processor()}",
+             "no file with the listed version and hash for: " + ", ".join(missing) + ". Make the folder anew with "
+             "scripts/offline_bundle.py (docs/INSTALL.md, A Pi without internet)")
     free, need = shutil.disk_usage(Path.home()).free // 2**20, MIN_FREE_MIB[bool(args.vision)]
     item(free >= need, f"{free} MiB free", f"free at least {need} MiB")
     item(probe()["linger"], "starts by itself after a reboot", "run on the Pi: sudo loginctl enable-linger "
@@ -887,7 +937,8 @@ def parser():
     ap.add_argument("--node")
     ap.add_argument("--release")
     ap.add_argument("--python", type=Path, help="use this interpreter and its packages; none are installed")
-    ap.add_argument("--wheels", type=Path, help="install the packages from this directory, without internet")
+    ap.add_argument("--wheels", type=Path, help="install the packages from this directory, without internet; "
+                    "their hashes have to be those of this version's list")
     ap.add_argument("--vision", action="store_true", help="also install the packages for a camera")
     ap.add_argument("--model", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--broker")

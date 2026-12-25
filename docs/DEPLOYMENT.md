@@ -63,7 +63,8 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   broker and API read, node passwords) are world-readable *inside* that directory because rootless containers run as other user ids
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then
-  install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)).
+  install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)). A Pi without internet gets its packages from a
+  bundle ([how](INSTALL.md#a-pi-without-internet), experimental, ADR-0039). The server's own images are not in it yet: a server still needs internet for its first install and for updates.
 - **The address.** Ports 8443 (dashboard) and 8883 (broker; change with `--api-port`, `--mqtt-port`) bind one address: the one towards the
   default route, or the one given with `--bind`, an IPv4 address that this machine has now (`0.0.0.0` is refused: it would listen on every
   network). One that is not private needs `--allow-public-bind` too. Without a default route and `--bind` it is the first `--host` that is an

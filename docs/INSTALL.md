@@ -379,6 +379,8 @@ Start with `check` and `status`. They name most of these themselves.
 | `does not belong to this ca.crt` | `secrets/` was made anew. Install again with `--replace-credentials` |
 | `refusing to redirect an enrolled node` | The server's address or port changed. [Move the node](#the-server-has-a-new-address) |
 | `the Python packages could not be installed` | The Pi has no internet access. See [below](#a-pi-without-internet) |
+| `The bundle … is damaged or not complete` | Copy it again from where it was made. If the same file is named again, make a new one |
+| `The bundle … does not fit this folder` | It was made from another version of SignalWeave. The message says how to bring the folder there; else make a new bundle |
 | `the clock is not synchronised` | Wait a few minutes after the start. If it stays, `timedatectl` on the Pi says more |
 | the log says the login was refused | The password was changed on the server: install again with `--replace-credentials` |
 | `running  NO`, with a reason | Mostly a slip in `edge.toml`. Correct it, then on the Pi: `systemctl --user restart signalweave-edge-porch` |
@@ -457,15 +459,60 @@ Set the server's clock **before** you make certificates. `timedatectl` on a Pi s
 
 ### A Pi without internet
 
-On a Pi with the same system that has internet access, collect the packages, then carry the directory over:
+**Experimental.** Tried on an ordinary computer cut off from every network, with real packages for its own processor. On a real Pi
+it is hardware-dependent: that the packages for its processor install and run there, the time and the space are not measured yet.
+
+Everything that a Pi needs from the internet, also for a camera, is collected once in a folder, the *bundle*. The server sends
+it to each Pi. The bundle does not have the server's own image or the source: the server is installed and updated as usual.
+
+**1. Make it**, on a computer with internet, git and `python3-venv` (it can be the server), from a SignalWeave folder in the
+**same version** as the one on the server, without changes of your own:
 
 ```sh
-python3 -m pip download --only-binary=:all: --dest wheels "paho-mqtt>=2" "jsonschema>=4.20"
+python3 scripts/offline_bundle.py make --nodes-only
 ```
 
-Install with `--wheels /home/user/wheels`, the directory's full path on the Pi. If the Pi already has an environment with the
-packages, use `--python /path/to/venv/bin/python` instead. These two ways do not check the versions against this folder, and
-`--wheels` does not bring the camera packages.
+This is the only step that uses the internet. It downloads about 85 MB from PyPI and GitHub and writes
+`signalweave-<version>` into your home folder, for the Python of the 2025 system (3.13, with a camera) and of the 2023 one
+(3.11, without). `--no-camera` leaves the camera packages and the detector model out (then it is about 1 MB), `--node-python 3.14` adds
+another Python, `--out` names another place. At the end it shows the **fingerprint**, five groups of four characters. Write it down.
+
+**2. Carry it** to the server on a USB stick or with `scp -r`, and copy it from the stick to the server's own disk. Take the
+fingerprint there **another way**, on paper or by phone. On the same stick it would prove nothing.
+
+**3. Look at it**, on the server:
+
+```sh
+cd ~/signalweave-<version> && sha256sum SHA256SUMS     # the first 20 characters are the fingerprint
+cd ~/signalweave && python3 scripts/offline_bundle.py check ~/signalweave-<version>
+```
+
+`check` names every file that is damaged, missing or too many, and says whether the bundle is for this folder's version. It cannot
+say who made it: only the fingerprint can, if you compare it.
+
+**4. Use it** with the usual commands and `--bundle`:
+
+```sh
+python3 scripts/pi_deploy.py check --host user@192.168.1.60 --node porch --vision --bundle ~/signalweave-<version>
+python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --vision --bundle ~/signalweave-<version>
+```
+
+Leave out `--vision` for a Pi without a camera. `add` and `--stage-only` take `--bundle` too. The bundle is checked again and the Pi is
+asked for its Python, processor and free space before anything is changed; there is no option to skip the check, and nothing is
+fetched from the internet instead. A version from a bundle is the same as one that was installed online, so you can change
+between the two.
+
+- `add` runs the server's setup to make the account. So it stops, before the Pi is changed, if `signalweave.env` has a line
+  [that is not written plainly](DEPLOYMENT.md), or if the server's address is not private (add `--allow-public-bind` if that is meant).
+- **After each update** of the server's folder you need a new bundle, made from that version.
+- If `check` says that `python3-venv` is missing on the Pi, install it while the Pi still has internet. It belongs to the
+  system, and the bundle does not have it.
+- A Pi without internet has no time either: see [the clocks](#a-network-without-internet-or-router).
+- **Without the server at hand:** copy the bundle's `wheels` folder to the Pi and use `--wheels /home/user/wheels`, its full path
+  there, in place of `--bundle`; with `--vision` the detector model then comes from `models/` on the computer you work from. The hashes
+  are checked. A folder that you collected with `pip download` as an earlier version of this guide said is refused, because it
+  has other versions: make a bundle.
+- If the Pi already has an environment with the packages, use `--python /path/to/venv/bin/python`. Those are not checked.
 
 ### By hand on the Pi
 

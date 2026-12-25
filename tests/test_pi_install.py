@@ -711,7 +711,7 @@ def deploy(monkeypatch, *words):
     import pi_deploy
     sent = []
 
-    def on_the_pi(host, data, arguments):
+    def on_the_pi(host, data, arguments, *, on_disk=None):
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             sent.append((arguments, tar.getnames()))
         return 0

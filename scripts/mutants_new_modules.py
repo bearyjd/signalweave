@@ -205,6 +205,10 @@ TARGETS: dict[str, Target] = {
     "lines_core": Target("apps/core/signalweave_core/arrivals.py",
                          ("tests/test_lines.py", "tests/test_arrivals.py", "tests/test_coverage_shown.py"),
                           ("lines_json", "coverage_json")),
+    "offline_bundle": Target("scripts/offline_bundle.py", ("tests/test_offline_bundle.py",)),
+    "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py",),
+                         ("names", "packages", "processor", "fits", "select", "fill")),
+    "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",), ("ask_the_pi", "from_bundle")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -777,6 +781,24 @@ EQUIVALENT: dict[str, str] = {
         "different tables, in one transaction",
     "second_step:SecondStep.tidy:swap:db.execute('DELETE FROM second_step_started WHERE abs(at-?)>=?', (now,#1":
         "different tables, in one transaction",
+    "offline_bundle:<module>:const:2#1": "how large a text of a bundle may be: any size far above that of a real one",
+    "offline_bundle:<module>:const:16#1": "how large a text of a bundle may be: any size far above that of a real one",
+    "offline_bundle:digits:const:20#1": "the groups end at 20 whether the text is cut there or one later",
+    "offline_bundle:whole:const:0#1": "neither 0 nor 1 is the mode of a plain file",
+    "offline_bundle:make:const:1#4": "the indent of bundle.json",
+    "offline_bundle:small_file:const:1#1": "one byte or two past the limit are both too many",
+    "offline_bundle:make:swap:os.sync()#1": "written out and checked in either order, both come before the name",
+    "offline_bundle:make:swap:fetch_model.fetch(fetch_model.URL, fetch_model.SHA256, dest / MODEL)#1":
+        "two downloads into two files, in either order",
+    "offline_bundle:make:swap:(dest / START).write_text(start_text(name, camera))#1":
+        "two files that do not depend on each other",
+    "offline_bundle:make:swap:print('Downloading from PyPI' + ' and GitHub: about 85 MB' * camera + #1":
+        "the message is on its way before the first download either way",
+    "offline_pi:processor:const:2#1": "sys.maxsize is 2**31 - 1 or 2**63 - 1: any limit between tells them apart",
+    "offline_pi:processor:const:32#1": "sys.maxsize is 2**31 - 1 or 2**63 - 1: any limit between tells them apart",
+    "offline_pi:processor:cmp:sys.maxsize > 2 ** 32#1": "sys.maxsize is never exactly 2**32",
+    "offline_pi:fill:const:1800#1": "a slightly longer wait for pip",
+    "offline_pi:fill:const:300#1": "one more character of what pip said",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported
@@ -971,7 +993,8 @@ def copy_tree(dest: Path) -> None:
     for f in filter(None, files):
         p = Path(f.decode())
         if (ROOT / p).is_file() and p.parts[0] in {"apps", "packages", "adapters", "simulations", "scripts", "tests",
-                                                    "docs", "research"} | {"pyproject.toml", "AGENTS.md"}:
+                                                    "docs", "research", "infrastructure", "pyproject.toml",
+                                                    "AGENTS.md"}:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / p, dest / p)
     for extra in ("pyproject.toml", "compose.secure.yml"):

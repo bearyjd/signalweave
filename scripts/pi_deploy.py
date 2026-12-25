@@ -3,6 +3,7 @@
     python3 scripts/pi_deploy.py --host user@pi --node porch              # install, or update to this checkout
     python3 scripts/pi_deploy.py add --host user@pi --node porch          # a new Pi: the server's account, then install
     python3 scripts/pi_deploy.py check --host user@pi --node porch        # is everything ready? changes nothing
+    python3 scripts/pi_deploy.py --host user@pi --node porch --bundle DIR # the Pi has no internet (offline_bundle.py)
     python3 scripts/pi_deploy.py status --host user@pi
     python3 scripts/pi_deploy.py logs --host user@pi --follow
     python3 scripts/pi_deploy.py sensor use gps gpsd --host user@pi       # also: sensor list, sensor remove wx
@@ -31,6 +32,7 @@ import tarfile
 from pathlib import Path
 
 import fetch_model
+import offline_bundle
 import pi_install
 import signalweave_init
 
@@ -95,8 +97,10 @@ def release_name(*choices) -> str:
     return "src-" + digest.hexdigest()[:12]
 
 
-def bundle(node: str, credentials: Path | None, *, remote_settings: bool = False, model: Path | None = None) -> bytes:
-    """What an installation sends: the edge's source, and of the credentials only this node's."""
+def bundle(node: str, credentials: Path | None, *, remote_settings: bool = False, model: Path | None = None,
+           wheels: tuple[Path, ...] = ()) -> bytes:
+    """What an installation sends: the edge's source, and of the credentials only this node's. Also the packages, for
+    a Pi without internet."""
     pi_install.check_node(node)
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz", dereference=True) as tar:
@@ -113,6 +117,8 @@ def bundle(node: str, credentials: Path | None, *, remote_settings: bool = False
                 tar.add(path, arcname=f"credentials/{sent_as}", recursive=False)
         if model:
             tar.add(model, arcname=pi_install.MODEL, recursive=False)
+        for path in wheels:  # looked at again on the Pi: by the installer and by pip
+            tar.add(path, arcname=f"wheels/{path.name}", recursive=False)
     return data.getvalue()
 
 
@@ -142,22 +148,67 @@ def detector_model(path: Path) -> Path:
     return path
 
 
-def on_the_pi(host: str, sent: bytes, arguments: list[str]) -> int:
-    """Unpack `sent` into a private temporary directory on the Pi and run the installer from it."""
-    command = """set -eu
-umask 077
-d=$(mktemp -d)
+IN_TMP = """d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
-cd "$d"
+"""
+# With the packages it is too much for /tmp, which is often kept in memory. What a power cut left there goes first. The
+# lock ends with its holder. If nothing else came into the node's directory, that goes too.
+ON_DISK = """n=$HOME/.local/share/signalweave/NODE
+mkdir -p "$n"
+exec 9<"$n"
+flock -n 9 || { echo "Another command is working on this node. Try again when it is done." >&2; exit 1; }
+d=$n/.unpacked
+rm -rf -- "$d"
+trap 'rm -rf -- "$d"; rmdir -- "$n" 2>/dev/null || :' EXIT
+mkdir "$d"
+export TMPDIR="$d"
+"""
+
+
+def on_the_pi(host: str, sent: bytes, arguments: list[str], *, on_disk: str | None = None) -> int:
+    """Unpack `sent` into a private temporary directory on the Pi and run the installer from it. `on_disk`: below the
+    directory of this node."""
+    place = ON_DISK.replace("NODE", pi_install.check_node(on_disk)) if on_disk else IN_TMP
+    command = f"""set -eu
+umask 077
+{place}cd "$d"
 tar xzf - --no-same-owner --no-same-permissions
 """ + shlex.join(["python3", "-I", "scripts/pi_install.py", *arguments])
     code = subprocess.run([*SSH, host, command], input=sent).returncode
     if code == 255:
-        address = host.rpartition("@")[2]
-        raise ValueError(f"no SSH connection to {host}, or it broke: see above. The first time, run: ssh-copy-id "
-                         f"{host} (it asks for the Pi's password once). After reinstalling the Pi, first run: "
-                         f"ssh-keygen -R {address}")
+        raise ValueError(no_connection(host))
     return code
+
+
+def no_connection(host: str) -> str:
+    return (f"no SSH connection to {host}, or it broke: see above. The first time, run: ssh-copy-id {host} (it asks "
+            f"for the Pi's password once). After reinstalling the Pi, first: ssh-keygen -R {host.rpartition('@')[2]}")
+
+
+def ask_the_pi(host: str) -> tuple[str, str, int]:
+    """Its processor as in the names of packages, its Python, and the free space in MiB. Changes nothing there."""
+    code = ("import os, platform, shutil, sys; print(platform.machine() if sys.maxsize > 2**32 else '32-bit', "
+            "'%d.%d' % sys.version_info[:2], shutil.disk_usage(os.path.expanduser('~')).free // 2**20)")
+    done = subprocess.run([*SSH, host, shlex.join(["python3", "-I", "-c", code])], stdout=subprocess.PIPE, text=True)
+    if done.returncode == 255:
+        raise ValueError(no_connection(host))
+    said = re.fullmatch(r"([a-z0-9_-]{1,20}) ([0-9]\.[0-9]{1,3}) ([0-9]{1,12})", (done.stdout.splitlines() or [""])[-1])
+    if done.returncode or not said:
+        raise ValueError(f"{host} did not say which Python and processor it has: see above")
+    return said[1], said[2], int(said[3])
+
+
+def from_bundle(args) -> tuple[Path, ...]:
+    """The bundle's packages for this Pi, before anything is changed or sent. No option skips it."""
+    found = offline_bundle.usable(args.bundle, ROOT)
+    print(found.compare(), file=sys.stderr)
+    machine, python, free = ask_the_pi(args.host)
+    wheels = tuple(found.wheels_for(machine, python, args.vision, ROOT))
+    need = pi_install.MIN_FREE_MIB[args.vision] + sum(path.stat().st_size for path in wheels) // 2**20
+    if free < need and not args.no_check:
+        raise ValueError(f"the Pi has {free} MiB free. Free at least {need} MiB")
+    print(f"The bundle has the packages for this Pi: Python {python} on {machine}.", file=sys.stderr)
+    return wheels
 
 
 def add_account(args, secrets: Path | None) -> None:
@@ -199,6 +250,10 @@ def run(args) -> int:
                                  "gps=gpsd, sdr=sdr, cam=camera, or absent for any of them")
         if args.release and not pi_install.RELEASE.fullmatch(args.release):
             raise ValueError("--release takes letters, digits, '.', '_' and '-'")
+    if args.bundle and args.action not in ("check", "install"):
+        raise ValueError("--bundle is for install, add and check")
+    if args.bundle and (args.python or args.wheels):
+        raise ValueError("--bundle brings the packages: leave out --python and --wheels")
     given = [args.action, *args.words]
     if args.node:
         given += ["--node", pi_install.check_node(args.node)]
@@ -220,7 +275,16 @@ def run(args) -> int:
             raise ValueError(f"--{option} takes an absolute path on the Pi")
         if path:
             given += ["--" + option, path]
-    model = detector_model(MODEL) if args.vision and args.action == "install" else None
+    wheels, model, fault = (), MODEL, None
+    if args.bundle:
+        model = args.bundle / offline_bundle.MODEL
+        try:
+            wheels = from_bundle(args)
+        except ValueError as exc:
+            if args.action == "install":
+                raise ValueError(f"{exc}\nNothing was changed") from None
+            fault = exc  # `check` goes on: the Pi has more to say
+    model = detector_model(model) if args.vision and args.action == "install" else None
     if model:
         given += ["--model", pi_install.MODEL]
     for name in ("vision", "stage_only", "no_check", "no_wait", "replace_credentials", "server_moved", "json"):
@@ -233,12 +297,22 @@ def run(args) -> int:
     if adding:  # last: it restarts the server's stack, so every slip that can be seen here is told before
         add_account(args, args.credentials)
     if args.action == "install":
-        chosen = (args.broker, args.port, args.vision, args.python, args.wheels)
+        # not where the packages came from: with or without internet the same version has the same name
+        chosen = (args.broker, args.port, args.vision, args.python)
+        if wheels:
+            given += ["--wheels", "wheels"]
         given += ["--release", args.release or release_name(*chosen)]
         print(f"Installing {args.node} on {args.host} for the server {args.broker}:{args.port}. The first time takes a "
               "few minutes.", file=sys.stderr)
-    return on_the_pi(args.host, bundle(args.node, args.credentials, remote_settings=args.remote_settings,
-                                       model=model), given)
+    else:
+        wheels = ()  # `check` only asks for them
+    if model:
+        detector_model(model)  # again: making an account takes a while
+    code = on_the_pi(args.host, bundle(args.node, args.credentials, remote_settings=args.remote_settings,
+                                       model=model, wheels=wheels), given, on_disk=args.node if wheels else None)
+    if fault:
+        raise ValueError(f"the bundle cannot be used for this Pi. {fault}")
+    return code
 
 
 def parser() -> argparse.ArgumentParser:
@@ -265,7 +339,10 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--vision", action="store_true", help="also install what a camera needs, with the detector model")
     ap.add_argument("--release", help="a name for this version (default: made from its content)")
     ap.add_argument("--python", help="an interpreter on the Pi that has the packages, instead of installing them")
-    ap.add_argument("--wheels", help="a directory on the Pi with the packages, for a Pi without internet")
+    ap.add_argument("--wheels", help="a directory on the Pi with the packages of a bundle, in place of "
+                                         "--bundle; their hashes are checked")
+    ap.add_argument("--bundle", type=Path, metavar="DIR", help="take the packages and the detector model from this "
+                    "folder, which offline_bundle.py made, for a Pi without internet (experimental)")
     ap.add_argument("--stage-only", action="store_true", help="prepare the version, but do not switch to it")
     ap.add_argument("--no-check", action="store_true", help="install although a check says stop")
     ap.add_argument("--no-wait", action="store_true", help="do not wait until the server confirms data")
