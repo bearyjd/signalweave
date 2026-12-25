@@ -412,6 +412,8 @@ EQUIVALENT: dict[str, str] = {
         "the callers ask whether it is true, and None is not",
     "alertrules:check:const:7#1":
         "there are 7 days, and a day that is given twice is refused",
+    "reports:totals:const:1#3":
+        "it only asks whether there is any passage of that kind: two answer that as well as one",
     "alertrules:AlertRules.scopes:cmp:r['type'] in CROSSED#1":
         "the flag only keeps passages apart from visits, whichever of the two has which value",
     "alertrules:in_hours:ret:return False#1":

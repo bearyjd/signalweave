@@ -309,3 +309,18 @@ def test_a_viewer_cannot_tell_whether_a_line_that_is_not_shown_had_passages(tmp_
     with_, without = answers(True), answers(False)
     assert with_ == without and "Old" not in str(with_)
     assert "line" in with_[4][1] and ",Gate," in with_[4][1]
+
+
+def test_the_row_of_a_line_has_the_changes_of_that_line_only(site):
+    for minutes in (190, 100):
+        site.report(minutes, "Yard", sensor="b-cam")
+    for minutes in range(200, 0, -4):
+        site.ok(minutes, sensor="b-cam")
+    site.report(6, "Yard", "Side", sensor="b-cam")  # a zone of the name that the line gets on the other camera
+    report(site, 5, "Drive", lines=("Gate", "Side"))
+    cameras.update(site.core, site.now)
+    days = f"since={site.ago(days=1):%Y-%m-%d}&until={site.ago(days=-1):%Y-%m-%d}"
+    rows, last = rows_of(site.client("operator"), days), f"{site.ago(minutes=5):%Y-%m-%d}"
+    changes = {(r["area"], r["zone"]): r["setup_changes"] for r in rows if r["period"] == last and r["area"] != "site"}
+    assert changes["line", "Side"] == "line_added" and changes["zone", "Side"] == "zone_added"
+    assert changes["line", "Gate"] == ""
