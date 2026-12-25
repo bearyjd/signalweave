@@ -49,10 +49,11 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 ### Lines: who passes, and which way
 Experimental, tested with made-up data only. A line counts who passes over it, "in" and "out" apart. Needs a camera whose detector knows people and vehicles.
 
-1. On the Overview, under **Zones and lines**, an admin chooses the camera and presses **Edit zones and lines**. If the camera cannot count at lines, or its node is too old, the
+1. On the Overview, under **Zones and lines**, an admin chooses the camera above the map and presses **Edit zones and lines**. If the camera cannot count at lines, or its node is too old, the
    editor says so.
 2. Type a name and press **Add a line**. Drag the ring at each end to its place. Or go to a ring with Tab and use the arrow keys, with Shift in larger steps.
 3. The arrow points to "in", and the list says it in words. **Swap in and out** turns it round. Where lines are too close together for an arrow, the text below the map says it instead.
+   The map shows one camera at a time. With more than one, choose it above the map; the choice stays until you sign out or load the page anew, or until the camera has been gone for an hour.
 4. **Send to node**. Then walk over the line once each way: it should count 1 in and 1 out, a few seconds after you passed. Look at **Lines today**.
 
 - Put the line where the feet of people can be seen. Where they walk from side to side in the picture, an upright line counts better than a level one.
@@ -64,6 +65,7 @@ Experimental, tested with made-up data only. A line counts who passes over it, "
   with five it can be five hours. If there was no answer, the editor opens after the camera's next report, at most an hour later. If the node does not answer at all, look in Admin whether settings pushes are switched off for it, and switch them on or change its `edge.toml`.
 - Two cameras with a line of the same name are added up, as zones are. To take back a change, press **Revert** in the settings history (Admin), as with zones.
   If it was not known what the change replaced, for example because the camera was silent, there is no Revert, and the history says so.
+  A switch-off that the server sent by itself because a consent ended has none either: renew the consent and switch the sensor on.
 - **Lines today** is on the Overview, and **Lines, last 90 days** in Activity. A dash means not known. It is not 0. Passages are not arrivals and are in no other figure.
 - **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.
 

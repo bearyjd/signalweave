@@ -718,6 +718,60 @@ def test_the_answer_to_what_was_left_settles_the_first_one_too(bare, tmp_path, h
     assert told() == []
 
 
+@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("reason", ["no_key", "too_large"])
+def test_core_giving_up_is_no_answer_of_the_node(bare, tmp_path, reason, copy):
+    """The key of the node was taken away after the change was sent: the node may have carried it out."""
+    core = bare.core
+    seq = core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=80), "second")
+    running(bare, tmp_path, 80, 78)
+    if copy:  # what was left of it was sent under a new number too
+        off = core.queue_command("pi", {"adapters": {"b-cam": {"enabled": False}}}, bare.ago(minutes=77), "admin")
+        running(bare, tmp_path, 77, 76)
+        answered(bare, off)
+        running(bare, tmp_path, 75, 74)
+        seq = max(c["seq"] for c in core.commands())
+        assert seq > off and core.db.execute("SELECT published_at FROM node_commands WHERE seq=?", (seq,)).fetchone()[0]
+    core.fail_command("pi", seq, reason, bare.ago(minutes=70))
+
+    def told(since):
+        return [who for who, said in core.unanswered_changes("pi", bare.now, bare.ago(minutes=since))]
+    assert told(60) == ["second"] * (1 + copy)
+    assert told(0) == []  # a report made after it ran out
+    core.db.execute("UPDATE node_commands SET published_at=NULL WHERE seq=?", (seq,))
+    core.db.commit()
+    assert told(60) == ["second"] * copy  # never sent: not carried out
+
+
+@pytest.mark.parametrize("behind", [1, 24, 26, 28, 72])
+def test_a_change_is_waited_for_however_old_the_last_report_is(bare, tmp_path, behind):
+    """The node's clock may be behind, or newer reports still in its store: core cannot tell."""
+    core = bare.core
+    core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=70), "second")
+    running(bare, tmp_path, 70, 65)
+    since = bare.ago(minutes=30) - timedelta(hours=behind)
+    assert core.unanswered_changes("pi", bare.now, since)
+
+
+def test_a_change_made_while_the_node_empties_its_store_is_not_undone(bare, tmp_path):
+    """Every clock is right. The link was down for 60 hours; of what the node kept only the oldest part came before it
+    broke again. In between the node carried out a change: its report and its answer wait behind the rest."""
+    for hours in range(66, 60, -1):
+        both(bare, hours * 60)
+    for hours in range(60, 50, -1):
+        both(bare, hours * 60, arrived=65)
+    seq = bare.core.queue_command("pi", {"lines": {"a-cam": [GATE, SIDE]}}, bare.ago(minutes=64), "second")
+    running(bare, tmp_path, 64, 0)
+    assert bare.core.commands()[0]["state"] == "expired"
+    admin = bare.client("admin")
+    there = drawn(admin)
+    assert there["unknown"] == {"lines": "waiting"} and [x["name"] for x in there["lines"]] == ["Gate"]
+    push(admin, drawn_from({"lines": {"a-cam": [GATE, {**SIDE, "name": "Mine"}]}},
+                           {"lines": stamp_of("lines", [GATE])}), 409)
+    answered(bare, seq, "rejected")  # as a node does whose clock really is far behind
+    assert drawn(admin)["unknown"] == {}
+
+
 def test_what_a_later_change_did_to_a_camera_settles_the_older_ones(bare, tmp_path):
     core = bare.core
     core.queue_command("pi", {"lines": {"a-cam": [SIDE]}, "zones": {"a-cam": [YARD]}}, bare.ago(minutes=80), "second")

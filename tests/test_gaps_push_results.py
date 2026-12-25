@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from signalweave_core import CoreService
-from signalweave_core.service import Unrevertable, sort_key
+from signalweave_core.service import STOP_ACTOR, Unrevertable, sort_key
 from signalweave_events import format_ts
 from test_push_results import OFF, ON, answer, push, t
 
@@ -125,3 +125,26 @@ def test_a_revert_that_cannot_run_says_why_before_anything_is_queued(core):
         core.revert_command("n1", waiting, t(30), "bob")
     assert err.value.code == "not_applied"
     assert [c["seq"] for c in core.commands()] == [waiting, bare]  # nothing new
+
+
+def test_a_stop_that_core_sent_by_itself_is_not_said_to_have_replaced_something_unknown(core):
+    core.queue_command("n1", {"adapters": {"cam": {"enabled": False}}}, t(0), STOP_ACTOR)
+    core.queue_command("n1", {"adapters": {"gps": {"enabled": False}}}, t(1), "ann")
+    said = {c["actor"]: (c["no_previous"], c["revertable"]) for c in core.commands()}
+    assert said == {STOP_ACTOR: (False, False), "ann": (True, False)}
+
+
+def test_the_history_says_of_each_command_which_when_and_why(core):
+    seq = push(core, "n1", when=0)
+    core.db.execute("UPDATE node_commands SET state='rejected', reason='unsupported'")
+    row = core.commands()[0]
+    assert {k: row[k] for k in ("seq", "node_id", "issued", "state", "reason", "result")} == {
+        "seq": seq, "node_id": "n1", "issued": sort_key(format_ts(t(0))), "state": "rejected",
+        "reason": "unsupported", "result": "refused"}
+    core.db.execute("UPDATE node_commands SET state='expired', reason='replaced'")
+    row = core.commands()[0]
+    assert (row["result"], row["reason"]) == ("replaced", None)  # it is no reason of the node's
+    for n in range(50):
+        core.db.execute("INSERT INTO node_commands SELECT seq+?, node_id, settings, issued, expires, actor, state, "
+                        "reason, published_at FROM node_commands WHERE seq=?", (n + 1, seq))
+    assert len(core.commands()) == 50 and len(core.commands(51)) == 51

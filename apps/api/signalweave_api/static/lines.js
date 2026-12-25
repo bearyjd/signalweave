@@ -28,7 +28,7 @@ function inTowards(points, W, H) {
   const up = y > near ? "bottom" : y < -near ? "top" : "", side = x > near ? "right" : x < -near ? "left" : "";
   return `the ${[up, side].filter(Boolean).join(" ")}`;
 }
-const sayLine = (line, W, H) => `${line.line}: in is towards ${inTowards(line.points, W, H)} of the picture`;
+const sayLine = (line, W, H) => `${line.line}${line.uncertain ? " (not certain)" : ""}: in is towards ${inTowards(line.points, W, H)} of the picture`;
 const sayPlace = ([x, y]) => `${Math.round(x * 100)}% from the left, ${Math.round(y * 100)}% from the top`;
 
 const turnedRound = ([a, b]) => [b, a];
@@ -196,10 +196,11 @@ function layTexts(drawn, labels, W, H) {
   });
   return { arrows: taken.map((m) => m?.arrow ?? null), words: taken.map((m, i) => [m?.at ?? null, outs[i]]), zones, names };
 }
-// What stands below the map of the lines that have no arrow on it. It says in words what the arrow would show.
-function sayNoRoom(lines, W, H) {
+// What stands below the map of the lines that have no arrow on it. It says in words what the arrow would show. `all`: every
+// line on the map, because two of them can have one name while only one has no arrow.
+function sayNoRoom(lines, all, W, H) {
   if (!lines.length) return "";
-  const twice = (l) => lines.filter((o) => o.line === l.line).length > 1 && l.node_id;
+  const twice = (l) => all.filter((o) => o.line === l.line).length > 1 && l.node_id;
   return `${lines.length > 1 ? "These lines have" : "This line has"} no arrow on the map, because other lines or the edge of the picture are too close. ${
     lines.map((l) => `${sayLine(twice(l) ? { ...l, line: `${l.line} (${l.node_id}/${l.sensor_id})` } : l, W, H)}.`).join(" ")}`;
 }
