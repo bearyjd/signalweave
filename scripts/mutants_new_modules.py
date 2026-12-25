@@ -447,15 +447,10 @@ EQUIVALENT: dict[str, str] = {
     "alertrules:AlertRules._fast:const:19#1":
         "7 days ago to the second: it matters only for a record of that very second",
     "alertrules:<module>:const:15#2":
-        "how far back `cameras_now` looks: it takes only the word for the last moment, which does not depend on it",
+        "how far back `cameras_now` looks, and only the word for the last moment is used. A minute more changes that "
+        "for a viewer after the retention was changed with a clock that was a day ahead, and neither is more right",
     "alertrules:AlertRules.problems_stored:const:16#1":
         "a longer fingerprint: it is only compared with others that were made the same way",
-    "alertrules:AlertRules._note_quiet:const:2#1":
-        "old quiet hours are kept a day longer: a message looks back two days (and 24 seconds) at the most",
-    "alertrules:AlertRules._note_quiet:cmp:wall - parse_ts(s[0]) < timedelta(hours=2 * LATE_H)#1":
-        "quiet hours that ended two days ago to the microsecond",
-    "alertrules:AlertRules._note_quiet:const:49#1":
-        "one more is kept: the limit only bounds the row, and is above what anybody changes in two days",
     "problems:_Spans.__init__:cmp:s < e#1":
         "a span without length adds nothing",
     "problems:_Spans.overlap:cmp:a < b#1":

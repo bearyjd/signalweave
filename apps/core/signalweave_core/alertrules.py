@@ -273,13 +273,14 @@ class AlertRules:
                 self.db.execute(self.core.storage.upsert_setting_sql, (key, json.dumps(held, sort_keys=True)))
 
     def _note_quiet(self, quiet: list[int] | None, wall: datetime) -> None:
-        """What was in quiet hours is not sent because they are changed: delivery keeps which held until when."""
+        """What was in quiet hours is not sent because they are changed: delivery keeps which held until when. The
+        latest 50 changes, however old: a message looks back two days and some seconds, and `wall` may be days ahead
+        and be put right later, so an age taken from it is no reason to forget one."""
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (DELIVERY_KEY,)).fetchone()
         if row is None:
             return
         held = json.loads(row[0])
-        kept = [s for s in held.get("quiet", []) if wall - parse_ts(s[0]) < timedelta(hours=2 * LATE_H)][-49:]
-        held["quiet"] = [*kept, [format_ts(wall), quiet]]
+        held["quiet"] = [*held.get("quiet", [])[-49:], [format_ts(wall), quiet]]
         self.db.execute(self.core.storage.upsert_setting_sql, (DELIVERY_KEY, json.dumps(held, sort_keys=True)))
 
     def set_quiet(self, value: Any, wall: datetime, actor: str) -> None:
