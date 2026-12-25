@@ -370,6 +370,12 @@ def gone(pid):
     return False
 
 
+def test_what_a_program_that_failed_leaves_running_is_ended(tmp_path):
+    pid = tmp_path / "pid"
+    script = f"sleep 20 <&- >/dev/null 2>&1 & echo $! > {pid}; exit 3"
+    assert si.Host().feed(["sh", "-c", script], lambda f: None) == (3, "") and gone(int(pid.read_text()))
+
+
 @pytest.mark.parametrize("why", ["limit", "ctrl_c"])
 def test_a_second_process_is_ended_when_the_first_is_gone(tmp_path, why):
     """It holds the input and reads nothing, so that the writing never ends by itself."""
@@ -414,17 +420,15 @@ def test_ctrl_c_is_not_told_as_a_program_that_cannot_start(monkeypatch):
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
-def test_an_interrupt_ends_the_podman_that_saves(tmp_path, monkeypatch):
+@pytest.mark.parametrize("moment", ["copying", "after"])
+def test_an_interrupt_ends_the_podman_that_saves(tmp_path, monkeypatch, moment):
+    """Also when it has closed its output and does not come to an end."""
     pid = tmp_path / "pid"
-    (tmp_path / "podman").write_text(f"#!/bin/sh\necho $$ > {pid}\nexec sleep 20\n")
+    close = "exec >&-; " if moment == "after" else ""
+    (tmp_path / "podman").write_text(f"#!/bin/sh\necho $$ > {pid}\n{close}exec sleep 20\n")
     (tmp_path / "podman").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-
-    def interrupted(*_):
-        while not pid.exists() or not pid.read_text():
-            time.sleep(0.01)
-        raise KeyboardInterrupt
-    monkeypatch.setattr(ob.shutil, "copyfileobj", interrupted)
+    threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
     before = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         ob.save("sha256:1", tmp_path / "image")
@@ -929,6 +933,46 @@ def test_the_same_bundle_again_brings_back_a_lost_image_on_a_server_in_use(new):
         h.argv.clear()
 
 
+def test_an_upgraded_server_gets_only_the_broker_back(new):
+    """The older server of the bundle must not come to the data that the newer one has changed."""
+    h, bundle = new
+    init(h, "--bundle", bundle.path)
+    h.volumes = ["signalweave_core-data"]
+    (_, server_id, server_name), (_, broker_id, broker) = bundle.loads()
+    si.set_env_value(h.tmp / "signalweave.env", "SW_IMAGE", "signalweave:kept-777777777777")
+    h.images["signalweave:kept-777777777777"] = "7" * 64
+    for name in (server_id, server_name, broker_id, broker):
+        del h.images[name]
+    code, text = init(h)
+    assert code == 1 and f"image {broker} is not on this machine" in text and "SW_IMAGE" not in text
+    assert "with --bundle and the same bundle" in text
+    h.argv.clear()
+    code, text = init(h, "--bundle", bundle.path)
+    assert code == 0, text
+    assert h.images[broker] == broker_id and server_name not in h.images and server_id not in h.images
+    assert sum("load" in c for c in h.changes()) == 1
+    assert settings(h)["SW_IMAGE"] == "signalweave:kept-777777777777" and settings(h)["SW_BROKER_IMAGE"] == broker
+    assert settings(h)["SW_PULL"] == "never"
+    # with its own image lost too, or with another broker, the bundle is not for it
+    before = dict(h.images)
+    for key, value in (("SW_IMAGE", "signalweave:1.4-nogit"), ("SW_BROKER_IMAGE", "mine:2"), ("SW_PULL", None)):
+        kept = (h.tmp / "signalweave.env").read_text()
+        si.set_env_value(h.tmp / "signalweave.env", key, value)
+        code, text = init(h, "--bundle", bundle.path)
+        assert code == 1 and "there is a server with data" in text and h.images == before
+        (h.tmp / "signalweave.env").write_text(kept)
+
+
+def test_a_load_that_did_not_end_well_is_not_told_as_done(new, monkeypatch):
+    h, bundle = new
+    feed = h.feed
+    with monkeypatch.context() as m:
+        m.setattr(h, "feed", lambda *a, **k: (feed(*a, **k), (-9, ""))[1])
+        code, text = init(h, "--bundle", bundle.path)
+    assert code == 1 and "podman was ended by signal 9" in text and not (h.tmp / "signalweave.env").exists()
+    assert init(h, "--bundle", bundle.path)[0] == 0
+
+
 def test_a_settings_file_from_before_gets_the_lines(new):
     h, bundle = new
     assert init(h, "--no-start", "--api-port", "9443")[0] == 0
@@ -1245,7 +1289,9 @@ def test_a_lost_image_that_is_not_of_the_bundle_has_a_way_out(new, way):
     si.set_env_value(path, "SW_IMAGE", "mine:1")
     code, text = init(h)
     assert code == 1 and "mine:1 is not on this machine" in text
-    assert "SW_IMAGE=localhost/signalweave:VERSION" in text and "take the line SW_IMAGE out" in text
+    assert "do not write the bundle's image into" in text and "Get mine:1 back" in text
+    assert "take the line SW_IMAGE out and use --online" in text
+    assert init(h, "--bundle", bundle.path)[0] == 1 and settings(h)["SW_IMAGE"] == "mine:1"
     si.set_env_value(path, "SW_IMAGE", name if way == "--bundle" else None)
     assert bundle.path.name == f"signalweave-{name.partition(':')[2]}"
     code, text = init(h, *([way, bundle.path] if way == "--bundle" else [way]))

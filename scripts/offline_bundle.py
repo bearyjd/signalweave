@@ -357,8 +357,13 @@ def save(ident: str, dest: Path) -> None:
             ["podman", "save", "--format", "docker-archive", ident], stdout=subprocess.PIPE) as podman:
         try:
             shutil.copyfileobj(podman.stdout, out)
+            podman.wait()
         except BaseException:
-            podman.terminate()  # not a kill: podman hands this on to its second self
+            podman.terminate()  # not a kill at first: podman hands this on to its second self
+            try:
+                podman.wait(5)
+            except BaseException:
+                podman.kill()
             raise
     if podman.returncode:
         raise ValueError("podman could not save an image: see above")

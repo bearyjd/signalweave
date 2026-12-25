@@ -565,7 +565,7 @@ runs, you can delete those of your user.
 
 **From then on nothing is downloaded without being asked.** `signalweave.env` has the line `SW_PULL=never`. What would download stops before it changes
 anything and says so: an update that has to build an image, a restore whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.
-If podman lost an image, for example after `podman system prune`, run the setup again with the same bundle. The folder
+If podman lost an image, for example after `podman system prune`, run the setup again with the same bundle. A server that was upgraded since keeps its own image and gets only the broker's from there. The folder
 has to stay on the bundle's version for that. In any case it has to fit what the server runs: if you updated it and a start now says that the broker's image is not the one that this folder names, go
 back with the `git checkout` that the message gives.
 

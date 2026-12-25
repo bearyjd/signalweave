@@ -308,7 +308,7 @@ class Config:
     @property
     def pins(self) -> dict[str, str]:
         """The settings of a server from this bundle: its images, and that nothing is downloaded."""
-        return dict(zip((IMAGE_KEY, BROKER_KEY), (name for *_, name in self.load), strict=True),
+        return dict(zip((IMAGE_KEY, BROKER_KEY)[-len(self.load):], (name for *_, name in self.load), strict=True),
                     **{PULL_KEY: "never"}) if self.load else {}
 
 
@@ -378,8 +378,9 @@ class Host:
                     with contextlib.suppress(BrokenPipeError):  # it ended early, and says why
                         write(process.stdin)
                         process.stdin.close()
-                    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
-                    over = not expired  # what it leaves running then, such as podman's own helper, is meant to stay
+                    how = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+                    # what it leaves running after a success, such as podman's own helper, is meant to stay
+                    over = not expired and (how.si_code, how.si_status) == (os.CLD_EXITED, 0)
                 finally:
                     end()
                     late.cancel()
@@ -768,7 +769,11 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
     # the same bundle again completes what was cut off, also on a server that runs
     if any(kept.get(k) != v for k, v in wanted.items()) and (
             kept.get(IMAGE_KEY) or in_use(host, "podman", cfg.project)):
-        return Result("bundle", "fail", case="in_use")
+        # a server that was upgraded since gets the broker's image back, and keeps its own: never an older server
+        if any(kept.get(k) != v for k, v in wanted.items() if k != IMAGE_KEY) or not kept.get(IMAGE_KEY) or (
+                startable(host, "podman", kept[IMAGE_KEY])[0] != "fits"):
+            return Result("bundle", "fail", case="in_use")
+        load = load[1:]
     if taken := [name for _, ident, name in load if here[name] not in (None, ident)]:
         return Result("bundle", "fail", ", ".join(taken), case="name_taken")
     if any(here[ident] is None for _, ident, _ in load):
@@ -1372,7 +1377,7 @@ def load_images(host: Host, cfg: Config, out) -> bool:
             if image_id(host, "podman", ident) != ident:
                 out.write(f"  loading {path.name}...\n")
                 got = host.feed(["podman", "load", "-q"], functools.partial(offline_bundle.copy_image, path, ident))
-                if image_id(host, "podman", ident) != ident:
+                if not got or got[0] or image_id(host, "podman", ident) != ident:
                     said = [line.strip() for line in got[1].splitlines() if line.strip()] if got else []
                     # podman tries every format that it knows, and complains about each
                     said = [line for line in said if "docker-archive:" in line][:1] or said[-1:]
@@ -1404,10 +1409,12 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
     if state == "unclear":
         return (f"  {why}; {outcome}, and nothing was built. See what {engine} image ls says, and repair that. Then "
                 "run this again.\n"), False
-    # an image that somebody chose since is not in the bundle, and the settings that name it are in the way of both
-    chosen = (f" Is {image} not the image of that bundle? Then first change {cfg.env_path}: for --bundle write "
-              "SW_IMAGE=localhost/signalweave:VERSION, with the version in the name of the bundle's folder; for "
-              "--online take the line SW_IMAGE out.")
+    # an image that somebody chose since, or that an upgrade brought, is not in the bundle
+    chosen = "" if state == "fits" else (
+        f" Is {image} not the image of that bundle? Then the server was upgraded since, and an older one must not get "
+        f"its data: do not write the bundle's image into {cfg.env_path}. Get {image} back (podman load, from a copy); "
+        "or, with internet, put this folder on the version that the server ran, take the line SW_IMAGE out and use "
+        "--online.")
     if state == "other" and bundled or state == "gone" and never:
         faults.append(why)
     if faults:
