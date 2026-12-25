@@ -848,7 +848,11 @@ EQUIVALENT: dict[str, str] = {
     "offline_init:fetch_image:const:1800#1": "a slightly longer wait for podman",
     "offline_init:Host.feed:const:1800#1": "a slightly longer wait for podman",
     "offline_init:load_images:ret:return False#1": "None counts as no for the only caller",
-    "offline_bundle:not_for_the_image:const:3#2": "a cache is told by the end of the path, not by its first letter",
+    "offline_bundle:export:swap:path.chmod(493 if mode == b'100755' else 420)#1":
+        "the mode of a file and the end of a line in memory have nothing to do with each other",
+    "offline_bundle:build:const:3600#1": "a slightly longer wait for the build",
+    "offline_bundle:build:const:2000#1": "one more character of what podman said",
+    "offline_init:Host.feed:swap:late.cancel()#1": "the program and its clock are ended in either order",
     "offline_bundle:save:const:0#1": "any fixed date gives the same file each time",
     "offline_bundle:server_parts:const:600#1": "a slightly longer wait for git",
     "offline_bundle:server_parts:swap:save(server, dest / SERVER)#1": "two files that do not depend on each other",

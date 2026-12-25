@@ -538,7 +538,7 @@ from its own system. They are not in the bundle.
 python3 scripts/offline_bundle.py make
 ```
 
-It also builds the server's image, downloads the broker's, and adds the source with its history. It is then about 155 MB, and has what the Pis need too.
+It also builds the server's image from the committed files, downloads the broker's, and adds the source with its history. It is then about 155 MB, and has what the Pis need too.
 
 **2. Carry it, and compare the fingerprint** as for a Pi, before anything else. Here everything hangs on it: the programs that check the bundle
 come out of it. If the fingerprint is another one, or you have none to compare with, do not go on. `START.txt` in it has these steps too.
@@ -558,6 +558,8 @@ python3 scripts/signalweave_init.py --node porch --timezone Europe/Berlin --bund
 
 Every problem is named before anything is changed. Without a router add `--bind` with this computer's address
 ([why](#a-network-without-internet-or-router)). After a cut, repeat the command. Then install the Pis with `--bundle`, as above.
+If it was cut off while it loaded an image, also with Ctrl-C, podman can leave large files in `/var/tmp` (`container_images_*`, `podman*`). If no podman command
+runs, you can delete those of your user.
 
 **From then on nothing is downloaded without being asked.** `signalweave.env` has the line `SW_PULL=never`. What would download stops before it changes
 anything and says so: an update that has to build an image, a restore whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.

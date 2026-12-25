@@ -33,6 +33,7 @@ The camera frame-rate probe is a quick check of 10 seconds, NOT a benchmark: it 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import ipaddress
 import json
@@ -41,10 +42,12 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -335,18 +338,28 @@ class Host:
         return done.returncode, (done.stdout or "") + (done.stderr or "")
 
     def feed(self, cmd: list[str], write, timeout: float = 1800) -> tuple[int, str] | None:
-        """Run a command as `run` does, with what `write` puts into its standard input. Only for one that says little
-        before it has read that: nobody reads what it says until then."""
+        """Run a command as `run` does, with what `write` puts into its standard input. It does not outlive this: podman
+        runs itself a second time, so its whole process group, which is made here, is ended."""
+        def end() -> None:
+            if process.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
         try:
-            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  env=command_env(None)) as process:
-                (late := threading.Timer(timeout, process.kill)).start()
+            with (tempfile.TemporaryFile() as said,  # a pipe that nobody reads yet would stop it
+                  subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=said, stderr=subprocess.STDOUT,
+                                   env=command_env(None), start_new_session=True) as process):
+                late = threading.Timer(timeout, end)
+                late.start()
                 try:
-                    write(process.stdin)
-                    said, _ = process.communicate()
+                    with contextlib.suppress(BrokenPipeError):  # it ended early, and says why
+                        write(process.stdin)
+                        process.stdin.close()
+                    process.wait()
                 finally:
                     late.cancel()
-            return process.returncode, said.decode(errors="replace")
+                    end()
+                said.seek(0)
+                return process.returncode, said.read().decode(errors="replace")
         except OSError:
             return None
 
@@ -1328,8 +1341,10 @@ def load_images(host: Host, cfg: Config, out) -> bool:
                     said = [line.strip() for line in got[1].splitlines() if line.strip()] if got else []
                     # podman tries every format that it knows, and complains about each
                     said = [line for line in said if "docker-archive:" in line][:1] or said[-1:]
+                    ended = ("podman could not be started" if not got else f"podman was ended by signal {-got[0]}"
+                             if got[0] < 0 else f"podman ended with status {got[0]}")
                     raise ValueError(f"{path.name} could not be loaded, or holds another image than it did when it was "
-                                     f"checked{''.join(f' ({s})' for s in said)}.")
+                                     f"checked ({': '.join([ended, *said])}).")
             if image_id(host, "podman", name) is None:  # taken by another one since the check: it keeps its name
                 host.run(["podman", "tag", ident, name])
             if image_id(host, "podman", name) != ident:
@@ -1511,9 +1526,12 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if cfg.retention and (not start or not eng):
         out.write("  retention days:           not applied (the stack is not started); run this again once it runs\n")
     if not start or not eng:
-        out.write("\nNot started (--no-start). Start it with the compose command in docs/DEPLOYMENT.md, then run this "
-                  "again "
-                  "to make the first admin account.\n")
+        out.write("\nNot started (--no-start). " + (
+            "To start it, run this again without --no-start: that downloads nothing, and makes the first admin "
+            "account.\n"
+            if env.get(PULL_KEY) == "never" else
+            "Start it with the compose command in docs/DEPLOYMENT.md, then run this again to make the first admin "
+            "account.\n"))
         return 0
 
     image = image_of(env)

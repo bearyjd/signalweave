@@ -77,7 +77,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   machine has it; else it takes the one towards the default route; without a route the one in the file if this machine has it, then `--host`.
   A setup profile does not hold the address. Closed networks: [INSTALL.md](INSTALL.md#a-network-without-internet-or-router).
 - The compose project is
-  `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`.
+  `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
   Without a route: only the script, in a network namespace that has nothing but loopback (`bwrap`). Not run: Docker, arm64, a real network without a
@@ -185,6 +185,8 @@ itself wrong (an unknown option, a port out of range) ends with status 2 and a m
 
 ## Manual setup (reference)
 What `signalweave_init.py` does, step by step. Use it to understand or repair an install.
+**Not for a server that was installed from a bundle** (`SW_PULL=never` in `signalweave.env`): the commands here build or download what is
+missing. Start such a server with `python3 scripts/signalweave_init.py`; after `--bundle ... --no-start` too.
 
 ### Single host
 
@@ -1168,7 +1170,7 @@ applies only while it is running; the unit that podman ships for boot, `podman-r
 policy `always` (checked in podman 5.7.0's unit file and with the same filter; the reboot itself was not tried).
 
 1. Sign in as the user who owns the containers.
-2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d` in the source tree (or run
+2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build` in the source tree (or run
    `python3 scripts/signalweave_init.py` again). With an edge in the same stack write
    `--profile full`, or the edge stays off. Give your own name after `-p` if the install has another. Do not leave it out: in a
    directory that is not called `signalweave` compose would make a second, empty server.
@@ -1185,7 +1187,7 @@ Description=SignalWeave server
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/path/to/signalweave
-ExecStart=/usr/bin/podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d
+ExecStart=/usr/bin/podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build
 [Install]
 WantedBy=default.target
 ```

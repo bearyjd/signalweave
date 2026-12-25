@@ -2224,7 +2224,10 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
 **Decision.**
 1. *The same folder*, with `source.bundle` (git, with the history), `server-amd64.tar.gz` and `broker-amd64.tar.gz`. All three or none.
 2. *The image id says what an image is.* `infrastructure/docker/broker-images.txt` has the broker's id beside the pinned digest, and CI asks for it. The server image has the id in
-   `bundle.json` and says itself that it is of the bundle's version.
+   `bundle.json` and says itself that it is of the bundle's version. `make` builds it anew from the files of the commit as git keeps them (`export`), not from the working tree, so that nothing that is
+   hidden, ignored or changed there gets into it, and neither attributes nor filters of git count. It is not `git archive`, which obeys those. An image that has the name of this version already is not
+   used, because it can come from a working tree, and not replaced: the new one stays without a name on the maker's computer. podman's build cache can still supply a step, if the instruction and the
+   files copied are the same. That is what `make` does, not what a receiver can check: for whoever gets the bundle, that the image comes from that source is the word of its maker.
 3. *Archives without names.* A load with a name takes that name away from an image of the machine. So the images are saved without one, and each image gets its name only after its id was compared. podman
    never gets an archive of the bundle: it reads some of them in another way than Python does (four ways seen with podman 5.7.0, each of which moved a name), and a check of the file could only close
    the ways that are known. `copy_image` takes out what counts, the configuration (its hash is the id) and the layers (their hashes are in it), and writes a new archive with only these, plain headers
@@ -2251,6 +2254,6 @@ the pin names. *Going online by itself when an image is missing:* that is the si
 **Limits.** amd64 and podman only; no arm64 broker id is recorded. No update or restore from a bundle yet. For a first install the source that checks the bundle comes out of the bundle, so everything
 hangs on the fingerprint. `source.bundle` is
 the history of the source, with the names and addresses of those who committed: what ADR-0039 says, that a bundle tells nothing about who made it, holds for the rest of it. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
-settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed.
+settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed. Ctrl-C ends it in the same way.
 
 **Cost of reversing.** Low for servers with internet: the compose file has two variables more. A server from a bundle goes back with `--online`.

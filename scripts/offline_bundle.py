@@ -360,38 +360,61 @@ def save(ident: str, dest: Path) -> None:
         raise ValueError("podman could not save an image: see above")
 
 
-COPIED = ("packages", "apps", "adapters", "simulations", "scripts/core_snapshot.py", "infrastructure/docker")
-CACHE = re.compile(r"(.*/)?(__pycache__|\.pytest_cache|\.ruff_cache)/")
+def export(root: Path, commit: str, dest: Path) -> None:
+    """The files of the commit, as git keeps them, into the new folder `dest`. Nothing in the working tree counts, nor
+    what git is told to ignore, to leave out of an archive or to change on the way out."""
+    git = ["git", "-C", str(root), "--no-replace-objects"]
+    listed = subprocess.run([*git, "ls-tree", "-r", "-z", commit], capture_output=True)
+    lines = [line.split(b"\t", 1) for line in listed.stdout.split(b"\0") if line]
+    files = [(*about.split(), name) for about, name in lines]
+    if listed.returncode or not files:
+        raise ValueError("git did not say which files the commit has")
+    if odd := [os.fsdecode(name) for mode, _, _, name in files if mode not in (b"100644", b"100755")]:
+        raise Faults("These are no plain files, and no image is built with them:", odd)
+    held = subprocess.run([*git, "cat-file", "--batch"], input=b"".join(ident + b"\n" for _, _, ident, _ in files),
+                          capture_output=True)
+    old, data = os.umask(0o022), io.BytesIO(held.stdout)
+    try:
+        for mode, kind, ident, name in files:
+            said = data.readline().split()  # its id, its kind and its size
+            if held.returncode or said[:2] != [ident, kind]:
+                raise ValueError("git did not give the files of the commit")
+            path = dest / os.fsdecode(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data.read(int(said[2])))
+            path.chmod(0o755 if mode == b"100755" else 0o644)
+            data.read(1)  # the end of its line
+    finally:
+        os.umask(old)
 
 
-def not_for_the_image(host: signalweave_init.Host, root: Path) -> list[str]:
-    """What git ignores and the image could take in all the same: a password or a key would travel in it. .dockerignore
-    leaves out what .gitignore names; other lists of git (.git/info/exclude, a person's own) it does not know."""
-    said = host.run(["git", "-C", str(root), "status", "--porcelain", "--ignored", "--", *COPIED])
-    if not said or said[0]:
-        raise ValueError("git did not say which files it ignores")
-    return [line[3:] for line in said[1].splitlines() if not CACHE.fullmatch(line[3:])]
+def build(host: signalweave_init.Host, root: Path, commit: str, version: str) -> str:
+    """The id of a server image that was built from the commit now. It gets no name: an image that has the name of this
+    version already can come from a working tree, so it is neither used nor replaced."""
+    with tempfile.TemporaryDirectory() as tmp:
+        source, ident = Path(tmp) / "source", Path(tmp) / "id"
+        export(root, commit, source)
+        done = host.run(["podman", "build", "--iidfile", str(ident), "--build-arg", f"SW_VERSION={version}", "-f",
+                         "infrastructure/docker/Dockerfile.python", "."], timeout=3600, cwd=source)
+        if not done or done[0]:
+            raise ValueError("the server's image could not be built:\n" + (done[1][-2000:].strip() if done else ""))
+        built = ident.read_text().strip().removeprefix("sha256:")
+    if signalweave_init.image_version(host, "podman", built, sure=True) != version:
+        raise ValueError("the server's image that was built does not carry the version of this source")
+    return built
 
 
-def server_parts(host: signalweave_init.Host, root: Path, dest: Path) -> dict[str, str]:
-    """The source with its history, the server image, built as an upgrade builds it, and the pinned broker."""
-    import server_upkeep  # it is not needed for anything else here
+def server_parts(host: signalweave_init.Host, root: Path, dest: Path, commit: str, version: str) -> dict[str, str]:
+    """The source with its history, the server image, built from that commit, and the pinned broker."""
     done = host.run(["git", "-C", str(root), "bundle", "create", str(dest / SOURCE), "HEAD"], timeout=600)
     if not done or done[0]:
         raise ValueError("git could not write the source")
-    try:
-        name = server_upkeep.Upkeep(server_upkeep.Host(), sys.stderr, project=signalweave_init.PROJECT,
-                                    env_file=root / "signalweave.env", root=root).build()
-    except server_upkeep.Stop as exc:
-        raise ValueError(str(exc)) from None
+    server = build(host, root, commit, version)
     pinned, broker = signalweave_init.broker_pin(root)
     if not signalweave_init.fetch_image(host, "podman", pinned):
         raise ValueError(f"the broker image could not be downloaded: podman pull {pinned}")
     if signalweave_init.image_id(host, "podman", pinned) != broker:
         raise ValueError("the broker image is not the one whose id is in infrastructure/docker/broker-images.txt")
-    server = signalweave_init.image_id(host, "podman", name)
-    if not server:
-        raise ValueError(f"the server image {name} is gone again")
     save(server, dest / SERVER)
     save(broker, dest / BROKER)
     return {"architecture": "amd64", "image": server, "broker": broker}
@@ -453,6 +476,7 @@ def make(args: argparse.Namespace, root: Path) -> Bundle:
     head = host.run(["git", "-C", str(root), "rev-parse", "HEAD"])
     changes = host.run(["git", "-C", str(root), "status", "--porcelain"])
     version, commit = signalweave_init.source_version(host, root), head[1].strip() if head else ""
+    # the image is built from the commit, but the packages, the broker and the programs that run now are of this folder
     if changes == (0, ""):  # what git was told not to look at, it does not say, and the version neither
         changes = (0, "\n".join(signalweave_init.changed_files(host, root)))
     if not VERSION.fullmatch(version) or not changes or changes != (0, ""):
@@ -465,9 +489,6 @@ def make(args: argparse.Namespace, root: Path) -> Bundle:
         if host.run(["git", "-C", str(root), "rev-parse", "--is-shallow-repository"]) != (0, "false\n"):
             raise ValueError("this folder has only a part of the history, and nobody could clone from that. "
                              "Get the rest: git fetch --unshallow")
-        if extra := not_for_the_image(host, root):
-            raise Faults("These files are ignored by git, and could get into the server's image with what is in them. "
-                         "Move them out of this folder, or make the bundle from a fresh clone:", extra)
     out = args.out.absolute()
     name, camera = f"signalweave-{version}", not args.no_camera
     final, dest = out / name, out / f"{name}.unfinished"
@@ -482,7 +503,7 @@ def make(args: argparse.Namespace, root: Path) -> Bundle:
           + " And what the server's image is built from." * (not args.nodes_only), file=sys.stderr)
     (dest / "wheels").mkdir(parents=True)
     try:
-        server = {} if args.nodes_only else {"server": server_parts(host, root, dest)}
+        server = {} if args.nodes_only else {"server": server_parts(host, root, dest, commit, version)}
         with tempfile.TemporaryDirectory() as tmp:
             venv.create(Path(tmp) / "venv", with_pip=True)
             for machine, python, vision in nodes:

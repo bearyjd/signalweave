@@ -8,6 +8,8 @@ import os
 import signal
 import sys
 import tarfile
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -66,13 +68,14 @@ for last; do :; done
 echo "$*" >> "$d/said"
 case "$1 $2" in
 "image inspect")
-  case "$last" in signalweave:*) f=server;; *@sha256:*) f=broker;; *) exit 125;; esac
+  case "$last" in *@sha256:*) f=broker;; "$(cat "$d/server.id")") f=server;; *) exit 125;; esac
   [ -e "$d/$f.here" ] || exit 125
-  case "$*" in *.Id*) cat "$d/$f.id";; *) echo "[\\"SW_VERSION=${last#signalweave:}\\"]";; esac;;
+  case "$*" in *.Id*) cat "$d/$f.id";; *) echo "[\\"$(cat "$d/version")\\"]";; esac;;
 "image exists")
-  case "$last" in signalweave:*) f=server;; *) f=broker;; esac
-  [ -e "$d/$f.here" ] || exit 1;;
-build*) : > "$d/server.here";;
+  [ -e "$d/broker.here" ] || exit 1;;
+"build --iidfile")
+  echo STEP 1; : > "$d/server.here"; echo "$5" > "$d/version"; echo "sha256:$(cat "$d/server.id")" > "$3"
+  rm -rf "$d/context"; cp -a . "$d/context";;
 pull*) : > "$d/broker.here";;
 save*) for f in server broker; do [ "$(cat "$d/$f.id")" = "$last" ] && exec cat "$d/$f.tar"; done; exit 125;;
 esac
@@ -156,7 +159,9 @@ def test_a_server_bundle_needs_the_right_machine_and_all_history(maker, tmp_path
 @pytest.mark.parametrize(("change", "text"), [
     (lambda t: (t / "podman").write_text(PODMAN.replace("pull*)", "pull*) exit 1;; x)")), "could not be downloaded"),
     (lambda t: (t / "broker.id").write_text("e" * 64), "not the one whose id is in"),
-    (lambda t: (t / "podman").write_text(PODMAN.replace("build*)", "build*) exit 1;; x)")), "could not be built"),
+    (lambda t: (t / "podman").write_text(PODMAN.replace('"build --iidfile")', "build*) echo the reason; exit 1;; x)")),
+     "could not be built:\nthe reason"),
+    (lambda t: (t / "podman").write_text(PODMAN.replace('echo "$5"', "echo SW_VERSION=1")), "carry the version"),
     (lambda t: (t / "server.tar").write_bytes(archive(config("1.2-other"))), "not the image that"),
 ])
 def test_a_make_that_got_something_else_ends_without_a_bundle(maker, tmp_path, change, text):
@@ -172,7 +177,7 @@ def test_a_source_that_git_cannot_write(maker, tmp_path, monkeypatch):
         monkeypatch.setattr(si.Host, "run", lambda self, cmd, *a, answer=answer, **k:
                             answer if "create" in cmd else run(self, cmd, *a, **k))
         with pytest.raises(ValueError, match="could not write the source"):
-            ob.server_parts(si.Host(), maker, tmp_path)
+            ob.server_parts(si.Host(), maker, tmp_path, "HEAD", "1")
 
 
 def test_make_says_what_it_will_download(maker, tmp_path, capsys):
@@ -267,6 +272,36 @@ def test_what_a_program_is_fed_and_what_it_says(tmp_path):
     assert host.feed(["sh", "-c", "echo no >&2; exit 3"], lambda f: None) == (3, "no\n")
     assert host.feed([str(tmp_path / "gone")], lambda f: None) is None
     assert host.feed(["sleep", "20"], lambda f: None, timeout=0.2)[0] == -9
+    # it says much before it reads, or ends without having read
+    much = "head -c 300000 /dev/zero | tr '\\0' y; wc -c"
+    assert host.feed(["sh", "-c", much], lambda f: f.write(b"x" * 300_000), 20) == (0, "y" * 300_000 + "300000\n")
+    assert host.feed(["sh", "-c", "echo full; exit 7"], lambda f: [f.write(b"x" * 2**20) for _ in range(9)], 20) == (
+        7, "full\n")
+    # a program that does not read, and one that it started itself: both are ended, and so the writing
+    assert host.feed(["sh", "-c", "sleep 20; :"], lambda f: f.write(b"x" * 2**20), timeout=0.2)[0] == -9
+
+
+def test_an_interrupt_ends_what_is_fed(tmp_path):
+    """Only this program gets the signal. What it started, and what that started, does not run on."""
+    script = f"exec 0<&-; echo $$ > {tmp_path}/one; sleep 30 & echo $! > {tmp_path}/two; wait"
+
+    def write(f):
+        f.write(b"x")  # stays in the buffer
+        while not (tmp_path / "two").exists() or not (tmp_path / "two").read_text().strip():
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+    before = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        si.Host().feed(["sh", "-c", script], write)
+    assert time.monotonic() - before < 15 and not [t for t in threading.enumerate() if isinstance(t, threading.Timer)]
+    for name in ("one", "two"):
+        stat = Path("/proc") / (tmp_path / name).read_text().strip() / "stat"
+        for _ in range(100):
+            if not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(f"{name} still runs")
 
 
 @pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
@@ -280,21 +315,72 @@ def test_no_bundle_is_made_from_a_change_that_git_does_not_see(maker, tmp_path, 
     assert not (tmp_path / "out").exists()
 
 
-def test_nothing_that_git_ignores_gets_into_the_image(maker, tmp_path):
-    (maker / ".gitignore").write_text("*.env\n__pycache__/\n")
-    (maker / "apps/edge/__pycache__").mkdir(parents=True)
-    (maker / "apps/edge/a.py").write_text("")
+def test_the_image_is_built_from_the_files_of_the_commit(maker, tmp_path):
+    """Not from the working tree: what git ignores, does not show or would change on the way is not in it."""
+    (maker / "apps/edge").mkdir(parents=True)
+    (maker / "apps/edge/a.py").write_bytes(b"one\r\n$Format:%H$\n")
+    (maker / "apps/edge/run \u00e4").write_bytes(b"#!/bin/sh\n")
+    (maker / "apps/edge/run \u00e4").chmod(0o755)
+    (maker / "apps/edge/empty").write_bytes(b"")
+    (maker / "apps/edge/left out").write_bytes(b"x")
+    (maker / "apps/edge/a\ttab").write_bytes(b"x")
+    (maker / ".dockerignore").write_text("of the commit\n")
+    (maker / ".gitattributes").write_text("left* export-ignore\na.py export-subst\n")
     git(maker, "add", "-A")
-    git(maker, "commit", "-qm", "ignore")
-    (maker / "apps/edge/__pycache__/a.pyc").write_text("")
-    (maker / "signalweave.env").write_text("not copied")
-    assert ob.not_for_the_image(si.Host(), maker) == []
+    git(maker, "commit", "-qm", "files")
+    names = set(git(maker, "ls-files", "-z").split("\0")) - {""}
+    ours = config(si.source_version(si.Host(), maker))
+    (tmp_path / "tools/server.id").write_text(sha(ours))
+    (tmp_path / "tools/server.tar").write_bytes(archive(ours))
+    for key, value in (("status.showUntrackedFiles", "no"), ("core.autocrlf", "true")):
+        git(maker, "config", key, value)
+    (maker / ".git/info").mkdir(exist_ok=True)
+    (maker / ".git/info/exclude").write_text("*.env\n")
+    (maker / ".git/info/attributes").write_text("empty export-ignore\n")
     (maker / "apps/edge/node.env").write_text("password")
-    with pytest.raises(ValueError, match="apps/edge/node.env"):
-        make(tmp_path)
-    assert not (tmp_path / "out").exists()
-    with pytest.raises(ValueError, match="git did not say"):
-        ob.not_for_the_image(si.Host(), tmp_path)
+    (maker / "apps/edge/not shown.py").write_text("password")
+    old = os.umask(0o077)
+    try:
+        bundle = make(tmp_path)
+    finally:
+        assert os.umask(old) == 0o077
+    context = tmp_path / "tools/context"
+    found = {str(p.relative_to(context)): p for p in context.rglob("*") if p.is_file()}
+    assert "apps/edge/empty" in found and "apps/edge/left out" in found and "apps/edge/node.env" not in found
+    assert "apps/edge/not shown.py" not in found and names == set(found)
+    assert found["apps/edge/a.py"].read_bytes() == b"one\r\n$Format:%H$\n"
+    assert found[".dockerignore"].read_text() == "of the commit\n"
+    assert {n: p.stat().st_mode & 0o777 for n, p in found.items() if p.stat().st_mode & 0o777 != 0o644} == {
+        "apps/edge/run \u00e4": 0o755}
+    assert {p.stat().st_mode & 0o777 for p in context.rglob("*") if p.is_dir()} == {0o755}
+    said = (tmp_path / "tools/said").read_text()
+    [line] = [n for n in said.splitlines() if n.startswith("build")]
+    assert f"--build-arg SW_VERSION={bundle.version}" in line and " -t " not in line and "podman tag" not in said
+
+
+def test_a_commit_that_git_does_not_give_whole_builds_nothing(maker, tmp_path, monkeypatch):
+    head = git(maker, "rev-parse", "HEAD") or "HEAD"
+    with pytest.raises(ValueError, match="did not say which files"):
+        ob.export(maker, "0" * 40, tmp_path / "a")
+    real = ob.subprocess.run
+    with monkeypatch.context() as m, pytest.raises(ValueError, match="did not say which files"):
+        m.setattr(ob.subprocess, "run", lambda cmd, **k: SimpleNamespace(returncode=1, stdout=real(cmd, **k).stdout))
+        ob.export(maker, head.strip(), tmp_path / "a")
+    for change in (lambda got: SimpleNamespace(returncode=1, stdout=got.stdout),
+                   lambda got: SimpleNamespace(returncode=0, stdout=got.stdout[:0]),
+                   lambda got: SimpleNamespace(returncode=0, stdout=b"0" + got.stdout[1:] if got.stdout[:1] != b"0" else
+                                               b"1" + got.stdout[1:])):
+        monkeypatch.setattr(ob.subprocess, "run", lambda cmd, change=change, **k:
+                            change(real(cmd, **k)) if "cat-file" in cmd else real(cmd, **k))
+        with pytest.raises(ValueError, match="did not give the files"):
+            ob.export(maker, head.strip(), tmp_path / "b")
+    monkeypatch.setattr(ob.subprocess, "run", real)
+    (maker / "link").symlink_to("/etc/passwd")
+    git(maker, "add", "-A")
+    git(maker, "commit", "-qm", "link")
+    with pytest.raises(ValueError, match="no plain files(.|\n)*link"):
+        ob.export(maker, "HEAD", tmp_path / "c")
+    assert not (tmp_path / "c").exists()
 
 
 def test_the_image_leaves_out_what_git_ignores():
@@ -304,14 +390,6 @@ def test_the_image_leaves_out_what_git_ignores():
         assert name == "graft" or f"**/{name}" in lines, name
         if name not in ("graft", "__pycache__"):
             assert lines.index(f"**/{name}") > max(n for n, line in enumerate(lines) if line == "!apps")
-
-
-def test_a_server_image_that_goes_away_while_the_bundle_is_made(maker, tmp_path, monkeypatch):
-    real = si.image_id
-    monkeypatch.setattr(ob.signalweave_init, "image_id", lambda host, engine, name: 
-                        None if name.startswith("signalweave:") else real(host, engine, name))
-    with pytest.raises(ValueError, match="is gone again"):
-        ob.server_parts(si.Host(), maker, tmp_path)
 
 
 def test_make_looks_for_pip_first(maker, tmp_path, monkeypatch):
@@ -596,13 +674,40 @@ def test_an_archive_that_gives_another_image_ends_before_secrets_and_settings(ne
         assert code == 1 and f"{path.name} could not be loaded, or holds another" in text
         assert not (h.tmp / "secrets").exists() and not (h.tmp / "signalweave.env").exists()
         h.holds[ident] = ident
-    assert "(Error: broken pipe)" in text and "a first line" not in text
+    assert "(podman ended with status 125: Error: broken pipe)" in text and "a first line" not in text
     h.holds, holds = {}, h.holds
     h.says = ("Error: x\n * oci-archive: no\n * docker-archive: unexpected EOF\n * docker-archive: again\n"
               " * dir: not a directory\n")
-    assert "(* docker-archive: unexpected EOF). No" in init(h, "--bundle", bundle.path)[1]
+    assert "(podman ended with status 125: * docker-archive: unexpected EOF). No" in init(h, "--bundle", bundle.path)[1]
     h.holds = holds
     assert init(h, "--bundle", bundle.path)[0] == 0
+
+
+@pytest.mark.parametrize(("got", "text"), [
+    (None, "(podman could not be started)"), ((-9, ""), "(podman was ended by signal 9)"),
+    ((137, "\n"), "(podman ended with status 137)"), ((0, ""), "(podman ended with status 0)")])
+def test_a_load_that_was_ended_says_how(new, monkeypatch, got, text):
+    h, bundle = new
+    monkeypatch.setattr(h, "feed", lambda *a: got)
+    assert text in init(h, "--bundle", bundle.path)[1]
+
+
+def test_a_server_from_a_bundle_that_was_not_started_gets_no_command_that_downloads(new):
+    h, bundle = new
+    code, text = init(h, "--bundle", bundle.path, "--no-start")
+    assert code == 0 and "run this again without --no-start" in text and "compose command" not in text
+    code, text = init(h)
+    assert code == 0 and "SignalWeave is running" in text and "build" not in {a[-1] for a in h.argv}
+    for key in ("SW_PULL", "SW_BROKER_IMAGE"):
+        si.set_env_value(h.tmp / "signalweave.env", key, None)
+    assert "compose command in docs/DEPLOYMENT.md" in init(h, "--no-start")[1]
+
+
+def test_the_guide_restarts_a_server_without_a_build():
+    text = (su.ROOT / "docs/DEPLOYMENT.md").read_text()
+    lines = [n for n in text.splitlines() if "--env-file signalweave.env" in n and " up -d" in n]
+    assert len(lines) == 3 and all("up -d --no-build" in n for n in lines)
+    assert "Not for a server that was installed from a bundle" in text.partition("## Manual setup")[2][:400]
 
 
 def test_a_name_that_another_program_took_meanwhile_stays_its_own(new, monkeypatch):
