@@ -206,6 +206,8 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "lines_sim:SimVision.on_outage:swap:self._plan_day(now.date())#1":
+        "the order of two steps that do not touch each other",
     "lines:<module>:const:1e-09#1": "how much the arithmetic may be off: any tiny number will do",
     **{f"lines:Line.between:cmp:-END <= along <= 1 + END#{k}": "the tiny room for the arithmetic, to its last digit"
        for k in (1, 2)},
@@ -273,6 +275,11 @@ EQUIVALENT: dict[str, str] = {
     "options_node:EdgeNode._apply_settings:const:0#1": "the default number is for tests; a command always has one",
     "options_node:EdgeNode._apply_settings:ret:return ('rejected', 'failed')#1":
         "without it the caller cannot unpack the answer, and answers the same",
+    "options_node:EdgeNode._apply_settings:swap:by_id[sensor].apply_remote(key, listed)#1":
+        "the order of two steps in one tick; the check before says that neither fails",
+    ("options_node:EdgeNode._apply_settings:swap:(state.set_lines if key == 'lines' else state.set_zones)"
+     "(sensor, liste#1"):
+        "the order of two steps in one tick; neither fails",
     "options_node:EdgeNode._save_first:ret:return False#1": "None is as false for the caller",
     "options_node:EdgeNode._swap:drop:self._not_ready.discard(sensor)#1": "whether one log line is written again",
     "options_node:EdgeNode._swap:swap:self._not_ready.discard(sensor)#1": "whether one log line is written again",
@@ -418,6 +425,11 @@ EQUIVALENT: dict[str, str] = {
         "None is as false, and nothing else is asked of it",
     "alertrules:AlertRules._reports:const:19#1":
         "7 days ago to the second: it matters only for a report of that very second",
+    "alertrules:AlertRules._said:bool:e['event_type'] == 'sensor.zones' and e['zone']#1":
+        "core refuses a zone report without a zone, and a description has none",
+    **{f"cameras:_descriptions:const:64#{k}": "no name of a zone or a line is longer than 32" for k in (1, 2)},
+    "cameras:line_names:cmp:line > zone#1": "no two events have one arrival number, and one of the two is there",
+    "cameras:_descriptions:bool:zone and meta['points']#1": "core refuses points without a name, and a count with one",
     "alertrules:AlertRules._fast:const:19#1":
         "7 days ago to the second: it matters only for a record of that very second",
     "problems:_Spans.__init__:cmp:s < e#1":
