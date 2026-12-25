@@ -51,8 +51,8 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   address of this machine. If there is none, init stops before it makes or changes anything of the server (only a
   profile that you ask for with `--save-profile` is written first, as with every check that fails); earlier versions bound 127.0.0.1 then, and no node could
   connect. `--bind 127.0.0.1` is for a trial on this computer alone.
-- **An existing settings file keeps its address**, also if `--bind` names another: the check and init say so. If that address is
-  not private, init stops, without a default route too, until you add `--allow-public-bind`. `--bind <address> --reissue-certs` moves the
+- **An existing settings file keeps its address**, also if `--bind` names another: the check and init say so. If an address in
+  it is not private, init stops until you add `--allow-public-bind`, also if the file was edited by hand or another run wrote it meanwhile. `--bind <address> --reissue-certs` moves the
   server. A reissue without `--bind` keeps an address that was chosen with it (the line `SW_BIND_CHOSEN` in the settings file) while this
   machine has it; else it takes the one towards the default route; without a route the one in the file if this machine has it, then `--host`.
   A setup profile does not hold the address. Closed networks: [INSTALL.md](INSTALL.md#a-network-without-internet-or-router).
@@ -1007,8 +1007,9 @@ A restore goes into a project, secrets directory and settings file that do not e
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
    name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
    with the same `--project`, `--env-file` and `--secrets`) and change the address on each node. This keeps the ports and the other lines
-   of the settings file; an address that you gave the restore with `--bind` stays. Without it the
-   broker and the dashboard then listen on the address towards the default route, or without a route on the one in the settings file.
+   of the settings file; an address that was chosen stays while this machine has it: the one you gave
+   the restore with `--bind`, or without that the one the old server was given with `--bind` (`SW_BIND_CHOSEN` in the settings file). Otherwise
+   the broker and the dashboard then listen on the address towards the default route, or without a route on the one in the settings file.
 5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
    nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep the broker's

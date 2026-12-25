@@ -1394,15 +1394,91 @@ def test_a_private_bind_does_not_start_a_kept_public_address_without_the_flag(tm
 
 
 @needs_openssl
-def test_a_public_address_from_a_run_at_the_same_time_is_not_started_without_the_flag(tmp_path, monkeypatch):
-    h, env, real = FakeHost(tmp_path, lan="8.8.4.4", own={"10.0.0.5"}), tmp_path / "signalweave.env", si.write_env
+@pytest.mark.parametrize("lan,installed,ours", [
+    ("8.8.4.4", False, ["--bind", "10.0.0.5"]), (None, False, ["--host", "10.0.0.5"]), ("10.0.0.5", False, []),
+    (None, True, []), ("10.0.0.5", True, []), ("10.0.0.5", True, ["--reissue-certs"])])
+def test_a_public_address_from_a_run_at_the_same_time_is_not_started_without_the_flag(
+        tmp_path, monkeypatch, lan, installed, ours):
+    h, real = FakeHost(tmp_path, lan=lan, own={"10.0.0.5", "8.8.4.4"}), si.write_env
+    if installed:
+        assert run_main(h, tmp_path, "--bind", "10.0.0.5")[0] == 0
 
-    def other_was_first(*a, **kw):
-        env.write_text("SW_MQTT_BIND=8.8.4.4\nSW_API_BIND=8.8.4.4\n")
-        return real(*a, **kw)
-    monkeypatch.setattr(si, "write_env", other_was_first)
-    code, text = run_main(h, tmp_path, "--bind", "10.0.0.5", start=True)
+    def other(*a, **kw):
+        monkeypatch.setattr(si, "write_env", real)
+        before = real(*a, **kw) if "--reissue-certs" in ours else None  # the other one is last in any case
+        assert run_main(h, tmp_path, "--bind", "8.8.4.4", "--allow-public-bind",
+                        *["--reissue-certs"] * (installed or before is not None))[0] == 0
+        return before or real(*a, **kw)
+    monkeypatch.setattr(si, "write_env", other)
+    code, text = run_main(h, tmp_path, *ours, start=True)
+    assert settings(tmp_path)["SW_API_BIND"] == "8.8.4.4"
     assert code == 1 and "--allow-public-bind" in text and not any("up" in a for a in h.argv)
+
+
+@needs_openssl
+def test_compose_gets_the_values_that_were_checked_also_if_the_file_changes_afterwards(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    run = h.run
+
+    def late(cmd, *a, **kw):
+        if cmd[0] == "podman-compose" and "up" in cmd or cmd[1:3] == ["image", "inspect"] and env.exists():
+            env.write_text("SW_MQTT_BIND=8.8.4.4\nSW_API_BIND=8.8.4.4\nSW_API_PORT=9999\nSW_HOSTNAME=8.8.4.4\n")
+        return run(cmd, *a, **kw)
+    h.run = late
+    code, text = run_main(h, tmp_path, start=True)
+    given = [e for e in h.envs if "SW_API_BIND" in e]
+    assert code == 0 and given and "8.8.4.4" in env.read_text()
+    assert {e[k] for e in given for k in ("SW_MQTT_BIND", "SW_API_BIND")} == {"192.168.1.50"}
+    assert "https://192.168.1.50:8443" in text
+
+
+@needs_openssl
+@pytest.mark.parametrize("mqtt,api", [("8.8.4.4", "192.168.1.50"), ("192.168.1.50", "8.8.4.4"), ("0.0.0.0", "0.0.0.0")])
+def test_a_public_address_that_was_edited_into_the_file_needs_the_flag_with_a_route_too(tmp_path, mqtt, api):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    env.write_text(f"SW_MQTT_BIND={mqtt}\nSW_API_BIND={api}\n")
+    code, text = run_main(h, tmp_path, start=True)
+    assert code == 1 and "--allow-public-bind" in text and [p.name for p in tmp_path.iterdir()] == [env.name]
+    assert run_main(h, tmp_path, "--allow-public-bind", start=True)[0] == 0
+    env.write_text("SW_MQTT_BIND=192.168.1.50\nSW_API_BIND=192.168.1.50\n")
+    h.lan = "8.8.4.4"  # as it always was: with a public route the flag is needed whatever an unmarked file says
+    assert run_main(h, tmp_path, start=True)[0] == 1
+
+
+@needs_openssl
+def test_each_service_is_looked_at_on_its_own_address(tmp_path):
+    h, env = FakeHost(tmp_path, lan=None, own={"10.0.0.5", "10.0.0.6"}), tmp_path / "signalweave.env"
+    env.write_text("SW_MQTT_BIND=10.0.0.6\nSW_API_BIND=10.0.0.5\nSW_API_PORT=9443\n")
+    ports = lambda: one(h, cfg(tmp_path), "ports")  # noqa: E731
+    h.busy = {("10.0.0.6", 9443), ("10.0.0.5", 8883), ("127.0.0.1", 8883), ("127.0.0.1", 9443)}
+    assert ports().status == "pass"
+    h.busy = {("10.0.0.6", 8883)}
+    assert ports().data["busy"] == [8883]
+    h.busy = {("10.0.0.5", 9443)}
+    assert ports().data["busy"] == [9443]
+    h.busy = set()
+    assert run_main(h, tmp_path)[0] == 0  # certificates that are made for this file have both
+    for crt in ("broker.crt", "api.crt"):
+        assert {"10.0.0.5", "10.0.0.6"} <= si.cert_names(h, tmp_path / "secrets" / crt)
+    env.write_text("SW_MQTT_BIND=0.0.0.0\nSW_API_BIND=0.0.0.0\n")
+    h.busy = {("0.0.0.0", 8883)}
+    assert ports().data["busy"] == [8883]
+
+
+@pytest.mark.parametrize("mqtt,api", [("10.0.0.6", "10.0.0.5"), ("10.0.0.5", "10.0.0.6"), ("10.0.0.4", "10.0.0.5")])
+def test_an_address_of_either_service_that_is_not_here_is_named(tmp_path, mqtt, api):
+    h, gone = FakeHost(tmp_path, lan=None, own={"10.0.0.5"}), ({mqtt, api} - {"10.0.0.5"}).pop()
+    (tmp_path / "signalweave.env").write_text(f"SW_MQTT_BIND={mqtt}\nSW_API_BIND={api}\n")
+    for extra, said in (([], "does not have now"), (["--bind", "10.0.0.5"], "is not used")):
+        row = checked(h, tmp_path, *extra)
+        assert row["status"] == "warn" and said in row["text"]
+        assert f"not an address of this machine: {gone}]" in run_main(h, tmp_path, "--check", *extra)[1]
+
+
+def test_the_guide_says_which_address_stays_after_a_restore():
+    text = " ".join((ROOT / "docs/DEPLOYMENT.md").read_text().split())
+    said = text.split("4. Sign in, open the audit log")[1].split("5. Deletions")[0]
+    assert "SW_BIND_CHOSEN" in said and "while this machine has it" in said
 
 
 @needs_openssl
@@ -1420,7 +1496,7 @@ def test_the_printed_address_is_one_where_the_dashboard_listens(tmp_path, extra,
 @needs_openssl
 def test_a_server_on_every_network_is_still_shown_by_its_first_name(tmp_path):
     (tmp_path / "signalweave.env").write_text("SW_API_BIND=0.0.0.0\nSW_MQTT_BIND=0.0.0.0\nSW_HOSTNAME=10.0.0.6\n")
-    assert "https://10.0.0.6:8443" in run_main(FakeHost(tmp_path), tmp_path, start=True)[1]
+    assert "https://10.0.0.6:8443" in run_main(FakeHost(tmp_path), tmp_path, "--allow-public-bind", start=True)[1]
 
 
 @needs_openssl

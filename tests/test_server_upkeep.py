@@ -997,6 +997,20 @@ def test_an_address_given_to_a_restore_is_a_choice_that_a_reissue_keeps(server, 
         assert si.listen_on(Here(), cfg).address == "10.0.0.5"
 
 
+def test_a_restore_without_an_address_keeps_the_one_that_was_chosen_while_it_is_here(server):
+    with (server.tmp / "signalweave.env").open("a") as f:
+        f.write("SW_MQTT_BIND=10.0.0.5\nSW_API_BIND=10.0.0.5\nSW_BIND_CHOSEN=10.0.0.5\n")
+    assert cli(server, "backup")[0] == 0
+    server.old_volume, server.services = server.volume, {}
+    assert restore(server, backups(server)[0])[0] == 0
+    cfg = su.si.Config(secrets_dir=server.tmp / "s2", env_file=server.tmp / "new.env", reissue=True)
+    host = su.si.Host()
+    host.lan_address = lambda: "192.168.1.99"
+    for here, wanted in ((True, "10.0.0.5"), (False, "192.168.1.99")):
+        host.own_address = lambda addr, here=here: here
+        assert su.si.listen_on(host, cfg).address == wanted
+
+
 def test_a_restore_without_an_address_chooses_none(server, made):
     assert restore(server, made)[0] == 0 and "SW_BIND_CHOSEN" not in su.si.read_env(server.tmp / "new.env")
 
