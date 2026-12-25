@@ -208,6 +208,9 @@ TARGETS: dict[str, Target] = {
 EQUIVALENT: dict[str, str] = {
     "lines_sim:SimVision.on_outage:swap:self._plan_day(now.date())#1":
         "the order of two steps that do not touch each other",
+    **{f"lines_camera:CameraAdapter.apply_remote:{how}:self._tell_tracker(*self.tracker.zones, *zones)#1":
+       "each look at a picture tells the tracker before it uses it, and pushed zones are never among the protected"
+       for how in ("drop", "swap")},
     "lines:<module>:const:1e-09#1": "how much the arithmetic may be off: any tiny number will do",
     **{f"lines:Line.between:cmp:-END <= along <= 1 + END#{k}": "the tiny room for the arithmetic, to its last digit"
        for k in (1, 2)},

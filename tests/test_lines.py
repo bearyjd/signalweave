@@ -814,6 +814,35 @@ def test_a_deleted_or_refused_kind_of_passage_is_no_matter_for_visits(site):
     assert (168, 192, "refused") in told(site.ask(0, 240, types=COUNTED).site)
 
 
+def test_what_a_record_of_forget_says_that_it_took(site):
+    from signalweave_core.privacy_surface import forget
+    _ten_days(site)
+    assert forget(site.core, at(240), "a", expect=0, zone="Gone") == 0
+    (record,) = [json.loads(d) for (d,) in site.core.db.execute(
+        "SELECT detail FROM audit WHERE kind='privacy.forgotten'")]
+    assert record["removed"] == 0 and not {"crossings_only", "views_only"} & set(record), "it took nothing"
+    with site.core.db:
+        site.core._audit_row(at(240), "privacy.forgotten", {
+            "since": stamp(0), "until": stamp(200), "sensor": None, "zone": None, "removed": 3, "views_only": True})
+    for types, want in (
+            (COUNTED, "watched"), (("vision.person.crossed_in",), "watched"), (("sensor.view",), "deleted")):
+        assert told(site.ask(0, 240, types=types).site)[0][2] == want, types
+
+
+def test_lines_sent_before_a_choice_are_not_those_of_the_chosen_camera():
+    core = CoreService()
+    try:
+        for settings in ({"lines": {"cam": [GATE], "other": [GATE]}, "zones": {"cam": [YARD]}},
+                         {"options": {"cam": "night"}}):
+            core.queue_command("n", settings, at(0), "a")
+            core.db.execute("UPDATE node_commands SET state='applied'")
+            core.db.commit()
+        said = core.commanded_settings("n")
+        assert said["zones"] == {} and said["lines"] == {"other": [GATE]}
+    finally:
+        core.close()
+
+
 def test_what_a_figure_is_made_of():
     for types, kind, want in (
             (COUNTED, "vision.person.entered", True), (COUNTED, "vision.person.crossed_in", False),
