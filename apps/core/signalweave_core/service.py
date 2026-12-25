@@ -212,7 +212,7 @@ MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
 # The longest category core will honour per event type, whatever the sender asks for.
 RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
-                 "sensor.option": "short", "node.software": "short",
+                 "sensor.option": "short", "sensor.lines": "short", "node.software": "short",
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
 MAX_PENDING_PER_NODE, MAX_PENDING_TOTAL = 5, 100  # an "off" is never refused for these
@@ -231,10 +231,15 @@ log = logging.getLogger("signalweave.core")
 
 def _touched(settings: dict) -> set[tuple[str, str]]:
     """The (kind, sensor) pairs a settings command changes. Another option of a sensor has other zones (ADR-0031), so
-    a choice touches both."""
-    return ({(kind, sensor) for kind in ("adapters", "zones", "options") for sensor in settings.get(kind, {})}
-            | {("zones", sensor) for sensor in settings.get("options", {})}
+    a choice touches both, and its lines."""
+    return ({(kind, sensor) for kind in ("adapters", "zones", "lines", "options") for sensor in settings.get(kind, {})}
+            | {(kind, sensor) for kind in ("zones", "lines") for sensor in settings.get("options", {})}
             | ({("release", "")} if "release" in settings else set()))
+
+
+def _places(settings: dict) -> set[str]:
+    """The sensors that this sends zones or lines for."""
+    return {*settings.get("zones", {}), *settings.get("lines", {})}
 
 
 def _switched_off(settings: dict) -> set[str]:
@@ -249,13 +254,13 @@ def _what_is_left(settings: dict, settled: set[tuple[str, str]], off: Collection
     out: dict = {}
     again = {s for sensors in said if sensors <= settings.get("adapters", {}).keys() for s in sensors}
     settled = settled | {("adapters", s) for s in again}
-    for kind in ("adapters", "zones", "options"):
+    for kind in ("adapters", "zones", "lines", "options"):
         if left := {s: v for s, v in settings.get(kind, {}).items()
                     if (kind, s) not in settled and (s not in off or v == {"enabled": False})}:
             out[kind] = left
     if real := [s for s in settings.get("real", []) if s in out.get("options", {})]:
         out["real"] = real
-    if drawn_for := {s: n for s, n in settings.get("zones_for", {}).items() if s in out.get("zones", {})}:
+    if drawn_for := {s: n for s, n in settings.get("zones_for", {}).items() if s in _places(out)}:
         out["zones_for"] = drawn_for
     return out
 
@@ -289,7 +294,7 @@ def capped_retention(event_type: str, wanted: str) -> str:
 # consent ends, and a deletion by sensor or range leaves them (ADR-0022). Not `sensor.view`: it is made from
 # the picture, and tells when a light was switched on (ADR-0035).
 # SUPERVISOR_TYPES: what the supervisor of a node says, also for a sensor that is dead: it proves nothing about it.
-SUPERVISOR_TYPES = ("sensor.adapter", "sensor.zones", "sensor.option", "node.command", "node.status",
+SUPERVISOR_TYPES = ("sensor.adapter", "sensor.zones", "sensor.lines", "sensor.option", "node.command", "node.status",
                     "node.software")
 OPERATING_TYPES = ("sensor.health", *SUPERVISOR_TYPES)
 # nor does what a camera says of its view: only its health and what it saw do
@@ -430,7 +435,8 @@ class CoreService:
         Which zones a camera has goes by the order in which its reports came, so a missing one matters."""
         rows = [row for where, args in filters for row in self.db.execute(
             f"SELECT node_id, sensor_id, MAX(rowid) FROM events WHERE ({where}) AND event_type IN "
-            "('sensor.zones', 'sensor.adapter', 'sensor.option') GROUP BY node_id, sensor_id", args).fetchall()]
+            "('sensor.zones', 'sensor.lines', 'sensor.adapter', 'sensor.option') GROUP BY node_id, sensor_id",
+            args).fetchall()]
         yield
         gone = self._gone() or self._unknown_gone()
         last = {(node, sensor): row for node, sensor, row in gone["sensors"]}
@@ -733,14 +739,14 @@ class CoreService:
                 guard()
             waiting = self._waiting(node, now)
             if (any(s in w.get("adapters", {}) for w in waiting for s in settings.get("options", {}))
-                    or any(s in w.get("options", {}) for w in waiting for s in settings.get("zones", {}))):
+                    or any(s in w.get("options", {}) for w in waiting for s in _places(settings))):
                 raise StillWaiting("An earlier change of this sensor waits for the node's answer. Try again then.")
             if "release" in settings and any("release" in w for w in waiting):
                 raise StillWaiting("An earlier switch of this node's version waits for its answer. Try again then.")
             if callable(previous):
                 previous = previous()
-            chosen = self.chosen(node) if settings.get("zones") else {}
-            if drawn_for := {s: chosen[s] for s in settings.get("zones", {}) if s in chosen}:
+            chosen = self.chosen(node) if _places(settings) else {}
+            if drawn_for := {s: chosen[s] for s in sorted(_places(settings)) if s in chosen}:
                 settings = {**settings, "zones_for": drawn_for}
             pending = self.db.execute("SELECT COUNT(*), SUM(CASE WHEN node_id=? THEN 1 ELSE 0 END), "
                                       "MAX(CASE WHEN node_id=? THEN expires END) FROM node_commands "
@@ -779,6 +785,8 @@ class CoreService:
             **({"reverts": reverts} if reverts is not None else {}),
             "adapters": {s: c["enabled"] for s, c in settings.get("adapters", {}).items()},
             "zones": {s: [z["name"] for z in zs] for s, zs in settings.get("zones", {}).items()},
+            **({"lines": {s: [x["name"] for x in xs] for s, xs in settings["lines"].items()}}
+               if settings.get("lines") else {}),
             **({k: settings[k] for k in ("options", "real", "zones_for", "release") if settings.get(k)})})
 
     def _put_in_order(self, node: str, now: datetime, new: int | None = None) -> None:
@@ -888,18 +896,20 @@ class CoreService:
     def commanded_settings(self, node: str, states: tuple[str, ...] = ("pending", "applied")) -> dict[str, dict]:
         """What the node's own commands in `states` say, oldest first, newer over older, per sensor. The
         node's last report can be older than these (reports come hourly), so a push must start from this view.
-        Not the zones of a choice that the node has left: they are not those of what the sensor is now."""
-        out: dict[str, dict] = {"adapters": {}, "zones": {}, "options": {}}
+        Not the zones or lines of a choice that the node has left: they are not those of what the sensor is now."""
+        out: dict[str, dict] = {"adapters": {}, "zones": {}, "lines": {}, "options": {}}
         chosen = self.chosen(node)
         marks = ", ".join("?" * len(states))
         for (raw,) in self.db.execute(f"SELECT settings FROM node_commands WHERE node_id=? "
                                       f"AND state IN ({marks}) ORDER BY seq", (node, *states)).fetchall():
             said = json.loads(raw)
             for sensor in said.get("options", {}):
+                out["lines"].pop(sensor, None)
                 out["zones"].pop(sensor, None)  # those of what the sensor was before: its list may not say so yet
             for kind in out:
+                drawn = kind in ("zones", "lines")
                 out[kind].update({s: v for s, v in said.get(kind, {}).items()
-                                  if kind != "zones" or self._drawn_for(said, s) == chosen.get(s, INSTALLED)})
+                                  if not drawn or self._drawn_for(said, s) == chosen.get(s, INSTALLED)})
         return out
 
     @staticmethod
@@ -936,9 +946,9 @@ class CoreService:
                 return "already_reverted"
             if mine & _touched(json.loads(later)):
                 return "superseded"
-        if zones := settings.get("zones"):
+        if places := _places(settings):
             chosen = self.chosen(node)  # the node may have left a choice by itself
-            if any(self._drawn_for(settings, s) != chosen.get(s, INSTALLED) for s in zones):
+            if any(self._drawn_for(settings, s) != chosen.get(s, INSTALLED) for s in places):
                 return "other_choice"
         return None
 
@@ -1621,9 +1631,9 @@ class CoreService:
         when = now - timedelta(days=days)
         # Repeat retention in each branch so SQLite can seek both partial indexes.
         return ("((retention=? AND ts<? AND event_type NOT IN ('sensor.health', 'node.status') "
-                "AND event_type NOT IN ('sensor.zones', 'sensor.adapter')) OR "
+                "AND event_type NOT IN ('sensor.zones', 'sensor.lines', 'sensor.adapter')) OR "
                 "(retention=? AND substr(received_at, 1, 19)<? AND event_type IN ('sensor.health', 'node.status')) OR "
-                "(event_type IN ('sensor.zones', 'sensor.adapter') AND retention=? "
+                "(event_type IN ('sensor.zones', 'sensor.lines', 'sensor.adapter') AND retention=? "
                 "AND substr(received_at, 1, 19)<?))",
                 (cat, sort_key(format_ts(when)), *(cat, format_ts(when)[:19]) * 2))
 

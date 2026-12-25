@@ -79,6 +79,11 @@ class SensorAdapter(abc.ABC):
         coordinates. Privacy masks must never be listed here."""
         return []
 
+    def describe_lines(self) -> list[tuple[str, list[float]]]:
+        """Lines this adapter counts at, as (name, [x1, y1, x2, y2]) in 0..1 image coordinates. "In" is on the right
+        hand of whoever goes from the first point to the second. Only told if "lines" is in `remote_settings`."""
+        return []
+
     def check_remote(self, key: str, value: Any) -> None:
         """Raise ValueError if `value` is not acceptable for `key`. Called for every change in a command
         before any of them is applied, so a bad one leaves the node untouched."""

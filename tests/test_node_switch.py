@@ -442,6 +442,46 @@ def test_a_version_that_would_not_start_is_refused_without_repeating_a_password(
 
 
 ASKED_AT = 1_800_000_000  # the number of a command is the second it was made in
+ZONES = [{"name": "Yard", "polygon": [[0, 0], [1, 0], [1, 1]]}]
+LINES = [{"name": "Gate", "points": [[0.1, 0.5], [0.9, 0.5]]}]
+
+
+@pytest.mark.parametrize("does", ["works", "silent", "loses the file"])
+def test_zones_and_lines_stay_over_a_switch(root, monkeypatch, does):
+    """An empty list is a setting too: it takes away the lines of edge.toml."""
+    m = Machine(root, monkeypatch, **{NEW: "works" if does == "works" else "silent"})
+    state = RemoteState(str(root / "remote.json"))
+    state.zones, state.lines = {"porch-cam": ZONES}, {"porch-cam": LINES, "porch-yard": []}
+    kept = {"digest": "0" * 64}
+    state.option_zones = {"porch-door": {"front": {**kept, "zones": ZONES}}}
+    state.option_lines = {"porch-door": {"front": {**kept, "lines": LINES}}}
+    state.save()
+    real = pi.look
+
+    def look(service):  # the version on trial reads the file and writes it, as with each command
+        if m.starts == [NEW] and (root / "remote.json").exists():
+            RemoteState(str(root / "remote.json")).save()
+            if does == "loses the file" and m.mono > 1100:
+                (root / "remote.json").unlink()
+        return real(service)
+    monkeypatch.setattr(pi, "look", look)
+    m.ask()
+    m.go()
+    assert m.ended()[0] == ("done" if does == "works" else "went_back")
+    after = RemoteState(str(root / "remote.json"))
+    assert (after.zones, after.lines) == (state.zones, state.lines)
+    assert (after.option_zones, after.option_lines) == (state.option_zones, state.option_lines)
+
+
+def test_a_version_from_before_the_lines_is_not_offered_and_not_started(root, monkeypatch):
+    """It would drop the lines at its next command, and an empty list that ended those of edge.toml with them."""
+    release(root, NEW, state_format=1)
+    assert pi.STATE_FORMAT > 1 and Node(root).software.report()["staged"] is None
+    assert Node(root).ask() == ("rejected", "unsupported")
+    m = Machine(root, monkeypatch)
+    m.ask()
+    m.go()
+    assert m.ended() == ("went_back", "refused") and m.starts == [] and m.running == OLD
 
 
 def test_settings_that_are_gone_after_a_trial_come_back_as_they_were_seen_last(root, monkeypatch):
@@ -1427,7 +1467,7 @@ def test_only_versions_that_can_be_switched_to_are_named(root):
     (where / "runtime.json").write_text("{}")  # from before this
     assert said(n.tick())["previous"] is None
     assert n.ask(THIRD) == ("rejected", "unsupported")
-    release(root, THIRD, state_format=2)
+    release(root, THIRD, state_format=pi.STATE_FORMAT + 1)
     assert n.software.report()["previous"] is None
     release(root, THIRD)
     (where / pi.SOFTWARE).unlink()
@@ -1455,6 +1495,15 @@ def test_a_command_is_written_down_and_the_second_unit_started_after_the_answer_
     n.tick(2)
     assert len(n.started) == 2  # in case it was stopped
     assert n.ask(seq=n.seq + 1) == ("rejected", "failed")  # one at a time
+
+
+def test_a_node_takes_lines_and_a_switch(root):
+    from test_lines import Rig
+    rig = Rig()
+    rig.node.software = Software(root, "n", active=OLD, start=lambda node: True)
+    assert rig.push({"lines": {"cam": LINES}}, 5)[0] == ("applied", None)
+    assert rig.push({"release": {"from": OLD, "to": NEW}}, 6)[0] == ("applied", None)
+    assert rig.state.lines == {"cam": LINES} and pi.journal(root)["seq"] == 6
 
 
 @pytest.mark.parametrize("wanted", [
@@ -1648,6 +1697,7 @@ def test_how_the_second_unit_is_started(tmp_path, monkeypatch):
 def test_a_command_names_both_ends_and_nothing_else(value, ok):
     assert (validate_settings({"release": value}) is None) is ok
     assert validate_settings({"release": value, "adapters": {"porch-x": {"enabled": True}}}) is not None
+    assert validate_settings({"release": value, "lines": {"porch-cam": LINES}}) is not None
 
 
 def test_a_report_can_hold_no_text():
@@ -1741,6 +1791,20 @@ def test_one_switch_waits_at_a_time_and_an_off_ends_it(core, tmp_path):
     assert states[seq] == "replaced" and len(states) == 2 and core.node_software()[0]["waiting"] is False
     record = next(d for _, k, d in core.audit_log() if k == "node.command.queued")
     assert record["release"] == {"from": OLD, "to": NEW} and record["by"] == "ann"
+
+
+def test_lines_and_a_switch_wait_side_by_side_and_an_off_ends_only_the_switch(core):
+    now = datetime.now(timezone.utc)
+    put(core, now)
+    core.queue_command("porch", {"lines": {"porch-cam": LINES}}, now, "ann")
+    core.queue_command("porch", {"release": {"from": OLD, "to": NEW}}, now, "ann")
+    records = [d for _, k, d in core.audit_log() if k == "node.command.queued"]
+    assert [r["lines"] for r in records if "lines" in r] == [{"porch-cam": ["Gate"]}]
+    assert [r["release"] for r in records if "release" in r] == [{"from": OLD, "to": NEW}]
+    assert core.pending_touches("porch", {"release": {}}) and core.pending_touches("porch", {"lines": {"porch-cam": 0}})
+    core.queue_command("porch", {"adapters": {"porch-gps": {"enabled": False}}}, now, "ann")
+    assert not core.pending_touches("porch", {"release": {}})
+    assert core.commanded_settings("porch", ("pending",))["lines"] == {"porch-cam": LINES}
 
 
 @pytest.fixture

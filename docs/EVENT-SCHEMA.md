@@ -12,7 +12,7 @@ Machine-readable: `packages/event-schema/signalweave_events/schemas/event.v1.jso
 | `timestamp` | RFC 3339 UTC with `Z`. |
 | `timestamp_uncertainty_ms` | Clock-quality bound (GPS+PPS ~1 ms; unsynced much larger). |
 | `zone` | Property zone name or null. Masked zones are dropped at the edge. |
-| `confidence` | 0..1 detection confidence. |
+| `confidence` | 0..1 detection confidence. Always 1 for the crossings of a line. |
 | `quality` | `{score 0..1, flags[]}`; flags come from the closed list under [Quality flags](#quality-flags). |
 | `stage` | `raw | normalized | derived | aggregate | audit`. |
 | `retention_category` | `ephemeral(1d) | short(7d) | standard(90d) | long(730d) | audit(365d)`; defaults configurable. |
@@ -30,7 +30,7 @@ label of a fixed shape. Zone, sensor and node names have their own fixed shapes.
 Required keys, without which an event is refused: `fix` (gps.fix); `band`, `power_dbm`,
 `noise_floor_dbm`, `occupancy` (rf.band_power); `band`, `bins_dbm` (rf.spectrum); `temp_c`
 (weather); `name`, `open` (contact); `enrollment_ref`, `present` (presence); `state` (sensor.health);
-`track_id` (vision, except motion).
+`track_id` (vision, except motion and the crossings of a line).
 
 | Type | Metadata |
 |---|---|
@@ -43,11 +43,13 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `vision.motion.detected` | area_fraction |
 | `vision.{vehicle,person,animal,package}.{entered,exited}` | track_id, direction, dwell_s; vehicle: category, color; animal: category |
 | `vision.person.detected` | track_id, direction, dwell_s |
+| `vision.{vehicle,person,animal}.{crossed_in,crossed_out}` | none: any key is refused, a `track_id` too. The envelope `zone` is the name of the line, and one without it is refused; the timestamp is that of the step over it. "In" is towards the right hand of whoever goes from the first point of the line to the second in the picture. Experimental, only from a camera with a line (ADR-0038). They are no arrivals: no count of zones, days or visits takes them |
 | `sensor.health` | state (ok, degraded, failed, recovered, disabled: switched off from the dashboard, repeated as a heartbeat), error (exception class name), consecutive_failures, started (first heartbeat after a restart; a sensor still on its first measurement sends none until it has one), poll_ms (time the last poll took) |
 | `sensor.adapter` | adapter, version, synthetic, requires_hardware, timestamp_precision_ms, vision_events, vehicle_events (whether the sensor can emit `vision.*` and `vision.vehicle.*` events; the learning-progress card uses them); sent at start and hourly |
 | `node.command` | seq, result (applied, rejected), reason (invalid_setting, unsupported, expired, failed). The node's answer to a settings command; core closes the command with it. A person is shown it as a push result from a closed list: applied (`applied`), refused by the node (`rejected`, with its reason), no answer yet (still pending), timed out (`expired`: core gave up waiting), replaced (`expired` with the reason `replaced`: a later switch-off went first); no new key, the words are `PUSH_RESULTS` in `signalweave_events/commands.py`. A revert is an ordinary settings command (ADR-0020), so it is answered with the same event |
 | `node.status` | remote_settings, commands_refused (both required), refused_bad_signature, refused_bad_format, refused_wrong_node, refused_replay, spool_backlog, spool_evicted, privacy_dropped, started, instance, session_takeovers, boot, seq, restarts_recent, restart_backoff_s, spool_held, spool_fault, events_lost, spool_damaged. The edge supervisor's own state (`sensor_id` `<node>-supervisor`), sent at start and every 5 minutes; counts run since the process started; masked-zone drops excluded from privacy_dropped. instance is a random number made once per install (ADR-0016), 0 if none; it is not a device identifier. session_takeovers counts broker disconnects because another client took this node's session. restarts_recent counts the earlier unclean starts of the edge process in the last 30 minutes (its loop guard, ADR-0021) and restart_backoff_s the seconds it waited before this start; both are absent from a node that runs no guard. spool_held is the number of events that are in memory only because the node's spool takes no writes, and spool_fault says why (ok, full, unwritable, damaged; damaged also after a damaged spool was replaced, until the process ends). events_lost (dropped from a full spool or from memory before core confirmed them; some may have arrived) and spool_damaged (damaged spools set aside; what they still held is not in events_lost) are totals since the install, which outlive a restart (ADR-0025). boot is a random number made at each process start and seq counts that process's reports. Core reads only the supervisor's reports: it takes the run (boot) of the latest to arrive, and of that run the highest seq among the last 12 arrivals, since a deferred report is retried and arrives late. A report without them counts by arrival alone. Not a sensor's sign of life; operators only |
 | `sensor.zones` | polygon (flat x,y list in 0..1 image coordinates); envelope `zone` is the zone name. One per zone, hourly. Privacy masks are never sent |
+| `sensor.lines` | either count (0 to 4: how many lines the camera reports; without `zone`) or points (x1, y1, x2, y2 in 0..1 image coordinates; the envelope `zone` is the name of the line). First the count, before the zones, then one for each line, hourly and at a change, and only from a camera that has lines (ADR-0038). By the count core sees that one is still on its way. A line with a name from `masked_zones` is neither sent nor counted. Kept as long as `sensor.zones`; operators only |
 | `sensor.view` | view (required: `ok`, `learning`, `not_checked`, `dark`, `blocked`, `moved`, `other_view`), for_s (how long it had been so when the report was made, at most a day), learned (`start`, `person` or `error`: only on the first `ok` after the camera learned its view anew). `ok`: none of the checks that are on finds a fault; `not_checked`: nothing could be compared. What a camera says of its own view (experimental, off by default, ADR-0035): on a change, at most every 10 minutes, and hourly (a fault that was over by then comes with it, stamped with its end); refused after the consent for the camera has ended, and removed by Forget, but not by Forget for a zone; no zone, no number about the picture. Operators only. A core before ADR-0035 refuses it as `unregistered_event_type`, which changes no count |
 | `sensor.option` | option, synthetic, chosen (all required), adapter, fallback. One per choice that can be made for a sensor in the dashboard (ADR-0031, experimental), sent with the sensor's description and hourly, by a node that has options and a command key. `option` is a label without 12 hex digits in a row, `installed` or `absent`; `adapter` is one of camera, gpsd, sdr, sim-vision, sim-gps, sim-sdr, sim-weather, or null for `absent`; `chosen` marks the one in use; `fallback` the one that the node gave up because it kept crashing. Never a setting. Kept as long as `sensor.adapter`; operators only |
 | `node.software` | active, previous, staged, switchable, last_switch, last_to, reason, boot, seq. The versions of the software on a node installed with `--remote-updates` (ADR-0037, experimental), sent by the edge supervisor at start, on a change and hourly; no other node sends it. Each version is `src-` and 12 hex digits, from a checksum of its files when `pi_deploy.py` chooses the name, or null: `active` runs, `previous` and `staged` can be switched to (null also if they cannot). `last_switch` is none, trying, done or went_back, `last_to` where it led, and `reason` (not_delivered, not_started, interrupted, refused) why it went back. `boot` and `seq` order the reports as for `node.status`. Never a path, an address or a name. Kept as long as `sensor.option`; read by operators, admins, and an API token with an operator's view and single events |
@@ -55,6 +57,15 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 
 `*_dbm` values are only absolute if the SDR is calibrated; otherwise they are dBFS and carry the
 `uncalibrated` quality flag. To add a type, add it to `EVENT_TYPES` with a test.
+
+### The settings command
+
+A command from core to a node has `set` with the closed keys `adapters`, `zones`, `lines` and `options` (and core's own `real`, `zones_for`, `was`),
+or `release` alone: `{"from": "src-<12 hex digits>", "to": ...}`, two versions of the software on the node (ADR-0037, only with `--remote-updates`).
+`lines` is `{"<sensor>": [{"name": "Gate", "points": [[0.1, 0.6], [0.9, 0.6]]}]}`: 0 to 4 for a camera, at least 0.05 long, with names
+as for zones, and none that a zone of that camera has. What is sent replaces all lines; `[]` takes them away. A node before ADR-0038 refuses the whole command (`invalid_setting`).
+
+**Upgrade the server first.** An older core refuses the crossings and `sensor.lines` as `unregistered_event_type`, and what it refused is lost.
 
 ## Quality flags
 

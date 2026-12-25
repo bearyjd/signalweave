@@ -124,7 +124,7 @@ class EdgeNode:
                 self._save_state()
             self._restore_choices()
             for a in self.adapters:
-                self._restore_zones(a)
+                self._restore_places(a)
             known = self._known_sensors()
             self.disabled = {s for s, enabled in self.remote.state.adapters.items() if not enabled and s in known}
         for a in self.adapters:
@@ -226,13 +226,35 @@ class EdgeNode:
         masked = self.privacy.policy.masked_zones
         return [z["name"] for z in zones if z["name"] in masked]
 
-    def _restore_zones(self, a: SensorAdapter) -> None:
+    @staticmethod
+    def _same_name(zones: list[dict], lines: list[dict]) -> bool:
+        return bool({z["name"] for z in zones} & {line["name"] for line in lines})
+
+    def _restore_places(self, a: SensorAdapter) -> None:
+        """The zones and lines that the server sent."""
         zones = self.remote.state.zones_of(a.sensor_id)  # type: ignore[union-attr]
         if zones and "zones" in a.remote_settings and not self._masked_names(zones):
             try:
                 a.apply_remote("zones", zones)
             except ValueError:
                 log.warning("saved zones for %s are not valid any more", a.sensor_id)
+        if "lines" in a.remote_settings:
+            try:
+                self._restore_lines(a)
+            except Exception as exc:  # noqa: BLE001 - a sensor that fails here must not stop the node
+                log.warning("the lines of %s could not be restored: %s", a.sensor_id, type(exc).__name__)
+
+    def _restore_lines(self, a: SensorAdapter) -> None:
+        lines = self.remote.state.lines_of(a.sensor_id)  # type: ignore[union-attr]
+        zones = [{"name": name} for name, _ in a.describe_zones()]  # either may come from edge.toml, and have changed
+        if lines is not None and not self._masked_names(lines) and not self._same_name(zones, lines):
+            a.apply_remote("lines", lines)
+            return
+        if lines is not None:
+            log.warning("saved lines for %s are not valid any more", a.sensor_id)
+        if self._same_name(zones, [{"name": name} for name, _ in a.describe_lines()]):
+            log.warning("%s counts at no line: one has the name of a zone", a.sensor_id)
+            a.apply_remote("lines", [])
 
     # -- prepared settings, chosen by name (ADR-0031) -------------------------
     def _known_sensors(self) -> set[str]:
@@ -274,14 +296,15 @@ class EdgeNode:
                 log.warning("the choice for %s cannot be made: %s", sensor, type(exc).__name__)
                 choice["state"], changed = "fallback", True
                 self._leave_off(sensor, choice)
-        for sensor, by_name in list(state.option_zones.items()):
+        for places, sensor, by_name in [(p, *item) for p in (state.option_zones, state.option_lines)
+                                        for item in p.items()]:
             offers = self.options.choices(sensor) if self.options else {}
             kept = {n: z for n, z in by_name.items() if n in offers and offers[n].digest == z["digest"]}
             if kept != by_name:
                 changed = True
-                state.option_zones.pop(sensor)
+                places.pop(sensor)
                 if kept:
-                    state.option_zones[sensor] = kept
+                    places[sensor] = kept
         if changed:
             self._save_state()
 
@@ -352,7 +375,7 @@ class EdgeNode:
         self._not_ready.discard(sensor)
         self._put(sensor, new)
         if new is not None:
-            self._restore_zones(new)
+            self._restore_places(new)
             if not off:
                 try:
                     new.start()
@@ -483,9 +506,12 @@ class EdgeNode:
             why = self.software.ask(wanted, seq) if self.software else "unsupported"
             return ("rejected", why) if why else ("applied", None)
         by_id = {a.sensor_id: a for a in self.adapters}
-        adapters, zones = settings.get("adapters", {}), settings.get("zones", {})
+        adapters, zones, lines = (settings.get(key, {}) for key in ("adapters", "zones", "lines"))
+        places = [(key, sensor, listed) for key, given in (("zones", zones), ("lines", lines))
+                  for sensor, listed in given.items()]
         known = self._known_sensors()  # one that is absent can be switched off, or it would come back running
-        if any(s not in known for s in adapters) or any(s not in by_id for s in zones):  # only what this node has
+        # only what this node has
+        if any(s not in known for s in adapters) or any(s not in by_id for _, s, _ in places):
             return "rejected", "invalid_setting"
         chosen = settings.get("options", {})
         if any(not self.options or name not in self.options.choices(s) for s, name in chosen.items()):
@@ -494,17 +520,21 @@ class EdgeNode:
         if real != set(settings.get("real", [])):  # the person was asked about something else than what is here now
             return "rejected", "invalid_setting"
         state = self.remote.state  # type: ignore[union-attr]
-        for sensor, listed in zones.items():
+        for key, sensor, listed in places:
             a = by_id[sensor]
             if settings.get("zones_for", {}).get(sensor, INSTALLED) != state.running(sensor):
                 return "rejected", "invalid_setting"  # drawn on the picture of another camera
-            if "zones" not in a.remote_settings:
+            if key not in a.remote_settings:
                 return "rejected", "unsupported"
-            if self._masked_names(listed):  # a zone must not reuse the name of a masked one
+            if self._masked_names(listed):  # neither a zone nor a line must reuse the name of a masked zone
                 return "rejected", "invalid_setting"
             try:
-                a.check_remote("zones", listed)
+                a.check_remote(key, listed)
             except ValueError:
+                return "rejected", "invalid_setting"
+            # with what the camera will have after this command
+            if self._same_name(zones.get(sensor) or [{"name": name} for name, _ in a.describe_zones()],
+                               lines[sensor] if sensor in lines else [{"name": n} for n, _ in a.describe_lines()]):
                 return "rejected", "invalid_setting"
         chosen = {s: n for s, n in chosen.items() if n != state.running(s) or s in state.options and n == INSTALLED}
         # made before anything is stopped: if it cannot be made, the old one goes on
@@ -512,7 +542,7 @@ class EdgeNode:
                for s, n in chosen.items() if n != state.running(s)}
         off = [s for s, change in adapters.items() if not change["enabled"]]
         saved = not (off or chosen) or self._save_first(
-            chosen, off, zones, seq, len(off) == len(adapters))
+            chosen, off, zones, lines, seq, len(off) == len(adapters))
         for sensor, change in adapters.items():
             if change["enabled"] and not saved:
                 continue
@@ -530,13 +560,13 @@ class EdgeNode:
             events.extend(self._swap(sensor, adapter, now))
         for sensor in chosen:
             self._offered.pop(sensor, None)
-        for sensor, listed in zones.items():
-            by_id[sensor].apply_remote("zones", listed)
-            state.set_zones(sensor, listed)
-            self._described.pop(sensor, None)  # report the new zones now, not in an hour
+        for key, sensor, listed in places:
+            by_id[sensor].apply_remote(key, listed)
+            (state.set_lines if key == "lines" else state.set_zones)(sensor, listed)
+            self._described.pop(sensor, None)  # report the new zones and lines now, not in an hour
         return "applied", None
 
-    def _save_first(self, chosen: dict[str, str], off: list[str], zones: dict, seq: int,
+    def _save_first(self, chosen: dict[str, str], off: list[str], zones: dict, lines: dict, seq: int,
                     whole: bool) -> bool:
         """Write down what goes off and what is chosen before a sensor is stopped, because its driver, or the new one,
         may take the whole node down. With a choice also the answer to this command, or the server would send it again
@@ -559,6 +589,8 @@ class EdgeNode:
             state.adapters[sensor] = False
         for sensor, listed in zones.items():
             state.set_zones(sensor, listed)
+        for sensor, listed in lines.items():
+            state.set_lines(sensor, listed)
         if chosen:
             state.answered(seq, *(("applied", None) if whole else ("rejected", "failed")))
         if self._save_state():
@@ -633,8 +665,8 @@ class EdgeNode:
                          if self.guard else {})})
 
     def _describe(self, a: SensorAdapter, now: datetime) -> list[Event]:
-        """What this sensor is and which zones it watches, once an hour. Not a sign of life: core
-        ignores these when judging whether a sensor is silent."""
+        """What this sensor is, which zones it watches and at which lines it counts, once an hour. Not a sign of life:
+        core ignores these when judging whether a sensor is silent."""
         if seconds_since(now, not_after(self._described.get(a.sensor_id), now)) < 3600:
             return []
         try:
@@ -664,9 +696,12 @@ class EdgeNode:
                 "vision_events": any(t.startswith("vision.") for t in caps.event_types),
                 "vehicle_events": any(t.startswith("vision.vehicle.") for t in caps.event_types)})]
             masked = self.privacy.policy.masked_zones
+            lines = [x for x in a.describe_lines() if x[0] not in masked] if "lines" in a.remote_settings else []
+            # how many there are goes before the zones and the lines: core can tell then that a part is missing
+            out += [make("sensor.lines", {"count": len(lines)})] if lines else []
             out += [make("sensor.zones", {"polygon": polygon}, zone=name)
                     for name, polygon in a.describe_zones() if name not in masked]
-            return out
+            return out + [make("sensor.lines", {"points": points}, zone=name) for name, points in lines]
         except Exception as exc:  # noqa: BLE001 - isolation boundary
             log.debug("sensor %s could not describe itself: %s", a.sensor_id, type(exc).__name__)
             return []

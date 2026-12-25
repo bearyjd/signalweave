@@ -11,6 +11,7 @@ class SensorAdapter(abc.ABC):
     def last_events(self) -> list[Event]        # optional: asked once after `stop`, when the sensor is switched off or
                                                 # replaced or the node stops; what was seen before but could not be told yet. In-process only
     def describe_zones(self) -> list[tuple[str, list[float]]]   # property zones, never masks (cameras: needed for alert rules)
+    def describe_lines(self) -> list[tuple[str, list[float]]]   # lines that things are counted at (ADR-0038). In-process only
     remote_settings = frozenset()               # names the server may change, e.g. {"zones"} (ADR-0010)
     def check_remote(self, key, value)          # raise ValueError if not acceptable; nothing is applied yet
     def apply_remote(self, key, value)          # apply what check_remote accepted; must not raise for it
@@ -31,7 +32,7 @@ Rules for adapter authors:
 
 ## Settings from the server
 The dashboard can switch any configured adapter on or off, and replace the zones of an adapter that lists
-`"zones"` in `remote_settings`. Nothing else can be pushed (the vocabulary is in
+`"zones"` (or its lines: `"lines"`) in `remote_settings`. Nothing else can be pushed (the vocabulary is in
 `packages/event-schema/signalweave_events/commands.py`). To accept zones, implement `check_remote` and
 `apply_remote` as `CameraAdapter` does, and keep every zone named in `protected_zones` (the node's masked
 zones) when you replace the list. The node calls `check_remote` for every change in a command first, so a

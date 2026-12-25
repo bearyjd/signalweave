@@ -5,7 +5,8 @@ quiet street. Core therefore keeps a list that does not expire (`KEY`, a row of 
 its first report until an admin says that it was removed, or its node is forgotten. A sensor whose kind cannot be told
 is listed as "unknown", because it may be a camera.
 
-`update` also compares what each camera says of itself (`sensor.adapter` and `sensor.zones`, sent together every hour)
+`update` also compares what each camera says of itself (`sensor.adapter`, `sensor.zones` and `sensor.lines`, sent
+together every hour)
 with what it said before, and writes each difference to the audit log as `sensor.setup`. The list and the records hold
 names, versions and a short hash of each zone's shape: never a shape. A zone that is no longer reported may be masked,
 renamed or gone; core is not told which, and does not guess.
@@ -30,13 +31,14 @@ SETTLED_S = 60  # a description is several events: this long after the last one,
 HEARD_S = 900  # heard this recently, a camera is still there (as `Thresholds.stale_after_s`)
 ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
 # what is said of a sensor or a node, and is no reading (which of these outlive a consent: `service.OPERATING_TYPES`)
-OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.option", "sensor.view", "node.status",
-             "node.command", "node.software")
+OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.lines", "sensor.option", "sensor.view",
+             "node.status", "node.command", "node.software")
 # never for a viewer
-OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "sensor.view", "node.command",
-                  "node.status", "node.software")
+OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option", "sensor.view",
+                  "node.command", "node.status", "node.software")
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
 CHOICE = "choice"  # the prepared one that is chosen (ADR-0031); without it, what is installed
+LINES = "lines"  # as `zones`, for the lines that it counts at (ADR-0038); without it, there is none
 
 
 class StillThere(Exception):
@@ -55,7 +57,8 @@ def load(core: Any) -> dict[str, Any] | None:
     is), `away` (the stretches [from, to] in which its node was forgotten and after which it came back),
     `vehicles_before` (first and last UTC day of the vehicle events that were stored when it was listed, or None),
     `described` and `taken` (stamps of the first and the last description that were read) and `setup` (None before the
-    first description, else `SAYS` and `since`, the stamp of the first description that said so)."""
+    first description, else `SAYS`, perhaps `CHOICE` and `LINES`, and `since`, the stamp of the first description that
+    said so)."""
     row = core.db.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
     return json.loads(row[0]) if row else None
 
@@ -189,6 +192,25 @@ def shape_hash(zone: str, polygons: list[list[float]]) -> str:
     return hashlib.sha256(json.dumps([zone, sorted([float(v) for v in p] for p in polygons)]).encode()).hexdigest()[:12]
 
 
+def line_hash(line: str, points: list[float]) -> str:
+    """The same for a line, whose points have an order: turned round, its "in" is the other side."""
+    return hashlib.sha256(json.dumps([line, [float(v) for v in points]]).encode()).hexdigest()[:12]
+
+
+def places(setup: dict[str, Any], what: str | None = None) -> dict[str, str]:
+    """The zones of a setup (`what` "zone"), its lines ("line") or both, whose names are never the same on one camera.
+    On two cameras they may be."""
+    return {**(setup["zones"] if what != "line" else {}), **(setup.get(LINES, {}) if what != "zone" else {})}
+
+
+def line_names(core: Any) -> set[tuple[str, str, str]]:
+    """(node, sensor, name) of what was a line when it was last reported, and not a zone."""
+    return {(node, sensor, name) for node, sensor, name, line, zone in core.db.execute(
+        "SELECT node_id, sensor_id, zone, MAX(CASE WHEN event_type='sensor.lines' THEN rowid ELSE 0 END), "
+        "MAX(CASE WHEN event_type='sensor.zones' THEN rowid ELSE 0 END) FROM events WHERE event_type IN "
+        "('sensor.lines', 'sensor.zones') AND zone IS NOT NULL GROUP BY node_id, sensor_id, zone") if line > zone}
+
+
 def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime, gone: int) -> list[tuple[str, dict]]:
     """(stamp, what it says) of the complete descriptions since the last one that was read, in order of arrival.
 
@@ -197,14 +219,14 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
     report counts: what is on the list shows in a viewer's answers, who may read health but not, say, the state of a
     node. `SETTLED_S` is for a part that core put off. One that is stamped before the last, or ahead of
     its receipt, is not read; nor is one that may have lost a part to a deletion, up to arrival number `gone`: it would
-    name fewer zones."""
+    name fewer zones. Nor is one that names fewer lines than it says there are."""
     simulated, since = entry["simulated"], entry["taken"] or ""
     if since and not simulated and parse_ts(since) > now:  # core's clock was ahead: do not wait until it catches up
         since = format_ts(now)
     groups: dict[str, list[tuple]] = {}
     for row in core.db.execute("SELECT ts, rowid, received_at, event_type, zone, body FROM events WHERE node_id=? AND "
                                "sensor_id=? AND synthetic=? AND ts>=? AND event_type IN ('sensor.adapter', "
-                               "'sensor.zones', 'sensor.option') ORDER BY rowid",
+                               "'sensor.zones', 'sensor.lines', 'sensor.option') ORDER BY rowid",
                                (node, sensor, int(simulated), since[:19])).fetchall():
         groups.setdefault(row[0], []).append(row)
     out = []
@@ -220,7 +242,7 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
                 "AND substr(received_at, 1, 19)>=? LIMIT 1",
                 (ts, node, sensor, int(simulated), rows[0][2][:19])).fetchone():
             break  # a later look takes it, and those after it
-        said, polygons, choice = None, {}, {}
+        said, polygons, choice, lines, count = None, {}, {}, {}, 0
         for *_, kind, zone, body in rows:
             meta = conforming(kind, json.loads(body)["metadata"])
             if kind == "sensor.adapter":
@@ -228,16 +250,21 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
             elif kind == "sensor.option":
                 if meta["chosen"] and meta["option"] not in (None, INSTALLED):
                     choice = {CHOICE: meta["option"]}
+            elif kind == "sensor.lines":
+                if zone and meta["points"]:
+                    lines[redact(zone)[:64]] = line_hash(redact(zone)[:64], meta["points"])
+                count = max(count, meta["count"] or 0)
             elif zone and meta["polygon"]:
                 polygons.setdefault(redact(zone)[:64], []).append(meta["polygon"])
-        if said:  # the node sends it first: without it, a part is missing
+        if said and len(lines) >= count:  # the node sends it first: without it, a part is missing
             since = format_ts(stamp)
-            out.append((since, {**said, **choice, "zones": {z: shape_hash(z, p) for z, p in sorted(polygons.items())}}))
+            out.append((since, {**said, **choice, "zones": {z: shape_hash(z, p) for z, p in sorted(polygons.items())},
+                                **({LINES: dict(sorted(lines.items()))} if lines else {})}))
     return out
 
 
 def _take(core: Any, entry: dict, stamp: str, said: dict, now: datetime) -> None:
-    was = entry["setup"] and {key: entry["setup"][key] for key in (*SAYS, CHOICE) if key in entry["setup"]}
+    was = entry["setup"] and {key: entry["setup"][key] for key in (*SAYS, CHOICE, LINES) if key in entry["setup"]}
     if was is None:
         entry["described"] = stamp  # a starting point, not a change
     elif was != said:

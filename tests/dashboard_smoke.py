@@ -1211,7 +1211,7 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         not_run(f"{role} history: times in UTC", "the site's time zone is UTC")
 
     # the types a viewer may not see: not offered, and a made-up address for one lists nothing and offers nothing
-    hidden = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "sensor.view", "node.")
+    hidden = ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option", "sensor.view", "node.")
     offered = page.locator("#histtype option").evaluate_all("(o) => o.map((x) => x.value)")
     if role != "admin":
         check(f"{role} history: no operator-only kind is offered", len(offered) > 1

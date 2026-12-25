@@ -56,7 +56,9 @@ QUIET_S = 300  # a node reports about itself at least this often
 # Of what every version of a node reads and writes: spool.db, remote.json and edge.toml. The dashboard switches only
 # between versions with the same number. Raise it when a version from before the change could not read these, or would
 # ignore a setting that limits what is collected.
-STATE_FORMAT = 1
+# 2: lines (ADR-0038). A version before them drops those in remote.json when it saves, also the empty list that took the
+# ones of edge.toml away: back in a version that knows lines, the camera would count at them again.
+STATE_FORMAT = 2
 CONTENT_NAME = re.compile(r"src-[0-9a-f]{12}")  # as in signalweave_events: the only names the server hears and says
 UPDATES = "updates"  # an empty file: installed with --remote-updates (ADR-0037)
 SWITCH = "switch.json"  # the last switch that was asked for in the dashboard, and how far it got
