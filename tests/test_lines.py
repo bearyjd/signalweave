@@ -157,8 +157,9 @@ def _time(e):
 
 
 def _plain(events):
-    """Without the random ids of a visit."""
-    return [{**e, "event_id": 0, "metadata": {k: v for k, v in e["metadata"].items() if k != "track_id"}}
+    """Without what differs from run to run: random ids, and how long a poll took."""
+    return [{**e, "event_id": 0, "metadata": {k: v for k, v in e["metadata"].items()
+                                              if k not in ("track_id", "poll_ms")}}
             for e in events]
 
 
@@ -540,6 +541,27 @@ def test_a_viewer_sees_a_passage_only_while_the_line_is_reported(site):
     describe(site, 10, "Porch")
     assert rules.zones_shown(at(10.1)) == {("n1", "porch", "Porch")}
     assert rules.names_in_use(at(10.1)) == ({"Porch"}, set())
+
+
+def test_a_camera_that_says_it_has_no_line_is_described_whole(site):
+    site.beats(0, 3)
+    describe(site, 0, "Porch", count=0)
+    describe(site, 1, "Porch", lines=["Gate"])
+    describe(site, 2, "Porch", count=0)
+    site.look(3)
+    assert AlertRules(site.core).zones_described(at(3))["n1", "porch"][1] is True
+    assert [(c["what"], c["at"]) for c in site.ask(0, 3).changes] == [
+        ("line_not_reported", stamp(2)), ("line_added", stamp(1)), ("first_report", stamp(0))]
+
+
+def test_a_long_name_is_kept_whole(site):
+    name = "L" * 32  # the longest there is
+    site.beats(0, 2)
+    describe(site, 0, lines=[name])
+    site.look(2)
+    (entry,) = cameras.load(site.core)["cameras"]
+    assert entry["setup"]["lines"] == {name: line_hash(name, POINTS)} and len(line_hash(name, POINTS)) == 12
+    assert cameras.line_names(site.core) == {("n1", "porch", name)}
 
 
 def test_a_description_with_a_part_missing_is_not_certain(site):
