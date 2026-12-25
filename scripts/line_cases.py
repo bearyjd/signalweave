@@ -325,13 +325,24 @@ for _s, _p in ((4, 3), (4, 10), (6, 3), (6, 10)):
     _legs_dropped(_s, _p, True)
 
 
-@case
-def goes_over_and_back_and_then_the_legs_go(r):
-    """Goes away over the line for 1 s, comes back, stands before it, and the legs go out of sight at once."""
-    y = points((0, 0.8), (1, 0.8), (1.6, 0.66), (2.6, 0.66), (3.2, 0.8), (99, 0.8))
-    gone = lambda t: 1.0 if t > 6 else 0.0  # noqa: E731
-    return Case(Scene([Thing(lambda t: (0.5, y(t)[0] - 0.18 * gone(t)),
-                             lambda t: (0.12 * (1 - 0.35 * gone(t)), 0.4 - 0.18 * gone(t)))], 12), LEVEL, {})
+def _over_back_and_legs(dropped):
+    def make(r):
+        """Goes away over the line for 1 s, comes back, stands before it, and the legs go out of sight at once."""
+        y = points((0, 0.8), (1, 0.8), (1.6, 0.66), (2.6, 0.66), (3.2, 0.8), (99, 0.8))
+
+        def gone(t):
+            return 1.0 if t > 6 else 0.0
+
+        def height(t):  # `dropped`: at the step back only the upper half is found
+            return 0.22 if gone(t) else 0.2 if dropped and 2.7 < t < 3.2 else 0.4
+        return Case(Scene([Thing(lambda t: (0.5, y(t)[0] - 0.4 + height(t)),
+                                 lambda t: (0.12 * (1 - 0.35 * gone(t)), height(t)))], 12), LEVEL, {})
+    make.__name__ = "goes_over_and_back_" + ("unseen_legs_" if dropped else "") + "and_then_the_legs_go"
+    return case(make)
+
+
+_over_back_and_legs(False)
+_over_back_and_legs(True)
 
 
 @case
@@ -592,7 +603,7 @@ def main() -> None:
         return
     print(f"Share of {a.runs} runs with exactly the right counts / with a passage told that did not happen, in percent."
           "\neasy: boxes shake by 2%, 5% are missing; hard: 5% and 15%. 10 minutes: a tenth of the runs.\n")
-    print(f"{'case':46}" + "".join(f"{f'{f:g} fps {level}':>14}" for f in a.fps for level in ("easy", "hard")))
+    print(f"{'case':54}" + "".join(f"{f'{f:g} fps {level}':>14}" for f in a.fps for level in ("easy", "hard")))
     for name in a.case:
         runs = max(1, a.runs // 10) if "10_minutes" in name else a.runs
         cells = []
@@ -600,7 +611,7 @@ def main() -> None:
             for level in ("easy", "hard"):
                 right, false = zip(*(run(name, n, f, level) for n in range(runs)), strict=True)
                 cells.append(f"{100 * sum(right) / runs:.0f} / {100 * sum(false) / runs:.0f}")
-        print(f"{name:46}" + "".join(f"{c:>14}" for c in cells), flush=True)
+        print(f"{name:54}" + "".join(f"{c:>14}" for c in cells), flush=True)
 
 
 if __name__ == "__main__":

@@ -228,12 +228,13 @@ EQUIVALENT: dict[str, str] = {
         "so long after the step, no box from before it is among the last ones",
     "lines:_legs_may_be_gone:cmp:high / h <= 1 - LEGS#1": "a quarter, to the last digit",
     "lines:_legs_may_be_gone:cmp:high / h * w / wide <= SHAPE#1": "the shape, to the last digit",
-    "lines:Counter._settles:cmp:abs(away) >= band#1": "the border of the band, to the last digit",
     "lines:maybe_in:const:1.0#1": "below the picture there is nothing: `box_masked` cuts that off",
     "lines:Counter.look:const:0#4": "the next look at that side sets it to 0, and at the other side begins anew",
     "lines:Counter._settles:cmp:away > 0#1": "a foot on the line itself is within the band",
     "lines:Counter._settles:cmp:abs(away) < band#1": "the border of the band, to the last digit",
+    "lines:Counter._settles:cmp:abs(away) < band#2": "the border of the band, to the last digit",
     "lines:Counter._settles:ret:return False#1": "None is as false for the caller",
+    "lines:Counter._settles:ret:return False#2": "None is as false for the caller",
     **{f"tracker:Tracker._settled_zone:const:0#{k}":
         "without a time since when, the next zone that is seen begins its count at 1 whatever stood there"
         for k in (1, 2)},

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 KINDS = ("person", "vehicle", "animal")  # a package does not walk, and nobody knows what a motion box is
 BAND = 0.15  # of the box: this near to the line, nobody is clearly on one side of it
 BAND_MIN, BAND_MAX = 0.01, 0.08
-FIRST = 3  # clear sightings that tell on which side a track began
+FIRST = 3  # clear sightings that tell on which side a track began, or that it is back there
 FEET = 0.2  # of the height of the box: the lower edge that was found may be this much too low, as with a shadow
 LEGS = 0.25  # a box that is less high by this much, and not as much narrower, lost its legs
 STEP_S = 0.5  # so soon after the last sighting nobody has come nearer by `LEGS`
@@ -75,6 +75,7 @@ class _Side:
     hits: int = 0
     since: datetime | None = None
     through: datetime | None = None  # when it went through the line, if it did so when it last changed sides
+    home: int = 0  # clear sightings in a row on the settled side: after `FIRST` of them, no step is under way
     # what it looked like lately while it was clearly on the settled side, and on the `next` one, without the shaking
     box: Box | None = None
     beyond: Box | None = None
@@ -236,9 +237,14 @@ class Counter:
         there = away > 0
         if abs(away) < band or there == side.settled:
             side.hits = 0
-            if abs(away) >= band:
-                side.box = _mixed(side.box, box)
+            if abs(away) < band:
+                side.home = 0
+                return False
+            side.box, side.home = _mixed(side.box, box), side.home + 1
+            if side.home >= FIRST:  # it is back, also if the step back was taken for legs
+                side.through = None
             return False
+        side.home = 0
         if not side.hits or there != side.next:
             side.next, side.hits, side.since, side.beyond = there, 0, now, None
         side.hits, side.beyond = side.hits + 1, _mixed(side.beyond, box)

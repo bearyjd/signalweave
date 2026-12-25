@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from signalweave_adapter_vision import lines as rule
 from signalweave_adapter_vision.detector import Detection
-from signalweave_adapter_vision.lines import Line, _legs_may_be_gone, parse_lines
+from signalweave_adapter_vision.lines import Counter, Line, _legs_may_be_gone, _Side, parse_lines
 from signalweave_adapter_vision.tracker import Tracker
 from signalweave_adapter_vision.zones import parse_zones
 
@@ -419,6 +419,35 @@ def test_a_step_back_ends_what_was_under_way():
         w, up = (0.039, 0.18) if t > 6 else (0.06, 0)
         pictures.append((t, [(0.5 - w, feet(t) - 0.4, 0.5 + w, feet(t) - up)]))
     assert feed(tracker(GATE_7), pictures + GONE) == []
+
+
+def test_a_step_does_not_stay_for_as_long_as_the_person():
+    """Over the line for a moment, and at the step back only the upper half is found, so that it looks like legs. Ten
+    minutes later the legs go out of sight, and the track ends."""
+    def feet(t):
+        return 0.8 - 0.14 * max(0.0, min(1.0, (t - 2) / 0.6, (3.8 - t) / 0.6))
+    pictures = []
+    for k in range(608 * 8):
+        t = k / 8
+        y = feet(t)
+        box = (0.461, 0.4, 0.539, 0.6) if t >= 600 else (0.44, y - 0.4, 0.56, y - (0.2 if 3.3 <= t <= 3.75 else 0))
+        pictures.append((t, [box]))
+    assert feed(tracker(GATE_7), pictures + [(668, [])]) == []
+
+
+@pytest.mark.parametrize("home, kept", [(1, True), (2, True), (3, False)])
+def test_three_clear_sightings_in_a_row_on_the_old_side_end_a_step(home, kept):
+    """At .69 the foot is in the band: what is in a row begins anew there."""
+    def told(*feet):
+        c = Counter([GATE_7], min_hits=3, min_span_s=1.8, max_age_s=2)
+        side, now = _Side(settled=False, through=T0), T0
+        for y in feet:
+            now += timedelta(seconds=0.125)
+            c._settles(side, GATE_7.beside((0.5, y)), 0.03, (0.4, y - 0.3, 0.6, y), now)
+        return side.through == T0
+    assert told(*[0.6] * home) is kept
+    assert told(*[0.6] * home, 0.69, *[0.6] * 2) is kept
+    assert told(*[0.6] * home, 0.8, *[0.6] * 2) is kept
 
 
 def test_only_a_box_that_lost_a_quarter_of_its_height_waits_for_legs():

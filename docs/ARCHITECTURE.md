@@ -1961,7 +1961,8 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
    at most 0.5 s apart are therefore also compared by height alone (a quarter; a third for the ones before them, up to 0.3 s back). If the legs go little by little, the boxes do
    not tell for sure. Then the word waits: until the feet are back on the old side (nobody passed), until the box is as high as before or its shape is as before, or until the track
    ends (somebody passed, told late with the time of the step). This wait begins if the height fell by a quarter and height divided by width is below 0.88 of what it was. A step
-   that is taken for legs leaves the real step before it as it was, so a detector that misses the legs in single pictures does not wipe out a passage. A real step back does end it.
+   that is taken for legs leaves the real step before it as it was, so a detector that misses the legs in single pictures does not wipe out a passage. A real step back ends it, and
+   so do 3 clear sightings in a row on the old side, because the step back may have been taken for legs.
 5. *Hidden places: if in doubt, no crossing.* A sighting counts for nothing, and what the track had seen before it is forgotten, if a mask or a protected zone touches the place
    where the feet may be: from a fifth of the height above the lower edge, because a shadow lets the box end too low, down to the end of the picture, as wide as the box. The same
    if the straight step between two sightings touches one. This is asked first. After it, sightings with the feet cut off by the edge of the picture are skipped. A camera that was
@@ -2044,7 +2045,8 @@ right counts. False: a passage was told that did not happen. Easy: boxes shake b
 | goes away 6s legs dropped in 3% | 91 / 93 | 0 | 92 / 93 | 0 | 83 / 81 | 0 |
 | comes nearer 6s legs dropped in 10% | 49 / 50 | 0 | 61 / 62 | 0 | 74 / 60 | 0 |
 | goes away 6s legs dropped in 10% | 76 / 81 | 0 | 83 / 85 | 0 | 72 / 73 | 0 |
-| goes over and back and then the legs go | 100 / 99 | 0 / 1 | 100 / 92 | 0 / 8 | 41 / 39 | 59 / 61 |
+| goes over and back and then the legs go | 100 / 100 | 0 | 100 / 92 | 0 / 8 | 41 / 39 | 59 / 61 |
+| goes over and back unseen legs and then the legs go | 100 / 100 | 0 | 99 / 91 | 1 / 9 | 53 / 42 | 47 / 58 |
 | strides along behind a parked car | 62 / 78 | 38 / 22 | 67 / 78 | 33 / 22 | 87 / 82 | 13 / 18 |
 | stands with a pushchair behind a hedge | 0 / 3 | 100 / 97 | 0 / 3 | 100 / 97 | 0 / 6 | 100 / 94 |
 | turns with hidden legs | 1 / 20 | 99 / 80 | 70 / 61 | 30 / 39 | 100 / 97 | 0 / 3 |
@@ -2076,7 +2078,7 @@ who stay near the line and hide each other, from who is a second or more beyond 
 - *A real passage that is dropped* because it looks like legs. People who come nearer or go away in one shape and are seen all the time: 0 to 6 of 100 at 5 and 8 a second, and
   those are not all due to this rule. But if the shape changes at the line it costs more: who comes nearer and turns from the side to the front, with a width of 0.7 of before, is
   missed in 0 to 35 of 100 (20 to 64 in a reviewer's scenes), with 0.6 in 82 to 100. Who sits down a step beyond the line is always missed. If the detector misses the legs in 3% of
-  the pictures, 3 to 24 of 100 passages are lost, and in 10% of them 15 to 55: a box without legs also spoils the mean that the next ones are compared with.
+  the pictures, at 5 and 8 a second, 3 to 24 of 100 passages are lost, and in 10% of them 15 to 55: a box without legs also spoils the mean that the next ones are compared with.
 
 *These numbers flatter the rule a little.* Its limits (a third at once, 0.88 for the shape, the 0.5 and 0.3 s) were chosen by trying several on the runs of this table. The ranges
 above are therefore over these runs and 100 others with other random numbers, made after the choice. The others were like the table, or a few of 100 worse. But they are the same
@@ -2117,7 +2119,8 @@ change what every camera sends, and an older core would refuse it.
   and 8 a second, with two in 0 to 6. If they walk to and fro along the line it is 0 to 29 with two and 18 to 80 with four. At an upright line it is 0 with two and 0 to 9 with
   four, because the feet do not come so near to it when one hides the other's legs.
 - *Legs out of sight for part of the way* (a parked car, a hedge, a counter) give false passages. The line has to be where the feet are visible.
-- *A detector that misses the legs now and then* loses passages: up to a quarter if that is in 3% of the pictures, up to 55% if it is in 10% (numbers above).
+- *A detector that misses the legs now and then* loses passages: at 5 and 8 pictures a second up to a quarter if that is in 3% of the pictures, up to 55% if it is in 10%, and more
+  at 2 a second (numbers above).
 - *A passage that waits* is told when the track ends, perhaps long after it happened, and an alert is as late. It can wait as long as the person stays, and a stop, a fault or new
   lines lose it.
 - *A change of the shape at the line* (turning to the front, sitting down) can lose a passage.
