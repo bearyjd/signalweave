@@ -446,6 +446,8 @@ EQUIVALENT: dict[str, str] = {
     "cameras:_descriptions:bool:zone and meta['points']#1": "core refuses points without a name, and a count with one",
     "alertrules:AlertRules._fast:const:19#1":
         "7 days ago to the second: it matters only for a record of that very second",
+    "alertrules:<module>:const:15#2":
+        "how far back `cameras_now` looks: it takes only the word for the last moment, which does not depend on it",
     "alertrules:AlertRules.problems_stored:const:16#1":
         "a longer fingerprint: it is only compared with others that were made the same way",
     "alertrules:AlertRules._note_quiet:const:2#1":
