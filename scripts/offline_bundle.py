@@ -44,7 +44,8 @@ PYTHON = re.compile(r"3\.[1-9][0-9]")
 PROCESSORS = ("aarch64", "x86_64")
 PYTHONS = ("3.13", "3.11")  # Raspberry Pi OS of 2025 and of 2023
 CAMERA_FROM = 12  # the camera packages need Python 3.12
-GLIBC = ("manylinux_2_28", "manylinux_2_27", "manylinux_2_17", "manylinux2014")  # pip does not add the older ones
+GLIBC = 28  # both systems have a newer one, 2.36 and 2.41
+PLATFORMS = (f"manylinux_2_{GLIBC}", "manylinux_2_27", "manylinux_2_17", "manylinux2014")  # pip adds no older ones
 SMALL = 2**16  # more than the texts of a bundle have
 WHOLE = "Every file is as it was when the bundle was made. This does not say who made it."
 
@@ -67,19 +68,20 @@ class Bundle:
     made: datetime
     nodes: list[tuple[str, str, bool]]  # processor, Python, with the camera packages
 
-    def wheels(self) -> dict[str, str]:
-        return {name.removeprefix("wheels/"): digest for name, digest in self.files.items() if WHEEL.fullmatch(name)}
+    def wheels(self) -> dict[Path, str]:
+        return {self.path / name: digest for name, digest in self.files.items() if WHEEL.fullmatch(name)}
 
-    def wheels_for(self, machine: str, python: str, vision: bool, root: Path) -> list[Path]:
+    def wheels_for(self, machine: str, python: str, libc: int, vision: bool, root: Path) -> list[Path]:
         """The packages that one Pi needs. ValueError if they are not all here."""
         if not any(node[:2] == (machine, python) and node[2] >= vision for node in self.nodes):
             raise ValueError(f"the bundle has no packages for Python {python} on {machine}" + " with a camera" * vision
                              + f". It has them for: {self.describe()}")
         found, missing = pi_install.select(self.wheels(), (root / pi_install.LOCK).read_text(),
-                                           pi_install.names(vision), machine, python)
+                                           pi_install.names(vision), machine, python, libc)
         if missing:
-            raise ValueError(f"for Python {python} on {machine} the bundle lacks {', '.join(missing)}")
-        return [self.path / "wheels" / name for name in found]
+            raise ValueError(f"for Python {python} on {machine} with glibc 2.{libc} the bundle lacks "
+                             + ", ".join(missing))
+        return found
 
     def describe(self) -> str:
         return "; ".join(f"Python {python} on {machine}, {'with' if camera else 'without'} a camera"
@@ -116,7 +118,9 @@ def present(directory: Path) -> tuple[list[str], list[str]]:
             continue  # what it should hold is missed by the list
         for entry in sorted(os.scandir(directory / folder), key=lambda e: e.name):
             name = f"{folder}/{entry.name}" if folder else entry.name
-            if entry.is_symlink():
+            if entry.name.startswith("._") or entry.name == ".DS_Store":
+                faults.append(f"{ascii(name)} was added by macOS: delete it")
+            elif entry.is_symlink():
                 faults.append(f"{ascii(name)} is a link")
             elif entry.is_dir() and name in FOLDERS:
                 continue
@@ -149,8 +153,12 @@ def whole(directory: Path) -> tuple[dict[str, str], str]:
     for name in files:
         if name not in listed:
             faults.append(f"{name} is not in {SUMS}")
-        elif pi_install.file_hash(directory / name) != listed[name]:
-            faults.append(f"{name} was changed or damaged")
+        else:
+            try:
+                if pi_install.file_hash(directory / name) != listed[name]:
+                    faults.append(f"{name} was changed or damaged")
+            except OSError as exc:  # so does a stick fail
+                faults.append(f"{name} cannot be read: {exc.strerror}")
     if faults:
         raise Faults(title, faults)
     return listed, digits(sums)
@@ -162,7 +170,7 @@ def read(directory: Path) -> Bundle:
     text = small_file(directory / ABOUT)
     try:
         about = json.loads(text)
-        if about["format"] != FORMAT:
+        if type(about["format"]) is not int or about["format"] != FORMAT:
             raise Faults("The bundle cannot be used:", [
                 f"it has another format than {FORMAT}, the one known here. Use this folder in the bundle's version"])
         version, commit, made, nodes = (about[key] for key in ("version", "commit", "made", "nodes"))
@@ -187,13 +195,14 @@ def mispacked(bundle: Bundle, root: Path) -> list[str]:
     """Where its parts are not those that the source in `root` names: packages and model by hash, all that it claims."""
     text, faults, used = (root / pi_install.LOCK).read_text(), [], set()
     for machine, python, camera in bundle.nodes:
-        found, missing = pi_install.select(bundle.wheels(), text, pi_install.names(camera), machine, python)
+        found, missing = pi_install.select(bundle.wheels(), text, pi_install.names(camera), machine, python,
+                                           GLIBC)
         used.update(found)
         if missing:
             faults.append(f"for Python {python} on {machine} it lacks, in the version and with a hash of this folder's "
-                          f"list: {', '.join(missing)}")
-    faults += [f"wheels/{name} is not one of the packages that this folder's list asks for"
-               for name in sorted(bundle.wheels().keys() - used)]
+                          f"list and under its own name: {', '.join(missing)}")
+    faults += [f"wheels/{path.name} is not one of the packages that this folder's list asks for, or has another's name"
+               for path in sorted(bundle.wheels().keys() - used)]
     wanted = {MODEL: fetch_model.SHA256, LICENSE: fetch_model.LICENSE_SHA256} if any(n[2] for n in bundle.nodes) else {}
     for name in (MODEL, LICENSE):
         if bundle.files.get(name) != wanted.get(name):
@@ -203,13 +212,16 @@ def mispacked(bundle: Bundle, root: Path) -> list[str]:
 
 def misfits(bundle: Bundle, root: Path) -> list[str]:
     """Why this bundle is not one for the source in `root`."""
-    here = signalweave_init.source_version(signalweave_init.Host(), root)
+    host = signalweave_init.Host()
+    here, head = signalweave_init.source_version(host, root), host.run(["git", "-C", str(root), "rev-parse", "HEAD"])
     faults = []
     if here != bundle.version:
         faults.append(f"the bundle is for version {bundle.version}, and this folder is {here}. "
                       + ("Commit or undo the changes in this folder first" if not VERSION.fullmatch(here) else
                          f"If the bundle is newer: git merge --ff-only {bundle.commit} (after git fetch). "
                          "If it is older, make a new one"))
+    elif not head or head[1].strip() != bundle.commit:
+        faults.append(f"{ABOUT} names another commit than its version")
     return faults + mispacked(bundle, root)
 
 
@@ -231,7 +243,7 @@ def age(made: datetime, now: datetime) -> str:
 def download(python: str, text: str, wanted: Path, dest: Path, machine: str, version: str) -> None:
     """The packages of the list in `text`, for another machine than this one, through the pip of `python`."""
     wanted.write_text(text)
-    platforms = [part for name in GLIBC for part in ("--platform", f"{name}_{machine}")]
+    platforms = [part for name in PLATFORMS for part in ("--platform", f"{name}_{machine}")]
     if subprocess.run([python, "-m", "pip", "download", "--quiet", "--no-input", "--disable-pip-version-check",
                        "--require-hashes", "--no-deps", "--only-binary=:all:", "--implementation", "cp",
                        "--python-version", version, *platforms, "--dest", str(dest), "-r", str(wanted)]).returncode:
@@ -241,6 +253,9 @@ def download(python: str, text: str, wanted: Path, dest: Path, machine: str, ver
 def start_text(name: str, camera: bool) -> str:
     note = "--vision is for a Pi with a camera." if camera else "There are no camera packages in this bundle."
     return f"""SignalWeave for Raspberry Pis without internet: {name}
+
+Before a Pi goes where there is no internet: it needs the package python3-venv, which is not in this folder. With
+internet: sudo apt install python3-venv. Step 4 says if it is missing.
 
 1. Copy this folder to the server's own disk, and use the copy. A stick can fail or be swapped.
 2. Compare the first 20 characters that this shows with those that the maker gave you:
@@ -257,6 +272,7 @@ def start_text(name: str, camera: bool) -> str:
 4. In the SignalWeave folder of the server, in the same version as this bundle:
 
        python3 scripts/offline_bundle.py check ~/{name}
+       python3 scripts/pi_deploy.py check --host user@<pi> --node <name>{' --vision' * camera} --bundle ~/{name}
        python3 scripts/pi_deploy.py --host user@<pi> --node <name>{' --vision' * camera} --bundle ~/{name}
 
    {note}
@@ -277,9 +293,10 @@ def make(args: argparse.Namespace, root: Path) -> Bundle:
     out = args.out.absolute()
     name, camera = f"signalweave-{version}", not args.no_camera
     final, dest = out / name, out / f"{name}.unfinished"
-    for path in (final, dest):
-        if os.path.lexists(path):
-            raise ValueError(f"{path} exists. Use it, or delete it first")
+    if os.path.lexists(final):
+        raise ValueError(f"{final} exists. Use it, or delete it first")
+    if os.path.lexists(dest):
+        raise ValueError(f"{dest} is what a try that was cut off left. It is no bundle: delete it first")
     nodes = [(machine, python, camera and int(python[2:]) >= CAMERA_FROM)
              for machine in dict.fromkeys(args.node_arch or PROCESSORS[:1])
              for python in dict.fromkeys(PYTHONS + tuple(args.node_python or ()))]

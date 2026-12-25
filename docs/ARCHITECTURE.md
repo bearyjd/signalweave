@@ -2151,7 +2151,13 @@ by hand, with whatever versions it had, without a hash check and without the cam
 5. `--wheels` asks for the same hashes (**owner to confirm**: directories collected by the old guide are refused).
 6. The camera packages are in it unless `--no-camera` is given (**owner to confirm**): nobody should find out on site that they are missing.
 7. The version of the bundle has to be that of the folder, though packages of a neighbouring version would often be the same: one rule, which also holds once the server's images are in it.
-8. On the Pi it is unpacked below the node's directory, because `/tmp` is often kept in memory.
+8. *A package is what it was built for, not what it is called.* pip chooses by the file name, and the list has one pool of hashes for all files of a package: two with exchanged names
+   pass both. So the `Tag:` lines inside have to be those of the name, and fit the Pi's Python, processor and C library, on the server and again on the Pi.
+9. *pip on the Pi reaches nothing.* `--no-index` alone leaves `find-links` of a `pip.conf` or a variable: no such setting and no proxy is passed on. Online and in `make` they count, because
+   a site may need its own index; the hashes hold there too.
+10. *Each install is received in a directory of its own* below the node's (`/tmp` is often kept in memory), locked while something of it runs. So a computer that falls silent blocks nobody,
+    and what is left over is known, counted as free space and cleared by the next install. Only the installation itself is one at a time.
+11. *A version is kept only if its packages load.* One that was made in this run and does not start goes; one that never ran and does not work is made again.
 
 **What a bundle without a signature proves**
 
@@ -2169,7 +2175,7 @@ words follow from this: `check` says "Every file is as it was when the bundle wa
 **Rejected.** *A single archive:* a damaged part has no name, and it needs the space twice. *A question "does it match? y/n":* people press y. *A key made for this only:* a signature that
 nobody can check against a known key says less than it seems to. *Trying the internet when a part is missing:* on a closed network that is the one thing that must not happen.
 
-**Limits.** Not tried on a Pi (hardware-dependent): the packages for aarch64 are chosen by name and hash, and were never run by us from a bundle. `python3-venv` has to be on the Pi. Packages are
+**Limits.** Hardware-dependent. On one Pi 5, cut off from every network, a version with the camera packages was prepared and they loaded; it was not switched on. `python3-venv` has to be on the Pi. Packages are
 sent in full with every install, also if the version is there already. Between the check and the use somebody with access to the folder can change it: a changed package is refused on the Pi, a
 changed detector model is not if it happens in the moment after its hash was looked at. Server and broker images, updates and restores are not covered yet.
 

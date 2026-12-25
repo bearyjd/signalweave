@@ -1,13 +1,16 @@
 """scripts/offline_bundle.py: every fault of a bundle is named before anything uses it. The packages here are small
 stand-ins with a list of their own; nothing is downloaded. The installation itself: tests/test_offline_install.py."""
+import errno
 import getpass
 import hashlib
+import io
 import json
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -38,6 +41,17 @@ def wheel(name, minor, machine="aarch64"):
     return f"{name.replace('-', '_')}-1.0-{tags}-{place}.whl"
 
 
+def packed(name, tags_of=None):
+    """A package of this name with nothing in it but what it was built for, always the same bytes."""
+    data = io.BytesIO()
+    package, version, *parts = (tags_of or name).removesuffix(".whl").split("-")
+    text = "".join(f"Tag: {a}-{b}-{c}\n" for a in parts[0].split(".") for b in parts[1].split(".")
+                   for c in parts[2].split("."))
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr(zipfile.ZipInfo(f"{package}-{version}.dist-info/WHEEL"), "Wheel-Version: 1.0\n" + text)
+    return data.getvalue()
+
+
 @pytest.fixture
 def folder(tmp_path, monkeypatch):
     """A committed source with a list of made-up packages, and downloads that come from here."""
@@ -47,7 +61,7 @@ def folder(tmp_path, monkeypatch):
     text = ""
     for name in sorted(pi_install.NEEDS + pi_install.VISION):
         files = {wheel(name, n, m) for n in (11, 12, 13, 14) for m in ob.PROCESSORS}
-        text += f"{name}==1.0 \\\n" + " \\\n".join(f"    --hash=sha256:{sha(f.encode())}" for f in sorted(files)) + "\n"
+        text += f"{name}==1.0 \\\n" + " \\\n".join(f"    --hash=sha256:{sha(packed(f))}" for f in sorted(files)) + "\n"
     (root / pi_install.LOCK).write_text(text)
     git(root, "init", "-q")
     git(root, "add", "-A")
@@ -58,7 +72,7 @@ def folder(tmp_path, monkeypatch):
         for line in text.splitlines():
             if not line.startswith(" "):
                 name = wheel(line.split("=")[0], int(version[2:]), machine)
-                (dest / name).write_bytes(name.encode())
+                (dest / name).write_bytes(packed(name))
     monkeypatch.setattr(ob, "download", download)
     monkeypatch.setattr(ob.venv, "create", lambda *a, **k: None)
     monkeypatch.setattr(fetch_model, "SHA256", sha(b"model"))
@@ -105,7 +119,7 @@ def test_a_bundle_says_what_it_is_and_nothing_about_its_maker(folder, tmp_path):
     assert not any(":" in name for name in names)
     assert set(json.loads((bundle.path / ob.ABOUT).read_text())) == {"format", "version", "commit", "made", "nodes"}
     for name in names:
-        text = (bundle.path / name).read_text()
+        text = (bundle.path / name).read_text(errors="replace")
         assert str(tmp_path) not in text and str(Path.home()) not in text
         assert socket.gethostname() not in text.split() and getpass.getuser() not in text.split()
     assert ob.usable(bundle.path, folder) == bundle
@@ -138,8 +152,8 @@ def test_make_tells_the_fingerprint_and_the_choices(folder, tmp_path, monkeypatc
     assert "Downloading from PyPI" in said.err and not (path / "model").exists()
     assert "--vision" not in (path / ob.START).read_text()
     with pytest.raises(ValueError, match="no packages for Python 3.13 on x86_64 with a camera. It has them for: "):
-        bundle.wheels_for("x86_64", "3.13", True, folder)
-    assert len(bundle.wheels_for("x86_64", "3.14", False, folder)) == len(pi_install.NEEDS)
+        bundle.wheels_for("x86_64", "3.13", 41, True, folder)
+    assert len(bundle.wheels_for("x86_64", "3.14", 41, False, folder)) == len(pi_install.NEEDS)
     monkeypatch.setattr(sys, "argv", ["x", "make", "--nodes-only", "--node-python", "3.14/x"])
     assert ob.main() == 1 and "such as 3.14, not 3.14/x" in capsys.readouterr().err
 
@@ -158,7 +172,7 @@ def test_make_wants_a_committed_version_and_a_new_name(folder, tmp_path):
     with pytest.raises(ValueError, match="exists. Use it, or delete it first"):
         made(tmp_path)
     bundle.path.rename(f"{bundle.path}.unfinished")
-    with pytest.raises(ValueError, match="unfinished exists"):
+    with pytest.raises(ValueError, match="a try that was cut off left. It is no bundle: delete it first"):
         made(tmp_path)
     assert Path(f"{bundle.path}.unfinished").is_dir()  # not ours to delete
 
@@ -307,9 +321,10 @@ def test_a_description_that_is_no_description(folder, tmp_path, text):
     assert why(path).endswith("bundle.json is not as `make` writes it")
 
 
-def test_an_unknown_format_is_told_as_that(folder, tmp_path):
+@pytest.mark.parametrize("number", [2, 0, True, 1.0, "1", None])
+def test_an_unknown_format_is_told_as_that(folder, tmp_path, number):
     path = made(tmp_path).path
-    about(path, format=2, server={})
+    about(path, server={}, **{"format": number} if number is not None else {"format": []})
     assert "another format than 1" in why(path)
 
 
@@ -335,7 +350,7 @@ def test_whoever_writes_a_new_list_still_cannot_bring_other_packages(folder, tmp
     (path / ob.LICENSE).unlink()
     listed_again(path)
     said = why(path)
-    for fault in ("Python 3.13 on aarch64 it lacks, in the version and with a hash of this folder's list: attrs 1.0",
+    for fault in ("Python 3.13 on aarch64 it lacks, in the version and with a hash of", "under its own name: attrs 1.0",
                   "Python 3.11 on aarch64 it lacks", f"wheels/{wheel('attrs', 13)} is not one of the packages",
                   "wheels/more-1.0-py3-none-any.whl is not one of", "model/yolox_nano.onnx is not the one",
                   "model/LICENSE is not the one"):
@@ -353,17 +368,19 @@ def test_a_model_without_camera_packages_has_no_place(folder, tmp_path):
 
 def test_the_packages_of_one_pi(folder, tmp_path):
     bundle = made(tmp_path)
-    names = {p.name for p in bundle.wheels_for("aarch64", "3.13", True, folder)}
+    names = {p.name for p in bundle.wheels_for("aarch64", "3.13", 41, True, folder)}
     assert names == {wheel(n, 13) for n in pi_install.NEEDS + pi_install.VISION}
-    assert {p.name for p in bundle.wheels_for("aarch64", "3.11", False, folder)} == {
+    assert {p.name for p in bundle.wheels_for("aarch64", "3.11", 36, False, folder)} == {
         wheel(n, 11) for n in pi_install.NEEDS}
     for machine, python, vision in (("aarch64", "3.12", False), ("x86_64", "3.13", False), ("32-bit", "3.13", False),
                                     ("aarch64", "3.11", True)):
         with pytest.raises(ValueError, match=f"no packages for Python {python} on {machine}"):
-            bundle.wheels_for(machine, python, vision, folder)
+            bundle.wheels_for(machine, python, 41, vision, folder)
     (folder / pi_install.LOCK).write_text((folder / pi_install.LOCK).read_text().replace("numpy==1.0", "numpy==1.1"))
     with pytest.raises(ValueError, match="the bundle lacks numpy 1.1"):
-        bundle.wheels_for("aarch64", "3.13", True, folder)
+        bundle.wheels_for("aarch64", "3.13", 41, True, folder)
+    with pytest.raises(ValueError, match="with glibc 2.16 the bundle lacks rpds-py 1.0$"):
+        bundle.wheels_for("aarch64", "3.13", 16, False, folder)
 
 
 def test_how_old_it_is():
@@ -450,3 +467,49 @@ def test_the_model_comes_with_the_right_hash_or_not_at_all(tmp_path, monkeypatch
     assert not (tmp_path / "m").exists()
     fetch_model.fetch("https://example.invalid/m", sha(b"model"), tmp_path / "m")
     assert (tmp_path / "m").read_bytes() == b"model"
+
+
+def test_a_package_under_the_name_of_another_is_refused(folder, tmp_path):
+    path = made(tmp_path).path
+    one, other = (path / "wheels" / wheel("rpds-py", n) for n in (11, 13))
+    here, there = one.read_bytes(), other.read_bytes()
+    one.write_bytes(there)
+    other.write_bytes(here)
+    listed_again(path)
+    said = why(path)
+    for text in ("Python 3.13 on aarch64 it lacks", "Python 3.11 on aarch64 it lacks",
+                 "under its own name: rpds-py 1.0",
+                 f"wheels/{one.name} is not one of", f"wheels/{other.name} is not one of"):
+        assert text in said
+    assert len(said.splitlines()) == 5
+
+
+def test_a_commit_that_only_begins_like_this_one(folder, tmp_path):
+    bundle = made(tmp_path)
+    about(bundle.path, commit=bundle.commit[:12] + "0" * 28)
+    assert why(bundle.path).splitlines()[1:] == ["  bundle.json names another commit than its version"]
+
+
+def test_a_stick_that_cannot_be_read_names_the_file(folder, tmp_path, monkeypatch):
+    path = made(tmp_path).path
+    real = pi_install.file_hash
+
+    def failing(file):
+        if file.name in ("LICENSE", ob.START):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(file)
+    monkeypatch.setattr(pi_install, "file_hash", failing)
+    assert why(path).splitlines()[1:] == [f"  {n} cannot be read: Input/output error" for n in (ob.START, ob.LICENSE)]
+
+
+def test_what_a_mac_adds_is_told_as_that(folder, tmp_path):
+    path = made(tmp_path).path
+    (path / "._START.txt").write_text("x")
+    (path / "wheels/.DS_Store").write_text("x")
+    assert why(path).splitlines()[1:] == ["  '._START.txt' was added by macOS: delete it",
+                                          "  'wheels/.DS_Store' was added by macOS: delete it"]
+
+
+def test_the_start_text_says_what_a_pi_needs_before_the_trip(folder, tmp_path):
+    text = (made(tmp_path).path / ob.START).read_text()
+    assert "sudo apt install python3-venv" in text and "pi_deploy.py check --host" in text

@@ -207,8 +207,11 @@ TARGETS: dict[str, Target] = {
                           ("lines_json", "coverage_json")),
     "offline_bundle": Target("scripts/offline_bundle.py", ("tests/test_offline_bundle.py",)),
     "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py",),
-                         ("names", "packages", "processor", "fits", "select", "fill")),
-    "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",), ("ask_the_pi", "from_bundle")),
+                         ("names", "packages", "processor", "glibc", "fits", "honest", "select", "lacking",
+                          "shut_off", "fill", "unusable", "unfinished", "received", "room", "enrolled", "working",
+                          "or_gone")),
+    "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",),
+                             ("remote", "ask_the_pi", "from_bundle", "detector_model")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -799,6 +802,12 @@ EQUIVALENT: dict[str, str] = {
     "offline_pi:processor:cmp:sys.maxsize > 2 ** 32#1": "sys.maxsize is never exactly 2**32",
     "offline_pi:fill:const:1800#1": "a slightly longer wait for pip",
     "offline_pi:fill:const:300#1": "one more character of what pip said",
+    "offline_pi:fits:const:99#1": "any number that no glibc has stands for a name that asks for none known",
+    "offline_pi:honest:const:4#1": "the character after `Tag:` is a space, which is stripped",
+    "offline_pi:lacking:const:2#1": "a third part of the version has no place in the text",
+    "offline_pi:unusable:const:180#1": "a slightly longer wait for the import",
+    "offline_pi:unusable:const:300#1": "one more character of what Python said",
+    "offline_pi:room:const:512#1": "an estimate in MiB, off by a five-hundredth",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

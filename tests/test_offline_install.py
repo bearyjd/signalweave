@@ -85,7 +85,7 @@ sys.exit({{"make": offline_bundle, "deploy": pi_deploy}}[sys.argv.pop(1)].main()
 """)
     script = {
         "ssh": f"""shift
-[ -z "$CUT" ] || case $1 in *tar*) exec 0<{tmp_path}/cut;; esac
+[ -z "$CUT" ] || case $1 in *"pi_install.py install"*) exec 0<{tmp_path}/cut;; esac
 exec {' '.join(SANDBOX)} --setenv HOME {pi} --setenv PIP_RETRIES 0 --setenv PATH {tools}:/usr/bin:/bin sh -c "$1"
 """, "python3": f'exec {Path(sys.executable).resolve()} "$@"\n', "systemctl": "echo active\n",
         "journalctl": "", "loginctl": "", "timedatectl": "echo yes\n"}
@@ -128,11 +128,12 @@ def test_an_install_and_an_update_that_was_cut_off_without_a_network(site):
     assert not node.exists()
     code, out, err = go("deploy", *common, "--no-check", "--no-wait")  # there is no internet, and no bundle given
     assert code == 1 and "The Pi needs internet access for this step, or use --bundle" in err
+    assert not node.exists()  # nothing that looks like a node
 
     code, out, err = go("deploy", *common, "--no-check", "--no-wait", "--bundle", first)
     assert "porch runs src-" in out, err
     running = os.readlink(node / "current")
-    assert not (node / ".unpacked").exists() and "sim-" in (node / "edge.toml").read_text()
+    assert not list(node.glob(".unpacked*")) and "sim-" in (node / "edge.toml").read_text()
     got = subprocess.run([node / "current/venv/bin/python", "-c", "import paho.mqtt, rpds; print(rpds.__file__)"],
                          capture_output=True, text=True)
     assert got.stdout.startswith(str(node / "current/venv")), got.stderr
@@ -143,13 +144,13 @@ def test_an_install_and_an_update_that_was_cut_off_without_a_network(site):
     assert code == 1 and "does not fit this folder" in err and "Nothing was changed" in err
     second = bundle()
     (tmp / "cut").write_bytes(b"\x1f\x8b\x08")  # the connection ends early
-    (node / ".unpacked").mkdir()  # and this is from a power cut before that
-    (node / ".unpacked/porch.password").write_text("left")
+    (node / ".unpacked.x").mkdir()  # and this is from a power cut before that
+    (node / ".unpacked.x/porch.password").write_text("left")
     code, out, err = go("deploy", *common, "--no-check", "--no-wait", "--bundle", second, cut="yes")
-    assert code not in (0, 3) and os.readlink(node / "current") == running and not (node / ".unpacked").exists()
+    assert code not in (0, 3) and os.readlink(node / "current") == running and not list(node.glob(".unpacked*"))
     assert os.listdir(node / "releases") == [running.split("/")[1]]
 
-    held = subprocess.Popen(["flock", str(node), "-c", "echo held; read x"], stdin=subprocess.PIPE,
+    held = subprocess.Popen(["flock", str(node / "install.lock"), "-c", "echo held; read x"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE)
     try:
         held.stdout.readline()

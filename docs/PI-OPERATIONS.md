@@ -6,18 +6,21 @@ recovery of the server's database, and the checks for real inputs and long trial
 ## How a node is installed
 
 `scripts/pi_deploy.py` runs on the server and sends the edge source, the CA certificate and the node's own password through SSH to
-a private temporary directory on the Pi. There `scripts/pi_install.py` works under your own account, in
+a private directory on the Pi, which is deleted at the end. There `scripts/pi_install.py` works under your own account, in
 `~/.local/share/signalweave/<node>`, and never as root.
 
 - **Versions.** Each is a directory in `releases/`, named after its content, with its own Python environment. `current` and
-  `previous` are links. A changed or incomplete version is refused, not repaired. The version before the active one is kept, and
+  `previous` are links. A version whose source was changed is refused, not repaired. One that never ran and whose packages do not load is made again. The version before the active one is kept, and
   one that was only staged (`--stage-only`); older ones are deleted after a successful switch.
 - **Packages.** Installed in the exact versions and hashes of `infrastructure/docker/requirements-vision.txt`, which the container
   image uses too. System packages stay visible, because SoapySDR comes only from there. With `--bundle` or `--wheels`
   they come from a folder, in the same versions and with the same hashes ([A Pi without internet](INSTALL.md#a-pi-without-internet), experimental).
   With `--python` the versions are yours to choose: keep the old interpreter while you may want to roll back.
-- **Room.** The packages of a bundle are unpacked in `.unpacked` below the node's directory, not in `/tmp`, which is often kept in memory. It is
-  removed at the end; what a power cut leaves there goes with the next such install.
+- **Room.** An install is received in a directory of its own, `.unpacked.…` below the node's, not in `/tmp`, which is often kept in memory. It is
+  removed at the end. What a power cut leaves there, with the node's password in it, goes with the next install, and counts as free
+  space before.
+- **Trying a new version.** Its packages are loaded once before it counts as ready. If that fails, or the node would not start with it, it is
+  deleted. With `--stage-only` a server that cannot be reached is a note and no reason to stop.
 - **Switching.** A version has to load the node's `edge.toml` before it becomes active. If the service does not stay up, the
   version before is started again. `rollback` switches the program only: settings, credentials, the queue and the
   counters are shared.
