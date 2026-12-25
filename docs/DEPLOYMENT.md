@@ -29,7 +29,7 @@ files and layout as the manual path), writes `signalweave.env` (compose settings
 `SW_HOSTNAME`), starts the `server` profile of `compose.secure.yml` (`--profile full` adds a local edge), makes the first admin account and
 prints, **to your terminal only**: the dashboard URL, the CA certificate path (`secrets/ca.crt`: trust it in your browser, copy it to each
 Pi) and the one-time admin password. `--node <id>` makes that node's account (repeatable; also on later runs); `--host <name or IP>` adds a
-name to the certificates (repeatable; the LAN address is always included); `--no-start` stops before the stack (run it again to finish).
+name to the certificates (repeatable; the LAN address is always included); `--bind <address>` sets the address to listen on (below); `--no-start` stops before the stack (run it again to finish).
 
 - **Idempotent.** A second run changes no file (not even a time stamp) and shows no secret. It never replaces or rotates an existing
   secret, certificate, settings file or account. A half-finished run is completed: missing files are made, existing ones kept.
@@ -45,11 +45,21 @@ name to the certificates (repeatable; the LAN address is always included); `--no
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then
   install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)).
-- Ports 8443 (dashboard) and 8883 (broker) bind the LAN address found; change with `--api-port`, `--mqtt-port`. The compose project is
+- **The address.** Ports 8443 (dashboard) and 8883 (broker; change with `--api-port`, `--mqtt-port`) bind one address: the one towards the
+  default route, or the one given with `--bind`, an IPv4 address that this machine has now (`0.0.0.0` is refused: it would listen on every
+  network). One that is not private needs `--allow-public-bind` too. Without a default route and `--bind` it is the first `--host` that is an
+  address of this machine. If there is none, init stops before it writes anything; earlier versions bound 127.0.0.1 then, and no node could
+  connect. `--bind 127.0.0.1` is for a trial on this computer alone.
+- **An existing settings file keeps its address**, also if `--bind` names another: the check and init say so. `--bind <address> --reissue-certs` moves the
+  server. A reissue without `--bind` keeps an address that was chosen with it (the line `SW_BIND_CHOSEN` in the settings file) while this
+  machine has it; else it takes the one towards the default route; without a route the one in the file if this machine has it, then `--host`.
+  A setup profile does not hold the address. Closed networks: [INSTALL.md](INSTALL.md#a-network-without-internet-or-router).
+- The compose project is
   `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
-  Not run: Docker, arm64, a machine without a LAN address, a Pi.
+  Without a route: only the script, in a network namespace that has nothing but loopback (`bwrap`). Not run: Docker, arm64, a real network without a
+  router, a Pi on one.
 
 - **Site time zone**: `--timezone Europe/Berlin` (default UTC). It decides where a day starts on the dashboard, and the times it
   shows. An unknown name is refused before anything is written. On an existing install the option changes only this line of the settings
@@ -133,7 +143,7 @@ Where the host cannot be probed it says **NOT CHECKED** with the reason; that is
 | `storage_path` | install and secrets directories writable | pass, fail |
 | `clock` | system clock between 2025 and 2100 | pass, fail |
 | `ntp` | clock synchronised, if the platform says | pass, warn, not_checked |
-| `lan_address` | the LAN address and names the certificates will carry; an existing certificate that lacks them | pass, warn, fail |
+| `lan_address` | the LAN address and names the certificates will carry; an existing certificate that lacks them. Fails if init would not know where to listen (no default route, no `--bind`, no `--host` of this machine) or cannot use `--bind`; warns if the server listens on this computer alone, or if the settings file has another address than `--bind` or one this machine does not have. `data.no_default_route` is there, and true, only without a default route | pass, warn, fail |
 | `existing_install` | secrets state: none, partial or complete (what init keeps, what it completes) | pass, warn |
 | `server_image` | the server image on this machine is built from this source folder. An existing image is kept: `--rebuild` builds it anew for a first install, `server_upkeep.py upgrade` for a server in use | pass, warn, not_checked |
 | `camera_device` | with `--camera /dev/videoN`: the device exists and is readable | pass, fail, not_checked |
@@ -995,7 +1005,8 @@ A restore goes into a project, secrets directory and settings file that do not e
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
    name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
    with the same `--project`, `--env-file` and `--secrets`) and change the address on each node. This keeps the ports and the other lines
-   of the settings file; the broker and the dashboard then listen on this machine's LAN address, also if you gave another with `--bind`.
+   of the settings file; the broker and the dashboard then listen on the address towards the default route, also if you gave another with `--bind`: give
+   it again here to keep it. Without a default route the address in the settings file stays.
 5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
    nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep the broker's
