@@ -420,6 +420,16 @@ def test_ctrl_c_is_not_told_as_a_program_that_cannot_start(monkeypatch):
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
+def test_how_an_image_comes_back():
+    """Always the same one, and never one that is only in this folder now."""
+    assert "git checkout" not in si.regain("podman", "signalweave:kept-" + "1" * 12)
+    assert "git checkout" not in si.regain("podman", "signalweave:1.2-nogit")
+    assert "git checkout" not in si.regain("podman", "signalweave:1.2-" + "a" * 12 + "-changed")
+    name = "localhost/signalweave:1.2-" + "a" * 12
+    assert (f"git checkout {'a' * 12}, then docker build -t {name} --build-arg SW_VERSION=1.2-{'a' * 12} -f "
+            "infrastructure/docker/Dockerfile.python .") in si.regain("docker", name)
+
+
 @pytest.mark.parametrize("moment", ["copying", "after"])
 def test_an_interrupt_ends_the_podman_that_saves(tmp_path, monkeypatch, moment):
     """Also when it has closed its output and does not come to an end."""
@@ -947,8 +957,12 @@ def test_an_upgraded_server_gets_only_the_broker_back(new):
     assert code == 1 and f"image {broker} is not on this machine" in text and "SW_IMAGE" not in text
     assert "with --bundle and the same bundle" in text
     h.argv.clear()
+    enough = h.free_bytes  # room for the broker's archive only
+    sizes = [p.stat().st_size for p, *_ in bundle.loads()]
+    h.free_bytes = lambda path: enough(path) if h.tmp in (path, *path.parents) else 11 * sizes[1]
     code, text = init(h, "--bundle", bundle.path)
-    assert code == 0, text
+    h.free_bytes = enough
+    assert code == 0 and "The server image comes from the bundle" not in text, text
     assert h.images[broker] == broker_id and server_name not in h.images and server_id not in h.images
     assert sum("load" in c for c in h.changes()) == 1
     assert settings(h)["SW_IMAGE"] == "signalweave:kept-777777777777" and settings(h)["SW_BROKER_IMAGE"] == broker
@@ -960,6 +974,7 @@ def test_an_upgraded_server_gets_only_the_broker_back(new):
         si.set_env_value(h.tmp / "signalweave.env", key, value)
         code, text = init(h, "--bundle", bundle.path)
         assert code == 1 and "there is a server with data" in text and h.images == before
+        assert "The server image comes from the bundle" not in text
         (h.tmp / "signalweave.env").write_text(kept)
 
 
@@ -1289,8 +1304,8 @@ def test_a_lost_image_that_is_not_of_the_bundle_has_a_way_out(new, way):
     si.set_env_value(path, "SW_IMAGE", "mine:1")
     code, text = init(h)
     assert code == 1 and "mine:1 is not on this machine" in text
-    assert "do not write the bundle's image into" in text and "Get mine:1 back" in text
-    assert "take the line SW_IMAGE out and use --online" in text
+    assert "do not write another one into" in text and text.rstrip().endswith(
+        "Get mine:1 back: load it from a copy (podman load). Then run this again.")
     assert init(h, "--bundle", bundle.path)[0] == 1 and settings(h)["SW_IMAGE"] == "mine:1"
     si.set_env_value(path, "SW_IMAGE", name if way == "--bundle" else None)
     assert bundle.path.name == f"signalweave-{name.partition(':')[2]}"

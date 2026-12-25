@@ -337,8 +337,9 @@ class Host:
             return None
         return done.returncode, (done.stdout or "") + (done.stderr or "")
 
-    def feed(self, cmd: list[str], write, timeout: float = 1800) -> tuple[int, str] | None:
-        """Run a command as `run` does, with what `write` puts into its standard input. It does not outlive this: podman
+    def feed(self, cmd: list[str], write, timeout: float = 1800, into=None) -> tuple[int, str] | None:
+        """Run a command as `run` does, with what `write` puts into its standard input. What it puts out goes to the
+        file `into`, if there is one, and what it complains about to this program's. It does not outlive this: podman
         runs itself a second time, so its whole process group, which is made here, is ended, also when the first of them
         is gone already. Until that one is waited for, its number, which is the group's, is nobody else's."""
         process, stop, expired, over = None, False, False, False
@@ -370,7 +371,8 @@ class Host:
                 late = threading.Timer(timeout, too_late)
                 late.daemon = True
                 try:
-                    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=said, stderr=subprocess.STDOUT,
+                    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=into or said,
+                                               stderr=None if into else subprocess.STDOUT,
                                                env=command_env(None), start_new_session=True)
                     if stop:
                         raise KeyboardInterrupt
@@ -701,7 +703,8 @@ def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Res
         out.append(Result("existing_install", "warn" if state == "partial" else "pass", kept,
                           {"state": state, "env_file": cfg.env_path.exists()}))
     if on("server_image"):
-        out.append(Result("server_image", "pass", case="from_bundle") if cfg.bundle else image_check(host, cfg, eng))
+        out.append(image_check(host, cfg, eng) if not cfg.bundle or len(cfg.load) == 1 else Result(
+            "server_image", *(("pass", "", {}, "from_bundle") if cfg.load else ("not_checked",))))
     if on("camera_device") or on("camera_fps"):
         out.extend(camera_checks(host, cfg, on))
     if on("node_conflict"):
@@ -753,7 +756,7 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
         if not found.images:
             raise ValueError("It has only what the Pis need: it was made with --nodes-only")
         load = found.loads()
-        size = sum(path.stat().st_size for path, *_ in load)
+        sizes = {path: path.stat().st_size for path, *_ in load}
         here = {image: image_id(host, "podman", image) for _, ident, name in load for image in (ident, name)}
     except NoAnswer as exc:
         return Result("bundle", "fail", str(exc), case="no_answer")
@@ -783,6 +786,7 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
         places = [(store[1].strip() if store and store[0] == 0 else "/", 4),
                   (os.environ.get("TMPDIR") or "/var/tmp", 7)]
         spots = [nearest_existing(Path(place)) for place, _ in places]
+        size = sum(sizes[path] for path, *_ in load)
         one_disk = host.device(spots[0]) == host.device(spots[1])
         for spot, (place, times) in zip(spots, places, strict=True):
             need = (11 if one_disk else times) * size
@@ -1395,6 +1399,17 @@ def load_images(host: Host, cfg: Config, out) -> bool:
     return True
 
 
+def regain(engine: str, image: str) -> str:
+    """How to get back an image that the settings name: exactly that one. Another one could be of an older version, and
+    that must not get the data."""
+    version = VERSION_TAG.fullmatch(image)
+    parts = version[1].split("-") if version else []
+    return f"Get {image} back: load it from a copy ({engine} load)" + (
+        f", or, with internet, build it: git checkout {parts[1]}, then {engine} build -t {image} --build-arg "
+        f"SW_VERSION={version[1]} -f infrastructure/docker/Dockerfile.python ." if len(parts) == 2
+        and parts[1] != "nogit" else "") + ". Then run this again."
+
+
 def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], outcome: str,
                   bundled: bool) -> tuple[str | None, bool]:
     """(why the images of these settings cannot be started, whether the server image is to be built first). Only the one
@@ -1411,10 +1426,8 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
                 "run this again.\n"), False
     # an image that somebody chose since, or that an upgrade brought, is not in the bundle
     chosen = "" if state == "fits" else (
-        f" Is {image} not the image of that bundle? Then the server was upgraded since, and an older one must not get "
-        f"its data: do not write the bundle's image into {cfg.env_path}. Get {image} back (podman load, from a copy); "
-        "or, with internet, put this folder on the version that the server ran, take the line SW_IMAGE out and use "
-        "--online.")
+        f" Is {image} not the image of that bundle? Then neither helps, and do not write another one into "
+        f"{cfg.env_path}: an older server must not get the data of a newer one. {regain(engine, image)}")
     if state == "other" and bundled or state == "gone" and never:
         faults.append(why)
     if faults:
@@ -1423,8 +1436,8 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
                 + (", or, with internet, with --online" if state != "other" else "") + f".{chosen}\n"), False
     if state == "gone":
         return (None, True) if image == IMAGE else (
-            f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. To build {IMAGE} from this source "
-            "tree instead, take the SW_IMAGE line out of that file and run this again.\n", False)
+            f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. {regain(engine, image)}\n",
+            False)
     if cfg.timezone and not image_knows_timezone(host, engine, cfg.timezone, image):
         return (f"  the server image does not know the time zone {cfg.timezone}; {outcome}. "
                 "Use its current name, such as America/New_York for US/Eastern.\n"), False

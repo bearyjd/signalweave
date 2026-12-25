@@ -353,20 +353,14 @@ def download(python: str, text: str, wanted: Path, dest: Path, machine: str, ver
 
 def save(ident: str, dest: Path) -> None:
     """The image without its name, and compressed without a date, so that the same image gives the same file."""
-    with dest.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as out, subprocess.Popen(
-            ["podman", "save", "--format", "docker-archive", ident], stdout=subprocess.PIPE) as podman:
-        try:
-            shutil.copyfileobj(podman.stdout, out)
-            podman.wait()
-        except BaseException:
-            podman.terminate()  # not a kill at first: podman hands this on to its second self
-            try:
-                podman.wait(5)
-            except BaseException:
-                podman.kill()
-            raise
-    if podman.returncode:
-        raise ValueError("podman could not save an image: see above")
+    with tempfile.TemporaryFile(dir=dest.parent) as plain:  # and not a pipe: `feed` ends podman at any interrupt
+        done = signalweave_init.Host().feed(["podman", "save", "--format", "docker-archive", ident], lambda f: None,
+                                            into=plain)
+        if not done or done[0]:
+            raise ValueError("podman could not save an image: see above")
+        plain.seek(0)
+        with dest.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as out:
+            shutil.copyfileobj(plain, out)
 
 
 def export(root: Path, commit: str, dest: Path) -> None:
