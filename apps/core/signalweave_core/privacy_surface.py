@@ -16,6 +16,7 @@ from signalweave_events.privacy import NAME, ZONE, redact
 from signalweave_sdk import seconds_since
 
 from . import countcheck
+from .coverage import CROSSED
 from .service import DEFAULT_RETENTION, OPERATING_TYPES, REPLACED, STOP_ACTOR, TooManyCommands, sort_key
 
 # A closed list of levels, each a concrete set of retention days. None is longer than the standard one by more than
@@ -525,6 +526,11 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
         # what a camera said of its view: without it nothing is missing in any count (`coverage._read_log`)
         views_only = n > 0 and not c.db.execute(
             f"SELECT 1 FROM events WHERE {where} AND event_type!='sensor.view' LIMIT 1", args).fetchone()
+        # nor in a count of visits without passages at lines (ADR-0038)
+        marks = ", ".join("?" * len(CROSSED))
+        crossings_only = n > 0 and not views_only and not c.db.execute(
+            f"SELECT 1 FROM events WHERE {where} AND event_type NOT IN ('sensor.view', {marks}) LIMIT 1",
+            (*args, *CROSSED)).fetchone()
         c.db.execute(f"DELETE FROM events WHERE {where}", args)
         countcheck.drop(c, since=since, until=until, sensor=sensor, zone=zone)
         # presence_withdrawals rows are kept: they hold only a node and an enrolment label, and they are what refuses
@@ -533,6 +539,7 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
         # without its record, and the caller is not left with an error for a deletion that happened
         c._audit_row(now, "privacy.forgotten", {"by": redact(actor)[:64], "since": since, "until": until,
                                                 "sensor": None, "zone": None, **named, "removed": n,
-                                                **({"views_only": True} if views_only else {})})
+                                                **({"views_only": True} if views_only else {}),
+                                                **({"crossings_only": True} if crossings_only else {})})
     c._truncate_wal_after_delete()
     return n

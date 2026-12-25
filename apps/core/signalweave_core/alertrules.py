@@ -29,7 +29,7 @@ from signalweave_events.privacy import EVENT_TYPES, ZONE, redact
 
 from .attention import Attention, without_node_times
 from .cameras import LIVE, ZONES_DAYS
-from .coverage import Scope, coverage
+from .coverage import CROSSED, Scope, coverage
 from .problems import past_problems, readable_from
 from .service import CoreService, sort_key
 from .storagewatch import current_issues
@@ -535,13 +535,15 @@ class AlertRules:
                hours: ZoneInfo | None = None) -> list[Scope]:
         """What these rules about activity need to have been watched. Rules of another source, zone or kind need other
         sensors, so they are not put together: a real camera would stand for a simulated one."""
-        types: dict[tuple[str, str | None, str], set[str]] = {}
+        types: dict[tuple[str, str | None, str, bool], set[str]] = {}
         for r in rules:
-            types.setdefault((r["source"], r["zone"], r["type"].split(".")[0]), set()).add(r["type"])
+            # nor one for a line with one for a zone: they may have one name
+            types.setdefault((r["source"], r["zone"], r["type"].split(".")[0], r["type"] in CROSSED), set()).add(
+                r["type"])
         return [Scope(tuple(sorted(those)), others=others, zone=zone,
                       synthetic={"all": None, "real": False, "simulated": True}[source],
                       viewer_zones=None if zones is None else tuple(sorted(zones)), hours=hours)
-                for (source, zone, _), those in types.items()]
+                for (source, zone, *_), those in types.items()]
 
     def cameras_now(self, now: datetime, *scopes: Scope) -> str | None:
         """Whether the cameras of all of these are watched now: watched, not_watched or unknown."""

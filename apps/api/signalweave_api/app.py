@@ -73,7 +73,7 @@ from signalweave_core.checklist import checklist
 from signalweave_core.countcheck import KINDS as COUNT_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
-from signalweave_core.coverage import Scope, coverage
+from signalweave_core.coverage import CROSSED, Scope, coverage
 from signalweave_core.service import StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
@@ -826,7 +826,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             # provenance covers every span a figure uses: the window, and the week `vehicles_present` looks back over
             present_since = window_for(who, c, PRESENT_SPAN_DAYS)
             since = min(a["since"], present_since)
-            counts = c.synthetic_counts(since, zones=zones)
+            counts = c.synthetic_counts(since, exclude=CROSSED, zones=zones)  # a passage is no visit
             weather_counts = c.synthetic_counts(since, "weather.")
             total = {k: counts[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
             return {
@@ -874,7 +874,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                 first_day=date.fromisoformat(min(seen.daily)) if seen.daily else None))
             out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
             period = [parse_ts(out["window"][edge]) for edge in ("start", "end")]
-            counts = c.synthetic_counts(a["since"], zones=zones)
+            counts = c.synthetic_counts(a["since"], exclude=CROSSED, zones=zones)
             watched = coverage(c, *period, a["now"], seen.scope)
             out["lines"] += view_lines(watched.notes, z, by_hour=watched.by_hour)
             return {"source": source, **limited(who),
@@ -903,7 +903,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             a = analysis(c, window_for(who, c, days), z, syn, zones, by_hour(who))
             out = progress_of(c, a, z, syn)
             out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
-            counts = c.synthetic_counts(a["since"], zones=zones)
+            counts = c.synthetic_counts(a["since"], exclude=CROSSED, zones=zones)
             weather_counts = c.synthetic_counts(a["since"], "weather.")
             total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary
         return {"timezone": str(z), "source": source, "window_days": days,
@@ -1063,8 +1063,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         seq = body.get("seq")
         if not NODE_ID.fullmatch(node) or not isinstance(seq, int) or isinstance(seq, bool) or not 1 <= seq < 2**63:
             raise HTTPException(422, "node must be a node id and seq a command number")
+        def checked() -> None:
+            still_admin(request)
+            if c.revert_blocker(node, seq) is None and one_name_twice(
+                    c, node, c.replaced_by(node, seq)[1], AlertRules(c).zones_described(reference(c))):
+                raise HTTPException(409, SAME_NAME)
         def send(rehearse: bool = False) -> int:
-            return c.revert_command(node, seq, now(), who["name"], real=real, allowed=lambda: still_admin(request),
+            return c.revert_command(node, seq, now(), who["name"], real=real, allowed=checked,
                                     rehearse=rehearse)
         try:
             if real := c.real_choices(node, c.replaced_by(node, seq)[1]):

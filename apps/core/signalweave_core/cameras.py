@@ -197,9 +197,10 @@ def line_hash(line: str, points: list[float]) -> str:
     return hashlib.sha256(json.dumps([line, [float(v) for v in points]]).encode()).hexdigest()[:12]
 
 
-def places(setup: dict[str, Any]) -> dict[str, str]:
-    """The zones and the lines of a setup: their names are never the same on one camera."""
-    return {**setup["zones"], **setup.get(LINES, {})}
+def places(setup: dict[str, Any], what: str | None = None) -> dict[str, str]:
+    """The zones of a setup (`what` "zone"), its lines ("line") or both, whose names are never the same on one camera.
+    On two cameras they may be."""
+    return {**(setup["zones"] if what != "line" else {}), **(setup.get(LINES, {}) if what != "zone" else {})}
 
 
 def line_names(core: Any) -> set[tuple[str, str, str]]:

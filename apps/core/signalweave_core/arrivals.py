@@ -14,11 +14,8 @@ from signalweave_analytics.metrics import CROSSERS, KINDS, crossing_of, crossing
 from signalweave_analytics.spans import GAP, Spans, Times, day_periods, hours_of_week, over, reasons_in
 from signalweave_events import format_ts, parse_ts
 
-from .coverage import Coverage, Scope, coverage
+from .coverage import COUNTED, Coverage, Scope, coverage
 from .service import CoreService
-
-# what the figures count: vehicles, and the visits to each zone
-COUNTED = ("vision.vehicle.", "vision.person.", "vision.animal.", "vision.package.")
 
 
 @dataclass
@@ -69,7 +66,7 @@ def lines_json(a: Arrivals, tz: tzinfo) -> dict[str, dict[str, Any]]:
         return {column: sum(counts[day, line, *what] for day in which) for column, what in WAYS.items()}
     out = {}
     for line in sorted({*cov.lines_to_list, *(line for _, line, *_ in counts)}):
-        seen = over(cov.of_zone(line), [("all", cov.since, cov.until), ("today", start, cov.until)])
+        seen = over(cov.of_line(line), [("all", cov.since, cov.until), ("today", start, cov.until)])
 
         def known(n: dict[str, int], times: Times) -> dict[str, int | None]:
             return {column: v if v or times.seconds()["some_s"] else None for column, v in n.items()}
@@ -188,7 +185,8 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
                 **{column: n if n or (of_cars if column == "vehicles" else times)[p.name].seconds()["some_s"] else None
                    for column, n in counts.items()},
                 "state": times[p.name].state, **lasted, "reasons": sorted(why),
-                "setup_changes": sorted({c["what"] for c in changes if zone in (None, c["zone"])}),
+                "setup_changes": sorted({c["what"] for c in changes if zone is None or (
+                    c["zone"] == zone and not c["what"].startswith("line_"))}),
                 # what a node saw in the last minutes, or while it was not heard, may still come
                 # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
                 "may_change": now - p.end < GAP or "not_heard" in why or pending.hits(p.start, p.end),

@@ -124,6 +124,5 @@ class SimVision(SimulatedAdapter):
 
     def _pass_lines(self, way: str, when: datetime) -> list:
         """A vehicle passes every line. Nothing here draws from `rng`: the visits are the same without a line."""
-        return [self.mk(f"vision.vehicle.{way}", when, zone=line.name, confidence=0.9, stage="derived",
-                        retention_category="standard", privacy_class="sensitive", timestamp_uncertainty_ms=200.0,
-                        metadata={}) for line in self._lines]
+        return [self.mk(f"vision.vehicle.{way}", when, zone=line.name, stage="derived", retention_category="standard",
+                        privacy_class="sensitive", timestamp_uncertainty_ms=200.0, metadata={}) for line in self._lines]

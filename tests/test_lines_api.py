@@ -100,6 +100,34 @@ def test_the_summary_has_the_passages_and_only_where_there_is_a_line(site):
     assert "lines" not in client.get("/api/summary?source=simulated").json()
 
 
+def test_real_and_simulated_visits_are_counted_without_passages(site):
+    client = site.client("operator")
+    paths = ("/api/summary", "/api/digest", "/api/progress")
+    before = [client.get(path).json()["provenance"] for path in paths]
+    for minutes in (30, 20, 10):
+        site.store("vision.person.crossed_in", minutes, zone="Gate")
+    assert [client.get(path).json()["provenance"] for path in paths] == before
+
+
+def test_a_way_back_to_a_name_that_a_line_has_now_is_refused(site):
+    """The zone "Drive" gives way to "Yard", then a line takes its name: nothing newer touches the zones."""
+    admin = site.client("admin")
+    seq = push(admin, {"zones": {"a-cam": [YARD]}}, 200)["seq"]
+    db = CoreService(site.db)
+    try:
+        db.db.execute("UPDATE node_commands SET state='applied'")
+        db.db.commit()
+        report(site, 2, "Yard", lines=("Drive",))
+        r = admin.post(PUSH + "/revert", json={"seq": seq}, headers=H)
+        assert r.status_code == 409 and r.json()["detail"] == SAME_NAME
+        report(site, 1, "Yard", lines=("Gate",))
+        assert admin.post(PUSH + "/revert", json={"seq": seq}, headers=H).status_code == 200
+        again = admin.post(PUSH + "/revert", json={"seq": seq}, headers=H)
+        assert again.status_code == 409 and "already reverted" in again.json()["detail"]
+    finally:
+        db.close()
+
+
 def test_a_viewer_gets_no_passage_at_a_line_that_is_gone(site):
     eid = site.store("vision.person.crossed_in", 30, zone="Gate")
     viewer, operator = site.client("viewer"), site.client("operator")

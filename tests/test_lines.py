@@ -13,6 +13,7 @@ from signalweave_core import CoreService, cameras
 from signalweave_core.alertrules import ACTIVITY_TYPES, AlertRules, check
 from signalweave_core.arrivals import arrivals, coverage_json, lines_json, periods, totals
 from signalweave_core.cameras import line_hash
+from signalweave_core.coverage import COUNTED, EVERYTHING, counts
 from signalweave_core.privacy_surface import recorded_filters
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
 from signalweave_edge.remote import RemoteControl, RemoteState
@@ -55,6 +56,7 @@ def test_a_passage_says_which_line_and_which_way_and_nothing_more():
     assert [t for t in EVENT_TYPES if ".crossed_" in t] == CROSSINGS
     for kind in CROSSINGS:
         assert violation(event(kind, {}, "Gate")) is None and kind not in REQUIRED
+        assert violation(event(kind, {})) == violation(event(kind, {}, "")) == "unregistered_metadata"  # at which line?
         for extra in ({"track_id": "t12345678"}, {"direction": "left"}, {"dwell_s": 1}, {"color": "red"}):
             assert violation(event(kind, extra, "Gate")) == "unregistered_metadata"
     assert REQUIRED["vision.vehicle.entered"] == REQUIRED["vision.person.detected"] == ("track_id",)
@@ -145,7 +147,7 @@ def test_a_camera_tells_a_passage_with_the_name_of_the_line_and_the_time_of_the_
     got = rig.walk(kind="vehicle") + rig.over()
     assert seen(got) == [("vision.vehicle.crossed_in", "Gate", {})]
     (e,) = [e for e in got if ".crossed_" in e["event_type"]]
-    assert e["privacy_class"] == "sensitive" and e["retention_category"] == "standard" and e["confidence"] == 0.9
+    assert e["privacy_class"] == "sensitive" and e["retention_category"] == "standard" and e["confidence"] == 1.0
     assert violation(e) is None and T0 + timedelta(hours=12, seconds=1.7) < _time(e) < T0 + timedelta(
         hours=12, seconds=2.1)
     assert {e["event_type"] for e in got} >= {"vision.vehicle.entered", "vision.vehicle.exited"}
@@ -348,7 +350,7 @@ def test_a_simulated_visit_passes_the_line_before_and_after_it_and_nothing_else_
     want = sorted((f"vision.vehicle.crossed_{way}", _time(e) + timedelta(seconds=s)) for e in plain
                   if e["event_type"] in ways for way, s in [ways[e["event_type"]]])
     got = sorted((e["event_type"], _time(e)) for e in crossings)
-    assert {(e["confidence"], e["timestamp_uncertainty_ms"]) for e in crossings} == {(0.9, 200.0)}
+    assert {(e["confidence"], e["timestamp_uncertainty_ms"]) for e in crossings} == {(1.0, 200.0)}
     assert got and set(got) <= set(want) and len(want) - len(got) <= 1  # the last one may still be on its way
     cam = SimVision("cam", "n", {})
     assert cam.describe_lines() == []
@@ -408,9 +410,9 @@ POINTS = [0.1, 0.6, 0.9, 0.6]
 def describe(site, when, *zones, lines=(), count=None, points=None, **kw):
     site.describe(when, *zones, **kw)
     if lines or count is not None:
-        site.put("sensor.lines", when, {"count": len(lines) if count is None else count})
+        site.put("sensor.lines", when, {"count": len(lines) if count is None else count}, **kw)
     for name in lines:
-        site.put("sensor.lines", when, {"points": (points or {}).get(name, POINTS)}, zone=name)
+        site.put("sensor.lines", when, {"points": (points or {}).get(name, POINTS)}, zone=name, **kw)
 
 
 def cross(site, when, way="in", kind="person", line="Gate", **kw):
@@ -466,7 +468,7 @@ def test_what_was_watched_of_a_line_is_not_known_before_and_after_it_was_there(s
     cov = site.ask(0, 12)
     assert list(cov.lines) == ["Gate"] and list(cov.zones) == ["Porch"] == list(cov.to_list)
     assert cov.lines_to_list == ("Gate",)
-    assert told(cov.of_zone("Gate")) == [(0, 4, "zone_not_reported"), (4, 7, "watched"),
+    assert told(cov.of_line("Gate")) == [(0, 4, "zone_not_reported"), (4, 7, "watched"),
                                          (7, 12, "zone_not_reported")]
     assert told(cov.site) == [(0, 12, "watched")]
     viewer = site.ask(0, 12, viewer_zones=(("n1", "porch", "Gate"), ("n1", "porch", "Porch")))
@@ -615,6 +617,247 @@ def test_a_deletion_by_the_name_of_a_line_takes_its_passages(site):
     assert [t for (t,) in site.core.db.execute("SELECT event_type FROM events WHERE event_type LIKE 'vision.%'")] == [
         "vision.vehicle.entered"]
     assert site.core.db.execute("SELECT COUNT(*) FROM events WHERE event_type='sensor.lines'").fetchone() == (2,)
+
+
+# -- a zone and a line of one name on two cameras, and what was deleted ------------------------------------------------
+def _day(site, day, now=48, **kw):
+    """(vehicles, seconds that some camera watched) of the zone "Drive" on that day."""
+    rows = totals(site.core, periods(T0.date(), (T0 + now * H).date(), "day", at(now), UTC), at(now), UTC, False, **kw)
+    (row,) = [r for r in rows if r["zone"] == "Drive" and r["period"] == day]
+    return row["vehicles"], row["some_s"], row["setup_changes"]
+
+
+@pytest.mark.parametrize("name", ["Gate", "Drive"])
+def test_a_line_does_not_watch_a_zone_of_its_name_on_another_camera(site, name):
+    """The camera with the zone dies at hour 12. The other one goes on, and has a line."""
+    site.beats(0, 12)
+    site.beats(0, 48, sensor="back")
+    for hour in range(0, 48, 6):
+        if hour < 12:
+            describe(site, hour, "Drive")
+        describe(site, hour, "Yard", lines=[name] if hour else [], sensor="back")
+    site.look(48)
+    assert _day(site, "2026-12-02") == (None, 0, []) and _day(site, "2026-12-01")[0] == 0
+    assert "line_added" not in _day(site, "2026-12-01")[2]
+    shown = tuple(("n1", sensor, zone) for sensor, zone in (("porch", "Drive"), ("back", "Yard"), ("back", name)))
+    assert _day(site, "2026-12-02", viewer_zones=shown)[:2] == (None, 0)
+    cov = site.ask(0, 48)
+    if name == "Drive":
+        assert told(cov.of_line("Drive"))[-1] == (6, 48, "watched")
+        assert {s for s in site.ask(24, 48, types=("vision.person.crossed_in",), zone="Drive").sensors} == {
+            ("n1", "back")}
+        assert ("n1", "back") not in site.ask(24, 48, types=("vision.person.entered",), zone="Drive").sensors
+        # a list of everything of that name has the events of both
+        assert set(site.ask(0, 48, types=EVERYTHING, others=True, zone="Drive").sensors) == {
+            ("n1", "back"), ("n1", "porch")}
+        by_line = site.ask(0, 48, types=("vision.person.crossed_in",), zone="Drive").changes
+        assert {c["what"] for c in by_line if c["zone"]} == {"line_added"}
+
+
+def test_a_zone_does_not_watch_a_line_of_its_name_on_another_camera(site):
+    site.beats(0, 24)
+    site.beats(0, 24, sensor="back")
+    for hour in range(0, 24, 3):
+        describe(site, hour, "Porch", lines=["Gate"] if hour < 9 else [])
+        describe(site, hour, "Gate", sensor="back")
+    site.look(24)
+    cov = site.ask(0, 24)
+    assert told(cov.of_line("Gate")) == [(0, 6, "watched"), (6, 24, "zone_not_reported")]
+    assert told(cov.of_zone("Gate")) == [(0, 24, "watched")] and told(cov.lines["Gate"]) == told(cov.of_line("Gate"))
+    lines = lines_json(arrivals(site.core, at(12), at(24), UTC, False), UTC)
+    assert "Gate" not in lines or set(lines["Gate"]["total"].values()) == {None}
+    viewer = site.ask(12, 24, viewer_zones=(("n1", "back", "Gate"), ("n1", "porch", "Porch")))
+    assert viewer.lines_to_list == () and told(viewer.of_line("Gate")) == [(12, 24, "no_camera")]
+    assert told(viewer.of_zone("Gate")) == [(12, 24, "watched")]
+
+
+def test_a_simulated_line_stands_in_only_while_no_real_camera_has_a_line(site):
+    site.beats(0, 12)
+    site.beats(0, 12, sensor="sim", synthetic=True)
+    describe(site, 0, "Gate")  # a real one, with a zone of that name
+    describe(site, 0, lines=["Gate"], sensor="sim", synthetic=True)
+    site.look(12)
+    for zone in ("Gate", None):
+        cov = site.ask(0, 12, types=("vision.person.crossed_in",), zone=zone)
+        assert set(cov.sensors) == {("n1", "sim")} and told(cov.site) == [(0, 12, "watched")]
+    describe(site, 12.5, "Porch", lines=["Back"])
+    site.beats(12.5, 24)
+    site.look(24)
+    assert ("n1", "porch") in site.ask(0, 24, types=("vision.person.crossed_in",)).sensors
+
+
+def test_passages_were_watched_only_while_a_camera_had_a_line(site):
+    """A list of one kind of passage, without the name of a line."""
+    site.beats(0, 24)
+    site.beats(0, 24, sensor="back")
+    for hour in range(0, 25, 4):
+        describe(site, hour, "Porch", lines=["Gate"] if 8 <= hour < 16 else [])
+        describe(site, hour, "Yard", sensor="back")
+    site.look(24)
+    kind = ("vision.person.crossed_in",)
+    assert told(site.ask(0, 24, types=kind).site) == [
+        (0, 8, "zone_not_reported"), (8, 12, "watched"), (12, 24, "zone_not_reported")]
+    assert set(site.ask(0, 24, types=kind).sensors) == {("n1", "porch")}
+    assert told(site.ask(0, 24, types=("vision.person.entered",)).site) == [(0, 24, "watched")]
+    assert told(site.ask(0, 24, types=("vision.",)).site) == [(0, 24, "watched")]
+    # a viewer is not told when the line came: it is there now or it is not (as with a zone)
+    describe(site, 24, "Porch", lines=["Gate"])
+    shown = (("n1", "porch", "Porch"), ("n1", "porch", "Gate"), ("n1", "back", "Yard"))
+    assert told(site.ask(0, 24, types=kind, viewer_zones=shown).site) == [(0, 24, "watched")]
+    assert told(site.ask(0, 24, types=kind, viewer_zones=(shown[0], shown[2])).site) == [(0, 24, "no_camera")]
+
+
+def test_no_passage_was_watched_where_there_never_was_a_line(site):
+    site.beats(0, 24)
+    describe(site, 0, "Porch")
+    site.look(24)
+    for kind in CROSSINGS:
+        assert told(site.ask(0, 24, types=(kind,)).site) == [(0, 24, "no_camera")]
+        assert told(site.ask(0, 24, types=(kind,), others=True).site) == [(0, 24, "no_camera")]
+
+
+def test_rules_for_a_line_and_for_a_zone_ask_apart():
+    kinds = ("vision.person.crossed_in", "vision.person.crossed_out", "vision.person.entered")
+    rules = [{"source": "real", "zone": zone, "type": kind} for zone in ("Gate", None) for kind in kinds]
+    assert sorted((s.zone or "", s.types) for s in AlertRules.scopes(rules, None)) == [
+        ("", kinds[:2]), ("", kinds[2:]), ("Gate", kinds[:2]), ("Gate", kinds[2:])]
+
+
+def _ten_days(site):
+    site.beats(0, 240)
+    for hour in range(0, 240, 12):
+        describe(site, hour, "Porch", lines=["Gate"])
+    for day in range(10):
+        site.car(24 * day + 5, "Porch")
+        cross(site, 24 * day + 6)
+    site.look(240)
+
+
+SHOWN = (("n1", "porch", "Porch"), ("n1", "porch", "Gate"))
+
+
+@pytest.mark.parametrize("where, took", [
+    ({"zone": "Gate"}, 10), ({"since": stamp(24 * 3 + 5.5), "until": stamp(96)}, 1)])
+def test_forgotten_passages_leave_the_visits_known(site, where, took):
+    from signalweave_core.privacy_surface import forget
+    _ten_days(site)
+    if "since" in where:  # nothing but the passage of that time, and no report
+        site.core.db.execute("DELETE FROM events WHERE ts>=? AND ts<? AND event_type LIKE 'sensor.%'",
+                             (where["since"], where["until"]))
+    before = arrivals(site.core, at(0), at(240), UTC, False)
+    assert forget(site.core, at(240), "a", expect=took, **where) == took
+    (record,) = [json.loads(d) for (d,) in site.core.db.execute(
+        "SELECT detail FROM audit WHERE kind='privacy.forgotten'")]
+    assert record["crossings_only"] is True and "views_only" not in record
+    after = arrivals(site.core, at(0), at(240), UTC, False)
+    assert after.skip == before.skip and after.daily == before.daily
+    assert told(after.coverage.site) == told(before.coverage.site)
+    assert [r["vehicles"] for r in totals(site.core, periods(T0.date(), at(240).date(), "day", at(240), UTC), at(240),
+                                          UTC, False) if r["zone"] == "Porch"] == [1] * 10
+    # but the passages are not known any more
+    assert "deleted" in {why for *_, why in told(after.coverage.of_line("Gate"))}
+    if "zone" in where:
+        assert set(lines_json(after, UTC)["Gate"]["total"].values()) == {None}
+        assert told(site.ask(0, 240, types=("vision.person.crossed_in",)).site)[0] == (0, 240, "deleted")
+        # and for a viewer who is shown the line: it is gone from their list as well, and no visit is
+        cov = site.ask(0, 240, types=COUNTED, viewer_zones=SHOWN)
+        assert told(cov.site) == [(0, 240, "watched")] and told(cov.of_line("Gate"))[0][2] == "other"
+
+
+def test_a_name_that_was_a_zone_and_a_line_takes_the_visits_along(site):
+    from signalweave_core.privacy_surface import forget
+    _ten_days(site)
+    describe(site, 241, "Gate")
+    site.car(241, "Gate")
+    describe(site, 242, "Porch", lines=["Gate"])
+    site.beats(240, 243)
+    site.look(243)
+    assert forget(site.core, at(243), "a", expect=11, zone="Gate") == 11
+    (record,) = [json.loads(d) for (d,) in site.core.db.execute(
+        "SELECT detail FROM audit WHERE kind='privacy.forgotten'")]
+    assert "crossings_only" not in record
+    assert "deleted" in {why for *_, why in told(site.ask(0, 243, types=COUNTED).site)}
+    assert "other" in {why for *_, why in told(site.ask(0, 243, types=COUNTED, viewer_zones=SHOWN).site)}
+
+
+def test_a_line_that_was_forgotten_together_with_visits_of_a_zone_elsewhere(site):
+    """The name is a line here and a zone on another camera: the visits of this one are all there."""
+    from signalweave_core.privacy_surface import forget
+    _ten_days(site)
+    site.beats(0, 240, sensor="back")
+    describe(site, 0, "Gate", sensor="back")
+    site.car(30, "Gate", sensor="back")
+    site.look(240)
+    assert forget(site.core, at(240), "a", expect=11, zone="Gate") == 11
+    cov = site.ask(0, 240, types=COUNTED)
+    assert {s.reason for s in cov.sensors["n1", "porch"]} == {None}
+    assert "deleted" in {s.reason for s in cov.sensors["n1", "back"]}
+
+
+def test_a_deleted_or_refused_kind_of_passage_is_no_matter_for_visits(site):
+    _ten_days(site)
+    kinds = [k for k in CROSSINGS if k.startswith("vision.person.")]
+    with site.core.db:
+        site.core._audit_row(at(239), "data.deleted", {"prefix": kinds[0], "types": [kinds[0]], "removed": 10,
+                                                       "since": stamp(0), "until": stamp(200), "health": False})
+        site.core._audit_row(at(100), "reject.invalid_label", {"node": "n1", "sensor": "porch", "event_type": kinds[1],
+                                                               "day": "2026-12-03"})
+    site.put("audit.privacy_drop", 24 * 4 + 1, {"reason": "invalid_label", "dropped_event_type": kinds[1]})
+    site.look(240)
+    assert told(site.ask(0, 240, types=COUNTED).site) == [(0, 240, "watched")]
+    assert told(site.ask(0, 240, types=(kinds[1],)).site) == [
+        (0, 48, "watched"), (48, 72, "refused"), (72, 96, "watched"), (96, 120, "refused"), (120, 240, "watched")]
+    assert told(site.ask(0, 240, types=(kinds[0],)).site)[0] == (0, 200, "deleted")
+    with site.core.db:  # a kind that is not registered here, of a newer node, may have been a visit
+        site.core._audit_row(at(100), "reject.unregistered_event_type", {
+            "node": "n1", "sensor": "porch", "event_type": "vision.person.waved", "day": "2026-12-08"})
+    assert (168, 192, "refused") in told(site.ask(0, 240, types=COUNTED).site)
+
+
+def test_what_a_figure_is_made_of():
+    for types, kind, want in (
+            (COUNTED, "vision.person.entered", True), (COUNTED, "vision.person.crossed_in", False),
+            (("vision.",), "vision.person.crossed_in", True), (EVERYTHING, "vision.animal.crossed_out", True),
+            (("vision.person.crossed_in",), "vision.person.crossed_in", True),
+            (("vision.person.crossed_in",), "vision.person.crossed_out", False),
+            (COUNTED, "vision.person.crossed_over", True), (COUNTED, "rf.band_power", False)):
+        assert counts(types, kind) is want, (types, kind)
+
+
+def test_a_passage_says_nothing_of_how_sure_the_detector_was():
+    """The very same score at the zone and at the line would tie the two together."""
+    rig = Rig(lines=[GATE, {"name": "Back", "points": [[0.1, 0.7], [0.9, 0.7]]}])
+    detect = rig.detector.detect
+    rig.detector.detect = lambda frame: [Detection(d.kind, d.box, 0.812) for d in detect(frame)]
+    got = rig.walk() + rig.over()
+    assert len(seen(got)) == 2 and {e["confidence"] for e in got if ".crossed_" in e["event_type"]} == {1.0}
+    assert {e["confidence"] for e in got if e["event_type"].endswith(("entered", "exited"))} == {0.812}
+
+
+@pytest.mark.parametrize("fails", ["describe_zones", "describe_lines", "apply_remote"])
+def test_a_sensor_that_cannot_name_its_places_does_not_stop_the_node(tmp_path, monkeypatch, fails, caplog):
+    rig = Rig(tmp_path)
+    assert rig.push({"lines": {"cam": [GATE]}}, 5)[0] == ("applied", None)
+    kept = getattr(CameraAdapter, fails)
+
+    def broken(self, *a):
+        if fails != "apply_remote" or a[0] == "lines":
+            raise RuntimeError("a plugin's fault")
+        return kept(self, *a)
+    monkeypatch.setattr(CameraAdapter, fails, broken)
+    rig.state.lines["cam"] = [{**GATE, "name": "Yard"}] if fails == "describe_lines" else [GATE]
+    rig.node._save_state()
+    again = Rig(tmp_path)
+    assert "the lines of cam could not be restored: RuntimeError" in caplog.text and "plugin's fault" not in caplog.text
+    assert again.tick() and again.state.lines["cam"]
+
+
+def test_how_many_lines_there_are_comes_before_the_zones(site):
+    """So a report that is cut off after its first zone does not look like that of a camera without lines."""
+    rig = Rig(lines=[GATE])
+    kinds = [e["event_type"] for e in rig.tick() if e["event_type"] in ("sensor.adapter", "sensor.zones",
+                                                                        "sensor.lines")]
+    assert kinds == ["sensor.adapter", "sensor.lines", "sensor.zones", "sensor.lines"]
 
 
 def test_the_queue_treats_lines_as_zones():

@@ -230,6 +230,8 @@ def violation(event: dict[str, Any]) -> str | None:
         return "unregistered_event_type"
     if event_type == "sensor.zones" and not _polygon_ok(event) or event_type == "sensor.lines" and not _line_ok(event):
         return "unregistered_metadata"
+    if ".crossed_" in event_type and not event.get("zone"):  # at which line is all that it says
+        return "unregistered_metadata"
     if (any(k not in allowed or not _value_ok(v, allowed[k]) for k, v in metadata.items())
             or any(metadata.get(k) is None for k in REQUIRED.get(event_type, ()))):
         return "unregistered_metadata"

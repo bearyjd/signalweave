@@ -580,6 +580,7 @@ class CameraAdapter(SensorAdapter):
         from signalweave_events import make_event
 
         track, view = t.track, t.view
+        sure = round(min(1.0, view.score), 3)
         if track.kind == "motion":
             if t.action != "entered":
                 return None
@@ -587,7 +588,8 @@ class CameraAdapter(SensorAdapter):
             x1, y1, x2, y2 = view.box
             meta = {"area_fraction": round((x2 - x1) * (y2 - y1), 4)}
         elif t.action.startswith("crossed_"):  # which line, which way and when: nothing that leads to a visit
-            event_type, meta = f"vision.{track.kind}.{t.action}", {}
+            # (the score of the sighting would: "entered" and "exited" may have the very same one)
+            event_type, meta, sure = f"vision.{track.kind}.{t.action}", {}, 1.0
         else:
             event_type = f"vision.{track.kind}.{t.action}"
             meta = {"track_id": track.track_id, "direction": t.direction}
@@ -600,7 +602,7 @@ class CameraAdapter(SensorAdapter):
         return make_event(
             sensor_id=self.sensor_id, node_id=self.node_id, event_type=event_type, when=t.at,
             adapter=self.adapter_name, adapter_version=self.adapter_version, zone=t.zone,
-            confidence=round(min(1.0, view.score), 3), stage="derived", privacy_class="sensitive",
+            confidence=sure, stage="derived", privacy_class="sensitive",
             timestamp_uncertainty_ms=500.0, metadata=meta)
 
     def _write_preview(self, frame, now: datetime, cancel: threading.Event | None) -> None:

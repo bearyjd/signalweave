@@ -224,9 +224,14 @@ class EdgeNode:
                 a.apply_remote("zones", zones)
             except ValueError:
                 log.warning("saved zones for %s are not valid any more", a.sensor_id)
+        if "lines" in a.remote_settings:
+            try:
+                self._restore_lines(a)
+            except Exception as exc:  # noqa: BLE001 - a sensor that fails here must not stop the node
+                log.warning("the lines of %s could not be restored: %s", a.sensor_id, type(exc).__name__)
+
+    def _restore_lines(self, a: SensorAdapter) -> None:
         lines = self.remote.state.lines_of(a.sensor_id)  # type: ignore[union-attr]
-        if "lines" not in a.remote_settings:
-            return
         zones = [{"name": name} for name, _ in a.describe_zones()]  # either may come from edge.toml, and have changed
         if lines is not None and not self._masked_names(lines) and not self._same_name(zones, lines):
             a.apply_remote("lines", lines)
@@ -653,13 +658,12 @@ class EdgeNode:
                 "vision_events": any(t.startswith("vision.") for t in caps.event_types),
                 "vehicle_events": any(t.startswith("vision.vehicle.") for t in caps.event_types)})]
             masked = self.privacy.policy.masked_zones
+            lines = [x for x in a.describe_lines() if x[0] not in masked] if "lines" in a.remote_settings else []
+            # how many there are goes before the zones and the lines: core can tell then that a part is missing
+            out += [make("sensor.lines", {"count": len(lines)})] if lines else []
             out += [make("sensor.zones", {"polygon": polygon}, zone=name)
                     for name, polygon in a.describe_zones() if name not in masked]
-            # how many there are goes first: core can tell then that a part is missing
-            if lines := [x for x in a.describe_lines() if x[0] not in masked] if "lines" in a.remote_settings else []:
-                out += [make("sensor.lines", {"count": len(lines)}),
-                        *(make("sensor.lines", {"points": points}, zone=name) for name, points in lines)]
-            return out
+            return out + [make("sensor.lines", {"points": points}, zone=name) for name, points in lines]
         except Exception as exc:  # noqa: BLE001 - isolation boundary
             log.debug("sensor %s could not describe itself: %s", a.sensor_id, type(exc).__name__)
             return []
