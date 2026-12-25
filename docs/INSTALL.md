@@ -359,6 +359,7 @@ scp user@192.168.1.60:.local/share/signalweave/porch/remote.json porch-remote.js
 The Pi starts by itself if `status` says so under "after a reboot". The server **does not**: sign in and run
 `python3 scripts/signalweave_init.py` again (with `--allow-public-bind` if the server listens on a public address or on `0.0.0.0`). It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
 nodes keep their events. There is [an example for starting it at boot](DEPLOYMENT.md#after-a-host-reboot), not tested yet.
+If the server went back after an [upgrade from a bundle](#update-a-server-without-internet), the command can say that the broker of this folder is not on this machine: do the `git checkout` that it gives, then run it again.
 
 ### Once in two years
 

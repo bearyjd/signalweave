@@ -1204,7 +1204,9 @@ policy `always` (checked in podman 5.7.0's unit file and with the same filter; t
 2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build` in the source tree (or run
    `python3 scripts/signalweave_init.py` again). With an edge in the same stack write
    `--profile full`, or the edge stays off. Give your own name after `-p` if the install has another. Do not leave it out: in a
-   directory that is not called `signalweave` compose would make a second, empty server.
+   directory that is not called `signalweave` compose would make a second, empty server. After going back from an upgrade from a
+   bundle use `signalweave_init.py`, not compose: the source tree can name a broker that is not here. The script says so, with the
+   `git checkout` to do first; compose would try to download it.
 3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
 
 To have it done at boot, a systemd user unit can run the command of step 2; the user also needs `loginctl enable-linger`, or

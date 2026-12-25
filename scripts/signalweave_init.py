@@ -1387,6 +1387,52 @@ def unusable(host: Host, engine: str, env: dict[str, str], root: Path) -> list[s
     return faults
 
 
+def commit_of(host: Host, engine: str, env: dict[str, str]) -> str:
+    """That the server image of these settings was built from, "" if it does not say."""
+    found = re.fullmatch(r"[0-9A-Za-z.]+-([0-9a-f]{12,40})(?:-\w+)?", image_version(host, engine, image_of(env)) or "")
+    return found[1] if found else ""
+
+
+def moved_folder(host: Host, engine: str, cfg: Config, env: dict[str, str]) -> str:
+    """After a start that failed: whether that is because the folder is on another version than the server, and names a
+    broker that could not be downloaded."""
+    commit = commit_of(host, engine, env)
+    try:
+        if env.get(BROKER_KEY) or not commit or commit in source_version(host, cfg.root) or image_id(
+                host, engine, pinned := broker_pin(cfg.root)[0]):
+            return ""
+    except (ValueError, OSError):
+        return ""
+    return (f"This folder is on another version than the server, and the broker that it names, {pinned}, is not on "
+            f"this machine: it could not be downloaded. In the source tree: git checkout {commit}, then run this "
+            "again. After that, git checkout - and the upgrade (without internet: server_upkeep.py upgrade "
+            "--bundle).\n")
+
+
+def left_broker(host: Host, engine: str, cfg: Config, env: dict[str, str]) -> str:
+    """Why a start would take the server down, after going back from an upgrade from a bundle: the settings name no
+    broker, that of this folder is not here, and another one ran. Only such an upgrade gives a broker the name that is
+    looked for, so other servers go on as ever, and so does one of which podman says nothing clear."""
+    if engine != "podman" or env.get(BROKER_KEY) or env.get(PULL_KEY) == "never":
+        return ""
+    try:
+        got = host.run([engine, "ps", "-a", "--filter", f"label=com.docker.compose.project={cfg.project}", "--format",
+                        "json"])
+        rows = json.loads(got[1] or "null") or [] if got and got[0] == 0 else []
+        ran = next((r["ImageID"].removeprefix("sha256:") for r in rows
+                    if (r.get("Labels") or {}).get("com.docker.compose.service") == "mqtt"), "")
+        name = f"localhost/signalweave-broker:{ran[:12]}"
+        if not ran or image_id(host, engine, name) != ran or image_id(host, engine, broker_pin(cfg.root)[0]):
+            return ""
+    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+        return ""
+    commit = commit_of(host, engine, env)
+    return (f"  the broker that a start would take is not on this machine: this folder names another one than the one "
+            f"that ran, {name}. Nothing was changed. Put the folder back on the version of this server"
+            + (f" (git checkout {commit})" if commit else "") + ", then run this again. Or, with internet, run this "
+            "with --online: that downloads the broker of this folder first.\n")
+
+
 def fetch_image(host: Host, engine: str, reference: str) -> bool:
     got = host.run([engine, "pull", reference], timeout=1800)
     return bool(got and got[0] == 0)
@@ -1544,13 +1590,15 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         if not load_images(host, cfg, out):
             return 1
         kept |= cfg.pins
+    left = ""
     if start and eng and not rebuild:
         trouble, _ = image_trouble(host, eng[0], cfg, kept, "nothing was changed" if not cfg.load else
                                    "the images were loaded, nothing else was changed", bundled)
-        if trouble:
-            out.write(trouble)
+        left = left_broker(host, eng[0], cfg, kept)
+        if trouble or left and not online:
+            out.write(trouble or left)
             return 1
-    if online and local:
+    if online and (local or left):
         out.write("  downloading the broker's image...\n")
         if not eng or not fetch_image(host, eng[0], broker_pin(cfg.root)[0]):  # else compose would stop what runs first
             out.write("  it could not be downloaded, so this server stays as it was: nothing was changed.\n")
@@ -1642,6 +1690,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         out.write("The stack did not start. " + (
             "What ran before may be stopped; no data was lost. Run this again with --bundle and the same bundle: that "
             "brings back an image that is gone, and starts the server.\n" if env.get(PULL_KEY) == "never" else
+            moved_folder(host, eng[0], cfg, env) or
             "Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n"))
         return 1
     if reissue:

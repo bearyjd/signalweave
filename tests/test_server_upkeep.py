@@ -83,6 +83,8 @@ def python(argv):
 class Podman(su.Host):
     """One project. An image is (id, version, healthy, what it does to the database when it starts)."""
 
+    pinned = su.si.broker_pin(su.ROOT)[0]  # what compose takes if the settings name none
+
     def __init__(self, tmp):
         self.tmp, self.volume, self.argv, self.clock = tmp, tmp / "volume", [], 0.0
         self.images = {OLD: ("1" * 64, None, True, None), NEW: ("2" * 64, "new", True, None),
@@ -109,6 +111,8 @@ class Podman(su.Host):
 
     def ident(self, name):
         name = name.removeprefix("localhost/")  # podman finds both
+        if name == self.pinned:
+            name = "broker"
         return next((n for n, v in self.images.items() if name in (n.removeprefix("localhost/"), v[0])), None)
 
     def make(self, image, full, running):

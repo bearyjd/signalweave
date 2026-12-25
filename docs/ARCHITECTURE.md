@@ -2250,7 +2250,8 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
    the folder is the newer one already. A server that was installed with internet has no such name for its broker, and the reference in the
    newer folder can mean another image. So the upgrade gives the image that runs the name `localhost/signalweave-broker:<begin of its id>` before the switch, and `backup.json` has the whole id (`broker`, which
    older programs ignore). Going back starts the server with that name and without a download, but writes the settings as they were, without the lines that were not there. What a later start by the setup
-   command would take instead is said, with the `git checkout` that makes the folder fit again; a line that this program prints to start such a server names the broker.
+   command would take instead is said, with the `git checkout` that makes the folder fit again; a line that this program prints to start such a server names the broker, and
+   the setup command refuses if the broker of the folder is not on the machine. An upgrade without a bundle looks for that broker too, and downloads it before anything is stopped. If it cannot be had, a `rollback` takes the recorded one, by its id.
 9. *Never an older server on newer data.* The commit of the version that runs, or that made the backup, has to be in the history of the folder, which is that of the bundle, and the schema of the bundle's
    image must not be lower. The schema alone does not say enough: not every change of the data has one. A version without a commit is refused for an upgrade; a backup that names none is compared by schema only, and that is said.
    On a server from a bundle `upgrade` refuses an older version, or one of another line of the source, also with `--image` or from a folder that was put back; only `rollback` goes back. If git does not know
