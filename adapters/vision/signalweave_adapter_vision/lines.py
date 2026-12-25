@@ -23,11 +23,13 @@ KINDS = ("person", "vehicle", "animal")  # a package does not walk, and nobody k
 BAND = 0.15  # of the box: this near to the line, nobody is clearly on one side of it
 BAND_MIN, BAND_MAX = 0.01, 0.08
 FIRST = 3  # clear sightings that tell on which side a track began
-FEET = 0.1  # of the height of the box: the lower edge that was found may be this much too low
-LEGS = 0.25  # a box that grows or shrinks by this much from one sighting to the next lost or found its legs
+FEET = 0.2  # of the height of the box: the lower edge that was found may be this much too low, as with a shadow
+LEGS = 0.25  # a box that is less high by this much, and not as much narrower, lost its legs
+MIX = 0.3  # of the newest box, in the mean of the last ones
 END = 1e-9  # the ends belong to the line, whatever the arithmetic leaves of them
 
 Point = tuple[float, float]
+Box = tuple[float, float, float, float]
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,7 @@ class Line:
         along = ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / ((x2 - x1) ** 2 + (y2 - y1) ** 2)
         return -END <= along <= 1 + END
 
-    def band(self, box: tuple[float, float, float, float]) -> float:
+    def band(self, box: Box) -> float:
         """A big box shakes more than a small one, and only what it shakes across the line matters."""
         (x1, y1), (x2, y2) = self.start, self.end
         across = (abs(y2 - y1) * (box[2] - box[0]) + abs(x2 - x1) * (box[3] - box[1])) / hypot(x2 - x1, y2 - y1)
@@ -70,13 +72,16 @@ class _Side:
     hits: int = 0
     since: datetime | None = None
     through: datetime | None = None  # when it went through the line, if it did so when it last changed sides
+    # what it looked like lately while it was clearly on the settled side, and on the `next` one, without the shaking
+    box: Box | None = None
+    beyond: Box | None = None
 
 
 @dataclass
 class Walk:
     """What is known of one track: where its feet were seen last, and how it stands to each line."""
     foot: Point
-    box: tuple[float, float, float, float]
+    box: Box
     at: datetime
     sides: dict[Line, _Side] = field(default_factory=dict)
 
@@ -100,16 +105,25 @@ def _touches(a: Point, b: Point, zone: Zone) -> bool:
                for c, d in zip(pts, pts[1:] + pts[:1], strict=True))
 
 
-def _only_legs(line: Line, walk: Walk, box: tuple[float, float, float, float], foot: Point) -> bool:
-    """Whether the lower edge of the box went over the line without the object: its legs came into sight, or went out of
-    it. Then the box has another height, and by its upper edge it is still on the same side."""
-    was, height = walk.box[3] - walk.box[1], box[3] - box[1]
-    if abs(height - was) < LEGS * max(height, was):
+def _mixed(old: Box | None, new: Box) -> Box:
+    return tuple(a + MIX * (b - a) for a, b in zip(old, new, strict=True)) if old else new  # type: ignore[return-value]
+
+
+def _only_legs(line: Line, was: Box, box: Box) -> bool:
+    """Whether the lower edge of the box went over the line without the object: its legs went out of sight or came into
+    it. Then the box is less high, or higher, but not as much narrower, or wider: somebody who comes nearer grows both
+    ways. And with the height that goes with its width, below its upper edge, it is still on the same side."""
+    (w, h), (wide, high) = ((b[2] - b[0], b[3] - b[1]) for b in (was, box))
+    if min(w, h, wide, high) <= 0:
         return False
-    return (line.beside((foot[0], walk.foot[1] + box[1] - walk.box[1])) > 0) == (line.beside(walk.foot) > 0)
+    grew, less = high / h, 1 - LEGS
+    if not (max(grew, grew * w / wide) <= less or min(grew, grew * w / wide) >= 1 / less):
+        return False
+    feet = (box[0] + box[2]) / 2, box[1] + h * wide / w
+    return (line.beside(feet) > 0) == (line.beside(((was[0] + was[2]) / 2, was[3])) > 0)
 
 
-def maybe_in(hidden: list[Zone], box: tuple[float, float, float, float]) -> bool:
+def maybe_in(hidden: list[Zone], box: Box) -> bool:
     """Whether the feet may be in one of these places. The lower edge of the box is not always at the feet: it shakes,
     and of somebody whose legs are not seen it is somewhere above them. So this looks from a little above the edge down
     to the end of the picture, as wide as the box."""
@@ -128,7 +142,7 @@ class Counter:
 
     def touches_hidden(self) -> bool:
         """Whether part of a line is where nobody is counted."""
-        def place(line: Line) -> tuple[float, float, float, float]:
+        def place(line: Line) -> Box:
             (x1, y1), (x2, y2) = line.start, line.end
             return min(x1, x2), min(y1, y2), max(x1, x2), min(y1, y2)
 
@@ -141,12 +155,14 @@ class Counter:
         if ended:  # somebody who leaves quickly is not seen for long on the other side: once is enough then
             walk, t.walk = t.walk, None
             return [self._over(line, side) for line, side in walk.sides.items()
-                    if line in self.lines and side.settled is not None and side.hits and side.through] if (
+                    if line in self.lines and side.hits and self._passed(line, side)] if (
                 walk and t.confirmed) else []
-        if t.last_seen != now or t.cut:  # below the picture, nobody knows where the feet are
+        if t.last_seen != now:
             return []
-        if maybe_in(self.hidden, t.box):
+        if maybe_in(self.hidden, t.box):  # asked first: also of feet that are below the picture
             t.walk = None
+            return []
+        if t.cut:  # nobody knows where the feet are
             return []
         walk, foot = t.walk, t.foot
         if walk:
@@ -161,22 +177,29 @@ class Counter:
         out = []
         for line, side in t.walk.sides.items():
             if walk and (line.beside(walk.foot) > 0) != (line.beside(foot) > 0):
-                went = line.between(walk.foot, foot) and not _only_legs(line, walk, t.box, foot)
+                went = line.between(walk.foot, foot) and not _only_legs(line, walk.box, t.box)
                 side.through = now if went else None
-            if self._settles(side, line.beside(foot), line.band(t.box), now):
-                if side.settled is not None and side.through:
+            if self._settles(side, line.beside(foot), line.band(t.box), t.box, now):
+                if self._passed(line, side):
                     out.append(self._over(line, side))
-                side.settled, side.hits, side.through = side.next, 0, None
+                side.settled, side.hits, side.through, side.box = side.next, 0, None, side.beyond
         return out
 
-    def _settles(self, side: _Side, away: float, band: float, now: datetime) -> bool:
+    @staticmethod
+    def _passed(line: Line, side: _Side) -> bool:
+        """The legs may have gone out of sight little by little: so ask again, about the whole way over the line."""
+        return bool(side.box and side.through and not _only_legs(line, side.box, side.beyond))  # type: ignore[arg-type]
+
+    def _settles(self, side: _Side, away: float, band: float, box: Box, now: datetime) -> bool:
         there = away > 0
         if abs(away) < band or there == side.settled:
             side.hits = 0
+            if abs(away) >= band:
+                side.box = _mixed(side.box, box)
             return False
         if not side.hits or there != side.next:
-            side.next, side.hits, side.since = there, 0, now
-        side.hits += 1
+            side.next, side.hits, side.since, side.beyond = there, 0, now, None
+        side.hits, side.beyond = side.hits + 1, _mixed(side.beyond, box)
         if side.settled is None:
             return side.hits >= FIRST
         return side.hits >= self.min_hits and seconds_since(now, side.since) >= self.min_span_s

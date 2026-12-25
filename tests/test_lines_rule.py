@@ -280,13 +280,62 @@ def test_legs_do_not_matter_to_a_line_beside_the_box():
 
 
 def test_legs_at_a_slanted_line():
-    walk = rule.Walk((0.5, 0.75), (0.45, 0.35, 0.55, 0.75), T0)
+    was = (0.45, 0.35, 0.55, 0.75)
     assert SLANTED.beside((0.5, 0.75)) > 0 > SLANTED.beside((0.5, 0.55))
-    assert rule._only_legs(SLANTED, walk, (0.45, 0.35, 0.55, 0.55), (0.5, 0.55))
-    assert not rule._only_legs(SLANTED, walk, (0.65, 0.35, 0.75, 0.55), (0.7, 0.55))  # it moved to the side as well
-    assert rule._only_legs(LEVEL, rule.Walk((0.5, 0.5), (0, 0.25, 1, 0.5), T0), (0, 0.25, 1, 0.65), (0.5, 0.65))
-    walk = rule.Walk((0.5, 0.75), (0, 0.25, 1, 0.75), T0)
-    assert rule._only_legs(LEVEL, walk, (0, 0.25, 1, 0.625), (0.5, 0.6)), "a quarter is enough"
+    assert rule._only_legs(SLANTED, was, (0.45, 0.35, 0.55, 0.55))
+    assert not rule._only_legs(SLANTED, was, (0.65, 0.35, 0.75, 0.55))  # it moved to the side as well
+    assert rule._only_legs(LEVEL, (0, 0.25, 1, 0.5), (0, 0.25, 1, 0.65))
+    line = Line("Gate", (0.1, 0.65), (0.9, 0.65))
+    assert rule._only_legs(line, (0, 0.25, 1, 0.75), (0, 0.25, 1, 0.625)), "a quarter is enough"
+
+
+def test_a_box_that_grows_both_ways_came_nearer():
+    was = (0.45, 0.35, 0.55, 0.55)  # 0.1 x 0.2
+    for wide, high, want in ((0.1, 0.4, True), (0.12, 0.4, True), (0.17, 0.4, False), (0.2, 0.4, False),
+                             (0.1, 0.26, False), (0.3, 0.4, False)):
+        assert rule._only_legs(LEVEL, was, (0.5 - wide / 2, 0.35, 0.5 + wide / 2, 0.35 + high)) is want, (wide, high)
+        # and the way back
+        assert rule._only_legs(LEVEL, (0.5 - wide / 2, 0.35, 0.5 + wide / 2, 0.35 + high), was) is want, (wide, high)
+    for flat in ((0.45, 0.7, 0.55, 0.7), (0.5, 0.35, 0.5, 0.7)):
+        assert rule._only_legs(LEVEL, was, flat) is rule._only_legs(LEVEL, flat, was) is False
+
+
+def legs(slow, hz, r=None, shake=0.0):
+    """Stands beyond the line [[.1,.7],[.9,.7]]. The lower edge of the box rises from .8 to .6 from 4 s on, and comes
+    back from 9 s on, each within `slow` seconds."""
+    out = []
+    for k in range(14 * hz):
+        t = k / hz
+        low = 0.8 - 0.2 * max(0.0, min(1.0, (t - 4) / slow, (9 + slow - t) / slow))
+        b = (0.45, 0.4, 0.55, low)
+        out.append((t, [tuple(v + r.gauss(0, shake) * s for v, s in zip(b, (0.1, low - 0.4) * 2, strict=True)) if r
+                        else b]))
+    return out
+
+
+@pytest.mark.parametrize("slow", [0.25, 0.5, 1, 2, 3])
+@pytest.mark.parametrize("hz", [5, 8])
+def test_legs_that_go_out_of_sight_little_by_little_are_no_passage(slow, hz):
+    line = Line("Gate", (0.1, 0.7), (0.9, 0.7))
+    r = random.Random(3)
+    for seen in (legs(slow, hz), *(legs(slow, hz, r, 0.02) for _ in range(5))):
+        assert feed(tracker(line), seen + GONE) == []
+        gone = [p for p in seen if p[0] < 8.5]  # and it is not seen again
+        assert feed(tracker(line), gone + GONE) == []
+
+
+@pytest.mark.parametrize("gap", [0, 1, 2])
+def test_who_comes_nearer_grows_both_ways_and_is_a_passage(gap):
+    """The head stays at one height in the picture. Also when nobody is seen at the line for a moment."""
+    line = Line("Gate", (0.1, 0.7), (0.9, 0.7))
+    pictures = []
+    for k in range(33):
+        h = 0.15 + 0.45 * k / 32
+        pictures.append((k / 8, [] if 1.8 <= k / 8 < 1.8 + gap else [(0.5 - h / 6, 0.35, 0.5 + h / 6, 0.35 + h)]))
+    assert [w for _, w, _ in feed(tracker(line), pictures + GONE)] == ["in"]
+    if gap < 2:  # the way back ends too soon after a gap of two seconds: only a head was left to follow
+        back = [(4 - t, b) for t, b in reversed(pictures)]
+        assert [w for _, w, _ in feed(tracker(line), back + GONE)] == ["out"]
 
 
 def test_a_box_that_goes_on_and_only_grows_a_little_is_a_passage():
@@ -409,6 +458,29 @@ def test_a_passage_into_or_through_a_hidden_place_does_not_count(place, stops):
     assert ways(LEVEL, *stops) == ["in"] and ways(LEVEL, *stops, hidden=[place]) == []
 
 
+def test_feet_below_the_picture_may_be_in_a_hidden_place_too():
+    """For a while the lower edge is out of the picture, and where that begins the place is. What was seen before it
+    must be forgotten there, not kept for the time after it."""
+    line, place = Line("Gate", (0.5, 0.1), (0.5, 1.0)), rect("P", 0.36, 0.64, 0.95, 1)
+    pictures = []
+    for k in range(49):
+        x = 0.2 + 0.1 * k / 8
+        low = 1.05 if 0.29 <= x <= 0.71 else 0.93
+        pictures.append((k / 8, [(x - 0.05, low - 0.4, x + 0.05, min(1.0, low))]))
+    assert [w for _, w, _ in feed(tracker(line), pictures + GONE)] == ["out"]
+    assert feed(tracker(line, hidden=[place]), pictures + GONE) == []
+
+
+def test_a_shadow_below_a_hidden_place_is_not_a_foot():
+    """The feet stay in the place. The box ends a fifth of the height below them, where nothing is hidden."""
+    place, line = rect("P", 0, 1, 0.604, 0.902), Line("Gate", (0.26, 0.97), (0.13, 0.69))
+    pictures = []
+    for k in range(81):
+        x = 0.1 + 0.3 * min(k, 80 - k) / 40
+        pictures.append((k / 8, [(x - 0.05, 0.58, x + 0.05, 0.94)]))  # 0.3 high, and 0.06 of shadow
+    assert len(feed(tracker(line), pictures + GONE)) == 2 and feed(tracker(line, hidden=[place]), pictures + GONE) == []
+
+
 def test_a_step_over_a_thin_hidden_place_does_not_count():
     thin = rect("P", 0.0, 1.0, 0.598, 0.6)
     steps = [(k / 8, [box(0.5, 0.54)]) for k in range(16)] + [(2 + k / 8, [box(0.5, 0.68)]) for k in range(24)]
@@ -460,8 +532,8 @@ def test_which_line_is_at_a_hidden_place():
 
 
 def test_where_the_feet_may_be():
-    b = (0.4, 0.3, 0.6, 0.7)  # 0.4 high: its feet may be from 0.66 down to the end, and as wide as it is
-    for place, want in ((rect("P", 0, 1, 0.0, 0.655), False), (rect("P", 0, 1, 0.0, 0.665), True),
+    b = (0.4, 0.3, 0.6, 0.7)  # 0.4 high: its feet may be from 0.62 down to the end, and as wide as it is
+    for place, want in ((rect("P", 0, 1, 0.0, 0.615), False), (rect("P", 0, 1, 0.0, 0.625), True),
                         (rect("P", 0, 1, 0.98, 1.0), True), (rect("P", 0.0, 0.395, 0, 1), False),
                         (rect("P", 0.0, 0.405, 0, 1), True), (rect("P", 0.605, 1, 0, 1), False),
                         (rect("P", 0.595, 1, 0, 1), True)):
@@ -504,11 +576,13 @@ def test_the_made_up_cases_go_on_as_they_were_measured():
     cases = _script()
     least = {"towards_4s": 95, "two_side_by_side": 95, "sideways_5s": 95, "sideways_2.5s": 90, "car_2.6s": 90,
              "turns_back_on_the_line": 95, "goes_over_and_back": 95, "legs_hidden_for_3s_before_the_line": 95,
-             "appears_beyond_with_hidden_legs": 95, "round_the_end": 95, "stands_on_it_10_minutes": 100}
+             "appears_beyond_with_hidden_legs": 95, "round_the_end": 95, "legs_go_and_come_back_in_1s": 95,
+             "comes_nearer_4s_not_seen_for_1s": 95, "goes_away_4s_not_seen_for_1s": 95, "stands_on_it_10_minutes": 100}
     for name, percent in least.items():
         n = 1 if "10_minutes" in name else 20
-        right = sum(cases.run(name, k, 8, "easy") for k in range(n))
-        assert 100 * right / n >= percent, name
+        got = [cases.run(name, k, 8, "easy") for k in range(n)]
+        assert 100 * sum(right for right, _ in got) / n >= percent, name
+        assert not any(false for _, false in got), name
 
 
 # -- lines from a file -------------------------------------------------------------------------------------------------
