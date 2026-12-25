@@ -50,7 +50,7 @@ from signalweave_events.privacy import EVENT_TYPES, conforming, redact
 
 from . import cameras, storagewatch
 from .cameras import LIVE, OPERATING, named
-from .service import DEFAULT_RETENTION, RETENTION_CAP, CoreService, _in_zones, _without, sort_key
+from .service import DEFAULT_RETENTION, RETENTION_CAP, CoreService, Places, _in_zones, _without, sort_key
 
 Key = tuple[str, str]  # (node, sensor), as the audit log names them
 Span = tuple[datetime, datetime]
@@ -102,7 +102,8 @@ class Scope:
     sensor: str | None = None  # and with this name
     zone: str | None = None  # or line: by the types (`_what`). None, with passages only: the cameras that have a line
     synthetic: bool | None = None  # only simulated, only real, or both
-    viewer_zones: tuple[tuple[str, str, str], ...] | None = None  # as `allowed()` has them; None: operator or admin
+    # as `allowed()` has them; None: operator or admin. `Places`: only the sensors of those are there
+    viewer_zones: tuple[tuple[str, str, str], ...] | Places | None = None
     hours: tzinfo | None = None  # what is said of a camera's view only by whole hours of this zone (a viewer: always)
     any_kind: bool = False  # a camera that can tell people, animals or packages watches, also if it can tell no vehicle
 
@@ -595,10 +596,30 @@ class _Reader:
         self.names: dict[Key, Key] = {named(*pair): pair for pair in self._once(("sensors",), core._sensors)
                                       if not (self.viewer and pair[0] in self.forgotten)}
         self.listed = cameras.load(core)
+        if isinstance(scope.viewer_zones, Places):
+            self._only_those_of(scope.viewer_zones)
         self.found: dict[Key, _Sensor] = {}
         self.sent: dict[Key, set[str] | None] = {}
         self.unsure: set[Key] = set()  # nothing tells whether these send what is counted
         self.no_vehicles = False  # see `Coverage`
+
+    def _only_those_of(self, places: Places) -> None:
+        """Every other sensor is as if it had never been there. The list of cameras counts as full only for one of these
+        that is missing from it."""
+        mine = {place[:2] for place in places}
+        self.names = {key: pair for key, pair in self.names.items() if pair in mine}
+        if self.listed:
+            listed = [e for e in self.listed["cameras"] if (e["node"], e["sensor"]) in {named(*pair) for pair in mine}]
+            absent = [pair for key, pair in self.names.items() if key not in {(e["node"], e["sensor"]) for e in listed}]
+            self.listed = {"cameras": listed, "full": self.listed["full"] and any(
+                cameras.kind(self.core, *pair, False) != "other" for pair in absent)}
+
+    def _some_not_shown(self, zone: str | None) -> bool:
+        """Whether a place of a limited account that this is about cannot be shown now. A count without it is not
+        complete, and must not look so."""
+        return isinstance(self.scope.viewer_zones, Places) and any(
+            zone in (None, redact(place)[:64]) and self._named_by_filter(named(node, sensor))
+            for node, sensor, place in self.scope.viewer_zones.missing)
 
     def _once(self, key: tuple, make: Callable[[], Any]) -> Any:
         if key not in self.shared:
@@ -997,7 +1018,7 @@ class _Reader:
                 parts[key] = _within(parts[key], _rest(away))
         parts = {key: stretches for key, stretches in parts.items() if stretches}
         layers: dict[Key | None, Sequence[Stretch]] = dict(parts)
-        if self.of_cameras and (self.listed is None or self.listed["full"]):
+        if self._some_not_shown(zone) or self.of_cameras and (self.listed is None or self.listed["full"]):
             why = "other" if self.viewer else "not_recorded"  # there may be cameras that are not on the list
             layers[None] = lay_over([Stretch(self.since, self.until, UNKNOWN, why)], Spans([(FIRST, self.known_from)]),
                                     "expired") if self.since < self.until else []

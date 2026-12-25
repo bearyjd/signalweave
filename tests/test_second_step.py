@@ -1144,10 +1144,10 @@ def test_a_mistyped_code_for_a_higher_rule_is_told_what_is_wanted(site):
 
 def test_a_new_password_on_the_server_keeps_the_role(site, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False, readline=lambda: PW + "2\n"))
-    assert command(monkeypatch, capsys, site, "add", "ada") == "New password for ada, role admin.\n"
+    assert command(monkeypatch, capsys, site, "add", "ada").startswith("New password for ada, role admin. ")
     assert site.login("ada", password=PW + "2").json()["role"] == "admin"
     assert "role viewer (was admin)" in command(monkeypatch, capsys, site, "add", "ada", "--role", "viewer")
-    assert command(monkeypatch, capsys, site, "add", "new one") == "New account new one, role viewer.\n"
+    assert command(monkeypatch, capsys, site, "add", "new one").startswith("New account new one, role viewer. ")
 
 
 @pytest.mark.parametrize("action", [["second-step-off", "ada"], ["second-step-rule", "nobody"], ["add", "ada"]])

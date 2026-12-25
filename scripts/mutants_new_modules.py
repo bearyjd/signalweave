@@ -171,10 +171,12 @@ TARGETS: dict[str, Target] = {
                              "unanswered_changes", "commands")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
+    "places": Target("apps/api/signalweave_api/places.py", ("tests/test_place_limits.py",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
-                                                            "tests/test_api.py", "tests/test_review_security.py"),
+                                                            "tests/test_api.py", "tests/test_review_security.py",
+                                                            "tests/test_place_limits.py"),
                        ("confirm", "login", "session", "delete_user", "attempt", "set_user", "open_session",
-                        "password_of", "forget_step")),
+                        "password_of", "forget_step", "session_key", "seal", "forget_limit", "places_of")),
     "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",)),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
                    ("tests/test_view_rules.py", "tests/test_view_frozen.py", "tests/test_view_checks.py")),
@@ -782,8 +784,21 @@ EQUIVALENT: dict[str, str] = {
         "the first change begins a transaction anyway: only an account made or deleted in that instant matters",
     "accounts:AuthStore.set_user:swap:db.execute('DELETE FROM code_tries WHERE name=?', (name,))#1":
         "different tables, in one transaction",
-    "accounts:AuthStore.set_user:swap:db.execute('DELETE FROM second_step_started WHERE name=?', (name,))#1":
+    "accounts:forget_limit:swap:db.execute('DELETE FROM limited WHERE name=?', (name,))#1":
         "different tables, in one transaction",
+    "accounts:AuthStore.set_user:swap:forget_step(db, name)#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:forget_step(db, name)#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.confirm:const:0#1": "an unknown user has an empty hash, and inverted it is still empty",
+    "places:Limits.change:swap:db.execute('INSERT INTO limited VALUES (?,?)', (name, salt))#1":
+        "different tables, in one transaction",
+    "places:Limits.change:swap:db.executemany('INSERT INTO places VALUES (?,?,?,?)', [(name, *place) #1":
+        "different tables, in one transaction",
+    "places:Limits.lift:swap:forget_limit(db, name)#1":
+        "different tables, in one transaction",
+    "places:Limits.change:swap:db.executemany('DELETE FROM places WHERE name=? AND node=? AND sensor=#1":
+        "what is taken and what is added are never the same place",
     "accounts:AuthStore.set_user:swap:db.execute('INSERT OR REPLACE INTO users VALUES (?,?,?,?)', (name, rol#1":
         "different tables, in one transaction",
     "second_step:<module>:const:20#3":

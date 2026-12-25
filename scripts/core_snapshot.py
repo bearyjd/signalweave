@@ -50,6 +50,8 @@ ACCOUNT_TABLES = {"users": ["name", "role", "salt", "hash"], "sessions": ["token
 KEY_BYTES, RULES = 20, ("nobody", "admins", "everyone")
 STEP_TABLES = {"second_step": ["name", "secret", "since"], "used_codes": ["name", "step"],
                "recovery_codes": ["name", "hash"], "sign_in_rules": ["key", "value"]}
+# Which accounts see only some places (ADR-0041). An older version has no such tables
+LIMIT_TABLES = {"limited": ["name", "salt"], "places": ["name", "node", "sensor", "place"]}
 NOT_COPIED = ("sessions", "failures", "tokens", "token_days", "code_tries", "stepped", "second_step_started")
 SIDECARS = ("-wal", "-shm", "-journal")
 SCHEMA_VERSION = getattr(storage, "SCHEMA_VERSION", 1)  # code from before the marker is version 1 (ADR-0026)
@@ -101,8 +103,8 @@ def verify_db(db):
 
 
 def verify_accounts(db):
-    """(accounts, admins, digest of the accounts and their second steps). Sessions and failed attempts are not part of
-    it."""
+    """(accounts, admins, digest of the accounts, their second steps and their places). Sessions and failed attempts are
+    not part of it."""
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise Refused("integrity check failed")
     for table, columns in ACCOUNT_TABLES.items():
@@ -115,23 +117,31 @@ def verify_accounts(db):
         if not (isinstance(name, str) and name and role in ROLES and isinstance(salt, bytes) and len(salt) == 16
                 and isinstance(digest, bytes) and len(digest) == 32):
             raise Refused("an account record is not usable")
-    steps = second_steps(db)
-    said = repr(users) + (repr(steps) if any(steps) else "")
+    steps, limits = second_steps(db), added_later(db, LIMIT_TABLES)
+    if not {name for name, *_ in limits[1]} <= {name for name, _ in limits[0]} or any(
+            not isinstance(salt, bytes) for _, salt in limits[0]):  # else somebody could see more than was given
+        raise Refused("the places of an account are not usable")
+    said = repr(users) + "".join(repr(rows) for rows in (steps, limits) if any(rows))
     return len(users), sum(u[1] == "admin" for u in users), hashlib.sha256(said.encode()).hexdigest()
 
 
-def second_steps(db):
-    """The rows of STEP_TABLES, in an order of their own. Somebody whose key is not usable could not sign in."""
+def added_later(db, tables):
+    """The rows of these, in an order of their own; none of one that is not there."""
     there = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     rows = []
-    for table, columns in STEP_TABLES.items():
+    for table, columns in tables.items():
         if table not in there:
             rows.append([])
             continue
         if [row[1] for row in db.execute(f"PRAGMA table_info({table})")] != columns:
             raise Refused("not a complete accounts database")
         rows.append(sorted(db.execute(f"SELECT * FROM {table}").fetchall(), key=repr))
-    keys, _, codes, rules = rows
+    return rows
+
+
+def second_steps(db):
+    """The rows of STEP_TABLES. Somebody whose key is not usable could not sign in."""
+    keys, _, codes, rules = rows = added_later(db, STEP_TABLES)
     if any(not isinstance(key, bytes) or len(key) != KEY_BYTES for _, key, _ in keys) or any(
             not isinstance(code, str) or len(code) != 64 for _, code in codes) or any(
             rule not in RULES for name, rule in rules if name == "second_step"):

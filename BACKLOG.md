@@ -781,8 +781,13 @@
   `tests/test_storage_faults.py`; drills `edge-spool-full`, `edge-disk-full`, `edge-spool-damaged`.
 - [ ] A deletion by type prefix is audited as `prefix: true`, so it cannot be repeated exactly after a restore. Decide whether the audit record may
   keep the prefix.
-- [ ] Account changes (add, delete, role, password) are not audited, so a restore can bring back old access unnoticed. Compare the account list by
-  hand until then.
+- [x] Account changes (add, delete, role, password) are in the audit log (`account.*`), if the command on the server can reach the events database.
+- [ ] Accounts limited to places (ADR-0041): next Overview, Activity and the report; then a dialog for the admin and a warning in the zone editor before
+  a given name is used again; alerts and tokens by place when somebody asks. PostgreSQL: tests exist, see the pull request for what was run.
+- [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`
+  says `vehicle_events: false` gives true; add a second one that can tell vehicles and whose zones are masked, and a viewer gets false.
+- [ ] `/api/privacy` names a sensor and its node to a viewer once a consent has an end, also if no zone of it is shown. To see it:
+  `POST /api/privacy/consent` for a sensor as admin, then `GET /api/privacy` as viewer. Decide whether that is meant.
 - [x] Losses at a node are shown to operators and admins as the advisory `events_lost` (and `spool_damaged`), with the number, until 7 days after the
   last loss. The total belongs to the install number, survives an edge restart and starts again on a cloned disk with a new number. Setting core's
   clock while core runs does not change the 7 days. Also in the node diagnostic, the metrics and the Home Assistant count.

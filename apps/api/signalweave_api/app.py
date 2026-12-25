@@ -75,7 +75,7 @@ from signalweave_core.countcheck import KINDS as COUNT_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
 from signalweave_core.coverage import CROSSED, Scope, coverage
-from signalweave_core.service import StillWaiting, TooLarge, TooManyCommands, Unrevertable
+from signalweave_core.service import Places, StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
 from signalweave_core.suggest import NOTE as SUGGEST_NOTE
@@ -278,7 +278,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def address(request: Request) -> str:
         return request.client.host if request.client else "?"
 
-    def require(role: str):
+    def require(role: str, limited: bool = False):
+        """`limited`: also for an account that sees only the places it was given (ADR-0041). Without it, as for every
+        new route, such an account is refused. With it the route answers with `allowed`, or only about the account."""
         def check(request: Request):
             if carried(request.headers):
                 raise HTTPException(401, NO_TOKEN)
@@ -289,18 +291,22 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             name, have = who
             if ROLES.index(have) < ROLES.index(role):
                 raise HTTPException(403, f"requires {role}")
+            places = auth.places_of(name)
+            if places is not None and not limited:
+                raise HTTPException(403, "this account sees only the places it was given, and this is not part of them")
             if request.method not in ("GET", "HEAD") and request.headers.get("x-signalweave") != "1":
                 raise HTTPException(403, "missing X-SignalWeave header")
-            return {"name": name, "role": have}
+            return {"name": name, "role": have, **({} if places is None else {"places": places})}
         return check
 
     viewer, operator, admin = require("viewer"), require("operator"), require("admin")
+    anybody = require("viewer", limited=True)
 
-    def reads(role: str, events: bool = False, unrecorded: bool = False):
+    def reads(role: str, events: bool = False, unrecorded: bool = False, limited: bool = False):
         """As `require`, for the few routes that an API token may read as well (ADR-0033); `events`: single events. A
         request with a token is judged by that alone, whatever cookie it has, and `signed_in` stays unset.
-        `unrecorded`: also while its first use of the day cannot be recorded."""
-        person = require(role)
+        `unrecorded`: also while its first use of the day cannot be recorded. `limited`: as in `require`."""
+        person = require(role, limited)
 
         def check(request: Request):
             header = carried(request.headers)
@@ -333,6 +339,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     viewer_or_token, operator_or_token = reads("viewer"), reads("operator")
     event_reader = reads("viewer", events=True)
+    range_reader, history_reader = reads("viewer", limited=True), reads("viewer", events=True, limited=True)
     attention_reader = reads("viewer", unrecorded=True)  # it says that the disk is full, which stops the records
 
     def now() -> datetime:
@@ -468,13 +475,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise CodeNeeded(429 if exc.wait else status, str(exc)) from None
 
     @app.post("/api/logout")
-    def logout(request: Request, response: Response, who=Depends(viewer)):
+    def logout(request: Request, response: Response, who=Depends(anybody)):
         auth.logout(request.cookies.get(COOKIE, ""))
         response.delete_cookie(COOKIE, path="/")
         return {"ok": True}
 
     @app.post("/api/logout-everywhere")
-    def logout_everywhere(response: Response, who=Depends(viewer)):
+    def logout_everywhere(response: Response, who=Depends(anybody)):
         """End every session of the account that asks, on every device, this one included. The sessions end first, also
         if the store of the events, which has the audit log, cannot be written now: that is said in the server's log."""
         ended = auth.logout_everywhere(who["name"])
@@ -492,8 +499,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {"ok": True}
 
     @app.get("/api/me")
-    def me(who=Depends(viewer)):
-        return {**who, "profile": profile, "timezone": tz_name, "second_step": second.state(who["name"]) == "on"}
+    def me(who=Depends(anybody)):
+        """`places`, only for a limited account: how many it was given, and the names of those shown now."""
+        about = {"name": who["name"], "role": who["role"]}
+        if "places" in who:
+            with contextmanager(core)() as c:
+                shown = allowed(c, who)["zones"]
+            about["places"] = {"given": len(who["places"]), "shown": [
+                {"node_id": node, "sensor_id": sensor, "place": place} for node, sensor, place in shown]}
+        return {**about, "profile": profile, "timezone": tz_name, "second_step": second.state(who["name"]) == "on"}
 
     def confirm_person(request: Request, who: dict, password, c: CoreService, why: str, code: str = "") -> None:
         """Ask for the password again: an open session alone is not enough `why`. One answer for a missing and a wrong
@@ -524,14 +538,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return lambda: c.audit(now(), kind, {"user": who["name"], "from": address(request), **more})
 
     @app.get("/api/account")
-    def account(who=Depends(viewer)):
+    def account(who=Depends(anybody)):
         """The second step of the account that asks. Never its key or a recovery code."""
         about = second.about(who["name"])
         since = about["since"] and format_ts(datetime.fromtimestamp(about["since"], timezone.utc))
         return {"name": who["name"], **about, "since": since}
 
     @app.post("/api/account/second-step")
-    def second_step_begin(request: Request, body: dict = Body(...), who=Depends(viewer),
+    def second_step_begin(request: Request, body: dict = Body(...), who=Depends(anybody),
                           c: CoreService = Depends(core)):
         """`{password, code}`: a new key, shown here and never again. What the account has now stays until a code of the
         new one is confirmed, by the same session."""
@@ -539,7 +553,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return second.begin(who["name"], request.cookies.get(COOKIE, ""))
 
     @app.post("/api/account/second-step/confirm")
-    def second_step_confirm(request: Request, body: dict = Body(...), who=Depends(viewer),
+    def second_step_confirm(request: Request, body: dict = Body(...), who=Depends(anybody),
                             c: CoreService = Depends(core)):
         """`{code}` of the new key. It switches the second step on, ends the other sessions of the account, and returns
         the recovery codes, once."""
@@ -553,7 +567,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {"codes": codes}
 
     @app.post("/api/account/second-step/off")
-    def second_step_off(request: Request, body: dict = Body(...), who=Depends(viewer), c: CoreService = Depends(core)):
+    def second_step_off(request: Request, body: dict = Body(...), who=Depends(anybody), c: CoreService = Depends(core)):
         """`{password, code}`. Not while this server asks for a second step."""
         about = second.about(who["name"])
         if about["on"] and about["required"]:
@@ -566,7 +580,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {"on": False}
 
     @app.post("/api/account/recovery-codes")
-    def recovery_codes(request: Request, body: dict = Body(...), who=Depends(viewer), c: CoreService = Depends(core)):
+    def recovery_codes(request: Request, body: dict = Body(...), who=Depends(anybody), c: CoreService = Depends(core)):
         """`{password, code}`: eight new recovery codes, shown once. The ones before are void."""
         confirm_person(request, who, body.get("password"), c, "to make new recovery codes", code_in(body))
         try:
@@ -669,7 +683,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def allowed(c: CoreService, who: dict) -> dict:
         """What a role may read of the events, for the functions that read or count them. A viewer is not told who is at
         home, how the sensors are laid out, nor anything of what a camera saw in a zone it may be masking now. Every
-        figure for a viewer is made without those events: a total that held them would tell them by a subtraction."""
+        figure for a viewer is made without those events: a total that held them would tell them by a subtraction. A
+        limited account may know of what a viewer may know of in the places it was given, and of nothing else."""
+        if "places" in who:
+            now_shown = AlertRules(c).zones_shown(reference(c))
+            return {"exclude": OPERATOR_ONLY, "zones": Places(tuple(sorted(who["places"] & now_shown)),
+                                                              tuple(sorted(who["places"] - now_shown)))}
         if who["role"] != "viewer":
             return {"exclude": (), "zones": None}
         return {"exclude": OPERATOR_ONLY, "zones": tuple(sorted(AlertRules(c).zones_shown(reference(c))))}
@@ -726,14 +745,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return ts(since), ts(until), z
 
     def selection(type: Text = None, node: Text = None, sensor: Text = None, zone_name: Zone = None,
-                  source: Source = "all", when=Depends(period), who=Depends(event_reader),
+                  source: Source = "all", when=Depends(period), who=Depends(history_reader),
                   c: CoreService = Depends(core)) -> history.Selection:
         return history.Selection(when[0], when[1], type or None, node or None, sensor or None, zone_name or None,
                                  SOURCES[source], **allowed(c, who))
 
     @app.get("/api/range")
     def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
-                  who=Depends(viewer_or_token)):
+                  who=Depends(range_reader)):
         """The instants a range starts and ends that begins with the day `since` and ends before the day `until`, for
         the forms that take dates. It holds no instant of a day outside, also where midnight comes twice."""
         z = zone(tz_override)
@@ -743,7 +762,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/history")
     def event_history(limit: int = Query(100, ge=1, le=1000), order: str = Query("asc", pattern="^(asc|desc)$"),
                       cursor: str | None = Query(None, max_length=400), sel: history.Selection = Depends(selection),
-                      when=Depends(period), who=Depends(event_reader), c: CoreService = Depends(core)):
+                      when=Depends(period), who=Depends(history_reader), c: CoreService = Depends(core)):
         """One page of the events of a day or range, oldest first (`order=desc`: newest first). `next` asks for the
         page after it, with the same filters. Paging until `more` is false gives every matching event once: those
         that arrive meanwhile come at the end, marked `late`, and `next` still finds later ones after that. `limited`
@@ -763,7 +782,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 **limited(who)}
 
     @app.get("/api/history/choices")
-    def history_choices(when=Depends(period), who=Depends(event_reader), c: CoreService = Depends(core)):
+    def history_choices(when=Depends(period), who=Depends(history_reader), c: CoreService = Depends(core)):
         """What a day or range can be filtered by. A viewer's lists leave out what only operators may see."""
         return {**history.choices(c, history.Selection(when[0], when[1], **allowed(c, who))), **limited(who)}
 

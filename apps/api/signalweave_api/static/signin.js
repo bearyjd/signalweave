@@ -309,7 +309,7 @@ async function loadAccounts() {
         path: "/api/accounts/second-step-reset", body: { name: a.name }, then: () => accountsChanged(`The second step of ${a.name} is reset.`) });
       td.append(b);
     }
-    return [a.name, a.role, el("td", a.on ? "on" : "off", a.on ? "good" : "muted"), td];
+    return [a.name, "places" in a ? `${a.role}, only ${a.places} place${a.places === 1 ? "" : "s"}` : a.role, el("td", a.on ? "on" : "off", a.on ? "good" : "muted"), td];
   }), "There is no account.");
   $("#ruleform").rule.value = got.rule;
 }

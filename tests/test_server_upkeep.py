@@ -947,6 +947,19 @@ def test_going_back_to_a_version_without_the_second_step_says_so(server, answer,
         assert "Accounts that have one: 2." in text and text.index("SECOND STEP") < text.index("start that version")
 
 
+@pytest.mark.parametrize("answer, said", [
+    ((0, "3\n"), "some places: 3. THEY CANNOT SIGN IN while signalweave:local runs"), ((0, "0\n"), None),
+    ((1, "disk I/O error"), "some places could not be checked"), (None, None)])
+def test_going_back_to_a_version_without_limits_says_so(server, answer, said):
+    """What is asked of the old image is tried with older versions in tests/test_place_limits.py."""
+    cli(server, "upgrade", "--image", NEW)
+    if answer:
+        server.fail["signalweave_api.places"] = lambda _: answer
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == 0 and running(server), text
+    assert said in text if said else "some places" not in text
+
+
 # ------------------------------------------------------------------------------------------------ restore
 
 def restore(h, made, *extra, project="second"):

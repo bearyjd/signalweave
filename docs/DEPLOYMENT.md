@@ -567,6 +567,26 @@ signed out. Do both, in this order: the new password above, then `second-step-of
 **After a stolen backup or accounts file** a new password is not enough: the file has the keys of the apps. For everybody a new password, and **Change to another phone** or
 `second-step-off`.
 
+## Accounts that see only some places (experimental)
+A viewer can be limited to the zones and lines that you give it (ADR-0041). It then has the History of these places and its own sign-in, and nothing else: no overview, alerts, radio, weather, picture or
+export. More views may follow. Only on the server for now (the container's name may differ: `podman ps`):
+
+```sh
+podman exec -it signalweave_api_1 python -m signalweave_api.users add guest --limited   # a new account, with no place yet
+podman exec signalweave_api_1 python -m signalweave_api.users places guest --add porch porch-cam Drive   # node, sensor, zone or line
+podman exec signalweave_api_1 python -m signalweave_api.users places guest              # what it sees, and what it was not given
+podman exec signalweave_api_1 python -m signalweave_api.users places guest --remove porch porch-cam Drive
+podman exec signalweave_api_1 python -m signalweave_api.users places guest --unlimited  # sees all that viewers see again
+```
+
+- `--add` on an ordinary viewer limits it. Every change signs the account out everywhere. A new password keeps the limit. An account that is limited cannot become an operator or admin before `--unlimited`.
+- Only what viewers are shown at that moment can be given: a new camera has to report first, and a masked zone cannot be.
+- **A new or renamed zone is not shown until you give it.** A place that is masked or gone is not shown, and is again when it comes back under the same name on the same camera. So **do not use the name again
+  for another place**: the account would see that one.
+- What it does not hide: places next to each other tell of each other, a zone over the whole picture is the whole camera, and files and pictures of the screen stay where they are. Whoever has an operator's or
+  admin's account, the server or a backup sees everything. Alerts on a phone, Home Assistant and `/metrics` are for the whole server.
+- **While a version from before this runs, such an account cannot sign in.** `rollback` says so. Do not give it a new password there: with it, it would see everything. After the next upgrade it works again.
+
 ## API tokens for your own tools (experimental)
 With a token a tool of yours reads from the API without an account (ADR-0033). It can only read. Tested with made-up data and `curl`-like requests, not
 with Home Assistant, Grafana or another real tool.
@@ -621,6 +641,7 @@ Use your server's address, and its `secrets/ca.crt`. Without TLS anybody on the 
   before this one refuses them, and they work again after the next upgrade.
 - If nobody can sign in, on the server: `podman exec signalweave_api_1 python -m signalweave_api.users tokens` lists them, and the same with
   `revoke-token <id>` revokes one (the container's name may differ: `podman ps`). That is not in the audit log.
+- A token is not limited to places: it reads what every viewer sees, or an operator.
 
 These tokens do not open `/metrics`, and the metrics token opens nothing else.
 
@@ -1138,6 +1159,8 @@ are there; if the stack was taken down (`down`, without `-v`), it follows the ba
 
 **A version from before the second step at sign-in does not know it: while it runs, the password alone signs in.** The command says so and names how many accounts have one.
 Nothing of it is lost. After the next upgrade it is on again, and sessions made in between without it end. If the accounts too are replaced by the backup's, it is as after a restore.
+
+**A version from before accounts could be limited to places does not let those in**, because it would show them everything. The command says how many there are. They can sign in again after the next upgrade.
 
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
