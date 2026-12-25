@@ -2186,7 +2186,7 @@ by hand, with whatever versions it had, without a hash check and without the cam
    a site may need its own index; the hashes hold there too.
 10. *Each install is received in a directory of its own* below the node's (`/tmp` is often kept in memory), locked while something of it runs. So a computer that falls silent blocks nobody,
     and what is left over is known. It counts as free space, and is cleared by a short command of its own before anything is received, so that the space is there. Only a directory with the
-    name and the mark that this program gives, of this account and no link, is ever deleted; a version that an older installer began, without a mark, is known by the installer's copy in it. The installation itself is one at a time.
+    name and the mark that this program gives, of this account and no link, is ever deleted (a version that an older installer began has no mark, and goes only if it is the very one that is being installed). The lock of the installation is held by every program that it starts, so a pip that outlives it is not disturbed. The installation itself is one at a time.
 11. *A version is kept only if its packages load.* One that was made in this run and does not start goes; one that never ran and does not work is made again.
 
 **What a bundle without a signature proves**

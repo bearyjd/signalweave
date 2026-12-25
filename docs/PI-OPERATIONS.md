@@ -18,8 +18,10 @@ a private directory on the Pi, which is deleted at the end. There `scripts/pi_in
   With `--python` the versions are yours to choose: keep the old interpreter while you may want to roll back.
 - **Room.** An install is received in a directory of its own, `.unpacked.…` below the node's, not in `/tmp`, which is often kept in memory. It is
   removed at the end. What a power cut leaves there, with the node's password in it, is cleared before the next install is sent,
-  and counts as free space until then. Only what this program verifiably made is deleted.
-- **A damaged version** is refused by name, and never deleted. `rollback` goes to the one before, or install again with
+  and counts as free space until then. Only what this program marked is deleted. An install by a version before
+  2026-12-25 that was cut off has no mark: it goes when the same version is installed again, else delete it from `releases` yourself.
+- **A damaged version** that never ran, as after a power cut, is made again by the same command. One that ran is refused by
+  name, and never deleted. `rollback` goes to the one before, or install again with
   `--release <another name>`: with the usual name the same damaged one would be found.
 - **Trying a new version.** Its packages are loaded once before it counts as ready. If that fails, or the node would not start with it, it is
   deleted. With `--stage-only` a server that cannot be reached is a note and no reason to stop.

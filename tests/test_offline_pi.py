@@ -50,7 +50,7 @@ def test_with_or_without_internet_a_version_is_the_same(installer, monkeypatch, 
     pi, args, root, calls = installer
     args.python = None
     seen = []
-    monkeypatch.setattr(pi.venv, "create", lambda *a, **k: None)
+    monkeypatch.setattr(pi, "environment", lambda *a, **k: None)
     monkeypatch.setattr(pi, "fill", lambda python, dest, wanted, wheels: seen.append((wanted, wheels)))
     monkeypatch.setattr(pi, "unusable", lambda *a: "")
     pi.stage(root, args)
@@ -122,7 +122,7 @@ def test_a_cut_while_packages_are_installed_leaves_the_running_version(installer
     pi, args, root, calls = installer
     active(pi, args)
     args.release, args.python, args.wheels = "v2", None, tmp_path
-    monkeypatch.setattr(pi.venv, "create", lambda *a, **k: None)
+    monkeypatch.setattr(pi, "environment", lambda *a, **k: None)
     monkeypatch.setattr(pi, "from_folder", lambda args: ("", {}, ""))
 
     def fill(python, dest, wanted, wheels):
@@ -418,7 +418,7 @@ def test_what_a_cut_off_try_left_counts_as_room_and_is_cleared(installer, monkey
             assert os.listdir(root / "releases") == ["v1"]
         leave(pi, root / "releases/v0", 3)
         with pi.alone(root / "install.lock"):  # another one may be making it
-            assert pi.room(root) == 104
+            assert pi.room(root) == 100  # nor anything else: nothing is cleared then
             with pytest.raises(BlockingIOError):
                 pi.clear(root)
             assert (root / "releases/v0").is_dir() and (root / ".unpacked.bbbbbb").is_dir()
@@ -473,15 +473,29 @@ def test_a_directory_that_is_not_the_nodes_own_is_refused_first(installer, tmp_p
     assert (root / ".unpacked.saved1/large").exists() or odd == "file"
 
 
-def test_what_an_older_installer_left_is_known_too(installer):
+@pytest.mark.parametrize("linked", [False, True])
+def test_what_an_older_installer_left_goes_only_if_it_is_the_wanted_version(installer, tmp_path, linked):
     pi, args, root, calls = installer
     active(pi, args)
-    old = root / "releases/v0"
-    leave(pi, old, mark=False)
-    (old / "scripts").mkdir()
-    (old / "scripts/pi_install.py").touch()  # that one copied itself first
+    (tmp_path / "checkout").mkdir()
+    (tmp_path / "checkout/pi_install.py").touch()
+    for name in ("backup", "v2"):
+        leave(pi, root / "releases" / name, 2, mark=False)
+        if linked:
+            (root / "releases" / name / "scripts").symlink_to(tmp_path / "checkout")
+        else:
+            shutil.copytree(tmp_path / "checkout", root / "releases" / name / "scripts")
+    assert pi.unfinished(root) == []
     pi.clear(root)
-    assert os.listdir(root / "releases") == ["v1"]
+    assert sorted(os.listdir(root / "releases")) == ["backup", "v1", "v2"]
+    args.release = "v2"
+    if linked:
+        with pytest.raises(ValueError, match="nothing shows that this program made it"):
+            pi.stage(root, args)
+    else:
+        assert pi.stage(root, args)
+    assert (root / "releases/backup/large").exists() and (tmp_path / "checkout/pi_install.py").exists()
+    assert (root / "releases/v2/large").exists() == linked
 
 
 def test_what_is_deleted_loses_its_mark_last(installer, monkeypatch, tmp_path):
@@ -504,7 +518,7 @@ def test_what_is_deleted_loses_its_mark_last(installer, monkeypatch, tmp_path):
 def test_a_version_whose_packages_do_not_work_is_not_kept_and_not_used_again(installer, monkeypatch, tmp_path):
     pi, args, root, calls = installer
     args.python, args.vision, works, filled = None, True, [], []
-    monkeypatch.setattr(pi.venv, "create", lambda *a, **k: None)
+    monkeypatch.setattr(pi, "environment", lambda *a, **k: None)
     monkeypatch.setattr(pi, "fill", lambda *a: filled.append(a))
     monkeypatch.setattr(pi, "unusable", lambda python, vision: works.append(vision) or "No module named 'cv2'")
     with pytest.raises(ValueError, match="do not work on this machine.*No module named 'cv2'"):
@@ -524,7 +538,7 @@ def test_a_version_whose_packages_do_not_work_is_not_kept_and_not_used_again(ins
 
     def no_venv(*a, **k):
         raise subprocess.CalledProcessError(1, ["python3"])
-    monkeypatch.setattr(pi.venv, "create", no_venv)
+    monkeypatch.setattr(pi, "environment", no_venv)
     args.release = "v2"
     with pytest.raises(ValueError, match="python3-venv"):
         pi.stage(root, args)
@@ -785,7 +799,7 @@ def test_pip_is_given_what_was_looked_at_and_nothing_beside_it(installer, monkey
     monkeypatch.setattr(pi.sys, "version_info", (3, 13, 0))
     monkeypatch.setattr(pi, "source_files", lambda: [])
     monkeypatch.setattr(pi, "unusable", lambda *a: "")
-    monkeypatch.setattr(pi.venv, "create", lambda *a, **k: None)
+    monkeypatch.setattr(pi, "environment", lambda *a, **k: None)
     given = []
     monkeypatch.setattr(pi, "fill", lambda python, dest, wanted, files: given.append(files))
     args.python, args.wheels = None, wheels
@@ -837,8 +851,12 @@ def test_a_damaged_version_does_not_blame_the_settings(installer, monkeypatch):
         pi.validate(root, "v1", "sample")
     assert not isinstance(told.value, pi.BadConfig)
     ended[:] = [1, "ModuleNotFoundError: No module named 'cv2'"]
-    with pytest.raises(ValueError, match=way):
+    with pytest.raises(ValueError, match="needs the Python package cv2.*again with --vision"):
         pi.validate(root, "v1", "sample")
+    ended[:] = [1, "ModuleNotFoundError: No module named 'numpy'"]
+    with pytest.raises(ValueError, match="needs the Python package numpy, .*system's packages") as told:
+        pi.validate(root, "v1", "sample")
+    assert "--release" not in str(told.value) and "rollback" not in str(told.value)
     ended[:] = [1, "ValueError: bad sensor"]
     with pytest.raises(pi.BadConfig, match="edge.toml: ValueError: bad sensor"):
         pi.validate(root, "v1", "sample")
@@ -946,7 +964,9 @@ def test_only_a_private_node_and_a_real_lock_are_looked_into(installer, monkeypa
     assert pi.room(root) == 2  # no lock: nobody knows what works on the versions
     (tmp_path / "lock").touch()
     (root / "install.lock").symlink_to(tmp_path / "lock")
-    assert pi.room(root) == 2
+    assert pi.room(root) == 0
+    with pytest.raises(ValueError, match="linked enrollment file"):
+        pi.clear(root)
     (root / "install.lock").unlink()
     (root / "install.lock").touch()
     assert pi.room(root) == 5
@@ -988,7 +1008,7 @@ def test_a_cut_while_a_version_is_deleted_is_repaired_by_repeating(installer, mo
     pi.stage(root, args)
     args.python = None
     monkeypatch.setattr(pi, "packages", lambda args: "")
-    monkeypatch.setattr(pi.venv, "create", lambda *a, **k: None)
+    monkeypatch.setattr(pi, "environment", lambda *a, **k: None)
     monkeypatch.setattr(pi, "fill", lambda *a: None)
     monkeypatch.setattr(pi, "unusable", lambda *a: "")
     v1 = root / "releases/v1"
@@ -1007,3 +1027,252 @@ def test_a_cut_while_a_version_is_deleted_is_repaired_by_repeating(installer, mo
         pi.stage(root, args)
     broken.clear()
     assert pi.stage(root, args) and pi.record(v1)
+
+
+def test_a_file_with_another_name_elsewhere_is_no_room(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(pi.shutil, "disk_usage", lambda path: type(usage)(0, 0, 0))
+    leave(pi, root / ".unpacked.abc123", 2)
+    root.chmod(0o700)
+    (root / ".unpacked.abc123/other").write_bytes(b"x" * 3 * 2**20)
+    os.link(root / ".unpacked.abc123/other", tmp_path / "kept")
+    assert pi.room(root) == 2
+
+
+AT_WORK = """import sys, pathlib
+sys.path.insert(0, sys.argv[1])
+import pi_install as pi
+root = pathlib.Path(sys.argv[2])
+with pi.working(root, "install"):
+    (root / "releases/v9").mkdir(parents=True)
+    (root / "releases/v9" / pi.MARK).touch()
+    if sys.argv[3] == "pip":
+        pi.child([sys.executable, "-c", "import os, time; print(os.getpid(), flush=True); time.sleep(90)"])
+    else:  # what it starts in turn
+        pi.child([sys.executable, "-c", pi.ENSURE.replace("ensurepip", "stand_in")],
+                 env={"PYTHONPATH": sys.argv[4]})
+"""
+
+
+@pytest.mark.parametrize("who", ["pip", "pip of ensurepip"])
+def test_what_a_killed_installer_started_still_holds_the_lock(installer, tmp_path, who):
+    pi, args, root, calls = installer
+    root.mkdir(parents=True, mode=0o700)
+    leave(pi, root / ".unpacked.abc123", 2)
+    (tmp_path / "stand_in.py").write_text(
+        "import os, subprocess, sys\nprint(os.getpid(), flush=True)\n"
+        "subprocess.run([sys.executable, '-c', 'import os, time; print(os.getpid(), flush=True); time.sleep(90)'])\n")
+    at_work = subprocess.Popen([sys.executable, "-c", AT_WORK, str(Path(pi.__file__).parent), str(root), who,
+                                str(tmp_path)], stdout=subprocess.PIPE, text=True)
+    started = [int(at_work.stdout.readline()) for _ in range(1 if who == "pip" else 2)]
+    try:
+        for pid in [at_work.pid, *started[:-1]]:
+            os.kill(pid, 9)
+        at_work.wait()
+        free = shutil.disk_usage(tmp_path).free // 2**20
+        assert abs(pi.room(root) - free) < 500
+        with pytest.raises(BlockingIOError):
+            pi.clear(root)
+        with pytest.raises(BlockingIOError), pi.working(root, "install"):
+            pass
+        assert (root / "releases/v9").is_dir() and (root / ".unpacked.abc123").is_dir()
+    finally:
+        os.kill(started[-1], 9)
+    at_work.stdout.read()  # until the last of them is gone
+    pi.clear(root)
+    assert os.listdir(root / "releases") == [] and not (root / ".unpacked.abc123").exists()
+
+
+def test_nothing_is_counted_while_another_install_runs(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(pi.shutil, "disk_usage", lambda path: type(usage)(0, 0, 0))
+    leave(pi, root / ".unpacked.abc123", 2)
+    root.chmod(0o700)
+    with pi.working(root, "status"):
+        assert len(pi.HELD) == 1 and pi.room(root) == 0
+    assert pi.HELD == [] and pi.room(root) == 2
+
+
+def test_a_lock_that_was_deleted_meanwhile_is_no_lock(installer, monkeypatch):
+    pi, args, root, calls = installer
+    root.mkdir(parents=True)
+    real = pi.fcntl.flock
+
+    def late(*a):
+        real(*a)
+        (root / "install.lock").unlink()
+    monkeypatch.setattr(pi.fcntl, "flock", late)
+    with pytest.raises(BlockingIOError), pi.working(root, "install"):
+        pytest.fail("two could work at once")
+
+
+def test_the_environment_has_a_pip_of_its_own_and_sees_the_system(installer, tmp_path):
+    pi, *_ = installer
+    python = tmp_path / "venv/bin/python"
+    pi.environment(str(python), tmp_path / "venv")
+    assert "include-system-site-packages = true" in (tmp_path / "venv/pyvenv.cfg").read_text()
+    where = subprocess.run([python, "-I", "-c", "import pip; print(pip.__file__)"], capture_output=True, text=True)
+    assert where.stdout.startswith(str(tmp_path / "venv")), where.stderr
+
+
+def test_the_version_that_runs_can_be_replaced_if_somebody_deleted_it(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    args.release = "v2"
+    pi.install(args)
+    shutil.rmtree(root / "releases/v2")
+    args.release = "v3"
+    assert pi.install(args)["release"] == "v3" and os.readlink(root / "previous") == "releases/v1"
+    shutil.rmtree(root / "releases/v3")
+    assert pi.install(args)["release"] == "v3" and pi.record(root / "releases/v3")
+
+
+def test_room_is_that_of_the_disk_the_node_is_on(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    asked = []
+    monkeypatch.setattr(pi.shutil, "disk_usage", lambda path: asked.append(path) or shutil._ntuple_diskusage(0, 0, 0))
+    base = root.parent
+    pi.room(root)
+    base.parent.mkdir(parents=True)
+    (tmp_path / "disk").mkdir()
+    base.symlink_to(tmp_path / "disk")
+    pi.room(root)
+    root.mkdir()
+    pi.room(root)
+    assert asked == [tmp_path, base, root]
+
+
+@pytest.mark.parametrize("damage", ["source", "gone", "empty record", "half a record"])
+@pytest.mark.parametrize("known_by", ["mark", "name", ""])
+def test_a_version_that_a_power_cut_damaged_is_made_again_unless_it_ran(installer, damage, known_by):
+    pi, args, root, calls = installer
+    args.release = "src-0123456789ab" if known_by == "name" else "v5"
+    dest = root / "releases" / args.release
+
+    def harm():
+        if damage in ("source", "gone"):
+            (dest / "scripts/pi_install.py").write_text("")
+            if damage == "gone":
+                (dest / "scripts/pi_install.py").unlink()
+        else:
+            (dest / "runtime.json").write_text("" if damage == "empty record" else "{}")
+    pi.stage(root, args)
+    harm()
+    if known_by == "mark":
+        (dest / pi.MARK).touch()
+    if known_by:
+        assert pi.stage(root, args) and pi.record(dest) and not pi.ours(dest)
+        assert (dest / "scripts/pi_install.py").read_bytes() == (pi.SOURCE / "scripts/pi_install.py").read_bytes()
+        harm()
+        (dest / pi.MARK).touch()
+        (root / "current").symlink_to(f"releases/{args.release}")
+        with pytest.raises(ValueError, match="rollback.*--release NAME"):  # never one that runs
+            pi.stage(root, args)
+        (root / "current").unlink()
+        (dest / pi.RAN).touch()
+    before = sorted(dest.rglob("*"))
+    with pytest.raises(ValueError, match="rollback.*--release NAME"):
+        pi.stage(root, args)
+    assert sorted(dest.rglob("*")) == before
+
+
+def test_all_is_on_the_disk_before_the_record_says_so(installer, monkeypatch):
+    pi, args, root, calls = installer
+    seen = []
+    monkeypatch.setattr(pi.os, "sync", lambda: seen.append(((root / "releases/v1/scripts/pi_install.py").exists(),
+                                                            (root / "releases/v1/runtime.json").exists())))
+    pi.stage(root, args)
+    assert seen == [(True, False)]
+
+
+CHANGES = {"os.mkdir", "os.remove", "os.rmdir", "os.rename", "os.symlink", "os.link", "os.utime", "os.chmod"}
+
+
+def killed_before(step, what):
+    """Run `what` in a process of its own that ends, as by a kill, before its change number `step` of a file or a
+    directory. Whether it got that far."""
+    pid = os.fork()
+    if not pid:
+        left = [step]
+
+        def watch(event, args):
+            if event in CHANGES or event == "open" and isinstance(args[2], int) and args[2] & (
+                    os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+                if not left[0]:
+                    os._exit(9)
+                left[0] -= 1
+        try:
+            sys.addaudithook(watch)
+            what()
+            os._exit(0)
+        finally:
+            os._exit(1)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    assert code in (0, 9)
+    return code == 9
+
+
+@pytest.mark.parametrize("before", ["nothing", "half", "half without a mark", "packages that do not load",
+                                    "damaged by a power cut", "clear"])
+@pytest.mark.parametrize("name", ["src-0123456789ab", "v5"])
+def test_a_kill_before_any_change_is_repaired_by_repeating(installer, monkeypatch, tmp_path, before, name):
+    pi, args, root, calls = installer
+    source = tmp_path / "source"
+    for file in ("scripts/pi_install.py", "apps/edge/a.py", "apps/edge/b.py"):
+        (source / file).parent.mkdir(parents=True, exist_ok=True)
+        (source / file).write_text(file)
+    files = [source / "scripts/pi_install.py", source / "apps/edge/a.py", source / "apps/edge/b.py"]
+    monkeypatch.setattr(pi, "SOURCE", source)
+    monkeypatch.setattr(pi, "source_files", lambda *a: files)
+    monkeypatch.setattr(pi, "source_digest", lambda *a: "the same")
+    monkeypatch.setattr(pi, "packages", lambda args: "")
+    monkeypatch.setattr(pi, "fill", lambda python, dest, *a: (dest / "venv/filled").touch())
+    monkeypatch.setattr(pi, "environment", lambda python, where: where.mkdir())
+    monkeypatch.setattr(pi, "unusable", lambda python, vision: "" if (dest / "venv/filled").exists() else "broken")
+    monkeypatch.setattr(pi.os, "sync", lambda: None)
+    args.python, args.release = None, name
+    dest, other = root / "releases" / name, root / "releases/backup"
+    leave(pi, other, mark=False)
+    root.chmod(0o700)
+
+    def prepare():
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.rmtree(root / ".unpacked.abc123", ignore_errors=True)
+        if before == "nothing":
+            return
+        pi.stage(root, args)
+        if before == "packages that do not load":
+            (dest / "venv/filled").unlink()
+        elif before == "damaged by a power cut":
+            (dest / "apps/edge/a.py").write_text("")
+            (dest / pi.MARK).touch()
+        else:
+            (dest / "runtime.json").unlink()
+            if before != "half without a mark":
+                (dest / pi.MARK).touch()
+            leave(pi, root / ".unpacked.abc123")
+
+    def work():
+        with pi.working(root, "install"):
+            if before != "clear":
+                pi.stage(root, args)
+        if before == "clear":
+            pi.clear(root)
+    step = 0
+    while True:
+        prepare()
+        cut = killed_before(step, work)
+        pi.clear(root)
+        with pi.working(root, "install"):
+            pi.stage(root, args)
+        assert pi.record(dest) and all((dest / f.relative_to(source)).read_text() == f.read_text() for f in files)
+        assert (dest / "venv/filled").exists() and not pi.ours(dest), step
+        assert not list(root.glob(".unpacked*/*")), step  # an empty one can be another install that just begins
+        assert (other / "large").exists()
+        if not cut:
+            break
+        step += 1
+    assert step > (5 if before == "clear" else 12)
