@@ -25,4 +25,5 @@ All declared licences are permissive and generally combinable into an AGPL-3.0 w
   not redistributed by this project.
 - System packages used on bare metal (SoapySDR modules, libbladeRF, gpsd) are not reviewed here;
   headline licences are in EXISTING-PROJECTS.md.
-- The detector model comes from an Apache-2.0 repository; its training data terms are not reviewed.
+- The detector model comes from an Apache-2.0 repository; its training data terms are not reviewed. A bundle for Pis without internet
+  has the repository's `LICENSE` beside it (`model/LICENSE`). The wheels in it carry their own texts.

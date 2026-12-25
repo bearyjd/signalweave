@@ -579,6 +579,7 @@ class Sender:
                     mark["back"] = True  # the beginning is a time that did not come yet
             marks[rule["id"]] = dict(mark)
             begun = parse_ts(mark["at"]) - (SETTLE if mark["sent"] else timedelta())
+            # as far back as it can look: `QUIET_KEPT` in alertrules.py has to be longer than this and `LATE_H`
             since[rule["id"]] = max(begun, now - max(LONGEST, timedelta(minutes=rule["cooldown"])) - 2 * SETTLE)
         if not chosen:
             return [], {}, {}

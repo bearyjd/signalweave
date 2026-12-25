@@ -25,11 +25,13 @@ import signal
 import socket
 import sqlite3
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import venv
+import zipfile
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -51,6 +53,7 @@ SENSOR = re.compile(r"[A-Za-z0-9_.-]{1,128}")  # as in signalweave_events
 OFFERED = {"camera": ("detector=yolox", f"model=models/{MODEL}"), "gpsd": (), "sdr": (), "absent": ()}
 NOT_YET = 3  # exit status: done and running, but no event is confirmed yet, or the sensor's device does not answer
 STARTED = "started-with"  # the fingerprint of what the running process was started with
+TEMPORARY = re.compile(r"tmp[a-z0-9_]{8}")  # a file that `replace` had not yet given its name
 RAN = "ran"  # an empty file in each version that has been active
 DELIVERY_S = 60
 SENSOR_S = 10
@@ -61,7 +64,8 @@ QUIET_S = 300  # a node reports about itself at least this often
 # 2: lines (ADR-0038). A version before them drops those in remote.json when it saves, also the empty list that took the
 # ones of edge.toml away: back in a version that knows lines, the camera would count at them again.
 STATE_FORMAT = 2
-CONTENT_NAME = re.compile(r"src-[0-9a-f]{12}")  # as in signalweave_events: the only names the server hears and says
+CONTENT_NAME = re.compile(r"src-[0-9a-f]{12}")
+# the names that pi_deploy.py gives, after the content. As in signalweave_events: the server hears and says no others
 UPDATES = "updates"  # an empty file: installed with --remote-updates (ADR-0037)
 SWITCH = "switch.json"  # the last switch that was asked for in the dashboard, and how far it got
 SWITCHER = "switcher.py"  # the installer of the version that worked, which carries the switch out
@@ -77,6 +81,14 @@ UNFINISHED = ("asked", "trying", "delivered", "returning")
 MOVED = ("refusing to redirect an enrolled node: it was installed for another server address or port. If the same "
          "server moved, add --server-moved")
 NO_VISION = "Install this node again with --vision (docs/INSTALL.md, Camera)"
+NO_CREDENTIALS = ("this node is not on this Pi yet, and no credentials were given. Run the command on the server, "
+                  "whose signalweave.env names them, with --env-file if that is elsewhere, or give the "
+                  "server's secrets directory with --credentials")
+RECEIVED = re.compile(r"\.unpacked\.[A-Za-z0-9]{6}")  # the directories in which pi_deploy.py receives an installation
+MARK = ".signalweave-made-this"  # in those, and in a version while it is prepared: only such a directory is cleared
+WAY_OUT = ("Go back to the version before with `rollback`, or install this one under another name with --release "
+           "NAME. The settings of the node stay as they are")
+NOT_OWN = "node directory must be private and owned by this account"
 MIN_FREE_MIB = {False: 300, True: 1000}  # with the camera packages or without
 
 
@@ -219,16 +231,26 @@ def source_digest(base, files):
     return digest.hexdigest()
 
 
+def intact(directory, cfg):
+    """Whether the sources of a version are those that its record names."""
+    try:
+        return cfg is not None and cfg["source"] == source_digest(directory, source_files(directory))
+    except (ValueError, FileNotFoundError):  # a link among them, or no installer
+        return False
+
+
 def runtime(root, release, node, *, initial_address=None):
     directory = root / "releases" / release
     if directory.is_symlink() or (root / "releases").is_symlink():
         raise ValueError("expected a local release directory")
-    cfg = json.loads((directory / "runtime.json").read_text())
+    cfg = record(directory)
+    if cfg is None:
+        raise ValueError(f"the installed version {release} was changed or damaged. {WAY_OUT}")
     binding = initial_address or json.loads((root / "broker.json").read_text())
     if binding != {"broker": cfg["broker"], "port": cfg["port"]}:
         raise ValueError("release broker differs from enrollment")
-    if cfg["source"] != source_digest(directory, source_files(directory)):
-        raise ValueError("damaged release")
+    if not intact(directory, cfg):
+        raise ValueError(f"the installed version {release} was changed or damaged. {WAY_OUT}")
     python = cfg["python"]
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "USER", "XDG_RUNTIME_DIR")}
     env.update(PYTHONPATH=os.pathsep.join(str(directory / p) for p in PARTS), PYTHONNOUSERSITE="1",
@@ -250,21 +272,39 @@ def validate(root, release, node, *, sensors=True):
     if not (root / "mqtt.password").read_bytes().strip():
         raise ValueError("empty node password")
     code = """
-import sys, jsonschema, paho.mqtt.client
-from signalweave_edge.config import load, build_adapters
-from signalweave_edge.main import main
+import sys, traceback
+def broken():
+    traceback.print_exc()
+    sys.exit(3)
+try:
+    import jsonschema, paho.mqtt.client
+    from signalweave_edge.config import load, build_adapters
+    from signalweave_edge.main import main
+except Exception:
+    broken()
 cfg = load(sys.argv[1], {})
 if cfg.node_id != sys.argv[2] or cfg.clock != 'real' or cfg.profile != 'production':
     raise ValueError('node identity, real clock and production privacy are required')
 if sys.argv[3] == 'sensors':
     build_adapters(cfg)
 """
-    done = subprocess.run([python, "-P", "-c", code, str(root / "edge.toml"), node,
-                           "sensors" if sensors else "-"], cwd=root, env=env,
-                          capture_output=True, text=True, timeout=90)
+    own_python = Path(python).is_relative_to(root / "releases" / release)
+    try:
+        done = child([python, "-P", "-c", code, str(root / "edge.toml"), node,
+                               "sensors" if sensors else "-"], cwd=root, env=env,
+                              capture_output=True, text=True, timeout=90)
+    except OSError as exc:
+        raise ValueError(f"the Python of the installed version {release} cannot be started ({exc.strerror}). "
+                         f"{WAY_OUT}") from None
     if done.returncode:
         why = (done.stderr.strip().splitlines() or ["no reason given"])[-1]
         missing = re.search(r"No module named '([A-Za-z0-9_.]+)'", why)
+        if own_python and done.returncode == 3:
+            raise ValueError(f"the packages of the installed version {release} do not load: {why[:300]}. {WAY_OUT}")
+        if own_python and missing:
+            raise ValueError(f"a sensor needs the Python package {missing[1]}, which is not on this machine. "
+                             + (NO_VISION if missing[1] == "cv2" else "It comes with the system's packages for that "
+                                "sensor (docs/INSTALL.md)"))
         if missing:
             raise ValueError(f"the Python environment lacks {missing[1]}. Leave out --python to have one made")
         raise BadConfig(f"the node would not start with this edge.toml: {why[:300]}")
@@ -309,27 +349,306 @@ def locked(text, names):
     return "".join(f"{n}=={blocks[n]}\n" for n in names)
 
 
+def names(vision):
+    """The packages of a node, with those for a camera or without."""
+    return NEEDS + (VISION if vision else ())
+
+
 def packages(args):
-    """What this release installs from the package index, as text for its record; None with an own interpreter."""
-    if args.python or args.wheels:
-        return None
-    return locked((SOURCE / LOCK).read_text(), NEEDS + (VISION if args.vision else ()))
+    """What this release installs, from the package index or from --wheels, as text for its record; None with an own
+    interpreter."""
+    return None if args.python else locked((SOURCE / LOCK).read_text(), names(args.vision))
 
 
-def fill(python, dest, wanted):
-    """Install the pinned packages into the release's own environment."""
+def processor():
+    """As in the names of packages. A 32-bit system can run on a 64-bit kernel, whose name says nothing then."""
+    return platform.machine() if sys.maxsize > 2**32 else f"32-bit-{platform.machine()}"
+
+
+def glibc():
+    """The n of glibc 2.n, which the names of packages ask for; -1 with another C library."""
+    try:
+        said = re.fullmatch(r"glibc 2\.([0-9]+)(\..*)?", os.confstr("CS_GNU_LIBC_VERSION") or "")
+    except (OSError, ValueError):
+        said = None
+    return int(said[1]) if said else -1
+
+
+def file_hash(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def fits(wheel, machine, python, libc):
+    """Whether pip takes a file of this name on Linux with this processor, Python, such as "3.13", and glibc 2.`libc`.
+    Of the unusual names it refuses some that pip would take, and never the other way."""
+    parts = wheel.removesuffix(".whl").split("-")
+    if len(parts) != 5:
+        return False
+    tags, abis, places = (set(part.split(".")) for part in parts[2:])
+    minor = int(python.partition(".")[2])
+    own = f"cp3{minor}"
+    pure = "py3" in tags and "none" in abis
+    if pure and "any" in places:
+        return True
+    needs = [17 if place == f"manylinux2014_{machine}" else int(said[1]) for place in places
+             if (said := re.fullmatch(rf"manylinux(?:2014|_2_([0-9]+))_{re.escape(machine)}", place))]
+    built = own in tags and own in abis or "abi3" in abis and tags & {f"cp3{n}" for n in range(2, minor + 1)}
+    return bool(pure or built) and min(needs, default=99) <= libc
+
+
+def honest(path):
+    """Whether a package was built for what its file name says: pip goes by the name, and the hashes that the list has
+    for one package are those of all its files."""
+    name, version, *parts = path.name.removesuffix(".whl").split("-")
+    try:
+        with zipfile.ZipFile(path) as z:
+            text = z.read(f"{name}-{version}.dist-info/WHEEL").decode()
+    except (KeyError, ValueError, zipfile.BadZipFile):
+        return False
+    tags, abis, places = (part.split(".") for part in parts)
+    return {line[4:].strip() for line in text.splitlines() if line.startswith("Tag:")} == {
+        f"{tag}-{abi}-{place}" for tag in tags for abi in abis for place in places}
+
+
+def select(files, text, wanted, machine, python, libc):
+    """Of `files`, {path: SHA-256}, one for each wanted package: with the version and a hash that the list in `text`
+    has, for this processor, Python and C library. Returns the files, and the packages without one."""
+    found, missing = [], []
+    for name in wanted:
+        block = locked(text, (name,))
+        version = re.match(r"[^=]+==([^\s;\\]+)", block)[1]
+        hashes = set(re.findall(r"--hash=sha256:([0-9a-f]{64})", block))
+        good = sorted(f for f, digest in files.items() if digest in hashes and fits(f.name, machine, python, libc)
+                      and [re.sub(r"[-_.]+", "-", f.name.split("-")[0]).lower(), f.name.split("-")[1]]
+                      == [name, version] and honest(f))
+        if good:
+            found.append(good[0])
+        else:
+            missing.append(f"{name} {version}")
+    return found, missing
+
+
+def from_folder(args):
+    """This machine in words, the files of the directory --wheels to install on it, {path: SHA-256}, and what to say if
+    some are missing."""
+    files = {path: file_hash(path) for path in args.wheels.glob("*.whl") if path.is_file()}
+    here = "{}.{}".format(*sys.version_info[:2])
+    found, missing = select(files, (SOURCE / LOCK).read_text(), names(args.vision), processor(), here, glibc())
+    why = ("no file with the listed version and hash, under its own name, for: "
+           + ", ".join(missing) + ". Make the folder anew with scripts/offline_bundle.py (docs/INSTALL.md, A Pi "
+           "without internet)")
+    return f"Python {here} on {processor()}", {path: files[path] for path in found}, why if missing else ""
+
+
+HELD = []  # the lock of the node that is worked on
+# What venv.create(with_pip=True) runs, but pip, which this starts in turn, gets the lock too
+ENSURE = """import functools, runpy, subprocess
+subprocess.Popen = functools.partial(subprocess.Popen, close_fds=False)
+runpy.run_module('ensurepip', run_name='__main__', alter_sys=True)
+"""
+
+
+def child(command, **how):
+    """subprocess.run, for a program that holds the node's lock as well: if this one is killed, nobody deletes or
+    changes what the other is still writing."""
+    return subprocess.run(command, pass_fds=HELD, **how)
+
+
+def environment(python, where):
+    """An environment that also sees the system's packages, with a pip of its own: made while it does not see them, for
+    ensurepip would find the system's pip enough."""
+    venv.create(where)
+    child([python, "-I", "-c", ENSURE, "--upgrade", "--default-pip"], check=True, capture_output=True)
+    venv.create(where, system_site_packages=True)
+
+
+def shut_off():
+    """The environment for a pip that must reach nothing: no setting of this machine, from a variable or a pip.conf,
+    can add a place to look at. --no-index alone leaves those of find-links."""
+    kept = {k: v for k, v in os.environ.items()
+            if not k.lower().startswith("pip_") and not k.lower().endswith("_proxy")}
+    return kept | {"PIP_CONFIG_FILE": os.devnull}  # pip then reads no file at all
+
+
+def fill(python, dest, wanted, wheels=None):
+    """Install the pinned packages into the release's own environment: from the package index, or exactly the files
+    `wheels`, {path: SHA-256}. pip never sees the directory they are in, where it could take another by its name. The
+    hashes are asked for either way. An index or proxy that is set on this machine counts only online."""
     listing = dest / "requirements.txt"
     listing.write_text(wanted)
-    done = subprocess.run([python, "-m", "pip", "install", "--quiet", "--no-input", "--disable-pip-version-check",
-                           "--only-binary=:all:", "--require-hashes", "-r", str(listing)],
-                          capture_output=True, text=True, timeout=1800)
+    if wheels:
+        listing = dest / "wheels.txt"
+        listing.write_text("".join(f"{path.name.split('-')[0]} @ {path.absolute().as_uri()} --hash=sha256:{digest}\n"
+                                   for path, digest in wheels.items()))
+    source = ["--isolated", "--no-index"] if wheels else []
+    done = child([python, "-m", "pip", "install", "--quiet", "--no-input", "--disable-pip-version-check",
+                           "--only-binary=:all:", "--require-hashes", *source, "-r", str(listing)],
+                          capture_output=True, text=True, timeout=1800, env=shut_off() if wheels else None)
     if done.returncode:
         said = [line for line in done.stderr.splitlines() if line.startswith("ERROR:")]
-        raise ValueError("the Python packages could not be installed. The Pi needs internet access for this step, or "
-                         "use --wheels (docs/INSTALL.md). pip said: " + (said or ["nothing"])[-1][:300])
+        why = ("They came from the folder given" if wheels else
+               "The Pi needs internet access for this step, or use --bundle")
+        raise ValueError(f"the Python packages could not be installed. {why} (docs/INSTALL.md, A Pi without internet). "
+                         "pip said: " + (said or ["nothing"])[-1][:300])
+
+
+def unusable(python, vision):
+    """Why the installed packages do not work on this machine; empty if they do."""
+    modules = ["jsonschema", "paho.mqtt.client"] + ["cv2", "numpy", "onnxruntime"] * vision
+    try:
+        done = child([python, "-I", "-c", "import " + ", ".join(modules)], capture_output=True, text=True,
+                              timeout=180)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return type(exc).__name__
+    return "" if not done.returncode else (done.stderr.strip().splitlines() or [f"status {done.returncode}"])[-1][:300]
+
+
+def ours(path):
+    """Whether this is a directory that this program made for a while: a real one of this account, with the mark."""
+    try:
+        state = os.lstat(path)
+        return stat.S_ISDIR(state.st_mode) and state.st_uid == os.getuid() and stat.S_ISREG(
+            os.lstat(path / MARK).st_mode)
+    except OSError:
+        return False
+
+
+def discard(path):
+    """Delete such a directory: first it is marked and no version any more, and the mark goes last. So what a cut leaves
+    of it can still be told from anything else, and is not taken for whole."""
+    with contextlib.suppress(OSError):  # on a full disk
+        (path / MARK).touch()
+    (path / "runtime.json").unlink(missing_ok=True)
+    for inside in path.iterdir():
+        if inside.name != MARK:
+            shutil.rmtree(inside) if inside.is_dir() and not inside.is_symlink() else inside.unlink()
+    (path / MARK).unlink(missing_ok=True)
+    path.rmdir()
+
+
+@contextlib.contextmanager
+def alone(path):
+    """True inside if nobody else holds the lock of this file or directory, which is held then."""
+    held = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(held)
+
+
+def in_use(root):
+    """The versions that are never made anew or cleared: the active one, the one before, and both ends of a switch that
+    is not finished (ADR-0037), although nothing but its journal names the one that is being tried."""
+    s = unfinished(root) or {}
+    return {selected(root, "current"), selected(root, "previous"), s.get("from"), s.get("to")} - {None}
+
+
+def half_made(root):
+    """Versions whose preparation was cut off: runtime.json is written last. One in use is damaged instead."""
+    if (root / "releases").is_symlink():
+        return []
+    kept = in_use(root)
+    return [path for path in (root / "releases").glob("*") if RELEASE.fullmatch(path.name) and path.name not in kept
+            and ours(path) and not (path / "runtime.json").exists()]
+
+
+@contextlib.contextmanager
+def leftovers(root):
+    """What installations that were cut off left and the next one clears: `clear` deletes it, `room` counts it. None if
+    another one is at work: it holds install.lock, as does each program that it started, also if it is killed itself.
+    One that still receives holds a lock on its own directory."""
+    lock = root / "install.lock"
+    if lock.is_symlink():
+        yield None
+        return
+    with alone(lock) if lock.exists() else contextlib.nullcontext() as free:
+        yield None if free is False else [path for path in sorted(root.glob(".unpacked.*")) if RECEIVED.fullmatch(
+            path.name) and ours(path)] + (half_made(root) if free else [])
+
+
+def own(root):
+    """Whether this is a node's directory that may be worked in."""
+    return root.is_dir() and not root.is_symlink() and root.stat().st_uid == os.getuid() and not (
+        root.stat().st_mode & 0o077)
+
+
+def clear(root):
+    """Before an installation is sent, so that the room it was promised is there. Refuses if another one is at work."""
+    if not os.path.lexists(root):
+        return
+    if not own(root):
+        raise ValueError(NOT_OWN)
+    if (root / "install.lock").is_symlink():
+        raise ValueError("linked enrollment file")
+    with leftovers(root) as left:
+        if left is None:
+            raise BlockingIOError
+        for path in left:
+            with contextlib.suppress(FileNotFoundError), alone(path) as free:
+                if free:
+                    discard(path)
+
+
+def room(root):
+    """The free space in MiB, with what `clear` makes free before anything is received."""
+    size = 0
+    with leftovers(root) if own(root) else contextlib.nullcontext() as left:
+        for path in left or []:
+            with contextlib.suppress(FileNotFoundError), alone(path) as free:
+                for at, _, inside in os.walk(path) if free else ():
+                    for name in inside:
+                        with contextlib.suppress(FileNotFoundError):  # it is being deleted
+                            file = os.lstat(os.path.join(at, name))
+                            size += file.st_blocks * 512 * (file.st_nlink == 1)  # else it stays under its other name
+    there = next(path for path in (root, *root.parents) if path.exists())  # it can be on another disk than the home
+    return (shutil.disk_usage(there).free + size) // 2**20
+
+
+def record(release):
+    """What was written down when this version was made, or None if that is damaged: another can still replace it."""
+    try:
+        cfg = json.loads((release / "runtime.json").read_text())
+        return cfg if {"broker", "port", "python", "source"} <= cfg.keys() else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def withdraw(root, release):
+    """The dashboard may offer a prepared version only while it is there and whole."""
+    if selected(root, "staged") == release:
+        (root / "staged").unlink()
+        synced(root)
+
+
+def make_way(release):
+    """Delete what is in the way of the version that is wanted, if it is provably what `stage` made: it has the mark,
+    or, as before there was one, the installer's own copy and beside it nothing but what `stage` makes. Else refuse."""
+    inside = {path.name for path in release.iterdir()}
+    made = {"scripts", "venv", "requirements.txt", "wheels.txt", "runtime.json", *(p.split("/")[0] for p in PARTS)}
+    copy = release / "scripts/pi_install.py"
+
+    def unread(error):
+        raise error  # what cannot be looked at is not empty
+    begun = any(files or any(os.path.islink(os.path.join(at, name)) for name in below)
+                for at, below, files in os.walk(release, onerror=unread))  # else nothing is lost
+    if begun and not ours(release) and (
+            copy.parent.is_symlink() or copy.is_symlink() or not copy.is_file()
+            or any(name not in made and not (TEMPORARY.fullmatch(name) and (release / name).is_file())
+                   for name in inside)):
+        raise ValueError(f"{release} is there, and nothing shows that this program made it. Move it away, or give "
+                         "another name with --release")
+    withdraw(release.parents[1], release.name)
+    discard(release)
 
 
 def stage(root, args):
+    """Prepare the version, if it is not there. Whether it was made now."""
     dest = root / "releases" / args.release
     if dest.is_symlink() or dest.parent.is_symlink():
         raise ValueError("expected a local release directory")
@@ -341,44 +660,69 @@ def stage(root, args):
     wanted = packages(args)
     if wanted:
         cfg["packages"] = hashlib.sha256(wanted.encode()).hexdigest()
-    if dest.is_dir() and not (dest / "runtime.json").exists() and args.release not in (
-            selected(root, "current"), selected(root, "previous")):
-        shutil.rmtree(dest)  # a preparation that was cut off: that file is written last
+    known, active = record(dest), args.release in in_use(root)
+    if dest.exists() and known is None and active:
+        raise ValueError(f"the installed version {args.release} was changed or damaged. {WAY_OUT}")
+    ran = active or (dest / RAN).exists()
+    if dest.is_dir() and not (dest / "runtime.json").exists():
+        make_way(dest)  # a preparation that was cut off: that file is written last
+    # nor is one that the dashboard could start and `refuse_switch` would refuse for ever
+    whole = intact(dest, known) and (ran or not CONTENT_NAME.fullmatch(args.release) or not unknown_files(dest))
+    # as a power cut soon after can leave it. A version of other content or settings is not damaged, and is told of
+    # below, as is one with a name that a person chose
+    if dest.exists() and not whole and not ran and (
+            ours(dest) or CONTENT_NAME.fullmatch(args.release)) and known in (None, cfg):
+        make_way(dest)
     if dest.exists():
-        if json.loads((dest / "runtime.json").read_text()) != cfg:
-            raise ValueError("release already exists with different content or settings")
-        for path in files:
-            if (dest / path.relative_to(SOURCE)).read_bytes() != path.read_bytes():
-                raise ValueError("installed source differs")
-        return
+        if known != cfg:
+            raise ValueError(f"release already exists with different content or settings. {WAY_OUT}")
+        if not whole:
+            raise ValueError(f"the installed source differs. {WAY_OUT}")
+        if ran or args.python or not unusable(python, args.vision):
+            if ours(dest):
+                (dest / MARK).unlink()  # cut off in the very last step
+            return False
+    found = {}
+    if args.wheels and not args.python:
+        _, found, why = from_folder(args)
+        if why:  # also with --no-check: pip gets nothing that was not looked at
+            raise ValueError(why)
+    if dest.exists():
+        make_way(dest)  # nothing ever ran from it for long, and nothing would
+    withdraw(root, args.release)  # also if somebody deleted it
     dest.mkdir(parents=True)
     try:
+        (dest / MARK).touch()
         for path in files:
             target = dest / path.relative_to(SOURCE)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
         if not args.python:
-            venv.create(dest / "venv", with_pip=True, system_site_packages=True)
-            if args.wheels:
-                subprocess.run([python, "-m", "pip", "install", "--quiet", "--no-index", "--only-binary=:all:",
-                                "--find-links", str(args.wheels.absolute()), "paho-mqtt>=2", "jsonschema>=4.20"],
-                               check=True)
-            else:
-                fill(python, dest, wanted)
+            try:
+                environment(python, dest / "venv")
+            except subprocess.CalledProcessError:
+                raise ValueError("the version's own Python environment could not be made. Is python3-venv installed on "
+                                 "this machine?") from None
+            fill(python, dest, wanted, found)
+            if why := unusable(python, args.vision):
+                raise ValueError(f"the packages do not work on this machine, and were taken away again: {why}")
+        os.sync()  # what this file vouches for has to outlast a power cut if the file does
         replace(dest / "runtime.json", json.dumps(cfg).encode())
+        (dest / MARK).unlink()
+        return True
     except BaseException:
-        shutil.rmtree(dest)
+        discard(dest)
         raise
 
 
 def systemctl(*args, timeout=60):
-    subprocess.run(["systemctl", "--user", *args], check=True, timeout=timeout)
+    child(["systemctl", "--user", *args], check=True, timeout=timeout)
 
 
 def quiet(*command, timeout=20):
     """(exit status, standard output) of a command that only reads; a missing program is status 127."""
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        done = child(command, capture_output=True, text=True, timeout=timeout)
         return done.returncode, done.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return 127, ""
@@ -426,7 +770,13 @@ def check(args, cafile=None):
         except ImportError:
             has = False
         item(has, "Python virtual environments", "run: sudo apt install python3-venv")
-    free, need = shutil.disk_usage(Path.home()).free // 2**20, MIN_FREE_MIB[bool(args.vision)]
+    if args.wheels and not args.python:
+        here, _, why = from_folder(args)
+        item(not why, f"packages without internet, for {here}", why)
+    root = Path.home() / ".local/share/signalweave" / args.node
+    if args.node != "check":  # that stands for no node
+        item(args.credentials or enrolled(root), "credentials for this node", NO_CREDENTIALS)
+    free, need = room(root), MIN_FREE_MIB[bool(args.vision)]
     item(free >= need, f"{free} MiB free", f"free at least {need} MiB")
     item(probe()["linger"], "starts by itself after a reboot", "run on the Pi: sudo loginctl enable-linger "
          + pwd.getpwuid(os.getuid()).pw_name, "warn")
@@ -435,7 +785,8 @@ def check(args, cafile=None):
          "wrong time. Look at: timedatectl", "warn")
     if args.broker and cafile:
         why = broker_problem(args.broker, args.port, cafile)
-        item(why is None, f"server {args.broker} port {args.port}", why)
+        # only preparing a version needs no server
+        item(why is None, f"server {args.broker} port {args.port}", why, "warn" if args.stage_only else "stop")
     return out
 
 
@@ -479,7 +830,7 @@ def prune(root):
     keep = {selected(root, "current"), selected(root, "previous"), selected(root, "staged")}
     for old in (root / "releases").iterdir():
         if old.name not in keep and RELEASE.fullmatch(old.name) and not old.is_symlink() and (old / RAN).is_file():
-            shutil.rmtree(old)
+            discard(old)
 
 
 def started_at(service):
@@ -578,8 +929,7 @@ def can_switch(root, release, like):
     versions = root / "releases"
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
         return (CONTENT_NAME.fullmatch(release) is not None and (versions / release / SOFTWARE).is_file()
-                and json.loads((versions / release / "runtime.json").read_text())["state_format"]
-                == json.loads((versions / like / "runtime.json").read_text())["state_format"])
+                and record(versions / release)["state_format"] == record(versions / like)["state_format"])
     return False
 
 
@@ -1045,7 +1395,7 @@ def offer(root, release, node, wanted):
             command = ["offer", sensor, kind, "--config", str(root / "edge.toml")]
             for setting in OFFERED[kind]:
                 command += ["--set", setting]
-            done = subprocess.run([python, "-P", "-m", "signalweave_edge.firstrun", *command], env=env, cwd=root,
+            done = child([python, "-P", "-m", "signalweave_edge.firstrun", *command], env=env, cwd=root,
                                   capture_output=True, text=True, timeout=60)
             if done.returncode:
                 why = (done.stderr.strip().splitlines() or ["it was refused"])[-1].removeprefix("error: ")
@@ -1153,7 +1503,7 @@ def change_sensor(root, node, service, words, settings):
         raise ValueError("the active version cannot do this yet. Update the node first")
     python, env = runtime(root, current, node)
     config = root / "edge.toml"
-    if words[0] in ("use", "offer") and words[2] == "camera" and subprocess.run(
+    if words[0] in ("use", "offer") and words[2] == "camera" and child(
             [python, "-P", "-c", "import cv2"], env=env, cwd=root, capture_output=True, timeout=60).returncode:
         raise ValueError(f"the camera packages are missing. {NO_VISION}")
     command = ["status" if words == ["list"] else words[0], *words[1:], "--config", str(config)]
@@ -1161,7 +1511,7 @@ def change_sensor(root, node, service, words, settings):
         command += ["--set", given]
 
     def firstrun():  # by standard input: a setting can be a camera's address with its password
-        done = subprocess.run([python, "-P", "-c", "import json, sys; from signalweave_edge.firstrun import main; "
+        done = child([python, "-P", "-c", "import json, sys; from signalweave_edge.firstrun import main; "
                                "sys.exit(main(json.load(sys.stdin)))"], input=json.dumps(command), env=env, cwd=root,
                               capture_output=True, text=True, timeout=60)
         if done.returncode:
@@ -1214,7 +1564,13 @@ def change_sensor(root, node, service, words, settings):
 
 
 def remove(root, service, path, discard):
-    """Stop the node and delete what the installer made. Refuses while events are waiting, unless `discard`."""
+    """Stop the node and delete what the installer made. Refuses while events are waiting, unless `discard`, and while
+    another installation is received."""
+    for place in root.glob(".unpacked.*"):
+        if RECEIVED.fullmatch(place.name) and place.is_dir() and not place.is_symlink():
+            with alone(place) as free:
+                if not free:
+                    raise BlockingIOError
     ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
 
     def damaged():  # looked at each time: a start can set the queue aside
@@ -1285,6 +1641,9 @@ def remove(root, service, path, discard):
 
 def reason(exc):
     """What to tell the person at the terminal: only messages written here, others may repeat a file's content."""
+    if isinstance(exc, subprocess.CalledProcessError):
+        program = exc.cmd if isinstance(exc.cmd, str) else exc.cmd[0]
+        return f"the program {Path(program).name} ended with status {exc.returncode}"
     return str(exc) if type(exc) in (ValueError, Undelivered, BadConfig) else type(exc).__name__
 
 
@@ -1301,6 +1660,46 @@ def restart(service):
     systemctl("is-active", "--quiet", service)
 
 
+def enrolled(root):
+    """Whether this account has what the node signs in with."""
+    return (root / "ca.crt").is_file() and (root / "mqtt.password").is_file()
+
+
+@contextlib.contextmanager
+def working(root, action):
+    """Nobody else works on this node meanwhile. A first installation that fails before the node has anything of its own
+    leaves no directory that looks like a node."""
+    with (root / "install.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.fstat(lock.fileno()).st_nlink:  # a first install that failed has just deleted it
+            raise BlockingIOError
+        HELD[:] = [lock.fileno()]
+        try:
+            yield
+        except BaseException:
+            if action == "install":
+                with contextlib.suppress(OSError):  # each only if it is empty; pi_deploy.py clears its own
+                    if (root / "releases").exists():
+                        (root / "releases").rmdir()
+                    if all(p.name == "install.lock" or RECEIVED.fullmatch(p.name) for p in root.iterdir()):
+                        (root / "install.lock").unlink()
+                        root.rmdir()
+            raise
+        finally:
+            HELD.clear()
+
+
+@contextlib.contextmanager
+def or_gone(release, made):
+    """If what is done with a version fails that was `made` by this very run, it goes: the next try makes it anew."""
+    try:
+        yield
+    except BaseException:
+        if made:
+            discard(release)
+        raise
+
+
 def install(args):
     node = check_node(args.node)
     root = Path.home() / ".local/share/signalweave" / node
@@ -1315,8 +1714,8 @@ def install(args):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
     elif not root.is_dir():
         raise ValueError(f"there is no node {node} in this account")
-    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
-        raise ValueError("node directory must be private and owned by this account")
+    if not own(root):
+        raise ValueError(NOT_OWN)
     for name in ("edge.toml", "broker.json", "ca.crt", "mqtt.password", "command.key", "install.lock", UPDATES, SWITCH,
                  SWITCHER):
         if (root / name).is_symlink():
@@ -1325,10 +1724,10 @@ def install(args):
         current = on_trial(root) or selected(root, "current")
         if not current:
             raise ValueError("no active release")
-        own = root / "releases" / current / "scripts/pi_install.py"
-        if on_trial(root) and Path(__file__).resolve() != own.resolve():  # it is started by its own installer
+        installer = root / "releases" / current / "scripts/pi_install.py"
+        if on_trial(root) and Path(__file__).resolve() != installer.resolve():  # it is started by its own installer
             runtime(root, current, node)
-            os.execve(sys.executable, [sys.executable, "-I", str(own), "run", "--node", node], dict(os.environ))
+            os.execve(sys.executable, [sys.executable, "-I", str(installer), "run", "--node", node], dict(os.environ))
         validate(root, current, node, sensors=False)
         python, env = runtime(root, current, node)
         with contextlib.suppress(OSError):  # a full or read-only disk: the node runs, and the mark is out of date
@@ -1336,14 +1735,16 @@ def install(args):
         os.chdir(root)
         os.execve(python, [python, "-P", "-m", "signalweave_edge.main", str(root / "edge.toml")], env)
     if args.action == "switch":
-        # opened for reading if it is there, because the disk may be read-only by now
+        # Not `working`: what this starts does not hold the lock. It writes nothing, and one that hangs would keep the
+        # next run of this unit waiting, perhaps while the node is stopped.
+        # Opened for reading if it is there, because the disk may be read-only by now
         with (root / "install.lock").open("r" if (root / "install.lock").exists() else "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)  # waits for a person's command, which may end the switch
             return {"node": node, "switch": switch_version(root, service)}
     if args.action == "status":  # only reads, so it does not wait for a switch, which takes minutes
         return status(root, node, service)
-    with (root / "install.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with working(root, args.action):
+        made = False
         old = selected(root, "current")
         if path.is_symlink() or path.exists() and path.read_text() != unit(node):
             raise ValueError("existing unit is not managed by this installer")
@@ -1353,6 +1754,8 @@ def install(args):
         if args.action == "remove":
             remove(root, service, path, args.discard)
             return {"node": node, "removed": True}
+        if args.stage_only and unfinished(root):
+            raise BlockingIOError  # the unit that carries it out was cut off and goes on in seconds: it needs the lock
         if not args.stage_only:
             settle(root, service)
             old = selected(root, "current")
@@ -1374,8 +1777,8 @@ def install(args):
                 raise ValueError("missing sensor policy, restore edge.toml before upgrading")
             moved = binding.exists() and json.loads(binding.read_text()) != address
             if old:  # the two differ after a move that was cut off: repeating it repairs that
-                before = json.loads((root / "releases" / old / "runtime.json").read_text())
-                moved = moved or any(before[key] != value for key, value in address.items())
+                before = record(root / "releases" / old)
+                moved = moved or before is not None and any(before[key] != value for key, value in address.items())
             if moved and not (args.server_moved and same_server(root, args)):
                 raise ValueError(MOVED)
             material = {}
@@ -1395,7 +1798,7 @@ def install(args):
                     if changed or not local.exists() and not (old and args.stage_only):
                         material[local] = data  # a prepared version gives the active one no key
                 elif not local.is_file():
-                    raise ValueError("first install requires enrollment")
+                    raise ValueError(NO_CREDENTIALS)
             if material:
                 ssl.create_default_context(cafile=str(args.credentials / "ca.crt"))
             if packages(args) and not args.vision and any(
@@ -1404,19 +1807,24 @@ def install(args):
             found = check(args, args.credentials / "ca.crt" if args.credentials else root / "ca.crt")
             if any(state == "stop" for state, _, _ in found) and not args.no_check:
                 raise ValueError("this machine or the server is not ready, and nothing was changed.\n" + shown(found))
-            stage(root, args)
+            made = stage(root, args)
             for local, data in material.items():
                 replace(local, data)
             if not (root / "edge.toml").exists():
                 # Publish the initial binding only after first-run configuration succeeds.
-                python, env = runtime(root, target, node, initial_address=address)
-                subprocess.run([python, "-P", "-m", "signalweave_edge.firstrun", "init", "--config",
-                                str(root / "edge.toml"), "--node-id", node], env=env, cwd=root, check=True,
-                               capture_output=True, timeout=45)
+                with or_gone(root / "releases" / target, made):
+                    python, env = runtime(root, target, node, initial_address=address)
+                    done = child([python, "-P", "-m", "signalweave_edge.firstrun", "init", "--config",
+                                           str(root / "edge.toml"), "--node-id", node], env=env, cwd=root,
+                                          capture_output=True, text=True, timeout=45)
+                    if done.returncode:
+                        why = (done.stderr.strip().splitlines() or ["no reason given"])[-1][:300]
+                        raise ValueError(f"the new version could not write its first settings: {why}")
             if not binding.exists():
                 replace(binding, json.dumps(address).encode())
         if args.stage_only:
-            validate(root, target, node)
+            with or_gone(root / "releases" / target, made):
+                validate(root, target, node)
             if not (root / UPDATES).is_file() or target == old:
                 return {"staged": target, "active": old}
             os.sync()  # the digest does not cover the packages: they have to be on the disk before anyone can switch
@@ -1438,7 +1846,8 @@ def install(args):
                         replace(root / "models" / MODEL, args.model.read_bytes())
                 if wanted := offers(args):
                     offer(root, target, node, wanted)
-            validate(root, target, node)
+            with or_gone(root / "releases" / target, made):
+                validate(root, target, node)
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
                 replace(path, unit(node).encode())
@@ -1469,7 +1878,7 @@ def install(args):
                 systemctl("disable", "--now", service)
             raise
         (root / "releases" / target / RAN).touch()
-        if old and old != target:
+        if old and old != target and (root / "releases" / old).is_dir():  # else somebody deleted it
             (root / "releases" / old / RAN).touch()
             point(root, "previous", old)
             (root / SWITCH).unlink(missing_ok=True)  # it told of versions that a person has gone over since
@@ -1502,8 +1911,8 @@ def only_node():
 
 def parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=("probe", "check", "install", "status", "logs", "sensor", "rollback", "remove",
-                                       "run", "switch"))
+    ap.add_argument("action", choices=("probe", "packages", "clear", "check", "install", "status", "logs", "sensor",
+                                       "rollback", "remove", "run", "switch"))
     ap.add_argument("words", nargs="*", help="for sensor: list, use <id> <type>, remove <id>, "
                                                "offer <id> <type> [name], or withdraw <id> <name>")
     ap.add_argument("--offer", action="append", metavar="SENSOR=TYPE",
@@ -1513,7 +1922,8 @@ def parser():
     ap.add_argument("--node")
     ap.add_argument("--release")
     ap.add_argument("--python", type=Path, help="use this interpreter and its packages; none are installed")
-    ap.add_argument("--wheels", type=Path, help="install the packages from this directory, without internet")
+    ap.add_argument("--wheels", type=Path, help="install the packages from this directory, without internet; "
+                    "their hashes have to be those of this version's list")
     ap.add_argument("--vision", action="store_true", help="also install the packages for a camera")
     ap.add_argument("--model", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--broker")
@@ -1575,13 +1985,22 @@ def said(action, got):
 def main():
     ap = parser()
     args = ap.parse_intermixed_args()
-    if args.action in ("install", "run", "switch") and not args.node:
+    if args.action in ("install", "run", "switch", "clear") and not args.node:
         ap.error("--node required")
     os.umask(0o077)
     try:
         if args.action == "probe":
-            print(json.dumps(probe()))
+            root = Path.home() / ".local/share/signalweave" / check_node(args.node or "check")
+            print(json.dumps(probe() | {"processor": processor(), "python": "{}.{}".format(*sys.version_info[:2]),
+                                        "glibc": glibc(), "room_mib": room(root), "enrolled": enrolled(root)}))
             return 0
+        if args.action == "clear":
+            clear(Path.home() / ".local/share/signalweave" / check_node(args.node))
+            return 0
+        if args.action == "packages":  # whether --wheels has them, before the server makes an account
+            here, _, why = from_folder(args)
+            print(why or f"The folder has the packages for {here}.", file=sys.stderr)
+            return 1 if why else 0
         args.node = args.node or ("check" if args.action == "check" else only_node())
         if args.action == "logs":
             follow = ["-f"] if args.follow else []

@@ -45,6 +45,7 @@ SOURCES = ("all", "real", "simulated")
 SYSTEM_KEYS = frozenset({"kind", "level", "cooldown", "enabled"})
 ACTIVITY_KEYS = frozenset({"kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled"})
 LATE_H = 24
+QUIET_KEPT = timedelta(hours=2 * LATE_H, minutes=1)  # see `_note_quiet`
 REPORT_LAG = timedelta(hours=2)  # a camera reports its zones every hour: this long without one, it has none
 ZONE_REPORTS = ("sensor.zones", "sensor.lines", "sensor.adapter")
 REPORTS = ", ".join(f"'{t}'" for t in ZONE_REPORTS)
@@ -273,12 +274,14 @@ class AlertRules:
                 self.db.execute(self.core.storage.upsert_setting_sql, (key, json.dumps(held, sort_keys=True)))
 
     def _note_quiet(self, quiet: list[int] | None, wall: datetime) -> None:
-        """What was in quiet hours is not sent because they are changed: delivery keeps which held until when."""
+        """What was in quiet hours is not sent because they are changed: delivery keeps which held until when, for as
+        long as a message can look back: at what arrived in the last 24 hours and 24 seconds (`LONGEST` and twice
+        `SETTLE` in delivery.py), and happened up to `LATE_H` before. The latest 50 changes at the most."""
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (DELIVERY_KEY,)).fetchone()
         if row is None:
             return
         held = json.loads(row[0])
-        kept = [s for s in held.get("quiet", []) if wall - parse_ts(s[0]) < timedelta(hours=2 * LATE_H)][-49:]
+        kept = [s for s in held.get("quiet", []) if wall - parse_ts(s[0]) < QUIET_KEPT][-49:]
         held["quiet"] = [*kept, [format_ts(wall), quiet]]
         self.db.execute(self.core.storage.upsert_setting_sql, (DELIVERY_KEY, json.dumps(held, sort_keys=True)))
 

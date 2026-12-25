@@ -222,6 +222,7 @@ STOP_ACTOR = "consent-expiry"  # who queued the stop of a consent that ended
 REPLACED = "replaced"
 # + a node: a row of `settings` once that node has reported choices, whatever becomes of the events
 CHOICES_KEY = "knows_choices:"
+CORE_REFUSALS = ("no_key", "too_large")  # reasons to close a command that only core gives: not the node's answer
 COMMAND_TTL_S = 3600  # how long a node may take to answer, from when the command is first sent
 # two installs sharing a node id (ADR-0016)
 CONFLICT_REPORTS, CONFLICT_WINDOW, CONFLICT_RETURNS = 12, timedelta(minutes=30), 2
@@ -844,13 +845,17 @@ class CoreService:
         answer, or by a report made after it ran out: until then the node may have carried it out after the report.
         One that ran out and was never sent was not carried out. One that a switch-off took the place of may have been,
         before that: it is settled like any other, or by the answer to what was left of it. What it says of a sensor
-        that a later command changed is settled too: the node does nothing older after that."""
-        rows = [(seq, actor, json.loads(raw), state, expires, sent is not None)
-                for seq, actor, raw, state, expires, sent in self.db.execute(
-                    "SELECT seq, actor, settings, state, expires, published_at FROM node_commands WHERE node_id=? "
-                    "AND seq>=(SELECT MIN(seq) FROM node_commands WHERE node_id=? AND state IN ('pending', 'expired') "
-                    "AND expires>=?) ORDER BY seq",
-                    (node, node, min(sort_key(format_ts(t)) for t in (now, since)))).fetchall()]
+        that a later command changed is settled too: the node does nothing older after that. One that core closed
+        by itself after it was sent has no answer either. An old `since` shortens nothing: the clock of the node may be
+        behind, but as well newer reports may still be in its store, and what it did with them."""
+        ours = ", ".join("?" * len(CORE_REFUSALS))
+        rows = [(seq, actor, json.loads(raw), "expired" if reason in CORE_REFUSALS else state, expires,
+                 sent is not None)
+                for seq, actor, raw, state, reason, expires, sent in self.db.execute(
+                    "SELECT seq, actor, settings, state, reason, expires, published_at FROM node_commands "
+                    "WHERE node_id=? AND seq>=(SELECT MIN(seq) FROM node_commands WHERE node_id=? "
+                    f"AND (state IN ('pending', 'expired') OR reason IN ({ours})) AND expires>=?) ORDER BY seq",
+                    (node, node, *CORE_REFUSALS, min(sort_key(format_ts(t)) for t in (now, since)))).fetchall()]
         answered = {n for _, _, said, state, _, sent in rows if state == "applied" or state == "rejected" and sent
                     for n in said.get("was", [])}
         out: list[tuple[str, dict]] = []
@@ -888,7 +893,8 @@ class CoreService:
     def commands(self, limit: int = 50) -> list[dict[str, Any]]:
         """Recent commands, newest first, each with its per-node result (`PUSH_RESULTS`), the sequence number it
         reverts (if it is a revert) and whether an admin could revert it now. `no_previous`: it never can be, because
-        it was not known what the command replaced. Not said of a switch of the version, which has another way back."""
+        it was not known what the command replaced. Not said of a switch of the version, which has another way back, nor
+        of a stop that core sent by itself: it has no way back because a consent ended."""
         rows = self.db.execute(
             "SELECT c.seq, c.node_id, c.settings, c.issued, c.expires, c.actor, c.state, c.reason, m.reverts, "
             "m.previous IS NOT NULL FROM node_commands c LEFT JOIN node_command_meta m "
@@ -901,7 +907,7 @@ class CoreService:
                         "actor": r[5], "state": r[6], "reason": None if result == "replaced" else r[7],
                         "result": result, "result_text": PUSH_RESULTS[result], "reverts": r[8],
                         "revertable": bool(r[9]) and self.revert_blocker(r[1], r[0]) is None,
-                        "no_previous": not r[9] and "release" not in said})
+                        "no_previous": not r[9] and "release" not in said and r[5] != STOP_ACTOR})
         return out
 
     @staticmethod

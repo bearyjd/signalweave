@@ -49,7 +49,9 @@ class Target:
 TARGETS: dict[str, Target] = {
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
                          ("tests/test_lines.py", "tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
-                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
+                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py", "tests/test_gaps_alertrules.py",
+                          "tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
+                          "tests/test_coverage_shown.py")),
     "delivery": Target("apps/core/signalweave_core/delivery.py",
                        ("tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
                         "tests/test_coverage_shown.py")),
@@ -165,7 +167,8 @@ TARGETS: dict[str, Target] = {
                            ("_touched", "_places",
                             "sensor_options", "replaced_by", "real_choices", "_waiting", "due_commands", "became_real",
                             "_what_is_left", "_switched_off", "_put_in_order", "mark_published", "chosen",
-                            "_drawn_for", "revert_blocker", "commanded_settings", "_command_result")),
+                            "_drawn_for", "revert_blocker", "commanded_settings", "_command_result",
+                             "unanswered_changes", "commands")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
@@ -219,6 +222,15 @@ TARGETS: dict[str, Target] = {
                          ("tests/test_lines.py", "tests/test_lines_api.py", "tests/test_arrivals.py",
                           "tests/test_coverage_shown.py"),
                           ("lines_json", "coverage_json")),
+    "offline_bundle": Target("scripts/offline_bundle.py", ("tests/test_offline_bundle.py",)),
+    "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py", "tests/test_node_switch_install.py"),
+                         ("names", "packages", "processor", "glibc", "fits", "honest", "select", "from_folder",
+                          "shut_off", "fill", "child", "environment", "unusable", "ours", "discard", "alone",
+                          "half_made", "in_use", "intact", "withdraw", "leftovers", "own",
+                          "clear", "room", "enrolled", "working", "or_gone",
+                          "record", "make_way", "stage")),
+    "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",),
+                             ("remote", "ask_the_pi", "from_bundle", "detector_model", "bundle")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -494,6 +506,19 @@ EQUIVALENT: dict[str, str] = {
     "cameras:_descriptions:bool:zone and meta['points']#1": "core refuses points without a name, and a count with one",
     "alertrules:AlertRules._fast:const:19#1":
         "7 days ago to the second: it matters only for a record of that very second",
+    "alertrules:<module>:const:15#2":
+        "how far back `cameras_now` looks, and only the word for the last moment is used. A minute more changes that "
+        "for a viewer after the retention was changed with a clock that was a day ahead, and neither is more right",
+    "alertrules:<module>:const:2#1":
+        "quiet hours are kept longer than any message looks back: no event of that time is looked at any more. Known "
+        "difference: with a clock that was days off when they were changed, see BACKLOG.md",
+    "alertrules:<module>:const:1#1":
+        "quiet hours are kept longer than any message looks back: no event of that time is looked at any more. Known "
+        "difference: with a clock that was days off when they were changed, see BACKLOG.md",
+    "alertrules:AlertRules._note_quiet:cmp:wall - parse_ts(s[0]) < QUIET_KEPT#1":
+        "one microsecond, more than half a minute after the last message that could look back so far",
+    "alertrules:AlertRules.problems_stored:const:16#1":
+        "a longer fingerprint: it is only compared with others that were made the same way",
     "problems:_Spans.__init__:cmp:s < e#1":
         "a span without length adds nothing",
     "problems:_Spans.overlap:cmp:a < b#1":
@@ -823,6 +848,34 @@ EQUIVALENT: dict[str, str] = {
         "different tables, in one transaction",
     "second_step:SecondStep.tidy:swap:db.execute('DELETE FROM second_step_started WHERE abs(at-?)>=?', (now,#1":
         "different tables, in one transaction",
+    "offline_bundle:<module>:const:2#1": "how large a text of a bundle may be: any size far above that of a real one",
+    "offline_bundle:<module>:const:16#1": "how large a text of a bundle may be: any size far above that of a real one",
+    "offline_bundle:digits:const:20#1": "the groups end at 20 whether the text is cut there or one later",
+    "offline_bundle:whole:const:0#1": "neither 0 nor 1 is the mode of a plain file",
+    "offline_bundle:make:const:1#4": "the indent of bundle.json",
+    "offline_bundle:small_file:const:1#1": "one byte or two past the limit are both too many",
+    "offline_bundle:make:swap:os.sync()#1": "written out and checked in either order, both come before the name",
+    "offline_bundle:make:swap:fetch_model.fetch(fetch_model.URL, fetch_model.SHA256, dest / MODEL)#1":
+        "two downloads into two files, in either order",
+    "offline_bundle:make:swap:(dest / START).write_text(start_text(name, camera))#1":
+        "two files that do not depend on each other",
+    "offline_bundle:make:swap:print('Downloading from PyPI' + ' and GitHub: about 85 MB' * camera + #1":
+        "the message is on its way before the first download either way",
+    "offline_pi:ours:ret:return False#1": "None counts as no for every caller",
+    "offline_pi:room:const:0#1": "a byte does not show in MiB",
+    "offline_pi:stage:swap:replace(dest / 'runtime.json', json.dumps(cfg).encode())#1":
+        "a cut between the two leaves the installer's copy, by which the version is known too",
+    "offline_pi:processor:const:2#1": "sys.maxsize is 2**31 - 1 or 2**63 - 1: any limit between tells them apart",
+    "offline_pi:processor:const:32#1": "sys.maxsize is 2**31 - 1 or 2**63 - 1: any limit between tells them apart",
+    "offline_pi:processor:cmp:sys.maxsize > 2 ** 32#1": "sys.maxsize is never exactly 2**32",
+    "offline_pi:fill:const:1800#1": "a slightly longer wait for pip",
+    "offline_pi:fill:const:300#1": "one more character of what pip said",
+    "offline_pi:fits:const:99#1": "any number that no glibc has stands for a name that asks for none known",
+    "offline_pi:honest:const:4#1": "the character after `Tag:` is a space, which is stripped",
+    "offline_pi:from_folder:const:2#1": "a third part of the version has no place in the text",
+    "offline_pi:unusable:const:180#1": "a slightly longer wait for the import",
+    "offline_pi:unusable:const:300#1": "one more character of what Python said",
+    "offline_pi:room:const:512#1": "an estimate in MiB, off by a five-hundredth",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported
@@ -1017,7 +1070,8 @@ def copy_tree(dest: Path) -> None:
     for f in filter(None, files):
         p = Path(f.decode())
         if (ROOT / p).is_file() and p.parts[0] in {"apps", "packages", "adapters", "simulations", "scripts", "tests",
-                                                    "docs", "research"} | {"pyproject.toml", "AGENTS.md"}:
+                                                    "docs", "research", "infrastructure", "pyproject.toml",
+                                                    "AGENTS.md"}:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / p, dest / p)
     for extra in ("pyproject.toml", "compose.secure.yml"):
@@ -1028,6 +1082,7 @@ def pytest(cwd: Path, tests: tuple[str, ...], timeout: float) -> tuple[bool, str
     """(passed, last line)."""
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)  # the tree's own pythonpath (pyproject) must win, not the checkout's
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # one change after the other in a second: old bytecode would hide the new one
     try:
         out = subprocess.run([sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *tests],
                              cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)

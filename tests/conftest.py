@@ -82,6 +82,13 @@ def store_error():
     return make
 
 
+@pytest.fixture
+def logged(caplog):
+    """logged(name): what the logger of this name wrote in this test. To count `caplog.records` counts also what the
+    threads that earlier tests left behind write (the removal of a plugin container goes on for a while)."""
+    return lambda name: [r for r in caplog.records if r.name == name]
+
+
 def pytest_sessionfinish(session, exitstatus):
     if not (SW_TEST_DB and _created):
         return

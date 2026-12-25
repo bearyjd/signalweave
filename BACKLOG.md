@@ -961,6 +961,9 @@
 - [ ] A zone report cut off half way (the connection drops between its events) looks like removed zones, also to the zone editor.
 - [ ] A zone draft is not compared with a newer zone set of the camera when it is sent.
 - Limit: when simulated reports were deleted, a time in which the server received nothing is listed in the alert history as each real node's own silence.
+- [ ] Alerts: quiet hours that are changed while the server's clock is wrong, ahead or behind (by hours or days). A late event of earlier quiet hours can be sent, an alert
+  can be missing when the wrong time comes round, or events of quiet hours are sent after all. Not new, not seen on a server. A full solution was tried
+  (the time of the change estimated from the nodes' stamps, about 90 lines) and left out: too much for so rare a case.
 - [ ] An alert history that a viewer has open keeps what it listed of a zone that is masked since, until it is loaded again, if a rule for any zone matched it
   (the server no longer sends it).
 - [ ] `tests/test_server_upkeep.py` forks the test process for its container steps; with threads left by other tests in the same run Python warns of a
@@ -1147,3 +1150,13 @@
 - [ ] Five minutes are a guess: not measured over WiFi, or with a long queue. A node with many waiting events can go back although the version is good.
 - [ ] `STATE_FORMAT` is raised by hand. No test notices that a change of the files needed it.
 - [ ] Not built: a check of anything but "an event arrived"; bringing a version to a node from the dashboard; signed versions.
+
+### A Pi without internet (2026-12-25, branch `feat/offline-pi`, experimental, ADR-0039)
+- [x] `scripts/offline_bundle.py` (`make --nodes-only`, `check`), `pi_deploy.py --bundle`, `--wheels` with hashes and a camera. `tests/test_offline_bundle.py`,
+  `tests/test_offline_pi.py`; `tests/test_offline_install.py` installs and updates for real in a sandbox without a network (amd64).
+- [x] The trials on a real Pi without a network are in `research/HARDWARE-BENCHMARKS.md` (prepared, never switched on).
+- [ ] On that Pi: switched on with a server.
+- [ ] The server's images in the bundle, `SW_PULL=never`, update and restore from it (the next parts of ROADMAP item 9).
+- [ ] Owner decision: camera packages always in, as built (`--no-camera` leaves them out)?
+- [ ] Owner decision: `--wheels` refuses folders with other versions than the list, as built?
+- [ ] Owner decision: a signing key. Until then a bundle proves only what ADR-0039 says.

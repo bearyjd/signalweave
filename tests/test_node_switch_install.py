@@ -1,5 +1,7 @@
 """Switching the version of a node (ADR-0037) with the whole installer: real files, a real process that is killed, and a
 stand-in for systemctl on the PATH. The steps themselves: tests/test_node_switch.py."""
+import argparse
+import json
 import os
 import signal
 import subprocess
@@ -261,8 +263,8 @@ def test_remove_takes_the_second_unit_away_too(installed):
 def test_preparing_on_several_nodes(monkeypatch, tmp_path, capsys):
     import pi_deploy
     ran = []
-    monkeypatch.setattr(pi_deploy, "on_the_pi", lambda host, sent, given: ran.append((host, given)) or (
-        1 if "yard" in host else 0))
+    monkeypatch.setattr(pi_deploy, "on_the_pi", lambda host, sent, given, on_disk=None: 0 if given[0] == "clear" else (
+        ran.append((host, given)) or (1 if "yard" in host else 0)))
     keys = tmp_path / "keys"
     keys.mkdir()
     for name in ("ca.crt", "porch.password", "garden.password", "yard.password"):
@@ -285,3 +287,107 @@ def test_preparing_on_several_nodes(monkeypatch, tmp_path, capsys):
     assert run("--remote-updates") == 0 and "--remote-updates" in ran[0][1]
     assert run("--no-remote-updates") == 0 and "--no-remote-updates" in ran[0][1]
     assert run() == 0 and not any("remote-updates" in word for word in ran[0][1])
+
+
+# -- together with installs that are received, cleared and made anew (ADR-0039) -------------------------------
+def tried(tmp, home, number=5, **env):
+    """NEW is prepared and tried; the versions afterwards."""
+    active = pi.selected(home, "current")
+    assert Software(home, "porch", active=active).ask({"from": active, "to": NEW}, number) is None
+    assert switcher(tmp, home, **env).returncode == 0
+    return [pi.selected(home, slot) for slot in ("current", "previous", "staged")]
+
+
+@pytest.mark.parametrize("state", pi.UNFINISHED)
+def test_a_version_that_is_being_tried_is_never_cleared_or_made_anew(installed, state):
+    """The unit that carries the switch out was killed, and systemd has not started it again: the lock is free."""
+    tmp, home, install = installed
+    install("--remote-updates")
+    install("--stage-only", release=NEW)
+    (home / pi.SWITCH).write_text(json.dumps({"from": OLD, "to": NEW, "seq": 5, "state": state, "tries": 1}))
+    version = home / "releases" / NEW
+    (version / pi.SOFTWARE).write_text("# damaged\n")
+    (version / "runtime.json").rename(tmp / "record")
+    (version / pi.MARK).touch()  # as something that was cut off looks
+    (home / "staged").unlink()
+    free = pi.room(home)
+    pi.clear(home)
+    assert pi.half_made(home) == [] and abs(pi.room(home) - free) < 100
+    for name in (NEW, THIRD):  # it would also take the lock for minutes, perhaps while the node is stopped
+        with pytest.raises(BlockingIOError):
+            install("--stage-only", release=name)
+    assert (version / pi.SOFTWARE).read_text() == "# damaged\n" and not (home / "releases" / THIRD).exists()
+    args = argparse.Namespace(release=NEW, broker="localhost", port=8883, python=Path(sys.executable), vision=False,
+                              wheels=None)
+    with pytest.raises(ValueError, match="changed or damaged"):  # also if the switch could not be ended before
+        pi.stage(home, args)
+    (home / pi.SWITCH).unlink()
+    assert pi.half_made(home) == [version]
+
+
+def test_a_version_that_was_tried_and_failed_can_be_made_anew_and_tried_again(installed, monkeypatch):
+    tmp, home, install = installed
+    install("--remote-updates")
+    install("--stage-only", release=NEW)
+    version = home / "releases" / NEW
+    assert tried(tmp, home, BAD=NEW) == [OLD, None, NEW]
+    assert not (version / pi.RAN).exists()  # only a version that proved itself has it
+    said = Software(home, "porch", active=OLD)
+    assert (said.report()["staged"], said.report()["reason"]) == (NEW, "not_started")  # it is still offered
+    for spoil in (lambda: (version / pi.SOFTWARE).write_text(""),
+                  lambda: (version / "packages/analytics/more.so").touch()):  # the switch would refuse both
+        spoil()
+        before = version.stat().st_ino, (version / "runtime.json").stat().st_ino
+        assert install("--stage-only", release=NEW)["choose"] is True
+        assert (version.stat().st_ino, (version / "runtime.json").stat().st_ino) != before
+        assert pi.intact(version, pi.record(version)) and not pi.unknown_files(version)
+        assert said.report()["staged"] == NEW
+
+    # what cannot be made is not offered
+    (version / pi.SOFTWARE).write_text("")
+    with monkeypatch.context() as m:
+        m.setattr(pi.shutil, "copyfile", lambda *a: (_ for _ in ()).throw(OSError("the disk is full")))
+        with pytest.raises(OSError):
+            install("--stage-only", release=NEW)
+    assert not version.exists() and not (home / "staged").is_symlink() and said.report()["staged"] is None
+    install("--stage-only", release=NEW)
+    assert tried(tmp, home, 6) == [NEW, OLD, None]
+    assert all((home / "releases" / name / pi.RAN).is_file() for name in (OLD, NEW))
+
+
+def test_after_a_switch_neither_version_is_made_anew_and_a_person_can_go_back(installed):
+    tmp, home, install = installed
+    install("--remote-updates")
+    install("--stage-only", release=NEW)
+    assert tried(tmp, home) == [NEW, OLD, None]
+    assert install("rollback")["release"] == OLD and pi.journal(home) is None
+    for name in (OLD, NEW):
+        file = home / "releases" / name / pi.SOFTWARE
+        good = file.read_text()
+        file.write_text("# mine\n")
+        with pytest.raises(ValueError, match="differs"):
+            install("--stage-only", release=name)
+        assert file.read_text() == "# mine\n"
+        file.write_text(good)
+
+
+def test_a_switch_has_the_lock_and_gives_it_to_nobody(installed, monkeypatch):
+    """An install gives it to what it starts. Here one that hangs would keep the next run of the unit waiting."""
+    tmp, home, install = installed
+    install("--remote-updates")
+    seen = []
+
+    def look(root, service):
+        with pi.alone(root / "install.lock") as free:
+            seen.append((free, list(pi.HELD)))
+        with pytest.raises(BlockingIOError):
+            pi.clear(root)
+        for words in (("--stage-only",), ("rollback",), ("remove", "--discard")):
+            with pytest.raises(BlockingIOError):
+                install(*words, release=NEW)
+    with monkeypatch.context() as m:
+        m.setattr(pi, "switch_version", look)
+        install("switch")
+    assert seen == [(False, [])]
+    with pi.alone(home / "install.lock") as free:  # nor does the node, which systemd has started, keep it
+        assert free

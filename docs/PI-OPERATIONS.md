@@ -6,15 +6,29 @@ recovery of the server's database, and the checks for real inputs and long trial
 ## How a node is installed
 
 `scripts/pi_deploy.py` runs on the server and sends the edge source, the CA certificate and the node's own password through SSH to
-a private temporary directory on the Pi. There `scripts/pi_install.py` works under your own account, in
+a private directory on the Pi, which is deleted at the end. There `scripts/pi_install.py` works under your own account, in
 `~/.local/share/signalweave/<node>`, and never as root.
 
 - **Versions.** Each is a directory in `releases/`, named after its content, with its own Python environment. `current` and
-  `previous` are links. A changed or incomplete version is refused, not repaired. The version before the active one is kept, and
+  `previous` are links. A version that ran and whose source was changed is refused, not repaired; one that never ran is made again if it is damaged (below) or its packages do not load. The version before the active one is kept, and
   one that was only staged (`--stage-only`); older ones are deleted after a successful switch.
 - **Packages.** Installed in the exact versions and hashes of `infrastructure/docker/requirements-vision.txt`, which the container
-  image uses too. System packages stay visible, because SoapySDR comes only from there. With `--python` or `--wheels` the
-  versions are yours to choose: keep the old interpreter while you may want to roll back.
+  image uses too. System packages stay visible, because SoapySDR comes only from there. With `--bundle` or `--wheels`
+  they come from a folder, in the same versions and with the same hashes ([A Pi without internet](INSTALL.md#a-pi-without-internet), experimental).
+  With `--python` the versions are yours to choose: keep the old interpreter while you may want to roll back.
+- **Room.** An install is received in a directory of its own, `.unpacked.…` below the node's, not in `/tmp`, which is often kept in memory. It is
+  removed at the end. What a power cut leaves there, with the node's password in it, is cleared before the next install is sent,
+  and counts as free space until then. Only what this program marked is deleted. An install by a version before
+  2026-12-25 that was cut off has no mark: it goes when the same version is installed again, else delete it from `releases` yourself.
+- **A damaged version** that never ran, as after a power cut, is made again by the same command if it still has the
+  mark, or has the name that `pi_deploy.py` gives (`src-…`), the same content and settings and nothing of yours beside its files. What you changed or added inside its files and folders cannot be told from damage and is lost. Any other is refused, also each one
+  that ran, and a repair never deletes it. `rollback` goes to the one before, or install again with
+  `--release <another name>`: with the usual name the same damaged one would be found.
+- **With a switch from the dashboard** (`--remote-updates`, experimental): a version counts as one that ran once it has proved itself, not while it is tried.
+  While a switch is not finished, both its versions are left alone and `--stage-only` is refused. One that was tried and did not work can be made again.
+  A prepared version that has to be made again is not offered until it is whole.
+- **Trying a new version.** Its packages are loaded once before it counts as ready. If that fails, or the node would not start with it, it is
+  deleted. With `--stage-only` a server that cannot be reached is a note and no reason to stop.
 - **Switching.** A version has to load the node's `edge.toml` before it becomes active. If the service does not stay up, the
   version before is started again. `rollback` switches the program only: settings, credentials, the queue and the
   counters are shared.
