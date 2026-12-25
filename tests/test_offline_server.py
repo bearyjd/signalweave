@@ -24,6 +24,8 @@ from test_offline_bundle import about, folder, git, listed_again, ob, sha, why  
 from test_server_init import FakeHost, Tty, si  # noqa: E402
 from test_server_upkeep import NEW, OLD, cli, installed, running, server, su  # noqa: E402, F401 - fixtures
 
+pytestmark = pytest.mark.sqlite_only(reason="commands on files, images and SQLite backups; PostgreSQL is refused")
+
 DIGEST = "sha256:" + "d" * 64
 PINNED = f"docker.io/library/eclipse-mosquitto:2@{DIGEST}"
 
