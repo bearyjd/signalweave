@@ -693,7 +693,7 @@ print('audit: chain intact; queued by smoke and closed:', ' '.join(f'{s}={v}' fo
 # --- negative control for the takeover assertion ------------------------------------------------------------------------
 # The same probe against a scratch broker (own container, config COPY without use_username_as_clientid, no published
 # port) must report a takeover; otherwise the assertion above could not fail.
-BROKER_IMAGE=$(grep -m1 'image: docker.io/library/eclipse-mosquitto' compose.secure.yml | awk '{print $2}')
+BROKER_IMAGE=$(sed -n 's/^ *image: ${SW_BROKER_IMAGE:-\(.*\)}$/\1/p' compose.secure.yml)
 mkdir -p "$tmp/nc"
 grep -v '^use_username_as_clientid' infrastructure/docker/mosquitto.secure.conf | grep -v '^persistence' > "$tmp/nc/mosquitto.conf"
 if grep -q use_username_as_clientid "$tmp/nc/mosquitto.conf" || ! grep -q 'listener 8883' "$tmp/nc/mosquitto.conf"; then
