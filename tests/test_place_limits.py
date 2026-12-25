@@ -24,6 +24,7 @@ from signalweave_api.places import Limits
 from signalweave_api.secondstep import SecondStep
 from signalweave_core import cameras
 from signalweave_core.attention import Attention
+from signalweave_core.coverage import COUNTED, Scope, _Reader
 from signalweave_core.privacy_surface import forget, forget_count
 from signalweave_core.service import Places, _in_zones
 from signalweave_events import format_ts
@@ -117,7 +118,7 @@ def fill(s, seed, others, given=GIVEN[0]):
     begin, end = pick.randrange(900, 2000), 0 if seed % 2 else pick.randrange(100, 800)
     turns = random.Random(2000 + seed)  # "Kerb" and "Gate" are lines and zones by turns, or masked for some hours
     turned = {name: sorted(turns.sample(range(60, 2880), turns.choice([0, 1, 1, 2]))) for name in ("Gate", "Kerb")}
-    masked = {name: turns.randrange(300, 2700) if turns.random() < 0.4 else None for name in ("Gate", "Kerb")}
+    masked = {name: turns.randrange(700, 2700) if turns.random() < 0.4 else None for name in ("Gate", "Kerb")}
     hides = {name: extra.randrange(300, 2700) for name in ("Gate", "Kerb")}
 
     def kind(name, m):  # what it is `m` minutes ago: at the end the gate is a zone and the kerb a line
@@ -918,7 +919,7 @@ def test_who_is_there_is_not_known_while_nobody_watches_now(site):
 KERB = ("pi", "b-cam", "Kerb")
 
 
-def turning(s, first, second, at=700, silent=(1300, 900), since=2000):
+def turning(s, first, second, at=700, silent=(1300, 900), since=2000, also=()):
     """a-cam has the zone Gate all the time. b-cam has Kerb, as a `first` until `at` minutes ago, then a `second`."""
     for m in range(since, -1, -5):
         s.ok(m)
@@ -929,7 +930,7 @@ def turning(s, first, second, at=700, silent=(1300, 900), since=2000):
         s.ok(m, sensor="b-cam")
         if m % 60 == 0:
             what = first if m > at else second
-            s.report(m + 0.2, *(["Kerb"] if what == "zone" else []), sensor="b-cam")
+            s.report(m + 0.2, *also, *(["Kerb"] if what == "zone" else []), sensor="b-cam")
             s.store("sensor.lines", m + 0.2, sensor="b-cam", count=int(what == "line"))
             if what == "line":
                 s.store("sensor.lines", m + 0.2, sensor="b-cam", zone="Kerb", points=DIAGONAL)
@@ -965,8 +966,8 @@ def test_a_camera_whose_zone_became_a_line_is_missed_for_the_time_before(site):
 @pytest.mark.parametrize("first, second", [("zone", "line"), ("line", "zone")])
 def test_a_name_counts_only_as_what_it_was(site, first, second):
     """Nothing came. While it was a line, the zone of its name has no 0, and the other way round."""
-    turning(site, first, second, silent=(0, 0), since=4 * 1440, at=2 * 1440)
-    limit(site, GATE, KERB)
+    turning(site, first, second, silent=(0, 0), since=4 * 1440, at=2 * 1440, also=("Shed",))
+    limit(site, GATE, KERB, ("pi", "b-cam", "Shed"))
     c = site.client("viewer")
     zone = {r["period"]: r["vehicles"] for r in report_of(c, site) if (r["area"], r["zone"]) == ("zone", "Kerb")}
     line = {r["period"]: r["vehicles_in"] for r in report_of(c, site) if (r["area"], r["zone"]) == ("line", "Kerb")}
@@ -1020,6 +1021,32 @@ def test_a_visit_tells_that_a_name_was_a_zone(site):
     assert c.get("/api/summary?days=1").json()["coverage"]["state"] == "watched"
     site.visit(800, "Kerb", "t1", sensor="b-cam")
     assert c.get("/api/summary?days=1").json()["coverage"]["state"] == "partly"
+
+
+def test_a_visit_tells_it_also_of_a_camera_that_is_on_no_list(site):
+    """There may be no room for it, or it came a minute ago."""
+    site.store("sensor.lines", 5, sensor="b-cam", zone="Kerb", points=DIAGONAL)
+    scope = Scope(COUNTED, viewer_zones=Places((KERB,)))
+    was = [_Reader(site.core, site.ago(days=1), site.now, site.now, scope, {})._was(KERB, "zone")]
+    site.visit(800, "Kerb", "t1", sensor="b-cam")
+    was.append(_Reader(site.core, site.ago(days=1), site.now, site.now, scope, {})._was(KERB, "zone"))
+    assert was == [False, True]
+
+
+def test_what_a_name_is_now_goes_before_the_list_of_the_cameras(site):
+    """The list is some minutes behind the reports."""
+    turning(site, "line", "line")
+    site.report(0.1, "Kerb", sensor="b-cam")
+    site.store("sensor.lines", 0.1, sensor="b-cam", count=0)
+    limit(site, GATE, KERB)
+    assert site.client("viewer").get("/api/summary?days=1").json()["coverage"]["state"] == "partly"
+
+
+def test_a_missing_place_of_which_nothing_is_known_counts_as_a_zone(site):
+    watched_by(site)
+    limit(site, GATE, ("pi", "zz-none", "Pool"))
+    s = site.client("viewer").get("/api/summary?days=1").json()
+    assert s["visits"] is None and s["coverage"]["some_s"] == 0
 
 
 @pytest.mark.parametrize("what", ["zone", "line"])

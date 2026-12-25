@@ -726,7 +726,8 @@ EQUIVALENT: dict[str, str] = {
         "it only saves the query: the days would be of time before the period, or none are found",
     "coverage:_Reader._vehicle_days:cmp:s.history.began <= max(self.since, s.expected.spans[0][0])#1":
         "it only saves the query: the days would be of time before the period, or none are found",
-    "coverage:_Reader._some_not_shown:const:64#1": "no name of a zone or a line is longer than 32",
+    **{f"coverage:_Reader.{name}:const:64#1": "no name of a zone or a line is longer than 32"
+       for name in ("_some_not_shown", "_lined.find", "_had")},
     "coverage:_Reader._vehicles:cmp:first < end#1":
         "it adds a moment, and a moment has no length",
     "coverage:_Reader._site:cmp:self.since < self.until#1":

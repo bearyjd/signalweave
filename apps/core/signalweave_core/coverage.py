@@ -666,7 +666,7 @@ class _Reader:
                 return Spans([(FIRST, LAST)] if now else [])
             kinds[0] = (history.began, kinds[0][1])
             ends = [at for at, _ in kinds[1:]] + [LAST]
-            return Spans((at, end) for (at, line), end in zip(kinds, ends, strict=True) if line and at < end)
+            return Spans((at, end) for (at, line), end in zip(kinds, ends, strict=True) if line)
         return self._once(("lined", place), find)
 
     def _was(self, place: tuple[str, str, str], what: str) -> bool:
@@ -679,11 +679,10 @@ class _Reader:
         def find() -> bool:
             entry, lined = self.entries.get(named(*place[:2])), self._lined(place)
             when = lined if what == "line" else _rest(lined)
-            if entry and any(when.hits(max(a, self.since), min(b, self.until))
-                             for a, b in self._expected_in(entry).clipped(self.since, self.until) if a < b):
+            if entry and any(when.hits(*span) for span in self._expected_in(entry).clipped(self.since, self.until)):
                 return True
-            if not entry and not shown and what == "zone" and not lined.spans:
-                return True  # nothing tells
+            if not entry and not shown:
+                return not lined.spans  # nothing tells that it was only a line
             kinds = SEEN_AT[what]
             return shown and self.core.db.execute(
                 f"SELECT 1 FROM events WHERE event_type IN ({', '.join('?' * len(kinds))}) AND ts>=? AND ts<=? AND "
@@ -697,9 +696,7 @@ class _Reader:
         def when(place: tuple[str, str, str]) -> Spans:
             lined = self._lined(place)
             other = _rest(lined) if self.what == "line" else lined
-            entry = self.entries.get(key)
-            began = self._history(key, entry).began if entry else LAST
-            return _rest(Spans((a - DUE if a > began else a, b) for a, b in other.spans))
+            return _rest(Spans((max(a, FIRST + DUE) - DUE, b) for a, b in other.spans))
         return Spans(s for place in self.scope.viewer_zones if named(*place[:2]) == key
                      and zone in (None, redact(place[2])[:64]) for s in when(place).spans)
 
