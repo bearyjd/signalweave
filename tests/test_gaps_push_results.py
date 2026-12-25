@@ -36,16 +36,16 @@ def test_commanded_settings_stack_newest_over_oldest_by_sensor_and_kind(core):
     third = push(core, settings={"adapters": {"gps": {"enabled": True}}}, when=2)
     other = push(core, "n2", settings={"adapters": {"cam": {"enabled": False}}}, when=3)
     assert core.commanded_settings("n1") == {"adapters": {"cam": {"enabled": True}, "gps": {"enabled": True}},
-                                             "zones": {"cam": ZONE}, "options": {}}
-    assert core.commanded_settings("n3") == {"adapters": {}, "zones": {}, "options": {}}
+                                             "zones": {"cam": ZONE}, "lines": {}, "options": {}}
+    assert core.commanded_settings("n3") == {"adapters": {}, "zones": {}, "lines": {}, "options": {}}
     core.db.execute("UPDATE node_commands SET state='applied' WHERE seq=?", (first,))
     core.db.execute("UPDATE node_commands SET state='rejected' WHERE seq=?", (second,))
     core.db.execute("UPDATE node_commands SET state='expired' WHERE seq=?", (third,))
     assert core.commanded_settings("n1") == {"adapters": {"cam": {"enabled": False}, "gps": {"enabled": False}},
-                                             "zones": {}, "options": {}}
+                                             "zones": {}, "lines": {}, "options": {}}
     # a refused or expired command says nothing about the node
     assert core.commanded_settings("n1", ("rejected",)) == {"adapters": {"cam": {"enabled": True}},
-                                                            "zones": {"cam": ZONE}, "options": {}}
+                                                            "zones": {"cam": ZONE}, "lines": {}, "options": {}}
     assert core.commanded_settings("n2")["adapters"] == {"cam": {"enabled": False}} and other
 
 
@@ -53,7 +53,8 @@ def test_a_choice_leaves_no_zones_of_what_the_sensor_was_before(core):
     """Another option of a camera has another view (ADR-0031): what was sent for the old one is not what it has."""
     push(core, settings=ZONES, when=0)
     push(core, settings={"options": {"cam": "front", "gps": "gpsd"}}, when=1)
-    assert core.commanded_settings("n1") == {"adapters": {}, "zones": {}, "options": {"cam": "front", "gps": "gpsd"}}
+    assert core.commanded_settings("n1") == {"adapters": {}, "zones": {}, "lines": {},
+                                             "options": {"cam": "front", "gps": "gpsd"}}
     assert core.pending_touches("n1", ZONES) and core.pending_touches("n1", {"options": {"cam": "back"}})
     assert not core.pending_touches("n1", {"adapters": {"cam": {"enabled": False}}})
     core.db.execute("UPDATE node_commands SET state='applied'")  # new zones wait for that

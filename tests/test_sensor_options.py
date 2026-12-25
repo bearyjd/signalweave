@@ -137,8 +137,8 @@ class Rig:
     def tick(self, seconds=10, **settings):
         self.clock += seconds
         self.mono += seconds
-        if zones := settings.get("zones"):  # as core does
-            settings.setdefault("zones_for", {s: self.node.remote.state.running(s) for s in zones})
+        if drawn := {**settings.get("zones", {}), **settings.get("lines", {})}:  # as core does
+            settings.setdefault("zones_for", {s: self.node.remote.state.running(s) for s in drawn})
         if settings:
             seq = self.node.remote.state.last_seq + 1
             self.t.commands.append(sign(KEY, {"v": 1, "id": "c" * 32, "node": "porch", "seq": seq, "set": settings,
@@ -462,6 +462,50 @@ def test_zones_belong_to_the_choice_that_they_were_drawn_for(tmp_path):
     assert "lawn" in [z[0] for z in rig.sensor("cam").describe_zones()]
     rig.choose("cam", "back")
     assert "drive" in [z[0] for z in rig.sensor("cam").zones]
+
+
+GATE = {"name": "gate", "points": [[0.1, 0.5], [0.9, 0.5]]}
+
+
+def lines_of(rig):
+    return [name for name, _ in rig.sensor("cam").describe_lines()]
+
+
+@pytest.fixture
+def with_lines(monkeypatch):
+    """The stand-in for a camera takes lines too."""
+    zones = Real.apply_remote
+    monkeypatch.setattr(Real, "remote_settings", frozenset({"zones", "lines"}))
+    monkeypatch.setattr(Real, "describe_lines", lambda self: [
+        (x["name"], [v for p in x["points"] for v in p]) for x in getattr(self, "lines", [])])
+    monkeypatch.setattr(Real, "apply_remote", lambda self, key, value: setattr(self, "lines", value)
+                        if key == "lines" else zones(self, key, value))
+
+
+def test_lines_belong_to_the_choice_that_they_were_drawn_for(tmp_path, with_lines):
+    rig = Rig(tmp_path)
+    rig.tick(lines={"porch-cam": [GATE]})
+    rig.choose("cam", "back")
+    assert lines_of(rig) == []
+    rig.tick(lines={"porch-cam": [{**GATE, "name": "fence"}]})
+    assert lines_of(rig) == ["fence"] and [x["name"] for x in rig.saved["lines"]["porch-cam"]] == ["gate"]
+    rig = Rig(tmp_path)
+    assert lines_of(rig) == ["fence"]
+    rig.choose("cam", "installed")
+    assert lines_of(rig) == ["gate"]
+    rig.choose("cam", "back")
+    assert lines_of(rig) == ["fence"]
+    refused = rig.tick(lines={"porch-cam": []}, zones_for={"porch-cam": "installed"})  # drawn for another view
+    assert next(e for e in refused if e["event_type"] == "node.command")["metadata"]["reason"] == "invalid_setting"
+    assert lines_of(rig) == ["fence"]
+
+
+def test_lines_that_come_with_a_choice_of_another_sensor_survive_a_power_cut(tmp_path, monkeypatch):
+    rig = Rig(tmp_path)
+    monkeypatch.setattr(rig.sensor("gps"), "stop", lambda: (_ for _ in ()).throw(PowerCut()))
+    with pytest.raises(PowerCut):
+        rig.tick(options={"porch-gps": "gpsd"}, real=["porch-gps"], lines={"porch-cam": [GATE]})
+    assert lines_of(Rig(tmp_path)) == ["gate"]
 
 
 # -- a crash loop, and power loss ---------------------------------------------------------------------

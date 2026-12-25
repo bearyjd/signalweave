@@ -1,9 +1,9 @@
 """What the server may change on this node (ADR-0010): the key, and the settings it has applied.
 
 Settings the server pushed are kept in a small file so they survive a restart. The file holds only
-the last sequence number, its outcome, which adapters are switched off, the camera zones and which prepared
-settings were chosen, by name (ADR-0031); it is written atomically and is not trusted beyond what the same checks
-accept when a command arrives. A version from before ADR-0031 ignores the choices and starts what is installed.
+the last sequence number, its outcome, which adapters are switched off, the zones and lines of cameras and which
+prepared settings were chosen, by name (ADR-0031); it is written atomically and is not trusted beyond what the same
+checks accept when a command arrives. A version from before ADR-0031 ignores the choices and starts what is installed.
 """
 from __future__ import annotations
 
@@ -40,14 +40,15 @@ def _number(saved: Any) -> int | None:
     return saved if type(saved) is int and 0 <= saved < 2**63 else None
 
 
-def _zones_of(saved: Any) -> dict[str, dict[str, dict[str, Any]]]:
+def _of_options(saved: Any, what: str) -> dict[str, dict[str, dict[str, Any]]]:
+    """The saved zones or lines (`what`) of each option."""
     out: dict[str, dict[str, dict[str, Any]]] = {}
     for sensor, by_name in (saved.items() if isinstance(saved, dict) else ()):
         for name, kept in (by_name.items() if isinstance(by_name, dict) else ()):
             if (isinstance(kept, dict) and isinstance(kept.get("digest"), str) and DIGEST.fullmatch(kept["digest"])
                     and validate_settings({"options": {sensor: name}}) is None
-                    and validate_settings({"zones": {sensor: kept.get("zones")}}) is None):
-                out.setdefault(sensor, {})[name] = {"digest": kept["digest"], "zones": kept["zones"]}
+                    and validate_settings({what: {sensor: kept.get(what)}}) is None):
+                out.setdefault(sensor, {})[name] = {"digest": kept["digest"], what: kept[what]}
     return out
 
 
@@ -76,6 +77,9 @@ class RemoteState:
     options: dict[str, dict[str, Any]] = field(default_factory=dict)
     # sensor id -> option -> {"digest", "zones"}: another camera has another view, so its zones are its own
     option_zones: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    # the same for the lines (ADR-0038). An empty list was sent too: it takes away those of edge.toml
+    lines: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    option_lines: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
     # the commands that were carried out, by number, complete from `known_from` on (None: not kept). Core may send one
     # again under a new number (`was`)
     done: list[int] = field(default_factory=list)
@@ -103,7 +107,11 @@ class RemoteState:
                              if validate_settings({"adapters": {s: {"enabled": on}}}) is None}
             self.zones = {s: z for s, z in data.get("zones", {}).items()
                           if validate_settings({"zones": {s: z}}) is None}
-            self.options, self.option_zones = _choices(data.get("options")), _zones_of(data.get("option_zones"))
+            self.lines = {s: x for s, x in data.get("lines", {}).items()
+                          if validate_settings({"lines": {s: x}}) is None}
+            self.options = _choices(data.get("options"))
+            self.option_zones = _of_options(data.get("option_zones"), "zones")
+            self.option_lines = _of_options(data.get("option_lines"), "lines")
             left = data.get("left_off")
             self.left_off = [s for s in left if isinstance(s, str) and self.adapters.get(s) is False] if isinstance(
                 left, list) else []
@@ -117,6 +125,7 @@ class RemoteState:
             log.warning("the remote settings cannot be read (%s): what was switched off is not known",
                         type(exc).__name__)
             self.last_seq, self.adapters, self.zones, self.options, self.option_zones = 0, {}, {}, {}, {}
+            self.lines, self.option_lines = {}, {}
             self.left_off = []
             self.unreadable = True
             self._put_aside()
@@ -170,6 +179,19 @@ class RemoteState:
         else:
             self.option_zones.setdefault(sensor, {})[name] = {"digest": self.options[sensor]["digest"], "zones": zones}
 
+    def lines_of(self, sensor: str) -> list[dict[str, Any]] | None:
+        name = self.running(sensor)
+        if name == INSTALLED:
+            return self.lines.get(sensor)
+        return self.option_lines.get(sensor, {}).get(name, {}).get("lines")
+
+    def set_lines(self, sensor: str, lines: list[dict[str, Any]]) -> None:
+        name = self.running(sensor)
+        if name == INSTALLED:
+            self.lines[sensor] = lines
+        else:
+            self.option_lines.setdefault(sensor, {})[name] = {"digest": self.options[sensor]["digest"], "lines": lines}
+
     def save(self) -> None:
         if not self.path:
             return
@@ -178,6 +200,8 @@ class RemoteState:
                            # only with a choice: a node without options writes the file it always wrote
                            **({"options": self.options} if self.options else {}),
                            **({"option_zones": self.option_zones} if self.option_zones else {}),
+                           **({"lines": self.lines} if self.lines else {}),
+                           **({"option_lines": self.option_lines} if self.option_lines else {}),
                            **({"left_off": self.left_off} if self.left_off else {}),
                            **({} if self.known_from is None else {"done": self.done,
                                                                   "known_from": self.known_from})}, sort_keys=True)

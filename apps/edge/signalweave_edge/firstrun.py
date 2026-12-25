@@ -143,7 +143,7 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
         had = tomllib.loads(body)["adapter"][0]
     except tomllib.TOMLDecodeError as exc:
         raise FirstRunError(f"the block of {sensor_id} is not valid TOML ({exc}); nothing was written") from None
-    keep = {"camera": ("zones", "masks"), "sim-vision": ("zones", "masks"),
+    keep = {"camera": ("zones", "masks", "lines"), "sim-vision": ("zones", "masks", "lines"),
             "gpsd": ("position",), "sim-gps": ("position",)}.get(kind, ())
     place = {"position": False} if kind == "gpsd" and had.get("type") != "gpsd" else {}
     merged = {**PRESETS.get(kind, {}), **place, **{k: had[k] for k in keep if k in had}, **(settings or {})}
@@ -294,7 +294,8 @@ def offer(path: Path, sensor_id: str, kind: str, name: str | None, settings: dic
         text = drop_option(text, sensor_id, name)
     given: dict[str, Any] = {"sensor": sensor_id, "name": name}
     if kind != "absent":
-        keep = {k: installed[k] for k in ("zones", "masks") if k in installed} if KINDS.get(kind) == "camera" else {}
+        keep = {k: installed[k] for k in ("zones", "masks", "lines") if k in installed} if (
+            KINDS.get(kind) == "camera") else {}
         # a position only if it is asked for here: nobody in front of the dashboard could tell that it is sent
         place = {"position": False} if KINDS.get(kind) == "gps" else {}
         given |= {"type": kind, **PRESETS.get(kind, {}), **keep, **place, **settings}

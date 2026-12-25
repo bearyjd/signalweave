@@ -48,7 +48,7 @@ class Target:
 
 TARGETS: dict[str, Target] = {
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
-                         ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
+                         ("tests/test_lines.py", "tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
     "delivery": Target("apps/core/signalweave_core/delivery.py",
                        ("tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
@@ -68,11 +68,13 @@ TARGETS: dict[str, Target] = {
                            ("tests/test_restart_guard.py", "tests/test_gaps_restart_guard.py",
                             "tests/test_sensor_options.py")),
     "coverage": Target("apps/core/signalweave_core/coverage.py",
-                       ("tests/test_gaps_coverage.py", "tests/test_coverage.py", "tests/test_coverage_viewer.py",
+                       ("tests/test_lines.py", "tests/test_gaps_coverage.py", "tests/test_coverage.py",
+                        "tests/test_coverage_viewer.py",
                         "tests/test_arrivals.py", "tests/test_coverage_shown.py", "tests/test_coverage_agree.py",
                         "tests/test_reports.py")),
     "cameras": Target("apps/core/signalweave_core/cameras.py",
-                      ("tests/test_gaps_coverage.py", "tests/test_cameras.py", "tests/test_node_care_api.py",
+                      ("tests/test_lines.py", "tests/test_gaps_coverage.py", "tests/test_cameras.py",
+                       "tests/test_node_care_api.py",
                        "tests/test_coverage.py")),
     "spans": Target("packages/analytics/signalweave_analytics/spans.py",
                     ("tests/test_gaps_coverage.py", "tests/test_spans_replay.py", "tests/test_coverage.py",
@@ -139,19 +141,23 @@ TARGETS: dict[str, Target] = {
     "options": Target("apps/edge/signalweave_edge/options.py", ("tests/test_sensor_options.py",)),
     "options_node": Target("apps/edge/signalweave_edge/node.py",
                            ("tests/test_sensor_options.py", "tests/test_remote_settings.py",
-                            "tests/test_settings_model.py", "tests/test_spectrum_nonblocking.py"),
+                            "tests/test_settings_model.py", "tests/test_spectrum_nonblocking.py",
+                            "tests/test_lines.py"),
                            ("_restore_choices", "_save_state", "_put", "_swap", "_keep_what_works", "_offers",
-                            "_save_first", "_restore_zones", "_known_sensors", "_leave_off",
+                            "_save_first", "_restore_places", "_same_name", "_known_sensors", "_leave_off",
                             "_apply_settings", "_on_command", "_is_real", "_leave_real_sensors_off", "_set_enabled")),
     "options_state": Target("apps/edge/signalweave_edge/remote.py",
-                            ("tests/test_sensor_options.py", "tests/test_remote_settings.py"),
-                            ("_choices", "_zones_of", "running", "zones_of", "set_zones", "_number", "remember_from",
+                            ("tests/test_sensor_options.py", "tests/test_remote_settings.py", "tests/test_lines.py"),
+                            ("_choices", "_of_options", "running", "zones_of", "set_zones", "lines_of", "set_lines",
+                             "_number", "remember_from",
                              "answered", "__post_init__")),
     "options_core": Target("apps/core/signalweave_core/service.py",
                            ("tests/test_sensor_options.py", "tests/test_sensor_options_api.py",
                             "tests/test_push_results.py", "tests/test_settings_model.py",
-                            "tests/test_remote_settings.py", "tests/test_gaps_push_results.py"),
-                           ("sensor_options", "replaced_by", "real_choices", "_waiting", "due_commands", "became_real",
+                            "tests/test_remote_settings.py", "tests/test_gaps_push_results.py",
+                            "tests/test_lines.py", "tests/test_lines_api.py"),
+                           ("_touched", "_places",
+                            "sensor_options", "replaced_by", "real_choices", "_waiting", "due_commands", "became_real",
                             "_what_is_left", "_switched_off", "_put_in_order", "mark_published", "chosen",
                             "_drawn_for", "revert_blocker", "commanded_settings", "_command_result")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
@@ -181,11 +187,54 @@ TARGETS: dict[str, Target] = {
                       ("_gone", "_new", "_in_boxes", "ahead", "see", "brisk", "goes_on", "_pairs", "_settle",
                        "settle", "_replay", "_look", "_note", "update", "_update", "_guarded",
                        "_settled_zone")),
+    "lines": Target("adapters/vision/signalweave_adapter_vision/lines.py",
+                    ("tests/test_lines_rule.py", "tests/test_lines.py")),
+    "lines_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
+                           ("tests/test_lines.py", "tests/test_remote_settings.py", "tests/test_vision.py",
+                            "tests/test_view_checks.py", "tests/test_tracker_follow.py"),
+                           ("check_remote", "apply_remote", "remote_settings", "_tell_tracker",
+                            "_look_for_hidden_lines", "describe_lines")),
+    "lines_sim": Target("adapters/vision/signalweave_adapter_vision/sim.py", ("tests/test_lines.py",),
+                        ("_pass_lines", "describe_lines", "on_outage")),
+    "lines_count": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_lines.py",),
+                          ("crossing_of", "crossings_by_day")),
+    "lines_core": Target("apps/core/signalweave_core/arrivals.py",
+                         ("tests/test_lines.py", "tests/test_arrivals.py", "tests/test_coverage_shown.py"),
+                          ("lines_json", "coverage_json")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "lines_sim:SimVision.on_outage:swap:self._plan_day(now.date())#1":
+        "the order of two steps that do not touch each other",
+    **{f"lines_camera:CameraAdapter.apply_remote:{how}:self._tell_tracker(*self.tracker.zones, *zones)#1":
+       "each look at a picture tells the tracker before it uses it, and pushed zones are never among the protected"
+       for how in ("drop", "swap")},
+    "lines:<module>:const:1e-09#1": "how much the arithmetic may be off: any tiny number will do",
+    **{f"lines:Line.between:cmp:-END <= along <= 1 + END#{k}": "the tiny room for the arithmetic, to its last digit"
+       for k in (1, 2)},
+    "lines:_Side:const:0#1": "the first clear sighting has another side than none, and begins the count at 0 itself",
+    **{f"lines:_touches{where}#1": "a way that only just touches the edge, to the last digit; the sign is the same"
+       for where in (".apart:cmp:max(a[i], b[i]) < min(c[i], d[i])", ".apart:cmp:max(c[i], d[i]) < min(a[i], b[i])",
+                     ":arith:turn(a, b, c) * turn(a, b, d)", ":arith:turn(c, d, a) * turn(c, d, b)",
+                     ":cmp:turn(a, b, c) * turn(a, b, d) <= 0", ":cmp:turn(c, d, a) * turn(c, d, b) <= 0")},
+    "lines:_only_legs:ret:return False#1": "None is as false for the caller",
+    "lines:_stays:cmp:line.beside(((was[0] + was[2]) / 2, was[3])) > 0#1":
+        "a foot on the line itself, to the last digit",
+    "lines:_only_legs:cmp:min(grew, grew * w / wide) >= 1 / less#1": "a quarter, to the last digit",
+    "lines:_legs_at_once:cmp:abs(high - h) >= much * max(high, h)#1": "the share, to the last digit",
+    "lines:Counter.look:cmp:seconds_since(now, side.through) <= LATELY_S#1":
+        "so long after the step, no box from before it is among the last ones",
+    "lines:_legs_may_be_gone:cmp:high / h <= 1 - LEGS#1": "a quarter, to the last digit",
+    "lines:_legs_may_be_gone:cmp:high / h * w / wide <= SHAPE#1": "the shape, to the last digit",
+    "lines:maybe_in:const:1.0#1": "below the picture there is nothing: `box_masked` cuts that off",
+    "lines:Counter.look:const:0#4": "the next look at that side sets it to 0, and at the other side begins anew",
+    "lines:Counter._settles:cmp:away > 0#1": "a foot on the line itself is within the band",
+    "lines:Counter._settles:cmp:abs(away) < band#1": "the border of the band, to the last digit",
+    "lines:Counter._settles:cmp:abs(away) < band#2": "the border of the band, to the last digit",
+    "lines:Counter._settles:ret:return False#1": "None is as false for the caller",
+    "lines:Counter._settles:ret:return False#2": "None is as false for the caller",
     **{f"tracker:Tracker._settled_zone:const:0#{k}":
         "without a time since when, the next zone that is seen begins its count at 1 whatever stood there"
         for k in (1, 2)},
@@ -238,9 +287,10 @@ EQUIVALENT: dict[str, str] = {
     "options_node:EdgeNode._apply_settings:const:0#1": "the default number is for tests; a command always has one",
     "options_node:EdgeNode._apply_settings:ret:return ('rejected', 'failed')#1":
         "without it the caller cannot unpack the answer, and answers the same",
-    "options_node:EdgeNode._apply_settings:swap:by_id[sensor].apply_remote('zones', listed)#1":
+    "options_node:EdgeNode._apply_settings:swap:by_id[sensor].apply_remote(key, listed)#1":
         "the order of two steps in one tick; the check before says that neither fails",
-    "options_node:EdgeNode._apply_settings:swap:state.set_zones(sensor, listed)#1":
+    ("options_node:EdgeNode._apply_settings:swap:(state.set_lines if key == 'lines' else state.set_zones)"
+     "(sensor, liste#1"):
         "the order of two steps in one tick; neither fails",
     "options_node:EdgeNode._save_first:ret:return False#1": "None is as false for the caller",
     "options_node:EdgeNode._swap:drop:self._not_ready.discard(sensor)#1": "whether one log line is written again",
@@ -389,6 +439,9 @@ EQUIVALENT: dict[str, str] = {
         "7 days ago to the second: it matters only for a report of that very second",
     "alertrules:AlertRules._said:bool:e['event_type'] == 'sensor.zones' and e['zone']#1":
         "core refuses a zone report without a zone, and a description has none",
+    **{f"cameras:_descriptions:const:64#{k}": "no name of a zone or a line is longer than 32" for k in (1, 2)},
+    "cameras:line_names:cmp:line > zone#1": "no two events have one arrival number, and one of the two is there",
+    "cameras:_descriptions:bool:zone and meta['points']#1": "core refuses points without a name, and a count with one",
     "alertrules:AlertRules._fast:const:19#1":
         "7 days ago to the second: it matters only for a record of that very second",
     "problems:_Spans.__init__:cmp:s < e#1":

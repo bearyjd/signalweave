@@ -29,7 +29,7 @@ from signalweave_events.privacy import EVENT_TYPES, ZONE, redact
 
 from .attention import Attention, without_node_times
 from .cameras import LIVE, ZONES_DAYS
-from .coverage import Scope, coverage
+from .coverage import CROSSED, Scope, coverage
 from .problems import past_problems, readable_from
 from .service import CoreService, sort_key
 from .storagewatch import current_issues
@@ -46,7 +46,8 @@ SYSTEM_KEYS = frozenset({"kind", "level", "cooldown", "enabled"})
 ACTIVITY_KEYS = frozenset({"kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled"})
 LATE_H = 24
 REPORT_LAG = timedelta(hours=2)  # a camera reports its zones every hour: this long without one, it has none
-ZONE_REPORTS = ("sensor.zones", "sensor.adapter")
+ZONE_REPORTS = ("sensor.zones", "sensor.lines", "sensor.adapter")
+REPORTS = ", ".join(f"'{t}'" for t in ZONE_REPORTS)
 KEYS = 20  # matches named to the dashboard, so that it can tell a new one
 ENTRIES = 200  # groups in one answer of the history
 AHEAD = timedelta(minutes=1)
@@ -62,8 +63,13 @@ def _minute(value: Any) -> bool:
     return type(value) is int and 0 <= value < 1440
 
 
-def check(rule: Any, zones: Iterable[str]) -> dict[str, Any]:
-    """The rule, or ValueError with a fixed text that never repeats the input. `zones`: the names it may use."""
+def at_line(event_type: str) -> bool:
+    return event_type.startswith("vision.") and event_type.endswith((".crossed_in", ".crossed_out"))
+
+
+def check(rule: Any, zones: Iterable[str], lines: Iterable[str] = ()) -> dict[str, Any]:
+    """The rule, or ValueError with a fixed text that never repeats the input. `zones`, `lines`: the names it may
+    use."""
     kind = rule.get("kind") if isinstance(rule, dict) else None
     keys = SYSTEM_KEYS if kind == "system" else ACTIVITY_KEYS if kind == "activity" else None
     if keys is None:
@@ -89,9 +95,13 @@ def check(rule: Any, zones: Iterable[str]) -> dict[str, Any]:
     if not _minute(rule["start"]) or not _minute(rule["end"]):
         raise ValueError("start and end must be minutes of the day, from 0 to 1439")
     zone = rule["zone"]
+    zones, others = (lines, zones) if at_line(rule["type"]) else (zones, lines)
+    if isinstance(zone, str) and zone in others and zone not in zones:  # such a rule would never match
+        raise ValueError("a line goes with a kind that crosses it, and a zone with any other kind")
     if zone is not None and (not isinstance(zone, str) or not ZONE.fullmatch(zone) or redact(zone) != zone
                              or zone not in zones):
-        raise ValueError("no sensor reports a zone of that name")
+        raise ValueError("no sensor reports a line of that name" if at_line(rule["type"]) else
+                         "no sensor reports a zone of that name")
     return {**rule, "days": sorted(days)}
 
 
@@ -139,18 +149,22 @@ class _Event:
 
 
 class _Report:
-    """The events that say which zones one sensor watched at one time: one for the sensor, one for each zone."""
-    __slots__ = ("ts", "zones", "first", "last", "began", "received")
+    """The events that say which zones and lines one sensor watched at one time: one for the sensor, one for each zone
+    and line (`zones` has the names of both)."""
+    __slots__ = ("ts", "zones", "lines", "first", "last", "began", "received")
 
     def __init__(self, ts: str) -> None:
         self.ts = ts
         self.zones: set[str] = set()
+        self.lines: set[str] = set()
         self.first = self.last = 0  # arrival numbers (`rowid`)
         self.began = self.received = ""  # receipt of the first and of the last
 
-    def add(self, zone: str | None, row: int, received: str) -> None:
+    def add(self, zone: str | None, line: bool, row: int, received: str) -> None:
         if zone is not None:
             self.zones.add(zone)
+            if line:
+                self.lines.add(zone)
         if not self.first or row < self.first:
             self.first, self.began = row, received
         if row > self.last:
@@ -192,7 +206,7 @@ class AlertRules:
 
     def save(self, given: Any, now: datetime, wall: datetime, actor: str, rule_id: str | None = None) -> dict[str, Any]:
         """Add a rule, or replace `rule_id`. ValueError: not a rule; KeyError: no such rule; TooManyRules."""
-        zones = {zone for _, zone in self.zones_in_use(now)}
+        zones, lines = self.names_in_use(now)
         saved: dict[str, Any] = {}
 
         def change(state: dict) -> tuple[str, dict] | None:
@@ -201,8 +215,9 @@ class AlertRules:
             if rule_id is not None and at is None:
                 raise KeyError(rule_id)
             # a rule may keep a zone that is gone since, so that it can still be switched off
-            kept = {rules[at].get("zone")} if at is not None else set()
-            rule = check(given, zones | kept)
+            old = rules[at] if at is not None else {}
+            kept = {old.get("zone")}
+            rule = check(given, *((zones, lines | kept) if at_line(old.get("type", "")) else (zones | kept, lines)))
             if at is None and len(rules) >= MAX_RULES:
                 raise TooManyRules
             # not a running number: a gap in those would tell a viewer that there is a rule they cannot see
@@ -287,14 +302,14 @@ class AlertRules:
         since, value = (("substr(received_at, 1, 19)", format_ts(start)[:19]) if arrived else
                         ("ts", sort_key(format_ts(start))))
         out: dict[tuple[str, str], dict[str, _Report]] = {}
-        for node, sensor, zone, ts, row, received in self.db.execute(
-                "SELECT node_id, sensor_id, CASE WHEN event_type='sensor.zones' THEN zone END, ts, rowid, received_at "
-                f"FROM events WHERE event_type IN ('sensor.zones', 'sensor.adapter') AND ts>='' AND {since}>=?",
+        for node, sensor, zone, ts, row, received, kind in self.db.execute(
+                "SELECT node_id, sensor_id, CASE WHEN event_type='sensor.adapter' THEN NULL ELSE zone END, ts, rowid, "
+                f"received_at, event_type FROM events WHERE event_type IN ({REPORTS}) AND ts>='' AND {since}>=?",
                 (value,)):
             by_time = out.setdefault((node, sensor), {})
             if ts not in by_time:
                 by_time[ts] = _Report(ts)
-            by_time[ts].add(zone, row, received)
+            by_time[ts].add(zone, kind == "sensor.lines", row, received)
         return out
 
     def _seen_zones(self, start: datetime, reports: dict, hidden: str = "-") -> set[tuple[str, str, str]]:
@@ -321,14 +336,23 @@ class AlertRules:
     def zones_in_use(self, now: datetime) -> set[tuple[str, str]]:
         """(node, zone) that a sensor watches now, for operators. The server is never told which zones are masked, only
         what a camera reports, so a zone that is missing from its newest report (by the edge's clock) is treated as
-        masked: it may have been masked, renamed or removed. A camera that is offline keeps the zones it had."""
+        masked: it may have been masked, renamed or removed. A camera that is offline keeps the zones it had. Lines
+        are among them."""
+        return {(node, zone) for node, zone, _ in self._in_use(now)}
+
+    def names_in_use(self, now: datetime) -> tuple[set[str], set[str]]:
+        """The names of the zones, and those of the lines, by the same rule."""
+        used = self._in_use(now)
+        return {name for _, name, line in used if not line}, {name for _, name, line in used if line}
+
+    def _in_use(self, now: datetime) -> set[tuple[str, str, bool]]:
         start = self._zones_from(now)
         reports = self._reports(start)
-        out = {(node, zone) for node, _, zone in self._seen_zones(start, reports)}
+        out = {(node, zone, False) for node, _, zone in self._seen_zones(start, reports)}
         for (node, sensor), by_time in reports.items():
             newest = max(by_time)
             if self._reporting(node, sensor, newest):
-                out |= {(node, zone) for zone in by_time[newest].zones}
+                out |= {(node, zone, zone in by_time[newest].lines) for zone in by_time[newest].zones}
         return out
 
     def zones_shown(self, now: datetime) -> set[tuple[str, str, str]]:
@@ -378,12 +402,13 @@ class AlertRules:
                                 "event_type='sensor.health' ORDER BY rowid LIMIT 1", (node, sensor)).fetchone()
         return first is not None and parse_ts(began) - parse_ts(first[0]) > REPORT_LAG
 
-    def _said(self, node: str, sensor: str, report: _Report) -> dict[str, dict]:
-        """The zone events of a report."""
+    def _said(self, node: str, sensor: str, report: _Report) -> dict[str | None, dict]:
+        """The events of a report by the name of the zone or line; None: the one that says how many lines there are."""
         rows = [json.loads(body) for (body,) in self.db.execute(
-            "SELECT body FROM events WHERE node_id=? AND sensor_id=? AND ts=? AND event_type IN "
-            "('sensor.zones', 'sensor.adapter') ORDER BY rowid", (node, sensor, report.ts))]
-        return {e["zone"]: e for e in rows if e["event_type"] == "sensor.zones" and e["zone"]}
+            f"SELECT body FROM events WHERE node_id=? AND sensor_id=? AND ts=? AND event_type IN ({REPORTS}) "
+            "ORDER BY rowid", (node, sensor, report.ts))]
+        return {e["zone"]: e for e in rows if e["event_type"] == "sensor.zones" and e["zone"]
+                or e["event_type"] == "sensor.lines"}
 
     def _fast(self, start: datetime) -> set[str]:
         """Nodes of which core has put off events stamped too far ahead. What they stamped then may come at any time."""
@@ -396,12 +421,13 @@ class AlertRules:
             return self._zones_described(now)
 
     def _zones_described(self, now: datetime) -> dict[tuple[str, str], tuple[list[dict], bool]]:
-        """What each camera says of its zones, for the operators' map and editor: (its zone events, whether that is what
-        it has now). A push replaces all zones of a camera, so it may only start from a set that is certain. A report
-        settles it if it came when it was made (it has the latest stamp, core received it within `LIVE` of that, and the
-        node's clock has not been ahead) and all that came after it say the same, shapes included. Else they must have
-        said the same for `HELD`. If it is not certain, the events are all that the reports of the last hours name, each
-        as it came last. A camera silent for `REPORT_LAG` by both clocks has none."""
+        """What each camera says of its zones and lines, for the operators' map and editor: (its zone and line events,
+        whether that is what it has now). A push replaces all zones of a camera, so it may only start from a set that is
+        certain. A report settles it if it came when it was made (it has the latest stamp, core received it within
+        `LIVE` of that, and the node's clock has not been ahead) and all that came after it say the same, shapes
+        included. Else they must have said the same for `HELD`. If it is not certain, the events are all that the
+        reports of the last hours name, each as it came last. A report with fewer lines than it says there are is never
+        certain. A camera silent for `REPORT_LAG` by both clocks has none."""
         start, since = self._zones_from(now), now - REPORT_LAG
         reports, out = self._reports(start, arrived=True), {}
         gone, fast = self.core.zone_reports_gone(), self._fast(start) if reports else set()
@@ -410,12 +436,14 @@ class AlertRules:
             last, newest = listed[-1], by_time[max(by_time)]
             zones, missing = self._said(node, sensor, last), gone(node, sensor) or 0
 
-            def shapes(events: dict[str, dict]) -> dict[str, list]:
-                return {zone: e["metadata"]["polygon"] for zone, e in events.items()}
+            def shapes(events: dict[str | None, dict]) -> dict[str | None, dict]:
+                return {zone: e["metadata"] for zone, e in events.items()}
+            whole = sum(e["event_type"] == "sensor.lines" for name, e in zones.items() if name) >= (
+                zones[None]["metadata"].get("count") or 0 if None in zones else 0)
             right = redact(node)[:64] not in fast and all(parse_ts(r.ts) - parse_ts(r.received) <= LIVE for r in listed)
             certain, same = False, []
             for r in reversed(listed):  # as far back as it takes, while they say the same as the last
-                if r.first <= missing or shapes(self._said(node, sensor, r)) != shapes(zones):
+                if not whole or r.first <= missing or shapes(self._said(node, sensor, r)) != shapes(zones):
                     break
                 same.append(r)
                 certain = (right and r is newest and parse_ts(r.received) - parse_ts(r.ts) <= LIVE) or _held(same[::-1])
@@ -427,7 +455,7 @@ class AlertRules:
                 about = [r for r in listed if parse_ts(last.received) - parse_ts(r.received) <= HELD]
                 zones = {zone: e for r in ([newest] if newest not in about else []) + about
                          for zone, e in self._said(node, sensor, r).items()}
-            out[node, sensor] = list(zones.values()), certain
+            out[node, sensor] = [e for name, e in zones.items() if name], certain
         return out
 
     def _zones(self, now: datetime, viewer: bool) -> tuple[set[tuple[str, str, str]] | None, set[str]]:
@@ -507,13 +535,15 @@ class AlertRules:
                hours: ZoneInfo | None = None) -> list[Scope]:
         """What these rules about activity need to have been watched. Rules of another source, zone or kind need other
         sensors, so they are not put together: a real camera would stand for a simulated one."""
-        types: dict[tuple[str, str | None, str], set[str]] = {}
+        types: dict[tuple[str, str | None, str, bool], set[str]] = {}
         for r in rules:
-            types.setdefault((r["source"], r["zone"], r["type"].split(".")[0]), set()).add(r["type"])
+            # nor one for a line with one for a zone: they may have one name
+            types.setdefault((r["source"], r["zone"], r["type"].split(".")[0], r["type"] in CROSSED), set()).add(
+                r["type"])
         return [Scope(tuple(sorted(those)), others=others, zone=zone,
                       synthetic={"all": None, "real": False, "simulated": True}[source],
                       viewer_zones=None if zones is None else tuple(sorted(zones)), hours=hours)
-                for (source, zone, _), those in types.items()]
+                for (source, zone, *_), those in types.items()]
 
     def cameras_now(self, now: datetime, *scopes: Scope) -> str | None:
         """Whether the cameras of all of these are watched now: watched, not_watched or unknown."""

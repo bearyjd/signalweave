@@ -75,6 +75,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/nodes/restore"): "admin",
     ("GET", "/api/commands"): "operator",
     ("GET", "/api/zones"): "operator",
+    ("GET", "/api/lines"): "operator",
     ("GET", "/api/zones/presets"): "operator",
     ("GET", "/api/walktests"): "operator",
     ("POST", "/api/walktests"): "admin",
@@ -333,22 +334,22 @@ def test_unreadable_bodies_are_refused_not_crashed(app):
 
 def test_a_viewer_never_gets_what_operators_only_may_see(app):
     v, o = client(app, "viewer"), client(app, "operator")
-    for t in ("presence.enrolled_device", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
-              "node.status"):
+    for t in ("presence.enrolled_device", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option",
+              "node.command", "node.status"):
         assert v.get(f"/api/events?type={t}&limit=50").json() == [], t
         assert v.get(f"/api/events?prefix={t.split('.')[0]}&limit=1000").status_code == 200
     for e in v.get("/api/events?limit=1000").json():
-        assert not e["event_type"].startswith(("presence.", "sensor.zones", "sensor.adapter", "sensor.option",
-                                               "node.command", "node.status")), e["event_type"]
+        assert not e["event_type"].startswith(("presence.", "sensor.zones", "sensor.lines", "sensor.adapter",
+                                               "sensor.option", "node.command", "node.status")), e["event_type"]
         assert "lat" not in e["metadata"] and "lon" not in e["metadata"]
     day = f"day={START:%Y-%m-%d}"
-    for t in ("presence.enrolled_device", "sensor.zones", "sensor.adapter", "sensor.option", "node.command",
-              "node.status"):
+    for t in ("presence.enrolled_device", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option",
+              "node.command", "node.status"):
         got = v.get(f"/api/history?{day}&type={t}").json()
         assert (got["events"], got["total"], got["more"]) == ([], 0, False), t
     assert o.get(f"/api/history?{day}&type=sensor.adapter").json()["total"] > 0
     offered = [t["name"] for t in v.get(f"/api/history/choices?{day}").json()["types"]]
-    hidden = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "node.")
+    hidden = ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option", "node.")
     assert offered and not any(t.startswith(hidden) for t in offered)
     kinds = {e["event_type"] for e in o.get("/api/events?limit=1000").json()}
     assert "sensor.adapter" in kinds or "sensor.zones" in kinds  # the fixture has them: the filter is not vacuous

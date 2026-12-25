@@ -237,6 +237,26 @@ def visits_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc,
     return c
 
 
+CROSSERS = ("person", "vehicle", "animal")
+
+
+def crossing_of(event_type: str) -> tuple[str, str] | None:
+    """(what, "in" or "out") of a passage at a line (ADR-0038); None for any other type."""
+    family, _, rest = event_type.partition(".")
+    kind, _, way = rest.partition(".crossed_")
+    return (kind, way) if family == "vision" and kind in CROSSERS and way in ("in", "out") else None
+
+
+def crossings_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc) -> Counter[tuple[str, str, str, str]]:
+    """Passages by (local day, line, kind, "in" or "out"). Each one counts: nothing tells that two were of the same
+    visit. In minus out is not the number inside, because every passage that was missed stays in that sum."""
+    c: Counter[tuple[str, str, str, str]] = Counter()
+    for e in events:
+        if e.get("zone") and (what := crossing_of(e["event_type"])):
+            c[local_time(e, tz).date().isoformat(), e["zone"], *what] += 1
+    return c
+
+
 def _missing_hours(first: date, last: date, tz: tzinfo) -> dict[str, set[int]]:
     """Local hours that do not exist (spring forward), per day; only days whose UTC offset changes are examined."""
     out: dict[str, set[int]] = {}
