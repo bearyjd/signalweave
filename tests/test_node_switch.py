@@ -183,7 +183,8 @@ class Machine:
         assert (pi.selected(self.root, "previous"), pi.selected(self.root, "staged")) == (
             (OLD, None) if state == "done" else (None, NEW))
         assert self.spool("SELECT COUNT(*) FROM spool")[0][0] >= events
-        assert (self.root / "edge.toml").read_text() == "# mine\n" and "settings" not in pi.journal(self.root)
+        assert (self.root / "edge.toml").read_text() == "# mine\n"
+        assert not {"settings", "seen"} & set(pi.journal(self.root))
         state = json.loads((self.root / "remote.json").read_text())
         assert state == {"last_seq": 7, "adapters": {"porch-cam": False}, "options": {"porch-gps": CHOICE}}
 
@@ -440,35 +441,89 @@ def test_a_version_that_would_not_start_is_refused_without_repeating_a_password(
     assert "would not start" in said and "hunter2" not in said
 
 
-def test_settings_that_are_found_again_do_not_make_an_old_command_count_as_new(root):
-    before = json.dumps({"last_seq": 7, "adapters": {"porch-gps": False}, "done": [6, 7], "known_from": 6})
+ASKED_AT = 1_800_000_000  # the number of a command is the second it was made in
+
+
+def test_settings_that_are_gone_after_a_trial_come_back_as_they_were_seen_last(root, monkeypatch):
+    """Commands reach the node during the trial, and the server has confirmed the answers: the queue is empty."""
+    m = Machine(root, monkeypatch, **{NEW: "silent"})
+    first = {"last_seq": ASKED_AT, "last_result": "applied", "adapters": {"porch-gps": True}, "done": [ASKED_AT],
+             "known_from": ASKED_AT, "options": {"porch-gps": CHOICE}}
+    (root / "remote.json").write_text(json.dumps(first))
+    real, looks = pi.look, []
+
+    def look(service):
+        looks.append(1)
+        if len(looks) == 1 and m.starts == [NEW]:
+            state = RemoteState(str(root / "remote.json"))
+            state.adapters["porch-gps"] = False
+            state.answered(ASKED_AT + 60, "applied", None)
+            state.answered(ASKED_AT + 90, "rejected", "expired")
+            state.save()
+        elif len(looks) == 9:
+            looks[0] = "seen" in pi.journal(root)  # another run of the second unit can need it
+            (root / "remote.json").unlink()
+        return real(service)
+    monkeypatch.setattr(pi, "look", look)
+    m.ask(seq=ASKED_AT)
+    m.go()
+    assert m.ended() == ("went_back", "not_delivered") and "seen" not in pi.journal(root)
+    state = RemoteState(str(root / "remote.json"))
+    assert (state.last_seq, state.last_result, state.last_reason) == (ASKED_AT + 90, "rejected", "expired")
+    assert state.adapters == {"porch-gps": False} and state.done == [ASKED_AT, ASKED_AT + 60]
+    assert state.options == {"porch-gps": CHOICE} and looks[0] is True
+
+
+@pytest.mark.parametrize("last_seq, wanted", [
+    (ASKED_AT + 90, ASKED_AT + 90), (ASKED_AT + 86400, ASKED_AT + 86400), (ASKED_AT + 86401, ASKED_AT),
+    (2**62, ASKED_AT), (ASKED_AT - 1, ASKED_AT), ("9", ASKED_AT), (None, ASKED_AT), (True, ASKED_AT),
+    (-5, ASKED_AT), (1e300, ASKED_AT)])
+def test_a_number_that_the_server_cannot_have_given_is_not_remembered(root, monkeypatch, last_seq, wanted):
+    Machine(root, monkeypatch)
+    before = {"last_seq": ASKED_AT, "last_result": "applied", "done": [ASKED_AT], "adapters": {}}
+    now = {"last_seq": last_seq, "last_result": "rejected", "done": [last_seq], "known_from": 2**62,
+           "adapters": {"porch-gps": False}}
+    s = {"from": OLD, "to": NEW, "seq": ASKED_AT, "state": "trying", "settings": json.dumps(before)}
+    (root / "remote.json").write_text(json.dumps(now))
+    pi.watch_settings(root, s)
+    got = json.loads(s["seen"])
+    assert got == (now if wanted == last_seq else {**before, "adapters": {"porch-gps": False}})
+    # it only goes up, also from one look to the next
+    (root / "remote.json").write_text(json.dumps({**now, "last_seq": ASKED_AT, "adapters": {}}))
+    pi.watch_settings(root, s)
+    assert json.loads(s["seen"])["last_seq"] == wanted and json.loads(s["seen"])["adapters"] == {}
+
+
+def test_what_is_remembered_of_the_settings_during_a_trial(root, monkeypatch):
+    m = Machine(root, monkeypatch)
+    notes, real = [], pi.note
+    monkeypatch.setattr(pi, "note", lambda root, s, **k: notes.append(k) or real(root, s, **k))
+    text = (root / "remote.json").read_text()
+    s = {"from": OLD, "to": NEW, "seq": 8, "state": "trying", "settings": text}
+    pi.watch_settings(root, s)
+    assert not notes  # nothing new, nothing written
+    for odd in ("damaged", "[]", ""):
+        (root / "remote.json").write_text(odd)
+        pi.watch_settings(root, s)
     (root / "remote.json").unlink()
-    (root / "spool.db").unlink()
-
-    def result(kind, said):
-        return make_event(sensor_id="porch-supervisor", node_id="porch", event_type=kind, when=T0, adapter="a",
-                          synthetic=True, event_id=f"e-{len(said)}-{said.get('seq')}", metadata=said)
-
-    def again(*answers, text=before):
-        (root / "spool.db").unlink(missing_ok=True)
-        spool = Spool(str(root / "spool.db"))
-        for kind, said in answers:
-            spool.enqueue(result(kind, said))
-        spool.db.close()
-        (root / "remote.json").write_bytes(pi.settings_before(root, text))
-        state = RemoteState(str(root / "remote.json"))
-        (root / "remote.json").unlink()
-        assert state.adapters == {"porch-gps": False}
-        return state.last_seq, state.last_result, state.last_reason, state.done, state.known_from
-
-    def said(seq, result="applied", reason=None):
-        return "node.command", {"seq": seq, "result": result, "reason": reason}
-    old = (7, "applied", None, [6, 7], 6)
-    assert again() == again(said(5)) == again(said(7)) == again(("sensor.health", {"state": "ok"})) == old
-    assert again(said(8), said(9, "rejected", "expired")) == (9, "rejected", "expired", [], 10)
-    assert again(said(8), text=before.replace("7,", '"7",', 1))[0] == 8  # that is no number, so it counts as none
-    (root / "spool.db").write_bytes(b"damaged" * 99)
-    assert pi.settings_before(root, before) == before.encode()
+    pi.watch_settings(root, s)
+    assert not notes and pi.settings_before(root, text) == json.dumps(json.loads(text), sort_keys=True).encode()
+    # there were none before, and the new version got the first ones
+    first = {"last_seq": 9, "adapters": {"porch-gps": False}}
+    (root / "remote.json").write_text(json.dumps(first))
+    s["settings"] = None
+    pi.watch_settings(root, s)
+    pi.watch_settings(root, s)
+    assert len(notes) == 1 and pi.settings_before(root, None, s["seen"]) is None
+    (root / "remote.json").unlink()
+    assert json.loads(pi.settings_before(root, None, s["seen"])) == first
+    assert pi.settings_before(root, None) is None
+    # a journal without a number, and a disk that takes nothing: this process remembers it anyway
+    s = {"from": OLD, "to": NEW, "state": "trying", "settings": text}
+    (root / "remote.json").write_text(json.dumps(first))
+    disk(monkeypatch, root, "full")
+    pi.watch_settings(root, s)
+    assert json.loads(s["seen"])["adapters"] == {"porch-gps": False} and m.running == OLD
 
 
 @pytest.mark.parametrize("text", [

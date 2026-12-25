@@ -24,7 +24,7 @@ def installer(tmp_path, monkeypatch):
     calls = []
     home = tmp_path / ".local/share/signalweave/sample"
 
-    def systemctl(*args):
+    def systemctl(*args, timeout=60):
         calls.append(args)
         if args[0] in ("restart", "start", "enable") and (home / "current").exists():
             pi.replace(home / pi.STARTED, pi.fingerprint(home).encode())  # as `run` does
@@ -309,7 +309,7 @@ def test_remove_keeps_unconfirmed_events_unless_told(installer):
         db.execute("UPDATE spool SET sent=1")
     db.close()
     stop = pi.systemctl
-    pi.systemctl = lambda *a: (stop(*a), queue(root, 0) if a[0] == "stop" else None)  # its last event
+    pi.systemctl = lambda *a, **k: (stop(*a), queue(root, 0) if a[0] == "stop" else None)  # its last event
     calls.append("runs")
     with pytest.raises(pi.Undelivered, match="1 events"):
         pi.install(args)
@@ -598,7 +598,7 @@ def test_remove_lets_a_node_send_what_it_told_while_it_stopped(installer, stops)
     queue(root, 1)
     args.action, real, told = "remove", pi.systemctl, []
 
-    def systemctl(*a):
+    def systemctl(*a, **k):
         real(*a)
         if a[0] == "stop" and len(told) < stops:
             told.append(1)
@@ -621,6 +621,55 @@ def test_remove_lets_a_node_send_what_it_told_while_it_stopped(installer, stops)
         pi.install(args)
         assert not root.exists() and [c[0] for c in calls if c[0] in ("stop", "start")] == ["stop", "start"] * stops + [
             "stop"]
+
+
+@pytest.mark.parametrize("discard", [False, True])
+@pytest.mark.parametrize("cut", ["slow", "ctrl-c", "closed", "disable"])
+def test_a_node_that_could_not_be_removed_runs_again(installer, monkeypatch, cut, discard):
+    import signal
+    pi, args, root, calls = installer
+    active(pi, args)
+    queue(root, 1)
+    pi.switch_unit_path("sample").write_text(pi.switch_unit("sample"))
+    args.action, args.discard, real, limits = "remove", discard, pi.systemctl, []
+    monkeypatch.setattr(pi, "quiet", lambda *a, **k: (0, "active"))
+
+    def systemctl(*a, timeout=60):
+        real(*a)
+        if a[0] == "stop":
+            limits.append(timeout)
+            if cut == "slow":
+                raise subprocess.TimeoutExpired("systemctl", timeout)
+            if cut != "disable":
+                signal.raise_signal(signal.SIGINT if cut == "ctrl-c" else signal.SIGHUP)
+        if a[0] == "disable":
+            raise subprocess.CalledProcessError(1, "systemctl")
+    monkeypatch.setattr(pi, "systemctl", systemctl)
+    before = signal.getsignal(signal.SIGINT)
+    calls.clear()
+    with pytest.raises(pi.Stopped if cut in ("ctrl-c", "closed") else subprocess.SubprocessError):
+        pi.install(args)
+    assert calls[-1] == ("--no-block", "start", "signalweave-edge-sample.service") and root.is_dir()
+    assert limits == [pi.STOP_S] and pi.STOP_S > 90 and signal.getsignal(signal.SIGINT) is before
+
+
+def test_a_node_that_was_stopped_is_not_started_by_a_removal_that_failed(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    queue(root, 1)
+    args.action = "remove"
+    monkeypatch.setattr(pi, "quiet", lambda *a, **k: (3, "inactive"))
+    real = pi.systemctl
+
+    def systemctl(*a, timeout=60):
+        real(*a)
+        if a[0] == "stop":
+            raise subprocess.TimeoutExpired("systemctl", timeout)
+    monkeypatch.setattr(pi, "systemctl", systemctl)
+    calls.clear()
+    with pytest.raises(subprocess.TimeoutExpired):
+        pi.install(args)
+    assert [c[0] for c in calls] == ["stop"] and root.is_dir()
 
 
 def test_remove_does_not_start_a_node_in_vain(installer):
@@ -656,7 +705,7 @@ def test_a_queue_that_a_start_sets_aside_is_not_removed(installer):
     calls.clear()  # it is stopped
     real = pi.systemctl
 
-    def systemctl(*a):
+    def systemctl(*a, **k):
         real(*a)
         if a[0] == "start" and not (root / "spool.db.damaged-1").exists():
             (root / "spool.db").rename(root / "spool.db.damaged-1")

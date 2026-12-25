@@ -1980,8 +1980,10 @@ is out of reach for the dashboard, so the change has to undo itself.
    If a check fails, the old one stays or comes back. The installer that carries it out is checked before the node says "applied", and a switch that has not begun after five
    minutes is given up. Until then the node asks systemd for the second unit once a minute: one refusal can be a busy moment.
 8. *Settings.* `edge.toml` is not touched. If the new version did not work, a prepared choice that fell back in the crash is on trial again. Nothing else in `remote.json` is put
-   back, so a sensor that was switched off meanwhile stays off. If that file is gone, the one from before the trial comes back, with the number of the last command that the node has answered
-   since: what was sent before it is not accepted again. The record of crashes is cleared at each change, or the node would wait up to
+   back, so a sensor that was switched off meanwhile stays off. If that file is gone, it comes back as it was seen last: it is read every two seconds during the trial. So what was switched off since stays
+   off, and a command that was answered since is not accepted again (one from the last two seconds could be). The number of the last command is believed only up to a day after the
+   switch was asked for, because a command lives no longer: a number that a broken version made up would have the node refuse every new one. In a file that is still there nothing is
+   corrected. The record of crashes is cleared at each change, or the node would wait up to
    five minutes before it starts the other version.
 9. *In the API*: admins only, the password again (and a code, with a second step: ADR-0034), audited, and only what the node has reported. Shut to API tokens (ADR-0033). A switch that waits is dropped when an "off" goes ahead of
    it, and is not sent again by itself. "Applied" means that it has begun; how it ended is in the node's next report.

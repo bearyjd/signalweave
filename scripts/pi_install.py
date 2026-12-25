@@ -67,6 +67,7 @@ STEADY_S = 30  # how long the same process has to go on running after that
 KNOWN_S = 60  # how long it may take until it is clear which version a process is
 TRIES = 2  # so often a switch is begun: after the second interruption the old version comes back
 SIGNALS = ("SIGTERM", "SIGINT", "SIGHUP")  # systemd counts an end by one of these as clean, and starts nothing again
+DAY_S = 86400  # no command from the server is valid for longer, and its number is the second it was made in
 STOP_S = 150  # systemd waits 90 seconds for a program to stop before it kills it
 UNFINISHED = ("asked", "trying", "delivered", "returning")
 MOVED = ("refusing to redirect an enrolled node: it was installed for another server address or port. If the same "
@@ -564,6 +565,7 @@ def note(root, s, **changes):
     s.update(changes)
     if s["state"] not in UNFINISHED:
         s.pop("settings", None)
+        s.pop("seen", None)
     replace(root / SWITCH, json.dumps(s).encode())
 
 
@@ -656,34 +658,37 @@ def remote_state(root):
     return None
 
 
-def found_again(root, before):
-    """The settings from before the trial, when the file is gone. What the new version answered since counts as
-    answered, or a command from then could be sent to the node once more."""
-    with contextlib.suppress(ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):
-        with contextlib.closing(sqlite3.connect(f"{(root / 'spool.db').as_uri()}?mode=ro", uri=True, timeout=10)) as db:
-            row = db.execute("SELECT payload FROM spool WHERE payload LIKE '%\"node.command\"%' "
-                             "ORDER BY seq DESC LIMIT 1").fetchone()
-        state, told = json.loads(before), json.loads(row[0])["metadata"]
-        last = state.get("last_seq")
-        if told["seq"] > (last if isinstance(last, int) else 0):
-            # which others were carried out is not known: core may not send one of them again under a new number
-            state.update(last_seq=told["seq"], last_result=told["result"], last_reason=told["reason"], done=[],
-                         known_from=told["seq"] + 1)
-            return json.dumps(state, sort_keys=True).encode()
-    return before.encode()
+def number(saved):
+    """As the node reads the number of a command (remote.py): what is none counts as zero."""
+    return saved if type(saved) is int else 0
 
 
-def settings_before(root, before):
+def watch_settings(root, s):
+    """Remember the settings while a version is tried. If the file is gone afterwards, what was switched off since stays
+    off, and what was answered since is not accepted again. The number of the last command only goes up, and at most to
+    what the server can have given in the day after this switch was asked for (a command lives no longer): one that a
+    broken version made up would have the node refuse each new command."""
+    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):
+        now, was = json.loads(remote_state(root)), json.loads(s.get("seen") or s["settings"] or "{}")
+        if not number(was.get("last_seq")) <= number(now.get("last_seq")) <= number(s.get("seq")) + DAY_S:
+            for key in ("last_seq", "last_result", "last_reason", "done", "known_from"):
+                now.pop(key, None)
+                if key in was:
+                    now[key] = was[key]
+        if now != was:
+            note(root, s, seen=json.dumps(now, sort_keys=True))
+
+
+def settings_before(root, before, seen=None):
     """The settings without what the version that did not work changed by itself: a choice that it gave up after a crash
     is on trial again, if it is still the same. Nothing else is touched, whoever changed it and however: a sensor that
-    is switched off now stays off. None if there is nothing to undo, or if the file cannot be read, because the node
-    then leaves its real sensors off."""
-    if before is None:
+    is switched off now stays off. If the file is gone, they are those that were `seen` last. None if there is nothing
+    to undo, or if the file cannot be read, because the node then leaves its real sensors off."""
+    gone = not os.path.lexists(root / "remote.json")  # with it every "off" would be lost
+    if gone and (not (seen or before) or os.path.lexists(root / "remote.json.unreadable")):
         return None
-    if not os.path.lexists(root / "remote.json"):  # with it every "off" would be lost
-        return None if os.path.lexists(root / "remote.json.unreadable") else found_again(root, before)
-    was, now, changed = json.loads(before), json.loads(remote_state(root) or "{}"), False
-    kept = was.get("options")
+    was, now = json.loads(before or "{}"), json.loads(seen or before if gone else remote_state(root) or "{}")
+    kept, changed = was.get("options"), gone
     for sensor, choice in now["options"].items() if isinstance(now.get("options"), dict) else ():
         with contextlib.suppress(AttributeError, KeyError, TypeError):
             old = kept[sensor]
@@ -695,15 +700,15 @@ def settings_before(root, before):
     return json.dumps(now, sort_keys=True).encode() if changed else None
 
 
-def undo_settings(root, before):
-    if (settings := settings_before(root, before)) is not None:
+def undo_settings(root, s):
+    if (settings := settings_before(root, s.get("settings"), s.get("seen"))) is not None:
         replace(root / "remote.json", settings)
 
 
-def to_undo(root, before):
+def to_undo(root, s):
     """Whether something has to be put back and can be: a node is not stopped for what a full disk refuses then."""
     with contextlib.suppress(Exception):
-        if (settings := settings_before(root, before)) is not None:
+        if (settings := settings_before(root, s.get("settings"), s.get("seen"))) is not None:
             replace(root / "remote.json.room", settings)
             (root / "remote.json.room").unlink()
             return True
@@ -728,6 +733,7 @@ def try_version(root, service, s):
     systemctl("start", service)
     due, first, since = time.monotonic() + SWITCH_S, None, None
     while True:
+        watch_settings(root, s)
         seen = look(service)
         state, start, version = seen
         if state not in ("active", ""):  # systemd waits five seconds before it starts it again
@@ -793,10 +799,10 @@ def go_back(root, service, s, why, tried=False):
     if selected(root, "current") != s["from"]:
         point(root, "current", s["from"])
     # after a power cut it runs already, perhaps with what the new one made of the settings
-    if tried or known(service)[::2] != ("active", s["from"]) or to_undo(root, s.get("settings")):
+    if tried or known(service)[::2] != ("active", s["from"]) or to_undo(root, s):
         with contextlib.suppress(OSError, subprocess.SubprocessError):  # if it does not stop, the look below says so
             systemctl("stop", service, timeout=STOP_S)
-        for step in (lambda: undo_settings(root, s.get("settings")), lambda: forget_crashes(root)):
+        for step in (lambda: undo_settings(root, s), lambda: forget_crashes(root)):
             try:
                 step()
             except Exception as exc:  # noqa: BLE001 - whatever is wrong with a file, the node has to run
@@ -864,15 +870,15 @@ def hand_over(root, service):
 
 
 @contextlib.contextmanager
-def finished(root, service):
-    """Whoever tells this process to end in here does not leave the node stopped."""
+def finished(otherwise):
+    """Whoever tells this process to end in here does not leave the node stopped: `otherwise` sees to it."""
     before = {}
     try:
         for name in SIGNALS:
             before[name] = signal.signal(getattr(signal, name), stop_now)
         yield
     except Stopped:
-        hand_over(root, service)
+        otherwise()
         raise
     finally:
         for name, handler in before.items():
@@ -917,7 +923,7 @@ def switch_version(root, service):
         (root / SWITCH).unlink()
         s = None
     if s:
-        with finished(root, service):
+        with finished(lambda: hand_over(root, service)):
             carry_out(root, service, s)
     return s
 
@@ -933,7 +939,7 @@ def settle(root, service):
         keep_version(root, s)
     else:
         # perhaps this command brings one that starts
-        with finished(root, service), contextlib.suppress(subprocess.SubprocessError):
+        with finished(lambda: hand_over(root, service)), contextlib.suppress(subprocess.SubprocessError):
             go_back(root, service, s, s["reason"] or "interrupted")
 
 
@@ -1190,30 +1196,43 @@ def remove(root, service, path, discard):
         if path.exists():
             with contextlib.suppress(subprocess.CalledProcessError):
                 systemctl("start", service)
-    if not discard and not ran and not damaged() and left():
-        start()
-    for patience in () if discard else (5, 15, 15):  # a sensor may have something to tell each time the node stops
-        for _ in range(patience):  # and a running node often has an event or two on their way
-            if not left():
-                break
-            time.sleep(2)
-        why = left()
-        if why or not path.exists():
-            break
-        systemctl("stop", service)  # only now nothing can be added any more
-        why = left()
-        if why and (ran or not damaged()):
-            start()
-        if not why or damaged():
-            break
-    if not discard and why:
-        raise Undelivered(f"{why}. Bring the server back and try again (if it is there, in a minute), "
-                          "or add --discard to delete them")
-    second = switch_unit_path(root.name)
-    if second.exists():
-        systemctl("disable", "--now", second.name)
-        second.unlink()
-        systemctl("daemon-reload")
+    def again():
+        """It is not removed after all. Not waited for: it may still be stopping."""
+        if path.exists() and (ran or left()):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                systemctl("--no-block", "start", service)
+
+    why, second = "", switch_unit_path(root.name)
+    with finished(again):
+        try:
+            if not discard and not ran and not damaged() and left():
+                start()
+            for patience in () if discard else (5, 15, 15):  # a sensor may have something to tell at each stop
+                for _ in range(patience):  # and a running node often has an event or two on their way
+                    if not left():
+                        break
+                    time.sleep(2)
+                why = left()
+                if why or not path.exists():
+                    break
+                systemctl("stop", service, timeout=STOP_S)  # only now nothing can be added any more
+                why = left()
+                if why and (ran or not damaged()):
+                    start()
+                if not why or damaged():
+                    break
+            if why:
+                raise Undelivered(f"{why}. Bring the server back and try again (if it is there, in a minute), "
+                                  "or add --discard to delete them")
+            if discard and path.exists():
+                systemctl("stop", service, timeout=STOP_S)
+            if second.exists():
+                systemctl("disable", "--now", second.name)
+                second.unlink()
+                systemctl("daemon-reload")
+        except (OSError, subprocess.SubprocessError):
+            again()
+            raise
     if path.exists():
         systemctl("disable", "--now", service)
         path.unlink()
@@ -1531,7 +1550,7 @@ def main():
     except KeyboardInterrupt:
         return 130
     except Stopped:
-        print("Told to stop. The node goes on with the version that worked.", file=sys.stderr)
+        print("Told to stop before it was done. The node goes on as before.", file=sys.stderr)
     except BlockingIOError:
         switching = unfinished(Path.home() / ".local/share/signalweave" / args.node)
         print("The node is switching to another version, as asked in the dashboard. Try again in about six minutes; "
