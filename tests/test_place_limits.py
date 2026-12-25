@@ -553,6 +553,21 @@ def test_a_sensor_that_never_described_itself_makes_the_list_uncertain(tmp_path,
     assert [(len(a["sensors"]), a["unknown_s"]) for a in got[:4]] == [(2, 271 * 60)] * 2 + [(1, 271 * 60), (1, 0)]
 
 
+@pytest.mark.parametrize("own, kind", [
+    ([], "unknown"), (["contact.state"], "other"), (["vision.vehicle.entered"], "camera")])
+def test_an_ordinary_viewer_does_not_learn_the_kind_from_a_hidden_zone(site, own, kind):
+    """Of a sensor that never described itself: what it sent in a zone that viewers are not shown is left out."""
+    said = {"contact.state": {"name": "door", "open": True}, "vision.vehicle.entered": {"track_id": "t1"}}
+    site.ok(9, sensor="eye")
+    for what, more in said.items():
+        site.store(what, 5, sensor="eye", zone="zz-Yard", **more)
+    for what in own:
+        site.store(what, 4, sensor="eye", zone="Gate", **said[what])
+    shown = frozenset({("pi", "eye", "Gate")})
+    assert cameras.kind(site.core, "pi", "eye", False, *_in_zones(shown)) == kind
+    assert cameras.kind(site.core, "pi", "eye", False) == "camera"
+
+
 def described_late(s):
     """A camera that said what it is only 200 minutes ago."""
     for m in range(400, -1, -5):
