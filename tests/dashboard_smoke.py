@@ -1773,7 +1773,7 @@ LINE_WORDS = """({kind, count, editing}) => {
   };
   const kept = [mapLines, zoneDraft, mapZones, mapCamera], bad = {};
   mapCamera = "n/s";
-  const seen = { lines: 0, told: 0, out: 0, names: 0, whole: 0 };  // told: with its arrow and its "in"
+  const seen = { lines: 0, told: 0, out: 0, names: 0, whole: 0, zones: 0 };  // told: with its arrow and its "in"
   const fault = (what, say) => { bad[what] = [(bad[what]?.[0] ?? 0) + 1, bad[what]?.[1] ?? say]; };
   const shown = (n) => n.getAttribute("visibility") !== "hidden" && n.textContent;
   const box = (n) => { const b = n.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height]; };
@@ -1787,7 +1787,7 @@ LINE_WORDS = """({kind, count, editing}) => {
   for (let n = 0; n < count; n++) {
     const lines = sets[kind]().map((points, i) => ({ node_id: "n", sensor_id: "s",
       line: names[(n + i) % names.length], points, ...(n % 7 ? {} : { uncertain: true }) }));
-    const zones = n % 3 ? [] : [{ zone: pick(names), polygon: zone() }];
+    const zones = n % 3 ? [] : [{ node_id: "n", sensor_id: "s", zone: pick(names), polygon: zone() }];
     if (editing) zoneDraft = { node: "n", sensor: "s", points: [], zones, lines, others: [], can: "yes" };
     else { [mapLines, mapZones] = [lines, zones]; drawMap(); }
     if (editing) drawZones();
@@ -1798,6 +1798,8 @@ LINE_WORDS = """({kind, count, editing}) => {
       const [a, b, c, d] = box(t), down = new DOMMatrix(getComputedStyle(t).transform).f;
       return [a, b + down, c, d + down];
     });
+    seen.zones += label.length;
+    if (s.querySelectorAll("svg > text").length !== zones.length) fault("a zone without a label", say);
     const ends = lines.map((l) => l.points.map(([x, y]) => [x * 640, y * 360]));
     const arrows = [...s.querySelectorAll(".arrow")].map((a) => {  // as points along it; the second place is its head
       if (!a.getAttribute("d")) return null;
@@ -1860,8 +1862,8 @@ def line_words(page, tab) -> None:
             for editing, count in ((False, 1000), (True, 150)):
                 got = page.evaluate(LINE_WORDS, {"kind": kind, "count": count, "editing": editing})
                 seen, where = got["seen"], "in the editor" if editing else "on the map"
-                check(f"line words: {kind}, {width} px, {where}: nothing says what is not so", not got["bad"],
-                      got["bad"] or seen)
+                check(f"line words: {kind}, {width} px, {where}: nothing says what is not so",
+                      not got["bad"] and seen["zones"] > 0, got["bad"] or seen)
                 check(f"line words: {kind}, {width} px, {where}: most have their arrow",
                       seen["told"] >= share * seen["lines"], seen)
     # what was drawn while the map was not shown, or had another width, is laid out anew, and not drawn anew

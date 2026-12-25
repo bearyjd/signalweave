@@ -234,7 +234,7 @@ function drawZones() {
   const held = document.activeElement?.closest?.(".lineend")?.dataset.end;
   $("#zonecard").hidden = !camera;
   $("#zonesnone").hidden = zones.length > 0;
-  $("#zonesnone").textContent = zoneDraft ? "No zones are drawn yet." : "This camera reports no zones now.";
+  $("#zonesnone").textContent = zoneDraft ? "No zones are drawn yet." : "No zones of this camera are known now.";
   const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
   const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: zoneDraft ? "group" : "img",
@@ -418,6 +418,7 @@ async function walkCall(path, node, sensor) {
 }
 $("#walkstart").onclick = () => {
   const [node, sensor] = $("#zonecam").value.split("/");
+  chooseCamera($("#zonecam").value); drawMap();
   walkCall("/api/walktests", node, sensor);
 };
 
@@ -439,13 +440,15 @@ function drawMap() {
   const shown = there ? mapCamera : cams.includes(before) ? before : cams[0] ?? "";
   if (pick.value !== shown) pick.value = shown;
   // the choice stays for when it is back; until then it is said, or another picture would be taken for that one
-  const gone = there || !mapCamera || !shown ? "" : `${mapCamera} reports no zones or lines now. This is ${shown}.`;
+  const gone = there || !mapCamera || !shown ? "" : `No zones or lines of ${mapCamera} are known now. This is ${shown}.`;
   if (said.textContent !== gone) said.textContent = gone;
   $("#zonecamrow").hidden = !admin && cams.length < 2 && !gone;
   $("#zonetools").hidden = !admin || !cams.length;
   drawZones();
 }
-$("#zonecam").onchange = () => { mapCamera = $("#zonecam").value; drawMap(); };
+// The latest thing that the person did decides: a choice, an editor that opened, a walk test.
+function chooseCamera(camera) { mapCamera = camera; mapGone = null; }
+$("#zonecam").onchange = () => { chooseCamera($("#zonecam").value); drawMap(); };
 
 // Real cameras that report no zone yet: known from the setup checklist, so only to an admin, who can draw the first one.
 const bareCameras = () => (setupList?.cameras || []).filter((c) => !c.zones).map((c) => `${c.node_id}/${c.sensor_id}`);
@@ -453,19 +456,20 @@ const bareCameras = () => (setupList?.cameras || []).filter((c) => !c.zones).map
 function closeDraft() { zoneDraft = null; zoneOpening++; resetExtras(); showDraft(); }
 let zonePresets = [], zoneOpening = 0;  // the closed list of ready-made shapes, from the server; Edit clicks and closings
 $("#zoneedit").onclick = () => {
-  const camera = $("#zonecam").value, [node, sensor] = camera.split("/"), n = ++zoneOpening;
+  const camera = $("#zonecam").value, [node, sensor] = camera.split("/"), n = ++zoneOpening, chosen = mapCamera;
   // what is drawn on and its stamps come in one answer, so that no change can lie between them
   Promise.all([api(`/api/zones/drawn?${new URLSearchParams({ node, sensor })}`), zonePresets.length ? zonePresets : api("/api/zones/presets"),
     api("/api/lines"), api("/api/lines/cameras")]).then(([now, presets, allLines, able]) => {
     if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
-    zonePresets = presets; fillPresets(); mapCamera = camera;
+    zonePresets = presets; fillPresets();
     const here = (l) => l.node_id === node && l.sensor_id === sensor, closed = whyClosed(now.unknown, camera);
-    if (closed) { $("#zonemsg").textContent = closed; drawMap(); return; }  // what is sent replaces every zone, so it must start from what is there
+    if (closed) { $("#zonemsg").textContent = closed; return; }  // what is sent replaces every zone, so it must start from what is there
     zoneDraft = { node, sensor, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
       lines: now.lines.map((l) => ({ line: l.name, points: l.points })), stamps: now.stamps,
       others: allLines.filter((l) => !here(l)).map((l) => l.line),
       can: now.stamps.lines ? "yes" : able.find((c) => here(c) && c.can !== "yes")?.can ?? "older" };
     zoneDraft.was = draftWas(zoneDraft);
+    if (mapCamera === chosen) chooseCamera(camera);  // else another one was chosen since: that is shown afterwards
     const pick = $("#zonecam");  // it may have left the list meanwhile
     if (![...pick.options].some((o) => o.value === camera)) pick.append(Object.assign(el("option", camera), { value: camera }));
     pick.value = camera; $("#zonecamsaid").textContent = "";
