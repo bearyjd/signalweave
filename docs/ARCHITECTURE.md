@@ -2226,8 +2226,8 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
 2. *The image id says what an image is.* `infrastructure/docker/broker-images.txt` has the broker's id beside the pinned digest, and CI asks for it. The server image has the id in
    `bundle.json` and says itself that it is of the bundle's version. `make` builds it anew from the files of the commit as git keeps them (`export`), not from the working tree, so that nothing that is
    hidden, ignored or changed there gets into it, and neither attributes nor filters of git count. It is not `git archive`, which obeys those. An image that has the name of this version already is not
-   used, because it can come from a working tree, and not replaced: the new one stays without a name on the maker's computer. podman's build cache can still supply a step, if the instruction and the
-   files copied are the same. That is what `make` does, not what a receiver can check: for whoever gets the bundle, that the image comes from that source is the word of its maker.
+   used, because it can come from a working tree, and not replaced: the new one stays without a name on the maker's computer. It is built without podman's
+   cache, which does not see with which options an earlier build ran a step (seen: files of a folder given with `-v`). That is what `make` does, not what a receiver can check: for whoever gets the bundle, that the image comes from that source is the word of its maker.
 3. *Archives without names.* A load with a name takes that name away from an image of the machine. So the images are saved without one, and each image gets its name only after its id was compared. podman
    never gets an archive of the bundle: it reads some of them in another way than Python does (four ways seen with podman 5.7.0, each of which moved a name), and a check of the file could only close
    the ways that are known. `copy_image` takes out what counts, the configuration (its hash is the id) and the layers (their hashes are in it), and writes a new archive with only these, plain headers

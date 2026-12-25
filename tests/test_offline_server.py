@@ -6,6 +6,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import tarfile
 import threading
@@ -73,8 +74,8 @@ case "$1 $2" in
   case "$*" in *.Id*) cat "$d/$f.id";; *) echo "[\\"$(cat "$d/version")\\"]";; esac;;
 "image exists")
   [ -e "$d/broker.here" ] || exit 1;;
-"build --iidfile")
-  echo STEP 1; : > "$d/server.here"; echo "$5" > "$d/version"; echo "sha256:$(cat "$d/server.id")" > "$3"
+"build --no-cache")
+  echo STEP 1; : > "$d/server.here"; echo "$6" > "$d/version"; echo "sha256:$(cat "$d/server.id")" > "$4"
   rm -rf "$d/context"; cp -a . "$d/context";;
 pull*) : > "$d/broker.here";;
 save*) for f in server broker; do [ "$(cat "$d/$f.id")" = "$last" ] && exec cat "$d/$f.tar"; done; exit 125;;
@@ -159,9 +160,9 @@ def test_a_server_bundle_needs_the_right_machine_and_all_history(maker, tmp_path
 @pytest.mark.parametrize(("change", "text"), [
     (lambda t: (t / "podman").write_text(PODMAN.replace("pull*)", "pull*) exit 1;; x)")), "could not be downloaded"),
     (lambda t: (t / "broker.id").write_text("e" * 64), "not the one whose id is in"),
-    (lambda t: (t / "podman").write_text(PODMAN.replace('"build --iidfile")', "build*) echo the reason; exit 1;; x)")),
+    (lambda t: (t / "podman").write_text(PODMAN.replace('"build --no-cache")', "build*) echo the reason; exit 1;; x)")),
      "could not be built:\nthe reason"),
-    (lambda t: (t / "podman").write_text(PODMAN.replace('echo "$5"', "echo SW_VERSION=1")), "carry the version"),
+    (lambda t: (t / "podman").write_text(PODMAN.replace('echo "$6"', "echo SW_VERSION=1")), "carry the version"),
     (lambda t: (t / "server.tar").write_bytes(archive(config("1.2-other"))), "not the image that"),
 ])
 def test_a_make_that_got_something_else_ends_without_a_bundle(maker, tmp_path, change, text):
@@ -302,6 +303,26 @@ def test_an_interrupt_ends_what_is_fed(tmp_path):
             time.sleep(0.05)
         else:
             pytest.fail(f"{name} still runs")
+
+
+@pytest.mark.parametrize("moment", ["start", "cancel"])
+def test_an_interrupt_beside_the_time_limit_ends_what_is_fed(monkeypatch, moment):
+    """Before the limit counts, and a second one after it was taken away."""
+    ran = []
+
+    class Popen(subprocess.Popen):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            ran.append(self)
+
+    def stop(self, really=threading.Timer.cancel):
+        really(self)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(si.subprocess, "Popen", Popen)
+    monkeypatch.setattr(threading.Timer, moment, stop)
+    with pytest.raises(KeyboardInterrupt):
+        si.Host().feed(["sleep", "20"], lambda f: (_ for _ in ()).throw(KeyboardInterrupt), timeout=1)
+    assert ran[0].wait(5) == -9
 
 
 @pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
@@ -700,7 +721,23 @@ def test_a_server_from_a_bundle_that_was_not_started_gets_no_command_that_downlo
     assert code == 0 and "SignalWeave is running" in text and "build" not in {a[-1] for a in h.argv}
     for key in ("SW_PULL", "SW_BROKER_IMAGE"):
         si.set_env_value(h.tmp / "signalweave.env", key, None)
-    assert "compose command in docs/DEPLOYMENT.md" in init(h, "--no-start")[1]
+    code, text = init(h, "--no-start")  # the command in the guide builds nothing, so it is no way to a first start
+    assert code == 0 and "run this again without --no-start: that also makes" in text and "compose command" not in text
+
+
+def test_the_settings_file_of_a_server_from_a_bundle_is_not_deleted_into_a_download(new):
+    """The file is all that says so. Without it, and without --bundle, the next run would build."""
+    h, bundle = new
+    assert init(h, "--bundle", bundle.path, "--no-start", "--api-port", "9443")[0] == 0
+    code, text = init(h, "--no-start")
+    assert code == 0 and "differs" in text and "run this again with --bundle and the same bundle" in text
+    (h.tmp / "signalweave.env").unlink()
+    h.argv.clear()
+    assert init(h, "--bundle", bundle.path)[0] == 0 and "build" not in {a[-1] for a in h.argv}
+    assert settings(h)["SW_PULL"] == "never" and "SW_API_PORT" not in {k for k, v in settings(h).items() if v == "9443"}
+    for key in ("SW_PULL", "SW_BROKER_IMAGE"):
+        si.set_env_value(h.tmp / "signalweave.env", key, None)
+    assert "it was kept. Delete it to have it rewritten.)" in init(h, "--no-start", "--api-port", "9443")[1]
 
 
 def test_the_guide_restarts_a_server_without_a_build():

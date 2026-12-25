@@ -340,24 +340,31 @@ class Host:
     def feed(self, cmd: list[str], write, timeout: float = 1800) -> tuple[int, str] | None:
         """Run a command as `run` does, with what `write` puts into its standard input. It does not outlive this: podman
         runs itself a second time, so its whole process group, which is made here, is ended."""
+        process = late = None
+
         def end() -> None:
-            if process.poll() is None:
+            if process and process.poll() is None:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
         try:
-            with (tempfile.TemporaryFile() as said,  # a pipe that nobody reads yet would stop it
-                  subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=said, stderr=subprocess.STDOUT,
-                                   env=command_env(None), start_new_session=True) as process):
-                late = threading.Timer(timeout, end)
-                late.start()
+            with tempfile.TemporaryFile() as said:  # a pipe that nobody reads yet would stop it
                 try:
+                    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=said, stderr=subprocess.STDOUT,
+                                               env=command_env(None), start_new_session=True)
+                    late = threading.Timer(timeout, end)
+                    late.start()
                     with contextlib.suppress(BrokenPipeError):  # it ended early, and says why
                         write(process.stdin)
                         process.stdin.close()
                     process.wait()
                 finally:
-                    late.cancel()
-                    end()
+                    end()  # first: a second interrupt may come at any moment
+                    if late:
+                        late.cancel()
+                    if process:
+                        with contextlib.suppress(BrokenPipeError):
+                            process.stdin.close()
+                        process.wait()
                 said.seek(0)
                 return process.returncode, said.read().decode(errors="replace")
         except OSError:
@@ -1509,7 +1516,11 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         set_env_values(cfg.env_path, cfg.pins)
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
-        out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
+        # without the file nothing says any more that this server came from a bundle and downloads nothing
+        again = ("To have it rewritten, delete it and run this again with --bundle and the same bundle: without "
+                 "--bundle the next run would download" if read_env(cfg.env_path).get(PULL_KEY) == "never"
+                 else "Delete it to have it rewritten")
+        out.write(f"  (the file differs from what this run would write; it was kept. {again}.)\n")
     # From here on this counts, and it is not read again: compose gets these values, also from a person who starts it by
     # hand. A second line behind the lock: somebody can have edited the file meanwhile.
     env = read_env(cfg.env_path)
@@ -1526,12 +1537,9 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if cfg.retention and (not start or not eng):
         out.write("  retention days:           not applied (the stack is not started); run this again once it runs\n")
     if not start or not eng:
-        out.write("\nNot started (--no-start). " + (
-            "To start it, run this again without --no-start: that downloads nothing, and makes the first admin "
-            "account.\n"
-            if env.get(PULL_KEY) == "never" else
-            "Start it with the compose command in docs/DEPLOYMENT.md, then run this again to make the first admin "
-            "account.\n"))
+        out.write("\nNot started (--no-start). To start it, run this again without --no-start: that "
+                  + ("downloads nothing, and" if env.get(PULL_KEY) == "never" else "also")
+                  + " makes the first admin account.\n")
         return 0
 
     image = image_of(env)

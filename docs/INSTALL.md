@@ -539,6 +539,8 @@ python3 scripts/offline_bundle.py make
 ```
 
 It also builds the server's image from the committed files, downloads the broker's, and adds the source with its history. It is then about 155 MB, and has what the Pis need too.
+If you stop it while it builds, podman keeps its working containers (`podman ps -a --external` lists them) and a folder `buildah*` in `/var/tmp`. When no build
+runs, `podman unshare rm -rf` with the path of that folder removes it. A folder ending in `.unfinished` has to go before the next try; `make` says so.
 
 **2. Carry it, and compare the fingerprint** as for a Pi, before anything else. Here everything hangs on it: the programs that check the bundle
 come out of it. If the fingerprint is another one, or you have none to compare with, do not go on. `START.txt` in it has these steps too.
