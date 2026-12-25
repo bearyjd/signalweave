@@ -309,7 +309,9 @@ async function loadAccounts() {
         path: "/api/accounts/second-step-reset", body: { name: a.name }, then: () => accountsChanged(`The second step of ${a.name} is reset.`) });
       td.append(b);
     }
-    return [a.name, a.role, el("td", a.on ? "on" : "off", a.on ? "good" : "muted"), td];
+    const role = "places" in a ? `${a.role}, only ${a.places} place${a.places === 1 ? "" : "s"}` : a.role;
+    // an older version has set its password: only the command on the server helps (ADR-0041)
+    return [a.name, a.shut ? el("td", `${role}. Cannot sign in: look at it with "places" on the server`, "error") : role, el("td", a.on ? "on" : "off", a.on ? "good" : "muted"), td];
   }), "There is no account.");
   $("#ruleform").rule.value = got.rule;
 }

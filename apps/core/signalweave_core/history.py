@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterator, NamedTuple
 from signalweave_events import parse_ts
 
 from .coverage import EVERYTHING, Coverage, Scope, coverage
-from .service import CoreService, _only, _without, sort_key
+from .service import CoreService, Places, _only, _without, sort_key
 
 BATCH = 1000  # events read at a time for an export
 
@@ -35,7 +35,8 @@ class EventsDeleted(RuntimeError):
 class Selection:
     """Events with since <= time < until (RFC 3339 UTC) that pass every filter given. `exclude`: event type prefixes
     that are left out whatever the filters say, so that asking for one gives the same as asking for nothing stored.
-    `zones`: the only (node, sensor, zone) whose events count, in order, beside those that name no zone; None: all."""
+    `zones`: the only (node, sensor, zone) whose events count, in order, beside those that name no zone; None: all;
+    `Places`: those and nothing else."""
     since: str
     until: str
     event_type: str | None = None
@@ -44,7 +45,7 @@ class Selection:
     zone: str | None = None
     synthetic: bool | None = None
     exclude: tuple[str, ...] = ()
-    zones: tuple[tuple[str, str, str], ...] | None = None
+    zones: tuple[tuple[str, str, str], ...] | Places | None = None
 
     def where(self, after: tuple[str, int] | None = None, newest_first: bool = False) -> tuple[str, list[Any]]:
         """The condition, and what fills it in. `after`: only what follows this (ts, row) in the reading order. It takes

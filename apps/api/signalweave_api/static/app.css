@@ -69,7 +69,7 @@ td .simbadge, .stats .simbadge { margin-left:0; }
 .progress li { margin-bottom:.7rem; } .progress progress { display:block; width:100%; max-width:420px; height:.7rem; }
 /* how current a view is, and marks on what is not */
 .loadstate { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:0 0 1rem; } .loadstate[hidden] { display:none; }
-.loadstate button { padding:.1rem .5rem; }
+.loadstate button { padding:.1rem .5rem; } .placesnote { margin:0 0 1rem; overflow-wrap:anywhere; }
 section.stale .card:not(.ownstate), .card.stale { opacity:.6; outline:2px dashed var(--bad); outline-offset:-2px; }
 section.stale .card:not(.ownstate) h2::after, .card.stale h2::after, section.stale .stats .card > .muted::after { content:" (out of date)"; color:var(--bad); }
 section.unloaded > :not(.ownstate) { display:none; }

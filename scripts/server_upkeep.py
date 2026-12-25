@@ -106,6 +106,12 @@ db = sqlite3.connect("file:/data/auth.db?mode=ro", uri=True)
 there = db.execute("SELECT 1 FROM sqlite_master WHERE name='second_step'").fetchone()
 known = importlib.util.find_spec("signalweave_api.secondstep")
 print(0 if known or not there else db.execute("SELECT count(*) FROM second_step").fetchone()[0])"""
+# How many accounts see only some places (ADR-0041), if the code of this image does not know that
+LIMITS_LOST = """import importlib.util, sqlite3
+db = sqlite3.connect("file:/data/auth.db?mode=ro", uri=True)
+there = db.execute("SELECT 1 FROM sqlite_master WHERE name='limited'").fetchone()
+known = importlib.util.find_spec("signalweave_api.places")
+print(0 if known or not there else db.execute("SELECT count(*) FROM limited").fetchone()[0])"""
 # All of it or nothing: what was moved is moved back. The live file has a second name until its successor is there.
 PUT_IN_PLACE = """import os, pwd, shutil, sys
 work, *names = sys.argv[1:]
@@ -1307,6 +1313,7 @@ class Upkeep:
                     self.say(f"    {line}")
             if not self.dry:
                 self.say_steps_lost(old)
+                self.say_limits_lost(old)
             self.change(f"write the image {old} to {self.env_file}", lambda: self.set_image_back(
                 old, target, lambda: active and not self.moved_on(active) and (
                     data is None or self.data_files(old) == data)))
@@ -1355,6 +1362,19 @@ class Upkeep:
         elif int(count):
             self.say(f"    THE SECOND STEP AT SIGN-IN IS OFF while {old} runs: it does not know it, so the password "
                      f"alone is enough. Accounts that have one: {count}. It is on again after the next upgrade.")
+
+    def say_limits_lost(self, old: str) -> None:
+        """An older version would show such an account everything, so its password is stored in a way that does not fit
+        there."""
+        code, text = self.box(old, "python", "-c", LIMITS_LOST, mounts=[(self.volume, "/data", "ro")])
+        count = text.strip()
+        if code or not count.isdigit():
+            self.say(f"    Whether {old} knows accounts that see only some places could not be checked. If it does "
+                     "not, those cannot sign in while it runs.")
+        elif int(count):
+            self.say(f"    Accounts that see only some places: {count}. THEY CANNOT SIGN IN while {old} runs: it does "
+                     "not know limits. Do not give them a new password there: with it they would see everything. They "
+                     "can sign in again after the next upgrade.")
 
     def step(self, what: str, result: tuple[int, str]) -> str:
         if result[0]:
