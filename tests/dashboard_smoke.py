@@ -2985,9 +2985,10 @@ def node_versions(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         listed[0]["waiting"] = True
         page.fill("#askpw", "right")
         page.click("#askgo")
+        expect(box).to_be_hidden()  # the message below may still be the one of the switch before
         expect(page.locator("#versionsmsg")).to_contain_text("Sent (command 9)")
-        check("admin versions: only the two versions and the password are sent", box.is_hidden()
-              and posts[-1] == {"release": {"from": old, "to": new}, "password": "right"}, posts[-1].get("release"))
+        check("admin versions: only the two versions and the password are sent",
+              posts[-1] == {"release": {"from": old, "to": new}, "password": "right"}, sorted(posts[-1]))
         # it began, and then it is done: the card shows that by itself
         listed[0].update(waiting=False, active=new, previous=old, staged=None, last_switch="done", last_to=new)
         listed[3].update(waiting=False)
